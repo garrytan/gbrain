@@ -7,6 +7,33 @@
 
 export type PolicyHookPhase = 'pre' | 'post';
 
+/**
+ * Host-derived session/room scope attached by the harness hook envelope (never parsed from tool input or message text).
+ * Used to fail closed when evaluating owner-private scoped corrections in shared/wrong rooms.
+ */
+export interface PolicyHookSessionScope {
+  agent_id?: string;
+  agent_conflict?: boolean;
+  session_key?: string;
+  room_key?: string;
+  project_id?: string;
+  sender_is_owner?: boolean;
+  owner_brain_allowed?: boolean;
+  /** Raw factual OpenClaw host signals delegated to canonical classifySessionOwnerScope() on serve. */
+  trigger?: string;
+  memory_audience?: string;
+  input_provenance?: string;
+  chat_type?: string;
+  owner_sender_verified?: boolean;
+  owner_sender_required?: boolean;
+  plugin_owner_agent_ids?: string[];
+  plugin_owner_session_patterns?: string[];
+  plugin_strict_owner_scope?: boolean;
+  plugin_agent_excluded?: boolean;
+  state_usable?: boolean;
+  lineage_keys?: string[];
+}
+
 export interface PolicyHookRequest {
   kind: 'policy_hook';
   protocol: 2;
@@ -17,6 +44,8 @@ export interface PolicyHookRequest {
   input: unknown;
   tool_use_id?: string;
   session?: string;
+  /** Optional host-derived session/room scope for room-gated draft_only correction narrowing. */
+  session_scope?: PolicyHookSessionScope;
   /** post only: whether the tool call failed, as the harness reported it. */
   failed?: boolean;
   /** The hook cut long strings out of an input too large to send whole (boundHookInput). */
@@ -30,8 +59,12 @@ export interface PolicyHookResponse {
   code?: string;
   reason?: string;
   verb?: string;
-  /** The ledger action the pre hook reserved or the post hook settled or recorded. */
+  /** The ledger action or one-time approval id bound to this decision. */
   action_id?: string;
+  /** Explicit side-effect guarantee when a pre-tool hook blocks or asks before execution. */
+  side_effects?: 'none';
+  /** Documentation anchor explaining recovery for this refusal/ask. */
+  docs?: string;
   error?: string;
 }
 
@@ -63,6 +96,26 @@ export function policyHookRequestProblem(req: Partial<PolicyHookRequest>): strin
   if (typeof req.harness !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(req.harness)) return 'invalid_request:harness';
   if (typeof req.tool !== 'string' || !req.tool || req.tool.length > 256) return 'invalid_request:tool';
   if (req.tool_use_id !== undefined && (typeof req.tool_use_id !== 'string' || !req.tool_use_id || req.tool_use_id.length > 200)) return 'invalid_request:tool_use_id';
+  if (req.session_scope !== undefined) {
+    const sc = req.session_scope;
+    if (!sc || typeof sc !== 'object' || Array.isArray(sc)) return 'invalid_request:session_scope';
+    for (const k of ['agent_id', 'session_key', 'room_key', 'project_id', 'trigger', 'memory_audience', 'input_provenance', 'chat_type'] as const) {
+      const v = sc[k];
+      if (v !== undefined && (typeof v !== 'string' || v.length > 256)) return 'invalid_request:session_scope';
+    }
+    for (const k of ['agent_conflict', 'sender_is_owner', 'owner_brain_allowed', 'owner_sender_verified', 'owner_sender_required', 'plugin_strict_owner_scope', 'plugin_agent_excluded', 'state_usable'] as const) {
+      const v = sc[k];
+      if (v !== undefined && typeof v !== 'boolean') return 'invalid_request:session_scope';
+    }
+    for (const k of ['plugin_owner_agent_ids', 'plugin_owner_session_patterns', 'lineage_keys'] as const) {
+      const v = sc[k];
+      if (v !== undefined) {
+        if (!Array.isArray(v) || v.length > 64 || v.some((x) => typeof x !== 'string' || x.length > 256)) {
+          return 'invalid_request:session_scope';
+        }
+      }
+    }
+  }
   try { if (JSON.stringify(req.input ?? {}).length > POLICY_HOOK_MAX_INPUT_BYTES) return 'invalid_request:input'; } catch { return 'invalid_request:input'; }
   return null;
 }

@@ -78,15 +78,70 @@ class SearchCost {
   }
 }
 
-const current = new AsyncLocalStorage<SearchCost>();
+interface SearchRequestContext {
+  cost?: SearchCost;
+  outcome?: unknown;
+  outcomeObserver?: (record: unknown) => void;
+  vectorArmSlot?: unknown;
+}
+
+const current = new AsyncLocalStorage<SearchRequestContext>();
 
 /** Run one search/query request under its own cost meter. */
 export function withSearchCost<T>(run: () => Promise<T>): Promise<T> {
+  const parent = current.getStore();
   const cost = new SearchCost();
-  return current.run(cost, () => withAIInvocationMeter(event => cost.add(event), run));
+  return current.run({ ...parent, cost }, () => withAIInvocationMeter(event => cost.add(event), run));
 }
 
 /** The current request's cost so far; undefined outside `withSearchCost` (internal searches). */
 export function searchCostSnapshot(): SearchCostMeta | undefined {
-  return current.getStore()?.snapshot();
+  return current.getStore()?.cost?.snapshot();
+}
+
+/** Internal slot helper for per-request search-outcome telemetry (shares the existing request ALS). */
+export function runWithSearchOutcomeSlot<T>(outcome: unknown, run: () => Promise<T>): Promise<T> {
+  const parent = current.getStore();
+  return current.run({ ...parent, outcome, vectorArmSlot: undefined }, run);
+}
+
+/** Current request's search-outcome tracker slot, if active. */
+export function currentSearchOutcomeSlot<T>(): T | undefined {
+  return current.getStore()?.outcome as T | undefined;
+}
+
+/** Invocation-scoped vector arm attempt slot (shares the existing request ALS). */
+export function runWithVectorArmSlot<T>(vectorArmSlot: unknown, run: () => Promise<T>): Promise<T> {
+  const parent = current.getStore();
+  return current.run({ ...parent, vectorArmSlot }, run);
+}
+
+/** Current vector arm invocation slot, if active. */
+export function currentVectorArmSlot<T>(): T | undefined {
+  return current.getStore()?.vectorArmSlot as T | undefined;
+}
+
+/** Scope a per-request privacy-safe outcome observer across async execution without module-global state. */
+export function runWithSearchOutcomeObserverSlot<T>(observer: (record: unknown) => void, run: () => Promise<T>): Promise<T> {
+  const parent = current.getStore();
+  const prev = parent?.outcomeObserver;
+  const safeCall = (fn: (record: unknown) => void, record: unknown) => {
+    try {
+      fn(record);
+    } catch { // silent-read-ok: outcome telemetry observers must never break search execution or sibling observers
+      // swallow
+    }
+  };
+  const combined = prev
+    ? (record: unknown) => {
+        safeCall(prev, record);
+        safeCall(observer, record);
+      }
+    : (record: unknown) => safeCall(observer, record);
+  return current.run({ ...parent, outcomeObserver: combined }, run);
+}
+
+/** Current request's scoped outcome observer, if any. */
+export function currentSearchOutcomeObserver(): ((record: unknown) => void) | undefined {
+  return current.getStore()?.outcomeObserver;
 }

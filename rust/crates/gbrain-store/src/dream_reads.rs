@@ -8,9 +8,10 @@
 
 use crate::env::{is_uuid, iso};
 use crate::error::{Result, StoreError};
-use crate::facts::privacy::access_readers;
-use crate::facts::repair::folder_restricted;
-use crate::facts::{FactRecord, PrivacyPolicy, page_hidden, read_fact, write_fact};
+use crate::facts::{
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, is_readers_sourced_fact, page_hidden, read_fact,
+    write_fact,
+};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, read_page, versions_of, write_page};
@@ -363,22 +364,45 @@ impl Store {
     pub fn list_readers_sourced_fact_ids(&self, ids: &[i64]) -> Result<Vec<Value>> {
         let read = self.read()?;
         let mut out = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::facts::WithdrawalCache::default();
         for fact in facts_of(&*read, ids)? {
-            let readers = match &fact.source_markdown_slug {
-                Some(slug) => match read_page(&*read, &fact.source_id, slug)? {
-                    // `page_readers IS NOT NULL` (`gbrain_access_readers`: set exactly when the
-                    // frontmatter has `readable_by`) `OR frontmatter ? 'readable_by'`
-                    // `OR folderRestrictedSql`.
-                    Some(p) => {
-                        access_readers(&p.frontmatter).is_some()
-                            || p.frontmatter.contains_key("readable_by")
-                            || folder_restricted(&*read, &p)?
+            let target_ok = match fact.entity_slug.as_deref() {
+                None => crate::facts::privacy::fact_origin_allowed_in_source(
+                    &*read,
+                    &fact,
+                    &mut owner_only,
+                )?,
+                Some(slug) => match crate::pages::read_page(&*read, &fact.source_id, slug)?
+                    .filter(|p| p.deleted_at_us.is_none())
+                {
+                    Some(ep) => {
+                        crate::facts::access_readers(&ep.frontmatter).is_none()
+                            && !ep.frontmatter.contains_key("readable_by")
+                            && crate::facts::privacy::stamped_rules(&*read, &ep)?.is_empty()
+                            && !crate::access_rules::pending_covers(
+                                &*read,
+                                &ep.source_id,
+                                &ep.slug,
+                            )?
+                            && crate::facts::privacy::fact_origin_allowed_on_target(
+                                &*read,
+                                &fact,
+                                &ep,
+                                true,
+                                &mut owner_only,
+                            )?
                     }
                     None => false,
                 },
-                None => false,
             };
-            if readers {
+            if crate::facts::hidden_by_deleted_page(&*read, &fact)?
+                || crate::facts::hidden_by_quarantine(&*read, &fact)?
+                || crate::facts::hidden_by_rederive_fact(&*read, &fact)?
+                || crate::facts::hidden_by_withdrawal_cached(&*read, &fact, &mut withdrawals)?
+                || is_readers_sourced_fact(&*read, &fact)?
+                || !target_ok
+            {
                 out.push(json!({ "id": fact.id }));
             }
         }

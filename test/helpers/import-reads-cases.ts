@@ -21,6 +21,7 @@ export async function importSnapshotsMatchSingleReads(engine: BrainEngine) {
     expect(many).toEqual(one);
     expect(many?.withdrawals ?? null).toEqual(one?.withdrawals ?? null);
     expect(many?.globalPurges ?? null).toEqual(one?.globalPurges ?? null);
+    expect(many?.globalWithdrawals ?? null).toEqual(one?.globalWithdrawals ?? null);
   }
   expect(batched.get(pageSnapshotKey('default', 'notes/deleted-example'))?.page.deleted_at).toBeTruthy();
   expect(batched.has(pageSnapshotKey('default', 'notes/missing-example'))).toBe(false);
@@ -36,7 +37,7 @@ export async function importSnapshotsDropPurgedIncomingRows(engine: BrainEngine)
   const batched = await readImportSnapshots(engine, PURGED_REFS);
   const query = engine.executeRaw.bind(engine);
   const overlay = (snapshot: NonNullable<Awaited<ReturnType<typeof single>>>) =>
-    overlayCanonicalBodies(query, incoming, '', snapshot.withdrawals, { sourceId: PURGED, marker: snapshot.globalPurges });
+    overlayCanonicalBodies(query, incoming, '', snapshot.withdrawals, { sourceId: PURGED, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
   for (const slug of ['people/carol-example', 'people/dave-example']) {
     const one = (await single(engine, { slug, sourceId: PURGED }))!;
     const many = batched.get(pageSnapshotKey(PURGED, slug))!;

@@ -34,15 +34,49 @@ import { readCheckoutHead } from '../core/checkout-head.ts';
 import { SYNC_ON_COMMIT_KEY } from '../core/sync-config-keys.ts';
 import { autopilotPaused } from '../core/autopilot-paths.ts';
 import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fanout.ts';
+import { EPISODES_SLICE_BUDGET_MS, runScheduledEpisodesTick, type EpisodesService } from '../core/episodes/schedule.ts';
 
 /**
  * cycleOk is false only when the dispatch itself threw. health is the snapshot the plan routed on (null: the bounded
  * read timed out), for the daemon's adaptive interval (#7236); absent when the tick threw before reading it.
  */
+export async function dispatchEpisodesSync(
+  engine: BrainEngine,
+  { baseInterval, jsonMode, episodes, now, wallNow }: {
+    baseInterval: number;
+    jsonMode: boolean;
+    episodes?: EpisodesService;
+    now?: () => Date;
+    wallNow?: () => number;
+  },
+): Promise<void> {
+  if (autopilotPaused()) return;
+  const budgetMs = Math.min(EPISODES_SLICE_BUDGET_MS, Math.max(1, Math.floor(baseInterval * 1000)));
+  const tick = await runScheduledEpisodesTick(engine, {
+    now: (now ?? (() => new Date()))(),
+    ...(wallNow ? { wallNow } : {}),
+    budgetMs,
+    ...(episodes ? { service: episodes } : {}),
+  });
+  if (!tick.ran) return;
+  if (jsonMode) {
+    process.stderr.write(JSON.stringify({ event: 'episodes_sync', code: tick.code, more: tick.more }) + '\n');
+  } else {
+    console.log(`[dispatch] episodes sync: ${tick.code}${tick.more ? ' (more)' : ''}`);
+  }
+}
+
 export async function dispatchAutopilotTick(
   engine: BrainEngine,
   state: AutopilotDaemonState,
-  { repoPath, baseInterval, jsonMode }: { repoPath: string; baseInterval: number; jsonMode: boolean },
+  { repoPath, baseInterval, jsonMode, episodes, now, wallNow }: {
+    repoPath: string;
+    baseInterval: number;
+    jsonMode: boolean;
+    episodes?: EpisodesService;
+    now?: () => Date;
+    wallNow?: () => number;
+  },
 ): Promise<{ cycleOk: boolean; health?: BrainHealth | null }> {
   let cycleOk = true;
   let health: BrainHealth | null | undefined;
@@ -256,6 +290,7 @@ export async function dispatchAutopilotTick(
         }
       }
     }
+    await dispatchEpisodesSync(engine, { baseInterval, jsonMode, episodes, now, wallNow });
   } catch (e) { logError('dispatch', e); cycleOk = false; }
   return { cycleOk, health };
 }

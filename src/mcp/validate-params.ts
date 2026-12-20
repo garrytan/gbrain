@@ -65,7 +65,14 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
       if (expected === 'integer' && !Number.isInteger(val)) return fail(`Parameter "${key}" must be a whole number`);
       if (expected === 'boolean' && typeof val !== 'boolean') return fail(`Parameter "${key}" must be a boolean`);
       if (expected === 'object' && (typeof val !== 'object' || Array.isArray(val))) return fail(`Parameter "${key}" must be an object`);
-      if (expected === 'array' && !Array.isArray(val)) return fail(`Parameter "${key}" must be an array`);
+      if (expected === 'array') {
+        if (!Array.isArray(val)) return fail(`Parameter "${key}" must be an array`);
+        if (def.items?.type === 'string') {
+          for (let i = 0; i < val.length; i++) {
+            if (typeof val[i] !== 'string') return fail(`Parameter "${key}" must be an array of strings`);
+          }
+        }
+      }
       // WP3: enum membership is a TYPE error, enforced in BOTH strict modes
       // (warn and reject). The message names the declared values only — the
       // caller's raw value is never echoed (it can land in persistent logs
@@ -184,13 +191,14 @@ export function normalizeOptionalParams(op: Operation, params: Record<string, un
 
 /**
  * GST-927: a value that can only mean "not provided" for this param's schema. `null` anywhere and `''` on a string
- * (GST-923), plus the empty values GPT-style callers fill in that the schema rules out: 0 below a numeric range that
+ * (GST-923; kept on cliOnly mutating ops so explicit empty flags fail closed instead of falling through to defaults),
+ * plus the empty values GPT-style callers fill in that the schema rules out: 0 below a numeric range that
  * excludes it, `[]` where the list must be non-empty, `{}` where a read op's object requires a member, and `false` on a
  * flag that acts only when true. Every other value, including any value inside the valid range, is kept.
  */
 function isAbsentValue(op: Operation, def: Operation['params'][string], val: unknown): boolean {
   if (val === null) return true;
-  if (val === '') return def.type === 'string' || (def.anyOf?.some(b => b.type === 'string') ?? false);
+  if (val === '') return !(op.cliOnly && op.mutating === true) && (def.type === 'string' || (def.anyOf?.some(b => b.type === 'string') ?? false));
   if (val === 0) return (def.minimum ?? 0) > 0 || (def.exclusiveMinimum ?? -1) >= 0;
   if (val === false) return def.actsWhenTrue === true;
   if (Array.isArray(val)) return val.length === 0 && (def.minItems ?? 0) >= 1;

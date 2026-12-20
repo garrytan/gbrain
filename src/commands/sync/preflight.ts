@@ -22,6 +22,10 @@ import {
 } from '../../core/sync-anchor.ts';
 import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests, type LosslessDelta } from '../../core/sync-delta.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './uncheckable.ts';
+import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
+import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
 import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
@@ -144,7 +148,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const metafileBackfill = !company && await metafileBackfillDue(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
   const {
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
-    hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
+    workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
   } = await resolveWorkingTreeScope(engine, opts, { company, gitContextRoot, detachedHead, scoped, syncScopeRelPath, holdUnreadable: !!holds?.active,
     metafilePages, commits: [pin, lastCommit] });
 
@@ -152,7 +156,15 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   // nothing else to do still re-screens them, and clears holds of gone files.
   const sourceRootMode = scoped && slugRootMode === 'source-root';
   if (holds) {
-    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), selected: path => {
+    const holdUnreadableDirs = sourceRootMode
+      ? workingTreeUncheckable.map(u => {
+          if (u.isDir && (u.path === '.' || u.path === '' || u.path === syncScopeRelPath || syncScopeRelPath.startsWith(`${u.path}/`))) {
+            return { ...u, path: '' };
+          }
+          return { ...u, path: scopeRel(u.path) };
+        })
+      : workingTreeUncheckable;
+    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
       const gitPath = sourceRootMode ? `${syncScopeRelPath}/${path}` : path;
       return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
     } });
@@ -181,6 +193,21 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
         chunksCreated: 0,
         added: 0, modified: 0, deleted: 0, renamed: 0,
         reason: 'pull_failed',
+      }) };
+    }
+    if (importWorkingTree && workingTreeUncheckable.length > 0) {
+      serr(
+        `[sync] ${workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial ` +
+        `(not up_to_date); sync state unchanged at ${lastCommit.slice(0, 8)}.`,
+      );
+      return { done: buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: 0,
+        pagesAffected: [],
+        chunksCreated: 0,
+        added: 0, modified: 0, deleted: 0, renamed: 0,
+        reason: 'unreadable_paths',
       }) };
     }
     // v0.42.52.0 (PR #22xx): bump last_sync_at as a heartbeat on every successful
@@ -266,7 +293,8 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     plan: {
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
-      uncommittedDrift, inScope, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
     },
   };
 }
@@ -339,6 +367,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   const connector = await runConnectorSync(engine, opts, false);
   if (connector) return { done: connector };
 
+  assertHostRemovableVolumeReadable(repoPath, { sourceId: opts.sourceId, operation: 'sync' });
   await validateSourceRepoState(engine, opts, repoPath);
 
   const gitContextRoot = await discoverSyncGitRoot(engine, opts, company, repoPath);
@@ -504,6 +533,8 @@ async function discoverSyncGitRoot(
   try {
     gitContextRoot = realpathSync(await discoverGitRootAsync(repoPath));
   } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(repoPath, err, hostMacOsVolumeProbe());
+    if (tcc) throw removableVolumeTccOpError(tcc, { sourceId: opts.sourceId, operation: 'sync' });
     if (company) throw err;
     if (
       opts.dryRun ||
@@ -914,10 +945,12 @@ async function resolveWorkingTreeScope(
   // manifest would silently skip the very files the caller asked for).
   let workingTreeManifest: ConfirmedManifest;
   let workingTreeBytes: BytePaths = NO_BYTE_PATHS;
+  let rawWorkingTreeUncheckable: UncheckablePath[] = [];
   try {
     const tree: LosslessDelta = company ? { manifest: { added: [], modified: [], deleted: [], renamed: [] }, ...NO_BYTE_PATHS } : await buildLosslessWorkingTreeManifest(gitContextRoot);
     workingTreeManifest = tree.manifest;
     workingTreeBytes = tree;
+    rawWorkingTreeUncheckable = tree.uncheckable ?? [];
   } catch (e) {
     if (importWorkingTree) {
       throw new Error(
@@ -984,6 +1017,18 @@ async function resolveWorkingTreeScope(
         workingTreeManifest.renamed.length > 0)
     : wtSyncableTotal > 0;
 
+  const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(u => {
+    if (u.isDir) {
+      const isScopeAncestor = u.path === '.' || u.path === '' || (scoped && (u.path === syncScopeRelPath || syncScopeRelPath.startsWith(`${u.path}/`)));
+      if (isScopeAncestor) return true;
+      return inScope(u.path) && !isSubtreeExcludedDir(u.path, excluded) && !isPrunedUnreadableDir(scopeRel(u.path), syncOpts.includeHidden);
+    }
+    return inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path');
+  });
+  if (importWorkingTree && workingTreeUncheckable.length > 0) {
+    serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync', gitContextRoot));
+  }
+
   let uncommittedDrift: { added: number; modified: number; deleted: number } | undefined;
   if (!importWorkingTree && wtSyncableTotal > 0) {
     uncommittedDrift = wtCounts;
@@ -995,7 +1040,7 @@ async function resolveWorkingTreeScope(
   }
   return {
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
-    hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
+    workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
   };
 }
 

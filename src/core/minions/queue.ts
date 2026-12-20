@@ -933,25 +933,7 @@ export class MinionQueue {
    * killed by 3 stalls doesn't get a fresh stall budget, contradicting
    * "run this fresh" the same way the unreset attempt counters did.
    */
-  async retryJob(id: number): Promise<MinionJob | null> {
-    return this.engine.transaction(async tx => {
-      const [prior] = await tx.executeRaw<Record<string, unknown>>('SELECT * FROM minion_jobs WHERE id = $1', [id]);
-      if (!prior) return null;
-      await authorizeJobExecution(tx, rowToMinionJob(prior));
-      if (!await admitDelegatedRetry(tx, id)) return null;
-      if (prior.status === 'failed' || prior.status === 'dead') await interruptBackfills(tx, [prior]);
-      const rows = await tx.executeRaw<Record<string, unknown>>(
-        `UPDATE minion_jobs SET status = 'waiting', error_text = NULL,
-          lock_token = NULL, lock_until = NULL, delay_until = NULL,
-          finished_at = NULL, started_at = NULL, attempts_made = 0,
-          attempts_started = 0, stalled_counter = 0, updated_at = now()
-         WHERE id = $1 AND status IN ('failed', 'dead')
-         RETURNING *`,
-        [id]
-      );
-      return rows.length > 0 ? rowToMinionJob(rows[0]) : null;
-    });
-  }
+  async retryJob(id: number): Promise<MinionJob | null> { return retryMinionJobWithGuard(this.engine, id); }
 
   /** Prune old jobs in terminal statuses. Returns count of deleted rows. */
   async prune(opts?: { olderThan?: Date; status?: MinionJobStatus[]; dryRun?: boolean }): Promise<number> {
@@ -2255,4 +2237,20 @@ export class MinionQueue {
     );
     return rows.length > 0;
   }
+}
+
+export async function retryMinionJobWithGuard(engine: BrainEngine, id: number, beforeRetry?: (tx: BrainEngine) => Promise<boolean>): Promise<MinionJob | null> {
+  return engine.transaction(async tx => {
+    if (beforeRetry && !await beforeRetry(tx)) return null;
+    const [prior] = await tx.executeRaw<Record<string, unknown>>('SELECT * FROM minion_jobs WHERE id = $1', [id]);
+    if (!prior) return null;
+    await authorizeJobExecution(tx, rowToMinionJob(prior));
+    if (!await admitDelegatedRetry(tx, id)) return null;
+    if (prior.status === 'failed' || prior.status === 'dead') await interruptBackfills(tx, [prior]);
+    const rows = await tx.executeRaw<Record<string, unknown>>(
+      `UPDATE minion_jobs SET status = 'waiting', error_text = NULL, result = NULL, lock_token = NULL, lock_until = NULL, delay_until = NULL, finished_at = NULL, started_at = NULL, attempts_made = 0, attempts_started = 0, stalled_counter = 0, updated_at = now() WHERE id = $1 AND status IN ('failed', 'dead') RETURNING *`,
+      [id],
+    );
+    return rows.length > 0 ? rowToMinionJob(rows[0]) : null;
+  });
 }

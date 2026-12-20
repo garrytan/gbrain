@@ -2,7 +2,8 @@
  * A1: the CLI process's routing provider for the render-time pin
  * (src/core/fix-routing.ts), installed by src/cli.ts once global flags are parsed.
  */
-import { isThinClient, loadConfig } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from './safe-config.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
@@ -31,7 +32,7 @@ export function cliRoutingProvider(currentCommand: () => string | undefined, arg
   let base: { thin: boolean; brain?: string; source?: string } | null = null;
   return () => {
     if (!base) {
-      const thin = isThinClient(loadConfig());
+      const thin = isThinClient(tryLoadConfig());
       let brain: string | undefined;
       let source: string | undefined;
       if (!thin) {

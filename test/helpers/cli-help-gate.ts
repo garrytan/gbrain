@@ -44,6 +44,7 @@ export interface GateCase {
 
 /** The usage marker each router prints. */
 const ROUTER_USAGE: Record<string, string> = {
+  episodes: 'Usage: gbrain episodes',
   pages: 'gbrain pages —', cache: 'gbrain cache —', integrity: 'Usage: gbrain integrity', hook: 'Usage: gbrain hook',
   search: 'Usage: gbrain search <modes', 'edge-proposals': 'Usage: gbrain edge-proposals', schema: 'gbrain schema —',
   config: 'Usage: gbrain config', core: 'Usage: gbrain core', loops: 'gbrain loops —',

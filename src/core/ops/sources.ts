@@ -8,9 +8,10 @@
 
 import type { Operation, OperationContext } from './contract.ts';
 import { authTransport, opError } from './contract.ts';
-import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
+import { hostFix, hostOnlyError, paramUse, rejectDryRun } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { assertSourceInCallerScope, assertSourceInCallerWriteScope, localFederatedScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { resolveAuthCapabilities } from '../harness/capabilities.ts';
 
 // --- v0.28: whoami + sources management ---
@@ -207,6 +208,7 @@ const sources_add: Operation = {
       );
     }
 
+    rejectDryRun(ctx, p, 'sources_add', 'Use sources_list to check existing sources before registering one.');
     const row = await addSource(ctx.engine, {
       id: p.id as string,
       name: p.name as string | undefined,
@@ -258,7 +260,7 @@ const sources_list: Operation = {
     // fail-closed '__all__' (the sentinel passes through as a literal that
     // matches no real source id, so it yields an empty listing rather than
     // the whole registry). Trusted local CLI keeps the full operator view.
-    const scope = ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    const scope = !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
     const allowedSourceIds =
       scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
     return {
@@ -316,6 +318,7 @@ const sources_remove: Operation = {
       confirmDestructive: (p.confirm_destructive as boolean) === true,
       dryRun: (p.dry_run as boolean) === true || ctx.dryRun,
       keepStorage: (p.keep_storage as boolean) === true,
+      remote: ctx.remote,
     });
   },
   cliHints: { name: 'sources_remove', hidden: true },
@@ -348,7 +351,7 @@ const sources_status: Operation = {
     const { readCompanyBrainSourceStatus } = await import('../company-brain/status.ts');
     const ingestion = await readCompanyBrainSourceStatus(ctx.engine, p.id as string);
     const { readAppliedWatermark } = await import('../persistence/applied-watermark.ts');
-    const watermark = await readAppliedWatermark(ctx.engine, p.id as string, { remote: ctx.remote !== false }).catch(() => null);
+    const watermark = await readAppliedWatermark(ctx.engine, p.id as string, { remote: appliesRemoteReadPolicy(ctx.remote) }).catch(() => null);
     return { ...status, ...(ingestion ? { ingestion } : {}), ...(watermark ? { watermark } : {}) };
   },
   cliHints: { name: 'sources_status', hidden: true },
@@ -369,7 +372,7 @@ const sources_inspect: Operation = {
   localOnly: true, cliOnly: { argv: ['gbrain', 'sources', 'inspect', '<path>'] },
   mutating: false,
   handler: async (ctx, params) => {
-    if (ctx.remote !== false) {
+    if (appliesRemoteReadPolicy(ctx.remote)) {
       throw hostOnlyError(ctx, 'permission_denied', 'Repository inspection requires the trusted local CLI.',
         ['gbrain', 'sources', 'inspect', String(params.path), '--json'],
         'Inspection reads a local Git checkout, which only the trusted CLI on that machine may do.');

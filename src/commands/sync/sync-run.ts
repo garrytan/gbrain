@@ -69,6 +69,9 @@ export interface SyncPlan {
   readonly totalChanges: number;
   readonly uncommittedDrift: { added: number; modified: number; deleted: number } | undefined;
   readonly inScope: (p: string) => boolean;
+  readonly scopeRel: (p: string) => string;
+  readonly excluded: (p: string) => boolean;
+  readonly syncScopeRelPath: string;
   readonly isSelectedForRun: (path: string, options?: SyncOptionsForFilter) => boolean;
   readonly syncOpts: { strategy: SyncOpts['strategy']; includeHidden: SyncOpts['includeHidden']; metafilePage: (path: string) => boolean };
   /** GBRA-150: the run's `sync.metafile_pages`, recorded with the bookmark so a mode the source has not applied backfills once. */
@@ -81,6 +84,8 @@ export interface SyncPlan {
   readonly gitlinks: string[];
   /** GBRA-217: the pass's reason-trailer scan (null when it imports nothing); set after preflight, read by the import and rename drains. */
   readonly reasons?: import('../../core/reason-trailers.ts').SyncReasonScan | null;
+  /** #12104: working-tree paths whose absence could not be verified (EACCES/EIO); keeps sync state from advancing. */
+  readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
 }
 
 export interface SyncRun {
@@ -99,6 +104,8 @@ export interface SyncRun {
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
   readonly pagesAffected: string[];
+  /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
+  readonly unchangedSlugs: string[];
   /** #1284: slugs deleted this run; never handed to auto-embed. */
   readonly deletedSlugs: Set<string>;
   /** issue #1939: paths that imported cleanly (the gate clears their ledger rows). */
@@ -166,6 +173,7 @@ export function createSyncRun(
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
     pagesAffected: [],
+    unchangedSlugs: [],
     deletedSlugs: new Set<string>(),
     succeededPaths: [],
     failedFiles: [],

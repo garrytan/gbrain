@@ -10,6 +10,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { hostIdFor } from '../persistence/identity.ts';
+import { MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, removableVolumeTccAction } from '../macos-removable-volume.ts';
 import { missingTable, type DetectionMode, type NotifierState } from './store.ts';
 import { residentNotifier } from './resident.ts';
 import { parseOnCommit } from '../commit-notifier.ts';
@@ -150,8 +151,10 @@ export async function readNotifierBlock(engine: BrainEngine, sourceId: string, o
         : 'No resident watches this source\'s HEAD: sync.on_commit is off, so a running resident (gbrain serve, gbrain jobs work or the autopilot daemon) syncs only explicit requests; this syncs the checkout HEAD now. `gbrain config set sync.on_commit true` turns on watching.')
     : !live ? (holderStalled(holder, lease?.db_now) ? syncNowFix(sourceId, `No notifier watches this source, and the ${holder!.kind} process holding its drain lease has made no commit or cursor save for ${HOLDER_STALL_MS / 60_000} min or more; `
       + 'a foreground sync follows it and takes over when its lease lapses.') : null)
-    : stalled ? syncNowFix(sourceId, `The notifier made no progress after ${Number(row.attempts ?? 0)} attempts (${row.last_error_code ?? row.reason ?? 'blocked'}); a foreground sync shows the error`
-      + `${!remote && row.trace_path ? `, and the trace is ${row.trace_path}` : ''}.`) : null;
+    : row.state === 'operator_blocked' && row.reason === 'macos_removable_volume_tcc'
+      ? removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, verifyCheck: 'commit_notifier' })
+      : stalled ? syncNowFix(sourceId, `The notifier made no progress after ${Number(row.attempts ?? 0)} attempts (${row.last_error_code ?? row.reason ?? 'blocked'}); a foreground sync shows the error`
+        + `${!remote && row.trace_path ? `, and the trace is ${row.trace_path}` : ''}.`) : null;
   return {
     resident, state: row.state, reason: row.reason, detection_mode: row.detection_mode, first_due_at: iso(row.first_due_at), attempts: Number(row.attempts ?? 0),
     next_retry_at: iso(row.next_retry_at),
@@ -169,6 +172,7 @@ export function formatNotifierBlock(sourceId: string, b: NotifierBlock): string 
     : b.recorded_resident ? `none running; ${b.recorded_resident.kind}${b.recorded_resident.pid ? ` (PID ${b.recorded_resident.pid})` : ''} was recorded but holds no live lease${b.recorded_resident.lease_expired_at ? ` (lapsed ${b.recorded_resident.lease_expired_at})` : ''}` : 'none running';
   const state = b.state ? `${b.state}${b.reason ? ` (${b.reason})` : ''}${b.next_retry_at && b.state === 'retry' ? `, next retry ${b.next_retry_at}` : ''}${b.attempts ? `, ${b.attempts} attempt(s)` : ''}` : 'idle';
   const markers = b.pending_markers.length ? `; wanted: ${b.pending_markers.map(m => `${m.intent}${m.wanted_head ? ` ${m.wanted_head.slice(0, 8)}` : ''}`).join(', ')}` : '';
-  const fix = b.fix ? `. Fix: ${b.fix.argv?.join(' ')}` : '';
+  const fixText = b.fix ? (b.fix.argv?.join(' ') ?? b.fix.user_message ?? '') : '';
+  const fix = fixText ? `. Fix: ${fixText}` : '';
   return `notifier for ${sourceId}: ${who}; ${state}${markers}${b.last_error?.trace_path ? `; trace ${b.last_error.trace_path}` : ''}${fix}`;
 }

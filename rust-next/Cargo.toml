@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gbrain-next-domain",
+    "crates/gbrain-next-storage",
+    "crates/gbrain-next-index",
+    "crates/gbrain-next-sim",
+    "crates/gbrain-next",
+    "crates/gbrain-next-standalone",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/garrytan/gbrain"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+
+[workspace.dependencies]
+gbrain-next-domain = { path = "crates/gbrain-next-domain" }
+gbrain-next-storage = { path = "crates/gbrain-next-storage" }
+gbrain-next-index = { path = "crates/gbrain-next-index" }
+gbrain-next-sim = { path = "crates/gbrain-next-sim" }
+gbrain-next = { path = "crates/gbrain-next" }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+redb = "5.0.1"
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+schemars = "1.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+
+[profile.release]
+opt-level = "s"
+panic = "unwind"
+strip = "symbols"

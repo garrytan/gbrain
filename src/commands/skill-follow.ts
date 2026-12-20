@@ -14,7 +14,7 @@ import type { BrainEngine } from "../core/engine.ts";
 import { persistenceResidentOwner } from "../core/persistence/resident-owner.ts";
 import { opError, OperationError } from "../core/ops/contract.ts";
 import { rethrowCapabilityRefusal } from "../core/engine-capability-refusal.ts";
-import { readSkillFollowConfig, setHarnessSkillDir, writeSkillFollowConfig } from "../core/setup/skill-resolver-config.ts";
+import { assertSkillConfigWriteAllowed, readSkillFollowConfig, setHarnessSkillDir, writeSkillFollowConfig } from "../core/setup/skill-resolver-config.ts";
 import { ownerMemberId } from "../core/access/owner.ts";
 import { setSharedSkillPolicy } from "../core/shared-skills/policy.ts";
 import type { SharedSkillList, SharedSkillPolicy } from "../core/shared-skills/model.ts";
@@ -87,11 +87,12 @@ interface LocalPersonalSourceRow {
   archived: boolean;
   owner_only: boolean;
   policy: SharedSkillPolicy | null;
+  epoch: string | null;
 }
 
 async function readLocalPersonalSourceRow(engine: BrainEngine, sourceId: string): Promise<LocalPersonalSourceRow | null> {
   const [row] = await engine.executeRaw<LocalPersonalSourceRow>(
-    `SELECT s.id, s.incarnation, s.archived, COALESCE((s.config->>'owner_only')::boolean, false) AS owner_only, p.policy
+    `SELECT s.id, s.incarnation, s.archived, COALESCE((s.config->>'owner_only')::boolean, false) AS owner_only, p.policy, p.epoch
        FROM sources s
        LEFT JOIN shared_skill_policies p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
        WHERE s.id=$1 LIMIT 1`,
@@ -318,6 +319,7 @@ export async function enablePersonalSource(
       },
     );
   }
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
 
   const client = openSkillBrain(opts);
   try {
@@ -399,30 +401,29 @@ export async function disablePersonalSource(
 ) {
   const env = opts.env ?? process.env;
   const home = resolverHome(env);
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
   const sourceId = resolvedPersonalSourceId(opts.source, env);
-  writeSkillFollowConfig(home, { enabled: false });
-  let hostPolicyRevoked = false;
-  if (opts.revokeSource) {
-    const client = openSkillBrain(opts);
-    try {
-      if (client.mode === 'local_host') {
-        const engine = await client.localEngine();
-        const [src] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
-        if (src) {
-          const [pol] = await engine.executeRaw<{ epoch: string }>(
-            'SELECT epoch FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
-            [sourceId, src.incarnation],
-          );
-          const ctx = await client.localContext(sourceId);
-          await setSharedSkillPolicy(ctx, sourceId, { version: 1, enabled: false, allow_follow: false, classes: ['prose'], audiences: ['readers'], requirements: [] }, pol?.epoch ?? null);
-          hostPolicyRevoked = true;
-        }
-      }
-    } finally {
-      await client.close();
+  const client = opts.revokeSource ? openSkillBrain(opts) : null;
+  try {
+    const src = client?.mode === 'local_host' ? await readLocalPersonalSourceRow(await client.localEngine(), sourceId) : null;
+    if (src && !src.archived && !src.owner_only) {
+      throw opError(
+        'skill_personal_source_unavailable',
+        `Source "${sourceId}" is not an owner-only personal skills source. Nothing was changed.`,
+        'Choose a dedicated personal skills source or disable follow on this machine without revoking the host policy.',
+      );
     }
+    writeSkillFollowConfig(home, { enabled: false });
+    let hostPolicyRevoked = false;
+    if (client && src && !src.archived) {
+      const ctx = await client.localContext(sourceId);
+      await setSharedSkillPolicy(ctx, sourceId, { version: 1, enabled: false, allow_follow: false, classes: ['prose'], audiences: ['readers'], requirements: [] }, src.epoch ?? null);
+      hostPolicyRevoked = true;
+    }
+    return { enabled: false, source_id: sourceId, host_policy_revoked: hostPolicyRevoked };
+  } finally {
+    await client?.close();
   }
-  return { enabled: false, source_id: sourceId, host_policy_revoked: hostPolicyRevoked };
 }
 
 async function assertSafeFollowDir(
@@ -502,6 +503,7 @@ export async function enrollFollowDir(
       },
     );
   }
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
 
   const client = openSkillBrain(opts);
   try {
@@ -614,6 +616,7 @@ export async function leaveFollowDir(
 ) {
   const env = opts.env ?? process.env;
   const home = resolverHome(env);
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
   const state = readFollowState(env);
   if (!state) {
     writeSkillFollowConfig(home, { enabled: false });

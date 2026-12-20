@@ -32,10 +32,18 @@ import { loadConfigSnapshot } from '../config-snapshot.ts';
 import { readDecideConfig } from '../ai/decide/config.ts';
 import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { isEngineDegraded } from '../degraded-marker.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
-import { tryAcquireDbLock } from '../db-lock.ts';
+import { LockStolenError, LockUnavailableError, withRefreshingLock } from '../db-lock.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import type { ArchiveMaintenanceOutcome } from '../transcripts/archive-maintenance.ts';
+import {
+  EPISODES_STEP_NAME,
+  episodesStepStatus,
+  runScheduledEpisodesTick,
+  type EpisodesScheduleTickResult,
+  type EpisodesService,
+} from '../episodes/schedule.ts';
 
 export const MAINTENANCE_LAST_RUN_KEY = 'maintenance.last_run';
 export const MAINTENANCE_AUTO_KEY = 'maintenance.auto';
@@ -164,11 +172,13 @@ export interface UpkeepOutcome {
   message: string;
   fix?: Action;
   record?: UpkeepRecord;
+  episodes?: EpisodesScheduleTickResult;
 }
 
 export interface UpkeepOpts {
   runner: string;
   now?: () => Date;
+  wallNow?: () => number;
   /** Wall-clock budget for the whole run; an unfinished round resumes on the next run. */
   budgetMs?: number;
   signal?: AbortSignal;
@@ -179,6 +189,8 @@ export interface UpkeepOpts {
   capacityPaused?: (engine: BrainEngine) => Promise<{ command: string; config_key: string } | null>;
   cycle?: typeof runCycle;
   archive?: (engine: BrainEngine, opts: { runner: string; now: Date }) => Promise<ArchiveMaintenanceOutcome>;
+  episodes?: EpisodesService;
+  episodesDueHint?: boolean;
 }
 
 const RUNNER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -255,7 +267,15 @@ async function preflight(engine: BrainEngine, opts: UpkeepOpts, now: Date): Prom
     return skip('engine_degraded', 'The brain database is unreachable right now (degraded engine), so upkeep skipped this run.',
       { consent: [], actor: 'agent', requires_exclusive: false, why: 'Upkeep waits for the database to come back; doctor names the connection problem.', verify: { argv: ['gbrain', 'doctor', '--json'] } });
   }
-  if (await hasPendingMigrations(engine)) {
+  let migrationsPending = false;
+  try {
+    migrationsPending = await hasPendingMigrations(engine);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return skip('engine_degraded', 'The brain database could not be probed for schema version right now, so upkeep skipped this run.',
+      { consent: [], actor: 'agent', requires_exclusive: false, why: 'Upkeep waits for the database to answer cleanly; doctor names the connection problem.', verify: { argv: ['gbrain', 'doctor', '--json'] } });
+  }
+  if (migrationsPending) {
     return skip('migrations_pending', 'Schema migrations are pending on this brain, so upkeep skipped this run.',
       { argv: ['gbrain', 'apply-migrations', '--yes'], consent: [], actor: 'agent', requires_exclusive: true,
         why: 'Applies the pending schema migrations (the same ones every command applies on connect); upkeep runs on its next turn.', verify: STATUS_VERIFY });
@@ -301,22 +321,32 @@ function backedOff(failures: UpkeepFailure[], step: string, scope: string, now: 
   return !!entry && entry.count >= UPKEEP_BACKOFF_FAILURES && now.getTime() - Date.parse(entry.last_at) < UPKEEP_BACKOFF_MS;
 }
 
-/** One embed step at a time per brain, so overlapping runs cannot each spend the remaining daily cap. */
+/** One embed step at a time per brain (auto-refreshed lease), so overlapping or >60m runs cannot share the daily cap. */
 async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
-  const lock = await tryAcquireDbLock(engine, MAINTENANCE_EMBED_LOCK_ID, 60);
-  if (!lock) {
-    return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_running' },
-      embed: { spent_today_usd: await readEmbedSpentToday(engine, now), cap_usd: await readEmbedDailyCapUsd(engine) } };
-  }
   try {
-    return await embedWithinDailyCap(engine, now, signal);
-  } finally {
-    await lock.release();
+    return await withRefreshingLock(engine, MAINTENANCE_EMBED_LOCK_ID, async (lockSignal) => {
+      const merged = anyAbortSignal(signal ? [lockSignal, signal] : [lockSignal]);
+      try {
+        return await embedWithinDailyCap(engine, now, merged.signal, lockSignal);
+      } finally {
+        merged.dispose();
+      }
+    }, { ttlMinutes: 60 });
+  } catch (error) {
+    if (error instanceof LockUnavailableError) {
+      return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_running' },
+        embed: { spent_today_usd: await readEmbedSpentToday(engine, now), cap_usd: await readEmbedDailyCapUsd(engine) } };
+    }
+    if (error instanceof LockStolenError) {
+      return { step: { name: 'embed', scope: 'global', status: 'warn', code: 'lock_stolen' },
+        embed: { spent_today_usd: await readEmbedSpentToday(engine, now), cap_usd: await readEmbedDailyCapUsd(engine) } };
+    }
+    throw error;
   }
 }
 
-/** Reserves the rest of the day's cap in the ledger before any spend and settles it to the actual spend afterwards, so a run killed mid-step cannot spend the cap again. */
-async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
+/** Reserves each provider call's worst-case cost in the daily ledger before dispatch and settles it to actual spend afterwards, so a crash mid-step never bypasses the daily cap or locks out the rest of the UTC day. */
+async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined, lockSignal?: AbortSignal): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
   const cap = await readEmbedDailyCapUsd(engine);
   const spentBefore = await readEmbedSpentToday(engine, now);
   const embed = (spent: number) => ({ spent_today_usd: Math.round(spent * 1e6) / 1e6, cap_usd: cap });
@@ -326,44 +356,113 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   }
   const remaining = cap - spentBefore;
   if (remaining <= 0) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'daily_cap_reached' }, embed: embed(spentBefore) };
-  const [{ embedCostCap }, { loadPricingOverrides }, { runEmbedCore }, { embedStaleFacts }] = await Promise.all([
-    import('../embed-cost-cap.ts'), import('../budget/budget-tracker.ts'), import('../../commands/embed.ts'), import('../embed-facts.ts')]);
-  const costCap = embedCostCap(remaining, 'user', await loadPricingOverrides(engine).catch(() => undefined))!;
-  await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: utcDay(now), usd: cap }));
+  const [{ embedCostCap }, { BudgetExhausted, loadPricingOverrides }, { priceChatUsage, reservationCostUsd, usageCostUsd }, { withAIInvocationGuard }, { runEmbedCore }, { embedStaleFacts }] = await Promise.all([
+    import('../embed-cost-cap.ts'), import('../budget/budget-tracker.ts'), import('../budget/reservation-cost.ts'),
+    import('../ai/invocation-guard.ts'), import('../../commands/embed.ts'), import('../embed-facts.ts')]);
+  const pricingOverrides = await loadPricingOverrides(engine).catch(() => undefined);
+  const costCap = embedCostCap(remaining, 'user', pricingOverrides)!;
+  const day = utcDay(now);
   const combined = anyAbortSignal(signal ? [costCap.signal, signal] : [costCap.signal]);
   let spent = 0;
+  let settled = 0;
+  let inflight = 0;
+  let guardCapHit = false;
+  let stepClosed = false;
+  let writeQueue: Promise<void> = Promise.resolve();
+  const persistLedger = (requireWrite = false): Promise<void> => {
+    const runWrite = () => {
+      if (stepClosed || lockSignal?.aborted) {
+        return requireWrite ? Promise.reject(new Error('embed maintenance step closed')) : Promise.resolve();
+      }
+      return engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight }));
+    };
+    const write = writeQueue.then(runWrite, runWrite);
+    writeQueue = write.catch(() => {});
+    return write;
+  };
   let status: UpkeepStepStatus = 'ok';
   let code: string | undefined;
   try {
-    const result = await costCap.metered(() => runEmbedCore(engine, { stale: true, quiet: true, signal: combined.signal }));
-    if (result.failures > 0 && !result.lock_skipped) status = 'warn';
-    spent = costCap.spent();
-    if (!costCap.hit() && !combined.signal.aborted) {
-      for (const source of await engine.listAllSources()) {
-        const left = remaining - spent;
-        if (left <= 0 || combined.signal.aborted) break;
-        try {
-          const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxCostUsd: left, signal: combined.signal });
-          spent += facts.cost_usd;
-          if (facts.failures > 0) status = 'warn';
-        } catch (error) {
-          status = 'warn';
-          code ??= (error as { code?: string } | null)?.code ?? 'facts_embed_refused';
+    await withAIInvocationGuard(async (call) => {
+      if (stepClosed || lockSignal?.aborted) throw new Error('embed maintenance step closed');
+      const budgetKind = call.kind === 'embedding' || call.kind === 'multimodal' ? 'embed'
+        : call.kind === 'rerank' ? 'rerank' : call.kind === 'decide' ? 'decide' : 'chat';
+      const boundTokens = call.maxInputTokens ?? call.estimatedInputTokens;
+      const projected = boundTokens === undefined ? null
+        : reservationCostUsd(call.model, budgetKind, boundTokens, call.maxOutputTokens ?? 0, pricingOverrides);
+      if (projected === null) {
+        throw new BudgetExhausted(`embed model ${call.model} has no known price or token bound under the daily cap`, {
+          reason: 'no_pricing', spent: spentBefore + settled + inflight, cap, modelId: call.model, capSource: 'user',
+        });
+      }
+      if (settled + inflight + projected > remaining + 1e-9) {
+        guardCapHit = true;
+        throw new BudgetExhausted(`embed daily cap reached ($${cap.toFixed(2)})`, { reason: 'cost', spent: spentBefore + settled + inflight, cap, modelId: call.model, capSource: 'user' });
+      }
+      inflight += projected;
+      try {
+        await persistLedger(true);
+        if (stepClosed || lockSignal?.aborted) throw new Error('embed maintenance step closed');
+      } catch (err) {
+        inflight = Math.max(0, inflight - projected);
+        throw err;
+      }
+      let callSettled = false;
+      return {
+        settle: async (usage) => {
+          if (callSettled) return;
+          callSettled = true;
+          const actual = usage === null ? projected
+            : usage.inputTokens === 0 && usage.outputTokens === 0 && !usage.cacheReadTokens && !usage.cacheWriteTokens ? 0
+            : budgetKind === 'chat'
+              ? (priceChatUsage({ modelId: call.model, uncachedInputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+                  cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens,
+                  cacheWrite5mTokens: usage.cacheWrite5mTokens, cacheWrite1hTokens: usage.cacheWrite1hTokens, overrides: pricingOverrides }) ?? projected)
+              : (usageCostUsd(call.model, usage.inputTokens, usage.outputTokens, budgetKind, pricingOverrides) ?? projected);
+          inflight = Math.max(0, inflight - projected);
+          settled += actual;
+          if (!stepClosed && !lockSignal?.aborted) await persistLedger().catch(() => {});
+        },
+      };
+    }, async () => {
+      const result = await costCap.metered(() => runEmbedCore(engine, { stale: true, quiet: true, signal: combined.signal }));
+      if (result.failures > 0 && !result.lock_skipped) status = 'warn';
+      spent = Math.max(costCap.spent(), settled);
+      if (!costCap.hit() && !guardCapHit && !combined.signal.aborted) {
+        for (const source of await engine.listAllSources()) {
+          const left = remaining - Math.max(spent, settled) - inflight;
+          if (left <= 0 || guardCapHit || combined.signal.aborted) break;
+          const hitBefore = guardCapHit;
+          try {
+            const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxCostUsd: left, signal: combined.signal });
+            spent += facts.cost_usd;
+            if (facts.failures > 0 && !(guardCapHit && !hitBefore)) status = 'warn';
+          } catch (error) {
+            if (!(guardCapHit && !hitBefore)) {
+              status = 'warn';
+              code ??= (error as { code?: string } | null)?.code ?? 'facts_embed_refused';
+            }
+          }
+          if (guardCapHit) break;
         }
       }
-    }
+    }, { inherit: true });
   } catch (error) {
-    spent = Math.max(spent, costCap.spent());
-    if (!costCap.hit() && !combined.signal.aborted) {
+    spent = Math.max(spent, costCap.spent(), settled);
+    if (!costCap.hit() && !guardCapHit && !combined.signal.aborted) {
       status = 'fail';
       code = (error as { code?: string } | null)?.code ?? 'embed_failed';
     }
   } finally {
+    stepClosed = true;
     combined.dispose();
+    await writeQueue;
   }
-  const total = spentBefore + spent;
-  await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: utcDay(now), usd: total }));
-  const reason = costCap.hit() ? 'daily_cap_reached' : undefined;
+  const total = spentBefore + Math.max(spent, settled) + inflight;
+  if (!lockSignal?.aborted) {
+    await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: total }));
+  }
+  const reason = costCap.hit() || guardCapHit ? 'daily_cap_reached' : undefined;
   return { step: { name: 'embed', scope: 'global', status, ...(code ? { code } : {}), ...(reason ? { reason } : {}) }, embed: embed(total) };
 }
 
@@ -386,8 +485,40 @@ async function checkpointStep(engine: BrainEngine): Promise<UpkeepStep> {
  * skip with its code and fix, a failed step is recorded with its own code and
  * the run moves on to the next item.
  */
+async function runEpisodesOnlyPass(
+  engine: BrainEngine,
+  opts: UpkeepOpts,
+  now: Date,
+  wallNow: () => number,
+  prior: UpkeepRecord,
+): Promise<UpkeepOutcome> {
+  const tick = await runScheduledEpisodesTick(engine, {
+    now,
+    wallNow,
+    budgetMs: opts.budgetMs,
+    signal: opts.signal,
+    dueHint: opts.episodesDueHint,
+    service: opts.episodes,
+  });
+  if (!tick.due) {
+    return { status: 'not_due', exit: 0, message: `Upkeep already ran at ${prior.at}; next due at ${prior.next_due_at}.`, record: prior };
+  }
+  if (!tick.ran) {
+    return { status: 'skipped', exit: 0, code: tick.code, message: `Episodes sync skipped (${tick.code}).`, episodes: tick };
+  }
+  const step = episodesStepStatus(tick);
+  return {
+    status: 'ran',
+    exit: 0,
+    ...(step.status === 'warn' && step.code ? { code: step.code } : {}),
+    message: `Episodes sync ran (${tick.code}${tick.more ? '; more slices remain' : ''}).`,
+    episodes: tick,
+  };
+}
+
 export async function runUnattendedMaintenance(engine: BrainEngine, opts: UpkeepOpts): Promise<UpkeepOutcome> {
   const now = (opts.now ?? (() => new Date()))();
+  const wallNow = opts.wallNow ?? Date.now;
   try {
     const refused = await preflight(engine, opts, now);
     const prior = await readUpkeepRecord(engine);
@@ -396,15 +527,19 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       return refused;
     }
     const budgeted = opts.budgetMs !== undefined;
+    const retryOnly = !upkeepDue(prior, now);
+    const mayRetryParked = (prior?.parked?.length ?? 0) > 0 && (!budgeted || !!opts.retryParked);
+    if (retryOnly && !mayRetryParked) {
+      return await runEpisodesOnlyPass(engine, opts, now, wallNow, prior!);
+    }
     const sources = (await engine.listAllSources()).sort((a, b) => a.id.localeCompare(b.id));
     const archiveOn = (await resolveArchiveEnabled(engine).catch(() => null))?.enabled === true
       || (await (await import('../transcripts/archive.ts')).archiveRescopeSkipped(engine).catch(() => null))?.code === 'archive_rescope_pending';
     const keys = ['global', ...sources.map((source) => `source:${source.id}`), ...(archiveOn ? [ARCHIVE_ITEM_KEY] : [])];
     const parked = (prior?.parked ?? []).filter((p) => keys.includes(p.key)).map((p) => ({ ...p }));
-    const retryOnly = !upkeepDue(prior, now);
     const retrying = !budgeted || opts.retryParked || (!retryOnly && !prior?.cursor) ? parked.map((p) => p.key) : [];
     if (retryOnly && retrying.length === 0) {
-      return { status: 'not_due', exit: 0, message: `Upkeep already ran at ${prior!.at}; next due at ${prior!.next_due_at}.`, record: prior! };
+      return await runEpisodesOnlyPass(engine, opts, now, wallNow, prior!);
     }
     const plan = unattendedPlan(opts.providers ?? await readSafePhaseProviders(engine));
     const round = prior?.cursor ?? (retryOnly
@@ -420,12 +555,12 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       ...sources.map((source) => ({ key: `source:${source.id}`, sourceId: source.id, phases: plan.source })),
       ...(archiveOn ? [{ key: ARCHIVE_ITEM_KEY, phases: [], archive: true as const }] : []),
     ].filter((item) => !done.includes(item.key));
-    const deadline = budgeted ? Date.now() + opts.budgetMs! : Infinity;
+    const deadline = budgeted ? wallNow() + opts.budgetMs! : Infinity;
     const steps: UpkeepStep[] = [];
     const cycled = new Set<string>();
     let lockBusy = false;
     for (const item of items) {
-      if (Date.now() >= deadline || opts.signal?.aborted) break;
+      if (wallNow() >= deadline || opts.signal?.aborted) break;
       const scope = item.sourceId ?? 'global';
       if (budgeted && !retry.has(item.key) && parked.some((p) => p.key === item.key)) {
         steps.push({ name: 'cycle', scope, status: 'skipped', reason: 'parked' });
@@ -461,7 +596,7 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       for (const phase of item.phases) if (!phases.includes(phase)) steps.push({ name: phase, scope, status: 'skipped', reason: 'backed_off' });
       const source = item.sourceId ? sources.find((s) => s.id === item.sourceId) : undefined;
       const brainDir = source ? await brainDirFor(engine, source.id, source.local_path) : null;
-      const budget = Number.isFinite(deadline) ? AbortSignal.timeout(Math.max(1, deadline - Date.now())) : undefined;
+      const budget = Number.isFinite(deadline) ? AbortSignal.timeout(Math.max(1, deadline - wallNow())) : undefined;
       const signals = [opts.signal, budget].filter((s): s is AbortSignal => s !== undefined);
       const combined = signals.length ? anyAbortSignal(signals) : null;
       const cycleOpts: CycleOpts = {
@@ -498,11 +633,11 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
     const finished = items.every((item) => done.includes(item.key));
     let embed: UpkeepRecord['embed'];
     if (finished && plan.embedding && !opts.signal?.aborted) {
-      if (Date.now() >= deadline) {
+      if (wallNow() >= deadline) {
         steps.push({ name: 'embed', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
       } else {
         const budget = Number.isFinite(deadline)
-          ? anyAbortSignal([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(Math.max(1, deadline - Date.now()))]) : null;
+          ? anyAbortSignal([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(Math.max(1, deadline - wallNow()))]) : null;
         try {
           const result = await runEmbedStep(engine, now, budget?.signal ?? opts.signal);
           steps.push(result.step);
@@ -512,7 +647,41 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
         }
       }
     }
+    let episodesTick: EpisodesScheduleTickResult | undefined;
+    if (finished && !opts.signal?.aborted && wallNow() < deadline) {
+      const tick = await runScheduledEpisodesTick(engine, {
+        now,
+        wallNow,
+        outerDeadlineMs: deadline,
+        signal: opts.signal,
+        service: opts.episodes,
+      });
+      if (tick.due) {
+        episodesTick = tick;
+        steps.push({ name: EPISODES_STEP_NAME, scope: 'global', ...episodesStepStatus(tick) });
+      }
+    }
     if (finished && engine.kind === 'pglite' && !opts.signal?.aborted) steps.push(await checkpointStep(engine));
+    if (finished && !opts.signal?.aborted) {
+      const { isPostgresChunkFtsEngine } = await import('../search/chunk-fts-config.ts');
+      if (isPostgresChunkFtsEngine(engine)) {
+        try {
+          const cfState = await engine.getConfig('search.chunk_fts_state');
+          if (cfState === 'pending' || cfState === 'building' || cfState === 'indexing') {
+            const remaining = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 30_000;
+            if (remaining < 1_000) {
+              steps.push({ name: 'chunk_fts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
+            } else {
+              const { buildChunkFtsProjection } = await import('../postgres-engine/chunk-fts-builder.ts');
+              const res = await buildChunkFtsProjection(engine, { budgetMs: Math.min(30_000, remaining), signal: opts.signal });
+              steps.push({ name: 'chunk_fts', scope: 'global', status: res.status === 'ready' ? 'ok' : 'skipped', ...(res.reason ? { reason: res.reason } : {}) });
+            }
+          }
+        } catch (error) {
+          steps.push({ name: 'chunk_fts', scope: 'global', status: 'warn', code: (error as { code?: string } | null)?.code ?? 'chunk_fts_build_failed' });
+        }
+      }
+    }
     const failed = steps.filter((step) => step.status === 'fail');
     const planned = new Map<string, string[]>([
       ...sources.map((source): [string, string[]] => [source.id, [...plan.source, 'cycle']]),
@@ -552,6 +721,7 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
         ? `Upkeep ran ${steps.length} step(s); ${failed.length} failed, first ${first.name} (${first.scope}) with ${first.code}.`
         : `Upkeep ran ${steps.length} step(s)${finished ? '' : '; the round continues on the next run'}.`,
       record,
+      ...(episodesTick ? { episodes: episodesTick } : {}),
     };
   } catch (error) {
     const code = (error as { code?: string } | null)?.code ?? 'maintenance_failed';

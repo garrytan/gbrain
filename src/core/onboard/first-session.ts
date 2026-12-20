@@ -17,8 +17,10 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { noteRequestConfigWrite, withLiveConfigReads } from '../config-snapshot.ts';
 import type { Estimate } from './propose-estimate.ts';
 import { readInstallReceipt, type InstallReceipt } from './setup-history.ts';
+import { recordWeek1OnboardingStopped, syncWeek1ReceiptMetadata } from './week1-discovery.ts';
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { localFederatedSourceIds } from '../source-resolver.ts';
@@ -120,16 +122,22 @@ export async function readFirstSessionRecord(engine: BrainEngine, installId: str
  */
 async function updateRecord<T>(engine: BrainEngine, installId: string, change: (r: FirstSessionRecord) => { next: FirstSessionRecord | null; result: T }): Promise<T | null> {
   for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
-    const raw = await engine.getConfig(FIRST_SESSION_KEY);
+    const raw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
     const current = parse(raw);
     const base = current && current.install_id === installId ? current : emptyRecord(installId);
     const { next, result } = change(structuredClone(base));
-    if (!next) return result;
+    if (!next) {
+      noteRequestConfigWrite(engine, FIRST_SESSION_KEY, raw ?? null);
+      return result;
+    }
     const text = JSON.stringify(next);
     const rows = raw === null || raw === undefined
       ? await engine.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key', [FIRST_SESSION_KEY, text])
       : await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2 AND value = $3 RETURNING key', [text, FIRST_SESSION_KEY, raw]);
-    if (rows.length) return result;
+    if (rows.length) {
+      noteRequestConfigWrite(engine, FIRST_SESSION_KEY, text);
+      return result;
+    }
   }
   return null;
 }
@@ -140,18 +148,39 @@ const windowEnd = (r: InstallReceipt) => new Date(Date.parse(r.created_at) + FIR
  * Personal and proven by the conversation archive's own test (two enabled members make it shared), and not declared to
  * serve several people (access.serves); unknown reads as not personal.
  */
-async function personalBrain(engine: BrainEngine): Promise<boolean> {
+async function brainAudienceState(engine: BrainEngine): Promise<'personal' | 'shared' | 'unproven'> {
   const [{ resolvePrivacy }, { brainServes }] = await Promise.all([import('../transcripts/archive.ts'), import('../access/serves.ts')]);
-  if ((await brainServes(engine)).serves === 'several') return false;
+  if ((await brainServes(engine)).serves === 'several') return 'shared';
   const p = await resolvePrivacy(engine);
-  return !p.shared && !p.unproven;
+  if (p.shared) return 'shared';
+  return p.unproven ? 'unproven' : 'personal';
 }
 
 /**
  * Whether the suggestion is armed, and why not when it is off. `lane` is the binding asking (the serve's hook lane);
  * a status read with no lane (CLI, doctor, the MCP status op) describes the brain.
  */
-export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: FirstSessionLane; now?: Date } = {}): Promise<FirstSessionStatus> {
+const SHARED_RECEIPT_REASONS: ReadonlySet<string> = new Set(['shared_brain', 'team_brain', 'member_bound']);
+
+async function quickDbAudience(engine: BrainEngine): Promise<'shared' | 'personal' | null> {
+  let servesKnown = false;
+  try {
+    const { brainServes } = await import('../access/serves.ts');
+    const sv = await brainServes(engine);
+    servesKnown = true;
+    if (sv.serves === 'several' || sv.enabled_members.length >= 2) return 'shared';
+  } catch { /* isolate brainServes failure from brain.audience read */ }
+  const raw = (await engine.getConfig('brain.audience'))?.trim().toLowerCase();
+  if (raw === 'shared') return 'shared';
+  if (raw === 'personal' && servesKnown) {
+    const { BRAIN_AUDIENCE_ORIGIN_KEY } = await import('../facts/writeback-audience.ts');
+    const origin = (await engine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY))?.trim().toLowerCase();
+    if (origin !== 'auto') return 'personal';
+  }
+  return null;
+}
+
+export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: FirstSessionLane; now?: Date; local?: boolean } = {}): Promise<FirstSessionStatus> {
   const now = opts.now ?? new Date();
   const receipt = await readInstallReceipt(engine);
   const rec = receipt ? await readFirstSessionRecord(engine, receipt.install_id) : parse(await engine.getConfig(FIRST_SESSION_KEY));
@@ -161,11 +190,35 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
     stopped: rec?.stopped ?? null, off: FIRST_SESSION_OFF,
   };
   const off = (reason: FirstSessionReason, detail?: string): FirstSessionStatus => ({ ...base, state: 'off', reason, why: `The first-session suggestion is off: ${WHY[reason]}${detail ? ` (${detail})` : ''}.` });
-  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') return off('not_new_install', receipt?.reason);
+  const canMirrorLocal = opts.local !== false && (!opts.lane || opts.lane === 'owner');
+  if (canMirrorLocal && receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && SHARED_RECEIPT_REASONS.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
+  if (canMirrorLocal && rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
+  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') {
+    if (canMirrorLocal) {
+      try {
+        const quick = await quickDbAudience(engine);
+        if (quick) syncWeek1ReceiptMetadata({ audience: quick });
+      } catch { /* ignore */ }
+    }
+    return off('not_new_install', receipt?.reason);
+  }
   if (rec?.stopped) return off('stopped', `by ${rec.stopped.by} at ${rec.stopped.at}`);
-  if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) return off('not_personal', receipt.reason);
+  if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) {
+    if (canMirrorLocal && !SHARED_RECEIPT_REASONS.has(receipt.reason)) {
+      try {
+        const quick = await quickDbAudience(engine);
+        if (quick) syncWeek1ReceiptMetadata({ audience: quick });
+      } catch { /* ignore */ }
+    }
+    return off('not_personal', receipt.reason);
+  }
   if (opts.lane && opts.lane !== 'owner') return off('not_personal', `${opts.lane} binding`);
-  if (!await personalBrain(engine)) return off('not_personal', 'brain audience');
+  const audience = await brainAudienceState(engine);
+  if (audience !== 'personal') {
+    if (canMirrorLocal && audience === 'shared') syncWeek1ReceiptMetadata({ audience: 'shared' });
+    return off('not_personal', 'brain audience');
+  }
+  if (canMirrorLocal) syncWeek1ReceiptMetadata({ audience: 'personal' });
   if (now.getTime() > windowEnd(receipt).getTime()) return off('window_expired');
   if ((rec?.delivered.length ?? 0) >= FIRST_SESSION_MAX_SESSIONS) return off('sessions_exhausted');
   return { ...base, state: 'armed', why: `The first-session suggestion is armed: shown in ${base.delivered_sessions} of ${FIRST_SESSION_MAX_SESSIONS} sessions so far, until ${base.window_ends_at}.` };
@@ -224,16 +277,19 @@ export async function acknowledgeFirstSession(engine: BrainEngine, opts: { token
  * Turn the suggestion off for this install, then read the stored record back: `verified` is true only when the
  * stored state says stopped, so the agent can say it stopped only after the store agrees.
  */
-export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedBy; now?: Date }): Promise<{ stopped: boolean; verified: boolean; already: boolean; status: FirstSessionStatus }> {
+export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedBy; now?: Date; local?: boolean }): Promise<{ stopped: boolean; verified: boolean; already: boolean; status: FirstSessionStatus }> {
   const receipt = await readInstallReceipt(engine);
   const installId = receipt?.install_id ?? parse(await engine.getConfig(FIRST_SESSION_KEY))?.install_id ?? 'no-install-receipt';
   const at = (opts.now ?? new Date()).toISOString();
   const already = await updateRecord<boolean>(engine, installId, (r) => r.stopped
     ? { next: null, result: true }
     : { next: { ...r, reservations: [], stopped: { at, by: opts.by } }, result: false });
-  const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
+  const storedRaw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
+  noteRequestConfigWrite(engine, FIRST_SESSION_KEY, storedRaw ?? null);
+  const stored = parse(storedRaw);
   const verified = !!stored?.stopped && stored.install_id === installId;
-  return { stopped: verified, verified, already: already === true, status: await firstSessionStatus(engine, { now: opts.now }) };
+  if (verified && opts.local !== false) recordWeek1OnboardingStopped({ at: stored?.stopped?.at ?? at });
+  return { stopped: verified, verified, already: already === true, status: await firstSessionStatus(engine, { now: opts.now, local: opts.local }) };
 }
 
 /** The install the record belongs to: the receipt's, else the stored record's (an older brain), else a placeholder. */
@@ -261,7 +317,9 @@ export async function decideProposal(engine: BrainEngine, opts: { signal: string
     const state: ProposalState = { decision: opts.decision, at, by: opts.by, ...(opts.decision === 'accepted' ? { estimate: opts.estimate ?? null, items: opts.items ?? [] } : {}) };
     return { next: { ...r, proposals: { ...(r.proposals ?? {}), [opts.signal]: state } }, result: false };
   });
-  const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
+  const storedRaw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
+  noteRequestConfigWrite(engine, FIRST_SESSION_KEY, storedRaw ?? null);
+  const stored = parse(storedRaw);
   const state = stored?.install_id === installId ? stored.proposals?.[opts.signal] ?? null : null;
   return { signal: opts.signal, decision: opts.decision, verified: already !== null && state?.decision === opts.decision, already: already === true, state };
 }

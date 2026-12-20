@@ -44,6 +44,10 @@
       "access_tokens.access_tokens_source_grant_check": "c CHECK ((source_grant = ANY (ARRAY['default'::text, 'scalar'::text, 'federated'::text, 'none'::text])))",
       "access_tokens.access_tokens_token_hash_key": "u UNIQUE (token_hash)",
       "access_tokens.trust_generation_update": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
+      "action_intents.action_intents_owner_id_op_id_key": "u UNIQUE (owner_id, op_id)",
+      "action_intents.action_intents_owner_id_task_id_fkey": "f FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE",
+      "action_intents.action_intents_pkey": "p PRIMARY KEY (owner_id, intent_id)",
+      "action_intents.action_intents_state_check": "c CHECK ((state = ANY (ARRAY['proposed'::text, 'approved'::text, 'claiming'::text, 'confirmed'::text, 'failed'::text, 'uncertain_reconciling'::text, 'invalidated'::text, 'expired'::text, 'cancelled'::text])))",
       "belief_commit_marks.belief_commit_marks_pkey": "p PRIMARY KEY (publication_id)",
       "belief_events.belief_events_event_key_key": "u UNIQUE (event_key)",
       "belief_events.belief_events_origin_check": "c CHECK ((origin = ANY (ARRAY['live'::text, 'unmanaged'::text, 'baseline'::text, 'backfill'::text, 'reconcile'::text])))",
@@ -68,6 +72,8 @@
       "chronicle_page_state.chronicle_page_state_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "chronicle_page_state.chronicle_page_state_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'skipped'::text, 'extracted'::text, 'failed'::text])))",
       "chronicle_page_state.chronicle_page_state_trigger_check": "c CHECK ((trigger = ANY (ARRAY['auto'::text, 'backfill'::text])))",
+      "chunk_fts.chunk_fts_chunk_id_fkey": "f FOREIGN KEY (chunk_id) REFERENCES content_chunks(id) ON DELETE CASCADE",
+      "chunk_fts.chunk_fts_pkey": "p PRIMARY KEY (chunk_id)",
       "code_edges_chunk.code_edges_chunk_from_chunk_id_fkey": "f FOREIGN KEY (from_chunk_id) REFERENCES content_chunks(id) ON DELETE CASCADE",
       "code_edges_chunk.code_edges_chunk_pkey": "p PRIMARY KEY (id)",
       "code_edges_chunk.code_edges_chunk_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
@@ -87,6 +93,9 @@
       "context_volunteer_events.context_volunteer_events_pkey": "p PRIMARY KEY (id)",
       "conversation_parser_llm_cache.conversation_parser_llm_cache_call_shape_check": "c CHECK ((call_shape = ANY (ARRAY['polish'::text, 'fallback'::text])))",
       "conversation_parser_llm_cache.conversation_parser_llm_cache_pkey": "p PRIMARY KEY (content_sha256, model_id, call_shape)",
+      "conversation_publication_clock.conversation_publication_clock_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
+      "conversation_publication_clock.conversation_publication_clock_pkey": "p PRIMARY KEY (page_id)",
+      "conversation_publication_clock.conversation_publication_clock_seq_check": "c CHECK ((seq > 0))",
       "core_edit_notices.core_edit_notices_pkey": "p PRIMARY KEY (id)",
       "decide_calibrations.decide_calibrations_pkey": "p PRIMARY KEY (id)",
       "decide_proposals.decide_proposals_pkey": "p PRIMARY KEY (id)",
@@ -128,6 +137,18 @@
       "entity_identity_reviews.entity_identity_reviews_origin_check": "c CHECK ((origin = ANY (ARRAY['database'::text, 'git'::text])))",
       "entity_identity_reviews.entity_identity_reviews_pkey": "p PRIMARY KEY (decision_id)",
       "entity_identity_reviews.entity_identity_reviews_verdict_check": "c CHECK ((verdict = ANY (ARRAY['same'::text, 'different'::text])))",
+      "episode_enrollments.episode_enrollments_epoch_key": "u UNIQUE (epoch)",
+      "episode_enrollments.episode_enrollments_mode_check": "c CHECK ((mode = ANY (ARRAY['enabled'::text, 'disabled'::text, 'revoked'::text])))",
+      "episode_enrollments.episode_enrollments_pkey": "p PRIMARY KEY (source_incarnation)",
+      "episode_enrollments.episode_enrollments_source_incarnation_fkey": "f FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE RESTRICT",
+      "episode_evidence.episode_evidence_epoch_fkey": "f FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE",
+      "episode_evidence.episode_evidence_pkey": "p PRIMARY KEY (epoch, event_id, variant_hash)",
+      "episode_replay_seals.episode_replay_seals_epoch_fkey": "f FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE",
+      "episode_replay_seals.episode_replay_seals_pkey": "p PRIMARY KEY (epoch, locator)",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_check": "c CHECK ((expires_at > claimed_at))",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_operation_check": "c CHECK ((operation = ANY (ARRAY['remove'::text, 'purge'::text, 'expired_purge'::text])))",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_pkey": "p PRIMARY KEY (source_incarnation)",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_source_incarnation_fkey": "f FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
       "eval_candidates.eval_candidates_detail_check": "c CHECK (((detail IS NULL) OR (detail = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))))",
       "eval_candidates.eval_candidates_detail_resolved_check": "c CHECK (((detail_resolved IS NULL) OR (detail_resolved = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))))",
       "eval_candidates.eval_candidates_pkey": "p PRIMARY KEY (id)",
@@ -347,8 +368,9 @@
       "page_embedding_budget.page_embedding_budget_spent_usd_check": "c CHECK ((spent_usd >= (0)::double precision))",
       "page_embedding_budget.page_embedding_budget_state_check": "c CHECK ((state = ANY (ARRAY['open'::text, 'held'::text, 'capped'::text])))",
       "page_embedding_budget.page_embedding_budget_unpriced_calls_check": "c CHECK ((unpriced_calls >= 0))",
+      "page_extraction_state.page_extraction_state_outcome_check": "c CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text, 'covered_populated'::text, 'covered_empty'::text, 'partial_truncated'::text, 'skipped_policy'::text, 'budget_exhausted'::text, 'ambiguous_held'::text]))))",
       "page_extraction_state.page_extraction_state_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
-      "page_extraction_state.page_extraction_state_pipeline_check": "c CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text])))",
+      "page_extraction_state.page_extraction_state_pipeline_check": "c CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text, 'embeddings'::text, 'links'::text, 'remote_mention_links'::text, 'synopsis'::text, 'dream_summary'::text])))",
       "page_extraction_state.page_extraction_state_pkey": "p PRIMARY KEY (page_id, pipeline)",
       "page_extraction_state.page_extraction_state_watermark_bytes_check": "c CHECK ((watermark_bytes >= 0))",
       "page_facts_reconcile.page_facts_reconcile_outcome_check": "c CHECK ((outcome = ANY (ARRAY['complete'::text, 'deferred'::text, 'invalid'::text, 'cancelled'::text])))",
@@ -602,6 +624,10 @@
       "takes.takes_trust_tier_check": "c CHECK ((trust_tier = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text])))",
       "takes.takes_weight_check": "c CHECK (((weight >= (0)::double precision) AND (weight <= (1)::double precision)))",
       "takes.trust_generation_update": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
+      "task_corrections.task_corrections_owner_id_task_id_fkey": "f FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE",
+      "task_corrections.task_corrections_pkey": "p PRIMARY KEY (owner_id, task_id, correction_seq)",
+      "tasks.tasks_pkey": "p PRIMARY KEY (owner_id, task_id)",
+      "tasks.tasks_status_check": "c CHECK ((status = ANY (ARRAY['active'::text, 'completed'::text, 'cancelled'::text])))",
       "think_ab_results.think_ab_results_pkey": "p PRIMARY KEY (id)",
       "think_ab_results.think_ab_results_preferred_check": "c CHECK ((preferred = ANY (ARRAY['baseline'::text, 'with_calibration'::text, 'neither'::text, 'tie'::text])))",
       "think_ab_results.think_ab_results_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
@@ -661,6 +687,7 @@
       "write_gate_receipts.write_gate_receipts_verdict_check": "c CHECK ((verdict = ANY (ARRAY['flag'::text, 'quarantine'::text])))"
     },
     "extensions": [
+      "btree_gin",
       "pg_trgm",
       "pgcrypto",
       "plpgsql",
@@ -691,6 +718,8 @@
       "gbrain_advance_page_revision()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=2a431195dc4c4150e3428251d0dec0a685cdc2992525c1b4b54dff103d5d99c9",
       "gbrain_advance_tag_revision()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=810fecb358043c1c5490f7074955f3543a0af4c8e5b3cacb489232bfea6c980a",
       "gbrain_bump_trust_generation()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=eb43f514d9784dabdae32a80d97116a9a49f1eeb1dc7a67e832e714ed7fa0a14",
+      "gbrain_chunk_fts_sync_chunk()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=6f8b3fbf4fef54c6ab3bfdc1320878f7174055c66092d25d7e48a7742431096b",
+      "gbrain_chunk_fts_sync_page_routing()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=aa360cb74be1e8d0939007f659e36c3d48caf81c88187c07ed18ca28e565e045",
       "gbrain_clear_atom_page_state()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=08198894f9191d7b652d5523fe9dfbfd626a9128c982a4908fae2d09711a644b",
       "gbrain_concept_inputs_private(p_id integer)": "RETURNS boolean kind=f lang=sql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=f1bd55db7cff1a79fdea6013080166864784c80747e6f1d5478e2ddd68703e40",
       "gbrain_count_git_canonical_sources()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=c8d77fd08f3b8f8e04a9928428cc854a36b6c05979291d2835cd741c305be80b",
@@ -782,6 +811,9 @@
       "access_tokens": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "action_intents": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "belief_commit_marks": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -815,6 +847,9 @@
       "chronicle_page_state": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "chunk_fts": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "code_edges_chunk": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -834,6 +869,9 @@
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "conversation_parser_llm_cache": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "conversation_publication_clock": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "core_edit_notices": [
@@ -903,6 +941,18 @@
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "entity_identity_reviews": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "episode_enrollments": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "episode_evidence": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "episode_replay_seals": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "episode_source_cleanup_claims": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "eval_candidates": [
@@ -1313,6 +1363,12 @@
       "takes": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "task_corrections": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "tasks": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "think_ab_results": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1378,6 +1434,8 @@
       "access_rules_pkey": "CREATE UNIQUE INDEX access_rules_pkey ON public.access_rules USING btree (source_id, rule_id)",
       "access_tokens_pkey": "CREATE UNIQUE INDEX access_tokens_pkey ON public.access_tokens USING btree (id)",
       "access_tokens_token_hash_key": "CREATE UNIQUE INDEX access_tokens_token_hash_key ON public.access_tokens USING btree (token_hash)",
+      "action_intents_owner_id_op_id_key": "CREATE UNIQUE INDEX action_intents_owner_id_op_id_key ON public.action_intents USING btree (owner_id, op_id)",
+      "action_intents_pkey": "CREATE UNIQUE INDEX action_intents_pkey ON public.action_intents USING btree (owner_id, intent_id)",
       "belief_commit_marks_pkey": "CREATE UNIQUE INDEX belief_commit_marks_pkey ON public.belief_commit_marks USING btree (publication_id)",
       "belief_events_claim_fp": "CREATE INDEX belief_events_claim_fp ON public.belief_events USING btree (source_id, claim_fp) WHERE (claim_fp IS NOT NULL)",
       "belief_events_event_key_key": "CREATE UNIQUE INDEX belief_events_event_key_key ON public.belief_events USING btree (event_key)",
@@ -1406,6 +1464,7 @@
       "chronicle_page_state_page_idx": "CREATE INDEX chronicle_page_state_page_idx ON public.chronicle_page_state USING btree (page_id)",
       "chronicle_page_state_pkey": "CREATE UNIQUE INDEX chronicle_page_state_pkey ON public.chronicle_page_state USING btree (source_id, page_id, content_hash, extractor_version)",
       "chronicle_page_state_work_idx": "CREATE INDEX chronicle_page_state_work_idx ON public.chronicle_page_state USING btree (source_id, state, next_attempt_at)",
+      "chunk_fts_pkey": "CREATE UNIQUE INDEX chunk_fts_pkey ON public.chunk_fts USING btree (chunk_id)",
       "code_edges_chunk_pkey": "CREATE UNIQUE INDEX code_edges_chunk_pkey ON public.code_edges_chunk USING btree (id)",
       "code_edges_chunk_unique": "CREATE UNIQUE INDEX code_edges_chunk_unique ON public.code_edges_chunk USING btree (from_chunk_id, to_chunk_id, edge_type)",
       "code_edges_symbol_pkey": "CREATE UNIQUE INDEX code_edges_symbol_pkey ON public.code_edges_symbol USING btree (id)",
@@ -1423,6 +1482,7 @@
       "context_volunteer_events_src_slug_idx": "CREATE INDEX context_volunteer_events_src_slug_idx ON public.context_volunteer_events USING btree (source_id, slug)",
       "context_volunteer_events_src_time_idx": "CREATE INDEX context_volunteer_events_src_time_idx ON public.context_volunteer_events USING btree (source_id, volunteered_at DESC)",
       "conversation_parser_llm_cache_pkey": "CREATE UNIQUE INDEX conversation_parser_llm_cache_pkey ON public.conversation_parser_llm_cache USING btree (content_sha256, model_id, call_shape)",
+      "conversation_publication_clock_pkey": "CREATE UNIQUE INDEX conversation_publication_clock_pkey ON public.conversation_publication_clock USING btree (page_id)",
       "core_edit_notices_pending_idx": "CREATE INDEX core_edit_notices_pending_idx ON public.core_edit_notices USING btree (source_id, slug, id) WHERE (acked_at IS NULL)",
       "core_edit_notices_pkey": "CREATE UNIQUE INDEX core_edit_notices_pkey ON public.core_edit_notices USING btree (id)",
       "decide_calibrations_lookup_idx": "CREATE INDEX decide_calibrations_lookup_idx ON public.decide_calibrations USING btree (slot, provider, model_resolved, created_at DESC)",
@@ -1470,6 +1530,19 @@
       "entity_identities_pkey": "CREATE UNIQUE INDEX entity_identities_pkey ON public.entity_identities USING btree (id)",
       "entity_identity_reviews_entity_idx": "CREATE INDEX entity_identity_reviews_entity_idx ON public.entity_identity_reviews USING btree (entity_id) WHERE (entity_id IS NOT NULL)",
       "entity_identity_reviews_pkey": "CREATE UNIQUE INDEX entity_identity_reviews_pkey ON public.entity_identity_reviews USING btree (decision_id)",
+      "episode_enrollments_epoch_key": "CREATE UNIQUE INDEX episode_enrollments_epoch_key ON public.episode_enrollments USING btree (epoch)",
+      "episode_enrollments_pkey": "CREATE UNIQUE INDEX episode_enrollments_pkey ON public.episode_enrollments USING btree (source_incarnation)",
+      "episode_evidence_expiry": "CREATE INDEX episode_evidence_expiry ON public.episode_evidence USING btree (epoch, expires_at)",
+      "episode_evidence_parent": "CREATE INDEX episode_evidence_parent ON public.episode_evidence USING btree (epoch, ((data ->> 'parent_run_id'::text)))",
+      "episode_evidence_pkey": "CREATE UNIQUE INDEX episode_evidence_pkey ON public.episode_evidence USING btree (epoch, event_id, variant_hash)",
+      "episode_evidence_run": "CREATE INDEX episode_evidence_run ON public.episode_evidence USING btree (epoch, ((data ->> 'run_id'::text)))",
+      "episode_evidence_skill": "CREATE INDEX episode_evidence_skill ON public.episode_evidence USING btree (epoch, ((data ->> 'skill_id'::text)), ((data ->> 'revision'::text)))",
+      "episode_evidence_snapshot": "CREATE INDEX episode_evidence_snapshot ON public.episode_evidence USING btree (epoch, revision)",
+      "episode_evidence_test": "CREATE INDEX episode_evidence_test ON public.episode_evidence USING btree (epoch, ((data ->> 'test_id'::text)), ((data ->> 'error_code'::text)))",
+      "episode_evidence_tool": "CREATE INDEX episode_evidence_tool ON public.episode_evidence USING btree (epoch, ((data ->> 'tool'::text)), ((data ->> 'status'::text)))",
+      "episode_replay_seals_pkey": "CREATE UNIQUE INDEX episode_replay_seals_pkey ON public.episode_replay_seals USING btree (epoch, locator)",
+      "episode_source_cleanup_claims_expires_idx": "CREATE INDEX episode_source_cleanup_claims_expires_idx ON public.episode_source_cleanup_claims USING btree (expires_at)",
+      "episode_source_cleanup_claims_pkey": "CREATE UNIQUE INDEX episode_source_cleanup_claims_pkey ON public.episode_source_cleanup_claims USING btree (source_incarnation)",
       "eval_candidates_pkey": "CREATE UNIQUE INDEX eval_candidates_pkey ON public.eval_candidates USING btree (id)",
       "eval_capture_failures_pkey": "CREATE UNIQUE INDEX eval_capture_failures_pkey ON public.eval_capture_failures USING btree (id)",
       "eval_contradictions_cache_expires_idx": "CREATE INDEX eval_contradictions_cache_expires_idx ON public.eval_contradictions_cache USING btree (expires_at)",
@@ -1508,9 +1581,12 @@
       "idx_access_read_log_pages": "CREATE INDEX idx_access_read_log_pages ON public.access_read_log USING gin (page_ids)",
       "idx_access_read_log_time": "CREATE INDEX idx_access_read_log_time ON public.access_read_log USING btree (created_at)",
       "idx_access_tokens_hash": "CREATE INDEX idx_access_tokens_hash ON public.access_tokens USING btree (token_hash) WHERE (revoked_at IS NULL)",
+      "idx_action_intents_active_effect_slot": "CREATE UNIQUE INDEX idx_action_intents_active_effect_slot ON public.action_intents USING btree (owner_id, task_id, effect_slot) WHERE (state = ANY (ARRAY['approved'::text, 'claiming'::text, 'confirmed'::text, 'uncertain_reconciling'::text]))",
+      "idx_action_intents_task_state": "CREATE INDEX idx_action_intents_task_state ON public.action_intents USING btree (owner_id, task_id, state)",
       "idx_budget_reservations_expires": "CREATE INDEX idx_budget_reservations_expires ON public.budget_reservations USING btree (expires_at) WHERE (status = 'held'::text)",
       "idx_chat_usage_log_created": "CREATE INDEX idx_chat_usage_log_created ON public.chat_usage_log USING btree (created_at)",
       "idx_chat_usage_log_model": "CREATE INDEX idx_chat_usage_log_model ON public.chat_usage_log USING btree (model, created_at)",
+      "idx_chunk_fts_l8b": "CREATE INDEX idx_chunk_fts_l8b ON public.chunk_fts USING gin (source_id, page_type, search_vector) WITH (fastupdate='on', gin_pending_list_limit='128') WHERE (modality = 'text'::text)",
       "idx_chunks_embedding_image": "CREATE INDEX idx_chunks_embedding_image ON public.content_chunks USING hnsw (embedding_image vector_cosine_ops) WHERE (embedding_image IS NOT NULL)",
       "idx_chunks_language": "CREATE INDEX idx_chunks_language ON public.content_chunks USING btree (language) WHERE (language IS NOT NULL)",
       "idx_chunks_page": "CREATE INDEX idx_chunks_page ON public.content_chunks USING btree (page_id)",
@@ -1547,7 +1623,7 @@
       "idx_facts_entity_active": "CREATE INDEX idx_facts_entity_active ON public.facts USING btree (source_id, entity_slug, valid_from DESC) WHERE (expired_at IS NULL)",
       "idx_facts_extract_conversation_session": "CREATE INDEX idx_facts_extract_conversation_session ON public.facts USING btree (source_id, source_session) WHERE (source ~~ 'cli:extract-conversation-facts%'::text)",
       "idx_facts_fence_key": "CREATE UNIQUE INDEX idx_facts_fence_key ON public.facts USING btree (source_id, source_markdown_slug, row_num) WHERE (row_num IS NOT NULL)",
-      "idx_facts_fts": "CREATE INDEX idx_facts_fts ON public.facts USING gin (to_tsvector('english'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))) WHERE (expired_at IS NULL)",
+      "idx_facts_fts": "CREATE INDEX idx_facts_fts ON public.facts USING gin (((to_tsvector('english'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text))) ||\nCASE\n    WHEN (length(to_tsvector('english'::regconfig, \"substring\"(entity_slug, '/([^/-]+)(?:-[^/]*)?$'::text))) = 1) THEN ts_delete(to_tsvector('english'::regconfig, \"substring\"(entity_slug, '/([^/-]+)(?:-[^/]*)?$'::text)), tsvector_to_array(to_tsvector('english'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))))\n    ELSE ''::tsvector\nEND))) WHERE (expired_at IS NULL)",
       "idx_facts_ontology_stint_dedup": "CREATE UNIQUE INDEX idx_facts_ontology_stint_dedup ON public.facts USING btree (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE (dimension IS NOT NULL)",
       "idx_facts_session": "CREATE INDEX idx_facts_session ON public.facts USING btree (source_id, source_session, created_at DESC) WHERE (expired_at IS NULL)",
       "idx_facts_since": "CREATE INDEX idx_facts_since ON public.facts USING btree (source_id, created_at DESC) WHERE (expired_at IS NULL)",
@@ -1633,6 +1709,7 @@
       "idx_takes_resolved_at": "CREATE INDEX idx_takes_resolved_at ON public.takes USING btree (resolved_at) WHERE (resolved_at IS NOT NULL)",
       "idx_takes_scorecard": "CREATE INDEX idx_takes_scorecard ON public.takes USING btree (holder, kind, resolved_quality) WHERE (resolved_quality IS NOT NULL)",
       "idx_takes_weight_active": "CREATE INDEX idx_takes_weight_active ON public.takes USING btree (weight DESC) WHERE active",
+      "idx_tasks_owner_status_updated": "CREATE INDEX idx_tasks_owner_status_updated ON public.tasks USING btree (owner_id, status, updated_at DESC)",
       "idx_timeline_date": "CREATE INDEX idx_timeline_date ON public.timeline_entries USING btree (date)",
       "idx_timeline_dedup": "CREATE UNIQUE INDEX idx_timeline_dedup ON public.timeline_entries USING btree (page_id, date, md5(summary), source)",
       "idx_timeline_event_dedup": "CREATE UNIQUE INDEX idx_timeline_event_dedup ON public.timeline_entries USING btree (event_page_id, date) WHERE (event_page_id IS NOT NULL)",
@@ -1734,6 +1811,8 @@
       "page_derivation_spend_pkey": "CREATE UNIQUE INDEX page_derivation_spend_pkey ON public.page_derivation_spend USING btree (page_id, family)",
       "page_embedding_budget_pkey": "CREATE UNIQUE INDEX page_embedding_budget_pkey ON public.page_embedding_budget USING btree (page_id)",
       "page_embedding_budget_state_idx": "CREATE INDEX page_embedding_budget_state_idx ON public.page_embedding_budget USING btree (state) WHERE (state <> 'open'::text)",
+      "page_extraction_state_authority_req_idx": "CREATE INDEX page_extraction_state_authority_req_idx ON public.page_extraction_state USING btree (authority_request_id) WHERE (authority_request_id IS NOT NULL)",
+      "page_extraction_state_due_idx": "CREATE INDEX page_extraction_state_due_idx ON public.page_extraction_state USING btree (pipeline, first_pending_at, last_attempted_at) WHERE (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text]))",
       "page_extraction_state_pkey": "CREATE UNIQUE INDEX page_extraction_state_pkey ON public.page_extraction_state USING btree (page_id, pipeline)",
       "page_extraction_state_truncated_idx": "CREATE INDEX page_extraction_state_truncated_idx ON public.page_extraction_state USING btree (pipeline, page_id) WHERE (input_truncated IS NOT NULL)",
       "page_facts_reconcile_pkey": "CREATE UNIQUE INDEX page_facts_reconcile_pkey ON public.page_facts_reconcile USING btree (page_id)",
@@ -1768,6 +1847,7 @@
       "pages_safe_chunk_pending_idx": "CREATE INDEX pages_safe_chunk_pending_idx ON public.pages USING btree (source_id) WHERE (chunker_version < 4)",
       "pages_segmented_body_bytes_idx": "CREATE INDEX pages_segmented_body_bytes_idx ON public.pages USING btree (body_bytes) WHERE (body_storage = 'segmented'::text)",
       "pages_source_created_idx": "CREATE INDEX pages_source_created_idx ON public.pages USING btree (source_id, created_at) WHERE (deleted_at IS NULL)",
+      "pages_source_lower_path_idx": "CREATE INDEX pages_source_lower_path_idx ON public.pages USING btree (source_id, lower(replace(source_path, chr(92), '/'::text))) WHERE (source_path IS NOT NULL)",
       "pages_source_path_idx": "CREATE INDEX pages_source_path_idx ON public.pages USING btree (source_path) WHERE (source_path IS NOT NULL)",
       "pages_source_path_name_idx": "CREATE INDEX pages_source_path_name_idx ON public.pages USING btree (source_id, regexp_replace(replace(btrim(source_path), chr(92), '/'::text), '^.*/'::text, ''::text)) WHERE (source_path IS NOT NULL)",
       "pages_source_slug_key": "CREATE UNIQUE INDEX pages_source_slug_key ON public.pages USING btree (source_id, slug)",
@@ -1903,6 +1983,8 @@
       "takes_page_row_key": "CREATE UNIQUE INDEX takes_page_row_key ON public.takes USING btree (page_id, row_num)",
       "takes_pkey": "CREATE UNIQUE INDEX takes_pkey ON public.takes USING btree (id)",
       "takes_resolved_at_idx": "CREATE INDEX takes_resolved_at_idx ON public.takes USING btree (resolved_at DESC) WHERE (resolved_at IS NOT NULL)",
+      "task_corrections_pkey": "CREATE UNIQUE INDEX task_corrections_pkey ON public.task_corrections USING btree (owner_id, task_id, correction_seq)",
+      "tasks_pkey": "CREATE UNIQUE INDEX tasks_pkey ON public.tasks USING btree (owner_id, task_id)",
       "think_ab_results_pkey": "CREATE UNIQUE INDEX think_ab_results_pkey ON public.think_ab_results USING btree (id)",
       "think_ab_results_recent_idx": "CREATE INDEX think_ab_results_recent_idx ON public.think_ab_results USING btree (source_id, ran_at DESC)",
       "timeline_entries_pkey": "CREATE UNIQUE INDEX timeline_entries_pkey ON public.timeline_entries USING btree (id)",
@@ -2187,6 +2269,43 @@
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
+      "action_intents": {
+        "columns": [
+          "1 owner_id text/text NOT NULL",
+          "2 intent_id text/text NOT NULL",
+          "3 task_id text/text NOT NULL",
+          "4 op_id text/text NOT NULL",
+          "5 channel text/text NOT NULL",
+          "6 intent_kind text/text NOT NULL",
+          "7 audience_json jsonb/jsonb NOT NULL",
+          "8 audience_sha256 text/text NOT NULL",
+          "9 effect_slot text/text NOT NULL",
+          "10 payload_json jsonb/jsonb NOT NULL",
+          "11 payload_sha256 text/text NOT NULL",
+          "12 state text/text NOT NULL",
+          "13 proposed_by_harness text/text NULL",
+          "14 proposed_correction_seq integer/int4 NOT NULL",
+          "15 proposed_rule_revision_digest text/text NOT NULL",
+          "16 approved_by text/text NULL",
+          "17 approved_at timestamp with time zone/timestamptz NULL",
+          "18 approval_expires_at timestamp with time zone/timestamptz NULL",
+          "19 approved_correction_seq integer/int4 NULL",
+          "20 approved_rule_revision_digest text/text NULL",
+          "21 approved_lease_epoch integer/int4 NULL",
+          "22 approval_signature_ref text/text NULL",
+          "23 claim_attempt integer/int4 NOT NULL DEFAULT 0",
+          "24 claimed_at timestamp with time zone/timestamptz NULL",
+          "25 claimed_by_harness text/text NULL",
+          "26 claim_lease_expires_at timestamp with time zone/timestamptz NULL",
+          "27 provider_idempotency_key text/text NULL",
+          "28 provider_receipt_json jsonb/jsonb NULL",
+          "29 failure_code text/text NULL",
+          "30 failure_detail text/text NULL",
+          "31 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "32 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
       "belief_commit_marks": {
         "columns": [
           "1 publication_id uuid/uuid NOT NULL",
@@ -2374,6 +2493,20 @@
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
+      "chunk_fts": {
+        "columns": [
+          "1 chunk_id bigint/int8 NOT NULL",
+          "2 page_id integer/int4 NOT NULL",
+          "3 source_id text/text NOT NULL",
+          "4 page_type text/text NOT NULL",
+          "5 slug text/text NOT NULL",
+          "6 chunk_source text/text NOT NULL DEFAULT 'compiled_truth'::text",
+          "7 modality text/text NOT NULL DEFAULT 'text'::text",
+          "8 body_generation bigint/int8 NULL",
+          "9 search_vector tsvector/tsvector NOT NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
       "code_edges_chunk": {
         "columns": [
           "1 id integer/int4 NOT NULL DEFAULT nextval('code_edges_chunk_id_seq'::regclass)",
@@ -2483,6 +2616,13 @@
           "3 call_shape text/text NOT NULL",
           "4 value_json jsonb/jsonb NOT NULL",
           "5 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "conversation_publication_clock": {
+        "columns": [
+          "1 page_id integer/int4 NOT NULL",
+          "2 seq bigint/int8 NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -2848,6 +2988,51 @@
           "12 git_blob text/text NULL",
           "13 evidence jsonb/jsonb NULL",
           "14 git_export text/text NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_enrollments": {
+        "columns": [
+          "1 source_incarnation uuid/uuid NOT NULL",
+          "2 epoch text/text NOT NULL",
+          "3 project text/text NOT NULL",
+          "4 tenant text/text NOT NULL",
+          "5 room text/text NOT NULL",
+          "6 policy_hash text/text NOT NULL",
+          "7 revision bigint/int8 NOT NULL DEFAULT 0",
+          "8 removal_epoch bigint/int8 NOT NULL DEFAULT 0",
+          "9 mode text/text NOT NULL DEFAULT 'enabled'::text",
+          "10 state jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_evidence": {
+        "columns": [
+          "1 epoch text/text NOT NULL",
+          "2 event_id text/text NOT NULL",
+          "3 variant_hash text/text NOT NULL",
+          "4 revision bigint/int8 NOT NULL",
+          "5 data jsonb/jsonb NOT NULL",
+          "6 expires_at timestamp with time zone/timestamptz NOT NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_replay_seals": {
+        "columns": [
+          "1 epoch text/text NOT NULL",
+          "2 locator bytea/bytea NOT NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_source_cleanup_claims": {
+        "columns": [
+          "1 source_incarnation uuid/uuid NOT NULL",
+          "2 claim_id uuid/uuid NOT NULL",
+          "3 source_id text/text NOT NULL",
+          "4 operation text/text NOT NULL",
+          "5 holder text/text NOT NULL",
+          "6 claimed_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 expires_at timestamp with time zone/timestamptz NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -3890,7 +4075,28 @@
           "4 watermark_bytes bigint/int8 NULL",
           "5 watermark_sha256 text/text NULL",
           "6 input_truncated jsonb/jsonb NULL",
-          "7 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "7 covered_revision text/text NULL",
+          "8 covered_extractable_hash text/text NULL",
+          "9 policy_hash text/text NULL",
+          "10 lineage_hash text/text NULL",
+          "11 outcome text/text NULL",
+          "12 first_pending_at timestamp with time zone/timestamptz NULL",
+          "13 last_attempted_revision text/text NULL",
+          "14 last_attempted_at timestamp with time zone/timestamptz NULL",
+          "15 next_retry_at timestamp with time zone/timestamptz NULL",
+          "16 consecutive_failures integer/int4 NOT NULL DEFAULT 0",
+          "17 failure_budget_spent integer/int4 NOT NULL DEFAULT 0",
+          "18 last_error_code text/text NULL",
+          "19 authority_request_id uuid/uuid NULL",
+          "20 write_policy jsonb/jsonb NULL",
+          "21 in_flight_attempt_id uuid/uuid NULL",
+          "22 in_flight_owner text/text NULL",
+          "23 in_flight_lease_expires_at timestamp with time zone/timestamptz NULL",
+          "24 dispatched_at timestamp with time zone/timestamptz NULL",
+          "25 in_flight_idempotency_key text/text NULL",
+          "26 provider_batch_ref text/text NULL",
+          "27 watermark_updated_at timestamp with time zone/timestamptz NULL",
+          "28 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -5067,6 +5273,39 @@
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
+      "task_corrections": {
+        "columns": [
+          "1 owner_id text/text NOT NULL",
+          "2 task_id text/text NOT NULL",
+          "3 correction_seq integer/int4 NOT NULL",
+          "4 actor_id text/text NOT NULL",
+          "5 actor_device_id text/text NULL",
+          "6 summary text/text NOT NULL",
+          "7 patch_json jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "8 rule_revision_digest text/text NOT NULL",
+          "9 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "tasks": {
+        "columns": [
+          "1 owner_id text/text NOT NULL",
+          "2 task_id text/text NOT NULL",
+          "3 source_id text/text NOT NULL DEFAULT 'default'::text",
+          "4 status text/text NOT NULL DEFAULT 'active'::text",
+          "5 title text/text NOT NULL",
+          "6 summary text/text NOT NULL DEFAULT ''::text",
+          "7 correction_seq integer/int4 NOT NULL DEFAULT 0",
+          "8 lease_epoch integer/int4 NOT NULL DEFAULT 1",
+          "9 active_harness text/text NULL",
+          "10 rule_revision_digest text/text NOT NULL DEFAULT 'empty'::text",
+          "11 constraints_json jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "12 requires_confirmed_send boolean/bool NOT NULL DEFAULT true",
+          "13 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "14 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
       "think_ab_results": {
         "columns": [
           "1 id bigint/int8 NOT NULL DEFAULT nextval('think_ab_results_id_seq'::regclass)",
@@ -5279,7 +5518,10 @@
           "11 detector_error boolean/bool NOT NULL DEFAULT false",
           "12 request_id text/text NULL",
           "13 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
-          "14 last_seen_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "14 last_seen_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "15 acknowledged_at timestamp with time zone/timestamptz NULL",
+          "16 acknowledged_by text/text NULL",
+          "17 acknowledged_revision text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       }
@@ -5296,6 +5538,8 @@
       "config.trust_generation_insert": "CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.config DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.key ~~ 'trust.%'::text)) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "config.trust_generation_update": "CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON public.config DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.key ~~ 'trust.%'::text) OR (new.key ~~ 'trust.%'::text)) AND ((old.key IS DISTINCT FROM new.key) OR (old.value IS DISTINCT FROM new.value)))) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "content_chunks.chunk_search_vector_trigger": "CREATE TRIGGER chunk_search_vector_trigger BEFORE INSERT OR UPDATE OF chunk_text, doc_comment, symbol_name_qualified ON public.content_chunks FOR EACH ROW EXECUTE FUNCTION update_chunk_search_vector()",
+      "content_chunks.gbrain_chunk_fts_chunks_ins_trg": "CREATE TRIGGER gbrain_chunk_fts_chunks_ins_trg AFTER INSERT ON public.content_chunks FOR EACH ROW EXECUTE FUNCTION gbrain_chunk_fts_sync_chunk()",
+      "content_chunks.gbrain_chunk_fts_chunks_upd_trg": "CREATE TRIGGER gbrain_chunk_fts_chunks_upd_trg AFTER UPDATE ON public.content_chunks FOR EACH ROW WHEN (((old.search_vector IS DISTINCT FROM new.search_vector) OR (old.modality IS DISTINCT FROM new.modality) OR (old.chunk_source IS DISTINCT FROM new.chunk_source) OR (old.body_generation IS DISTINCT FROM new.body_generation) OR (old.page_id IS DISTINCT FROM new.page_id))) EXECUTE FUNCTION gbrain_chunk_fts_sync_chunk()",
       "fact_purges.trust_generation_insert": "CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.fact_purges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (true) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "facts.facts_guard_inserted": "CREATE TRIGGER facts_guard_inserted AFTER INSERT ON public.facts REFERENCING NEW TABLE AS inserted_facts FOR EACH STATEMENT EXECUTE FUNCTION gbrain_guard_inserted_facts()",
       "facts.facts_preserve_withdrawal": "CREATE TRIGGER facts_preserve_withdrawal BEFORE UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()",
@@ -5323,6 +5567,7 @@
       "page_versions.page_versions_write_attribution": "CREATE TRIGGER page_versions_write_attribution BEFORE INSERT ON public.page_versions FOR EACH ROW EXECUTE FUNCTION gbrain_stamp_version_attribution()",
       "pages.bump_page_generation_clock_trg": "CREATE TRIGGER bump_page_generation_clock_trg AFTER INSERT OR DELETE OR UPDATE ON public.pages FOR EACH STATEMENT EXECUTE FUNCTION bump_page_generation_clock_fn()",
       "pages.bump_page_generation_trg": "CREATE TRIGGER bump_page_generation_trg BEFORE INSERT OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION bump_page_generation_fn()",
+      "pages.gbrain_chunk_fts_pages_routing_trg": "CREATE TRIGGER gbrain_chunk_fts_pages_routing_trg AFTER UPDATE ON public.pages FOR EACH ROW WHEN (((old.source_id IS DISTINCT FROM new.source_id) OR (old.type IS DISTINCT FROM new.type) OR (old.slug IS DISTINCT FROM new.slug))) EXECUTE FUNCTION gbrain_chunk_fts_sync_page_routing()",
       "pages.gbrain_owner_only_row_deleted_trg": "CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted()",
       "pages.managed_writer_guard": "CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()",
       "pages.pages_access_derive_readers": "CREATE TRIGGER pages_access_derive_readers BEFORE INSERT OR UPDATE OF frontmatter, page_readers ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_access_derive_page_readers()",

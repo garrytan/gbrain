@@ -1,24 +1,31 @@
 # harness-check (GBRA-108, GBRA-156): the keyless check of this pull request's gbrain commit against harness-evals' harness
 # machinery (garrytan/harness-evals, scripts/gbrain-check.ts; docs/gbrain-arm.md, "Checking a gbrain commit"). The job clones
 # harness-evals at HARNESS_EVALS_PIN, builds the gbrain sidecar image for the pull request's head commit with
-# scripts/build-gbrain-image.sh (keyword target: four keyword brains and the install bundle, no key), runs the keyless rungs of
+# scripts/build-gbrain-image.sh (--target keyword-keyless: the 4 keyless brains and /install, skipping 5 unused brains with
+# fail-closed missing-brain guards, no key), runs the keyless rungs of
 # gbrain-check.ts against that image (the fake harness through the real runner and the world's gbrain tap: one trial per
 # surface, one gbrain-docs mount, one company-brain trial under scope "sources" with two members, plus the direct source_ids
 # probe of the company brain), and fails only when the cross-scope page count is not zero: a page or row returned to a member
 # whose grant does not hold its source. Every other failed assertion (tool counts, a missing search tool, a retrieval miss,
 # a bundle digest, the Hermes context, the installer files) is written to the job summary as a warning, so a pull request
-# that changes gbrain's tool list or install output is told and not blocked. A non-required check: no branch protection rule
-# names it. No model key, no paid trial: the metering proxy runs with placeholder keys the fake harness never uses, and the
+# that changes gbrain's tool list or install output is told and not blocked. Required check on master (the branch ruleset
+# names `keyless`): never add workflow-level `paths` or `paths-ignore` under `on.pull_request`, or PRs touching only ignored
+# paths deadlock forever waiting for a check that never triggers; non-runtime PRs skip quickly inside the job via the
+# fail-open `scope` step. No model key, no paid trial: the metering proxy runs with placeholder keys the fake harness never uses, and the
 # only secret read is HARNESS_EVALS_READ_TOKEN, a read-only token for the private harness-evals repository (Settings >
 # Secrets and variables > Actions; a fine-grained token with Contents: read on garrytan/harness-evals). Nothing here embeds
 # a key. Without that secret the job skips: a ::notice:: and a job-summary line say why, and it succeeds.
+#
+# Cache boundary (GST-6914): only the two public upstream Docker Hub base images (oven/bun:* and debian:*) are cached
+# under an exact image-ref hash key (zero prefix restore-keys) before scripts/build-gbrain-image.sh runs. No file from private
+# garrytan/harness-evals, no PGLite brain, and no install bundle ever enters the public repository's Actions cache.
 #
 # The image is built from the commit on github.com/garrytan/gbrain, which the Dockerfile fetches by sha, so the check covers
 # branches of this repository; a pull request from a fork has no such commit, and the first step refuses it before the
 # secret check (a fork run gets no secrets either way).
 #
-# Bumping the pin: HARNESS_EVALS_PIN is a commit on harness-evals main. Pick the new main head
-# (git ls-remote https://github.com/garrytan/harness-evals refs/heads/main), set it below, and run the same steps once by hand
+# Bumping the pin: HARNESS_EVALS_PIN is a commit on harness-evals public-main. Pick the new public-main head
+# (git ls-remote https://github.com/garrytan/harness-evals refs/heads/public-main), set it below, and run the same steps once by hand
 # (docs/ci-event-parity.md#harness-check) against master before merging the bump, so a change on the harness-evals side
 # shows up in a sample run and not in every gbrain pull request. Actions are pinned to commit SHAs; Bun to the version
 # harness-evals' own ci.yml pins.
@@ -30,18 +37,20 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
-# Event parity: docs/ci-event-parity.md#classification (harness-check.yml): pull requests only, advisory.
+# Event parity: docs/ci-event-parity.md#classification (harness-check.yml): pull requests only, required check (in-job fail-open scope skips non-runtime PRs cleanly).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
-  HARNESS_EVALS_PIN: 7e8d872edb6d121cc7376b1ce415bd04ad1f3bfe
+  HARNESS_EVALS_PIN: 331dbc3f037e74d1963b74496ce54cd119493dd7
 
 jobs:
-  # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): a fork head is refused, a missing token skips.
+  # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): same-repo pull requests only (fork heads skip cleanly instead of failing red; in-step gate remains defense-in-depth), a missing token skips.
   keyless:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -65,24 +74,93 @@ jobs:
             exit 0
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
+      - name: Scope changed paths (fail-open; skip heavy build on non-runtime PRs)
+        id: scope
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Non-runtime paths formerly under workflow-level paths-ignore (removed because keyless
+          # is a required check on master). Keep root-only `[^/]+\.md$` so nested Markdown under
+          # `skills/` or `templates/` still runs the full keyless harness check.
+          ignore_re='^(docs/|rust/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
+          run=true
+          skip_count=0
+          reason="non-pull_request event (${EVENT:-unset}); failing open"
+          if [ "$EVENT" = pull_request ]; then
+            reason="changed-file list unavailable or incomplete; failing open"
+            pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref) \(.changed_files)"'; }
+            if [[ "$PR" =~ ^[0-9]+$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              before=$(pr_state) || before=unread
+              read -r pr_head pr_base pr_base_ref pr_changed <<< "$before"
+              if [ "$pr_head" = "$HEAD_SHA" ] \
+                && [[ "$pr_base" =~ ^[0-9a-f]{40}$ ]] \
+                && [ "$pr_base_ref" = master ] \
+                && [[ "$pr_changed" =~ ^[0-9]{1,4}$ ]] \
+                && [ "$pr_changed" -gt 0 ] \
+                && [ "$pr_changed" -lt 3000 ] \
+                && records=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+                  --jq '.[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")') \
+                && after=$(pr_state) \
+                && [ "$after" = "$before" ] \
+                && [ "$(grep -c '^F ' <<< "$records" || true)" -eq "$pr_changed" ]; then
+                names=$(cut -c3- <<< "$records")
+                status=0
+                non_ignored=$(grep -Ev "$ignore_re" <<< "$names") || status=$?
+                if [ "$status" -eq 1 ]; then
+                  run=false
+                  skip_count="$pr_changed"
+                  reason="all $pr_changed changed file(s) match non-runtime paths"
+                elif [ "$status" -eq 0 ]; then
+                  first_runtime="${non_ignored%%$'\n'*}"
+                  reason="touches runtime/workflow path ($first_runtime)"
+                else
+                  reason="scope filter regex error (status $status); failing open"
+                fi
+              fi
+            fi
+          fi
+          echo "harness-check scope: run=$run ($reason)"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = false ]; then
+            echo "::notice::harness-check skipped: $reason (docs/rust/internal/changelog/test/markdown only)"
+            {
+              echo "## harness-check: skipped (non-runtime paths only)"
+              echo
+              echo "All $skip_count changed file(s) match non-runtime paths; heavy Docker/harness build skipped and required \`keyless\` check satisfied."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - id: checkout
         name: Check out this pull request's gbrain
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
         continue-on-error: true
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
+          sparse-checkout: |
+            scripts/ci-bun-install.ts
+            scripts/ci-bounded-run.ts
+          sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
-        if: steps.checkout.outcome == 'failure'
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true' && steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
+          sparse-checkout: |
+            scripts/ci-bun-install.ts
+            scripts/ci-bounded-run.ts
+          sparse-checkout-cone-mode: false
       - name: Clone harness-evals at the pin
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         env:
           TOKEN: ${{ secrets.HARNESS_EVALS_READ_TOKEN }}
           PIN: ${{ env.HARNESS_EVALS_PIN }}
@@ -95,40 +173,104 @@ jobs:
           git -c "$extraheader" -C "$RUNNER_TEMP/harness-evals" fetch -q --depth 1 origin "$PIN"
           git -C "$RUNNER_TEMP/harness-evals" checkout -q --detach FETCH_HEAD
           echo "harness-evals at $(git -C "$RUNNER_TEMP/harness-evals" rev-parse HEAD) (VERSION $(cat "$RUNNER_TEMP/harness-evals/VERSION"))"
-      - if: steps.gate.outputs.run == 'true'
+      - name: Compute exact key for public upstream Docker base images
+        id: base-images
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          gbrain_base="$(sed -nE 's|^FROM[[:space:]]+(oven/bun:[^[:space:]]+).*|\1|p' "$RUNNER_TEMP/harness-evals/gbrain/Dockerfile" | head -1)"
+          fake_base="$(sed -nE 's|^FROM[[:space:]]+(debian:[^[:space:]]+).*|\1|p' "$RUNNER_TEMP/harness-evals/harnesses/_fake/Dockerfile" | head -1)"
+          allow='^(oven/bun|debian):[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?$'
+          if [[ ! "$gbrain_base" =~ $allow ]] || [[ ! "$fake_base" =~ $allow ]]; then
+            echo "::warning::unexpected public base image refs (skipping base-image cache): gbrain=${gbrain_base:-<none>} fake=${fake_base:-<none>}"
+            exit 1
+          fi
+          hash="$(printf '%s\n%s\n' "$gbrain_base" "$fake_base" | LC_ALL=C sort | sha256sum | cut -c1-16)"
+          echo "public base images: $gbrain_base, $fake_base (hash $hash)"
+          {
+            echo "gbrain_base=$gbrain_base"
+            echo "fake_base=$fake_base"
+            echo "hash=$hash"
+          } >> "$GITHUB_OUTPUT"
+      - name: Restore cached public upstream base images (exact key only)
+        id: base-images-cache
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true' && steps.base-images.outputs.hash != ''
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ${{ runner.temp }}/public-base-images.tar.gz
+          key: ${{ format('harness-check-public-base-images-v1-{0}-{1}-{2}', runner.os, runner.arch, steps.base-images.outputs.hash) }}
+      - name: Load or pull public upstream base images before build
+        id: prepare-base-images
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true' && steps.base-images.outputs.hash != ''
+        continue-on-error: true
+        env:
+          GBRAIN_BASE: ${{ steps.base-images.outputs.gbrain_base }}
+          FAKE_BASE: ${{ steps.base-images.outputs.fake_base }}
+          CACHE_HIT: ${{ steps.base-images-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/public-base-images.tar.gz"
+          loaded=0
+          if [ "$CACHE_HIT" = "true" ] && [ -s "$archive" ]; then
+            if gzip -dc "$archive" | docker load >/dev/null && docker image inspect "$GBRAIN_BASE" >/dev/null 2>&1 && docker image inspect "$FAKE_BASE" >/dev/null 2>&1; then
+              loaded=1
+              echo "loaded public base images from exact cache hit ($GBRAIN_BASE, $FAKE_BASE)"
+            else
+              echo "::warning::cached public base-image archive failed verification; falling back to fresh pull"
+              rm -f "$archive"
+            fi
+          fi
+          if [ "$loaded" -eq 0 ]; then
+            docker pull -q "$GBRAIN_BASE" >/dev/null
+            docker pull -q "$FAKE_BASE" >/dev/null
+            docker save "$GBRAIN_BASE" "$FAKE_BASE" | gzip -1 > "$archive"
+            echo "pulled and archived public base images ($GBRAIN_BASE, $FAKE_BASE)"
+          fi
+          echo "should_save=$([ "$loaded" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Save public upstream base images (exact key only)
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true' && steps.base-images.outputs.hash != '' && steps.prepare-base-images.outputs.should_save == 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ${{ runner.temp }}/public-base-images.tar.gz
+          key: ${{ format('harness-check-public-base-images-v1-{0}-{1}-{2}', runner.os, runner.arch, steps.base-images.outputs.hash) }}
+      - if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       - name: Install harness-evals (frozen lockfile; bounded, retried once)
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         timeout-minutes: 8
         working-directory: ${{ runner.temp }}/harness-evals
         run: bun "$GITHUB_WORKSPACE/scripts/ci-bun-install.ts" --frozen-lockfile
       - name: Build the gbrain sidecar image for this commit
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         working-directory: ${{ runner.temp }}/harness-evals
         env:
           GBRAIN_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}" --out /tmp/gbrain-build
+          scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --target keyword-keyless --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --out /tmp/gbrain-build
       - name: Keyless check (gbrain-check.ts, no key, no paid trial)
         id: check
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         working-directory: ${{ runner.temp }}/harness-evals
         continue-on-error: true
         env:
           GBRAIN_SHA: ${{ github.event.pull_request.head.sha }}
           GBRAIN_CHECK_DIR: /tmp/gbrain-check
-        run: bun scripts/gbrain-check.ts --gbrain "$GBRAIN_SHA" --image "harness-eval/gbrain:check-${GBRAIN_SHA::12}" --no-build
+        run: bun scripts/gbrain-check.ts --gbrain "$GBRAIN_SHA" --image "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --no-build
       - name: Job summary
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always() && steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         env:
           OUTCOME: ${{ steps.check.outcome }}
         run: |
           { echo "## harness-check (gbrain-check keyless; exit $OUTCOME)"; echo; cat /tmp/gbrain-check/summary.md 2>/dev/null || echo "no summary.md: the image build or the check did not finish"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate on the cross-scope page count
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always() && steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         run: |
           set -euo pipefail
           # Gate: the job fails only when the cross-scope page count is not zero (or cannot be read); every other failed assertion is a warning.
@@ -143,15 +285,20 @@ jobs:
               + ([ (.evidence.scoped.trial.calls // [])[]
                    | select((.source_ids_requested == null) and (.outcome == "ok") and (.tool == "gbrain.search" or .tool == "gbrain.query"))
                    | ((.sources // []) - ($g[.grant // ""] // [])) | length ] | add // 0)' "$check")
-          scoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" else "present" end' "$check")
+          scoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" elif .evidence.scoped.trial == null then "trial missing" else "present" end' "$check")
+          missing_brain=$(jq -r '[(.failures // [])[], (.evidence.scoped.probe_error // empty), (.evidence.scoped.trial.error // empty)] | map(select(test("missing brain|keyword-keyless"; "i"))) | length' "$check")
           fails=$(jq -r '.failures | length' "$check")
           passed=$(jq -r '.passed | length' "$check")
           diffs=$(jq -r '.pin_diffs | length' "$check")
-          echo "harness-check: cross-scope pages $cross (scoped evidence $scoped); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"
+          echo "harness-check: cross-scope pages $cross (scoped evidence $scoped, missing-brain errors $missing_brain); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"
           jq -r '.failures[]' "$check" | while IFS= read -r line; do echo "::warning::$line"; done
           jq -r '.pin_diffs[]' "$check" | while IFS= read -r line; do echo "::notice::PIN DIFF: $line"; done
+          if [ "$missing_brain" != 0 ]; then
+            echo "::error::harness-check: $missing_brain missing-brain guard error(s) under --target keyword-keyless; rebuild with --target keyword or fix the omitted-brain reference"
+            exit 1
+          fi
           if [ "$scoped" != present ]; then
-            echo "::error::harness-check: the scoped probe did not run, so the cross-scope count is not a measurement"
+            echo "::error::harness-check: scoped evidence is $scoped, so the cross-scope count is not a complete measurement"
             exit 1
           fi
           if [ "$cross" != 0 ]; then
@@ -160,11 +307,11 @@ jobs:
           fi
           echo "harness-check: gate passed (cross-scope pages 0)"
       - name: Build log tail (on failure)
-        if: failure() && steps.gate.outputs.run == 'true'
+        if: failure() && steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         run: tail -60 /tmp/gbrain-build/build.log || true
       # Only the summary and the assertion record: never a trial's state or a token file.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always() && steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         with:
           name: harness-check-keyless
           path: |

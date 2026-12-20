@@ -532,6 +532,7 @@ impl Store {
         });
         rows.sort_by_key(|r| (r.created_at_us, r.id));
         let mut out = Vec::new();
+        let mut withdrawals = crate::facts::WithdrawalCache::default();
         for record in rows {
             if out.len() == 1000 {
                 break;
@@ -549,6 +550,14 @@ impl Store {
                 || old.source_id != record.source_id
                 || !new.active(now)
                 || !old.active(now)
+                || crate::facts::hidden_by_deleted_page(&*read, &new)?
+                || crate::facts::hidden_by_deleted_page(&*read, &old)?
+                || crate::facts::hidden_by_quarantine(&*read, &new)?
+                || crate::facts::hidden_by_quarantine(&*read, &old)?
+                || crate::facts::hidden_by_rederive_fact(&*read, &new)?
+                || crate::facts::hidden_by_rederive_fact(&*read, &old)?
+                || crate::facts::hidden_by_withdrawal_cached(&*read, &new, &mut withdrawals)?
+                || crate::facts::hidden_by_withdrawal_cached(&*read, &old, &mut withdrawals)?
             {
                 continue;
             }
@@ -852,8 +861,8 @@ impl Store {
         })
     }
 
-    /// `listDecideReviewProposalIds(sweepId, includeWithdrawals)`: the pending proposals of one
-    /// sweep, by id; `withdraw` ones only when asked.
+    /// `listDecideReviewProposalIds(sweepId, includeWithdrawals)`: the pending or accepting
+    /// proposals of one sweep, by id; `withdraw` ones only when asked.
     pub fn list_decide_review_proposal_ids(
         &self,
         sweep_id: &str,
@@ -865,7 +874,7 @@ impl Store {
             .iter()
             .filter(|r| {
                 r.sweep_id == sweep_id
-                    && r.status == "pending"
+                    && (r.status == "pending" || r.status == "accepting")
                     && (include_withdrawals || r.kind != "withdraw")
             })
             .map(|r| r.id)

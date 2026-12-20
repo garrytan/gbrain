@@ -14,7 +14,7 @@ import { clampSurface, createStdioSurfaceState, resolveAdvertisedSurface, stdioT
 import { noticeBlock, renderNotice, type Notice } from '../core/agent-output.ts';
 import { disabledOpsForPublishGates } from './publish-gates.ts';
 import { parseResultRowsMode, resolveResultRowsMode } from './result-rows.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { requestConfigRows, withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { gcSessionContextState } from '../core/context/session-state.ts';
 import { createSessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
@@ -29,6 +29,7 @@ import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { isEngineDegraded, onEngineRecovered } from '../core/degraded-marker.ts';
 import { assertStdioSourceBindable } from './source-preflight.ts';
 import { readOnlyServeSkipsResidentDuties } from '../core/direct-pool-profile.ts';
+import { createReadOnlyEngine } from '../core/read-only-engine.ts';
 import { hookSessionCwd } from '../core/session-cwd.ts';
 import { stdioMemberIdentity } from '../core/access/caller.ts';
 
@@ -239,7 +240,7 @@ export async function stdioVisibleTools<T extends OperationMeta>(
       gateDisabled = new Set(surfacedOps.filter(o => o.publishGateKey).map(o => o.name));
     } else {
       try {
-        gateDisabled = await disabledOpsForPublishGates(engine, loadConfig(), { transport: 'stdio' });
+        gateDisabled = await disabledOpsForPublishGates(engine, tryLoadConfig(), { transport: 'stdio' });
       } catch {
         gateDisabled = new Set(surfacedOps.filter(o => o.publishGateKey).map(o => o.name));
       }
@@ -408,7 +409,7 @@ function installStandaloneStdioShutdown(
 }
 
 export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle } = {}) {
-  const config = loadConfig();
+  const config = tryLoadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
   // Refuse to serve a well-formed GBRAIN_SOURCE that no active source row
   // backs (see source-preflight.ts). Throws before any transport is attached.
@@ -489,7 +490,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         can_join: available.includes('join_brain'), can_edit: available.includes('put_skill') && available.includes('delete_skill'), native_activation: 'unverified' },
       ...await stdioCapabilityReadiness(engine, config),
       note: 'This local MCP pipe has no OAuth profile; agent-facing operation restrictions still apply.' };
-  }, bootGatedReads(createSkillResources(engine, async () => {
+  }, bootGatedReads(createSkillResources(session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only', { allowAuditLog: true }) : engine, async () => {
     const scope = await resolveMcpStdioSourceScope(engine);
     return { remote: true, transport: 'stdio', sourceId: scope.sourceId,
       localFederatedSourceIds: scope.localFederatedSourceIds, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
@@ -564,7 +565,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       sourceScope.tier,
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
-    return finishResult(await dispatchToolCall(engine, name, params, {
+    const callEngine = session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only', { allowAuditLog: true }) : engine;
+    return finishResult(await dispatchToolCall(callEngine, name, params, {
       remote: true, admissionOrigin: 'interactive',
       // #1061: mark the transport so whoami can report {transport: 'stdio'}
       // instead of throwing unknown_transport. Trust posture unchanged —
@@ -618,8 +620,11 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     try { startupSweep?.cancel(); } catch { /* silent-read-ok: best-effort shutdown cancel */ }
     ipcBinding?.close();
     ipcBinding = null;
-    // Cathedral 5: abort the in-flight checkpoint harvest + drop its queue BEFORE engine.disconnect.
-    await import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ });
+    // Cathedral 5: abort the in-flight checkpoint harvest + shadow observations BEFORE engine.disconnect.
+    await Promise.all([
+      import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ }),
+      import('./resolve-ipc-binding.ts').then((m) => m.shutdownShadowObservations(500, engine)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
+    ]);
   };
   if (opts.lifecycle) {
     opts.lifecycle.onShutdown(cleanupMcp);
@@ -714,7 +719,7 @@ export async function handleToolCall(
   engine: BrainEngine,
   tool: string,
   params: Record<string, unknown>,
-  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number },
+  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number; localSourceImplicit?: boolean; localSourceFromCheckout?: boolean },
 ): Promise<unknown> {
   const [{ operations }, { buildOperationContext }] = await Promise.all([import('../core/operations.ts'), loadDispatch()]);
   const op = operations.find(o => o.name === tool);
@@ -733,6 +738,8 @@ export async function handleToolCall(
     ...(opts?.localFederatedSourceIds
       ? { localFederatedSourceIds: opts.localFederatedSourceIds }
       : {}),
+    ...(opts?.localSourceImplicit ? { localSourceImplicit: true } : {}),
+    ...(opts?.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
   });
 
   return op.handler(ctx, safeParams);

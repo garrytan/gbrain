@@ -75,7 +75,7 @@ const PURE_CJK_RE = new RegExp(`^[${CJK_SLUG_CHARS}]+$`, 'u');
  * resolved the n-gram. Concepts and other types are excluded: their titles are
  * common phrases ("open source"). Fail-open: the alias arm already ran.
  */
-async function weakTitleHits(engine: BrainEngine, scope: ReflexScope, norms: string[]): Promise<PageRow[]> {
+async function weakTitleHits(engine: BrainEngine, scope: ReflexScope, norms: string[], onDegraded?: (stage: string, err: unknown) => void): Promise<PageRow[]> {
   if (!norms.length) return [];
   try {
     // Candidate rows carry a bounded body prefix (the synopsis reads only its first sentence).
@@ -85,6 +85,7 @@ async function weakTitleHits(engine: BrainEngine, scope: ReflexScope, norms: str
     return [...byTitle.values()].filter((list) => list.length === 1 && WEAK_TITLE_ENTITY_TYPES.has(String(list[0].type))).map((list) => list[0]);
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    onDegraded?.('reflex_weak_title', err);
     return [];
   }
 }
@@ -208,6 +209,8 @@ export interface ResolvePointersOpts {
   eligibility?: ReadEligibility;
   /** #5575 DX-10: receives the page keys (`source_id:slug`) of deliverable pointers activation control withheld. */
   onWithheld?: (keys: string[]) => void;
+  /** Optional observer notified whenever a reflex read arm fails open after a store/timeout error. */
+  onDegraded?: (stage: string, err: unknown) => void;
 }
 
 /** A candidate page row: the bounded body prefix stands in for `compiled_truth`. */
@@ -354,7 +357,7 @@ export async function resolveEntitiesToPointers(
         liveCheckOk = true;
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        /* fall back below */
+        opts.onDegraded?.('reflex_live_check', err);
       }
     } else {
       liveCheckOk = true;
@@ -411,6 +414,7 @@ export async function resolveEntitiesToPointers(
     });
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    opts.onDegraded?.('reflex_names', err);
     rows = [];
   }
   // Hydrate alias-resolved pages too (their bodies for the synopsis) if not in rows.
@@ -423,7 +427,7 @@ export async function resolveEntitiesToPointers(
       for (const r of extra) rowByKey.set(keyOf(r.source_id, r.slug), r);
     } catch (err) {
       rethrowCapabilityRefusal(err);
-      /* ignore — alias slug may be stale */
+      opts.onDegraded?.('reflex_alias_hydrate', err);
     }
   }
   // Title/slug matches that weren't alias hits, appended after alias hits.
@@ -517,27 +521,22 @@ export async function resolveEntitiesToPointers(
         }
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        /* fail-open — the alias arm already ran */
+        opts.onDegraded?.('reflex_cjk_exact', err);
       }
     }
   }
 
   // Arm 2.6 — lowercase multi-word weak exact-title (#6195; see weakTitleHits).
-  if (lexicalArms && weakTitleNorms.size) for (const r of await weakTitleHits(engine, scope, [...weakTitleNorms].filter((n) => !resolved.some((x) => x.matchedNorm === n)))) {
+  if (lexicalArms && weakTitleNorms.size) for (const r of await weakTitleHits(engine, scope, [...weakTitleNorms].filter((n) => !resolved.some((x) => x.matchedNorm === n)), opts.onDegraded)) {
     rowByKey.set(keyOf(r.source_id, r.slug), r); push(r.slug, r.source_id, 'weak-title', (r.title ?? '').toLowerCase());
   }
 
   const trust = await gatePointerCandidates(engine, resolved, opts); // #5575 gate; then pointers by confidence, suppression + cap
   const suppression = opts.suppression ?? 'slug-and-title';
-  const pointers: ReflexPointer[] = [];
+  const selected: Array<{ row: PageRow; slug: string; source_id: string; arm: ReflexPointer['arm']; matchedNorm?: string }> = [];
   for (const { slug, source_id, arm, matchedNorm } of await preferEntityTitleMatches(engine, resolved, m => rowByKey.get(keyOf(m.source_id, m.slug)), m => trust.has(pageKey(m)), slugToNorm)) {
     const row = rowByKey.get(keyOf(source_id, slug));
     if (!row || !trust.has(pageKey({ source_id, slug }))) continue;
-    // Suppression: already present in PRIOR context. The current turn is
-    // deliberately excluded from priorContextText. Under windowing
-    // ('slug-only', codex D7) only the slug counts — a slug appears in prior
-    // context only when a pointer/page was actually surfaced there, while a
-    // title appears on any bare mention.
     if (priorLc) {
       if (priorLc.includes(slug.toLowerCase())) continue;
       if (suppression === 'slug-and-title') {
@@ -545,13 +544,16 @@ export async function resolveEntitiesToPointers(
         if (titleLc && wholeWordIncludes(priorLc, titleLc)) continue;
       }
     }
-    const display = displayForRow(row, displayByNorm);
-    const synopsis = safeSynopsis((await overlaidBoundedRows(engine, [row]))[0]!);
-    pointers.push({ display, slug, source_id, synopsis, arm, confidence: ARM_CONFIDENCE[arm], matchedNorm, ...trust.get(pageKey({ source_id, slug })) });
-    if (pointers.length >= maxPointers) break;
+    selected.push({ row, slug, source_id, arm, matchedNorm });
+    if (selected.length >= maxPointers) break;
   }
-
-  if (!pointers.length) return null;
+  if (!selected.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, selected.map((s) => s.row), { excludePrivate: opts.excludePrivate !== false });
+  const pointers: ReflexPointer[] = selected.map((s, i) => ({
+    display: displayForRow(s.row, displayByNorm), slug: s.slug, source_id: s.source_id,
+    synopsis: safeSynopsis(overlaid[i]!), arm: s.arm, confidence: ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,
+    ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug })),
+  }));
   return { pointers, text: renderPointerBlock(pointers) };
 }
 
@@ -631,8 +633,8 @@ export function safeSynopsis(
   return clip(collapse(sentence), maxLen);
 }
 
-function collapse(s: string): string {
-  return s.replace(/\s+/g, ' ').trim();
+function collapse(s: unknown): string {
+  return typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
 }
 function clip(s: string, n: number): string {
   return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;

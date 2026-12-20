@@ -53,7 +53,8 @@ import { audienceRefusal, dispatchToolCall, hotMemoryOffIn, hotMemoryOnIn, inclu
 import { GBRAIN_CLIENT_HEADER, clientShapeHints, resolveResultRowsMode, resultRowsForRequest } from './result-rows.ts';
 import { parseStrictParamsMode } from './validate-params.ts';
 import { filterOpsForSurface, clampSurface, advertisedOps, resolveAdvertisedSurface, type McpSurface } from './surface.ts';
-import { disabledOpsForPublishGates } from './publish-gates.ts';
+import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME } from './publish-gates.ts';
+import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
 import { loadServeConfigs } from './serve-config.ts';
 import { buildDefaultLimiters, type RateLimiter } from './rate-limit.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
@@ -524,8 +525,8 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // backstop. Pre-fix this transport listed the gated ops
         // unconditionally, so gates-off served the exact listed-but-denied
         // catalog lie E5 (test/truthful-catalog.e2e-lite.test.ts) pins out.
-        const gateDisabled = await disabledOpsForPublishGates(engine, fileConfig);
-        const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled); // A2: one callability predicate + bound-client fence
+        const gateDisabled = await disabledOpsForPublishGates(engine, fileConfig, { transport: 'http', auth: auth.auth, checkCaller: true });
+        const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
         const callerOps = surfacedOps.filter(op =>
           isCallable(op, { transport: 'http', surface, scopes: auth.auth!.scopes, publishGates, allowedOps: surfaceAllowedOps })
           && opAllowedForBoundClient(auth.auth!, op));
@@ -545,9 +546,10 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // #5575: cliOnly ops reach the dispatcher's trusted_local_only refusal (the host command), never a grant-widening scope fix.
         if (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op)) {
           logRequest(auth.tokenName!, `tools/call:${toolName}`, 'denied_after_list', Date.now() - startedMs);
-          // Frozen v1 pair: `error: permission_denied` stays; `code: insufficient_scope`.
-          const denial = scopeDeniedError({ op: toolName, required: [op.scope ?? 'read', ...(op.requiredScopes ?? [])], auth: auth.auth,
-            transport: 'http', message: `Tool requires ${op.scope ?? 'read'} scope`, legacy_error: 'permission_denied' });
+          const denial = toolName === EPISODE_QUERY_OP_NAME
+            ? await episodeRemoteRefusalError(engine, operationConfig, { remote: true, transport: 'http' })
+            : scopeDeniedError({ op: toolName, required: [op.scope ?? 'read', ...(op.requiredScopes ?? [])], auth: auth.auth,
+              transport: 'http', message: `Tool requires ${op.scope ?? 'read'} scope`, legacy_error: 'permission_denied' });
           return Response.json({ jsonrpc: '2.0', id, result: qmMemoryToolResult(toolName, errorResult(denial, { remote: true, transport: 'http', auth: auth.auth }, { op: toolName }), req.headers.get(ACTOR_HEADER) != null) },
             { headers: corsHeaders(origin) });
         }

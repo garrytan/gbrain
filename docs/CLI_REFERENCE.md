@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **801 flags**, **4 `--json` fields**, **580 config keys**, and **1004 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **804 flags**, **4 `--json` fields**, **596 config keys**, and **1030 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -77,7 +77,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain conflicts` | `--limit`, `--slug`, `--source-id` | Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. |
 | `gbrain connect` | — | Wire Claude Code to a remote gbrain (bearer token) |
 | `gbrain connectors` | — | Run `gbrain connectors --help`. |
-| `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--profile`, `--session-id`, `--since`, `--source-id` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
+| `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--profile`, `--project`, `--session-id`, `--since`, `--source-id` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
 | `gbrain conversation-parser` | — | Run `gbrain conversation-parser --help`. |
 | `gbrain core` | — | Subcommands: list, show, status, add, remove — Always-loaded core memory (also diff\|ack\|init\|suggest) |
 | `gbrain correct` | — | Save the user's correction as a standing rule and fix the fact |
@@ -114,6 +114,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain entity-identity-list` | `--entity-id`, `--slug` | List cross-source entity identity groups and their member pages. |
 | `gbrain entity-identity-unlink` | `--entity-id`, `--slug`, `--source-id` | Remove a page from a cross-source entity identity group (v1 manual-only). |
 | `gbrain entity-timeline` | `--after`, `--before`, `--limit`, `--slug`, `--source-id` | Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. |
+| `gbrain episodes` | — | Run `gbrain episodes --help`. |
 | `gbrain errors` | — | Run `gbrain errors --help`. |
 | `gbrain eval` | — | Run `gbrain eval --help`. |
 | `gbrain export` | — | Coherent Markdown snapshot; fresh output, no overwrite |
@@ -221,7 +222,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain notability-eval` | — | Run `gbrain notability-eval --help`. |
-| `gbrain notices` | — | Run `gbrain notices --help`. |
+| `gbrain notices` | — | Mute/unmute coaching notices; manage week-1 discovery tip |
 
 ### O
 
@@ -300,7 +301,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain salience` | — | v0.29: pages ranked by emotional + activity salience |
 | `gbrain schema` | — | Run `gbrain schema --help`. |
-| `gbrain search` | `--cursor`, `--fields`, `--include-meta`, `--limit`, `--match`, `--min-trust`, `--mode`, `--offset`, `--query`, `--recency`, `--return-unit`, `--return-window`, `--salience`, `--snippet-chars`, `--source-id`, `--source-ids`, `--token-budget`, `--types`, `--where` | Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. |
+| `gbrain search` | `--cursor`, `--fields`, `--include-meta`, `--limit`, `--match`, `--min-trust`, `--mode`, `--offset`, `--query`, `--recency`, `--return-unit`, `--return-window`, `--salience`, `--since`, `--snippet-chars`, `--source-id`, `--source-ids`, `--token-budget`, `--types`, `--until`, `--where` | Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. |
 | `gbrain search-by-image` | `--image-data`, `--image-mime`, `--image-path`, `--image-url`, `--limit`, `--offset`, `--query`, `--source-id` | Image-as-query retrieval. |
 | `gbrain search-exact` | `--after`, `--case-sensitive`, `--limit`, `--max-seconds`, `--min-trust`, `--phrase`, `--slug-prefix`, `--source-id`, `--types` | Find every page containing a literal phrase or identifier, exhaustively: use instead of grep. |
 | `gbrain secrets` | — | Subcommands: list, reveal, restore, key — Originals that redaction replaced with markers (encrypted store) |
@@ -379,7 +380,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain think` | — | Multi-hop cited synthesis across pages + takes + graph |
 | `gbrain timeline` | `--after`, `--before`, `--limit`, `--min-trust`, `--since`, `--slug`, `--source-id`, `--source-ids`, `--until` | Get timeline entries for a page, optionally filtered by date window. |
 | `gbrain timeline-add` | `--date`, `--detail`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source`, `--summary` | Append a dated timeline entry (replays no-op; Timeline section needs no call). |
-| `gbrain transcripts` | — | v0.46: import agent session logs + chat exports (local-only) |
+| `gbrain transcripts` | — | v0.46: import & audit agent session logs (local-only) |
 | `gbrain trust` | — | Run `gbrain trust --help`. |
 
 ### U
@@ -425,7 +426,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 580 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+All 596 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
 | Namespace | Keys |
 | --- | ---: |
@@ -452,6 +453,7 @@ All 580 contracted configuration keys grouped by namespace (read/write via `gbra
 | `emotional_weight.*` | 2 |
 | `entity.*` | 4 |
 | `entity_identity.*` | 1 |
+| `episodes.*` | 5 |
 | `eval.*` | 2 |
 | `extraction.*` | 1 |
 | `facts.*` | 21 |
@@ -473,8 +475,9 @@ All 580 contracted configuration keys grouped by namespace (read/write via `gbra
 | `link_resolution.*` | 2 |
 | `loops.*` | 5 |
 | `maintenance.*` | 2 |
-| `mcp.*` | 14 |
+| `mcp.*` | 15 |
 | `memory.*` | 10 |
+| `memory_moment.*` | 5 |
 | `mentions.*` | 9 |
 | `migrate.*` | 1 |
 | `models.*` | 25 |
@@ -493,7 +496,7 @@ All 580 contracted configuration keys grouped by namespace (read/write via `gbra
 | `recall.*` | 3 |
 | `rules.*` | 1 |
 | `schema.*` | 1 |
-| `search.*` | 94 |
+| `search.*` | 97 |
 | `secrets.*` | 2 |
 | `self_upgrade.*` | 11 |
 | `serve.*` | 2 |
@@ -507,7 +510,7 @@ All 580 contracted configuration keys grouped by namespace (read/write via `gbra
 | `sync.*` | 27 |
 | `takes.*` | 3 |
 | `think.*` | 6 |
-| `transcripts.*` | 8 |
+| `transcripts.*` | 10 |
 | `trust.*` | 2 |
 | `value.*` | 1 |
 | `versions.*` | 2 |
@@ -518,17 +521,17 @@ All 580 contracted configuration keys grouped by namespace (read/write via `gbra
 
 ## Exit codes
 
-Summary of all 1004 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of all 1030 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 923 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +918 more |
-| 2 | 36 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +31 more |
-| 3 | 21 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +16 more |
+| 1 | 944 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +939 more |
+| 2 | 39 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +34 more |
+| 3 | 22 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +17 more |
 | 4 | 1 | `push_unconfirmed` |
 | 10 | 1 | `write_pending` |
-| 11 | 4 | `atom_drain_incomplete`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout` |
+| 11 | 5 | `atom_drain_incomplete`, `episodes_partial`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout` |
 | 12 | 4 | `maintenance_backpressure`, `write_capacity_backpressure`, `write_quota_exhausted`, `write_quota_insufficient` |
 | 13 | 1 | `pending_verify` |
 | 14 | 1 | `bootstrap_cleanup_pending` |

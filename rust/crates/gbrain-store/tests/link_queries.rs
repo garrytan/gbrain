@@ -862,6 +862,83 @@ fn search_reads_supersede_probe_and_slugs() {
         )
         .unwrap();
     assert!(elsewhere.is_empty());
+
+    // GST-6937: superseding_page_edges returns typed edges with distinct (link_source, origin_page_id) rows,
+    // excludes self-edges, and matches superseding_page_slugs visibility (chunk fence lives on chunk hydration).
+    b.link("stale", "stale", "supersedes", "manual");
+    b.link("canon-a", "stale", "supersedes", "frontmatter");
+    let edges_open = b
+        .store
+        .superseding_page_edges(
+            &[stale],
+            &GraphScope {
+                scoped: true,
+                ..GraphScope::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        strings(&edges_open, "by_slug"),
+        vec!["canon-a", "canon-a", "canon-z"]
+    );
+    assert_eq!(
+        strings(&edges_open, "link_source"),
+        vec!["frontmatter", "manual", "manual"]
+    );
+
+    let slugs_open = b
+        .store
+        .superseding_page_slugs(
+            &[stale],
+            &GraphScope {
+                scoped: true,
+                ..GraphScope::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(strings(&slugs_open, "by_slug"), vec!["canon-a", "canon-z"]);
+}
+
+#[test]
+fn search_reads_superseding_page_slugs_ignores_self_edges() {
+    let b = Brain::new("lq-supersede-self");
+    let (solo, _) = b.page("solo-current", "default", "note");
+    let (replaced, _) = b.page("replaced-with-self", "default", "note");
+    b.page("distinct-canon", "default", "note");
+    b.link("solo-current", "solo-current", "supersedes", "manual");
+    b.link(
+        "replaced-with-self",
+        "replaced-with-self",
+        "supersedes",
+        "manual",
+    );
+    b.link(
+        "distinct-canon",
+        "replaced-with-self",
+        "supersedes",
+        "manual",
+    );
+
+    let open = b
+        .store
+        .superseding_page_slugs(&[solo, replaced], &GraphScope::default())
+        .unwrap();
+    assert_eq!(
+        open,
+        vec![json!({"to_page_id": replaced, "by_slug": "distinct-canon"})]
+    );
+    let scoped = b
+        .store
+        .superseding_page_slugs(
+            &[solo, replaced],
+            &GraphScope {
+                scoped: true,
+                source_id: Some("default".into()),
+                ..GraphScope::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(scoped, open);
 }
 
 /// A private page hidden by the page policy removes itself and every edge it takes part in from

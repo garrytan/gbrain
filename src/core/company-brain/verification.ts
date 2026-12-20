@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ResolvedPack } from '../schema-pack/registry.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { extractPageLinks, parseTimelineEntries } from '../link-extraction.ts';
-import { loadLinkPageMetadata, makeIndexedLinkResolver } from '../link-reconciliation.ts';
+import { isSelfSupersedesLinkRow, loadEffectiveSlugAliases, loadLinkPageMetadata, makeIndexedLinkResolver } from '../link-reconciliation.ts';
 import { extractTimelineFromContent } from '../timeline-extract.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { digest } from '../persistence/digest.ts';
@@ -22,7 +22,8 @@ export async function verifyCompanyBrain(engine: BrainEngine, sourceId: string, 
   const metadata = await loadLinkPageMetadata(engine, sourceId);
   const graphStamp = await companyBrainGraphStamp(engine, sourceId);
   const index = new Map(metadata.map(page => [page.slug, page]));
-  const resolver = makeIndexedLinkResolver(metadata, sourceId);
+  const aliases = await loadEffectiveSlugAliases(engine, sourceId);
+  const resolver = makeIndexedLinkResolver(metadata, sourceId, aliases);
   const included = plan.manifest.filter(entry => entry.disposition === 'included' && entry.page);
   const expectedSlugs = new Set(included.map(entry => entry.page!.slug));
   let failures = metadata.filter(page => !expectedSlugs.has(page.slug)).length;
@@ -50,6 +51,7 @@ export async function verifyCompanyBrain(engine: BrainEngine, sourceId: string, 
     for (const candidate of extracted.candidates) {
       const from = candidate.fromSlug ?? slug;
       if (candidate.targetSourceId && candidate.targetSourceId !== sourceId || !index.has(from) || !index.has(candidate.targetSlug)) { unresolvedLinks++; continue; }
+      if (isSelfSupersedesLinkRow({ from_slug: from, to_slug: candidate.targetSlug, from_source_id: sourceId, to_source_id: candidate.targetSourceId ?? sourceId, link_type: candidate.linkType })) continue;
       const key = JSON.stringify([from, candidate.targetSlug, candidate.linkType, candidate.linkSource]);
       if (!keys.has(key)) keys.set(key, candidate.originField ?? null);
     }

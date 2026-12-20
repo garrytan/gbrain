@@ -176,6 +176,7 @@ function rankingUnavailable(p: Record<string, unknown>, error: unknown) {
     why: `Reading the fact candidates failed (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'}); an empty list here would read as "no saved facts".`,
     fix: { argv: recallArgv(args), mcp: { tool: 'recall', arguments: args }, consent: [], actor: 'provider', requires_exclusive: false, why: 'Retry the same recall after a few seconds.', verify },
   });
+  (e as Error & { cause?: unknown }).cause = error;
   e.protocolVersion = MEMORY_VERBS_VERSION;
   return e;
 }

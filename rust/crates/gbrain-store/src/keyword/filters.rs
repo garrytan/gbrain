@@ -111,6 +111,9 @@ pub struct KeywordOptions {
     /// (`cjkMatchTerms`), matched with `LIKE` / `ILIKE` in place of the text search, with no
     /// handle arm (`keyword/cjk.rs`).
     pub cjk_terms: Option<Vec<CjkTerm>>,
+    /// `titlePrefix`: lowercased title-prefix candidates from `titlePrefixes(query)` for the
+    /// bounded title-prefix metadata arm of `searchKeywordPages` and `countKeywordPages`.
+    pub title_prefixes: Vec<String>,
 }
 
 /// A parsed date bound.
@@ -378,6 +381,15 @@ fn is_space(c: char) -> bool {
 
 /// The `SearchResult` row the keyword statements select, before `rowToSearchResult`.
 pub(super) fn result_row(page: &PageRecord, chunk: &ChunkRecord, score: f64, stale: bool) -> Value {
+    result_row_opt(page, Some(chunk), score, stale)
+}
+
+pub(super) fn result_row_opt(
+    page: &PageRecord,
+    chunk: Option<&ChunkRecord>,
+    score: f64,
+    stale: bool,
+) -> Value {
     let field = |key: &str| page.frontmatter.field_text(key);
     let message_id = field("message_id").filter(|m| !m.trim_matches(is_space).is_empty());
     let source_subject = message_id
@@ -395,10 +407,10 @@ pub(super) fn result_row(page: &PageRecord, chunk: &ChunkRecord, score: f64, sta
         "message_id": message_id,
         "thread_id": field("thread_id"),
         "source_subject": source_subject,
-        "chunk_id": chunk.id,
-        "chunk_index": chunk.chunk_index,
-        "chunk_text": chunk.chunk_text,
-        "chunk_source": chunk.chunk_source,
+        "chunk_id": chunk.map_or(0, |c| c.id),
+        "chunk_index": chunk.map_or(0, |c| c.chunk_index),
+        "chunk_text": chunk.map_or("", |c| c.chunk_text.as_str()),
+        "chunk_source": chunk.map_or("compiled_truth", |c| c.chunk_source.as_str()),
         "score": score,
         "stale": stale,
     })

@@ -12,6 +12,7 @@ import { projectionConflictLine } from '../core/agent-output.ts';
 import { withChunkStatisticsRefresh } from '../core/search/projection-statistics.ts';
 import { PageRevisionConflictError } from '../core/page-state/types.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { currentEmbeddingSignature } from '../core/embedding.ts';
 import type { ChunkInput } from '../core/types.ts';
 import { carryChunkMetadata, probeEmbedder, resolveProvenanceStamp, stampIfPageProvenanceComplete } from '../core/embed-stale.ts';
@@ -438,7 +439,7 @@ async function preflightDimMismatch(engine: BrainEngine, dryRun: boolean): Promi
     return; // gateway unconfigured — worker pool will error informatively
   }
   if (existing.dims === resolvedDims) return;
-  const databasePath = (engine as { _savedConfig?: { database_path?: string } })._savedConfig?.database_path;
+  const databasePath = (unwrapReadOnlyEngine(engine) as { _savedConfig?: { database_path?: string } })._savedConfig?.database_path;
   const recipe = embeddingMismatchMessage({
     currentDims: existing.dims,
     requestedDims: resolvedDims,

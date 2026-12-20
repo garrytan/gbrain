@@ -201,6 +201,7 @@ export async function resolveHybridRequest(
       metadata_boost_gate: normalizeMetadataBoostGate(opts?.metadataBoostGate),
       // W3 — rerank gate per-call thread-through (eval A/B; knobsHash `rrg=`).
       reranker_gate: normalizeRerankGate(opts?.rerankGate),
+      supersession_promote: typeof opts?.supersessionPromote === 'boolean' ? opts.supersessionPromote : undefined,
     },
   }), opts?.pageRankCut);
 
@@ -219,8 +220,15 @@ export async function resolveHybridRequest(
   // Failing cfg load (pre-config brain, mid-migration, no engine.getConfig)
   // falls through to the file-plane sync loadConfig() — same shape, just
   // misses DB-plane overrides.
-  const mergedCfg = await loadConfigWithEngine(engine).catch(() => null);
-  const cfgForColumn = mergedCfg ?? ((await import('../../config.ts')).loadConfig()) ?? null;
+  const { loadConfig } = await import('../../config.ts');
+  let safeFileCfg: GBrainConfig | null = null;
+  try {
+    safeFileCfg = loadConfig();
+  } catch { // silent-read-ok: mounted brain search must not crash when host config.json is unreadable
+    safeFileCfg = null;
+  }
+  const mergedCfg = await loadConfigWithEngine(engine, safeFileCfg ?? ({ engine: engine.kind } as GBrainConfig)).catch(() => null);
+  const cfgForColumn = mergedCfg ?? safeFileCfg ?? null;
   const resolvedCol = cfgForColumn
     ? resolveEmbeddingColumn(opts, cfgForColumn)
     : resolveEmbeddingColumn(opts, { engine: 'pglite' });
@@ -282,6 +290,7 @@ export async function resolveHybridRequest(
     // defaults; the env override still wins inside resolveBoostMap.
     source_boosts: resolveBoostMap(undefined, modeInput.sourceBoosts),
     keywordPhrase: resolvedMode.keyword_phrase,
+    supersessionPromote: resolvedMode.supersession_promote,
     // v0.29.1: since/until take precedence over deprecated afterDate/beforeDate.
     // The engine still consumes the legacy field names; this aliasing keeps
     // PR #618 callers compiling while the new names are the public surface.
@@ -347,6 +356,8 @@ export async function resolveHybridRequest(
     excludeSlugPrefixes: resolveHardExcludes(opts?.exclude_slug_prefixes, opts?.include_slug_prefixes),
     type: opts?.type,
     types: opts?.types,
+    ...(searchOpts.afterDate ? { afterDate: searchOpts.afterDate, afterDateInclusive: searchOpts.afterDateInclusive } : {}),
+    ...(searchOpts.beforeDate ? { beforeDate: searchOpts.beforeDate, beforeDateInclusive: searchOpts.beforeDateInclusive } : {}),
   };
   const aliasHopOpts = {
     ...identityTierOpts,
@@ -380,7 +391,12 @@ export async function resolveHybridRequest(
   // Shared by the fused path and both keyword-only paths. Caller re-sorts.
 export async function applyIdentityBoosts(req: HybridRequest, list: SearchResult[], generatedRead?: Promise<GeneratedPage[] | null>): Promise<void> {
   const { engine, query, opts, suggestions, intentWeightingOn, intentWeights, resolvedMode } = req;
-  await applyGeneratedDemotion(engine, list, query, { sourceId: opts?.sourceId, sourceIds: opts?.sourceIds, excludePrivate: opts?.excludePrivate }, generatedRead);
+  await applyGeneratedDemotion(engine, list, query, {
+    sourceId: opts?.sourceId,
+    sourceIds: opts?.sourceIds,
+    excludePrivate: opts?.excludePrivate,
+    ...(req.searchOpts?.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
+  }, generatedRead);
   if (intentWeights.exactMatchBoost === 1.0) {
     // #4694: general and temporal questions still honor a multi-token
     // title that is the query's subject. Not concept intent (Cat 13: a
@@ -394,7 +410,8 @@ export async function applyIdentityBoosts(req: HybridRequest, list: SearchResult
     applyExactMatchBoost(list, query, intentWeights);
     await applyAliasMentionBoost(list, query, intentWeights, (aliases) => engine.resolveAliases(aliases, {
       sourceId: opts?.sourceId, sourceIds: opts?.sourceIds, excludePrivate: opts?.excludePrivate,
-    }));
+      ...(req.searchOpts?.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
+    }), Boolean(req.searchOpts?.beforeDate));
   }
   if (resolvedMode.title_qualified && resolvedMode.title_boost) applyQualifiedTitleBoost(list, query, resolvedMode.title_boost);
 }

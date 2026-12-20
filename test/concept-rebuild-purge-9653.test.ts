@@ -75,7 +75,7 @@ for (const backend of testBackends()) {
       const PAGE_TABLES: Record<string, 'held' | 'regenerated'> = Object.fromEntries([
         ...['files', 'link_edge_proposals', 'link_transitions', 'links', 'page_label_guards', 'raw_data', 'tags', 'takes', 'timeline_entries',
           'entity_identities', 'guest_marks', 'guest_promotions'].map(t => [t, 'held'] as const),
-        ...['chronicle_page_state', 'content_chunks', 'extract_atoms_page_state', 'link_relationships', 'page_body_manifest', 'page_body_stagings',
+        ...['chronicle_page_state', 'content_chunks', 'conversation_publication_clock', 'extract_atoms_page_state', 'link_relationships', 'page_body_manifest', 'page_body_stagings',
           'page_derivation_spend', 'page_embedding_budget', 'page_extraction_state', 'page_facts_reconcile', 'page_mention_state',
           'page_segment_derivations', 'page_versions', 'page_view_digests', 'secret_store_occurrence', 'synthesis_evidence', 'wanted_links'].map(t => [t, 'regenerated'] as const),
       ]);

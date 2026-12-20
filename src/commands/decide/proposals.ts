@@ -15,11 +15,13 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { refusalLine } from '../../core/ai/decide/outcomes.ts';
 import { PROPOSAL_STATUSES, listProposals, proposalIdsFromSweep, type ProposalStatus } from '../../core/ai/decide/proposals-store.ts';
 import { runConflictSweep, type ConflictSweepResult } from '../../core/ai/decide/sweep.ts';
-import { applyProposalAction, rejectProposal, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
+import { applyProposalAction, pendingProposalActionResult, rejectProposal, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
 import { listReviewProposals, reviewProposalIdsFromSweep, runReviewLanes, REVIEW_PROPOSAL_STATUSES, type ReviewLaneResult, type ReviewProposalRow } from '../../core/ai/decide/review-lane.ts';
-import { acceptReviewProposal, rejectReviewProposal, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
+import { acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
 import { flagValue } from '../decide.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../../core/consent.ts';
+import { PENDING_WRITE_EXIT_CODE } from '../../core/exit-codes.ts';
+import { acceptPendingCovers, currentCliWriteWait, pendingReceiptOf } from '../../core/persistence/write-wait.ts';
 import { confirmTierCrossingAccepts, reportTrustCliError } from '../trust.ts';
 
 function sweepLine(r: ConflictSweepResult): string {
@@ -72,6 +74,7 @@ function reviewRowLines(r: ReviewProposalRow, text: Map<string, string>): string
 
 function reviewResultLine(r: ReviewActionResult): string {
   if (r.status === 'not_found') return `proposal ${r.id}: not found`;
+  if (r.status === 'pending') return `proposal ${r.id}: ${r.action} pending (${r.reason ?? 'write_pending'}${r.request_id ? `; request ${r.request_id}` : ''})${r.fix ? `. ${r.fix}` : ''}`;
   if (r.status === 'refused') return `proposal ${r.id}: ${r.action} refused (${r.reason})${r.fix ? `. ${r.fix}` : ''}`;
   if (r.status === 'stale') return `proposal ${r.id}: stale (${r.reason}); nothing was changed`;
   if (r.status === 'accepted') return `proposal ${r.id}: accepted`;
@@ -81,6 +84,7 @@ function reviewResultLine(r: ReviewActionResult): string {
 
 function resultLine(r: ProposalActionResult): string {
   if (r.status === 'not_found') return `proposal ${r.id}: not found`;
+  if (r.status === 'pending') return `proposal ${r.id}: ${r.action} pending (${r.reason ?? 'write_pending'}${r.request_id ? `; request ${r.request_id}` : ''})${r.fix ? `. ${r.fix}` : ''}`;
   if (r.status === 'refused') return `proposal ${r.id}: ${r.action} refused (${r.reason})`;
   if (r.status === 'stale') return `proposal ${r.id}: stale (${r.reason}); nothing was changed`;
   if (r.status === 'accepted') return `proposal ${r.id}: accepted; the old fact is superseded. Reverse with: gbrain decide proposals undo ${r.id}`;
@@ -88,11 +92,32 @@ function resultLine(r: ProposalActionResult): string {
   return `proposal ${r.id}: rejected`;
 }
 
+const LIST_STATUSES = [...new Set([...PROPOSAL_STATUSES, ...REVIEW_PROPOSAL_STATUSES])] as const;
+
+function actionExitCode(action: 'accept' | 'reject' | 'undo', results: readonly ProposalActionResult[], reviewResults: readonly ReviewActionResult[]): number {
+  const ok = { accept: 'accepted', reject: 'rejected', undo: 'undone' }[action];
+  const reviewOk = ['accepted', 'accepted_no_action', 'rejected', 'stale', 'pending'];
+  const allOkOrPending = results.every((r) => r.status === ok || r.status === 'stale' || r.status === 'pending')
+    && reviewResults.every((r) => reviewOk.includes(r.status));
+  if (!allOkOrPending) return 1;
+  const pending = [
+    ...results.filter((r) => r.status === 'pending'),
+    ...reviewResults.filter((r) => r.status === 'pending'),
+  ];
+  if (pending.length === 0) return 0;
+  const { acceptPending } = currentCliWriteWait();
+  return acceptPending && pending.every((r) => acceptPendingCovers(r.write_request)) ? 0 : PENDING_WRITE_EXIT_CODE;
+}
+
 async function listCommand(engine: BrainEngine, args: string[]): Promise<number> {
-  const status = (flagValue(args, '--status') ?? 'pending') as ProposalStatus | 'all';
-  if (status !== 'all' && !(PROPOSAL_STATUSES as readonly string[]).includes(status)) { console.error(`--status must be one of ${PROPOSAL_STATUSES.join(', ')}, all`); return 1; }
-  const rows = await listProposals(engine, { status });
-  const review = (REVIEW_PROPOSAL_STATUSES as readonly string[]).includes(status) || status === 'all' ? await listReviewProposals(engine, { status }) : [];
+  const status = flagValue(args, '--status') ?? 'pending';
+  if (status !== 'all' && !(LIST_STATUSES as readonly string[]).includes(status)) { console.error(`--status must be one of ${LIST_STATUSES.join(', ')}, all`); return 1; }
+  const rows = status === 'all' || (PROPOSAL_STATUSES as readonly string[]).includes(status)
+    ? await listProposals(engine, { status: status as ProposalStatus | 'all' })
+    : [];
+  const review = status === 'all' || (REVIEW_PROPOSAL_STATUSES as readonly string[]).includes(status)
+    ? await listReviewProposals(engine, { status })
+    : [];
   if (args.includes('--json')) {
     console.log(JSON.stringify({ status, proposals: rows.map(({ before_state: _b, after_state: _a, ...r }) => r),
       review_proposals: review.map(r => ({ ...r, id: `r${r.id}`, reversible: r.kind !== 'withdraw' })) }, null, 2));
@@ -112,10 +137,13 @@ async function listCommand(engine: BrainEngine, args: string[]): Promise<number>
   if (status === 'pending' && review.some(r => r.kind === 'withdraw')) {
     console.log('WITHDRAW rows are permanent once accepted (the withdrawal ledger has no undo). These are owner decisions: an agent shows them to the user and accepts only what the user confirms. Accept: gbrain decide proposals accept r<id> --yes');
   }
+  if ((status === 'accepting' || status === 'all') && review.some(r => r.status === 'accepting')) {
+    console.log('Resume accepting rows: gbrain decide proposals accept r<id> (or --all-from <sweep id> --include-withdrawals to act on the whole sweep)');
+  }
   return 0;
 }
 
-async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 'undo', ids: number[], args: string[], bulk: boolean): Promise<{ results: ReviewActionResult[]; refusedForConfirmation: boolean }> {
+async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 'undo', ids: number[], args: string[], bulk: boolean, writeWaitMs?: number): Promise<{ results: ReviewActionResult[]; refusedForConfirmation: boolean }> {
   const results: ReviewActionResult[] = [];
   if (action === 'accept') {
     const rows = (await listReviewProposals(engine, { status: 'all' })).filter(r => ids.includes(r.id) && r.kind === 'withdraw' && r.status === 'pending');
@@ -140,9 +168,14 @@ async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reje
   }
   for (const id of ids) {
     try {
-      results.push(action === 'accept' ? await acceptReviewProposal(engine, id) : action === 'reject' ? await rejectReviewProposal(engine, id) : await undoReviewProposal(engine, id));
+      results.push(action === 'accept' ? await acceptReviewProposal(engine, id, writeWaitMs !== undefined ? { writeWaitMs } : undefined) : action === 'reject' ? await rejectReviewProposal(engine, id) : await undoReviewProposal(engine, id));
     } catch (err) {
-      results.push({ id: `r${id}`, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+      const receipt = pendingReceiptOf(err);
+      if (receipt && action === 'accept') {
+        results.push(pendingReviewAcceptResult(`r${id}`, receipt, (err as { fix?: { argv?: readonly string[] } }).fix));
+      } else {
+        results.push({ id: `r${id}`, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
     }
   }
   return { results, refusedForConfirmation: false };
@@ -152,18 +185,24 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
   const json = args.includes('--json');
   const sweep = flagValue(args, '--all-from');
   const reviewArg = args.find((a) => /^r\d+$/i.test(a));
+  const writeWaitMs = action === 'accept' || action === 'undo' ? currentCliWriteWait().waitMs : undefined;
   if (reviewArg && !sweep) {
-    const { results, refusedForConfirmation } = await reviewActionCommand(engine, action, [Number(reviewArg.slice(1))], args, false);
+    const { results, refusedForConfirmation } = await reviewActionCommand(engine, action, [Number(reviewArg.slice(1))], args, false, writeWaitMs);
     if (refusedForConfirmation) return 1;
     if (json) console.log(JSON.stringify({ action, results }, null, 2)); else for (const r of results) console.log(reviewResultLine(r));
-    return results.every((r) => ['accepted', 'accepted_no_action', 'rejected', 'stale'].includes(r.status)) ? 0 : 1;
+    return actionExitCode(action, [], results);
   }
   const idArg = args.find((a) => /^\d+$/.test(a));
   if (action === 'undo' && sweep) { console.error('undo takes one proposal id'); return 1; }
   if (!sweep && !idArg) { console.error(`Usage: gbrain decide proposals ${action} <id>${action === 'undo' ? '' : ' | --all-from <sweep id>'}`); return 1; }
   const ids = sweep ? await proposalIdsFromSweep(engine, sweep, 'pending') : [Number(idArg)];
-  const reviewIds = sweep && action !== 'undo' ? await reviewProposalIdsFromSweep(engine, sweep, { includeWithdrawals: args.includes('--include-withdrawals') }) : [];
-  const review = reviewIds.length ? await reviewActionCommand(engine, action, reviewIds, args, true) : { results: [], refusedForConfirmation: false };
+  const reviewIds = sweep && action !== 'undo'
+    ? await reviewProposalIdsFromSweep(engine, sweep, {
+        includeWithdrawals: args.includes('--include-withdrawals'),
+        includeAccepting: action === 'accept',
+      })
+    : [];
+  const review = reviewIds.length ? await reviewActionCommand(engine, action, reviewIds, args, true, writeWaitMs) : { results: [], refusedForConfirmation: false };
   if (review.refusedForConfirmation) return 1;
   if (action === 'accept') {
     // #5575 CEO-9/DX-7: a tier-crossing supersession needs the owner's typed confirmation; others are unchanged.
@@ -173,17 +212,20 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
   const results: ProposalActionResult[] = [];
   for (const id of ids) {
     try {
-      results.push(action === 'reject' ? await rejectProposal(engine, id) : await applyProposalAction(engine, id, action));
+      results.push(action === 'reject' ? await rejectProposal(engine, id) : await applyProposalAction(engine, id, action, undefined, undefined, writeWaitMs !== undefined ? { writeWaitMs } : undefined));
     } catch (err) {
-      results.push({ id, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+      const receipt = pendingReceiptOf(err);
+      if (receipt && action !== 'reject') {
+        results.push(pendingProposalActionResult(id, action, receipt, (err as { fix?: { argv?: readonly string[] } }).fix));
+      } else {
+        results.push({ id, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
     }
   }
   if (json) console.log(JSON.stringify({ action, results, review_results: review.results }, null, 2));
   else if (results.length === 0 && review.results.length === 0) console.log(`No pending proposals in sweep ${sweep}.`);
   else { for (const r of results) console.log(resultLine(r)); for (const r of review.results) console.log(reviewResultLine(r)); }
-  const ok = { accept: 'accepted', reject: 'rejected', undo: 'undone' }[action];
-  return results.every((r) => r.status === ok || r.status === 'stale')
-    && review.results.every((r) => ['accepted', 'accepted_no_action', 'rejected', 'stale'].includes(r.status)) ? 0 : 1;
+  return actionExitCode(action, results, review.results);
 }
 
 export async function runProposalsCommand(engine: BrainEngine, args: string[]): Promise<number> {

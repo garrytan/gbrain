@@ -49,8 +49,8 @@ export async function runEvalCommand(engine: BrainEngine, args: string[]): Promi
     // path before connectEngine, so this branch only fires when callers
     // already have an engine and re-enter via runEvalCommand. Engine is
     // intentionally unused.
-    const { runEvalCrossModal } = await import('./eval-cross-modal.ts');
-    process.exit(await runEvalCrossModal(args.slice(1)));
+    const [{ runEvalCrossModal }, { readCrossModalPricingOverrides }] = await Promise.all([import('./eval-cross-modal.ts'), import('../core/cycle/nightly-probe-routes.ts')]);
+    process.exit(await runEvalCrossModal(args.slice(1), engine ? { pricingOverridesLoader: () => readCrossModalPricingOverrides(engine) } : {}));
   }
   if (sub === 'brainbench') {
     // No-DB sub-subcommand: brainbench brings its own hermetic PGLite. The

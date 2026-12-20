@@ -13,6 +13,7 @@ import { plannerStatsForLinkDrain } from '../planner-stats.ts';
 import { STALE_TIME_BUDGET_MS, formatStaleCounts, staleExtractionCounts, type StaleExtractionCounts } from '../extraction-lag.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import type { OperationError } from '../ops/contract.ts';
+import { rethrowIfAborted } from '../abort-check.ts';
 import { clearLinkExtractionHolds, linkExtractionRetryFix, recordLinkExtractionFailures, type LinkExtractionFailure } from './links-extraction-holds.ts';
 export type { LinkExtractionFailure };
 
@@ -191,7 +192,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
         const { slug, sourceId, stamp } = items[next++]!;
         const order = taken++;
         if (tripped.has(sourceId)) continue;
-        try { opts.signal?.throwIfAborted(); } catch (error) { stop ??= { error }; break; }
+        try { rethrowIfAborted(opts.signal, 'link maintenance aborted'); } catch (error) { stop ??= { error }; break; }
         started++;
         await plannerTick(started);
         const run = runs.get(sourceId) ?? runs.set(sourceId, new ItemRun('links.extract_stale')).get(sourceId)!;
@@ -216,7 +217,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     Math.min(maxPages, await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' })));
   if (opts.slugs?.length && opts.sourceId) await each([...new Set(opts.slugs)].map(slug => ({ slug, sourceId: opts.sourceId! })));
   let afterPageId = 0;
-  while (opts.backlog !== false && budget()) {
+  while (opts.backlog !== false && budget() && !opts.signal?.aborted) {
     const rows = await engine.listStalePagesForExtraction({ batchSize: 25, afterPageId, sourceId: opts.sourceId, versionTs, held: 'exclude' });
     if (!rows.length) break;
     afterPageId = rows[rows.length - 1]!.id;
@@ -239,7 +240,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
   if (tripped.size) result.systemic = [...tripped].map(([sourceId, error]) => ({ source_id: sourceId, code: error.code, reason: error.reason ?? null,
     message: error.message, fix: linkExtractionRetryFix(sourceId, false) }));
   result.remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' });
-  if (withMentions) {
+  if (withMentions && !opts.signal?.aborted) {
     const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - started) : undefined;
     result.mentions = await runMentionPass(engine, { sourceId: opts.sourceId, signal: opts.signal,
       ...(mentionBudget === undefined ? {} : { maxPages: mentionBudget }),

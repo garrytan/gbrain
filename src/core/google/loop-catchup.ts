@@ -34,11 +34,11 @@ import type { BrainEngine } from '../engine.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { LOOPS_EXTRACT_ENQUEUE_CEILING, LOOPS_EXTRACT_JOB, LOOPS_EXTRACT_WINDOW_DAYS, isLoopsExtractionEnabled, loopExtractionEligibility } from './loops-extract.ts';
-import { openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
-import { NO_EXCLUSION, type LoopsExclusionPolicy } from './loops-exclusion.ts';
+import { invalidateSuppressionCache, openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
+import { NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { muteRecheckThreads } from '../loops/loops-store.ts';
 import { loopsSpendGate } from './loops-spend.ts';
-import type { GmailThreadData, GoogleSourceState, LoopGraceHold } from './types.ts';
+import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData, type GoogleSourceState, type LoopGraceHold } from './types.ts';
 import { isUsageLimit } from './sweep-shared.ts';
 
 export const GRACE_HOLDS_CAP = 2_000;
@@ -119,7 +119,9 @@ export async function seedLoopRechecks(engine: BrainEngine, sourceId: string, st
     holds[r.thread_id] = { due_ms: now, slug: r.page_slug, rev: null, spec: null };
     return n + 1;
   }, 0);
-  const rechecks = seed(await muteRecheckThreads(engine, sourceId));
+  const recheckRows = await muteRecheckThreads(engine, sourceId);
+  const rechecks = seed(recheckRows);
+  if (recheckRows.length > 0) invalidateSuppressionCache(engine);
   let backfill = 0;
   if (!state.loop_automated_backfill_done) {
     backfill = seed(await engine.executeRaw<{ thread_id: string; page_slug: string | null }>(
@@ -198,7 +200,9 @@ export async function settleDueGraceHolds(ctx: {
 async function pageRevision(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null | undefined> {
   const page = await engine.getPage(slug, { sourceId });
   if (!page) return undefined;
-  const id = (page.frontmatter as Record<string, unknown> | undefined)?.message_id;
+  const fm = page.frontmatter as Record<string, unknown> | undefined;
+  if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return undefined;
+  const id = fm?.message_id;
   return typeof id === 'string' ? id : null;
 }
 
@@ -302,8 +306,10 @@ export async function runLoopsCatchup(ctx: {
   if (!spend.ok) return skip(spend.reason, spend.message);
 
   const cu = ctx.state.loops_catchup ??= { version: 1, floor_ms: now - LOOPS_EXTRACT_WINDOW_DAYS * DAY_MS, retried: [], done: false };
-  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string }>(
-    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date FROM pages
+  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string; labels: unknown; message_ids: unknown }>(
+    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date,
+            frontmatter->'labels' AS labels, frontmatter->'message_ids' AS message_ids
+      FROM pages
       WHERE source_id=$1 AND type='email' AND deleted_at IS NULL AND frontmatter->>'thread_id' IS NOT NULL AND frontmatter->>'date' >= $2
         AND COALESCE(frontmatter->>'extract_atoms', '') <> 'false'
       ORDER BY frontmatter->>'date' DESC`, [ctx.sourceId, new Date(cu.floor_ms).toISOString()]);
@@ -362,6 +368,29 @@ export async function runLoopsCatchup(ctx: {
       continue;
     }
     if (!thread) { await settle(c.slug, c.rev, 'skipped:thread_not_found'); continue; }
+    const visibleMessages = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+    const staleLabels = hasExcludedGmailPageLabel(pageLabelIds({ labels: c.labels }));
+    const storedMsgIds = Array.isArray(c.message_ids) ? c.message_ids.filter((id): id is string => typeof id === 'string') : [];
+    const visibleMsgIds = new Set(visibleMessages.map((m) => m.id));
+    const staleMsgIds = storedMsgIds.length > 0
+      && !thread.messages.some((m) => m.omitted)
+      && (visibleMessages.length > 0 || (thread.excludedMessageCount ?? 0) > 0)
+      && storedMsgIds.some((id) => !visibleMsgIds.has(id));
+    if (staleLabels || staleMsgIds) {
+      if (visibleMessages.length > 0 && hasExcludedGmailPageLabel(visibleMessages.flatMap((m) => m.labelIds))) {
+        await settle(c.slug, c.rev, 'skipped:excluded_gmail_label');
+        continue;
+      }
+      const holds = ctx.state.loop_grace_holds ??= {};
+      const existing = holds[c.thread_id];
+      if (!existing || existing.spec !== null || existing.rev !== null || existing.due_ms > now) {
+        holds[c.thread_id] = { due_ms: now, slug: c.slug, rev: null, spec: null };
+        pruneGraceHolds(holds, ctx.log);
+      }
+      ctx.log(`[google] loops catch-up: ${c.slug} stored page is stale (excluded Gmail labels or deleted messages); queued re-render for next sweep`);
+      unsettled++;
+      continue;
+    }
     const verdict = loopExtractionEligibility(thread, ctx.myAddresses, exclusion);
     if (!verdict.eligible) { await settle(c.slug, c.rev, `skipped:ineligible_${verdict.reason}`); continue; }
     await enqueue(c, key);

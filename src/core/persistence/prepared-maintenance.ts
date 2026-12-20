@@ -1,4 +1,9 @@
 import { realpathSync } from 'node:fs';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { namesReadersSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { join } from 'node:path';
@@ -22,6 +27,7 @@ import { admitWrite, admitWriteInTransaction, assertReplayIntent, getWriteReques
 import { assertRefusalBreakerClosed } from './refusal-breaker.ts';
 import { retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
 import { outstandingAdmissionWindow } from './limits.ts';
+import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
@@ -93,7 +99,7 @@ export async function maintenanceCallerPreflight(engine: BrainEngine, sourceId: 
 }
 
 export async function maintenancePreflight(engine: BrainEngine, sourceId: string, root?: string,
-  opts: { deadlineAtMs?: number | null } = {}): Promise<MaintenanceAuthority | null> {
+  opts: { deadlineAtMs?: number | null; requireOwner?: boolean } = {}): Promise<MaintenanceAuthority | null> {
   if (!await managedPersistenceEnabled(engine)) return null;
   assertPersistenceAccepting(engine);
   const job = currentSubmissionAuthority();
@@ -113,15 +119,15 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
     `The CLI writer registration is limited to slug prefixes, but maintenance on '${sourceId}' writes anywhere in the source. Review the grant with the command in fix; widening it is the user's decision.`,
     { fix: readFix('Shows the CLI writer registration and its source, operation and slug-prefix grant.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   const binding = await getWorktreeBinding(engine, sourceId);
+  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   // An unbound Google or GitHub source publishes database-only, exactly as its own connector sync does
   // (its local_path is the connector's state directory, not a canonical checkout).
-  if (!binding && isConnectorSourceKind(source.kind)) {
+  if (!binding && isConnectorSourceKind(source.kind) && !(writeThrough && opts.requireOwner)) {
     writer.databaseOnlyReason = 'connector_database';
     return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
   }
-  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
-  if (writeThrough && (root || configuredRoot || binding)) {
+  if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
     const hostId = hostIdFor(engine);
     const owner = checkOwner(binding, source.incarnation, hostId);
     if (owner.reason) throw ownerUnavailableError({ sourceId, reason: owner.reason, binding, incarnation: source.incarnation, hostId, remote: false, work: 'maintenance' });
@@ -154,23 +160,36 @@ async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAu
       `Source '${authority.writer.sourceId}' was archived or replaced after maintenance started, so nothing more was submitted for it. Check it with the command in fix, then run the maintenance command again so it preflights the current source.`,
       { fix: readFix('Lists registered sources, archived ones included.', { argv: ['gbrain', 'sources', 'list', '--json'] }) });
   }
-  // A connector preflighted as unbound publishes database-only; one claimed since then must use its owner.
-  if (authority.writer.databaseOnlyReason === 'connector_database' && await getWorktreeBinding(engine, authority.writer.sourceId)) {
-    throw opError('source_changed', 'The connector source gained a canonical owner after maintenance preflight.', 'Rerun the maintenance command.');
+  // A source preflighted as unbound publishes database-only; one claimed since then must use its owner.
+  if ((authority.writer.databaseOnlyReason === 'connector_database' || authority.writer.databaseOnlyReason === 'no_repo_configured')
+    && await getWorktreeBinding(engine, authority.writer.sourceId, null)) {
+    throw opError('source_changed',
+      authority.writer.databaseOnlyReason === 'connector_database'
+        ? 'The connector source gained a canonical owner after maintenance preflight.'
+        : 'The source gained a canonical owner after maintenance preflight.',
+      'Rerun the maintenance command.');
   }
   await authorizeWrite(engine, authority.writer, 'submit_job', slug);
   await authorizePageVisibility(engine, authority.writer, slug);
 }
 
 async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown>, requestId: string, file = true): Promise<Record<string, unknown>> {
+  intent: Record<string, unknown>, requestId: string, file = true, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const prepared = await prepareMaintenanceAdmission(engine, authority, slug, intent, requestId, file);
-  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission));
+  if (!('prior' in prepared) && signal?.aborted) {
+    throw opError('write_pending', 'The maintenance wait was cancelled before admitting the write.',
+      `Submission for ${slug} in '${authority.writer.sourceId}' stopped before admitting a new request because the caller's budget or abort signal fired.`);
+  }
+  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission), signal);
 }
 
-function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest): Promise<Record<string, unknown>> {
+function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const wait = authority.wait ??= new MaintenanceWriteWait();
-  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms()).then(done => writeResponse(wait.observe(done)));
+  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => {
+    // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
+    const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
+    return writeResponse(observed);
+  });
 }
 
 /** Every check a maintenance request passes before it is journaled: the authorized prior request with its id (a replay), or the admission to submit. */
@@ -226,6 +245,9 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   return { admission: { principal: authority.writer.principal, requestId, operation: 'submit_job',
     sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation, slug,
     pageId: snapshot?.page.id ?? null, authority: authority.writer, callerIntent: intent, intent,
+    ...(intent.kind === 'managed_maintenance_concept_purge' && intent.purge === true
+      ? { terminalReservation: receiptReservation({ intent, authority: authority.writer }, (await import('./page-purge.ts')).DELETE_PAGE_PURGE_RECEIPT_RESERVE) }
+      : {}),
     worktreeId: file ? authority.binding?.worktree_id : null, topologyGeneration: file ? authority.binding?.topology_generation : null } };
 }
 
@@ -350,8 +372,8 @@ export async function submitMaintenanceIntent(engine: BrainEngine, authority: Ma
  * after a crash. No worktree is bound, so no file is staged.
  */
 export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string): Promise<Record<string, unknown>> {
-  return submitMaintenance(engine, authority, slug, intent, requestId, false);
+  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal);
 }
 
 /** The dream provenance stamp of a maintenance output page's frontmatter (seat null drops a seat an earlier run stamped). */
@@ -438,8 +460,30 @@ function fenceCloseInstant(at: string): string {
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false): Promise<FactSnapshot[]> {
-  const rows = await engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
+export type ReadFactsOriginMode = false | 'target' | 'prospective_target' | 'managed_adoption' | 'consolidation_target';
+
+export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin: ReadFactsOriginMode = false, targetSlug?: string): Promise<FactSnapshot[]> {
+  if (!ids.length) return [];
+  const guarded = excludeBlockedOrigin !== false;
+  if (guarded && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const runQuery = () => {
+    const params: unknown[] = [sourceId, ids];
+    let originFilter = '';
+    if (excludeBlockedOrigin !== false) {
+      if (!targetSlug) throw new Error(`readFacts: ${excludeBlockedOrigin} mode requires targetSlug`);
+      params.push(targetSlug);
+      const isConsolidation = excludeBlockedOrigin === 'consolidation_target';
+      const includeWithdrawn = excludeBlockedOrigin === 'managed_adoption';
+      const elig = projectionEligibleSql('facts', 'f', undefined, includeWithdrawn ? { includeWithdrawn: true } : undefined);
+      const noReaders = isConsolidation ? ` AND NOT ${readersSourcedFactSql('f')}` : '';
+      const targetUnlabelled = isConsolidation
+        ? ` AND t.page_readers IS NULL AND NOT ${namesReadersSql('t')} AND t.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(t.source_id, t.slug)`
+        : '';
+      originFilter = excludeBlockedOrigin === 'prospective_target'
+        ? ` AND ${elig} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
+        : ` AND ${elig}${noReaders} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL${targetUnlabelled} AND ${factOriginAllowedOnTargetSql('f', 't', isConsolidation ? { requireTargetNonPrivate: true } : undefined)})`;
+    }
+    return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
       'fact',f.fact,'kind',f.kind,'visibility',f.visibility,'notability',f.notability,'context',f.context,
       'valid_from',f.valid_from,'valid_until',f.valid_until,'expired_at',f.expired_at,'superseded_by',f.superseded_by,
@@ -448,7 +492,11 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
     ) AS value,f.trust_tier,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, [sourceId, ids]);
+    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, params);
+  };
+  const rows = guarded
+    ? await withoutCallerAccess(() => withEngineScope(engine, runQuery))
+    : await runQuery();
   return rows.map(row => ({ ...row, id: Number(row.id), flagged: row.flagged === true }));
 }
 
@@ -456,10 +504,22 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
   derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
-  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id));
-  if (facts.length !== cluster.length || facts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
+  const rawFacts = await readFacts(engine, sourceId, cluster.map(f => f.id));
+  if (rawFacts.length !== cluster.length || rawFacts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
     throw opError('revision_conflict', 'The consolidation facts are no longer eligible.',
       `Facts on ${slug} in '${sourceId}' were expired, consolidated or made private after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
+  }
+  const pages: EvidencePage[] = [];
+  for (const pageSlug of [...new Set([slug, ...rawFacts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
+    const snapshot = await engine.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true });
+    if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
+      `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
+    pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
+  }
+  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, 'consolidation_target', slug);
+  if (facts.length !== cluster.length) {
+    throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
+      `Evidence behind facts on ${slug} in '${sourceId}' is restricted, deleted, quarantined, or withdrawn; nothing was submitted. The next consolidate run re-clusters without it.`);
   }
   for (const fact of facts) {
     const observed = cluster.find(f => f.id === fact.id)!;
@@ -469,13 +529,6 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
       throw opError('revision_conflict', 'The consolidation input changed after clustering.',
         `A fact on ${slug} in '${sourceId}' was edited after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
     }
-  }
-  const pages: EvidencePage[] = [];
-  for (const pageSlug of [...new Set([slug, ...facts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
-    const snapshot = await engine.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true });
-    if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
-      `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
-    pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
   }
   const target = pages.find(p => p.slug === slug)!;
   const intent = { kind: 'managed_maintenance_consolidate', expected_revision: target.revision, facts, pages, ...take, ...(derivation ? { derivation } : {}) };
@@ -637,7 +690,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock);
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, held ? 'target' : 'managed_adoption', row.slug);
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null
@@ -720,7 +773,19 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
  * files a `lower_page` proposal the owner sees in `gbrain trust review`.
  */
 export async function prepareMaintenanceMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
-  const prepared = await prepareMaintenanceKind(engine, row, config, clock);
+  const preparedKind = await prepareMaintenanceKind(engine, row, config, clock);
+  const recheckUnbound = !row.worktree_id
+    && (row.authority.databaseOnlyReason === 'connector_database' || row.authority.databaseOnlyReason === 'no_repo_configured');
+  const prepared: PreparedMutation = recheckUnbound ? { ...preparedKind, validate: async tx => {
+    await preparedKind.validate?.(tx);
+    if (await getWorktreeBinding(tx, row.source_id, null)) {
+      throw opError('source_changed',
+        row.authority.databaseOnlyReason === 'connector_database'
+          ? 'The connector source gained a canonical owner after maintenance preflight.'
+          : 'The source gained a canonical owner after maintenance preflight.',
+        'Rerun the maintenance command.');
+    }
+  } } : preparedKind;
   const trust = derivationWriteTrust(row.intent);
   if (!trust) return prepared;
   const declaration = readDerivationDeclaration(row.intent?.derivation);
@@ -877,20 +942,23 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   return { ...prepared, additionalPageKeys: pages.map(page => ({ sourceId: row.source_id, slug: page.slug })),
     validate: async tx => {
       await prepared.validate?.(tx);
-      for (const page of pages) {
-        const current = await tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true });
-        if (!current || current.page.id !== page.id || current.revision !== page.revision) {
-          throw opError('revision_conflict', 'A consolidation evidence page changed.',
-            `Evidence page ${page.slug} in ${row.source_id} changed while consolidation request ${row.request_id} was being prepared; nothing was written. The next consolidate run re-clusters from the current pages.`,
-            { fix: receiptFix(row) });
-        }
-      }
-      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true);
+      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true, 'consolidation_target', row.slug);
       if (digest(current) !== digest(facts) || current.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at ||
         f.value.valid_until && Date.parse(String(f.value.valid_until)) <= Date.now())) {
         throw opError('revision_conflict', 'The consolidation evidence changed.',
           `Facts behind consolidation request ${row.request_id} on ${row.slug} in ${row.source_id} changed or expired before it published; nothing was written. The next consolidate run re-clusters the current facts.`,
           { fix: receiptFix(row) });
+      }
+      const expectedSlugs = new Set([row.slug, ...current.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)]);
+      for (const page of pages) {
+        const snap = expectedSlugs.has(page.slug)
+          ? await tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true })
+          : null;
+        if (!snap || snap.page.id !== page.id || snap.revision !== page.revision) {
+          throw opError('revision_conflict', 'A consolidation evidence page changed.',
+            `Evidence page ${page.slug} in ${row.source_id} changed while consolidation request ${row.request_id} was being prepared; nothing was written. The next consolidate run re-clusters from the current pages.`,
+            { fix: receiptFix(row) });
+        }
       }
     }, apply: async tx => {
       const outcome = await prepared.apply(tx);

@@ -19,6 +19,7 @@ import { normalizeAlias } from '../../search/alias-normalize.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
 import { slugHandles } from '../../search/keyword-handles.ts';
+import { titlePrefixes } from '../../search/keyword-title-prefix.ts';
 import { holdsIdentifiers, identifierTokens, keywordArmRows } from '../../search/keyword-identifier-probe.ts';
 import {
   RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, rankOrFallbackByRarity, type RareTermPages,
@@ -32,7 +33,7 @@ import { titleNameVariants } from '../../search/title-match.ts';
 import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { dateMicros, refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseSeededCopyRead, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -56,7 +57,7 @@ const NOT_READ = new Set([
   'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget', 'takesHoldersAllowList', 'useCache',
   'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
-  'relationalChainSlots',
+  'relationalChainSlots', 'supersessionPromote',
 ]);
 /** Options every keyword statement turns into a predicate or a factor. */
 const SHARED = new Set([
@@ -84,6 +85,7 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
     if (value === undefined || value === false || NOT_READ.has(key) || SHARED.has(key)) continue;
     if (key === 'limit' || key === 'offset') continue;
     if (key === 'timeoutMs' && member === 'countKeywordPages') continue;
+    if (key === 'titlePrefix' && (member === 'searchKeywordPages' || member === 'countKeywordPages')) continue;
     if (pageGrain && (key === 'keywordPhrase' || (PAGE_FILTERS as readonly string[]).includes(key))) continue;
     if (!pageGrain && (PAGE_FILTERS as readonly string[]).includes(key)) {
       // PGLite ignores these on searchKeywordChunks and Postgres applies them: refuse rather than pick one.
@@ -126,6 +128,10 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
     if (o.where) out.where = whereFields(member, o.where);
     if ((o.exclude_slugs as string[] | undefined)?.length) out.excludeSlugs = (o.exclude_slugs as string[]).map(String);
     if (o.keywordPhrase === true) out.phrase = true;
+    if (o.titlePrefix === true && (member === 'searchKeywordPages' || member === 'countKeywordPages') && !o.language && !o.symbolKind) {
+      const prefixes = titlePrefixes(query);
+      if (prefixes) out.titlePrefixes = prefixes.map(p => p.toLowerCase());
+    }
   }
   return out;
 }
@@ -160,45 +166,21 @@ function whereFields(member: Member, where: unknown): [string, unknown[]][] {
   });
 }
 
-// `$n::text::timestamptz` with TimeZone UTC, for the ISO shapes: a date, or a date and time with an optional
-// fraction and zone. Postgres reads many more shapes; those refuse.
-const ISO_DATE = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?\s*$/;
 
-/** A date bound as UTC microseconds (decimal text), or a refusal for a shape the store does not parse. */
-function dateMicros(member: Member, raw: unknown): string {
-  const m = typeof raw === 'string' ? ISO_DATE.exec(raw) : null;
-  if (!m) refuseMember(member, 'a date bound that is not an ISO date or date-time');
-  const [year, month, day, hour = 0, minute = 0, second = 0] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(v => (v === undefined ? undefined : Number(v))) as number[];
-  const monthDays = [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
-  const midnight = hour === 24 && minute === 0 && second === 0 && !Number(m[7] ?? 0);
-  if (month < 1 || month > 12 || day < 1 || day > monthDays || (hour > 23 && !midnight) || minute > 59 || second > 59) {
-    refuseMember(member, 'a date bound outside the calendar');
-  }
-  let offsetMinutes = 0;
-  const zone = m[8];
-  if (zone && zone !== 'Z' && zone !== 'z') {
-    const digits = zone.slice(1).replace(':', '');
-    const hh = Number(digits.slice(0, 2));
-    const mm = digits.length > 2 ? Number(digits.slice(2)) : 0;
-    if (hh > 15 || mm > 59) refuseMember(member, 'a date bound with an offset outside ±15:59');
-    offsetMinutes = (zone[0] === '-' ? -1 : 1) * (hh * 60 + mm);
-  }
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute - offsetMinutes, second, 0);
-  const fraction = BigInt((m[7] ?? '').padEnd(6, '0') || '0');
-  return (BigInt(date.getTime()) * 1000n + fraction).toString();
-}
-
-function isLeap(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
 
 /** A row count the SQL engines bind as a bigint: refuse what Postgres would reject (fractions, negatives). */
 function wholeCount(member: Member, value: unknown, what: string): number | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) refuseMember(member, `${what} that is not a whole number of 0 or more`);
   return value;
+}
+
+/** Rust computes `stale` from unbounded `latest_entry_micros`; under `beforeDate`, `stale: false` is exact while `stale: true` must fail closed. */
+function guardBeforeDateStale(member: Member, opts: SearchOpts | undefined, rows: SearchResult[]): SearchResult[] {
+  if (opts?.beforeDate && rows.some(r => r.stale === true)) {
+    refuseMember(member, 'beforeDate timeline stale probe');
+  }
+  return rows;
 }
 
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
@@ -211,7 +193,7 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
   options.offset = wholeCount('searchKeywordChunks', opts?.offset || 0, 'an offset');
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordChunks' },
     () => brain.searchKeywordChunks(collapseWebsearchDashRuns(query), options));
-  return rows.map(rowToSearchResult);
+  return guardBeforeDateStale('searchKeywordChunks', opts, rows.map(rowToSearchResult));
 };
 
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
@@ -247,7 +229,7 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
       options.after = { score, pageId: page_id };
     }
     const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
-    return rows.map(rowToSearchResult);
+    return guardBeforeDateStale('searchKeywordPages', opts, rows.map(rowToSearchResult));
   };
 
 type Row = Record<string, unknown>;
@@ -279,7 +261,7 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   // PGLite's `run`: the match replaces `$1`; the rank is the caller's rankQuery, else (orFallback) the retry's rank,
   // else `$1` itself.
   const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match));
-  return keywordArmRows({
+  return guardBeforeDateStale('searchKeyword', opts, await keywordArmRows({
     query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
     runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
     runHandles: async handles => {
@@ -291,10 +273,13 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
     },
     runRelaxed: async orQuery => rankOrFallbackByRarity({
       query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
-      readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
-        () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
+      readTermPages: async terms => {
+        if (opts?.beforeDate || opts?.afterDate) refuseMember('searchKeyword', 'date-bounded OR fallback rarity');
+        return (await storeCall({ member: 'searchKeyword' },
+          () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[];
+      },
     }),
-  });
+  }));
 };
 
 type TitleKind = 'whole' | 'title' | 'complete';
@@ -336,9 +321,9 @@ export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], Searc
     opts?.onKeywordIncomplete?.('candidate_budget');
     const [title] = await run([{ text: strictQuery, kind: 'title', limit: top, offset: 0 }]);
     const titled = new Set(title.rows.map(r => r.page_id));
-    return [...title.rows, ...strict.rows.filter(r => !titled.has(r.page_id))].slice(offset, offset + limit).map(rowToSearchResult);
+    return guardBeforeDateStale('searchTitles', opts, [...title.rows, ...strict.rows.filter(r => !titled.has(r.page_id))].slice(offset, offset + limit).map(rowToSearchResult));
   }
-  if (strict.rows.length > offset) return strict.rows.slice(offset).map(rowToSearchResult);
+  if (strict.rows.length > offset) return guardBeforeDateStale('searchTitles', opts, strict.rows.slice(offset).map(rowToSearchResult));
   const orQuery = buildOrFallbackWebsearchQuery(strictQuery);
   if (!orQuery) return [];
   const terms = orFallbackTokens(strictQuery);
@@ -350,5 +335,5 @@ export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], Searc
   const relaxedRows = (rarity ? rankByRarity(orRows, words.map(w => w.rows), limit) : orRows).map(rowToSearchResult);
   const idents = identifierTokens(query);
   const named = idents ? relaxedRows.filter(r => holdsIdentifiers(r.title, idents)) : [];
-  return [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))];
+  return guardBeforeDateStale('searchTitles', opts, [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))]);
 };

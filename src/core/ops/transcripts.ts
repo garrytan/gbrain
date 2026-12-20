@@ -8,6 +8,7 @@
 
 import type { Operation } from './contract.ts';
 import { hostOnlyError } from './op-fix.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { GET_RECENT_TRANSCRIPTS_DESCRIPTION } from '../operations-descriptions.ts';
 
 const get_recent_transcripts: Operation = {
@@ -35,7 +36,7 @@ const get_recent_transcripts: Operation = {
     // dream cycle pass through. This op is intentionally NOT in the subagent
     // allow-list (subagents always run with remote=true; they would always be
     // rejected, which is a footgun if the op is visible).
-    if (ctx.remote === true) {
+    if (appliesRemoteReadPolicy(ctx.remote)) {
       const n = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? String(v) : undefined);
       const days = n(p.days);
       const limit = n(p.limit);

@@ -30,7 +30,6 @@ import { contentHash, rowToPage } from '../utils.ts';
 import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from './derivation-inputs.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
@@ -48,7 +47,7 @@ import { cancelRequestsHoldingStagings, findRequestsCarrying, findRequestsHoldin
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
-import { liveStagingSql } from '../page-body/schema.ts';
+import { liveStagingSql, stagingNeedsTextSql } from '../page-body/schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
@@ -175,8 +174,7 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && (await engine.executeRaw(
     'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;
   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';
-  const facts = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id=$1 AND visibility=$2
-    AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR ${unbackedEntitySql('facts')}) AND NOT ${outcomeMarkerSql('facts')} ORDER BY id`, [target.source_id, target.visibility, target.fact_hash, subject]);
+  const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject);
   const factIds = facts.map(f => Number(f.id));
   const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id
     WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)
@@ -248,7 +246,7 @@ async function derivationSweep(fn: () => Promise<void>, factId: number, sourceId
 }
 
 /** Pages with a pending recovery record or an unfinished mirror refuse a purge, as effects refuse other writes. */
-async function assertNoPendingPublication(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages'], ownRequest: string): Promise<void> {
+export async function assertNoPendingPublication(tx: BrainEngine, sourceId: string, pages: readonly { slug: string }[], ownRequest: string): Promise<void> {
   if (!pages.length) return;
   const [blocked] = await tx.executeRaw<{ request_id: string; slug: string; state: string }>(`SELECT r.request_id::text,r.slug,r.state FROM persistence_requests r
       WHERE r.source_id=$1 AND r.id<>$3::uuid AND r.slug=ANY($2::text[]) AND (r.recovery IS NOT NULL OR r.state IN ('queued','deferred','running','recovering'))
@@ -275,17 +273,24 @@ interface BodyRewrites { rewritten: string[]; segmented: number[]; unsealed: str
  * revision), and `redactPageVersions` then redacts that version like every other one; a segmented page publishes a new
  * generation (spec 11), and its version of the old revision references that generation.
  */
-export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages']): Promise<BodyRewrites> {
+export async function rewritePageBodies(
+  tx: BrainEngine,
+  sourceId: string,
+  pages: readonly { slug: string; page_id: number }[],
+  opts: { strip?: (slug: string, text: string) => Promise<string>; createVersion?: boolean } = {},
+): Promise<BodyRewrites> {
   const out: BodyRewrites = { rewritten: [], segmented: [], unsealed: [], replaced: [], derivations: 0 };
   if (!pages.length) return out;
+  const strip = opts.strip ?? ((slug: string, text: string) => dropPurgedFenceRows(tx, sourceId, text, slug));
+  const shouldVersion = opts.createVersion !== false;
   const rows = await tx.executeRaw<Record<string, unknown>>(`SELECT p.*,COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id),'[]'::jsonb) AS purge_tags
     FROM pages p WHERE p.source_id=$1 AND p.id=ANY($2::int[]) ORDER BY p.slug`, [sourceId, pages.map(p => p.page_id)]);
   for (const row of rows) {
     if (row.body_storage === 'segmented') {
       const slug = String(row.slug);
       out.segmented.push(Number(row.id));
-      const preimage = await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-      const done = await rewriteLiveSegmentedFences(tx, Number(row.id), fence => dropPurgedFenceRows(tx, sourceId, fence, slug));
+      const preimage = shouldVersion ? await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true }) : null;
+      const done = await rewriteLiveSegmentedFences(tx, Number(row.id), fence => strip(slug, fence));
       if (!done) continue;
       // The version of the revision the flip moved off references the new generation: that is the revision's body as a
       // reader sees it under this purge's tombstone, as the inline preimage is read, so no generation holding the claim stays pinned.
@@ -297,10 +302,10 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages
       continue;
     }
     const page = rowToPage(row);
-    const compiled = await dropPurgedFenceRows(tx, sourceId, page.compiled_truth, page.slug);
-    const timeline = await dropPurgedFenceRows(tx, sourceId, page.timeline ?? '', page.slug);
+    const compiled = await strip(page.slug, page.compiled_truth);
+    const timeline = await strip(page.slug, page.timeline ?? '');
     if (compiled === page.compiled_truth && timeline === (page.timeline ?? '')) continue;
-    const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });
+    const preimage = shouldVersion ? await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true }) : null;
     if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);
     const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });
     // #5575 ENG-1: dropping a fence row is a gbrain-managed fence edit, not authorship: the page keeps its tier and origin.
@@ -347,19 +352,27 @@ export async function rewriteVersionBodies<X extends object>(tx: BrainEngine,
 }
 
 /** Redact the row from every retained snapshot that carries the claim; returns redacted and still-carrying (prose) counts. */
-export async function redactPageVersions(tx: BrainEngine, sourceId: string, claim: string, pageIds: number[]):
-  Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {
+export async function redactPageVersions(
+  tx: BrainEngine,
+  sourceId: string,
+  claim: string,
+  pageIds: number[],
+  opts: { scopedOnly?: boolean } = {},
+): Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {
   const [needle, escaped] = claimNeedles(claim);
-  // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is.
+  const scopedOnly = opts.scopedOnly === true;
+  // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is (scoped to pageIds when scopedOnly).
   const reasons = new Set((await tx.executeRaw<{ id: number }>(`UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
-    WHERE p.id = v.page_id AND p.source_id = $1 AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,
-  [sourceId, needle, reasonNeedle(claim)])).map(row => Number(row.id)));
+    WHERE p.id = v.page_id AND p.source_id = $1 AND ($4::int[] IS NULL OR v.page_id = ANY($4::int[]))
+      AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,
+    [sourceId, needle, reasonNeedle(claim), scopedOnly ? pageIds : null])).map(row => Number(row.id)));
   let redacted = reasons.size;
   const prose: Array<{ slug: string; version_id: number }> = [];
   await rewriteVersionBodies<{ metadata: boolean }>(tx, {
     columns: `
         (strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0) AS metadata`,
-    where: `v.id>$3 AND (v.page_id=ANY($2::int[]) OR ${carriesClaimSql('v', 4)})`, params: after => [sourceId, pageIds, after, needle, escaped],
+    where: scopedOnly ? `v.id>$3 AND v.page_id=ANY($2::int[])` : `v.id>$3 AND (v.page_id=ANY($2::int[]) OR ${carriesClaimSql('v', 4)})`,
+    params: after => [sourceId, pageIds, after, needle, escaped],
   }, (text, slug) => dropPurgedFenceRows(tx, sourceId, text, slug), (v, [compiled, timeline], changed) => {
     if (changed && !reasons.has(Number(v.id))) redacted++;
     if (v.metadata || compiled.toLowerCase().includes(needle) || timeline.toLowerCase().includes(needle)) prose.push({ slug: v.slug, version_id: Number(v.id) });
@@ -371,10 +384,18 @@ export async function redactPageVersions(tx: BrainEngine, sourceId: string, clai
   const replaced: Uint8Array[] = [];
   for (let after = 0; ;) {
     const segmented = await tx.executeRaw<{ id: number; page_id: number; generation: number; slug: string; title: string; type: string;
-      frontmatter: Record<string, unknown>; tags: string[] | null }>(`SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags
+      frontmatter: Record<string, unknown>; tags: string[] | null }>(
+      scopedOnly
+        ? `SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags
+      FROM page_versions v JOIN pages p ON p.id=v.page_id
+      WHERE p.source_id=$1 AND v.body_storage='segmented' AND v.id>$3 AND v.page_id=ANY($2::int[])
+      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`
+        : `SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags
       FROM page_versions v JOIN pages p ON p.id=v.page_id
       WHERE p.source_id=$1 AND v.body_storage='segmented' AND v.id>$4 AND (v.page_id=ANY($3::int[]) OR ${SEGMENTED_VERSION_CARRIES})
-      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`, [sourceId, needle, pageIds, after]);
+      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`,
+      scopedOnly ? [sourceId, pageIds, after] : [sourceId, needle, pageIds, after],
+    );
     if (!segmented.length) break;
     after = Number(segmented[segmented.length - 1].id);
     for (const v of segmented) {
@@ -402,8 +423,9 @@ export async function redactPageVersions(tx: BrainEngine, sourceId: string, clai
  * by the plan (`stagingsHoldingClaim`), so no write in flight still needs it. The restore-time purge replay runs it too.
  */
 export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, claim: string, plan: Pick<PurgePlan, 'stagings' | 'held'>, pageIds: number[],
-  replaced: Uint8Array[], ownRequest: string):
+  replaced: Uint8Array[], ownRequest: string, opts: { scopedOnly?: boolean } = {}):
   Promise<{ texts: number; stagings: number; parts: number; cancelled: number }> {
+  const scopedOnly = opts.scopedOnly === true;
   const cancelled = await cancelRequestsHoldingStagings(tx, plan.held, ownRequest);
   let parts = 0;
   const staged: number[] = [];
@@ -415,11 +437,22 @@ export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, cla
   for (const pageId of new Set([...pageIds, ...staged])) await tx.sweepSegments({ pageId });
   // The cached view digests (sizes and sha256 of a read view) of the rewritten bodies describe pre-purge text.
   if (pageIds.length) await tx.executeRaw('DELETE FROM page_view_digests WHERE page_id=ANY($1::int[])', [pageIds]);
-  const texts = (await tx.executeRaw(`DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
-      WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) OFFSET 0)
-    AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
-      OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,
-  [sourceId, replaced.map(sha => Buffer.from(sha).toString('hex')), claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()])).length;
+  const replacedHex = replaced.map(sha => Buffer.from(sha).toString('hex'));
+  const texts = scopedOnly && !replacedHex.length
+    ? 0
+    : (await tx.executeRaw(
+      scopedOnly
+        ? `DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
+          WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256)
+            AND NOT ${stagingNeedsTextSql('t')} OFFSET 0)
+        AND d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) RETURNING 1`
+        : `DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
+        WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256)
+          AND NOT ${stagingNeedsTextSql('t')} OFFSET 0)
+      AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
+        OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,
+      scopedOnly ? [sourceId, replacedHex] : [sourceId, replacedHex, claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()],
+    )).length;
   return { texts, stagings: plan.stagings.length, parts, cancelled };
 }
 
@@ -452,7 +485,8 @@ async function matchCandidates(engine: BrainEngine, sourceId: string, text: stri
 async function purgeStatus(ctx: OperationContext, requestId: string, resume: boolean): Promise<Record<string, unknown>> {
   const principal = await requestPrincipalForContext(ctx);
   const row = await getWriteRequest(ctx.engine, principal, requestId);
-  if (!row || row.operation !== PURGE_OPERATION) throw opError('not_found', `No purge request ${requestId} for this caller.`,
+  const isPagePurge = row?.operation === 'delete_page' && (row.intent?.purge === true || row.outcome?.status === 'purged');
+  if (!row || (row.operation !== PURGE_OPERATION && !isPagePurge)) throw opError('not_found', `No purge request ${requestId} for this caller.`,
     'Pass the --request-id a purge printed. Status reads only purges this CLI submitted.');
   if (resume && row.state === 'committed') await continueDerivationPurges(ctx.engine, row.source_id, { first: row.id, retry: row.id });
   return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, ...await purgeCompletion(ctx.engine, row) };
@@ -469,19 +503,26 @@ export function purgeConfirmToken(target: Pick<PurgeTarget, 'fact_hash'>): strin
 export async function submitPurgeFactMutation(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (ctx.remote !== false) throw purgeHostOnly(params.id);
   assertPersistenceAccepting(ctx.engine);
-  await initializeLocalPersistence(ctx);
+  const dryRun = ctx.dryRun === true || params.dry_run === true;
   if (params.status === true) {
     const requestId = parseWriteRequestId(params.request_id);
     if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed with --request-id, together with --status.');
+    if (dryRun) {
+      return { dry_run: true, action: 'purge_fact', status: true, request_id: requestId, would_continue: params.continue === true };
+    }
+    await initializeLocalPersistence(ctx);
     return purgeStatus(ctx, requestId, params.continue === true);
   }
   const sourceIdForMatch = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';
   if (typeof params.match === 'string') return matchCandidates(ctx.engine, sourceIdForMatch, params.match);
   const p = parseParams(ctx, params);
-  const principal = await requestPrincipalForContext(ctx);
   const callerIntent = { id: p.rawId, reason: p.reason, all_subjects: p.allSubjects };
-  const dryRun = ctx.dryRun === true || params.dry_run === true;
+  const principal = dryRun ? null : await (async () => {
+    await initializeLocalPersistence(ctx);
+    return requestPrincipalForContext(ctx);
+  })();
   if (!dryRun) {
+    if (!principal) throw new Error('unreachable');
     await assertPageRequestIdentity(ctx.engine, principal, p.requestId);
     const prior = await getWriteRequest(ctx.engine, principal, p.requestId);
     if (prior) {
@@ -511,6 +552,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     const receipt = await verifyFactPurge(ctx.engine, { target, plan, dryRun: true });
     return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...receipt };
   }
+  if (!principal) throw new Error('unreachable');
   const { similarActiveAfterForget } = await import('./similar-active.ts');
   const similar = await similarActiveAfterForget(ctx.engine, { sourceId: p.sourceId, factId: p.id, remote: false, committed: true, semanticReview: false })
     .then(s => ({ ...s, candidates: s.candidates.filter(c => !plan.factIds.includes(Number(c.fact_id))) })).catch(() => null);

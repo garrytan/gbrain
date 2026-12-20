@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 350;
+export const PGLITE_FRESH_SCHEMA_VERSION = 358;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2281,6 +2281,45 @@ CREATE TABLE public."access_tokens" (
   read_shared_revision integer
 );
 
+CREATE TABLE public."action_intents" (
+  owner_id text NOT NULL,
+  intent_id text NOT NULL,
+  task_id text NOT NULL,
+  op_id text NOT NULL,
+  channel text NOT NULL,
+  intent_kind text NOT NULL,
+  audience_json jsonb NOT NULL,
+  audience_sha256 text NOT NULL,
+  effect_slot text NOT NULL,
+  payload_json jsonb NOT NULL,
+  payload_sha256 text NOT NULL,
+  state text NOT NULL,
+  proposed_by_harness text,
+  proposed_correction_seq integer NOT NULL,
+  proposed_rule_revision_digest text NOT NULL,
+  approved_by text,
+  approved_at timestamp with time zone,
+  approval_expires_at timestamp with time zone,
+  approved_correction_seq integer,
+  approved_rule_revision_digest text,
+  approved_lease_epoch integer,
+  approval_signature_ref text,
+  claim_attempt integer DEFAULT 0 NOT NULL,
+  claimed_at timestamp with time zone,
+  claimed_by_harness text,
+  claim_lease_expires_at timestamp with time zone,
+  provider_idempotency_key text,
+  provider_receipt_json jsonb,
+  failure_code text,
+  failure_detail text,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."action_intents" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."action_intents" FROM PUBLIC;
+
 CREATE TABLE public."belief_commit_marks" (
   publication_id uuid NOT NULL,
   observed_at timestamp with time zone NOT NULL
@@ -2557,6 +2596,13 @@ CREATE TABLE public."conversation_parser_llm_cache" (
   value_json jsonb NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+
+CREATE TABLE public."conversation_publication_clock" (
+  page_id integer NOT NULL,
+  seq bigint NOT NULL
+);
+
+ALTER TABLE public."conversation_publication_clock" ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE public."core_edit_notices" (
   id bigint DEFAULT nextval('core_edit_notices_id_seq'::regclass) NOT NULL,
@@ -2906,6 +2952,59 @@ CREATE TABLE public."entity_identity_reviews" (
 );
 
 ALTER TABLE public."entity_identity_reviews" ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE public."episode_enrollments" (
+  source_incarnation uuid NOT NULL,
+  epoch text NOT NULL,
+  project text NOT NULL,
+  tenant text NOT NULL,
+  room text NOT NULL,
+  policy_hash text NOT NULL,
+  revision bigint DEFAULT 0 NOT NULL,
+  removal_epoch bigint DEFAULT 0 NOT NULL,
+  mode text DEFAULT 'enabled'::text NOT NULL,
+  state jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+ALTER TABLE public."episode_enrollments" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_enrollments" FROM PUBLIC;
+
+CREATE TABLE public."episode_evidence" (
+  epoch text NOT NULL,
+  event_id text NOT NULL,
+  variant_hash text NOT NULL,
+  revision bigint NOT NULL,
+  data jsonb NOT NULL,
+  expires_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE public."episode_evidence" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_evidence" FROM PUBLIC;
+
+CREATE TABLE public."episode_replay_seals" (
+  epoch text NOT NULL,
+  locator bytea NOT NULL
+);
+
+ALTER TABLE public."episode_replay_seals" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_replay_seals" FROM PUBLIC;
+
+CREATE TABLE public."episode_source_cleanup_claims" (
+  source_incarnation uuid NOT NULL,
+  claim_id uuid NOT NULL,
+  source_id text NOT NULL,
+  operation text NOT NULL,
+  holder text NOT NULL,
+  claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+  expires_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE public."episode_source_cleanup_claims" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_source_cleanup_claims" FROM PUBLIC;
 
 CREATE TABLE public."eval_candidates" (
   id integer DEFAULT nextval('eval_candidates_id_seq'::regclass) NOT NULL,
@@ -3866,6 +3965,27 @@ CREATE TABLE public."page_extraction_state" (
   watermark_bytes bigint,
   watermark_sha256 text,
   input_truncated jsonb,
+  covered_revision text,
+  covered_extractable_hash text,
+  policy_hash text,
+  lineage_hash text,
+  outcome text,
+  first_pending_at timestamp with time zone,
+  last_attempted_revision text,
+  last_attempted_at timestamp with time zone,
+  next_retry_at timestamp with time zone,
+  consecutive_failures integer DEFAULT 0 NOT NULL,
+  failure_budget_spent integer DEFAULT 0 NOT NULL,
+  last_error_code text,
+  authority_request_id uuid,
+  write_policy jsonb,
+  in_flight_attempt_id uuid,
+  in_flight_owner text,
+  in_flight_lease_expires_at timestamp with time zone,
+  dispatched_at timestamp with time zone,
+  in_flight_idempotency_key text,
+  provider_batch_ref text,
+  watermark_updated_at timestamp with time zone,
   updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -4976,6 +5096,43 @@ ALTER TABLE public."takes" ADD COLUMN trust_tier text DEFAULT 'unknown'::text NO
 
 ALTER TABLE public."takes" ADD COLUMN write_origin jsonb;
 
+CREATE TABLE public."task_corrections" (
+  owner_id text NOT NULL,
+  task_id text NOT NULL,
+  correction_seq integer NOT NULL,
+  actor_id text NOT NULL,
+  actor_device_id text,
+  summary text NOT NULL,
+  patch_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  rule_revision_digest text NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."task_corrections" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."task_corrections" FROM PUBLIC;
+
+CREATE TABLE public."tasks" (
+  owner_id text NOT NULL,
+  task_id text NOT NULL,
+  source_id text DEFAULT 'default'::text NOT NULL,
+  status text DEFAULT 'active'::text NOT NULL,
+  title text NOT NULL,
+  summary text DEFAULT ''::text NOT NULL,
+  correction_seq integer DEFAULT 0 NOT NULL,
+  lease_epoch integer DEFAULT 1 NOT NULL,
+  active_harness text,
+  rule_revision_digest text DEFAULT 'empty'::text NOT NULL,
+  constraints_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  requires_confirmed_send boolean DEFAULT true NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."tasks" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."tasks" FROM PUBLIC;
+
 CREATE TABLE public."think_ab_results" (
   id bigint DEFAULT nextval('think_ab_results_id_seq'::regclass) NOT NULL,
   source_id text NOT NULL,
@@ -5179,7 +5336,10 @@ CREATE TABLE public."write_gate_receipts" (
   detector_error boolean DEFAULT false NOT NULL,
   request_id text,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
-  last_seen_at timestamp with time zone DEFAULT now() NOT NULL
+  last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+  acknowledged_at timestamp with time zone,
+  acknowledged_by text,
+  acknowledged_revision text
 );
 
 ALTER TABLE public."write_gate_receipts" ENABLE ROW LEVEL SECURITY;
@@ -5357,7 +5517,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '350');
+INSERT INTO public.config (key, value) VALUES ('version', '358');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5427,6 +5587,12 @@ ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_source_grant_check
 
 ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_token_hash_key UNIQUE (token_hash);
 
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_owner_id_op_id_key UNIQUE (owner_id, op_id);
+
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_pkey PRIMARY KEY (owner_id, intent_id);
+
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_state_check CHECK ((state = ANY (ARRAY['proposed'::text, 'approved'::text, 'claiming'::text, 'confirmed'::text, 'failed'::text, 'uncertain_reconciling'::text, 'invalidated'::text, 'expired'::text, 'cancelled'::text])));
+
 ALTER TABLE public.belief_commit_marks ADD CONSTRAINT belief_commit_marks_pkey PRIMARY KEY (publication_id);
 
 ALTER TABLE public.belief_events ADD CONSTRAINT belief_events_event_key_key UNIQUE (event_key);
@@ -5488,6 +5654,10 @@ ALTER TABLE public.context_volunteer_events ADD CONSTRAINT context_volunteer_eve
 ALTER TABLE public.conversation_parser_llm_cache ADD CONSTRAINT conversation_parser_llm_cache_call_shape_check CHECK ((call_shape = ANY (ARRAY['polish'::text, 'fallback'::text])));
 
 ALTER TABLE public.conversation_parser_llm_cache ADD CONSTRAINT conversation_parser_llm_cache_pkey PRIMARY KEY (content_sha256, model_id, call_shape);
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_pkey PRIMARY KEY (page_id);
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_seq_check CHECK ((seq > 0));
 
 ALTER TABLE public.core_edit_notices ADD CONSTRAINT core_edit_notices_pkey PRIMARY KEY (id);
 
@@ -5552,6 +5722,22 @@ ALTER TABLE public.entity_identity_reviews ADD CONSTRAINT entity_identity_review
 ALTER TABLE public.entity_identity_reviews ADD CONSTRAINT entity_identity_reviews_pkey PRIMARY KEY (decision_id);
 
 ALTER TABLE public.entity_identity_reviews ADD CONSTRAINT entity_identity_reviews_verdict_check CHECK ((verdict = ANY (ARRAY['same'::text, 'different'::text])));
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_epoch_key UNIQUE (epoch);
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_mode_check CHECK ((mode = ANY (ARRAY['enabled'::text, 'disabled'::text, 'revoked'::text])));
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_pkey PRIMARY KEY (source_incarnation);
+
+ALTER TABLE public.episode_evidence ADD CONSTRAINT episode_evidence_pkey PRIMARY KEY (epoch, event_id, variant_hash);
+
+ALTER TABLE public.episode_replay_seals ADD CONSTRAINT episode_replay_seals_pkey PRIMARY KEY (epoch, locator);
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_check CHECK ((expires_at > claimed_at));
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_operation_check CHECK ((operation = ANY (ARRAY['remove'::text, 'purge'::text, 'expired_purge'::text])));
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_pkey PRIMARY KEY (source_incarnation);
 
 ALTER TABLE public.eval_candidates ADD CONSTRAINT eval_candidates_detail_check CHECK (((detail IS NULL) OR (detail = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))));
 
@@ -5857,7 +6043,9 @@ ALTER TABLE public.page_embedding_budget ADD CONSTRAINT page_embedding_budget_st
 
 ALTER TABLE public.page_embedding_budget ADD CONSTRAINT page_embedding_budget_unpriced_calls_check CHECK ((unpriced_calls >= 0));
 
-ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pipeline_check CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text])));
+ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_outcome_check CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text, 'covered_populated'::text, 'covered_empty'::text, 'partial_truncated'::text, 'skipped_policy'::text, 'budget_exhausted'::text, 'ambiguous_held'::text]))));
+
+ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pipeline_check CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text, 'embeddings'::text, 'links'::text, 'remote_mention_links'::text, 'synopsis'::text, 'dream_summary'::text])));
 
 ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pkey PRIMARY KEY (page_id, pipeline);
 
@@ -6251,6 +6439,12 @@ ALTER TABLE public.takes ADD CONSTRAINT takes_trust_tier_check CHECK ((trust_tie
 
 ALTER TABLE public.takes ADD CONSTRAINT takes_weight_check CHECK (((weight >= (0)::double precision) AND (weight <= (1)::double precision)));
 
+ALTER TABLE public.task_corrections ADD CONSTRAINT task_corrections_pkey PRIMARY KEY (owner_id, task_id, correction_seq);
+
+ALTER TABLE public.tasks ADD CONSTRAINT tasks_pkey PRIMARY KEY (owner_id, task_id);
+
+ALTER TABLE public.tasks ADD CONSTRAINT tasks_status_check CHECK ((status = ANY (ARRAY['active'::text, 'completed'::text, 'cancelled'::text])));
+
 ALTER TABLE public.think_ab_results ADD CONSTRAINT think_ab_results_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.think_ab_results ADD CONSTRAINT think_ab_results_preferred_check CHECK ((preferred = ANY (ARRAY['baseline'::text, 'with_calibration'::text, 'neither'::text, 'tie'::text])));
@@ -6449,6 +6643,22 @@ CREATE INDEX entity_identities_entity_idx ON public.entity_identities USING btre
 
 CREATE INDEX entity_identity_reviews_entity_idx ON public.entity_identity_reviews USING btree (entity_id) WHERE (entity_id IS NOT NULL);
 
+CREATE INDEX episode_evidence_expiry ON public.episode_evidence USING btree (epoch, expires_at);
+
+CREATE INDEX episode_evidence_parent ON public.episode_evidence USING btree (epoch, ((data ->> 'parent_run_id'::text)));
+
+CREATE INDEX episode_evidence_run ON public.episode_evidence USING btree (epoch, ((data ->> 'run_id'::text)));
+
+CREATE INDEX episode_evidence_skill ON public.episode_evidence USING btree (epoch, ((data ->> 'skill_id'::text)), ((data ->> 'revision'::text)));
+
+CREATE INDEX episode_evidence_snapshot ON public.episode_evidence USING btree (epoch, revision);
+
+CREATE INDEX episode_evidence_test ON public.episode_evidence USING btree (epoch, ((data ->> 'test_id'::text)), ((data ->> 'error_code'::text)));
+
+CREATE INDEX episode_evidence_tool ON public.episode_evidence USING btree (epoch, ((data ->> 'tool'::text)), ((data ->> 'status'::text)));
+
+CREATE INDEX episode_source_cleanup_claims_expires_idx ON public.episode_source_cleanup_claims USING btree (expires_at);
+
 CREATE INDEX eval_contradictions_cache_expires_idx ON public.eval_contradictions_cache USING btree (expires_at);
 
 CREATE INDEX eval_contradictions_runs_ran_at_idx ON public.eval_contradictions_runs USING btree (ran_at DESC);
@@ -6482,6 +6692,10 @@ CREATE INDEX idx_access_read_log_pages ON public.access_read_log USING gin (page
 CREATE INDEX idx_access_read_log_time ON public.access_read_log USING btree (created_at);
 
 CREATE INDEX idx_access_tokens_hash ON public.access_tokens USING btree (token_hash) WHERE (revoked_at IS NULL);
+
+CREATE UNIQUE INDEX idx_action_intents_active_effect_slot ON public.action_intents USING btree (owner_id, task_id, effect_slot) WHERE (state = ANY (ARRAY['approved'::text, 'claiming'::text, 'confirmed'::text, 'uncertain_reconciling'::text]));
+
+CREATE INDEX idx_action_intents_task_state ON public.action_intents USING btree (owner_id, task_id, state);
 
 CREATE INDEX idx_budget_reservations_expires ON public.budget_reservations USING btree (expires_at) WHERE (status = 'held'::text);
 
@@ -6565,7 +6779,11 @@ CREATE INDEX idx_facts_extract_conversation_session ON public.facts USING btree 
 
 CREATE UNIQUE INDEX idx_facts_fence_key ON public.facts USING btree (source_id, source_markdown_slug, row_num) WHERE (row_num IS NOT NULL);
 
-CREATE INDEX idx_facts_fts ON public.facts USING gin (to_tsvector('__FTS_LANGUAGE__'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))) WHERE (expired_at IS NULL);
+CREATE INDEX idx_facts_fts ON public.facts USING gin (((to_tsvector('__FTS_LANGUAGE__'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text))) ||
+CASE
+    WHEN (length(to_tsvector('__FTS_LANGUAGE__'::regconfig, "substring"(entity_slug, '/([^/-]+)(?:-[^/]*)?\$'::text))) = 1) THEN ts_delete(to_tsvector('__FTS_LANGUAGE__'::regconfig, "substring"(entity_slug, '/([^/-]+)(?:-[^/]*)?\$'::text)), tsvector_to_array(to_tsvector('__FTS_LANGUAGE__'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))))
+    ELSE ''::tsvector
+END))) WHERE (expired_at IS NULL);
 
 CREATE UNIQUE INDEX idx_facts_ontology_stint_dedup ON public.facts USING btree (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE (dimension IS NOT NULL);
 
@@ -6739,6 +6957,8 @@ CREATE INDEX idx_takes_scorecard ON public.takes USING btree (holder, kind, reso
 
 CREATE INDEX idx_takes_weight_active ON public.takes USING btree (weight DESC) WHERE active;
 
+CREATE INDEX idx_tasks_owner_status_updated ON public.tasks USING btree (owner_id, status, updated_at DESC);
+
 CREATE INDEX idx_timeline_date ON public.timeline_entries USING btree (date);
 
 CREATE UNIQUE INDEX idx_timeline_dedup ON public.timeline_entries USING btree (page_id, date, md5(summary), source);
@@ -6837,6 +7057,10 @@ CREATE INDEX page_body_stagings_expiry ON public.page_body_stagings USING btree 
 
 CREATE INDEX page_embedding_budget_state_idx ON public.page_embedding_budget USING btree (state) WHERE (state <> 'open'::text);
 
+CREATE INDEX page_extraction_state_authority_req_idx ON public.page_extraction_state USING btree (authority_request_id) WHERE (authority_request_id IS NOT NULL);
+
+CREATE INDEX page_extraction_state_due_idx ON public.page_extraction_state USING btree (pipeline, first_pending_at, last_attempted_at) WHERE (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text]));
+
 CREATE INDEX page_extraction_state_truncated_idx ON public.page_extraction_state USING btree (pipeline, page_id) WHERE (input_truncated IS NOT NULL);
 
 CREATE INDEX page_mention_state_source_idx ON public.page_mention_state USING btree (source_id, mention_version);
@@ -6872,6 +7096,8 @@ CREATE INDEX pages_safe_chunk_pending_idx ON public.pages USING btree (source_id
 CREATE INDEX pages_segmented_body_bytes_idx ON public.pages USING btree (body_bytes) WHERE (body_storage = 'segmented'::text);
 
 CREATE INDEX pages_source_created_idx ON public.pages USING btree (source_id, created_at) WHERE (deleted_at IS NULL);
+
+CREATE INDEX pages_source_lower_path_idx ON public.pages USING btree (source_id, lower(replace(source_path, chr(92), '/'::text))) WHERE (source_path IS NOT NULL);
 
 CREATE INDEX pages_source_path_idx ON public.pages USING btree (source_path) WHERE (source_path IS NOT NULL);
 
@@ -7059,6 +7285,8 @@ ALTER TABLE public.access_policy_state ADD CONSTRAINT access_policy_state_source
 
 ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_source_id_fkey FOREIGN KEY (source_id) REFERENCES access_policy_state(source_id) ON DELETE CASCADE;
 
+ALTER TABLE public.action_intents ADD CONSTRAINT action_intents_owner_id_task_id_fkey FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE;
+
 ALTER TABLE public.calibration_profiles ADD CONSTRAINT calibration_profiles_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.chronicle_page_state ADD CONSTRAINT chronicle_page_state_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
@@ -7077,6 +7305,8 @@ ALTER TABLE public.code_edges_symbol ADD CONSTRAINT code_edges_symbol_source_id_
 
 ALTER TABLE public.content_chunks ADD CONSTRAINT content_chunks_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
 ALTER TABLE public.derivation_inputs ADD CONSTRAINT derivation_inputs_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.derived_generation_activations ADD CONSTRAINT derived_generation_activations_generation_id_fkey FOREIGN KEY (generation_id) REFERENCES derived_generations(id) ON DELETE SET NULL;
@@ -7094,6 +7324,14 @@ ALTER TABLE public.derived_generations ADD CONSTRAINT derived_generations_source
 ALTER TABLE public.drift_decisions ADD CONSTRAINT drift_decisions_take_id_fkey FOREIGN KEY (take_id) REFERENCES takes(id) ON DELETE CASCADE;
 
 ALTER TABLE public.entity_identities ADD CONSTRAINT entity_identities_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_source_incarnation_fkey FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE RESTRICT;
+
+ALTER TABLE public.episode_evidence ADD CONSTRAINT episode_evidence_epoch_fkey FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_replay_seals ADD CONSTRAINT episode_replay_seals_epoch_fkey FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_source_incarnation_fkey FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
 
 ALTER TABLE public.extract_atoms_page_state ADD CONSTRAINT extract_atoms_page_state_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
@@ -7320,6 +7558,8 @@ ALTER TABLE public.take_proposals ADD CONSTRAINT take_proposals_source_id_fkey F
 ALTER TABLE public.take_purges ADD CONSTRAINT take_purges_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.takes ADD CONSTRAINT takes_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.task_corrections ADD CONSTRAINT task_corrections_owner_id_task_id_fkey FOREIGN KEY (owner_id, task_id) REFERENCES tasks(owner_id, task_id) ON DELETE CASCADE;
 
 ALTER TABLE public.think_ab_results ADD CONSTRAINT think_ab_results_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
@@ -7574,6 +7814,8 @@ ANALYZE public.ingest_log;
 ANALYZE public.op_checkpoints;
 
 ANALYZE public.open_loops;
+
+ANALYZE public.page_extraction_state;
 
 ANALYZE public.pages;
 

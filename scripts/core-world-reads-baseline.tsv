@@ -375,6 +375,11 @@ src/core/engine-connect.ts	module_collection	1	W6: per-engine state, or mark as 
 src/core/engine-connect.ts	process_env	3	W6: settings plane out of the core (GST-5239 adds 1 default env parameter for CODEX_HOME/HOME on MCP-only no_brain detection)
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
+src/core/episodes/openclaw-file.ts	fs_import	1	W7: bounded reader for explicitly enrolled local session files, never ambient discovery
+src/core/episodes/portable.ts	fs_import	2	W7: descriptor flags and bounded reads of enrolled local reports and synthetic manifests
+src/core/episodes/service.ts	fs_import	1	W7: owner-only local policy installation and removal outside the shared database
+src/core/episodes/sync.ts	fs_import	1	W7: bounded discovery of local enrollment records only
+src/core/episodes/worker-common.ts	fs_import	1	W7: bounded local worker export adapter for explicitly selected paths
 src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves to the local app (the two person files a C7 collapse edits in a git source, read under the commit lock; same door as identity-decisions.ts)
 src/core/env-number.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/env-number.ts	process_env	1	W6: settings plane out of the core
@@ -635,6 +640,8 @@ src/core/onboard/mcp-onboarding.ts	fs_import	1	W7: filesystem boundary moves to 
 src/core/onboard/setup-history.ts	fs_import	1	W7: filesystem boundary moves to the local app (stats the session files setup's history import previews)
 src/core/onboard/mcp-onboarding.ts	process_env	1	W6: settings plane out of the core
 src/core/onboard/writeback-nudge.ts	load_config	1	W6: settings plane out of the core
+src/core/onboard/week1-discovery.ts	fs_import	1	W7: filesystem boundary moves to the local app (engine-free week-1 discovery state/claims)
+src/core/onboard/week1-discovery.ts	process_env	1	W6: settings plane out of the core (defaults opts.env for CLI startup rail)
 src/core/operation-load.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/ops/context.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/contract.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -726,7 +733,7 @@ src/core/persistence/graduation-custody.ts	module_collection	2	W6: per-engine st
 src/core/persistence/graduation-custody.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/graduation-schema.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/persistence/graduation-serve-guard.ts	fs_import	1	W5: repo-less persistence for hosts
-src/core/persistence/graduation-serve-guard.ts	load_config	6	W6: settings plane out of the core
+src/core/persistence/graduation-serve-guard.ts	load_config	1	W6: settings plane out of the core
 src/core/persistence/graduation-serve-guard.ts	process_global	2	W7: process-wide effects move to src/cli
 src/core/persistence/graduation-target.ts	process_env	5	W6: settings plane out of the core
 src/core/persistence/group-publish.ts	module_collection	2	W6: per-engine state, or mark as a constant table
@@ -874,7 +881,7 @@ src/core/persistence/worktree-refresh.ts	fs_import	1	W5: repo-less persistence f
 src/core/persistence/worktree-refresh.ts	load_config	1	W6: settings plane out of the core
 src/core/persistence/worktree-refresh.ts	module_collection	2	W6: per-engine state, or mark as a constant table; +1 #7731: the owner scan's unreadable-HEAD log throttle, keyed by refresh id and pruned each scan like laggingSyncing
 src/core/persistence/worktree-refresh.ts	process_env	7	W6: settings plane out of the core
-src/core/persistence/write-wait.ts	load_config	2	W6: settings plane out of the core
+src/core/persistence/write-wait.ts	load_config	1	W6: settings plane out of the core
 src/core/persistence/write-wait.ts	process_env	3	W6: settings plane out of the core
 src/core/pg-access-classify.ts	process_env	1	W6: settings plane out of the core
 src/core/pg-tls.ts	process_env	1	postgres.js reads PGHOST, PGPORT and PGSSL from the process itself, so the TLS default reads the same values to judge the host it will dial
@@ -925,6 +932,7 @@ src/core/published-config.ts	module_collection	1	W6: per-engine state, or mark a
 src/core/questions/receipt.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/read-deadline.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context; #6318: carries a bounded managed-sync preparation's read deadline into the engine's scoped reads
 src/core/read-heartbeat.ts	process_global	2	W7: process-wide effects move to src/cli
+src/core/read-only-state.ts	module_collection	1	per-engine WeakMap registry for read-only engine proxies, transparent aliases, and degraded-engine delegates; holds only weak object references, no settings or machine state
 src/core/readiness.ts	module_collection	4	W6: per-engine state, or mark as a constant table
 src/core/readiness.ts	process_env	1	W6: settings plane out of the core
 src/core/reason-trailers.ts	fs_import	1	W7: filesystem boundary moves to the local app (realpath of the source and Git roots for the gbrain-reason trailer scan; #7798 in the memory train #8481)
@@ -1018,8 +1026,9 @@ src/core/search/hybrid/request.ts	process_env	1	W6: settings plane out of the co
 src/core/search/image-loader.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/search/image-vector-presence.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/search/mode-switch-ux.ts	process_env	1	W6: settings plane out of the core
+src/core/search/mode.ts	process_env	1	W6: settings plane out of the core (GBRAIN_SEARCH_SUPERSESSION_PROMOTE canary override, XMEMORY-283180)
 src/core/search/private-visibility.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
-src/core/search/private-visibility.ts	module_collection	6	W6: per-engine state, or mark as a constant table
+src/core/search/private-visibility.ts	module_collection	3	W6: per-engine state, or mark as a constant table
 src/core/search/private-visibility.ts	process_env	4	W6: settings plane out of the core
 src/core/search/projection-readiness.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/search/projection-readiness.ts	process_env	1	W6: settings plane out of the core
@@ -1045,7 +1054,6 @@ src/core/secret-store/spool.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/self-upgrade-recovery.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/self-upgrade-recovery.ts	load_config	1	W6: settings plane out of the core
 src/core/self-upgrade-swap.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/self-upgrade-swap.ts	load_config	4	W6: settings plane out of the core
 src/core/self-upgrade-swap.ts	process_env	1	W6: settings plane out of the core
 src/core/self-upgrade-swap.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/self-upgrade.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1250,7 +1258,7 @@ src/core/transcripts/discover.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/transcripts/export-json.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/gemini-cli.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/grok.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/transcripts/hermes.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/transcripts/hermes-snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app (moved from hermes.ts)
 src/core/transcripts/openclaw.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/openclaw-gateway.ts	process_env	2	W6: settings plane out of the core (Gateway URL and token env, passed to the openclaw child)
 src/core/transcripts/recover.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1320,6 +1328,7 @@ src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) repla
 src/core/skills/resolver/host.ts	fs_import	1	GST-5215 @gskills/core host adapter: reads .git HEAD and Claude managed-settings drop-ins for engine-free resolver runtime (consolidates 20+ deleted resolver fs_import rows); stays
 src/core/skills/resolver/host.ts	process_env	1	GST-5215 @gskills/core host adapter: defaults env when resolver callers omit opts.env (replaces deleted build/handle/paths/resolve process_env rows); stays
 src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of the core (GST-5464: process-local GBRAIN_AGENT_NOISE_SCRUBBER=off emergency kill-switch when callers omit env)
+src/core/memory-moment/contract-envelope.ts	process_env	1	W6: settings plane out of the core (GST-7076: process-local GBRAIN_MEMORY_MOMENT_* emergency kill-switch default when callers omit env)
 src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
 src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
 src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)
@@ -1331,3 +1340,8 @@ src/core/usage-ledger/queries.ts	fs_import	1	GST-5756 standalone local usage.sql
 src/core/usage-ledger/spool.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: manages bounded 0700/0600 JSONL harness spool files; stays
 src/core/rust-engine/relationship-refresh.ts	module_collection	2	Approved per-StoreBrain WeakMap retains fail-soft pack semantics without cross-brain process state or extending store lifetime.
 src/core/rust-engine/store-members/private-provenance.ts	module_collection	2	per-process unforgeable stamp of comparison-only shadow stores and the owner-IPC dispatch signals; holds only weak references, no settings or machine state
+src/core/onboard/week1-snapshot.ts	fs_import	1	WEEK1-282641 engine-free leaf writer for 14d local feature-ID snapshot under GBRAIN_HOME (split from week1-discovery.ts so features.ts avoids CLI flag-registry pollution)
+src/core/onboard/week1-discovery.ts	load_config	1	WEEK1-282641 engine-free CLI startup check uses env-merged loadConfig() to isolate brainKey across GBRAIN_DATABASE_URL / config.json brains
+src/core/gbrain-home-guard.ts	fs_import	1	W7: local GBRAIN_HOME/config.json split-brain and fail-closed guard runs before any engine exists; stays
+src/core/gbrain-home-guard.ts	process_env	1	W6: default env parameter for diagnoseInvalidGbrainHome() (callers and tests pass their own); runs before any engine exists; stays
+src/core/pglite-path-guard.ts	fs_import	1	W7: local PGLite database_path directory safety guard runs before PGLiteEngine opens; stays

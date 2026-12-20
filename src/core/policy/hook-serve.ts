@@ -34,6 +34,7 @@ import { budgetExhausted, checkPolicy } from './check.ts';
 import { readEnforcement } from './enforcement.ts';
 import { matchToolCall, readToolMap, type MappedCall } from './tool-map.ts';
 import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, findApprovedRequest, paramsDigest, releaseClaim, type ApprovalBinding } from './approvals.ts';
+import { DRAFT_ONLY_DOCS_ANCHOR, evaluateDraftOnlySendNarrow } from './draft-only-narrow.ts';
 
 /** How long an asked spend stays held while the harness prompt waits for the user. */
 export const ASK_HOLD_MS = 15 * 60 * 1000;
@@ -41,8 +42,8 @@ export const ASK_HOLD_MS = 15 * 60 * 1000;
 /** The request_id the hook's own ledger write for one tool call carries; log_action tool_use_id finds it by this. */
 export const hookRequestId = (toolUseId: string): string => 'hook:' + toolUseId;
 
-function trustedCtx(engine: BrainEngine, config: GBrainConfig | null): OperationContext {
-  return { engine, config: config ?? {}, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+function trustedCtx(engine: BrainEngine, config: GBrainConfig | null, sourceId = 'default'): OperationContext {
+  return { engine, config: config ?? {}, remote: false, dryRun: false, sourceId, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
 }
 
 const answer = (decision: 'none' | 'ask' | 'deny', extra: Omit<PolicyHookResponse, 'ok' | 'protocol' | 'decision'> = {}): PolicyHookResponse => ({ ok: true, protocol: 2, decision, ...extra });
@@ -51,22 +52,22 @@ function summaryOf(req: PolicyHookRequest, m: MappedCall): string {
   return (req.tool + ': ' + describeEffect(m.effect) + ' (' + req.harness + ' hook)').slice(0, 200);
 }
 
-export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now = new Date()): Promise<PolicyHookResponse> {
-  return withHookWrite(() => answerHook(engine, config, req, now));
+export async function policyHookOnServe(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now = new Date(), sourceId = 'default'): Promise<PolicyHookResponse> {
+  return withHookWrite(() => answerHook(engine, config, req, now, sourceId));
 }
 
-async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now: Date): Promise<PolicyHookResponse> {
+async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req: PolicyHookRequest, now: Date, sourceId: string): Promise<PolicyHookResponse> {
   const problem = policyHookRequestProblem(req);
   if (problem) return { ok: false, protocol: 2, error: problem };
   if (req.phase === 'post' && req.tool_use_id) {
-    const settled = await settleHookHold(trustedCtx(engine, config), req.tool_use_id, !!req.failed, now);
+    const settled = await settleHookHold(trustedCtx(engine, config, sourceId), req.tool_use_id, !!req.failed, now);
     if (settled) return settled;
   }
   const enforcement = await readEnforcement(engine);
   if (enforcement.mode !== 'enforced') return answer('none');
   const m = matchToolCall((await readToolMap(engine)).entries, req.tool, req.input, req.truncated === true);
   if (!m) return answer('none');
-  const ctx = trustedCtx(engine, config);
+  const ctx = trustedCtx(engine, config, sourceId);
   return req.phase === 'pre' ? preTool(ctx, req, m, enforcement, now) : postTool(ctx, req, m, now);
 }
 
@@ -74,17 +75,29 @@ async function answerHook(engine: BrainEngine, config: GBrainConfig | null, req:
  * gbrain policy test: what the pre hook would answer for this call now, read-only (no hold, no approval request). null
  * when the call is unmapped or nothing is enforced, which the hook answers with no opinion.
  */
-export async function previewPreTool(engine: BrainEngine, req: Pick<PolicyHookRequest, 'harness' | 'tool' | 'input'>, now = new Date()): Promise<{ mapped: MappedCall | null; enforced: boolean; answer: PolicyHookResponse }> {
+export async function previewPreTool(engine: BrainEngine, req: Pick<PolicyHookRequest, 'harness' | 'tool' | 'input' | 'session_scope'>, now = new Date(), sourceId = 'default'): Promise<{ mapped: MappedCall | null; enforced: boolean; answer: PolicyHookResponse }> {
   const enforcement = await readEnforcement(engine);
   const mapped = matchToolCall((await readToolMap(engine)).entries, req.tool, req.input);
   if (!mapped || enforcement.mode !== 'enforced') return { mapped, enforced: enforcement.mode === 'enforced', answer: answer('none') };
   const verb = mapped.effect.verb;
   const a = await checkPolicy(engine, mapped.effect, ['owner', 'company'], { usage: usageLookup(engine, ledgerReader(false), now), enforcement, now });
   const what = describeEffect(mapped.effect);
-  const result = a.exhausted ? answer('deny', { code: 'policy_budget_exhausted', verb, reason: 'policy_budget_exhausted: ' + budgetExhausted(req.tool, a.exhausted).message })
+  let result = a.exhausted ? answer('deny', { code: 'policy_budget_exhausted', verb, reason: 'policy_budget_exhausted: ' + budgetExhausted(req.tool, a.exhausted).message })
     : a.decision === 'deny' ? answer('deny', { code: 'policy_denied', verb, reason: 'policy_denied: the ' + a.scope + ' agent policy denies ' + what + ' (rule ' + (a.rule_id ?? 'none') + ', revision ' + (a.policy_revision ?? 'none') + ').' })
     : a.requires_approval || a.decision !== 'allow' ? answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + what + ')' + (req.harness === 'codex' ? '; Codex blocks it with a one-time approval request the owner can approve, then the same call retried once runs' : '') + '.' })
     : answer('none', { verb, ...(verb === 'spend' && mapped.effect.amount ? { reason: 'allowed; the hook holds ' + what + ' until the post hook settles it' } : {}) });
+  if (result.decision !== 'deny') {
+    const narrow = await evaluateDraftOnlySendNarrow(engine, sourceId, { kind: 'policy_hook', protocol: 2, secret: '', phase: 'pre', ...req }, mapped);
+    if (narrow.narrowed) {
+      result = answer(narrow.decision, {
+        code: narrow.code,
+        verb,
+        side_effects: 'none',
+        docs: narrow.docs,
+        reason: narrow.code + ': ' + narrow.reason + ' (' + what + '). Docs: ' + narrow.docs + '. side_effects: none.',
+      });
+    }
+  }
   return { mapped, enforced: true, answer: result };
 }
 
@@ -100,23 +113,72 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   const first = refused(a);
   if (first) return first;
   if (a.decision === 'deny') return denied();
-  if (m.ambiguous) return asks('the tool input was too large to tell which tool-map entry it matches');
   if (verb === 'spend' && req.truncated && !m.effect.amount) return asks('the tool input was too large to read the amount from, so no budget can count it');
-  const asked = a.requires_approval || a.decision !== 'allow';
-  if (asked && req.harness === 'codex' && req.truncated) return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect)
-    + '). The tool input was too large to bind a one-time approval to, so Codex cannot run this call through gbrain. Fix: ask the user to run it, or change the rule with gbrain policy in their own terminal.' });
+  const narrow = await evaluateDraftOnlySendNarrow(ctx.engine, ctx.sourceId, req, m);
+  if (narrow.narrowed && narrow.decision === 'deny') {
+    return answer('deny', {
+      code: 'policy_denied',
+      verb,
+      side_effects: 'none',
+      docs: narrow.docs,
+      reason: 'policy_denied: ' + narrow.reason + ' (' + describeEffect(m.effect)
+        + '). Fix: only the owner can update or withdraw the scoped correction in their own terminal. Docs: '
+        + narrow.docs + '. side_effects: none.',
+    });
+  }
+  if (m.ambiguous) return asks('the tool input was too large to tell which tool-map entry it matches');
+  const effectiveReason = narrow.narrowed ? narrow.reason : a.reason;
+  const asked = a.requires_approval || a.decision !== 'allow' || narrow.narrowed;
+  if (asked && req.harness === 'codex' && (req.truncated || (narrow.narrowed && narrow.disposition === 'truncated_input_fail_closed'))) return answer('ask', {
+    code: 'policy_ask',
+    verb,
+    ...(narrow.narrowed ? { side_effects: 'none' as const, docs: DRAFT_ONLY_DOCS_ANCHOR } : {}),
+    reason: 'policy_ask: ' + effectiveReason + ' (' + describeEffect(m.effect)
+      + '). The tool input was too large to bind a one-time approval to, so Codex cannot run this call through gbrain. Fix: ask the user to run it, or change the rule with gbrain policy in their own terminal.'
+      + (narrow.narrowed ? ' Docs: ' + DRAFT_ONLY_DOCS_ANCHOR + '. side_effects: none.' : ''),
+  });
+  if (narrow.narrowed && narrow.disposition === 'degraded_fail_closed') {
+    return answer('ask', {
+      code: 'policy_ask',
+      verb,
+      side_effects: 'none',
+      docs: narrow.docs,
+      reason: 'policy_ask: ' + narrow.reason + ' (' + describeEffect(m.effect)
+        + '). Fix: verify local brain availability and retry once healthy. Docs: ' + narrow.docs + '. side_effects: none.',
+    });
+  }
   let claim: { id: string; claimed_at: string } | null = null;
   if (asked && req.harness === 'codex') {
     const approval = await codexApproval(ctx, req, m, now);
-    if (approval.state === 'pending') return answer('ask', { code: 'policy_ask', verb, reason: 'policy_ask: ' + a.reason + ' (' + describeEffect(m.effect) + '). Approval request: ' + approval.id
-      + '. Fix: ask the owner to run gbrain policy approve ' + approval.id + ' in their own terminal; then retry the same call once, within ' + (APPROVAL_VALID_MS / 60_000) + ' minutes.' });
+    if (approval.state === 'pending') return answer('ask', {
+      code: 'policy_ask',
+      verb,
+      ...(narrow.narrowed ? { action_id: approval.id, side_effects: 'none' as const, docs: DRAFT_ONLY_DOCS_ANCHOR } : {}),
+      reason: 'policy_ask: ' + effectiveReason + ' (' + describeEffect(m.effect) + '). Approval request: ' + approval.id
+        + '. Fix: ask the owner to run gbrain policy approve ' + approval.id + ' in their own terminal; then retry the same call once, within ' + (APPROVAL_VALID_MS / 60_000) + ' minutes.'
+        + (narrow.narrowed ? ' Docs: ' + DRAFT_ONLY_DOCS_ANCHOR + '. side_effects: none.' : ''),
+    });
     claim = { id: approval.id, claimed_at: approval.claimed_at };
   }
   // A claimed approval the budget then refuses is given back, so the owner's one approval is not spent on a call that never ran.
   // silent-read-ok: a claim that cannot be given back stays spent, which only asks the owner again (never lets a call through)
   const giveBack = async () => { if (claim) await releaseClaim(ctx.engine, claim.id, claim.claimed_at).catch(() => false); };
   const approved = asked && req.harness === 'codex';
-  if (verb !== 'spend' || !m.effect.amount) return asked && !approved ? asks(a.reason) : answer('none', { verb });
+  if (verb !== 'spend' || !m.effect.amount) {
+    if (asked && !approved) {
+      return narrow.narrowed
+        ? answer('ask', {
+            code: 'policy_ask',
+            verb,
+            side_effects: 'none',
+            docs: narrow.docs,
+            reason: 'policy_ask: ' + narrow.reason + ' (' + describeEffect(m.effect)
+              + '). Fix: show the draft and ask the owner before sending. Docs: ' + narrow.docs + '. side_effects: none.',
+          })
+        : asks(a.reason);
+    }
+    return answer('none', { verb });
+  }
   try {
     const held = await policyReserve(ctx, { verb, amount: m.effect.amount, ...(m.effect.merchant ? { merchant: m.effect.merchant } : {}), summary: summaryOf(req, m), harness: req.harness,
       ...(req.tool_use_id ? { request_id: hookRequestId(req.tool_use_id) } : {}), ...(asked && !approved ? { hold_ms: ASK_HOLD_MS } : {}) }, now);

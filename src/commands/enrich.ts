@@ -43,6 +43,7 @@ import { noPricingSteps } from '../core/budget/no-pricing.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 import { ERROR_CATALOGUE } from '../core/error-catalogue.ts';
 import { hybridSearch } from '../core/search/hybrid.ts';
+import { rethrowIfAborted } from '../core/abort-check.ts';
 import { LITERAL_QUERY_OPERATORS } from '../core/search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../core/search/internal-breadth.ts';
 import { pageAdmitsLabelledOnlySql, pageReadsToReadersOfSql } from '../core/search/private-visibility.ts';
@@ -259,6 +260,9 @@ export const defaultSynthesize: SynthesizeFn = async ({ system, user, model, abo
     maxTokens: isThinkingModel(model) ? THINKING_MODEL_MAX_OUTPUT_TOKENS : 2048,
     abortSignal,
   });
+  if (res.stopReason !== 'end') {
+    throw new Error(`Incomplete synthesis (${res.stopReason}); page left unchanged`);
+  }
   return res.text;
 };
 
@@ -350,6 +354,7 @@ async function retrieveEvidence(
         JOIN pages t ON t.source_id = f.source_id AND t.slug = f.entity_slug AND t.deleted_at IS NULL
         WHERE f.source_id = $1 AND f.entity_slug = $2 AND f.expired_at IS NULL
           AND (f.valid_until IS NULL OR f.valid_until > now())
+          AND ${projectionEligibleSql('facts', 'f', undefined)}
           AND ${factReadsToReadersOfSql('f', 't')}
         ORDER BY f.confidence DESC, f.id DESC
         LIMIT $3`,
@@ -440,6 +445,10 @@ interface EnrichOneCtx {
 async function enrichOne(ctx: EnrichOneCtx, candidate: EnrichCandidate): Promise<void> {
   const { engine, sourceId } = ctx;
   const slug = candidate.slug;
+  if (ctx.dryRun) {
+    await withEngineScope(engine, () => enrichOneLocked(ctx, candidate));
+    return;
+  }
   const lockId = `enrich:${sourceId}:${slug}`;
 
   try {
@@ -506,7 +515,9 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // cap. That is the documented best-effort posture (overshoot ~1 call/worker
   // under --workers > 1; pin --workers 1 for a hard ceiling). A true in-flight
   // cancel would require a shared runSlidingPool API change (used by embed/eval).
+  if (ctx.signal?.aborted) return;
   const raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
+  if (ctx.signal?.aborted) return;
   const parsed = parseSynthesis(raw);
   if (parsed.skip || !parsed.body.trim()) {
     ctx.result.pages_skipped_insufficient++;
@@ -554,6 +565,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
     return;
   }
+  if (ctx.signal?.aborted) return;
 
   if (ctx.maintenance) {
     await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: snapshot.revision });
@@ -685,53 +697,64 @@ export async function runEnrichCore(
     };
 
     let lastFlush = 0;
-    let pool;
+    let failed = 0;
+    let firstFailure: { label: string; error: unknown } | undefined;
+    const writeRequests: WriteReceipt[] = [];
+    const flushFailures = () => {
+      if (failed === 0) return;
+      result.pages_failed = failed;
+      if (writeRequests.length) {
+        result.write_requests = writeRequests;
+        for (const receipt of writeRequests) process.stderr.write(`[enrich:${sourceId}] Write request ${receipt.request_id}: ${receipt.state}; inspect get_write_request before repeating enrichment.\n`);
+      }
+      // #2504 — pool.failures used to be write-only: an operator saw
+      // pages_failed:N with zero reason anywhere (the pricing hard-fail looked
+      // like a model/route problem). Log the first failure loud and carry it on
+      // the result so cycle/JSON consumers see WHY.
+      if (firstFailure) {
+        const fMsg = firstFailure.error instanceof Error ? firstFailure.error.message : String(firstFailure.error);
+        result.first_failure = `${firstFailure.label}: ${fMsg}`;
+        process.stderr.write(
+          `[enrich:${sourceId}] ${failed} page(s) failed; first: ${firstFailure.label}: ${fMsg}\n`,
+        );
+      }
+    };
     try {
-      pool = await runSlidingPool<EnrichCandidate>({
-      items: pending,
-      workers,
-      signal,
-      failureLabel: (c) => c.slug,
-      onItem: async (c) => {
-        await enrichOne(oneCtx, c);
-        // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
-        if (!dryRun && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
-          lastFlush = done.size;
-          await recordCompleted(engine, cpKey, [...done]);
-        }
-      },
+      await runSlidingPool<EnrichCandidate>({
+        items: pending,
+        workers,
+        signal,
+        failureLabel: (c) => c.slug,
+        onError: (err, c) => {
+          if (signal?.aborted) return 'abort';
+          failed++;
+          firstFailure ??= { label: c.slug, error: err };
+          if (err instanceof OperationError && err.writeRequest) writeRequests.push(err.writeRequest);
+          return 'continue';
+        },
+        onItem: async (c) => {
+          await enrichOne(oneCtx, c);
+          // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
+          if (!dryRun && !signal?.aborted && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
+            lastFlush = done.size;
+            await recordCompleted(engine, cpKey, [...done]);
+          }
+        },
       });
     } catch (err) {
       // P2#1 (codex): BudgetExhausted aborts the pool and propagates. Flush the
       // pages completed since the last 25-item flush BEFORE it bubbles to
       // runEnrichCore's catch, else resume re-charges them (and SKIP pages stay
       // thin). `done` is in scope here; it isn't in the outer catch.
-      if ((err instanceof BudgetExhausted || isMustAbortError(err)) && !dryRun) {
+      if ((err instanceof BudgetExhausted || isMustAbortError(err)) && !dryRun && !signal?.aborted) {
         await recordCompleted(engine, cpKey, [...done]);
       }
       throw err;
+    } finally {
+      flushFailures();
     }
 
-    result.pages_failed = pool.errored;
-    const writeRequests = pool.failures.flatMap(f => f.error instanceof OperationError && f.error.writeRequest ? [f.error.writeRequest] : []);
-    if (writeRequests.length) {
-      result.write_requests = writeRequests;
-      for (const receipt of writeRequests) process.stderr.write(`[enrich:${sourceId}] Write request ${receipt.request_id}: ${receipt.state}; inspect get_write_request before repeating enrichment.\n`);
-    }
-
-    // #2504 — pool.failures used to be write-only: an operator saw
-    // pages_failed:N with zero reason anywhere (the pricing hard-fail looked
-    // like a model/route problem). Log the first failure loud and carry it on
-    // the result so cycle/JSON consumers see WHY.
-    if (pool.failures.length > 0) {
-      const f = pool.failures[0];
-      const fMsg = f.error instanceof Error ? f.error.message : String(f.error);
-      result.first_failure = `${f.label}: ${fMsg}`;
-      process.stderr.write(
-        `[enrich:${sourceId}] ${pool.errored} page(s) failed; first: ${f.label}: ${fMsg}\n`,
-      );
-    }
-
+    rethrowIfAborted(signal, 'enrich aborted');
     if (!dryRun) {
       // #3629: the checkpoint is NOT cleared on a clean run any more. The old
       // clear made SKIP keys vanish the moment a run completed, so a page

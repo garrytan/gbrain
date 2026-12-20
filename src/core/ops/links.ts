@@ -2,9 +2,10 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
-import { backlinkTypeFilter, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
+import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
 import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage } from './link-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
@@ -25,6 +26,7 @@ import {
   enforceClientSlugFence,
   federatedSearchScope,
   linkReadScopeOpts,
+  localFederatedScope,
   parseSourceIdParam,
   readPolicyOpts,
   reclassifyMutationTimePageMiss,
@@ -38,6 +40,7 @@ import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { normalizeSlug } from '../utils.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 // #4224: flag-gated cross-source identity union for the link read ops.
@@ -129,6 +132,9 @@ const add_link: Operation = {
           undeclaredLinkTypeSuggestion(activePack),
         );
       }
+    }
+    if (linkType === 'supersedes' && normalizeSlug(String(p.from ?? '')) === normalizeSlug(String(p.to ?? ''))) {
+      throw opError('invalid_params', 'add_link: a page cannot supersede itself', 'Pass two distinct page slugs for from and to.');
     }
     await primeRelationSemantics(ctx.engine);
     const dates = validateLinkDates(ctx, p, linkType);
@@ -330,7 +336,7 @@ async function readLinkEdges(
   // itself runs in SQL (and a second read counts what it hid).
   const annotate = temporal.disabled ? undefined : { ...temporal, status: 'all' as const, during: undefined };
   const filtering = !temporal.disabled && relationshipFilterSql('l', temporal) !== 'TRUE';
-  const scopes: PageReadPolicy[] = ctx.remote === false && policy.sourceIds
+  const scopes: PageReadPolicy[] = !appliesRemoteReadPolicy(ctx.remote) && policy.sourceIds
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
@@ -402,7 +408,7 @@ async function hintScopedLinkMiss(
   policy: PageReadPolicy,
   direction: 'out' | 'in',
 ): Promise<void> {
-  if (ctx.remote !== false || requested !== undefined || p.json === true) return;
+  if (appliesRemoteReadPolicy(ctx.remote) || requested !== undefined || p.json === true) return;
   const readSources = policy.sourceIds ?? (policy.sourceId !== undefined ? [policy.sourceId] : undefined);
   if (readSources === undefined) return;
   const slug = p.slug as string;
@@ -474,6 +480,7 @@ const get_backlinks: Operation = {
     all: LINK_ALL_PARAM,
   },
   handler: async (ctx, p) => {
+    parseBacklinkType(ctx, p.type);
     if (p.group !== undefined) return readBacklinkPage(ctx, p, (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy);
     const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
     const policy = async () => (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy;
@@ -580,7 +587,7 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
   const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');
   const contexts = (await worldLinkContexts(ctx.engine, ctx.remote,
@@ -728,7 +735,7 @@ const wanted_pages: Operation = {
   handler: async (ctx, p) => {
     const named = p.source_id === undefined ? undefined : String(p.source_id);
     if (named !== undefined) assertSourceInCallerScope(ctx, named);
-    const policy = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx);
+    const policy = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx, localFederatedScope(ctx));
     const limit = p.limit === undefined ? WANTED_DEFAULT_LIMIT : Number(p.limit);
     const offset = p.offset === undefined ? 0 : Number(p.offset);
     const limitOk = Number.isInteger(limit) && limit >= 1 && limit <= WANTED_MAX_LIMIT;

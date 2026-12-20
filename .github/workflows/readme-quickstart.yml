@@ -6,8 +6,25 @@ name: README quick start
 # graph edge (scripts/ci-readme-quickstart.ts).
 
 on:
+  # Event parity: docs/ci-event-parity.md#classification (readme-quickstart.yml):
+  # PRs run on README.md, full TypeScript runtime/bundled assets, and quickstart CI scripts;
+  # pushes to master run unconditionally so master always proves end-to-end quickstart health.
   pull_request:
     branches: [master]
+    paths:
+      - 'README.md'
+      - 'src/**'
+      - 'skills/**'
+      - 'templates/**'
+      - 'patches/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'bunfig.toml'
+      - 'tsconfig.json'
+      - 'scripts/ci-readme-quickstart.ts'
+      - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-bounded-run.ts'
+      - '.github/workflows/readme-quickstart.yml'
   push:
     branches: [master]
   workflow_dispatch:

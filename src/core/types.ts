@@ -423,6 +423,24 @@ export interface PageReadScope {
   minTrust?: import('./trust/tier.ts').TrustTier;
   /** #5575 CEO-20, proactive reads only: hide unconfirmed agent-written pages with an instruction-family gate flag. */
   suppressFlagged?: boolean;
+  /** Temporal upper bound (from `until` / `beforeDate`): hides pages dated after the cutoff. */
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
+/** One visible same-source `supersedes` edge returned by `supersedingPageEdges`. */
+export interface SupersedingEdgeRow {
+  to_page_id: number;
+  from_page_id: number;
+  by_slug: string;
+  source_id: string;
+  link_source: string | null;
+  origin_page_id: number | null;
+  effective_date: string | null;
+  updated_at: string | null;
+  created_at: string | null;
+  from_trust_tier: string | null;
+  to_trust_tier: string | null;
 }
 
 export interface PageReadPolicy extends PageReadScope {
@@ -1122,6 +1140,11 @@ export interface SearchResult {
   superseded_by?: string;
   /** Multiplier applied by the supersession stage (<1.0; absent = unchanged). */
   supersede_penalty?: number;
+  supersession_fork?: true; // multi-hop supersession fork (>=2 active terminal leaves)
+  supersession_promoted_from?: string; // superseded ancestor slug from which this canonical page was promoted (GST-6937)
+  supersession_tag?: string; // conditional [ACTIVE, supersedes ...] marker stamped ONLY on true resolved supersedes edges (XMEMORY-283180)
+  supersession_ancestor_title?: string; // transient ancestor title for A2 reranker/S3 header (stripped from lean wire rows)
+  supersession_ancestor_lead?: string; // transient ancestor lead snippet for A2 reranker/S3 header (stripped from lean wire rows)
   /**
    * T2 (retrieval-maxpool incident) — multiplier applied by applyTitleBoost
    * (1.0 = unchanged; default ~1.25x). Fires when the normalized query is a
@@ -1327,6 +1350,8 @@ export interface SearchOpts extends PageReadPolicy {
    * entity-only search reuses the parameter.
    */
   types?: PageType[];
+  /** Rollback kill switch propagated from `search.supersession_promote` (GST-6937). */
+  supersessionPromote?: boolean;
   /** #7159: frontmatter equality, pushed into every SQL leg (search/frontmatter-where.ts). */
   where?: import('./search/frontmatter-where.ts').FrontmatterWhere;
   exclude_slugs?: string[];
@@ -1407,6 +1432,8 @@ export interface SearchOpts extends PageReadPolicy {
   rankQuery?: string;
   /** #7175: true applies the opt-in keyword phrase factor (`search.keyword_phrase true`); unset or false leaves it off. */
   keywordPhrase?: boolean;
+  /** Opt into the bounded page title-prefix metadata candidate arm on page-grain keyword reads (`match: "keyword"`). */
+  titlePrefix?: boolean;
   /**
    * v0.27.1 / v0.36 (D11): target column for vector search. Two shapes:
    *
@@ -2130,6 +2157,7 @@ export const DEGRADED_STAGES = [
   'vector_arm_failed',
   'keyword_arm_failed',
   'supersede_check_failed',
+  'supersede_chain_truncated',
   'title_arm_failed',
   'entity_lookup_failed',
   'budget_dropped_all',
@@ -2168,6 +2196,7 @@ export const DEGRADED_REASONS = [
   'malformed_shape',
   'budget', 'rate_limited', 'unreachable', 'auth', // rerank_failed reasons (mirror RerankFailedReason)
   'candidate_budget',
+  'bounds_exceeded',
   'iterative_scan_unavailable',
   'egress_denied', // System One: the Jev reranker skipped a query with a candidate from decide.egress.deny_sources
   'embedding_disabled', // the brain opted out of embedding: the query text was never sent to the provider
@@ -2395,7 +2424,7 @@ export class GBrainError extends Error {
     public problem: string,
     public cause_description: string,
     public fix: string,
-    public docs_url?: string,
+    public docs_url?: string, public reason?: string,
   ) {
     super(`${problem}: ${cause_description}. Fix: ${fix}`);
     this.name = 'GBrainError';

@@ -26,8 +26,9 @@ import {
 import type { LinkBatchInput } from '../../engine.ts';
 import { PageRevisionConflictError } from '../../page-state/types.ts';
 import type {
-  AdjacencyRow, ChainHopEdge, ChainHopOpts, PageReadPolicy, PageReadScope, RelationalFanoutOpts, RelationalFanoutRow,
+  AdjacencyRow, ChainHopEdge, ChainHopOpts, PageReadPolicy, PageReadScope, RelationalFanoutOpts, RelationalFanoutRow, SupersedingEdgeRow,
 } from '../../types.ts';
+import { TrustFloorError } from '../../engine-errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -41,7 +42,7 @@ const SCOPE_KEYS = ['sourceId', 'sourceIds'] as const;
  * Keys `pageReadFilter` never reads. The ranking reads ignore them, as the SQL engines do; the relational walks read
  * them for the canonical chunk's safe fence and relationalChainHop's evidence text gate (`chainTextGate`).
  */
-const UNREAD_BY_FILTER = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
+const UNREAD_BY_FILTER = ['requireSafeChunks', 'takesHoldersAllowList', 'beforeDateInclusive'] as const;
 /** For relationalFanout the unread keys still turn the live filter on, through `hasReadPolicy`. */
 const POLICY_KEYS = [...SCOPE_KEYS, ...UNREAD_BY_FILTER] as const;
 const INT32_MAX = 2 ** 31 - 1;
@@ -81,11 +82,27 @@ function chainTextGate(opts: ChainHopOpts): 'body' | 'takes' | undefined {
  * (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy is wider than the store's). The trust
  * filters still refuse. `scoped` says a policy object was passed at all, which turns on the live filter.
  */
-async function rankingScope(brain: StoreBrain, member: string, opts: PageReadPolicy | undefined): Promise<Record<string, unknown>> {
-  const options = takeOptions(member, opts, SCOPE_KEYS, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
+async function rankingScope(
+  brain: StoreBrain,
+  member: string,
+  opts: PageReadPolicy | undefined,
+  extra?: { modelTrust?: boolean },
+): Promise<Record<string, unknown>> {
+  const supported: string[] = [...SCOPE_KEYS];
+  if (extra?.modelTrust) supported.push('minTrust', 'suppressFlagged');
+  const options = takeOptions(member, opts, supported, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
+  if (extra?.modelTrust && options.minTrust && typeof options.minTrust !== 'string') {
+    throw new TrustFloorError(options.minTrust);
+  }
   const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate);
   await refuseUnmodelledLineage(brain, member, excludePrivate);
-  return { ...scopeOf(options), scoped: !!opts, ...(excludePrivate ? { excludePrivate } : {}) };
+  return {
+    ...scopeOf(options),
+    scoped: !!opts,
+    ...(excludePrivate ? { excludePrivate } : {}),
+    ...(extra?.modelTrust && options.minTrust ? { minTrust: options.minTrust } : {}),
+    ...(extra?.modelTrust && options.suppressFlagged === true ? { suppressFlagged: true } : {}),
+  };
 }
 
 /**
@@ -311,6 +328,14 @@ export const hasSupersedeEdges: StoreMember<[], boolean> = async (brain) =>
  * Superseded page id → the slug of a live page in the same source that supersedes it. A policy (any object, as the
  * SQL's `policy ?` test) turns on the live filter for both pages and the link's origin page; the first row per id wins.
  */
+function isoDateOrNull(v: string | null | undefined): string | null {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : s;
+}
+
 export const supersedingPageSlugs: StoreMember<[pageIds: number[], policy?: PageReadPolicy], Map<number, string>> =
   async (brain, pageIds, policy) => {
     const result = new Map<number, string>();
@@ -326,9 +351,37 @@ export const supersedingPageSlugs: StoreMember<[pageIds: number[], policy?: Page
     return result;
   };
 
+/** Visible same-source `supersedes` edges targeting `pageIds` with provenance, trust tiers, and timestamps (GST-6937). */
+export const supersedingPageEdges: StoreMember<[pageIds: number[], policy?: PageReadPolicy], SupersedingEdgeRow[]> =
+  async (brain, pageIds, policy) => {
+    if (pageIds.length === 0) return [];
+    const scope = await rankingScope(brain, 'supersedingPageEdges', policy, {
+      modelTrust: true,
+    });
+    const ids = bigintIds('supersedingPageEdges', pageIds);
+    const rows: SupersedingEdgeRow[] = await storeCall({ member: 'supersedingPageEdges' },
+      () => brain.supersedingPageEdges(ids, scope));
+    return rows.map((row) => ({
+      to_page_id: Number(row.to_page_id),
+      from_page_id: Number(row.from_page_id),
+      by_slug: row.by_slug,
+      source_id: row.source_id,
+      link_source: row.link_source ?? null,
+      origin_page_id: row.origin_page_id == null ? null : Number(row.origin_page_id),
+      effective_date: isoDateOrNull(row.effective_date),
+      updated_at: isoDateOrNull(row.updated_at),
+      created_at: isoDateOrNull(row.created_at),
+      from_trust_tier: row.from_trust_tier ?? null,
+      to_trust_tier: row.to_trust_tier ?? null,
+    }));
+  };
+
 /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[]], number[]> =
-  async (brain, fromIds, toIds) => {
+export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[], policy?: PageReadPolicy], number[]> =
+  async (brain, fromIds, toIds, policy) => {
+    if (policy && Object.values(policy).some(v => v !== undefined && v !== false)) {
+      refuseMember('pagesLinkingTo', 'PageReadPolicy');
+    }
     const from = pageIdsOnly(int32Ids('pagesLinkingTo', fromIds));
     const to = pageIdsOnly(int32Ids('pagesLinkingTo', toIds));
     const rows: number[] = await storeCall({ member: 'pagesLinkingTo' }, () => brain.pagesLinkingTo(from, to));

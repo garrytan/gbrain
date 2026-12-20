@@ -52,12 +52,12 @@ workflow jobs.
 | Workload | Runner | Capacity |
 | --- | --- | --- |
 | PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
-| Nightly coverage serial pool, `verify`, E2E graduation shards, PGLite crash robot and scale tier | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
+| Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
 | Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks and security regressions | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Low-concurrency workflows (Semgrep, actionlint, TLA+, Rust engine Linux jobs, upgrade matrix, convergence nightly, watchers, harness check, skill-resolver benches, full-ci dispatch and planning/scope helpers) | `ubuntu-latest` | GitHub-hosted |
+| Low-concurrency workflows (Semgrep, actionlint, TLA+, short Rust engine jobs + fork fallbacks, upgrade matrix, convergence nightly, watchers, harness check, skill benches, full-ci dispatch, planners) | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -91,12 +91,7 @@ comes first, vCPU-minutes second.
 fetches candidate objects as data and never checks out or executes candidate code.
 It uses only read-only contents permission and no secrets or package installation.
 
-`rust-master-preserved.yml` keeps `Rust master preserved (advisory)` on
-`pull_request`. Candidate YAML controls this extra signal, so it is not the
-required-check candidate. The base-branch check takes effect only after this PR is
-merged; until then the in-PR job is the only signal.
-
-Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
+The workflow selects matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
 `src/core/rust-engine/addon-loader.ts`. The checker computes direct literal importers from committed
 candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
@@ -129,8 +124,7 @@ master blob fails, and the output names the undone master commits and paths.
 
 The base workflow reads the checker from `origin/master` and treats the PR tree
 only as Git data. It executes the checker outside the checkout with environment-file
-loading disabled. Only the advisory initial-guard run can use candidate code when master has no
-checker. The base workflow has no bootstrap route and fails if its checker is absent.
+loading disabled. The base workflow has no bootstrap route and fails if its checker is absent.
 
 Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
 the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
@@ -183,10 +177,11 @@ captured at registration so hooks retain it after the import environment restore
 Every backend's assertions remain in the shared suites; engine-specific cases run
 in their owning lane.
 
-Ordinary PostgreSQL `setupDB()` clears fixture data, operator configuration and
-source sync identity while retaining `config.version` and the stored embedding
-identity, avoiding historical migration
-replay against an already-current schema. Migration-focused fixtures use
+Ordinary PostgreSQL `setupDB()` dynamically truncates non-preserved `public`
+tables via `pg_tables` (`PRESERVED_PUBLIC_TABLES`) and clears operator config
+and source sync identity while retaining `config.version`, stored embedding
+identity, `trust_policy_state`, and the `v2-cutoff` `op_checkpoints` row,
+avoiding historical migration replay against an already-current schema. Migration-focused fixtures use
 `setupDB({ replayMigrations: true })`; an absent ledger also runs the cold chain.
 `test/e2e/fixture-reset-postgres.test.ts` checks both paths, cleanup and vector-shape
 preservation, including the deliberate legacy-width restoration helper. That
@@ -208,7 +203,10 @@ pass, `run-serial-tests.sh` pooled runs and rescues, `run-slow-tests.sh`,
 run attempt, exit code), `<id>.files` (the assigned files) and Bun's native
 JUnit report. `GBRAIN_TEST_RECEIPT_LANE` overrides the runner's lane name.
 `scripts/lib/test-env.sh` (`receipts_init`) reads both variables and unsets
-them, so tests and nested runners never inherit them. `run-with-receipt.sh`
+them plus `GBRAIN_TEST_PERF_RECEIPT_DIR` so nested runners never inherit them;
+`run-slow-tests.sh` and `run-with-receipt.sh` forward
+`GBRAIN_TEST_PERF_RECEIPT_DIR` to `bun test` so `entity-card-perf.slow.test.ts`
+writes `entity-card-perf-p99.json`. `run-with-receipt.sh`
 also reads and unsets `GBRAIN_TEST_RECEIPT_ARM`, the receipt's arm, so matrix
 cells that run one lane and file (the OpenClaw versions) stay separate
 identities. `bun run test` writes receipts to `.context/test-receipts/` by
@@ -758,7 +756,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
 `macos-validation` label. A dispatch runs both jobs only when its open pull
-request's diff can change macOS behavior (`scripts/ci-macos-scope.sh`, the same
+request's (or PR-less `gbrain-train/*` shadow branch's) diff can change macOS
+behavior (`scripts/ci-macos-scope.sh`, the same
 filter as `test.yml`'s darwin cells) or when it sets the `macos` input
 (`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
 pure-TypeScript change leaves GitHub's five shared macOS runners to master. It

@@ -10,9 +10,10 @@
 
 import type { Operation, OperationContext } from './contract.ts';
 import { opError, type OperationError } from './contract.ts';
-import { routeCodeIntelScope, readPolicyOpts } from './context.ts';
+import { localFederatedScope, routeCodeIntelScope, readPolicyOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { hostOnlyError } from './op-fix.ts';
-import { isValidSourceId } from '../source-id.ts';
+import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import type { WalkResult } from '../code-intel/recursive-walk.ts';
 import {
   CODE_CALLERS_DESCRIPTION,
@@ -64,7 +65,7 @@ const code_callers: Operation = {
     const { resolveCodeReadiness } = await import('../code-graph-readiness.ts');
     // #4352: thread trust — the out_of_scope brain-wide rerun is local-only.
     const readiness = await resolveCodeReadiness(ctx.engine, {
-      kind: 'edge', count: edges.length, sourceId, allSources, remote: ctx.remote,
+      kind: 'edge', count: edges.length, sourceId, allSources, remote: appliesRemoteReadPolicy(ctx.remote),
     });
     return {
       symbol, count: edges.length, status: readiness.status, ready: readiness.ready,
@@ -105,7 +106,7 @@ const code_callees: Operation = {
     const { resolveCodeReadiness } = await import('../code-graph-readiness.ts');
     // #4352: thread trust — see code_callers.
     const readiness = await resolveCodeReadiness(ctx.engine, {
-      kind: 'edge', count: edges.length, sourceId, allSources, remote: ctx.remote,
+      kind: 'edge', count: edges.length, sourceId, allSources, remote: appliesRemoteReadPolicy(ctx.remote),
     });
     return {
       symbol, count: edges.length, status: readiness.status, ready: readiness.ready,
@@ -131,14 +132,14 @@ const code_def: Operation = {
   scope: 'read',
   handler: async (ctx, p) => {
     const { findCodeDef } = await import('../../commands/code-def.ts');
-    const policy = await readPolicyOpts(ctx, ctx.remote === false ? {} : undefined);
+    const policy = await readPolicyOpts(ctx, !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : undefined);
     const defs = await findCodeDef(ctx.engine, p.symbol as string, {
       ...policy,
       limit: (p.limit as number) ?? 20,
       language: (p.lang as string) || undefined,
     });
     const { resolveCodeReadiness, readinessHint } = await import('../code-graph-readiness.ts');
-    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: ctx.remote, kind: 'symbol', count: defs.length });
+    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: appliesRemoteReadPolicy(ctx.remote), kind: 'symbol', count: defs.length });
     return { symbol: p.symbol as string, count: defs.length, status: readiness.status, ready: readiness.ready, hint: readinessHint(readiness), defs };
   },
   cliHints: { name: 'code_def', hidden: true },
@@ -158,14 +159,14 @@ const code_refs: Operation = {
   scope: 'read',
   handler: async (ctx, p) => {
     const { findCodeRefs } = await import('../../commands/code-refs.ts');
-    const policy = await readPolicyOpts(ctx, ctx.remote === false ? {} : undefined);
+    const policy = await readPolicyOpts(ctx, !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : undefined);
     const refs = await findCodeRefs(ctx.engine, p.symbol as string, {
       ...policy,
       limit: (p.limit as number) ?? 50,
       language: (p.lang as string) || undefined,
     });
     const { resolveCodeReadiness, readinessHint } = await import('../code-graph-readiness.ts');
-    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: ctx.remote, kind: 'symbol', count: refs.length });
+    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: appliesRemoteReadPolicy(ctx.remote), kind: 'symbol', count: refs.length });
     return { symbol: p.symbol as string, count: refs.length, status: readiness.status, ready: readiness.ready, hint: readinessHint(readiness), refs };
   },
   cliHints: { name: 'code_refs', hidden: true },
@@ -191,7 +192,7 @@ async function attachWalkReadiness(ctx: OperationContext, walk: WalkResult, sour
   // not_found = the seed symbol never resolved → symbol grain; anything else
   // is about edge resolution → edge grain. Trust threaded like the siblings.
   const readiness = await resolveCodeReadiness(ctx.engine, {
-    kind: walk.result === 'not_found' ? 'symbol' : 'edge', count, sourceId, remote: ctx.remote,
+    kind: walk.result === 'not_found' ? 'symbol' : 'edge', count, sourceId, remote: appliesRemoteReadPolicy(ctx.remote),
   });
   return {
     ...walk,
@@ -292,17 +293,38 @@ const code_traversal_cache_clear: Operation = {
     // INTENTIONAL exemption from resolveRequestedScope: this is a localOnly
     // admin/destructive op with its own D8 all_sources guard. The read-side
     // trust+grant resolver does not apply here (no remote caller reaches it).
-    const { clearTraversalCache } = await import('../code-intel/traversal-cache.ts');
-    const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId;
-    const allSources = (p.all_sources as boolean) ?? false;
-    if (ctx.dryRun) {
-      return { dry_run: true, action: 'code_traversal_cache_clear', source_id: sourceId, all_sources: allSources };
+    const hasExplicitCtxSource = ctx.remote === false
+      ? ctx.localSourceImplicit !== true
+      : Boolean(ctx.explicitReadBinding);
+    const rawSourceId = p.source_id !== undefined
+      ? (typeof p.source_id === 'string' ? p.source_id.trim() : '')
+      : (hasExplicitCtxSource && typeof ctx.sourceId === 'string' ? ctx.sourceId.trim() : undefined);
+    const sourceId = rawSourceId && rawSourceId.length > 0 ? rawSourceId : undefined;
+    const allSources = p.all_sources === true;
+    if (!allSources && (sourceId === ALL_SOURCES || sourceId === NO_SOURCES)) {
+      throw opError(
+        'invalid_params',
+        `code_traversal_cache_clear: '${sourceId}' is a read-scope sentinel, not a concrete source_id.`,
+        'Pass a concrete source_id to clear one source, or pass all_sources: true to clear every source.',
+      );
     }
+    if (!sourceId && !allSources) {
+      throw opError(
+        'invalid_params',
+        'code_traversal_cache_clear: specify source_id OR all_sources=true. Without either, the operation is ambiguous (mirrors v0.26.5 destructive-guard).',
+        'Pass an explicit source_id to clear one source, or pass all_sources: true to clear every source.',
+      );
+    }
+    const effectiveSourceId = allSources ? null : sourceId!;
+    if (ctx.dryRun) {
+      return { dry_run: true, action: 'code_traversal_cache_clear', source_id: effectiveSourceId, all_sources: allSources };
+    }
+    const { clearTraversalCache } = await import('../code-intel/traversal-cache.ts');
     const deleted = await clearTraversalCache(ctx.engine, {
       sourceId: allSources ? undefined : sourceId,
       allSources,
     });
-    return { deleted, source_id: allSources ? null : sourceId, all_sources: allSources };
+    return { deleted, source_id: effectiveSourceId, all_sources: allSources };
   },
   cliHints: { name: 'code_traversal_cache_clear', hidden: true },
 };
@@ -346,7 +368,7 @@ export const codeIntelOperations: Operation[] = [
     localOnly: true,
     description: `${op.description} Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.`,
     handler: async (ctx, params) => {
-      if (ctx.remote !== false) throw codeReadRefusal(ctx, op, params);
+      if (appliesRemoteReadPolicy(ctx.remote)) throw codeReadRefusal(ctx, op, params);
       return op.handler(ctx, params);
     },
   })),

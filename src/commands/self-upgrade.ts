@@ -15,7 +15,7 @@ import { parseChannelArg, stableFailureFix, stableFailureMessage } from '../core
 import { opError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { loadConfig, saveConfig } from '../core/config.ts';
+import { loadConfig, loadConfigFileOnly, saveConfig } from '../core/config.ts';
 import { CLEAR_NEVER_INSTALLED_APPLY, findNeverInstalledFailures } from '../core/self-upgrade-recovery.ts';
 
 /**
@@ -32,7 +32,7 @@ function runClearNeverInstalled(apply: boolean, json: boolean): void {
   const clear = new Set(clearable.map((e) => e.version));
   const kept = failed.filter((v) => !clear.has(v));
   if (apply && clear.size > 0) {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (cfg?.self_upgrade) {
       const remaining = (cfg.self_upgrade.failed_versions ?? []).filter((v) => !clear.has(v));
       if (remaining.length > 0) cfg.self_upgrade.failed_versions = remaining;

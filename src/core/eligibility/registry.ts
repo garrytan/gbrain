@@ -57,6 +57,7 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   policy_check: 'text_free', agent_policy: 'text_free', policy_snapshot: 'text_free', capabilities: 'text_free',
   // L2: ledger totals carry counterparty names agents wrote, so a floored connection is refused rather than served them.
   ledger: 'labeled',
+  episode_query: 'labeled',
   get_action: 'labeled',
   ledger_entries: 'labeled',
   onboarding_status: 'text_free',
@@ -65,6 +66,10 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   // Held at the unlisted default (refused under a token floor) pending a trust-posture call: it returns config-derived
   // settings and rule text, no stored memory text, so text_free would describe it but would admit floored connections.
   get_memory_settings: 'labeled',
+  // Local-only diagnostic returning active owner-direct correction claims and shadow telemetry counters.
+  correct_explain: 'labeled',
+  // Continuity Phase A: task_context returns owner task summaries/corrections without trust-tier filtering.
+  task_context: 'labeled',
 };
 
 /** The class an op resolves to; an unlisted read op is held to the strictest (`labeled`) rule. */

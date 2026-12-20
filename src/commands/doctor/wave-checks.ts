@@ -519,8 +519,11 @@ export function findingSource(finding: Pick<WaveFinding, 'check'>): string | und
 }
 
 /** The repair kind that clears a wave finding, when its resolution is `repair`. */
-export function waveRepairKind(spec: WaveCheckSpec) {
-  return spec.resolution === 'repair' ? repairForCheck(spec.id)?.kind : undefined;
+export function waveRepairKind(spec: WaveCheckSpec, check?: Pick<WaveFinding['check'], 'details'>) {
+  if (spec.resolution !== 'repair') return undefined;
+  const held = Number(check?.details?.held);
+  if (spec.id === 'git_held_files' && Number.isFinite(held) && held > 0 && check?.details?.fences === held) return 'fences' as const;
+  return repairForCheck(spec.id)?.kind;
 }
 
 export const REMOTE_HOST_ACTION = 'host operator action required: on the brain host run `gbrain doctor --remediation-plan`';

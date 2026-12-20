@@ -36,6 +36,7 @@ import { join } from 'node:path';
 import { configDir } from '../config.ts';
 import { isPathContained, realpathOrResolve } from '../path-confine.ts';
 import { inspectLockHolder, readBootId, readPidNs } from '../pglite-lock.ts';
+import { inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { readReceipt, receiptPath, type InstallReceipt } from './format.ts';
 import { BootstrapError } from './lock.ts';
 import type { ExecRunner } from './repo.ts';
@@ -126,7 +127,9 @@ export function probeLivePgliteHolder(
     processStartTime?: () => number;
   } = { readPidNs, readBootId },
 ): LiveHolder | null {
-  const lockPath = join(dataDir, '.gbrain-lock', 'lock');
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return null;
+  const trimmedDir = dataDir.trim();
+  const lockPath = join(trimmedDir, '.gbrain-lock', 'lock');
   let raw: {
     pid?: unknown;
     subcommand?: unknown;
@@ -141,7 +144,7 @@ export function probeLivePgliteHolder(
     return null;
   }
   const pid = typeof raw.pid === 'number' ? raw.pid : NaN;
-  if (!Number.isInteger(pid) || !inspectLockHolder(dataDir).held) return null;
+  if (!Number.isInteger(pid) || !inspectLockHolder(trimmedDir).held) return null;
   let serve = false;
   if (typeof raw.subcommand === 'string') {
     serve = raw.subcommand === 'serve';

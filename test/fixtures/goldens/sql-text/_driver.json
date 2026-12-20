@@ -1894,6 +1894,14 @@
       "countUnconsolidatedFacts": {
         "default": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
               "cancelFence": false,
@@ -1931,11 +1939,27 @@
       "discoverOntologyDimensions": {
         "default": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "via": "tagged"
           }
         ],
         "sourceIds": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 1,
             "via": "tagged"
@@ -1993,11 +2017,27 @@
       "findOntologyConflicts": {
         "default": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 3,
             "via": "tagged"
           }
         ],
         "sourceIds+excludePrivate": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 2,
             "via": "tagged"
@@ -2044,6 +2084,14 @@
           {
             "paramCount": 1,
             "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
               "simple": false
@@ -2069,6 +2117,14 @@
           }
         ],
         "sourceIds+excludePrivate": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 6,
             "via": "tagged"
@@ -2229,6 +2285,14 @@
       "listFactsByEntity": {
         "allFilters": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 20,
             "unsafeOptions": {
               "cancelFence": false,
@@ -2252,6 +2316,14 @@
       },
       "listFactsBySession": {
         "allFilters": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 7,
             "unsafeOptions": {
@@ -2288,6 +2360,14 @@
         ],
         "keyset": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 5,
             "unsafeOptions": {
               "cancelFence": false,
@@ -2311,6 +2391,14 @@
       },
       "listFactsSince": {
         "allFilters": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 9,
             "unsafeOptions": {
@@ -2336,6 +2424,14 @@
       "listSupersessions": {
         "default": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
               "cancelFence": false,
@@ -2346,6 +2442,14 @@
           }
         ],
         "since+visibility": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 3,
             "unsafeOptions": {

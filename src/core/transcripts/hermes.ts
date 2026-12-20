@@ -18,11 +18,15 @@
  * the runtime backstop.
  */
 
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import type { Database } from 'bun:sqlite';
 import { classifyItemFailure } from '../item-failure.ts';
+import {
+  openHermesSnapshot,
+  type HermesCachedSessionRow,
+  type HermesSessionDedupCache,
+  type HermesSessionForest,
+} from './hermes-snapshot.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
@@ -176,23 +180,65 @@ function normalizeHermesUserBody(out: string, sessionSource: string | null): str
   return out;
 }
 
-function recordFilteredHermesNotice(target: Set<string>, timestamp: string, rawText: string, afterCompaction?: string | null): void {
-  if (!timestamp || !rawText) return;
-  target.add(archiveMessageId({ role: 'user', timestamp, text: rawText }));
-  if (afterCompaction && afterCompaction !== rawText) {
-    target.add(archiveMessageId({ role: 'user', timestamp, text: afterCompaction }));
+function normalizeMessageUid(uid: unknown): string | null {
+  if (typeof uid !== 'string') return null;
+  const trimmed = uid.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeParentSessionId(parentId: unknown, ownId: string): string | null {
+  if (typeof parentId !== 'string') return null;
+  const trimmed = parentId.trim();
+  if (!trimmed || trimmed === ownId) return null;
+  return trimmed;
+}
+
+function isCompressedSummaryRow(flag: unknown): boolean {
+  if (flag === true) return true;
+  if (typeof flag === 'number') return Number.isFinite(flag) && flag !== 0;
+  if (typeof flag === 'string') {
+    const normalized = flag.trim().toLowerCase();
+    return normalized === '1' || normalized === 'true';
+  }
+  return false;
+}
+
+function splitHermesCompressedSummary(text: string): { summaryPrefix: string; trailing: string } {
+  let rawTrailing = '';
+  if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(text)) {
+    const delimMatch = HERMES_MERGED_SUMMARY_DELIMITER_RE.exec(text);
+    if (!delimMatch || delimMatch.index === undefined) return { summaryPrefix: text, trailing: '' };
+    rawTrailing = extractAfterCompactionEndMarker(text.slice(delimMatch.index + delimMatch[0].length));
+  } else {
+    rawTrailing = extractAfterCompactionEndMarker(text);
+  }
+  if (!rawTrailing) return { summaryPrefix: text, trailing: '' };
+  const unwrapped = stripHermesCompactionWrapper(rawTrailing);
+  if (!unwrapped) return { summaryPrefix: text, trailing: '' };
+  const trimmedEnd = text.trimEnd();
+  const summaryPrefix = trimmedEnd.endsWith(unwrapped)
+    ? trimmedEnd.slice(0, trimmedEnd.length - unwrapped.length).trim()
+    : '';
+  return { summaryPrefix, trailing: unwrapped };
+}
+
+function isolateScanOnlySummary(text: string): string {
+  return '---\n' + text + '\n---';
+}
+
+function recordFilteredHermesMessage(
+  target: Set<string>,
+  role: 'user' | 'assistant',
+  timestamp: string,
+  ...texts: Array<string | null | undefined>
+): void {
+  for (const text of texts) {
+    if (!text) continue;
+    target.add(archiveMessageId({ role, timestamp, text }));
   }
 }
 
-interface SessionRow {
-  id: string;
-  title: string | null;
-  display_name: string | null;
-  started_at: number | null;
-  cwd: string | null;
-  model: string | null;
-  source: string | null;
-}
+type SessionRow = HermesCachedSessionRow;
 
 interface MessageRow {
   role: string;
@@ -200,6 +246,415 @@ interface MessageRow {
   timestamp: number | null;
   tool_call_id: string | null;
   display_kind: string | null;
+  message_uid: string | null;
+  _compressed_summary: unknown;
+}
+
+function hermesDedupDigest(...parts: string[]): string {
+  const hash = createHash('sha256');
+  for (const part of parts) {
+    hash.update(String(part.length));
+    hash.update(':');
+    hash.update(part);
+  }
+  return hash.digest('hex').slice(0, 32);
+}
+
+function compareSessionRows(a: SessionRow, b: SessionRow): number {
+  const aStart = typeof a.started_at === 'number' && Number.isFinite(a.started_at) ? a.started_at : -Infinity;
+  const bStart = typeof b.started_at === 'number' && Number.isFinite(b.started_at) ? b.started_at : -Infinity;
+  if (aStart !== bStart) return aStart - bStart;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function rotateCycleEarliestFirst(cycleChildToParent: SessionRow[]): SessionRow[] {
+  const reversed = cycleChildToParent.slice().reverse();
+  let earliestIdx = 0;
+  for (let i = 1; i < reversed.length; i++) {
+    if (compareSessionRows(reversed[i]!, reversed[earliestIdx]!) < 0) earliestIdx = i;
+  }
+  return [...reversed.slice(earliestIdx), ...reversed.slice(0, earliestIdx)];
+}
+
+function buildHermesSessionForest(rows: SessionRow[]): HermesSessionForest {
+  const validRows = rows.filter((r) => typeof r.id === 'string' && r.id.length > 0);
+  const byId = new Map(validRows.map((r) => [r.id, r]));
+  const done = new Set<string>();
+  const ordered: SessionRow[] = [];
+  const effectiveParentById = new Map<string, string | null>();
+
+  for (const start of byId.values()) {
+    if (done.has(start.id)) continue;
+    const walked: SessionRow[] = [];
+    const walkedIdx = new Map<string, number>();
+    let cur: SessionRow | undefined = start;
+    let cycleIdx = -1;
+    while (cur && !done.has(cur.id)) {
+      const existing = walkedIdx.get(cur.id);
+      if (existing !== undefined) {
+        cycleIdx = existing;
+        break;
+      }
+      walkedIdx.set(cur.id, walked.length);
+      walked.push(cur);
+      const parentId = normalizeParentSessionId(cur.parent_session_id, cur.id);
+      cur = parentId ? byId.get(parentId) : undefined;
+    }
+    if (cycleIdx >= 0) {
+      const rotated = rotateCycleEarliestFirst(walked.slice(cycleIdx));
+      for (let i = 0; i < rotated.length; i++) {
+        const row = rotated[i]!;
+        if (done.has(row.id)) continue;
+        done.add(row.id);
+        ordered.push(row);
+        effectiveParentById.set(row.id, i === 0 ? null : rotated[i - 1]!.id);
+      }
+      for (let i = cycleIdx - 1; i >= 0; i--) {
+        const row = walked[i]!;
+        if (done.has(row.id)) continue;
+        done.add(row.id);
+        ordered.push(row);
+        const pid = normalizeParentSessionId(row.parent_session_id, row.id);
+        effectiveParentById.set(row.id, pid && byId.has(pid) ? pid : null);
+      }
+    } else {
+      for (let i = walked.length - 1; i >= 0; i--) {
+        const row = walked[i]!;
+        if (done.has(row.id)) continue;
+        done.add(row.id);
+        ordered.push(row);
+        const pid = normalizeParentSessionId(row.parent_session_id, row.id);
+        effectiveParentById.set(row.id, pid && byId.has(pid) ? pid : null);
+      }
+    }
+  }
+
+  const referencedParentIds = new Set<string>();
+  const childrenById = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const row of ordered) {
+    const ep = effectiveParentById.get(row.id) ?? null;
+    if (ep) {
+      referencedParentIds.add(ep);
+      let kids = childrenById.get(ep);
+      if (!kids) {
+        kids = [];
+        childrenById.set(ep, kids);
+      }
+      kids.push(row.id);
+    } else {
+      roots.push(row.id);
+    }
+  }
+
+  const tinById = new Map<string, number>();
+  const toutByTin = new Int32Array(ordered.length);
+  let timer = 0;
+  const stack: Array<{ id: string; nextChild: number; tin: number }> = [];
+  for (const rootId of roots) {
+    const rootTin = timer++;
+    tinById.set(rootId, rootTin);
+    stack.push({ id: rootId, nextChild: 0, tin: rootTin });
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const kids = childrenById.get(top.id);
+      if (kids && top.nextChild < kids.length) {
+        const childId = kids[top.nextChild++]!;
+        const childTin = timer++;
+        tinById.set(childId, childTin);
+        stack.push({ id: childId, nextChild: 0, tin: childTin });
+      } else {
+        toutByTin[top.tin] = timer - 1;
+        stack.pop();
+      }
+    }
+  }
+  return { ordered, byId, effectiveParentById, tinById, toutByTin, referencedParentIds };
+}
+
+function getHermesSessionForest(
+  db: Database,
+  parentSessionIdExpr: string,
+  dedupCache: HermesSessionDedupCache,
+): HermesSessionForest {
+  if (!dedupCache.forest) {
+    const allSessionsSql =
+      'SELECT id, title, display_name, started_at, cwd, model, source, ' +
+      parentSessionIdExpr +
+      ' FROM sessions ORDER BY started_at, id';
+    dedupCache.forest = buildHermesSessionForest(db.query<SessionRow, []>(allSessionsSql).all());
+  }
+  return dedupCache.forest;
+}
+
+function buildTargetChainFromForest(
+  forest: HermesSessionForest,
+  targetSessionId: string,
+  parsedParents: ReadonlySet<string>,
+): SessionRow[] {
+  const target = forest.byId.get(targetSessionId);
+  if (!target) return [];
+  const reversed: SessionRow[] = [];
+  let cur: SessionRow | undefined = target;
+  while (cur) {
+    if (cur.id !== targetSessionId && parsedParents.has(cur.id)) break;
+    reversed.push(cur);
+    const parentId: string | null = forest.effectiveParentById.get(cur.id) ?? null;
+    cur = parentId ? forest.byId.get(parentId) : undefined;
+  }
+  return reversed.reverse();
+}
+
+function hasAncestorTin(
+  index: Map<string, number | number[]>,
+  key: string,
+  nodeTin: number,
+  nodeTout: number,
+  toutByTin: Int32Array,
+): boolean {
+  const entry = index.get(key);
+  if (entry === undefined) return false;
+  if (typeof entry === 'number') return entry < nodeTin && toutByTin[entry]! >= nodeTout;
+  for (let i = 0; i < entry.length; i++) {
+    const t = entry[i]!;
+    if (t < nodeTin && toutByTin[t]! >= nodeTout) return true;
+  }
+  return false;
+}
+
+function recordKeyTin(index: Map<string, number | number[]>, key: string, tin: number): void {
+  const existing = index.get(key);
+  if (existing === undefined) {
+    index.set(key, tin);
+  } else if (typeof existing === 'number') {
+    if (existing !== tin) index.set(key, [existing, tin]);
+  } else if (existing[existing.length - 1] !== tin) {
+    existing.push(tin);
+  }
+}
+
+interface ParseHermesSessionResult {
+  built: ParsedSession | null;
+  ownUidKeys: Set<string>;
+  ownUndatedUidKeys: Set<string>;
+  ownExactKeys: Set<string> | null;
+  filteredSyntheticRows: number;
+  dedupedCarriedRows: number;
+  unexplainedEmptyRows: number;
+}
+
+function parseHermesSession(
+  row: SessionRow,
+  path: string,
+  rows: MessageRow[],
+  forest: HermesSessionForest,
+  dedupCache: HermesSessionDedupCache,
+  collectForCache: boolean,
+): ParseHermesSessionResult {
+  const undatedMessages: TranscriptMessage[] = [];
+  const datedMessages: TranscriptMessage[] = [];
+  const filteredMessageIds = new Set<string>();
+  const undatedNotices: { before: number; text: string }[] = [];
+  const datedNotices: { before: number; text: string }[] = [];
+  const undatedClarifies: Array<{ toolCallId: string | null; question: string; index: number }> = [];
+  const datedClarifies: Array<{ toolCallId: string | null; question: string; index: number }> = [];
+  const isolatedSummaries: string[] = [];
+  const ownUidKeys = new Set<string>();
+  const ownUndatedUidKeys = new Set<string>();
+  const ownExactKeys = collectForCache ? new Set<string>() : null;
+  const nodeTin = forest.tinById.get(row.id) ?? 0;
+  const nodeTout = forest.toutByTin[nodeTin] ?? nodeTin;
+  const hasAncestor = forest.effectiveParentById.get(row.id) !== null;
+  const needExactKey = hasAncestor || collectForCache;
+  const parentSessionId = normalizeParentSessionId(row.parent_session_id, row.id);
+  const raw: Record<string, unknown> = {
+    session_id: row.id,
+    source: row.source ?? null,
+    cwd: row.cwd ?? null,
+    source_path: path,
+    ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+  };
+
+  const hasSeenUidKey = (key: string, dated: boolean): boolean => {
+    if (ownUidKeys.has(key)) return true;
+    if (hasAncestor && hasAncestorTin(dedupCache.uidKeyTins, key, nodeTin, nodeTout, forest.toutByTin)) {
+      return true;
+    }
+    if (dated) return false;
+    return (
+      ownUndatedUidKeys.has(key) ||
+      (hasAncestor && hasAncestorTin(dedupCache.undatedUidKeyTins, key, nodeTin, nodeTout, forest.toutByTin))
+    );
+  };
+  const hasAncestorExactKey = (key: string): boolean =>
+    hasAncestor && hasAncestorTin(dedupCache.exactKeyTins, key, nodeTin, nodeTout, forest.toutByTin);
+
+  let filteredSyntheticRows = 0;
+  let dedupedCarriedRows = 0;
+  let unexplainedEmptyRows = 0;
+
+  for (const m of rows) {
+    const ts = epochToIso(m.timestamp);
+    const isDated = ts.length > 0;
+    const bucketMessages = isDated ? datedMessages : undatedMessages;
+    const bucketNotices = isDated ? datedNotices : undatedNotices;
+    const uid = normalizeMessageUid(m.message_uid);
+    if (m.role === 'tool') {
+      if (typeof m.content !== 'string') continue;
+      const answers = clarifyAnswers(m.content);
+      if (answers.length === 0) continue;
+      const serialized = JSON.stringify(answers);
+      const clarifyUidKey = uid ? hermesDedupDigest('clarify', uid, serialized) : null;
+      const clarifyExactKey = isDated && needExactKey ? hermesDedupDigest('clarify-exact', ts, serialized) : null;
+      const isDuplicateClarify =
+        (clarifyUidKey !== null && hasSeenUidKey(clarifyUidKey, isDated)) ||
+        (clarifyExactKey !== null && hasAncestorExactKey(clarifyExactKey));
+      if (isDuplicateClarify) {
+        dedupedCarriedRows++;
+        for (const answer of answers) {
+          if (answer.question.trim()) {
+            bucketNotices.push({ before: bucketMessages.length, text: answer.question });
+            filteredMessageIds.add(archiveMessageId({ role: 'assistant', timestamp: ts, text: answer.question }));
+          }
+          if (answer.text) {
+            bucketNotices.push({ before: bucketMessages.length, text: answer.text });
+            filteredMessageIds.add(archiveMessageId({ role: 'user', timestamp: ts, text: answer.text }));
+          }
+        }
+        continue;
+      }
+      if (clarifyUidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(clarifyUidKey);
+      if (clarifyExactKey !== null && ownExactKeys) ownExactKeys.add(clarifyExactKey);
+      const bucketClarifies = isDated ? datedClarifies : undatedClarifies;
+      for (const answer of answers) {
+        // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
+        if (answer.question.trim()) bucketMessages.push({ role: 'assistant', timestamp: ts, text: answer.question });
+        bucketClarifies.push({ toolCallId: m.tool_call_id, question: answer.question, index: bucketMessages.length });
+        bucketMessages.push({ role: 'user', timestamp: ts, text: answer.text });
+      }
+      continue;
+    }
+
+    const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
+    if (!role) continue;
+    const text = contentToText(m.content);
+    const synthetic = role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind);
+    const compressedSummary = isCompressedSummaryRow(m._compressed_summary);
+    if (!text) {
+      if (synthetic || compressedSummary) { filteredSyntheticRows++; continue; }
+      if (m.content == null) continue;
+      if (typeof m.content === 'string' && !m.content.trim()) continue;
+      if (m.content instanceof Uint8Array && m.content.byteLength === 0) continue;
+      unexplainedEmptyRows++;
+      continue;
+    }
+
+    let afterCompaction: string;
+    let legacyStripped: string | null = null;
+    let legacyNormalized: string | null = null;
+    if (compressedSummary) {
+      if (role === 'user') {
+        legacyStripped = stripHermesCompactionWrapper(text);
+        legacyNormalized = legacyStripped ? normalizeHermesUserBody(legacyStripped, row.source) : null;
+      }
+      const split = role === 'user' ? splitHermesCompressedSummary(text) : { summaryPrefix: text, trailing: '' };
+      afterCompaction = split.trailing;
+      if (!afterCompaction) {
+        filteredSyntheticRows++;
+        recordFilteredHermesMessage(filteredMessageIds, role, ts, text, legacyStripped, legacyNormalized);
+        isolatedSummaries.push(isolateScanOnlySummary(text));
+        continue;
+      }
+      if (split.summaryPrefix) {
+        isolatedSummaries.push(isolateScanOnlySummary(split.summaryPrefix));
+      }
+    } else if (role === 'user') {
+      afterCompaction = stripHermesCompactionWrapper(text) ?? '';
+    } else {
+      afterCompaction = text;
+    }
+
+    let outText = afterCompaction;
+    if (role === 'user') {
+      const normalized = normalizeHermesUserBody(afterCompaction, row.source);
+      if (!normalized || synthetic || isLegacyHermesNotice(afterCompaction, m.display_kind)) {
+        filteredSyntheticRows++;
+        recordFilteredHermesMessage(filteredMessageIds, 'user', ts, text, afterCompaction, legacyStripped, legacyNormalized);
+        if (normalized) bucketNotices.push({ before: bucketMessages.length, text: normalized });
+        continue;
+      }
+      outText = normalized;
+    }
+
+    const uidKey = uid ? hermesDedupDigest(role, uid, outText) : null;
+    const exactKey = isDated && needExactKey ? archiveMessageId({ role, timestamp: ts, text: outText }) : null;
+    const isCarriedCopy =
+      (uidKey !== null && hasSeenUidKey(uidKey, isDated)) ||
+      (exactKey !== null && hasAncestorExactKey(exactKey));
+    if (isCarriedCopy) {
+      dedupedCarriedRows++;
+      recordFilteredHermesMessage(filteredMessageIds, role, ts, text, afterCompaction, outText, legacyStripped, legacyNormalized);
+      bucketNotices.push({ before: bucketMessages.length, text: outText });
+      continue;
+    }
+
+    if (outText !== text || (legacyNormalized !== null && legacyNormalized !== outText)) {
+      recordFilteredHermesMessage(filteredMessageIds, role, ts, text, afterCompaction, legacyStripped, legacyNormalized);
+    }
+    if (uidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(uidKey);
+    if (exactKey !== null && ownExactKeys) ownExactKeys.add(exactKey);
+    bucketMessages.push({ role, timestamp: ts, text: outText });
+  }
+
+  const messages = undatedMessages.length > 0 ? [...undatedMessages, ...datedMessages] : datedMessages;
+  let clarified = 0;
+  for (const entry of undatedClarifies) {
+    raw['clarify_' + clarified + '_tool_call_id'] = entry.toolCallId;
+    raw['clarify_' + clarified + '_question'] = entry.question;
+    raw['clarify_' + clarified++ + '_message_index'] = entry.index;
+  }
+  const datedOffset = undatedMessages.length;
+  for (const entry of datedClarifies) {
+    raw['clarify_' + clarified + '_tool_call_id'] = entry.toolCallId;
+    raw['clarify_' + clarified + '_question'] = entry.question;
+    raw['clarify_' + clarified++ + '_message_index'] = datedOffset + entry.index;
+  }
+
+  if (filteredMessageIds.size > 0) {
+    for (const kept of messages) {
+      filteredMessageIds.delete(archiveMessageId(kept));
+    }
+  }
+
+  let built: ParsedSession | null = null;
+  if (messages.length) {
+    built = {
+      meta: {
+        harness: 'hermes',
+        sessionId: row.id,
+        title: row.title ?? row.display_name ?? undefined,
+        cwd: row.cwd ?? undefined,
+        model: row.model ?? undefined,
+        startedAt: epochToIso(row.started_at) || datedMessages[0]?.timestamp || messages[0].timestamp || undefined,
+        raw,
+      },
+      messages,
+      ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
+    };
+    if (undatedNotices.length || datedNotices.length || isolatedSummaries.length) {
+      const turns: ScanOnlyTurns = new Map();
+      for (const { before, text } of undatedNotices) {
+        addScanOnlyTurn(turns, undatedMessages[before] ?? datedMessages[0], text);
+      }
+      for (const { before, text } of datedNotices) {
+        addScanOnlyTurn(turns, datedMessages[before], text);
+      }
+      for (const text of isolatedSummaries) addScanOnlyTurn(turns, undefined, text);
+      setScanOnlyTurns(built, turns);
+    }
+  }
+
+  return { built, ownUidKeys, ownUndatedUidKeys, ownExactKeys, filteredSyntheticRows, dedupedCarriedRows, unexplainedEmptyRows };
 }
 
 /**
@@ -244,189 +699,120 @@ export const hermesAdapter: TranscriptAdapter = {
 
   async *parse(path: string, opts: ParseSessionsOpts = {}): AsyncGenerator<ParsedSession, FileDiagnostics> {
     const cap = opts.maxBytes ?? HERMES_DB_HARD_CAP;
-    const size = statSync(path).size;
-    // The cap bounds the TOTAL store (db + sidecars) — a runaway WAL can
-    // dwarf the main file, and only capping the db would let the snapshot
-    // blow through temp storage while advertising a 512MB bound.
-    let totalBytes = size;
-    for (const suffix of ['-wal', '-shm']) {
-      if (existsSync(path + suffix)) totalBytes += statSync(path + suffix).size;
-    }
-    if (totalBytes > cap) {
-      throw new Error(
-        `hermes store too large for import: ${totalBytes} bytes incl. sidecars (cap ${cap})`,
-      );
-    }
-
-    // A store with both WAL sidecars may have a live writer: VACUUM INTO runs
-    // inside one read transaction, so the snapshot holds exactly one committed
-    // state (WAL frames included) even while it commits and checkpoints. A
-    // store at rest, or one the read-only open cannot use (an unwritable
-    // directory), is copied instead, so nothing is ever created beside it.
-    // Any other failure, a busy writer included, surfaces: copying a store
-    // mid-transaction is the torn read the snapshot exists to prevent.
-    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-hermes-'));
-    const copyPath = join(tmp, basename(path));
+    const snapOpts = { cap, statfs: opts.statfs, tmpRoot: opts.tmpRoot };
+    const { handle, owned } = opts.snapshotPool
+      ? opts.snapshotPool.acquire(path, snapOpts)
+      : { handle: openHermesSnapshot(path, snapOpts), owned: true };
+    const { db, mainSize: size } = handle;
     let sessions = 0;
     let skippedLines = 0;
     let filteredSyntheticRows = 0;
+    let dedupedCarriedRows = 0;
     let unexplainedEmptyRows = 0;
     let partialError: string | undefined;
     try {
-      let vacuumed = false;
-      if (existsSync(path + '-wal') && existsSync(path + '-shm')) {
-        try {
-          const source = new Database(path, { readonly: true });
-          try {
-            source.exec('PRAGMA busy_timeout = 5000');
-            source.query('VACUUM INTO ?').run(copyPath);
-            vacuumed = true;
-          } finally {
-            source.close();
-          }
-        } catch (err) {
-          rmSync(copyPath, { force: true });
-          const code = (err as { code?: unknown }).code;
-          if (typeof code !== 'string' || !(code.startsWith('SQLITE_READONLY') || code === 'SQLITE_CANTOPEN')) throw err;
-        }
-      }
-      if (!vacuumed) {
-        copyFileSync(path, copyPath);
-        for (const suffix of ['-wal', '-shm']) {
-          if (existsSync(path + suffix)) copyFileSync(path + suffix, copyPath + suffix);
-        }
-      }
-
-      const db = new Database(copyPath, { readonly: true });
+      const dedupCache = handle.getSessionDedupCache();
+      const targetedMode = opts.sessionId !== undefined;
+      let forest: HermesSessionForest;
+      let orderedSessions: SessionRow[];
       try {
-        let sessionRows: SessionRow[];
-        try {
-          sessionRows = db
-            .query<SessionRow, []>(
-              'SELECT id, title, display_name, started_at, cwd, model, source ' +
-                'FROM sessions ORDER BY started_at',
-            )
-            .all();
-        } catch (err) {
-          // Missing/renamed tables = host schema drift, not a crash.
-          return {
-            bytesRead: size,
-            skippedLines: 0,
-            truncated: false,
-            sessions: 0,
-            zeroSessionsReason: `schema mismatch reading sessions table: ${String(err)}`,
-          };
-        }
+        const { parentSessionIdExpr } = handle.getSessionsSchema();
+        forest = getHermesSessionForest(db, parentSessionIdExpr, dedupCache);
+        orderedSessions = targetedMode
+          ? buildTargetChainFromForest(forest, opts.sessionId!, dedupCache.parsedParents)
+          : forest.ordered;
+      } catch (err) {
+        // Missing/renamed tables = host schema drift, not a crash.
+        return {
+          bytesRead: size,
+          skippedLines: 0,
+          truncated: false,
+          sessions: 0,
+          zeroSessionsReason: 'schema mismatch reading sessions table: ' + String(err),
+        };
+      }
 
-        // Older stores may lack tool columns or display_kind; select them only when present.
-        const columns = new Set(db.query<{ name: string }, []>('PRAGMA table_info(messages)').all().map(c => c.name));
-        const toolColumns = columns.has('tool_name') && columns.has('tool_call_id');
-        const displayKindExpr = columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind';
-        const msgQuery = db.query<MessageRow, [string]>(
-          toolColumns
-            ? `SELECT role, content, timestamp, tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
-              "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) ORDER BY timestamp, id"
-            : `SELECT role, content, timestamp, NULL AS tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
-              "AND role IN ('user','assistant') ORDER BY timestamp, id",
-        );
-        for (const row of sessionRows) {
-          if (typeof row.id !== 'string' || !row.id) continue;
+      if (orderedSessions.length > 0) {
+        // Older stores may lack tool columns, display_kind, message_uid, or _compressed_summary; select them only when present.
+        const { toolColumns, displayKindExpr, messageUidExpr, compressedSummaryExpr } = handle.getMessagesSchema();
+        const orderByTs =
+          "ORDER BY CASE WHEN typeof(timestamp) IN ('integer', 'real') AND timestamp > 0 THEN 0 ELSE 1 END, timestamp, id";
+        const msgSql = toolColumns
+          ? 'SELECT role, content, timestamp, tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) " + orderByTs
+          : 'SELECT role, content, timestamp, NULL AS tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND role IN ('user','assistant') " + orderByTs;
+        const msgQuery = db.query<MessageRow, [string]>(msgSql);
+        let chainFailedReason: string | undefined;
+        for (const row of orderedSessions) {
+          const isTarget = !targetedMode || row.id === opts.sessionId;
+          const cachedFailure = dedupCache.failedSessions.get(row.id);
+          if (cachedFailure !== undefined) {
+            if (targetedMode && !chainFailedReason) chainFailedReason = cachedFailure;
+            skippedLines++;
+            if (!partialError) partialError = cachedFailure;
+            continue;
+          }
+          if (targetedMode && chainFailedReason !== undefined) {
+            dedupCache.failedSessions.set(row.id, chainFailedReason);
+            skippedLines++;
+            if (!partialError) partialError = chainFailedReason;
+            continue;
+          }
+          if (!targetedMode) {
+            const ep = forest.effectiveParentById.get(row.id);
+            const parentFail = ep ? dedupCache.failedSessions.get(ep) : undefined;
+            if (parentFail !== undefined) {
+              dedupCache.failedSessions.set(row.id, parentFail);
+              skippedLines++;
+              if (!partialError) partialError = parentFail;
+              continue;
+            }
+          }
+          if (!isTarget && dedupCache.parsedParents.has(row.id)) continue;
+          const shouldRecordInCache =
+            forest.referencedParentIds.has(row.id) && !dedupCache.parsedParents.has(row.id);
           let built: ParsedSession | null = null;
           try {
-            const messages: TranscriptMessage[] = [];
-            const filteredMessageIds = new Set<string>();
-            const notices: { before: number; text: string }[] = [];
-            const raw: Record<string, unknown> = {
-              session_id: row.id,
-              source: row.source ?? null,
-              cwd: row.cwd ?? null,
-              source_path: path,
-            };
-            let clarified = 0;
-            for (const m of msgQuery.all(row.id)) {
-              if (m.role === 'tool') {
-                if (typeof m.content !== 'string') continue;
-                for (const answer of clarifyAnswers(m.content)) {
-                  // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
-                  if (answer.question.trim()) messages.push({ role: 'assistant', timestamp: epochToIso(m.timestamp), text: answer.question });
-                  raw[`clarify_${clarified}_tool_call_id`] = m.tool_call_id;
-                  raw[`clarify_${clarified}_question`] = answer.question;
-                  raw[`clarify_${clarified++}_message_index`] = messages.length;
-                  messages.push({ role: 'user', timestamp: epochToIso(m.timestamp), text: answer.text });
-                }
-                continue;
+            const parsed = parseHermesSession(row, path, msgQuery.all(row.id), forest, dedupCache, shouldRecordInCache);
+            if (shouldRecordInCache) {
+              const tin = forest.tinById.get(row.id)!;
+              for (const k of parsed.ownUidKeys) recordKeyTin(dedupCache.uidKeyTins, k, tin);
+              for (const k of parsed.ownUndatedUidKeys) recordKeyTin(dedupCache.undatedUidKeyTins, k, tin);
+              if (parsed.ownExactKeys) {
+                for (const k of parsed.ownExactKeys) recordKeyTin(dedupCache.exactKeyTins, k, tin);
               }
-              const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
-              if (!role) continue;
-              const text = contentToText(m.content);
-              const ts = epochToIso(m.timestamp);
-              const synthetic = role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind);
-              if (!text) {
-                if (synthetic) { filteredSyntheticRows++; continue; }
-                if (m.content == null) continue;
-                if (typeof m.content === 'string' && !m.content.trim()) continue;
-                if (m.content instanceof Uint8Array && m.content.byteLength === 0) continue;
-                unexplainedEmptyRows++;
-                continue;
-              }
-              let outText = text;
-              if (role === 'user') {
-                const afterCompaction = stripHermesCompactionWrapper(text) ?? '';
-                const normalized = normalizeHermesUserBody(afterCompaction, row.source);
-                if (!normalized || synthetic || isLegacyHermesNotice(afterCompaction, m.display_kind)) {
-                  filteredSyntheticRows++;
-                  recordFilteredHermesNotice(filteredMessageIds, ts, text, afterCompaction);
-                  if (normalized) notices.push({ before: messages.length, text: normalized });
-                  continue;
-                }
-                outText = normalized;
-              }
-              messages.push({ role, timestamp: ts, text: outText });
+              dedupCache.parsedParents.add(row.id);
             }
-            if (messages.length) {
-              built = {
-                meta: {
-                  harness: 'hermes',
-                  sessionId: row.id,
-                  title: row.title ?? row.display_name ?? undefined,
-                  cwd: row.cwd ?? undefined,
-                  model: row.model ?? undefined,
-                  startedAt: epochToIso(row.started_at) || messages[0].timestamp || undefined,
-                  raw,
-                },
-                messages,
-                ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
-              };
-              if (notices.length) {
-                const turns: ScanOnlyTurns = new Map();
-                for (const { before, text } of notices) addScanOnlyTurn(turns, messages[before], text);
-                setScanOnlyTurns(built, turns);
-              }
+            if (isTarget) {
+              filteredSyntheticRows += parsed.filteredSyntheticRows;
+              dedupedCarriedRows += parsed.dedupedCarriedRows;
+              unexplainedEmptyRows += parsed.unexplainedEmptyRows;
+              built = parsed.built;
             }
           } catch (err) {
             if (classifyItemFailure(err).scope === 'run') throw err;
+            const errMsg = 'malformed hermes session ' + row.id + ': ' + (err instanceof Error ? err.message : String(err));
+            dedupCache.failedSessions.set(row.id, errMsg);
+            if (targetedMode && !chainFailedReason) chainFailedReason = errMsg;
             skippedLines++;
-            if (!partialError) {
-              partialError = `malformed hermes session ${row.id}: ${err instanceof Error ? err.message : String(err)}`;
-            }
+            if (!partialError) partialError = errMsg;
           }
           if (built) {
             sessions++;
             yield built;
           }
         }
-      } finally {
-        db.close();
       }
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      if (owned) handle.close();
     }
 
     const expectedEmpty =
       sessions === 0 &&
       skippedLines === 0 &&
       !partialError &&
-      filteredSyntheticRows > 0 &&
+      (filteredSyntheticRows > 0 || dedupedCarriedRows > 0) &&
       unexplainedEmptyRows === 0;
     return {
       bytesRead: size,
@@ -438,7 +824,11 @@ export const hermesAdapter: TranscriptAdapter = {
       zeroSessionsReason:
         sessions === 0
           ? expectedEmpty
-            ? 'all user turns in store were filtered synthetic notices'
+            ? dedupedCarriedRows > 0 && filteredSyntheticRows === 0
+              ? 'all turns in store were deduplicated carried copies'
+              : dedupedCarriedRows > 0
+                ? 'all turns in store were filtered synthetic notices or deduplicated carried copies'
+                : 'all user turns in store were filtered synthetic notices'
             : 'no sessions with user/assistant text messages in store'
           : undefined,
     };

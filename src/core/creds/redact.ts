@@ -33,7 +33,8 @@ const SECRET_SHAPES: readonly RegExp[] = [
   /\b1\/\/[A-Za-z0-9._-]{8,}/g,
   /\bGOCSPX-[A-Za-z0-9._-]{6,}/g,
   /(Authorization:\s*Bearer\s+|\bBearer\s+)[^\s'",;}{\]]+/gi,
-  /("(?:token|access_token|refresh_token|client_secret|api_key|secret|password)"\s*:\s*")([^"]*)(")/gi,
+  /(\bCookie:\s*)[^\r\n]+/gi,
+  /("(?:token|access_token|refresh_token|client_secret|api_key|secret|password|cookie)"\s*:\s*")([^"]*)(")/gi,
 ];
 
 export type CredentialReadiness = 'ready' | 'expired' | 'missing';
@@ -84,6 +85,13 @@ export function redactCredentialText(text: string, secrets: readonly string[]): 
     } catch {
       // Surrogate edge case: raw & json-escaped forms remain covered.
     }
+    if (s.length >= 8) {
+      const b64 = Buffer.from(s, 'utf8').toString('base64');
+      if (b64.length >= 8) {
+        variants.add(b64);
+        variants.add(b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+      }
+    }
   }
   const ordered = [...variants].sort((a, b) => b.length - a.length);
   for (const needle of ordered) {
@@ -97,7 +105,7 @@ export function redactCredentialText(text: string, secrets: readonly string[]): 
       if (args.length >= 6 && typeof args[3] === 'string' && typeof args[1] === 'string') {
         return `${args[1]}[REDACTED]${args[3]}`;
       }
-      if (args.length >= 4 && typeof args[1] === 'string' && args[0].toLowerCase().includes('bearer')) {
+      if (args.length >= 4 && typeof args[1] === 'string' && (args[0].toLowerCase().includes('bearer') || args[0].toLowerCase().startsWith('cookie:'))) {
         return `${args[1]}[REDACTED]`;
       }
       return '[REDACTED]';

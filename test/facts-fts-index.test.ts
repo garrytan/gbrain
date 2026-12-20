@@ -14,6 +14,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { factsFtsDocument, factsFtsIndexSql, getFtsLanguage } from '../src/core/fts-language.ts';
 import { ensureFactsFtsIndex, type FactsFtsSwapStep } from '../src/core/facts/fts-index.ts';
 import { v237 } from '../src/core/schema-migrations/v237-facts-question-recall-indexes.ts';
+import { v352 } from '../src/core/schema-migrations/v352-facts-keyword-leaf.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -61,6 +62,41 @@ for (const kind of testBackends()) {
     const ensure = (onStep?: (step: FactsFtsSwapStep) => Promise<void>) => ensureFactsFtsIndex(engine, { lang: LANG, version: 237, onStep });
 
     beforeEach(async () => { await dropAll(); });
+
+    test('a folder adds only the missing first leaf word to the keyword document', async () => {
+      const document = async (slug: string | null, lang = 'english', fact = 'Dry.') => {
+        const [row] = await engine.executeRaw<{ doc: string }>(
+          `SELECT ${factsFtsDocument('f', lang)}::text AS doc FROM (VALUES ($1::text, $2::text)) AS f(entity_slug, fact)`, [slug, fact]);
+        return row!.doc;
+      };
+      expect(await document('catalog/quartz-beacon')).toBe("'beacon':3 'catalog/quartz':2 'dri':1 'quartz':4");
+      expect(await document('catalog/items/quartz')).toBe("'catalog/items/quartz':2 'dri':1 'quartz':3");
+      expect(await document('quartz-beacon')).toBe("'beacon':3 'dri':1 'quartz':2");
+      expect(await document(null)).toBe("'dri':1");
+      expect(await document('catalog/quartz-quartz')).toBe("'catalog/quartz':2 'dri':1 'quartz':3");
+      expect(await document('catalog/markers-beacon', 'english', 'Marker.')).toBe("'beacon':3 'catalog/markers':2 'marker':1");
+      expect(await document('catalog/the')).toBe("'catalog/the':2 'dri':1");
+      expect(await document('catalog/the', 'simple')).toBe("'catalog/the':2 'dry':1 'the':3");
+    });
+
+    test('same-language legacy live and staged indexes are replaced once, never reused', async () => {
+      for (const name of ['idx_facts_fts', 'idx_facts_fts_next']) {
+        await engine.executeRaw(`CREATE INDEX ${name} ON facts USING gin (to_tsvector('${LANG}'::regconfig,
+          fact || ' ' || replace(COALESCE(entity_slug, ''), '-', ' '))) WHERE expired_at IS NULL`);
+      }
+      const oids = async () => (await engine.executeRaw<{ oid: number }>(
+        `SELECT oid FROM pg_class WHERE relname = ANY($1::text[])`, [NAMES])).map(r => r.oid);
+      const old = await oids();
+      expect(old).toHaveLength(2);
+      await v352.handler!(engine);
+      const fresh = await oids();
+      expect(fresh).toHaveLength(1);
+      expect(old).not.toContain(fresh[0]);
+      expect((await states()).idx_facts_fts).toBe(`valid:${LANG}`);
+      await v352.handler!(engine);
+      expect(await ensure()).toBe('present');
+      expect(await oids()).toEqual(fresh);
+    });
 
     test('the migration leaves the three indexes valid and no swap leftovers; a rerun changes nothing', async () => {
       await v237.handler!(engine);
@@ -138,25 +174,115 @@ for (const kind of testBackends()) {
       expect(await states()).toEqual({ idx_facts_fts: `valid:${LANG}`, idx_facts_fts_next: 'missing', idx_facts_fts_old: 'missing' });
     });
 
-    test.skipIf(kind !== 'postgres')('Postgres builds every index CONCURRENTLY on its own connection and drops CONCURRENTLY', async () => {
+    test.skipIf(kind !== 'postgres')('Postgres builds and drops every index CONCURRENTLY on a reserved direct connection and swaps via transactionDirect', async () => {
       await createAs('idx_facts_fts', 'simple');
       for (const name of ['idx_facts_unembedded', 'idx_facts_embedding_model']) await engine.executeRaw(`DROP INDEX IF EXISTS ${name}`);
       const reserved: string[] = [];
       const ddl: string[] = [];
+      const swapSql: string[] = [];
       const reserve = engine.withReservedConnection.bind(engine);
       const run = engine.runMigration.bind(engine);
-      engine.withReservedConnection = (async (fn: Parameters<BrainEngine['withReservedConnection']>[0]) => reserve(conn => fn({
+      const txDirect = engine.transactionDirect.bind(engine);
+      engine.withReservedConnection = (async (fn: Parameters<BrainEngine['withReservedConnection']>[0], opts?: Parameters<BrainEngine['withReservedConnection']>[1]) => reserve(conn => fn({
         executeRaw: async (sql: string, params?: unknown[]) => { reserved.push(sql); return conn.executeRaw(sql, params); },
-      } as never))) as BrainEngine['withReservedConnection'];
+      } as never), opts)) as BrainEngine['withReservedConnection'];
       engine.runMigration = async (version: number, sql: string) => { ddl.push(sql); return run(version, sql); };
-      try { await v237.handler!(engine); } finally { engine.withReservedConnection = reserve; engine.runMigration = run; }
+      engine.transactionDirect = (async <T>(fn: Parameters<BrainEngine['transactionDirect']>[0], opts?: Parameters<BrainEngine['transactionDirect']>[1]) => txDirect(tx => {
+        const origExec = tx.executeRaw.bind(tx);
+        const wrapped = Object.create(tx) as typeof tx;
+        wrapped.executeRaw = (async <R>(sql: string, params?: unknown[]) => { swapSql.push(sql); return origExec<R>(sql, params); }) as typeof tx.executeRaw;
+        return fn(wrapped);
+      }, opts)) as BrainEngine['transactionDirect'];
+      try { await v237.handler!(engine); } finally {
+        engine.withReservedConnection = reserve;
+        engine.runMigration = run;
+        engine.transactionDirect = txDirect;
+      }
       expect(reserved.map(sql => sql.trim().split(/\s+/).slice(0, 8).join(' '))).toEqual([
         'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_facts_fts_next ON',
+        'DROP INDEX CONCURRENTLY IF EXISTS idx_facts_fts_old',
+        'DROP INDEX CONCURRENTLY IF EXISTS idx_facts_fts_old',
         'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_facts_unembedded ON',
         'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_facts_embedding_model ON',
       ]);
-      expect(ddl).toEqual(['DROP INDEX CONCURRENTLY IF EXISTS idx_facts_fts_old', 'DROP INDEX CONCURRENTLY IF EXISTS idx_facts_fts_old']);
+      expect(ddl).toEqual([]);
+      expect(swapSql.some(s => s.startsWith('SET LOCAL lock_timeout ='))).toBe(true);
+      expect(swapSql).toContain('ALTER INDEX IF EXISTS idx_facts_fts RENAME TO idx_facts_fts_old');
+      expect(swapSql).toContain('ALTER INDEX idx_facts_fts_next RENAME TO idx_facts_fts');
       expect(await states()).toEqual({ idx_facts_fts: `valid:${LANG}`, idx_facts_fts_next: 'missing', idx_facts_fts_old: 'missing' });
+    });
+
+    test.skipIf(kind !== 'postgres')('Postgres swap retries transient 55P03/40P01 and rolls back cleanly leaving idx_facts_fts live when blocked', async () => {
+      await createAs('idx_facts_fts', 'simple');
+      const txDirect = engine.transactionDirect.bind(engine);
+      let calls = 0;
+      engine.transactionDirect = (async () => {
+        calls++;
+        const err = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        throw err;
+      }) as BrainEngine['transactionDirect'];
+      try {
+        const err = await ensureFactsFtsIndex(engine, {
+          lang: LANG,
+          version: 352,
+          swapLockTimeoutMs: 50,
+          swapMaxAttempts: 2,
+          swapBackoffMs: 1,
+        }).then(() => null, e => e as { code?: string; detail?: string });
+        expect(calls).toBe(2);
+        expect(err).toMatchObject({ code: 'schema_lock_blocked', detail: 'facts_fts_swap' });
+      } finally {
+        engine.transactionDirect = txDirect;
+      }
+      // Rollback safety: original idx_facts_fts stays live & valid and keyword search still serves; rerun succeeds.
+      expect((await states()).idx_facts_fts).toBe('valid:simple');
+      await expectServing('after lock-blocked swap abort');
+      let transientFails = 0;
+      engine.transactionDirect = (async <T>(fn: Parameters<BrainEngine['transactionDirect']>[0], opts?: Parameters<BrainEngine['transactionDirect']>[1]) => {
+        if (transientFails++ === 0) throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+        return txDirect(fn, opts);
+      }) as BrainEngine['transactionDirect'];
+      try {
+        expect(await ensureFactsFtsIndex(engine, { lang: LANG, version: 352, swapBackoffMs: 1 })).toBe('swapped');
+        expect(transientFails).toBe(2);
+      } finally {
+        engine.transactionDirect = txDirect;
+      }
+      expect(await states()).toEqual({ idx_facts_fts: `valid:${LANG}`, idx_facts_fts_next: 'missing', idx_facts_fts_old: 'missing' });
+      await expectServing('after retry recovery');
+    });
+
+    test.skipIf(kind !== 'postgres')('an actively building _next on Postgres is never dropped before buildIndexOnline reports it', async () => {
+      for (const liveLang of ['simple', LANG]) {
+        await dropAll();
+        await createAs('idx_facts_fts', liveLang);
+        await createAs('idx_facts_fts_next', LANG);
+        await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_facts_fts_next'::regclass`);
+        const ddl: string[] = [];
+        const raw = engine.executeRaw.bind(engine);
+        const run = engine.runMigration.bind(engine);
+        const reserve = engine.withReservedConnection.bind(engine);
+        engine.executeRaw = (async <T>(sql: string, params?: unknown[]) => {
+          const rows = await raw<T>(sql, params);
+          if (sql.includes('pg_stat_progress_create_index') && params?.[0] === 'idx_facts_fts_next') {
+            return rows.map(r => ({ ...(r as Record<string, unknown>), building: true })) as T[];
+          }
+          return rows;
+        }) as BrainEngine['executeRaw'];
+        engine.runMigration = async (version: number, sql: string) => { ddl.push(sql); return run(version, sql); };
+        engine.withReservedConnection = (async (fn: Parameters<BrainEngine['withReservedConnection']>[0], opts?: Parameters<BrainEngine['withReservedConnection']>[1]) => reserve(conn => fn({
+          executeRaw: async (sql: string, params?: unknown[]) => { ddl.push(sql); return conn.executeRaw(sql, params); },
+        } as never), opts)) as BrainEngine['withReservedConnection'];
+        try {
+          await expect(ensure()).rejects.toThrow('idx_facts_fts_next is being built by another session');
+        } finally {
+          engine.executeRaw = raw;
+          engine.runMigration = run;
+          engine.withReservedConnection = reserve;
+        }
+        expect(ddl).toEqual([]);
+        expect((await states()).idx_facts_fts_next).toBe(`invalid:${LANG}`);
+      }
     });
   });
 }

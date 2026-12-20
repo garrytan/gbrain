@@ -8,6 +8,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { LATEST_VERSION } from '../migrate.ts';
+import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
 import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKind } from './engine-graduation.types.ts';
 
 type EngineKind = 'pglite' | 'postgres';
@@ -44,6 +45,7 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('access_read_log', 'operational', 'Member and audience read audit (who read which page ids, kept a year); dropping it would lose the record of who read what.'),
     carry('access_rules', 'security', 'Applied folder rules that pages.folder_rule_ids names; on a repo-less source they are the record.'),
     carry('access_tokens', 'security', 'Legacy bearer tokens and their unified grant columns; token hashes keep authorizing on the target.'),
+    carry('action_intents', 'user_data', 'Cross-harness continuity action intents, approval CAS tuples, and commit receipts (Cut C idempotency and duplicate-effect authority).'),
     carry('belief_commit_marks', 'user_data', 'Belief ledger post-commit observations; without them carried events would read as unproven (W2 visibility).'),
     carry('belief_events', 'user_data', 'The belief ledger: recorded history Markdown cannot rebuild; event keys carry no ids, and the id order and sequence carry verbatim.'),
     carry('belief_page_lifetimes', 'user_data', 'Belief ledger page identities; event keys name these lifetimes.'),
@@ -57,10 +59,11 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('code_edges_chunk', 'user_data', 'Code graph edges between chunks (keyed by chunk id, which carries).'),
     carry('code_edges_symbol', 'user_data', 'Code graph edges to unresolved symbols.'),
     carry('config', 'user_data', 'Brain settings, including the embedding column registry; the engine name and schema version stay each engine\'s own.',
-      { rowFilter: "key NOT IN ('engine','version','graduation.deferred_indexes')" }),
+      { rowFilter: `key NOT IN (${['engine', 'version', 'graduation.deferred_indexes', 'schema.replay_fingerprint', ...CHUNK_FTS_SEED_CONFIG_KEYS].map(k => `'${k}'`).join(',')})` }),
     carry('core_edit_notices', 'user_data', 'Remote edits to always-loaded core pages awaiting the owner\'s review (gbrain core diff/ack); dropping them would hide unreviewed edits.'),
     carry('content_chunks', 'user_data', 'Chunks with embeddings (paid work), vectors carried as text at the source typmod.'),
     carry('context_volunteer_events', 'operational', 'Push-context telemetry.'),
+    carry('conversation_publication_clock', 'operational', 'Conversation facts publication clock: per conversation page, a counter every committed facts publication advances; without it a frozen extraction read before a later publication could publish over it.'),
     carry('conversation_parser_llm_cache', 'operational', 'Paid LLM parse cache; rebuilding spends money.'),
     carry('decide_calibrations', 'user_data', 'System One slot qualifications (paid calibration results).'),
     carry('decide_proposals', 'user_data', 'Supersession proposals and the user\'s decisions on them.'),
@@ -81,6 +84,10 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('drift_decisions', 'user_data', 'Take drift decisions and when they were applied.'),
     carry('entity_identities', 'user_data', 'Established entity identities.'),
     carry('entity_identity_reviews', 'user_data', "The owner's duplicate-people decisions: the record on a brain with no repository, else the projection of the committed decision files."),
+    carry('episode_enrollments', 'security', 'Dedicated project scope, reader policy, revocation and import checkpoints. Live file paths stay on the enrolling host.'),
+    carry('episode_evidence', 'user_data', 'Opted-in engineering observations and their original expiry boundaries.'),
+    carry('episode_replay_seals', 'security', 'Opaque closed locators prevent previously expired evidence from being admitted again.'),
+    carry('episode_source_cleanup_claims', 'operational', 'Short-lived source-removal interlock; copying preserves the original expiry.'),
     carry('eval_candidates', 'operational', 'Captured retrieval eval candidates.'),
     carry('eval_capture_failures', 'operational', 'Eval capture failure log.'),
     carry('eval_contradictions_cache', 'operational', 'Paid contradiction judge cache; rebuilding spends money.'),
@@ -148,7 +155,7 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_body_staging_texts', 'operational', 'The segment texts each live body staging needs, so a page purge keeps an unpublished write\'s texts.'),
     carry('page_derivation_spend', 'operational', 'Large-page derivation spend ledger: per-page lifetime spend of fact and synopsis extraction under derive.max_usd_per_page; without it a page could be paid for past its cap.'),
     carry('page_embedding_budget', 'operational', 'Large-page embedding spend ledger: per-page spend, holds awaiting approval and caps; without it held pages would embed without consent.'),
-    carry('page_extraction_state', 'operational', 'Extraction watermarks and partial-input receipts per page and pipeline; without them the next extraction of a large page reads its head again and records the receipt anew.'),
+    carry('page_extraction_state', 'operational', 'Extraction watermarks, durable derived-state coverage receipts, failure budgets, authority snapshots, and partial-input receipts per page and pipeline; without them derived catch-up loses coverage and retry ceilings.'),
     carry('page_facts_reconcile', 'operational', 'Facts reconcile watermark: per-page revision extract_facts last reconciled; without it every page is due again.'),
     carry('page_generation_clock', 'operational', 'Page generation clock (derived side table, verified equal).'),
     carry('page_label_guards', 'security', 'The tier the owner\'s label repairs set on a page (GST-2521); dropping it would let an agent write at the page\'s own tier widen the labels the owner set.'),
@@ -226,6 +233,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('take_proposals', 'user_data', 'Take proposals and their status.'),
     carry('take_purges', 'user_data', 'Text-free take purge tombstones (#5575); dropping them would let purged takes re-project.'),
     carry('takes', 'user_data', 'Takes with attribution and supersession.'),
+    carry('task_corrections', 'user_data', 'Ordered owner correction ledger entries per continuity task; monotonic seq values are required for Cut C approval CAS.'),
+    carry('tasks', 'user_data', 'Cross-harness continuity task state, active harness lease epoch, correction seq, and bound rule revision digest.'),
     carry('think_ab_results', 'operational', 'Think A/B eval results.'),
     carry('timeline_entries', 'user_data', 'Timeline entries with attribution.'),
     carry('trust_proposals', 'user_data', 'Pending and decided trust decisions (#5575); dropping them would lose owner review state.'),
@@ -248,6 +257,7 @@ export const GRADUATION_INVENTORY: Inventory = {
     entry('query_cache', 'rebuild', 'operational', 'Query result cache; regenerated on the target.'),
     entry('code_traversal_cache', 'rebuild', 'operational', 'Code traversal cache; regenerated on the target.'),
     entry('page_view_digests', 'rebuild', 'operational', 'get_page view sizes and sha256 of segmented pages per revision; recomputed by the next read on the target.'),
+    entry('chunk_fts', 'rebuild', 'operational', 'Postgres-only skinny FTS projection rebuilt online on the target after copy.', { engines: { pglite: false, postgres: true, rust: false } }),
 
     entry('planner_stats_deltas', 'discard', 'operational', 'PGLite-only planner accounting.', { engines: { pglite: true, postgres: false, rust: false } }),
     entry('planner_stats_state', 'discard', 'operational', 'PGLite-only planner accounting.', { engines: { pglite: true, postgres: false, rust: false } }),

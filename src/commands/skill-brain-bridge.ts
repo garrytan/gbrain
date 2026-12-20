@@ -91,11 +91,15 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 async function openDirectEngine(config: GBrainConfig): Promise<BrainEngine> {
   const { createEngine } = await import('../core/engine-factory.ts');
   const { connectWithRetry } = await import('../core/db.ts');
+  const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
   const engineConfig = toEngineConfig(config);
   const engine = await createEngine(engineConfig);
   await connectWithRetry(engine, engineConfig, { noRetry: process.env.GBRAIN_NO_RETRY_CONNECT === '1' });
   try {
-    await engine.initSchema();
+    const { getDbUrlSource } = await import('../core/config.ts');
+    const { assertNotForeignDatabase } = await import('../core/foreign-database-guard.ts');
+    await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
+    if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
   } catch (e) {
     await engine.disconnect().catch(() => {});
     throw e;

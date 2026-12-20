@@ -146,6 +146,7 @@ const JSON_ROWS: Record<string, JsonRow> = {
   'relay session': { ok: ['relay', 'session', 'list', '--json'], fail: ['relay', 'session', 'start', '--json'], okOnEmpty: true, okE2E: 'test/relay-v2-mcp-sse.test.ts' },
   'relay worker': { ok: ['relay', 'worker', 'probe', '--json'], fail: ['relay', 'worker', 'repo', 'add', '--json'], okOnEmpty: true },
   'relay webhook': { ok: ['relay', 'webhook', 'list', '--json'], fail: ['relay', 'webhook', 'create', '--json'], okOnEmpty: true },
+  'relay mailbox': { ok: ['relay', 'mailbox', 'route', 'list', '--json'], fail: ['relay', 'mailbox', 'route', 'create', '--json'], okOnEmpty: true },
   'relay sync-decision': {
     ok: ['relay', 'sync-decision', '--queue-id', 'bobochang:00000000000000000000000000000000', '--decision', 'yes', '--direct', '--json'],
     fail: ['relay', 'sync-decision', '--json'],
@@ -170,6 +171,7 @@ const JSON_ROWS: Record<string, JsonRow> = {
     okOnEmpty: true,
     okE2E: 'test/relay-v1-1.test.ts',
   },
+  episodes: { ok: ['episodes', 'status', '--json'], fail: ['episodes', 'status', '--json'] },
 };
 
 function parsedShape(mode: 'document' | 'ndjson', stdout: string): unknown[] {

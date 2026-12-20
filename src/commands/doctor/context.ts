@@ -56,6 +56,8 @@ export interface DoctorEntry {
    * running, and the ops report stays complete.
    */
   opsPglite?: 'not_applicable';
+  /** When false, the entry produces no checks for this run; normal traversal still invokes run(ctx) (which returns []), while expired-budget, ops-skip, --only unrun, and last-known bookkeeping omit it. */
+  appliesTo?(ctx: DoctorContext): boolean;
   run(ctx: DoctorContext): Promise<Check[] | typeof STOP_DOCTOR>;
 }
 

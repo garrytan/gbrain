@@ -22,8 +22,9 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import type { SearchResult } from '../types.ts';
+import type { PageReadPolicy, SearchResult } from '../types.ts';
 import { chunkVisibleFilter } from './safe-chunks.ts';
+import { pageReadFilter } from './read-policy-sql.ts';
 import { readEdgeResolution } from '../chunkers/symbol-resolver.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
@@ -31,13 +32,15 @@ import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 const MAX_WALK_DEPTH = 2;
 const NEIGHBOR_CAP_PER_HOP = 50;
 
-export interface TwoPassOpts {
+export interface TwoPassOpts extends PageReadPolicy {
   /** 1 or 2 — capped at 2. 0 or undefined → no-op (returns anchors as-is). */
   walkDepth?: number;
   /** When set, find chunks whose symbol_name_qualified matches; add to anchor set. */
   nearSymbol?: string;
   /** Filter expansion to one source. When unset, crosses sources. */
   sourceId?: string;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
 }
 
 interface ChunkWithScore {
@@ -85,17 +88,40 @@ export async function expandAnchors(
   // TwoPassOpts.sourceId field being declared — multi-source brains
   // cross-contaminated structural retrieval. Now: opts.sourceId set →
   // filter; undefined → cross-source (matches the documented contract).
+  const pagePolicy = {
+    sourceId: opts.sourceId,
+    sourceIds: opts.sourceIds,
+    excludePrivate: opts.excludePrivate,
+    minTrust: opts.minTrust,
+    suppressFlagged: opts.suppressFlagged,
+    beforeDate: opts.beforeDate,
+    beforeDateInclusive: opts.beforeDateInclusive,
+  };
+  const buildPageBounds = (params: unknown[]) => {
+    const clauses: string[] = [];
+    const base = pageReadFilter('p', pagePolicy, params, Boolean(opts.beforeDate || opts.afterDate || opts.excludePrivate || opts.minTrust || opts.suppressFlagged));
+    if (base !== 'TRUE') clauses.push(base);
+    if (opts.afterDate) {
+      params.push(opts.afterDate);
+      clauses.push(`COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`);
+    }
+    return clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
+  };
+  const hasDateOrPolicyFilter = Boolean(opts.beforeDate || opts.afterDate || opts.excludePrivate || opts.minTrust || opts.suppressFlagged || opts.sourceId || opts.sourceIds?.length);
+
   if (opts.nearSymbol) {
     try {
       requireLegacyPart5Sql(engine, 'listSymbolChunkIds');
-      const rows = opts.sourceId
+      const nearParams: unknown[] = [opts.nearSymbol];
+      const nearFilter = buildPageBounds(nearParams);
+      const rows = hasDateOrPolicyFilter
         ? await engine.executeRaw<{ id: number }>(
             // chunk-visibility-ok: code symbol anchors: code pages are never segmented (chooseBodyStorage)
             `SELECT cc.id FROM content_chunks cc
              JOIN pages p ON p.id = cc.page_id
-             WHERE cc.symbol_name_qualified = $1 AND p.source_id = $2
+             WHERE cc.symbol_name_qualified = $1${nearFilter}
              LIMIT 50`,
-            [opts.nearSymbol, opts.sourceId],
+            nearParams,
           )
         : await engine.executeRaw<{ id: number }>(
             // chunk-visibility-ok: code symbol anchors: code pages are never segmented (chooseBodyStorage)
@@ -165,28 +191,35 @@ export async function expandAnchors(
       // boundaries silently in multi-source brains.
       if (unresolvedTargets.length > 0) {
         try {
-          const resolved = opts.sourceId
-            ? await engine.executeRaw<{ id: number }>(
-                // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
-                `SELECT cc.id FROM content_chunks cc
-                 JOIN pages p ON p.id = cc.page_id
-                 WHERE cc.symbol_name_qualified = ANY($1::text[])
-                   AND p.source_id = $2
-                 LIMIT ${NEIGHBOR_CAP_PER_HOP}`,
-                [unresolvedTargets, opts.sourceId],
-              )
-            : await engine.executeRaw<{ id: number }>(
-                // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
-                `SELECT id FROM content_chunks WHERE symbol_name_qualified = ANY($1::text[]) LIMIT ${NEIGHBOR_CAP_PER_HOP}`,
-                [unresolvedTargets],
-              );
+          const targetParams: unknown[] = [unresolvedTargets];
+          const targetFilter = buildPageBounds(targetParams);
+          const targetSql = hasDateOrPolicyFilter
+            // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
+            ? `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.symbol_name_qualified = ANY($1::text[])${targetFilter} LIMIT ${NEIGHBOR_CAP_PER_HOP}`
+            // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
+            : `SELECT id FROM content_chunks WHERE symbol_name_qualified = ANY($1::text[]) LIMIT ${NEIGHBOR_CAP_PER_HOP}`;
+          const resolved = await engine.executeRaw<{ id: number }>(targetSql, hasDateOrPolicyFilter ? targetParams : [unresolvedTargets]);
           for (const r of resolved) directChunkIds.push(r.id);
-        } catch {
+        } catch (err) {
+          rethrowCapabilityMissing(err);
           // best-effort
         }
       }
 
-      for (const tid of directChunkIds) {
+      let candidateIds = directChunkIds.filter(tid => !seen.has(tid));
+      if (hasDateOrPolicyFilter && candidateIds.length > 0) {
+        const edgeParams: unknown[] = [candidateIds];
+        const edgeFilter = buildPageBounds(edgeParams);
+        const allowedRows = await engine.executeRaw<{ id: number }>(
+          // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
+          `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.id = ANY($1::int[])${edgeFilter}`,
+          edgeParams,
+        );
+        const allowedSet = new Set(allowedRows.map(r => Number(r.id)));
+        candidateIds = candidateIds.filter(tid => allowedSet.has(tid));
+      }
+
+      for (const tid of candidateIds) {
         if (seen.has(tid)) continue;
         const nbScore = current.score * decay;
         seen.set(tid, { chunk_id: tid, score: nbScore, hop, source: 'neighbor' });
@@ -209,9 +242,17 @@ export async function expandAnchors(
 export async function hydrateChunks(
   engine: BrainEngine,
   chunkIds: number[],
+  opts: PageReadPolicy & { afterDate?: string; afterDateInclusive?: boolean } = {},
 ): Promise<SearchResult[]> {
   if (chunkIds.length === 0) return [];
   requireLegacyPart5Sql(engine, 'listWalkChunkRows');
+  const params: unknown[] = [chunkIds];
+  const policyFilter = pageReadFilter('p', opts, params, Boolean(opts.beforeDate || opts.afterDate || opts.excludePrivate || opts.minTrust || opts.suppressFlagged));
+  let extra = policyFilter !== 'TRUE' ? ` AND ${policyFilter}` : '';
+  if (opts.afterDate) {
+    params.push(opts.afterDate);
+    extra += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
   const rows = await engine.executeRaw<{
     slug: string; page_id: number; title: string; type: string; source_id: string;
     chunk_id: number; chunk_index: number; chunk_text: string; chunk_source: string;
@@ -220,8 +261,8 @@ export async function hydrateChunks(
             cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source
        FROM content_chunks cc
        JOIN pages p ON p.id = cc.page_id
-       WHERE cc.id = ANY($1::int[]) AND ${chunkVisibleFilter('p', 'cc')}`,
-    [chunkIds],
+       WHERE cc.id = ANY($1::int[]) AND ${chunkVisibleFilter('p', 'cc')}${extra}`,
+    params,
   );
   return rows.map((r) => ({
     slug: r.slug,
