@@ -10256,7 +10256,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "task_context",
     "mutating": false,
     "idempotent": true,
-    "outputRedaction": "no_stored_text",
+    "outputRedaction": "retrieval",
     "description": "Read-only lookup of the active cross-harness task, append-only owner corrections, pending action intents, and bounded Turn-1 continuity envelope (<= 2 KB).",
     "params": {
       "task_id": {

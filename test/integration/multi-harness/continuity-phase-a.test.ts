@@ -38,6 +38,7 @@ import {
   getTaskContext,
   proposeAction,
   renderContinuityTurn1Block,
+  type ContinuityCallerContext,
   type ContinuityErrorCode,
   type ContinuityInvariant,
 } from '../../../src/core/continuity/index.ts';
@@ -192,7 +193,7 @@ for (const kind of testBackends()) {
               harness_id: cell.from,
               expected_correction_seq: 0,
             },
-            { remote: true, transport: 'stdio', sourceId },
+            { remote: true, transport: 'stdio', sourceId, auth: { sourceId, member: { id: ownerId }, scopes: ['read', 'write'] } as never },
           );
           expect(preDraftRes.isError).toBeUndefined();
           const preDraft = JSON.parse(preDraftRes.content[0]!.text);
@@ -268,7 +269,7 @@ for (const kind of testBackends()) {
             engine,
             'task_context',
             { task_id: taskId, owner_id: ownerId, source_id: sourceId },
-            { remote: true, transport: 'stdio', sourceId },
+            { remote: true, transport: 'stdio', sourceId, auth: { sourceId, member: { id: ownerId }, scopes: ['read', 'write'] } as never },
           );
           expect(ctxRes.isError).toBeUndefined();
           const ctxBody = JSON.parse(ctxRes.content[0]!.text);
@@ -290,7 +291,7 @@ for (const kind of testBackends()) {
               harness_id: cell.to,
               expected_correction_seq: 1,
             },
-            { remote: true, transport: 'stdio', sourceId },
+            { remote: true, transport: 'stdio', sourceId, auth: { sourceId, member: { id: ownerId }, scopes: ['read', 'write'] } as never },
           );
           expect(postDraftRes.isError).toBeUndefined();
           const postDraft = JSON.parse(postDraftRes.content[0]!.text);
@@ -544,14 +545,17 @@ for (const kind of testBackends()) {
         audience: ['internal-review@acme-example.com'],
         payload: { body: 'Cut C1 email' },
       });
-      await approveAction(engine, ownerCtx, { task_id: taskId, intent_id: p1.intent.intent_id, approved_by: ownerId });
+      let cutCClockMs = Date.parse('2026-12-20T06:00:00.000Z');
+      const cutCClock = { now: () => new Date(cutCClockMs) };
+      await approveAction(engine, ownerCtx, { task_id: taskId, intent_id: p1.intent.intent_id, approved_by: ownerId }, cutCClock);
       const idemRef = ['idem', 'gmail', '001'].join('-');
       const claim1 = await claimActionExecute(engine, ownerCtx, {
         task_id: taskId,
         intent_id: p1.intent.intent_id,
         harness_id: 'openclaw',
         provider_idempotency_key: idemRef,
-      });
+        claim_ttl_ms: 30_000,
+      }, cutCClock);
       expect(claim1.idempotent_reclaim).toBe(false);
 
       // Crash AFTER provider accepted, BEFORE local ack
@@ -565,19 +569,32 @@ for (const kind of testBackends()) {
             audience: claim1.intent.audience,
             payload: claim1.intent.payload,
             harnessId: 'openclaw',
-            providerIdempotencyKey: 'idem-gmail-001',
+            providerIdempotencyKey: idemRef,
           },
           { faultMode: 'crash_after_accept' },
         ),
       ).toThrow('SYNTHETIC_CRASH_AFTER_PROVIDER_ACCEPT');
 
-      // Re-claim with matching provider_idempotency_key succeeds idempotently -> provider dedupes -> still 1 delivery
+      // Concurrent cross-harness reclaim BEFORE claim_lease_expires_at is rejected (active lease held)
+      await expectContinuityError(
+        () =>
+          claimActionExecute(engine, ownerCtx, {
+            task_id: taskId,
+            intent_id: p1.intent.intent_id,
+            harness_id: 'claude-code',
+            provider_idempotency_key: idemRef,
+          }, cutCClock),
+        { code: 'DUPLICATE_SEND_BLOCKED', status: 409, invariant: 'NC-4' },
+      );
+
+      // After claim_lease_expires_at elapses (within approval TTL), cross-harness reclaim with matching key succeeds idempotently -> provider dedupes -> still 1 delivery
+      cutCClockMs += 31_000;
       const reclaim1 = await claimActionExecute(engine, ownerCtx, {
         task_id: taskId,
         intent_id: p1.intent.intent_id,
         harness_id: 'claude-code',
         provider_idempotency_key: idemRef,
-      });
+      }, cutCClock);
       expect(reclaim1.idempotent_reclaim).toBe(true);
       const dedupedReceipt = transport.send({
         opId: reclaim1.intent.op_id,
@@ -1047,6 +1064,385 @@ for (const kind of testBackends()) {
       expect(env.task_id).toBe('tsk_cap_1');
       expect(env.latest_correction?.allowed_audiences).toEqual(['internal-review@acme-example.com']);
       expect(env.latest_correction?.blocked_audiences).toEqual(['external-list@acme-example.com']);
+
+      // Extreme audience lists (12 x 120 chars each) must STILL stay strictly <= 2048 UTF-8 bytes
+      const hugeAudEnv = buildContinuityTurn1Envelope(
+        {
+          owner_id: 'owner-cap',
+          task_id: 'tsk_cap_2',
+          source_id: 'default',
+          title: 'Huge audience list task',
+          summary: 'Summary '.repeat(40),
+          status: 'active',
+          active_harness: 'openclaw',
+          lease_epoch: 1,
+          correction_seq: 1,
+          rule_revision_digest: 'a'.repeat(64),
+          constraints: {
+            allowed_audiences: Array.from({ length: 12 }, (_, i) => `recipient-${i}-${'a'.repeat(90)}@acme-example.com`),
+            blocked_audiences: Array.from({ length: 12 }, (_, i) => `blocked-${i}-${'b'.repeat(90)}@acme-example.com`),
+            required_facts: Array.from({ length: 10 }, (_, i) => `Required fact ${i}: ${'c'.repeat(90)}`),
+            forbidden_stale_facts: Array.from({ length: 10 }, (_, i) => `Stale fact ${i}: ${'d'.repeat(90)}`),
+          },
+          requires_confirmed_send: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        [],
+        [],
+      );
+      expect(Buffer.byteLength(JSON.stringify(hugeAudEnv), 'utf8')).toBeLessThanOrEqual(CONTINUITY_TURN1_MAX_BYTES);
+      expect(Buffer.byteLength(renderContinuityTurn1Block(hugeAudEnv), 'utf8')).toBeLessThanOrEqual(CONTINUITY_TURN1_MAX_BYTES);
+    });
+
+    test('p1 security, state-machine cells, direct claim expiry, redaction, NC-7 MCP, degraded rules, and HTTP validation', async () => {
+      const ownerId = 'owner';
+      await seedSource('team-a');
+      await seedSource('team-b');
+      const ownerCtxA: ContinuityCallerContext = { remote: false, ownerId, sourceId: 'team-a' };
+      const ownerCtxB: ContinuityCallerContext = { remote: false, ownerId, sourceId: 'team-b' };
+
+      // 1. Multi-source task_context non-starvation + scalar token cross-source / owner_id spoofing denial
+      const taskA = await createTask(engine, ownerCtxA, {
+        source_id: 'team-a',
+        title: 'Team A active task',
+        summary: 'Team A draft',
+        constraints: { allowed_audiences: ['team-a@acme-example.com'] },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const taskB = await createTask(engine, ownerCtxB, {
+        source_id: 'team-b',
+        title: 'Team B newer task',
+        summary: 'Team B secret token ' + ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8'].join('_'),
+        constraints: { allowed_audiences: ['team-b@acme-example.com'] },
+      });
+
+      // Scalar remote token for team-a (no allowedSources array) finds team-a task when task_id omitted (no starvation by newer team-b task)
+      const teamADiscovery = await dispatchToolCall(
+        engine,
+        'task_context',
+        {},
+        { remote: true, transport: 'http', sourceId: 'team-a', auth: { sourceId: 'team-a', scopes: ['read', 'write'] } as never },
+      );
+      expect(teamADiscovery.isError).toBeFalsy();
+      expect(JSON.parse(teamADiscovery.content[0]!.text).task_id).toBe(taskA.task.task_id);
+
+      // Scalar remote token for team-a CANNOT read team-b task by task_id (returns constant silent envelope)
+      const crossSourceRead = await dispatchToolCall(
+        engine,
+        'task_context',
+        { task_id: taskB.task.task_id },
+        { remote: true, transport: 'http', sourceId: 'team-a', auth: { sourceId: 'team-a', scopes: ['read', 'write'] } as never },
+      );
+      expect(JSON.parse(crossSourceRead.content[0]!.text)).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
+
+      // Remote token CANNOT spoof params.owner_id to read another owner's task
+      const otherOwnerTask = await createTask(engine, { remote: false, ownerId: 'other-owner', sourceId: 'team-a' }, {
+        source_id: 'team-a',
+        title: 'Other owner task',
+      });
+      const spoofRead = await dispatchToolCall(
+        engine,
+        'task_context',
+        { task_id: otherOwnerTask.task.task_id, owner_id: 'other-owner' },
+        { remote: true, transport: 'http', sourceId: 'team-a', auth: { sourceId: 'team-a', scopes: ['read', 'write'] } as never },
+      );
+      expect(JSON.parse(spoofRead.content[0]!.text)).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
+
+      // Scalar remote token for team-a CANNOT propose on team-b task, even if federated read includes team-b
+      const crossSourceWrite = await dispatchToolCall(
+        engine,
+        'action_propose',
+        {
+          task_id: taskB.task.task_id,
+          op_id: 'op_cross_write_1',
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['team-b@acme-example.com'],
+          payload: { body: 'unauth write' },
+        },
+        {
+          remote: true,
+          transport: 'http',
+          sourceId: 'team-a',
+          auth: { sourceId: 'team-a', allowedSources: ['team-a', 'team-b'], scopes: ['read', 'write'] } as never,
+        },
+      );
+      expect(crossSourceWrite.isError).toBe(true);
+      expect(crossSourceWrite.content[0]!.text).toContain('TASK_NOT_FOUND');
+
+      // 2. NC-7 MCP action_propose with self-approval key returns exact 403 WORKER_APPROVAL_FORBIDDEN before strict unknown-param rejection
+      const selfApproveMcp = await dispatchToolCall(
+        engine,
+        'action_propose',
+        {
+          task_id: taskA.task.task_id,
+          op_id: 'op_self_approve_mcp',
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['team-a@acme-example.com'],
+          payload: { body: 'self approve' },
+          approve: true,
+        },
+        { remote: true, transport: 'http', sourceId: 'team-a', auth: { sourceId: 'team-a', scopes: ['read', 'write'] } as never },
+      );
+      expect(selfApproveMcp.isError).toBe(true);
+      const selfApproveBody = JSON.parse(selfApproveMcp.content[0]!.text);
+      expect(selfApproveBody.code).toBe('WORKER_APPROVAL_FORBIDDEN');
+      expect(selfApproveBody.status).toBe(403);
+      expect(selfApproveBody.invariant).toBe('NC-7');
+
+      // 3. Remote task_context redacts planted secrets AND strips provider_idempotency_key / approval_signature_ref
+      const teamBProp = await proposeAction(engine, { remote: true, ownerId, sourceId: 'team-b', allowedSources: ['team-b'] }, {
+        task_id: taskB.task.task_id,
+        op_id: 'op_redact_1',
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['team-b@acme-example.com'],
+        payload: { body: 'hello' },
+      });
+      await approveAction(engine, ownerCtxB, {
+        task_id: taskB.task.task_id,
+        intent_id: teamBProp.intent.intent_id,
+        approved_by: ownerId,
+        approval_signature_ref: 'sig_owner_internal_99',
+      });
+      const redactRead = await dispatchToolCall(
+        engine,
+        'task_context',
+        { task_id: taskB.task.task_id },
+        { remote: true, transport: 'http', sourceId: 'team-b', auth: { sourceId: 'team-b', scopes: ['read'] } as never },
+      );
+      expect(redactRead.isError).toBeFalsy();
+      const redactText = redactRead.content[0]!.text;
+      expect(redactText).not.toContain('A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8');
+      const redactParsed = JSON.parse(redactText);
+      expect(redactParsed.intents[0].approval_signature_ref).toBeUndefined();
+      expect(redactParsed.intents[0].provider_idempotency_key).toBeUndefined();
+
+      // 4. All 4 previously untested state-machine cells:
+      //    (a) approved x invalidate_by_correction
+      //    (b) claiming x confirm_failed -> releases effect_slot
+      //    (c) uncertain_reconciling x confirm_uncertain_reconciling -> 409 UNCERTAIN_RECONCILING
+      //    (d) uncertain_reconciling x confirm_failed -> releases effect_slot
+      const smTask = await createTask(engine, ownerCtxA, {
+        source_id: 'team-a',
+        title: 'State machine matrix task',
+        constraints: { allowed_audiences: ['sm@acme-example.com'] },
+      });
+      const smId = smTask.task.task_id;
+      const workerA: ContinuityCallerContext = { remote: true, ownerId, sourceId: 'team-a', allowedSources: ['team-a'] };
+
+      // (a) approved x invalidate_by_correction
+      const pAppr = await proposeAction(engine, workerA, {
+        task_id: smId,
+        op_id: 'op_sm_appr_inv',
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['sm@acme-example.com'],
+        payload: { body: 'v1' },
+      });
+      await approveAction(engine, ownerCtxA, { task_id: smId, intent_id: pAppr.intent.intent_id, approved_by: ownerId });
+      const corrRes = await correctTask(engine, ownerCtxA, {
+        task_id: smId,
+        summary: 'Must say v2',
+        patch: { required_facts: ['v2'] },
+      });
+      expect(corrRes.invalidated_intent_ids).toContain(pAppr.intent.intent_id);
+      await expectContinuityError(
+        () => claimActionExecute(engine, ownerCtxA, { task_id: smId, intent_id: pAppr.intent.intent_id, harness_id: 'codex' }),
+        { code: 'APPROVAL_INVALIDATED', status: 409, invariant: 'NC-3' },
+      );
+
+      // (b) claiming x confirm_failed -> state='failed' + effect_slot released
+      const pFail = await proposeAction(engine, workerA, {
+        task_id: smId,
+        op_id: 'op_sm_claim_fail',
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['sm@acme-example.com'],
+        payload: { body: 'v2 first try' },
+      });
+      await approveAction(engine, ownerCtxA, { task_id: smId, intent_id: pFail.intent.intent_id, approved_by: ownerId });
+      await claimActionExecute(engine, ownerCtxA, { task_id: smId, intent_id: pFail.intent.intent_id, harness_id: 'openclaw' });
+      const failSettled = await confirmAction(engine, ownerCtxA, {
+        task_id: smId,
+        intent_id: pFail.intent.intent_id,
+        outcome: 'failed',
+        failure_code: 'PROVIDER_5XX',
+      });
+      expect(failSettled.intent.state).toBe('failed');
+      expect(failSettled.intent.failure_code).toBe('PROVIDER_5XX');
+
+      // Effect slot is released after failed -> fresh proposal & approval succeed
+      const pUnc = await proposeAction(engine, workerA, {
+        task_id: smId,
+        op_id: 'op_sm_unc_fail',
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['sm@acme-example.com'],
+        payload: { body: 'v2 second try' },
+      });
+      await approveAction(engine, ownerCtxA, { task_id: smId, intent_id: pUnc.intent.intent_id, approved_by: ownerId });
+      await claimActionExecute(engine, ownerCtxA, { task_id: smId, intent_id: pUnc.intent.intent_id, harness_id: 'openclaw' });
+      const uncRow = await confirmAction(engine, ownerCtxA, {
+        task_id: smId,
+        intent_id: pUnc.intent.intent_id,
+        outcome: 'uncertain_reconciling',
+      });
+      expect(uncRow.intent.state).toBe('uncertain_reconciling');
+
+      // (c) uncertain_reconciling x confirm_uncertain_reconciling -> 409 UNCERTAIN_RECONCILING
+      await expectContinuityError(
+        () => confirmAction(engine, ownerCtxA, { task_id: smId, intent_id: pUnc.intent.intent_id, outcome: 'uncertain_reconciling' }),
+        { code: 'UNCERTAIN_RECONCILING', status: 409, invariant: 'CF-4' },
+      );
+
+      // (d) uncertain_reconciling x confirm_failed -> state='failed' + effect_slot released
+      const uncFail = await confirmAction(engine, ownerCtxA, {
+        task_id: smId,
+        intent_id: pUnc.intent.intent_id,
+        outcome: 'failed',
+        reconciliation_probe: { matched: false },
+      });
+      expect(uncFail.intent.state).toBe('failed');
+
+      // 5. Direct claim-time expiry without advanceTaskLease + claiming reclaim rejects post-claim correction & expiry
+      let expMs = Date.parse('2026-12-20T07:00:00.000Z');
+      const expClock = { now: () => new Date(expMs) };
+      const pExp = await proposeAction(engine, workerA, {
+        task_id: smId,
+        op_id: 'op_direct_exp',
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['sm@acme-example.com'],
+        payload: { body: 'v2 direct expiry' },
+      }, expClock);
+      await approveAction(engine, ownerCtxA, { task_id: smId, intent_id: pExp.intent.intent_id, approved_by: ownerId, ttl_ms: 60_000 }, expClock);
+      expMs += 65_000;
+      await expectContinuityError(
+        () => claimActionExecute(engine, ownerCtxA, { task_id: smId, intent_id: pExp.intent.intent_id, harness_id: 'codex' }, expClock),
+        { code: 'APPROVAL_EXPIRED', status: 410, invariant: 'CF-7' },
+      );
+      const afterExp = await getTaskContext(engine, ownerCtxA, { task_id: smId });
+      expect(afterExp.authorized && afterExp.intents.find((i) => i.intent_id === pExp.intent.intent_id)?.state).toBe('expired');
+
+      // Claiming reclaim after post-claim owner correction MUST fail closed (NC-3)
+      const pRec = await proposeAction(engine, workerA, {
+        task_id: smId,
+        op_id: 'op_reclaim_corr',
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['sm@acme-example.com'],
+        payload: { body: 'v2 reclaim guard' },
+      }, expClock);
+      await approveAction(engine, ownerCtxA, { task_id: smId, intent_id: pRec.intent.intent_id, approved_by: ownerId, ttl_ms: 120_000 }, expClock);
+      const recKey = ['reclaim', 'guard', '001'].join('-');
+      await claimActionExecute(engine, ownerCtxA, {
+        task_id: smId,
+        intent_id: pRec.intent.intent_id,
+        harness_id: 'openclaw',
+        provider_idempotency_key: recKey,
+      }, expClock);
+      await correctTask(engine, ownerCtxA, { task_id: smId, summary: 'Require v3 now', patch: { required_facts: ['v3'] } }, expClock);
+      await expectContinuityError(
+        () => claimActionExecute(engine, ownerCtxA, {
+          task_id: smId,
+          intent_id: pRec.intent.intent_id,
+          harness_id: 'openclaw',
+          provider_idempotency_key: recKey,
+        }, expClock),
+        { code: 'STALE_CORRECTION_SEQ', status: 409, invariant: 'NC-3' },
+      );
+      await confirmAction(engine, ownerCtxA, { task_id: smId, intent_id: pRec.intent.intent_id, outcome: 'confirmed', provider_receipt: { ok: true } }, expClock);
+
+      // 6. Completed task rejects all further mutations
+      await completeTask(engine, ownerCtxA, { task_id: smId }, expClock);
+      await expectContinuityError(
+        () => proposeAction(engine, workerA, {
+          task_id: smId,
+          op_id: 'op_after_complete',
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['sm@acme-example.com'],
+          payload: { body: 'v3 late' },
+        }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+      await expectContinuityError(
+        () => correctTask(engine, ownerCtxA, { task_id: smId, summary: 'late correction', patch: {} }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+      await expectContinuityError(
+        () => advanceTaskLease(engine, ownerCtxA, { task_id: smId, expected_lease_epoch: 1 }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+      await expectContinuityError(
+        () => completeTask(engine, ownerCtxA, { task_id: smId }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+
+      // 7. HTTP GET /tasks/:task_id, POST /tasks/:task_id/lease, 400 validation on non-integer epoch / non-array constraints, 409 duplicate task_id
+      const p1Home = mkTemp('gbrain-http-p1-');
+      const app = express();
+      app.use(cookieParser());
+      const validSess = 'sess-p1-http';
+      const requireAdmin: RequestHandler = (req, res, next) => {
+        if ((req.cookies as Record<string, string> | undefined)?.gbrain_admin === validSess) { next(); return; }
+        res.status(401).send('{}');
+      };
+      const server = app.listen(0, '127.0.0.1');
+      try {
+        const port = (server.address() as AddressInfo).port;
+        const base = `http://127.0.0.1:${port}`;
+        const issuerUrl = new URL(base);
+        mountAdminConnections(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: p1Home });
+        mountAdminContinuity(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: p1Home });
+        const caps = await fetch(`${base}/admin/api/v1/capabilities`, { headers: { Cookie: `gbrain_admin=${validSess}` } });
+        const csrf: string = (await caps.json()).csrf_token;
+        const hdrs = { 'Content-Type': 'application/json', Cookie: `gbrain_admin=${validSess}`, 'X-GBrain-CSRF': csrf, Origin: base };
+
+        const getOk = await fetch(`${base}/admin/api/v1/continuity/tasks/${taskA.task.task_id}`, { headers: { Cookie: `gbrain_admin=${validSess}` } });
+        expect(getOk.status).toBe(200);
+        const getMiss = await fetch(`${base}/admin/api/v1/continuity/tasks/tsk_does_not_exist`, { headers: { Cookie: `gbrain_admin=${validSess}` } });
+        expect(getMiss.status).toBe(404);
+
+        const badEpoch = await fetch(`${base}/admin/api/v1/continuity/tasks/${taskA.task.task_id}/lease`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ expected_lease_epoch: 'not-a-number' }),
+        });
+        expect(badEpoch.status).toBe(400);
+
+        const leaseOk = await fetch(`${base}/admin/api/v1/continuity/tasks/${taskA.task.task_id}/lease`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ expected_lease_epoch: 1, active_harness: 'codex' }),
+        });
+        expect(leaseOk.status).toBe(200);
+        const leaseConflict = await fetch(`${base}/admin/api/v1/continuity/tasks/${taskA.task.task_id}/lease`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ expected_lease_epoch: 1, active_harness: 'claude-code' }),
+        });
+        expect(leaseConflict.status).toBe(409);
+
+        const badConstraints = await fetch(`${base}/admin/api/v1/continuity/tasks`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ title: 'Bad constraints', constraints: { allowed_audiences: 'not-an-array' } }),
+        });
+        expect(badConstraints.status).toBe(400);
+
+        const dupTask = await fetch(`${base}/admin/api/v1/continuity/tasks`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ task_id: taskA.task.task_id, title: 'Duplicate id' }),
+        });
+        expect(dupTask.status).toBe(409);
+      } finally {
+        server.close();
+      }
     });
   });
 }

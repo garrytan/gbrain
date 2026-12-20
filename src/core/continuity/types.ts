@@ -442,6 +442,12 @@ export class ContinuityError extends Error {
   }
 }
 
+/** Strip owner-internal execution tokens from remote worker task_context intent projections. */
+export function projectWorkerIntent(intent: ActionIntent): Omit<ActionIntent, 'provider_idempotency_key' | 'approval_signature_ref'> {
+  const { provider_idempotency_key: _idem, approval_signature_ref: _sig, ...rest } = intent;
+  return rest;
+}
+
 export function isContinuityError(err: unknown): err is ContinuityError {
   return err instanceof ContinuityError;
 }
@@ -472,7 +478,7 @@ export function buildContinuityProblemDetails(input: {
     retry_after: null,
     reconcile_hint: meta.reconcileHint,
     fix: meta.fix,
-    doc_anchor: `docs/guides/multi-harness-continuity.md#${meta.anchor}`,
+    doc_anchor: `docs/mcp/TOOL_REFERENCE.md#task_context`,
     ...(input.taskId ? { task_id: input.taskId } : {}),
     ...(input.intentId ? { intent_id: input.intentId } : {}),
     ...(input.effectSlot ? { effect_slot: input.effectSlot } : {}),

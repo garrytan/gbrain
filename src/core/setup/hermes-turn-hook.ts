@@ -41,7 +41,9 @@ function isTurnRuleEcho(command: string): boolean {
   if (!m) return false;
   let context: unknown;
   try { context = (JSON.parse(m[1]!) as { context?: unknown }).context; } catch { return false; }
-  return typeof context === 'string' && context.startsWith('GBrain: before answering this turn, check GBrain first (')
+  return typeof context === 'string'
+    && (context.startsWith('GBrain: before answering this turn, check GBrain first (')
+      || (context.startsWith('[gbrain continuity:v1 ') && context.includes('\n\nGBrain: before answering this turn, check GBrain first (')))
     && context.includes(') for the people, companies, projects, meetings and decisions it touches.')
     && command === `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
 }
@@ -143,8 +145,9 @@ function revoke(hermesHome: string, command: string): void {
 }
 
 /** Write or update the hook (accepted decision). Never throws: anything gbrain cannot edit safely is printed to add by hand. */
-export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean }): HermesTurnHookOutcome {
-  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(opts.access), dryRun: opts.dryRun });
+export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; gbrainHome?: string | null }): HermesTurnHookOutcome {
+  const command = opts.gbrainHome ? hermesContinuityHookCommand(opts.access, opts.gbrainHome) : hermesTurnHookCommand(opts.access);
+  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command, dryRun: opts.dryRun });
 }
 
 /** A `pre_llm_call` entry with exactly this command in config.yaml outside gbrain's block (pasted by hand from a printed snippet). */

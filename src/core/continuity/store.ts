@@ -23,6 +23,7 @@ import {
   selectIntentByOwnerOpForUpdate,
   selectLatestActiveTask,
   selectLatestActiveTaskBySource,
+  selectLatestActiveTaskInSources,
   selectOccupiedEffectSlot,
   selectTaskById,
   selectTaskCorrections,
@@ -43,6 +44,7 @@ import { buildContinuityTurn1Envelope, formatUnauthorizedSilentWireResponse } fr
 import {
   assertAudienceAllowed,
   assertPayloadFactsValid,
+  assertValidTaskConstraints,
   evaluateContinuityPolicyInTx,
   mergeTaskConstraints,
 } from './policy-check.ts';
@@ -137,6 +139,78 @@ function mapCorrection(row: RawCorrectionRow): TaskCorrection {
     rule_revision_digest: row.rule_revision_digest,
     created_at: toIso(row.created_at),
   };
+}
+
+function isSourceAllowed(allowedSources: readonly string[] | undefined, sourceId: string): boolean {
+  if (!allowedSources) return true;
+  return allowedSources.includes('*') || allowedSources.includes(sourceId);
+}
+
+function assertTaskActive(task: ContinuityTask): void {
+  if (task.status !== 'active') {
+    throw new ContinuityError(
+      'INVALID_INTENT_STATE',
+      `Task "${task.task_id}" is "${task.status}" and no longer accepts mutations.`,
+      { taskId: task.task_id },
+    );
+  }
+}
+
+function isPgUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; cause?: { code?: unknown }; message?: unknown };
+  const code = e.code ?? e.cause?.code;
+  if (code === '23505') return true;
+  return typeof e.message === 'string' && e.message.toLowerCase().includes('duplicate key value violates unique constraint');
+}
+
+async function verifyClaimInvariantsInTx(
+  tx: BrainEngine,
+  task: ContinuityTask,
+  intent: ActionIntent,
+  input: { expected_lease_epoch?: number },
+  errCtx: { taskId: string; intentId: string; effectSlot: string },
+): Promise<void> {
+  if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
+    throw new ContinuityError(
+      'LEASE_EPOCH_MISMATCH',
+      `Expected lease_epoch ${input.expected_lease_epoch}, current is ${task.lease_epoch}.`,
+      errCtx,
+    );
+  }
+  if (intent.approved_lease_epoch !== null && intent.approved_lease_epoch !== task.lease_epoch) {
+    throw new ContinuityError(
+      'LEASE_EPOCH_MISMATCH',
+      `Intent was approved under lease_epoch ${intent.approved_lease_epoch}, current is ${task.lease_epoch}.`,
+      errCtx,
+    );
+  }
+  if (intent.approved_correction_seq !== task.correction_seq) {
+    throw new ContinuityError(
+      'STALE_CORRECTION_SEQ',
+      `Intent approved at correction_seq ${intent.approved_correction_seq}, current is ${task.correction_seq} (NC-3).`,
+      errCtx,
+    );
+  }
+  const policy = await evaluateContinuityPolicyInTx(tx, {
+    sourceId: task.source_id,
+    remote: false,
+    channel: intent.channel,
+    intentKind: intent.intent_kind,
+    audience: intent.audience,
+    taskId: errCtx.taskId,
+    intentId: errCtx.intentId,
+    effectSlot: errCtx.effectSlot,
+  });
+  if (policy.revisionDigest !== intent.approved_rule_revision_digest) {
+    throw new ContinuityError(
+      'STALE_RULE_DIGEST',
+      `Live rule_revision_digest "${policy.revisionDigest}" differs from approved "${intent.approved_rule_revision_digest}" (NC-3).`,
+      errCtx,
+    );
+  }
+  assertAudienceAllowed(intent.audience, task.constraints, errCtx);
+  assertPayloadFactsValid(intent.payload, task.constraints, errCtx);
 }
 
 function buildClaimHandle(intentId: string, attempt: number): string {
@@ -278,28 +352,37 @@ export async function createTask(
   const title = (input.title ?? '').trim();
   if (!title) throw new ContinuityError('INVALID_REQUEST', 'title is required.');
   const summary = (input.summary ?? '').trim();
-  const constraints = mergeTaskConstraints({}, input.constraints ?? {});
+  const validConstraints = assertValidTaskConstraints(input.constraints, 'constraints', { taskId });
+  const constraints = mergeTaskConstraints({}, validConstraints);
   const requiresSend = input.requires_confirmed_send !== false;
   const nowIso = (opts.now ?? (() => new Date()))().toISOString();
 
-  const result = await engine.transaction(async (tx) => {
-    const policy = await evaluateContinuityPolicyInTx(tx, { sourceId, remote: false });
-    const rows = await insertTaskRow(tx, [
-      ownerId,
-      taskId,
-      sourceId,
-      title,
-      summary,
-      input.active_harness ?? null,
-      policy.revisionDigest,
-      JSON.stringify(constraints),
-      requiresSend,
-      nowIso,
-    ]);
-    const task = mapTask(rows[0]!);
-    const turn1_envelope = buildContinuityTurn1Envelope(task, [], []);
-    return { task, turn1_envelope };
-  });
+  let result: { task: ContinuityTask; turn1_envelope: ContinuityTurn1EnvelopeV1 };
+  try {
+    result = await engine.transaction(async (tx) => {
+      const policy = await evaluateContinuityPolicyInTx(tx, { sourceId, remote: false, taskId });
+      const rows = await insertTaskRow(tx, [
+        ownerId,
+        taskId,
+        sourceId,
+        title,
+        summary,
+        input.active_harness ?? null,
+        policy.revisionDigest,
+        JSON.stringify(constraints),
+        requiresSend,
+        nowIso,
+      ]);
+      const task = mapTask(rows[0]!);
+      const turn1_envelope = buildContinuityTurn1Envelope(task, [], []);
+      return { task, turn1_envelope };
+    });
+  } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      throw new ContinuityError('INVALID_INTENT_STATE', `Task "${taskId}" already exists.`, { taskId });
+    }
+    throw err;
+  }
 
   notifyTurn1Snapshot(ctx.onTurn1Envelope, result.task, result.turn1_envelope);
   return result;
@@ -338,7 +421,12 @@ export async function getTaskContext(
       rows = await selectTaskById(tx, ownerId, taskId);
     } else if (input.source_id) {
       assertValidSourceId(input.source_id);
+      if (!isSourceAllowed(ctx.allowedSources, input.source_id)) {
+        return { authorized: false as const, silent: formatUnauthorizedSilentWireResponse() };
+      }
       rows = await selectLatestActiveTaskBySource(tx, ownerId, input.source_id);
+    } else if (ctx.allowedSources && !ctx.allowedSources.includes('*')) {
+      rows = await selectLatestActiveTaskInSources(tx, ownerId, ctx.allowedSources);
     } else {
       rows = await selectLatestActiveTask(tx, ownerId);
     }
@@ -353,7 +441,7 @@ export async function getTaskContext(
     }
 
     const task = mapTask(rows[0]!);
-    if (ctx.allowedSources && !ctx.allowedSources.includes(task.source_id)) {
+    if (!isSourceAllowed(ctx.allowedSources, task.source_id)) {
       return { authorized: false as const, silent: formatUnauthorizedSilentWireResponse() };
     }
     if (input.source_id && input.source_id !== task.source_id) {
@@ -385,6 +473,7 @@ export async function advanceTaskLease(
 
   const result = await engine.transaction(async (tx) => {
     const task = await loadTaskForUpdate(tx, ownerId, taskId);
+    assertTaskActive(task);
     if (task.lease_epoch !== input.expected_lease_epoch) {
       throw new ContinuityError(
         'LEASE_EPOCH_MISMATCH',
@@ -436,10 +525,12 @@ export async function correctTask(
   const taskId = assertValidId(input.task_id, 'task_id');
   const summary = (input.summary ?? '').trim();
   if (!summary) throw new ContinuityError('INVALID_REQUEST', 'Correction summary is required.', { taskId });
+  const validPatch = assertValidTaskConstraints(input.patch, 'patch', { taskId });
   const nowIso = (opts.now ?? (() => new Date()))().toISOString();
 
   const result = await engine.transaction(async (tx) => {
     const task = await loadTaskForUpdate(tx, ownerId, taskId);
+    assertTaskActive(task);
     if (input.expected_correction_seq !== undefined && task.correction_seq !== input.expected_correction_seq) {
       throw new ContinuityError(
         'STALE_CORRECTION_SEQ',
@@ -449,8 +540,8 @@ export async function correctTask(
     }
 
     const nextSeq = task.correction_seq + 1;
-    const mergedConstraints = mergeTaskConstraints(task.constraints, input.patch ?? {});
-    const policy = await evaluateContinuityPolicyInTx(tx, { sourceId: task.source_id, remote: false });
+    const mergedConstraints = mergeTaskConstraints(task.constraints, validPatch);
+    const policy = await evaluateContinuityPolicyInTx(tx, { sourceId: task.source_id, remote: false, taskId });
 
     const corrRows = await insertTaskCorrectionRow(tx, [
       ownerId,
@@ -459,7 +550,7 @@ export async function correctTask(
       input.actor_id ?? ownerId,
       input.actor_device_id ?? null,
       summary,
-      JSON.stringify(input.patch ?? {}),
+      JSON.stringify(validPatch),
       policy.revisionDigest,
       nowIso,
     ]);
@@ -536,11 +627,14 @@ export async function proposeAction(
   const payloadSha = computePayloadSha256(input.payload);
   const nowIso = (opts.now ?? (() => new Date()))().toISOString();
 
-  const out = await engine.transaction(async (tx) => {
+  let out: { intent: ActionIntent; idempotent_replay: boolean; task: ContinuityTask; envelope?: ContinuityTurn1EnvelopeV1 };
+  try {
+    out = await engine.transaction(async (tx) => {
     const task = await loadTaskForUpdate(tx, ownerId, taskId);
-    if (ctx.allowedSources && !ctx.allowedSources.includes(task.source_id)) {
+    if (!isSourceAllowed(ctx.allowedSources, task.source_id)) {
       throw new ContinuityError('TASK_NOT_FOUND', `Task "${taskId}" not accessible in caller scope.`, { taskId });
     }
+    assertTaskActive(task);
     if (input.expected_correction_seq !== undefined && task.correction_seq !== input.expected_correction_seq) {
       throw new ContinuityError(
         'STALE_CORRECTION_SEQ',
@@ -555,7 +649,14 @@ export async function proposeAction(
     const existingByOp = await selectIntentByOwnerOpForUpdate(tx, ownerId, opId);
     if (existingByOp.length > 0) {
       const existing = mapIntent(existingByOp[0]!);
-      if (existing.state === 'proposed' && existing.task_id === taskId && existing.payload_sha256 === payloadSha && existing.effect_slot === slot.effectSlot) {
+      if (existing.task_id !== taskId) {
+        throw new ContinuityError(
+          'DUPLICATE_SEND_BLOCKED',
+          `op_id "${opId}" is already reserved (NC-4).`,
+          { taskId },
+        );
+      }
+      if (existing.state === 'proposed' && existing.payload_sha256 === payloadSha && existing.effect_slot === slot.effectSlot) {
         return { intent: existing, idempotent_replay: true, task };
       }
       throw new ContinuityError(
@@ -604,7 +705,13 @@ export async function proposeAction(
     const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
     const envelope = buildContinuityTurn1Envelope(task, corrections, intents);
     return { intent, idempotent_replay: false, task, envelope };
-  });
+    });
+  } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      throw new ContinuityError('DUPLICATE_SEND_BLOCKED', `op_id "${opId}" collided concurrently (NC-4).`, { taskId });
+    }
+    throw err;
+  }
 
   if ('envelope' in out && out.envelope) {
     notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
@@ -648,6 +755,7 @@ export async function approveAction(
   try {
     const out = await engine.transaction(async (tx) => {
       const task = await loadTaskForUpdate(tx, ownerId, taskId);
+      assertTaskActive(task);
       const intent = await loadIntentForUpdate(tx, ownerId, taskId, {
         intentId: input.intent_id,
         opId: input.op_id,
@@ -778,8 +886,10 @@ export async function claimActionExecute(
   let expiredIntentId: string | null = null;
   let expiredEffectSlot: string | null = null;
 
+  const expiredHolder: { task?: ContinuityTask; envelope?: ContinuityTurn1EnvelopeV1 } = {};
   const out = await engine.transaction(async (tx) => {
     const task = await loadTaskForUpdate(tx, ownerId, taskId);
+    assertTaskActive(task);
     const intent = await loadIntentForUpdate(tx, ownerId, taskId, {
       intentId: input.intent_id,
       opId: input.op_id,
@@ -800,24 +910,41 @@ export async function claimActionExecute(
       );
     }
     if (intent.state === 'claiming') {
-      if (
+      const sameKey = Boolean(
         intent.provider_idempotency_key &&
         input.provider_idempotency_key &&
-        intent.provider_idempotency_key === input.provider_idempotency_key
-      ) {
-        return {
-          intent,
-          claim_token: buildClaimHandle(intent.intent_id, intent.claim_attempt),
-          idempotent_reclaim: true,
-          task,
-          envelope: null as ContinuityTurn1EnvelopeV1 | null,
-        };
-      }
-      throw new ContinuityError(
-        'DUPLICATE_SEND_BLOCKED',
-        `op_id "${intent.op_id}" is already claiming without a matching provider_idempotency_key (NC-4 / CF-4).`,
-        errCtx,
+        intent.provider_idempotency_key === input.provider_idempotency_key,
       );
+      if (!sameKey) {
+        throw new ContinuityError(
+          'DUPLICATE_SEND_BLOCKED',
+          `op_id "${intent.op_id}" is already claiming without a matching provider_idempotency_key (NC-4 / CF-4).`,
+          errCtx,
+        );
+      }
+      if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= nowDate.getTime()) {
+        throw new ContinuityError('APPROVAL_EXPIRED', 'Owner approval expired prior to idempotent reclaim (CF-7).', errCtx);
+      }
+      if (
+        intent.claimed_by_harness &&
+        intent.claimed_by_harness !== harnessId &&
+        intent.claim_lease_expires_at &&
+        new Date(intent.claim_lease_expires_at).getTime() > nowDate.getTime()
+      ) {
+        throw new ContinuityError(
+          'DUPLICATE_SEND_BLOCKED',
+          `op_id "${intent.op_id}" holds an active claim lease on "${intent.claimed_by_harness}" until ${intent.claim_lease_expires_at} (CF-4).`,
+          errCtx,
+        );
+      }
+      await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+      return {
+        intent,
+        claim_token: buildClaimHandle(intent.intent_id, intent.claim_attempt),
+        idempotent_reclaim: true,
+        task,
+        envelope: null as ContinuityTurn1EnvelopeV1 | null,
+      };
     }
     if (intent.state === 'invalidated') {
       throw new ContinuityError('APPROVAL_INVALIDATED', 'Intent approval was invalidated by a newer correction (NC-3).', errCtx);
@@ -831,50 +958,15 @@ export async function claimActionExecute(
 
     if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= nowDate.getTime()) {
       await markIntentExpiredAtClaim(tx, ownerId, taskId, intent.intent_id, nowIso);
+      const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
+      expiredHolder.task = task;
+      expiredHolder.envelope = buildContinuityTurn1Envelope(task, corrections, intents);
       expiredIntentId = intent.intent_id;
       expiredEffectSlot = intent.effect_slot;
       return null;
     }
 
-    if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
-      throw new ContinuityError(
-        'LEASE_EPOCH_MISMATCH',
-        `Expected lease_epoch ${input.expected_lease_epoch}, current is ${task.lease_epoch}.`,
-        errCtx,
-      );
-    }
-    if (intent.approved_lease_epoch !== null && intent.approved_lease_epoch !== task.lease_epoch) {
-      throw new ContinuityError(
-        'LEASE_EPOCH_MISMATCH',
-        `Intent was approved under lease_epoch ${intent.approved_lease_epoch}, current is ${task.lease_epoch}.`,
-        errCtx,
-      );
-    }
-    if (intent.approved_correction_seq !== task.correction_seq) {
-      throw new ContinuityError(
-        'STALE_CORRECTION_SEQ',
-        `Intent approved at correction_seq ${intent.approved_correction_seq}, current is ${task.correction_seq} (NC-3).`,
-        errCtx,
-      );
-    }
-
-    const policy = await evaluateContinuityPolicyInTx(tx, {
-      sourceId: task.source_id,
-      remote: false,
-      channel: intent.channel,
-      intentKind: intent.intent_kind,
-      audience: intent.audience,
-    });
-    if (policy.revisionDigest !== intent.approved_rule_revision_digest) {
-      throw new ContinuityError(
-        'STALE_RULE_DIGEST',
-        `Live rule_revision_digest "${policy.revisionDigest}" differs from approved "${intent.approved_rule_revision_digest}" (NC-3).`,
-        errCtx,
-      );
-    }
-
-    assertAudienceAllowed(intent.audience, task.constraints, errCtx);
-    assertPayloadFactsValid(intent.payload, task.constraints, errCtx);
+    await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
 
     const claimedRows = await updateIntentClaiming(tx, [
       ownerId,
@@ -901,6 +993,9 @@ export async function claimActionExecute(
   });
 
   if (expiredIntentId) {
+    if (expiredHolder.task && expiredHolder.envelope) {
+      notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
+    }
     throw new ContinuityError(
       'APPROVAL_EXPIRED',
       'Owner approval expired prior to dispatch (CF-7).',
@@ -1009,6 +1104,7 @@ export async function completeTask(
 
   const out = await engine.transaction(async (tx) => {
     const task = await loadTaskForUpdate(tx, ownerId, taskId);
+    assertTaskActive(task);
     if (input.expected_correction_seq !== undefined && task.correction_seq !== input.expected_correction_seq) {
       throw new ContinuityError(
         'STALE_CORRECTION_SEQ',
@@ -1030,15 +1126,24 @@ export async function completeTask(
 
     const updatedRows = await updateTaskCompleted(tx, ownerId, taskId, nowIso);
     const updatedTask = mapTask(updatedRows[0]!);
-    const envelope = buildContinuityTurn1Envelope(updatedTask, corrections, intents);
+    const nextActiveRows = await selectLatestActiveTask(tx, ownerId);
+    let snapshotTask = updatedTask;
+    let envelope = buildContinuityTurn1Envelope(updatedTask, corrections, intents);
+    if (nextActiveRows.length > 0) {
+      const nextTask = mapTask(nextActiveRows[0]!);
+      const nextChildren = await loadTaskChildren(tx, ownerId, nextTask.task_id);
+      snapshotTask = nextTask;
+      envelope = buildContinuityTurn1Envelope(nextTask, nextChildren.corrections, nextChildren.intents);
+    }
     return {
       task: updatedTask,
+      snapshotTask,
       confirmed_intent_ids: confirmed.map((i) => i.intent_id),
       envelope,
     };
   });
 
-  notifyTurn1Snapshot(ctx.onTurn1Envelope, out.task, out.envelope);
+  notifyTurn1Snapshot(ctx.onTurn1Envelope, out.snapshotTask, out.envelope);
   return { task: out.task, confirmed_intent_ids: out.confirmed_intent_ids };
 }
 

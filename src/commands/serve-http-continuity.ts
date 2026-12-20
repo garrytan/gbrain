@@ -21,6 +21,7 @@ import {
   correctTask,
   createTask,
   getTaskContext,
+  ContinuityError,
   isContinuityError,
   type ContinuityCallerContext,
   type ContinuityProblemDetails,
@@ -123,7 +124,7 @@ export function mountAdminContinuity(
           source_id: typeof b.source_id === 'string' ? b.source_id : undefined,
           title: typeof b.title === 'string' ? b.title : '',
           summary: typeof b.summary === 'string' ? b.summary : undefined,
-          constraints: (b.constraints && typeof b.constraints === 'object' ? b.constraints : undefined) as TaskConstraints | undefined,
+          constraints: b.constraints as TaskConstraints | undefined,
           requires_confirmed_send: typeof b.requires_confirmed_send === 'boolean' ? b.requires_confirmed_send : undefined,
           active_harness: typeof b.active_harness === 'string' ? b.active_harness : undefined,
         },
@@ -161,12 +162,20 @@ export function mountAdminContinuity(
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
     try {
       const b = parsed.body;
+      if (typeof b.expected_lease_epoch !== 'number' || !Number.isInteger(b.expected_lease_epoch) || b.expected_lease_epoch < 0) {
+        handleContinuityError(
+          res,
+          new ContinuityError('INVALID_REQUEST', 'expected_lease_epoch must be a non-negative integer.'),
+          correlationId,
+        );
+        return;
+      }
       const out = await advanceTaskLease(
         engine,
         ownerCtx(b, usageGbrainHome),
         {
           task_id: paramTaskId(req),
-          expected_lease_epoch: Number(b.expected_lease_epoch),
+          expected_lease_epoch: b.expected_lease_epoch,
           active_harness: typeof b.active_harness === 'string' ? b.active_harness : undefined,
         },
         opts,
@@ -191,7 +200,7 @@ export function mountAdminContinuity(
           actor_id: typeof b.actor_id === 'string' ? b.actor_id : undefined,
           actor_device_id: typeof b.actor_device_id === 'string' ? b.actor_device_id : null,
           summary: typeof b.summary === 'string' ? b.summary : '',
-          patch: (b.patch && typeof b.patch === 'object' ? b.patch : {}) as TaskConstraints,
+          patch: (b.patch === undefined ? {} : b.patch) as TaskConstraints,
           expected_correction_seq: typeof b.expected_correction_seq === 'number' ? b.expected_correction_seq : undefined,
         },
         opts,

@@ -11,6 +11,40 @@ import { resolveCurrentRules } from '../facts/rule-resolution.ts';
 import { preActionCheckAdapter } from '../memory-moment/pre-action-check.ts';
 import { ContinuityError, canonicalizeAudience, type TaskConstraints } from './types.ts';
 
+const CONSTRAINT_LIST_KEYS = [
+  'allowed_audiences',
+  'blocked_audiences',
+  'required_facts',
+  'forbidden_stale_facts',
+  'notes',
+] as const;
+
+const BLOCKING_RULE_DISPOSITIONS = new Set(['deny', 'block', 'forbid', 'prohibit', 'never', 'reject']);
+
+export function assertValidTaskConstraints(
+  value: unknown,
+  label: string,
+  ctx: { taskId?: string | null } = {},
+): TaskConstraints {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ContinuityError('INVALID_REQUEST', `${label} must be a plain JSON object.`, ctx);
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of CONSTRAINT_LIST_KEYS) {
+    const field = obj[key];
+    if (field === undefined) continue;
+    if (!Array.isArray(field) || !field.every((item) => typeof item === 'string')) {
+      throw new ContinuityError(
+        'INVALID_REQUEST',
+        `${label}.${key} must be an array of strings.`,
+        ctx,
+      );
+    }
+  }
+  return obj as TaskConstraints;
+}
+
 function mergeUniqueStrings(base: readonly string[] | undefined, next: readonly string[] | undefined, normalizeLower = false): string[] | undefined {
   if (!base && !next) return undefined;
   const seen = new Set<string>();
@@ -133,6 +167,17 @@ export interface LivePolicyEvaluation {
   activeRuleCount: number;
 }
 
+function ruleMatchesAction(
+  actionClass: string | null | undefined,
+  channel: string | undefined,
+  intentKind: string | undefined,
+): boolean {
+  if (!actionClass || !actionClass.trim()) return true;
+  if (!channel || !intentKind) return false;
+  const ac = actionClass.trim().toLowerCase();
+  return ac === '*' || ac === channel.toLowerCase() || ac === intentKind.toLowerCase() || ac === `${channel}.${intentKind}`.toLowerCase();
+}
+
 export async function evaluateContinuityPolicyInTx(
   tx: BrainEngine,
   input: {
@@ -142,14 +187,47 @@ export async function evaluateContinuityPolicyInTx(
     intentKind?: string;
     audience?: readonly string[];
     summary?: string;
+    taskId?: string | null;
+    intentId?: string | null;
+    effectSlot?: string | null;
   },
 ): Promise<LivePolicyEvaluation> {
+  const errCtx = {
+    taskId: input.taskId ?? null,
+    intentId: input.intentId ?? null,
+    effectSlot: input.effectSlot ?? null,
+  };
   const ruleRes = await resolveCurrentRules(tx, {
     source_id: input.sourceId,
     remote: input.remote,
     visibility_ceiling: input.remote ? 'world' : 'private',
     flag_override: true,
   });
+
+  if (
+    ruleRes.revision_digest === 'error' ||
+    ruleRes.status === 'opaque_unknown' ||
+    ruleRes.coverage.status !== 'complete'
+  ) {
+    throw new ContinuityError(
+      'INTERNAL_ERROR',
+      `Live standing rule resolution degraded (status=${ruleRes.status}, coverage=${ruleRes.coverage.status}); failing closed (CF-5).`,
+      errCtx,
+    );
+  }
+
+  if (input.channel && input.intentKind) {
+    for (const rule of ruleRes.active_rules) {
+      const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
+      if (rule.authority.is_owner_authority && BLOCKING_RULE_DISPOSITIONS.has(disp) && ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)) {
+        throw new ContinuityError(
+          'WRONG_AUDIENCE_BLOCKED',
+          `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${rule.id}" (${disp}) (CF-5).`,
+          errCtx,
+        );
+      }
+    }
+  }
 
   let disposition: string | null = null;
   if (input.channel && input.intentKind) {
@@ -170,6 +248,13 @@ export async function evaluateContinuityPolicyInTx(
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },
     );
+    if (preRes.outcome === 'opaque_unknown') {
+      throw new ContinuityError(
+        'INTERNAL_ERROR',
+        `preActionCheckAdapter degraded (outcome=${preRes.outcome}); failing closed (CF-5).`,
+        errCtx,
+      );
+    }
     disposition = preRes.outcome;
   }
 

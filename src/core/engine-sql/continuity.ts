@@ -100,6 +100,17 @@ export function selectLatestActiveTask(tx: ContinuitySqlExec, ownerId: string): 
   );
 }
 
+export function selectLatestActiveTaskInSources(
+  tx: ContinuitySqlExec,
+  ownerId: string,
+  sourceIds: readonly string[],
+): Promise<RawTaskRow[]> {
+  return tx.executeRaw<RawTaskRow>(
+    `SELECT * FROM tasks WHERE owner_id = $1 AND source_id = ANY($2::text[]) AND status = 'active' ORDER BY updated_at DESC LIMIT 1`,
+    [ownerId, [...sourceIds]],
+  );
+}
+
 export function selectTaskCorrections(tx: ContinuitySqlExec, ownerId: string, taskId: string): Promise<RawCorrectionRow[]> {
   return tx.executeRaw<RawCorrectionRow>(
     `SELECT * FROM task_corrections WHERE owner_id = $1 AND task_id = $2 ORDER BY correction_seq ASC`,

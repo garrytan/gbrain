@@ -15,22 +15,44 @@ import {
   buildContinuityProblemDetails,
   getTaskContext,
   isContinuityError,
+  projectWorkerIntent,
   proposeAction,
   type ContinuityCallerContext,
 } from '../continuity/index.ts';
 
-function callerContextFromOp(ctx: OperationContext, params: Record<string, unknown>): ContinuityCallerContext {
+function callerContextFromOp(
+  ctx: OperationContext,
+  params: Record<string, unknown>,
+  mode: 'read' | 'write',
+): ContinuityCallerContext {
   const remote = ctx.remote !== false;
   const auth = ctx.auth;
-  const allowedSources = auth?.allowedSources ? [...auth.allowedSources] : undefined;
-  const ownerId =
-    auth?.member?.id ||
-    (typeof params.owner_id === 'string' && params.owner_id.trim()) ||
-    'owner';
+
+  let allowedSources: readonly string[] | undefined;
+  if (remote) {
+    if (mode === 'write') {
+      const writeSrc = auth?.sourceId ?? ctx.sourceId;
+      allowedSources = writeSrc ? [writeSrc] : [];
+    } else if (auth?.allowedSources) {
+      allowedSources = [...auth.allowedSources];
+    } else {
+      const readSrc = auth?.sourceId ?? ctx.sourceId;
+      allowedSources = readSrc ? [readSrc] : [];
+    }
+  } else if (auth?.allowedSources) {
+    allowedSources = [...auth.allowedSources];
+  }
+
+  const ownerId = remote
+    ? (auth?.member?.id || 'owner')
+    : (auth?.member?.id || (typeof params.owner_id === 'string' && params.owner_id.trim()) || 'owner');
+
   const sourceId =
     (typeof params.source_id === 'string' && params.source_id.trim()) ||
+    auth?.sourceId ||
     ctx.sourceId ||
     'default';
+
   return {
     remote,
     ownerId,
@@ -67,7 +89,7 @@ const task_context: Operation = {
   name: 'task_context',
   mutating: false,
   idempotent: true,
-  outputRedaction: 'no_stored_text',
+  outputRedaction: 'retrieval',
   description:
     'Read-only lookup of the active cross-harness task, append-only owner corrections, pending action intents, and bounded Turn-1 continuity envelope (<= 2 KB).',
   params: {
@@ -83,7 +105,7 @@ const task_context: Operation = {
   annotations: { title: 'task_context', readOnlyHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     try {
-      const caller = callerContextFromOp(ctx, p);
+      const caller = callerContextFromOp(ctx, p, 'read');
       const res = await getTaskContext(ctx.engine, caller, {
         task_id: typeof p.task_id === 'string' ? p.task_id : undefined,
         source_id: typeof p.source_id === 'string' ? p.source_id : undefined,
@@ -102,7 +124,7 @@ const task_context: Operation = {
         summary: res.task.summary,
         constraints: res.task.constraints,
         corrections: res.corrections,
-        intents: res.intents,
+        intents: caller.remote ? res.intents.map(projectWorkerIntent) : res.intents,
         turn1_envelope: res.turn1_envelope,
       };
     } catch (err) {
@@ -137,7 +159,7 @@ const action_propose: Operation = {
   annotations: { title: 'action_propose', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     try {
-      const caller = callerContextFromOp(ctx, p);
+      const caller = callerContextFromOp(ctx, p, 'write');
       const { intent, idempotent_replay } = await proposeAction(ctx.engine, caller, {
         ...p,
         task_id: String(p.task_id ?? ''),

@@ -6,6 +6,7 @@
  *   <gbrainHome>/integrations/continuity/turn1-envelope.json
  */
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { renderContinuityTurn1Block } from '../core/continuity/envelope.ts';
@@ -62,17 +63,17 @@ export function clearContinuityTurn1Snapshot(gbrainHome: string): void {
   }
 }
 
-export function createTurn1SnapshotSyncer(gbrainHome: string | undefined): Turn1SnapshotSyncFn | undefined {
-  if (!gbrainHome) return undefined;
+export function createTurn1SnapshotSyncer(gbrainHome?: string): Turn1SnapshotSyncFn {
+  const home = (gbrainHome && gbrainHome.trim()) || (process.env.GBRAIN_HOME?.trim()) || join(homedir(), '.gbrain');
   return (snap) => {
     if (snap.active) {
-      writeContinuityTurn1Snapshot(gbrainHome, {
+      writeContinuityTurn1Snapshot(home, {
         ownerId: snap.ownerId,
         sourceId: snap.sourceId,
         envelope: snap.envelope,
       });
     } else {
-      clearContinuityTurn1Snapshot(gbrainHome);
+      clearContinuityTurn1Snapshot(home);
     }
   };
 }

@@ -1243,7 +1243,7 @@ async function dispatchResolvedCall(
     });
   };
 
-  const continuityBlocked = continuityWorkerRefusal(name, opts.remote);
+  const continuityBlocked = continuityWorkerRefusal(name, opts.remote, params);
   if (continuityBlocked) return continuityBlocked;
   // [c2] surface enforcement at the SHARED layer: hidden ops are uncallable on every transport.
   if (opts.allowedOps && !opts.allowedOps.has(name)) {

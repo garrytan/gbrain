@@ -138,6 +138,21 @@ export function buildContinuityTurn1Envelope(
   while (env.pending_intents.length > 0 && utf8Bytes(JSON.stringify(env)) > cap) {
     env.pending_intents.pop();
   }
+  if (env.latest_correction && utf8Bytes(JSON.stringify(env)) > cap) {
+    const c = env.latest_correction;
+    const listKeys = ['required_facts', 'forbidden_stale_facts', 'blocked_audiences', 'allowed_audiences'] as const;
+    for (const k of listKeys) {
+      c[k] = c[k].map((s) => truncateUtf8(s, 48));
+    }
+    for (const k of listKeys) {
+      while (c[k].length > 0 && utf8Bytes(JSON.stringify(env)) > cap) {
+        c[k].pop();
+      }
+    }
+    if (utf8Bytes(JSON.stringify(env)) > cap) {
+      env.latest_correction = null;
+    }
+  }
   return env;
 }
 
