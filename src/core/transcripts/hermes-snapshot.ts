@@ -37,7 +37,6 @@ export interface StatfsResult {
 export type StatfsFn = (path: string) => StatfsResult;
 
 export interface HermesSessionsSchema {
-  hasParentSessionId: boolean;
   parentSessionIdExpr: string;
 }
 
@@ -221,10 +220,8 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
         const columns = new Set(
           openDb.query<{ name: string }, []>('PRAGMA table_info(sessions)').all().map((c) => c.name),
         );
-        const hasParentSessionId = columns.has('parent_session_id');
         sessionsSchemaCache = {
-          hasParentSessionId,
-          parentSessionIdExpr: hasParentSessionId ? 'parent_session_id' : 'NULL AS parent_session_id',
+          parentSessionIdExpr: columns.has('parent_session_id') ? 'parent_session_id' : 'NULL AS parent_session_id',
         };
       }
       return sessionsSchemaCache;

@@ -798,14 +798,14 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       for (let carry = Math.max(0, d - 2); carry < d; carry++) {
         insMsg.run(sid, 'user', 'Unique turn ' + carry, baseTs + d * 100 + carry, 0, 'chain-uid-' + carry);
       }
-      // Also carry chain-0 into chain-65 to exercise multi-checkpoint chaining (chain-64 -> chain-32 -> chain-0)
+      // Also carry chain-0 into chain-65 to exercise deep Euler-tour ancestor interval lookup
       if (d === depth - 1) {
         insMsg.run(sid, 'user', 'Unique turn 0', baseTs + d * 100 + 25, 0, 'chain-uid-0');
       }
       insMsg.run(sid, 'user', 'Unique turn ' + d, baseTs + d * 100 + 50, 0, 'chain-uid-' + d);
     }
 
-    // 2-node cycle + 33-node tail: recordAncestorCheckpoint must NOT record any checkpoint for cycle descendants
+    // 2-node cycle + 33-node tail: cycle-broken Euler-tour forest handles deep cycle tails cleanly
     insSess.run('ct-cyc-a', 'cli', 'ct-cyc-b', baseTs + 90_000);
     insSess.run('ct-cyc-b', 'cli', 'ct-cyc-a', baseTs + 90_010);
     insMsg.run('ct-cyc-a', 'user', 'Cycle root turn', baseTs + 90_001, 0, 'ct-u-root');
@@ -862,7 +862,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       pool.close();
     }
 
-    // Legacy no-message_uid rotated chain past depth 32 exercises hasAncestorExactKey checkpoint lookup
+    // Legacy no-message_uid rotated chain past depth 32 exercises hasAncestorExactKey Euler-tour lookup
     const legPath = join(dir, 'legacy-deep-exact.db');
     const ldb = new Database(legPath);
     ldb.exec(`
@@ -881,7 +881,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       insLS.run('ld-' + d, 'cli', d === 0 ? null : 'ld-' + (d - 1), baseTs + d * 10);
       insLM.run('ld-' + d, 'user', 'Legacy turn ' + d, baseTs + d * 10 + 1);
       if (d === 34) {
-        // Exact clone of ld-0 turn carried past stride-32 checkpoint
+        // Exact clone of ld-0 turn carried across 34 rotated descendants
         insLM.run('ld-34', 'user', 'Legacy turn 0', baseTs + 1);
       }
     }
@@ -1415,5 +1415,141 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       p.slug.startsWith('conversations/hermes/2026-12-12/'),
     );
     expect(pagesAfterGrow.map((p) => p.body).join('\n')).toContain('Live follow-up reply.');
+  });
+
+  // ── (q) Trailing dated ScanOnlyTurns notice preserves dangling-label redaction when undated rows coexist ──
+  test('(q) trailing dated dropped notice stays bound to dated dangling label when undated rows exist', async () => {
+    const dbPath = join(dir, 'trailing-dated-notice-with-undated.db');
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        parent_session_id TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT,
+        message_uid TEXT, _compressed_summary INTEGER DEFAULT 0
+      );
+    `);
+    const t = Math.floor(Date.parse('2026-12-13T10:00:00.000Z') / 1000);
+    const trailingSecret = ['widget', 'trailing', '9911'].join('-');
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('tdn-1', 'cli', t);
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('tdn-2', 'cli', t + 100);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, display_kind, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    // Session 1: undated row + dated echo + dated dangling label + trailing dated dropped notice holding bare secret
+    ins.run('tdn-1', 'assistant', 'Earlier undated note.', null, null, 'tdn-u0');
+    ins.run('tdn-1', 'assistant', 'Echo: ' + trailingSecret, t + 2, null, 'tdn-a1');
+    ins.run('tdn-1', 'user', 'Staging password:', t + 3, null, 'tdn-u1');
+    ins.run('tdn-1', 'user', trailingSecret, t + 4, 'process_complete', 'tdn-n1');
+
+    // Session 2: undated benign bare value + dated turn + trailing dated dropped notice ending in a dangling label
+    ins.run('tdn-2', 'user', 'benign-undated-line', null, null, 'tdn2-u0');
+    ins.run('tdn-2', 'assistant', 'Dated response.', t + 102, null, 'tdn2-a1');
+    ins.run('tdn-2', 'user', 'Staging password:', t + 103, 'process_complete', 'tdn2-n1');
+    db.close();
+
+    // Both loadSession and direct drainHermes must redact the echoed secret and order undated before dated
+    for (const s1 of [
+      (await loadSession('hermes', 'tdn-1', [dbPath]))!.session,
+      (await drainHermes(dbPath, 'tdn-1')).sessions[0]!,
+    ]) {
+      expect(s1.messages[0]!.text).toBe('Earlier undated note.');
+      expect(s1.messages[0]!.timestamp).toBe('');
+      const redacted = redactSession(s1, { patterns: [] });
+      const combined = redacted.session.messages.map((m) => m.text).join('\n');
+      expect(combined).not.toContain(trailingSecret);
+      expect(combined).toContain('<REDACTED:');
+    }
+
+    // Trailing dated dangling-label notice must NOT bleed onto the undated message at index 0
+    for (const s2 of [
+      (await loadSession('hermes', 'tdn-2', [dbPath]))!.session,
+      (await drainHermes(dbPath, 'tdn-2')).sessions[0]!,
+    ]) {
+      const redacted = redactSession(s2, { patterns: [] });
+      expect(redacted.session.messages[0]!.text).toBe('benign-undated-line');
+    }
+  });
+
+  // ── (r) Nested compaction wrappers on _compressed_summary=1 reconcile without freezing archived days ──
+  test('(r) double-wrapped _compressed_summary=1 user rows emit legacy single-stripped IDs in filteredMessageIds so backfill does not freeze the day', async () => {
+    await resetPgliteState(engine);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+
+    const root = join(dir, 'nested-wrapper-reconcile');
+    mkdirSync(root, { recursive: true });
+    const dbPath = join(root, 'state.db');
+    const t = Math.floor(Date.parse('2026-12-14T10:00:00.000Z') / 1000);
+
+    const innerKept =
+      '[CONTEXT COMPACTION — REFERENCE ONLY]\nInner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nContinue the canary rollout.';
+    const doubleKept =
+      '[CONTEXT COMPACTION — REFERENCE ONLY]\nOuter summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n' +
+      innerKept;
+    const innerDropOnly = '[CONTEXT COMPACTION — REFERENCE ONLY]\nStandalone inner summary with no trailing text.';
+    const doubleDropOnly =
+      '[CONTEXT COMPACTION — REFERENCE ONLY]\nOuter summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n' +
+      innerDropOnly;
+
+    const db = createModernHermesDb(dbPath);
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('nw-1', 'cli', t);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    ins.run('nw-1', 'user', doubleDropOnly, t + 1, 1, 'nw-u1');
+    ins.run('nw-1', 'user', doubleKept, t + 2, 1, 'nw-u2');
+    ins.run('nw-1', 'assistant', 'Canary rollout proceeding.', t + 3, 0, 'nw-a1');
+    db.close();
+
+    // 1. Seed pre-fix archived day holding what origin/master emitted (single-stripped innerKept + innerDropOnly)
+    const preFix = conversation('hermes', 'nw-1', [
+      ['user', iso(t + 1), innerDropOnly],
+      ['user', iso(t + 2), innerKept],
+      ['assistant', iso(t + 3), 'Canary rollout proceeding.'],
+    ]);
+    const seeded = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [staticReader('hermes', [preFix])],
+      now: new Date('2026-12-14T10:30:00.000Z'),
+    });
+    expect(seeded.written).toBe(1);
+
+    // 2. Post-fix backfill reconciles cleanly (must NOT freeze as 'kept')
+    const reader = fileReader({ format: 'hermes', root, extension: '.db' });
+    const backfill = await runTranscriptArchive(engine, {
+      mode: 'backfill',
+      from: '2026-12-14',
+      to: '2026-12-14',
+      readers: [reader],
+      now: new Date('2026-12-14T10:40:00.000Z'),
+    });
+    expect(backfill.written).toBe(1);
+    expect(backfill.days[0]?.status).toBe('written');
+
+    const pageAfter = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/hermes/2026-12-14/'))!;
+    expect(pageAfter.body).toContain('Continue the canary rollout.');
+    expect(pageAfter.body).not.toContain('Standalone inner summary with no trailing text.');
+    expect(pageAfter.body).not.toContain('Inner summary.');
+
+    // 3. Subsequent live turn on the same day archives cleanly
+    const dbMore = new Database(dbPath);
+    dbMore
+      .prepare('INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('nw-1', 'user', 'Verify canary dashboards.', t + 60, 0, 'nw-u3');
+    dbMore.close();
+
+    const live = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [reader],
+      now: new Date('2026-12-14T10:50:00.000Z'),
+    });
+    expect(live.written).toBe(1);
+    const pageGrow = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/hermes/2026-12-14/'))!;
+    expect(pageGrow.body).toContain('Verify canary dashboards.');
   });
 });

@@ -283,7 +283,7 @@ function buildHermesSessionForest(rows: SessionRow[]): HermesSessionForest {
   const ordered: SessionRow[] = [];
   const effectiveParentById = new Map<string, string | null>();
 
-  for (const start of validRows) {
+  for (const start of byId.values()) {
     if (done.has(start.id)) continue;
     const walked: SessionRow[] = [];
     const walkedIdx = new Map<string, number>();
@@ -387,12 +387,17 @@ function getHermesSessionForest(
   return dedupCache.forest;
 }
 
-function buildTargetChainFromForest(forest: HermesSessionForest, targetSessionId: string): SessionRow[] {
+function buildTargetChainFromForest(
+  forest: HermesSessionForest,
+  targetSessionId: string,
+  parsedParents: ReadonlySet<string>,
+): SessionRow[] {
   const target = forest.byId.get(targetSessionId);
   if (!target) return [];
   const reversed: SessionRow[] = [];
   let cur: SessionRow | undefined = target;
   while (cur) {
+    if (cur.id !== targetSessionId && parsedParents.has(cur.id)) break;
     reversed.push(cur);
     const parentId: string | null = forest.effectiveParentById.get(cur.id) ?? null;
     cur = parentId ? forest.byId.get(parentId) : undefined;
@@ -446,9 +451,13 @@ function parseHermesSession(
   dedupCache: HermesSessionDedupCache,
   collectForCache: boolean,
 ): ParseHermesSessionResult {
-  const messages: TranscriptMessage[] = [];
+  const undatedMessages: TranscriptMessage[] = [];
+  const datedMessages: TranscriptMessage[] = [];
   const filteredMessageIds = new Set<string>();
-  const notices: { before: number; text: string }[] = [];
+  const undatedNotices: { before: number; text: string }[] = [];
+  const datedNotices: { before: number; text: string }[] = [];
+  const undatedClarifies: Array<{ toolCallId: string | null; question: string; index: number }> = [];
+  const datedClarifies: Array<{ toolCallId: string | null; question: string; index: number }> = [];
   const isolatedSummaries: string[] = [];
   const ownUidKeys = new Set<string>();
   const ownUndatedUidKeys = new Set<string>();
@@ -480,13 +489,15 @@ function parseHermesSession(
   const hasAncestorExactKey = (key: string): boolean =>
     hasAncestor && hasAncestorTin(dedupCache.exactKeyTins, key, nodeTin, nodeTout, forest.toutByTin);
 
-  let clarified = 0;
   let filteredSyntheticRows = 0;
   let dedupedCarriedRows = 0;
   let unexplainedEmptyRows = 0;
 
   for (const m of rows) {
     const ts = epochToIso(m.timestamp);
+    const isDated = ts.length > 0;
+    const bucketMessages = isDated ? datedMessages : undatedMessages;
+    const bucketNotices = isDated ? datedNotices : undatedNotices;
     const uid = normalizeMessageUid(m.message_uid);
     if (m.role === 'tool') {
       if (typeof m.content !== 'string') continue;
@@ -494,33 +505,32 @@ function parseHermesSession(
       if (answers.length === 0) continue;
       const serialized = JSON.stringify(answers);
       const clarifyUidKey = uid ? hermesDedupDigest('clarify', uid, serialized) : null;
-      const clarifyExactKey = ts && needExactKey ? hermesDedupDigest('clarify-exact', ts, serialized) : null;
+      const clarifyExactKey = isDated && needExactKey ? hermesDedupDigest('clarify-exact', ts, serialized) : null;
       const isDuplicateClarify =
-        (clarifyUidKey !== null && hasSeenUidKey(clarifyUidKey, Boolean(ts))) ||
+        (clarifyUidKey !== null && hasSeenUidKey(clarifyUidKey, isDated)) ||
         (clarifyExactKey !== null && hasAncestorExactKey(clarifyExactKey));
       if (isDuplicateClarify) {
         dedupedCarriedRows++;
         for (const answer of answers) {
           if (answer.question.trim()) {
-            notices.push({ before: messages.length, text: answer.question });
+            bucketNotices.push({ before: bucketMessages.length, text: answer.question });
             filteredMessageIds.add(archiveMessageId({ role: 'assistant', timestamp: ts, text: answer.question }));
           }
           if (answer.text) {
-            notices.push({ before: messages.length, text: answer.text });
+            bucketNotices.push({ before: bucketMessages.length, text: answer.text });
             filteredMessageIds.add(archiveMessageId({ role: 'user', timestamp: ts, text: answer.text }));
           }
         }
         continue;
       }
-      if (clarifyUidKey !== null) (ts ? ownUidKeys : ownUndatedUidKeys).add(clarifyUidKey);
+      if (clarifyUidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(clarifyUidKey);
       if (clarifyExactKey !== null && ownExactKeys) ownExactKeys.add(clarifyExactKey);
+      const bucketClarifies = isDated ? datedClarifies : undatedClarifies;
       for (const answer of answers) {
         // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
-        if (answer.question.trim()) messages.push({ role: 'assistant', timestamp: ts, text: answer.question });
-        raw['clarify_' + clarified + '_tool_call_id'] = m.tool_call_id;
-        raw['clarify_' + clarified + '_question'] = answer.question;
-        raw['clarify_' + clarified++ + '_message_index'] = messages.length;
-        messages.push({ role: 'user', timestamp: ts, text: answer.text });
+        if (answer.question.trim()) bucketMessages.push({ role: 'assistant', timestamp: ts, text: answer.question });
+        bucketClarifies.push({ toolCallId: m.tool_call_id, question: answer.question, index: bucketMessages.length });
+        bucketMessages.push({ role: 'user', timestamp: ts, text: answer.text });
       }
       continue;
     }
@@ -540,12 +550,18 @@ function parseHermesSession(
     }
 
     let afterCompaction: string;
+    let legacyStripped: string | null = null;
+    let legacyNormalized: string | null = null;
     if (compressedSummary) {
+      if (role === 'user') {
+        legacyStripped = stripHermesCompactionWrapper(text);
+        legacyNormalized = legacyStripped ? normalizeHermesUserBody(legacyStripped, row.source) : null;
+      }
       const split = role === 'user' ? splitHermesCompressedSummary(text) : { summaryPrefix: text, trailing: '' };
       afterCompaction = split.trailing;
       if (!afterCompaction) {
         filteredSyntheticRows++;
-        recordFilteredHermesMessage(filteredMessageIds, role, ts, text);
+        recordFilteredHermesMessage(filteredMessageIds, role, ts, text, legacyStripped, legacyNormalized);
         isolatedSummaries.push(isolateScanOnlySummary(text));
         continue;
       }
@@ -563,38 +579,51 @@ function parseHermesSession(
       const normalized = normalizeHermesUserBody(afterCompaction, row.source);
       if (!normalized || synthetic || isLegacyHermesNotice(afterCompaction, m.display_kind)) {
         filteredSyntheticRows++;
-        recordFilteredHermesMessage(filteredMessageIds, 'user', ts, text, afterCompaction);
-        if (normalized) notices.push({ before: messages.length, text: normalized });
+        recordFilteredHermesMessage(filteredMessageIds, 'user', ts, text, afterCompaction, legacyStripped, legacyNormalized);
+        if (normalized) bucketNotices.push({ before: bucketMessages.length, text: normalized });
         continue;
       }
       outText = normalized;
     }
 
     const uidKey = uid ? hermesDedupDigest(role, uid, outText) : null;
-    const exactKey = ts && needExactKey ? archiveMessageId({ role, timestamp: ts, text: outText }) : null;
+    const exactKey = isDated && needExactKey ? archiveMessageId({ role, timestamp: ts, text: outText }) : null;
     const isCarriedCopy =
-      (uidKey !== null && hasSeenUidKey(uidKey, Boolean(ts))) ||
+      (uidKey !== null && hasSeenUidKey(uidKey, isDated)) ||
       (exactKey !== null && hasAncestorExactKey(exactKey));
     if (isCarriedCopy) {
       dedupedCarriedRows++;
-      recordFilteredHermesMessage(filteredMessageIds, role, ts, text, afterCompaction, outText);
-      notices.push({ before: messages.length, text: outText });
+      recordFilteredHermesMessage(filteredMessageIds, role, ts, text, afterCompaction, outText, legacyStripped, legacyNormalized);
+      bucketNotices.push({ before: bucketMessages.length, text: outText });
       continue;
     }
 
-    if (outText !== text) {
-      filteredMessageIds.add(archiveMessageId({ role, timestamp: ts, text }));
-      if (afterCompaction && afterCompaction !== text && afterCompaction !== outText) {
-        filteredMessageIds.add(archiveMessageId({ role, timestamp: ts, text: afterCompaction }));
-      }
+    if (outText !== text || (legacyNormalized !== null && legacyNormalized !== outText)) {
+      recordFilteredHermesMessage(filteredMessageIds, role, ts, text, afterCompaction, legacyStripped, legacyNormalized);
     }
-    if (uidKey !== null) (ts ? ownUidKeys : ownUndatedUidKeys).add(uidKey);
+    if (uidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(uidKey);
     if (exactKey !== null && ownExactKeys) ownExactKeys.add(exactKey);
-    messages.push({ role, timestamp: ts, text: outText });
+    bucketMessages.push({ role, timestamp: ts, text: outText });
   }
 
-  for (const kept of messages) {
-    filteredMessageIds.delete(archiveMessageId(kept));
+  const messages = undatedMessages.length > 0 ? [...undatedMessages, ...datedMessages] : datedMessages;
+  let clarified = 0;
+  for (const entry of undatedClarifies) {
+    raw['clarify_' + clarified + '_tool_call_id'] = entry.toolCallId;
+    raw['clarify_' + clarified + '_question'] = entry.question;
+    raw['clarify_' + clarified++ + '_message_index'] = entry.index;
+  }
+  const datedOffset = undatedMessages.length;
+  for (const entry of datedClarifies) {
+    raw['clarify_' + clarified + '_tool_call_id'] = entry.toolCallId;
+    raw['clarify_' + clarified + '_question'] = entry.question;
+    raw['clarify_' + clarified++ + '_message_index'] = datedOffset + entry.index;
+  }
+
+  if (filteredMessageIds.size > 0) {
+    for (const kept of messages) {
+      filteredMessageIds.delete(archiveMessageId(kept));
+    }
   }
 
   let built: ParsedSession | null = null;
@@ -606,15 +635,20 @@ function parseHermesSession(
         title: row.title ?? row.display_name ?? undefined,
         cwd: row.cwd ?? undefined,
         model: row.model ?? undefined,
-        startedAt: epochToIso(row.started_at) || messages[0].timestamp || undefined,
+        startedAt: epochToIso(row.started_at) || datedMessages[0]?.timestamp || messages[0].timestamp || undefined,
         raw,
       },
       messages,
       ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
     };
-    if (notices.length || isolatedSummaries.length) {
+    if (undatedNotices.length || datedNotices.length || isolatedSummaries.length) {
       const turns: ScanOnlyTurns = new Map();
-      for (const { before, text } of notices) addScanOnlyTurn(turns, messages[before], text);
+      for (const { before, text } of undatedNotices) {
+        addScanOnlyTurn(turns, undatedMessages[before] ?? datedMessages[0], text);
+      }
+      for (const { before, text } of datedNotices) {
+        addScanOnlyTurn(turns, datedMessages[before], text);
+      }
       for (const text of isolatedSummaries) addScanOnlyTurn(turns, undefined, text);
       setScanOnlyTurns(built, turns);
     }
@@ -685,7 +719,7 @@ export const hermesAdapter: TranscriptAdapter = {
         const { parentSessionIdExpr } = handle.getSessionsSchema();
         forest = getHermesSessionForest(db, parentSessionIdExpr, dedupCache);
         orderedSessions = targetedMode
-          ? buildTargetChainFromForest(forest, opts.sessionId!)
+          ? buildTargetChainFromForest(forest, opts.sessionId!, dedupCache.parsedParents)
           : forest.ordered;
       } catch (err) {
         // Missing/renamed tables = host schema drift, not a crash.
