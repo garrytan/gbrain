@@ -435,7 +435,7 @@ describe('warm CLI socket path rejects extra positional arguments before socket 
       identity,
       execute: async () => {
         socketRequests++;
-        return { frame: { v: 1 as const, kind: 'ok' as const, result: {}, notices: [], output: [] }, settled: Promise.resolve() };
+        return { frame: { v: 1 as const, kind: 'result' as const, result: {}, meta: null, notices: [], output: [], source: null }, settled: Promise.resolve() };
       },
     });
     expect(binding).not.toBeNull();
