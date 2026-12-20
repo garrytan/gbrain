@@ -55,6 +55,70 @@ export function buildSnippetMarker(slug: string | undefined, droppedChars: numbe
  */
 const DATE_BRACKET_RE = /^(\[observed [^\]\n]*\])([^\n]*)\n/;
 
+export interface CappedDeliveredText {
+  text: string;
+  keep: number;
+  keptPrefix: string;
+  fullHeadLen: number;
+  keptHeadLen: number;
+  markerOmitted: boolean;
+}
+
+export function capDeliveredRowText(
+  chunkText: string,
+  cap: number,
+  hasDateHeader: boolean,
+  slug: string | undefined,
+  followUp: { op: string; args: Record<string, string> } | undefined,
+  autoPack?: { countTokens: (s: string) => number; sliceToTokens: (s: string, max: number) => string },
+): CappedDeliveredText | null {
+  const hdr = hasDateHeader ? DATE_BRACKET_RE.exec(chunkText) : null;
+  const fullHead = hdr ? hdr[0] : '';
+  const bareHead = hdr ? `${hdr[1]!}\n` : '';
+  let keptHead = hdr ? (fullHead.length <= Math.max(cap, 64) ? fullHead : bareHead) : '';
+  const fullBody = hdr ? chunkText.slice(fullHead.length) : chunkText;
+  if (fullBody.length <= cap && keptHead === fullHead) return null;
+  let keepBody = fullBody.length <= cap ? fullBody.length : safeSplitIndex(fullBody, atomicRedactionSplit(fullBody, cap, { keepLeading: true }));
+  if (keepBody >= fullBody.length && keptHead === fullHead) return null;
+  let keep = fullHead.length + keepBody;
+  let keptPrefix = keptHead + fullBody.slice(0, keepBody);
+  const droppedBody = fullBody.length - keepBody;
+  let text = droppedBody > 0 ? keptPrefix + buildSnippetMarker(slug, droppedBody, followUp) : keptPrefix;
+  let markerOmitted = false;
+  if (autoPack) {
+    const allowed = autoPack.countTokens(chunkText);
+    if (autoPack.countTokens(text) > allowed) {
+      const markerTok = autoPack.countTokens(buildSnippetMarker(slug, chunkText.length, followUp));
+      if (hdr) {
+        let useHead = keptHead;
+        let headTok = autoPack.countTokens(useHead);
+        if (headTok > allowed && useHead !== bareHead) { useHead = bareHead; headTok = autoPack.countTokens(useHead); }
+        const bodySrc = fullBody.slice(0, keepBody);
+        const remWithMarker = allowed - headTok - markerTok;
+        const remNoMarker = allowed - headTok;
+        if (remWithMarker >= 1) {
+          const trimmed = autoPack.sliceToTokens(bodySrc, remWithMarker);
+          keepBody = trimmed.length; keep = fullHead.length + keepBody; keptHead = useHead; keptPrefix = useHead + trimmed;
+          text = keptPrefix + buildSnippetMarker(slug, Math.max(1, fullBody.length - keepBody), followUp);
+        } else if (remNoMarker >= 0) {
+          const trimmed = remNoMarker > 0 ? autoPack.sliceToTokens(bodySrc, remNoMarker) : '';
+          keepBody = trimmed.length; keep = fullHead.length + keepBody; keptHead = useHead; keptPrefix = useHead + trimmed;
+          text = keptPrefix; markerOmitted = true;
+        } else {
+          keepBody = 0; keep = fullHead.length; keptHead = bareHead; keptPrefix = bareHead; text = bareHead; markerOmitted = true;
+        }
+      } else {
+        const withMarker = allowed - markerTok >= 1;
+        const body = autoPack.sliceToTokens(chunkText.slice(0, keep), withMarker ? allowed - markerTok : allowed);
+        keep = body.length; keptPrefix = body;
+        text = withMarker ? body + buildSnippetMarker(slug, Math.max(1, chunkText.length - keep), followUp) : body;
+        if (!withMarker) markerOmitted = true;
+      }
+    }
+  }
+  return { text, keep, keptPrefix, fullHeadLen: fullHead.length, keptHeadLen: keptHead.length, markerOmitted };
+}
+
 export function applySnippetCap<T extends { chunk_text?: unknown; slug?: unknown; chunk_id?: unknown; chunk_index?: unknown; follow_up?: { op: string; args: Record<string, string> } }>(
   results: T[],
   chars: number,
@@ -64,20 +128,39 @@ export function applySnippetCap<T extends { chunk_text?: unknown; slug?: unknown
   let anyTruncated = false;
   const out = results.map((r) => {
     const text = r.chunk_text;
-    if (typeof text !== 'string' || text.length <= chars) return r;
+    if (typeof text !== 'string') return r;
     const headMatch = hasDateHeader ? DATE_BRACKET_RE.exec(text) : null;
-    let keep = safeSplitIndex(text, atomicRedactionSplit(text, chars, { keepLeading: true }));
-    let prefix: string | null = null;
-    if (headMatch && keep < headMatch[0].length) {
-      if (headMatch[0].length <= Math.max(chars, 64)) keep = headMatch[0].length;
-      else { prefix = `${headMatch[1]!}\n`; keep = headMatch[0].length; }
+    if (headMatch) {
+      const fullHead = headMatch[0];
+      const keptHead = fullHead.length <= Math.max(chars, 64) ? fullHead : `${headMatch[1]!}\n`;
+      const body = text.slice(fullHead.length);
+      if (body.length <= chars) {
+        if (keptHead === fullHead) return r;
+        anyTruncated = true;
+        return { ...r, chunk_text: keptHead + body };
+      }
+      const keepBody = safeSplitIndex(body, atomicRedactionSplit(body, chars, { keepLeading: true }));
+      if (keepBody >= body.length) {
+        if (keptHead === fullHead) return r;
+        anyTruncated = true;
+        return { ...r, chunk_text: keptHead + body };
+      }
+      anyTruncated = true;
+      const slug = typeof r.slug === 'string' ? r.slug : undefined;
+      return {
+        ...r,
+        chunk_text: keptHead + body.slice(0, keepBody) + buildSnippetMarker(slug, Math.max(1, body.length - keepBody), r.follow_up,
+          typeof r.chunk_index === 'number' && r.chunk_index > 0 && typeof r.chunk_id === 'number' ? r.chunk_id : undefined),
+      };
     }
-    if (!prefix && keep >= text.length) return r;
+    if (text.length <= chars) return r;
+    const keep = safeSplitIndex(text, atomicRedactionSplit(text, chars, { keepLeading: true }));
+    if (keep >= text.length) return r;
     anyTruncated = true;
     const slug = typeof r.slug === 'string' ? r.slug : undefined;
     return {
       ...r,
-      chunk_text: (prefix ?? text.slice(0, keep)) + buildSnippetMarker(slug, Math.max(1, text.length - (prefix ? prefix.length : keep)), r.follow_up,
+      chunk_text: text.slice(0, keep) + buildSnippetMarker(slug, Math.max(1, text.length - keep), r.follow_up,
         typeof r.chunk_index === 'number' && r.chunk_index > 0 && typeof r.chunk_id === 'number' ? r.chunk_id : undefined),
     };
   });

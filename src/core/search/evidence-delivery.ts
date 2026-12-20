@@ -27,7 +27,7 @@ import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
-import { buildSnippetMarker } from './snippet-cap.ts';
+import { buildSnippetMarker, capDeliveredRowText } from './snippet-cap.ts';
 import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
 import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
@@ -41,7 +41,7 @@ import { longPageSizeStatement } from './long-page-sizes.ts';
 import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
-import { attachChunkDateHeaders, blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled } from './evidence-date.ts';
+import { attachChunkDateHeaders, blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled, recordAssembleDateMeta } from './evidence-date.ts';
 import { cutWholePages, resolvePageRankCut, type PageRankCut, type PageRankCutMeta } from './page-rank-cut.ts';
 import { evidenceTailTrimEnabled, trimEvidenceTail, type TailTrimMeta } from './evidence-tail-trim.ts';
 export { pagePlanHits } from './page-plan-hits.ts';
@@ -1557,37 +1557,22 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
   let any = false;
   const tokenizer = delivery.tokenizer;
   let markerOmitted = false;
+  const autoPack = delivery.auto_packing ? { countTokens: (s: string) => countEvidenceTokens(s, tokenizer), sliceToTokens: (s: string, m: number) => sliceToTokenCount(s, m, tokenizer) } : undefined;
   const out = results.map(r => {
-    if (typeof r.chunk_text !== 'string' || r.chunk_text.length <= cap || r.delivered?.reason === 'long_page') return r;
-    let keep = safeSplitIndex(r.chunk_text, atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true }));
-    const hdr = delivery.date_header === true ? /^(\[observed [^\]\n]*\])([^\n]*)\n/.exec(r.chunk_text) : null;
-    let hdrPrefix: string | null = null;
-    if (hdr && keep < hdr[0].length) {
-      if (hdr[0].length <= Math.max(cap, 64)) keep = hdr[0].length;
-      else { hdrPrefix = `${hdr[1]!}\n`; keep = hdr[0].length; }
-    }
-    if (!hdrPrefix && keep >= r.chunk_text.length) return r;
+    if (typeof r.chunk_text !== 'string' || r.delivered?.reason === 'long_page') return r;
+    const c = capDeliveredRowText(r.chunk_text, cap, delivery.date_header === true, r.slug, r.follow_up, autoPack);
+    if (!c) return r;
     any = true;
-    let text = (hdrPrefix ?? r.chunk_text.slice(0, keep)) + buildSnippetMarker(r.slug, Math.max(1, r.chunk_text.length - (hdrPrefix ? hdrPrefix.length : keep)), r.follow_up);
-    if (delivery.auto_packing) {
-      // Under the cap the marker is paid from the row's own allocation: a
-      // capped row never grows past what it held before the snippet cap.
-      const allowed = countEvidenceTokens(r.chunk_text, tokenizer);
-      if (countEvidenceTokens(text, tokenizer) > allowed) {
-        const markerTok = countEvidenceTokens(buildSnippetMarker(r.slug, r.chunk_text.length, r.follow_up), tokenizer);
-        const withMarker = allowed - markerTok >= 1;
-        const body = sliceToTokenCount(r.chunk_text.slice(0, keep), withMarker ? allowed - markerTok : allowed, tokenizer);
-        keep = body.length;
-        text = withMarker ? body + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up) : body;
-        if (!withMarker) markerOmitted = true;
-      }
-    }
+    if (c.markerOmitted) markerOmitted = true;
+    const { text, keep, keptPrefix, fullHeadLen, keptHeadLen } = c;
     if (!r.delivered) return { ...r, chunk_text: text };
-    const spans = r.delivered.match_spans.filter(s => s.start < keep).map(s => ({ ...s, end: Math.min(s.end, keep) }));
+    const headShift = keptHeadLen - fullHeadLen;
+    const spans = r.delivered.match_spans.filter(s => s.start < keep && s.end > fullHeadLen)
+      .map(s => ({ ...s, start: Math.max(keptHeadLen, s.start + headShift), end: Math.min(keptPrefix.length, Math.min(s.end, keep) + headShift) })).filter(s => s.end > s.start);
     const lost = r.delivered.match_spans.filter(s => s.start >= keep).map(s => s.chunk_id);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...lost.filter(id => !spans.some(s => s.chunk_id === id))])];
     const nextDelivered = { ...r.delivered, match_spans: spans, tokens: countEvidenceTokens(text, tokenizer), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
-    const adj = adjustClippedLineRange(r, r.chunk_text.slice(0, keep), spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
+    const adj = adjustClippedLineRange(r, keptPrefix, spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
     const { line_start: _ls, line_end: _le, ...baseRow } = r;
     return {
       ...baseRow,
@@ -1733,7 +1718,9 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
   if (!plan) {
     const d = await attachChunkDateHeaders(engine, await trusted(rows, false));
     const out = redactRetrievalOutput(neutralizeTranscriptRows(d.rows, d.dateHeader, own, remote), {});
-    return { results: fenceTranscriptRows(out.results, undefined, remote, own, d.dateHeader), delivery: null, unresolved };
+    const res: AssembleEvidenceOutput = { results: fenceTranscriptRows(out.results, undefined, remote, own, d.dateHeader), delivery: null, unresolved };
+    recordAssembleDateMeta(res, { dateHeader: d.dateHeader, unavailable: d.unavailable });
+    return res;
   }
   const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}) });
   const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results, d.delivery.date_header === true), d.delivery.date_header === true, own, remote), d.delivery);

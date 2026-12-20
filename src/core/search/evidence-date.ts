@@ -110,8 +110,8 @@ export async function loadPageDateHeaders(
   const rows = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown; import_filename: string | null }>(
     'SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [ids]);
   for (const r of rows) {
-    const fm = typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter;
-    const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: r.import_filename, timeZone });
+    const fm = parseFrontmatterObject(r.frontmatter);
+    const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm, filename: r.import_filename, timeZone });
     out.set(Number(r.id), pageDateHeader(formatBrainDay(observed, timeZone)));
   }
   return out;
@@ -166,8 +166,8 @@ export async function factObservationDates(
     `SELECT p.source_id, p.slug, p.frontmatter, p.import_filename FROM pages p
      JOIN unnest($1::text[], $2::text[]) AS w(source_id, slug) ON p.source_id = w.source_id AND p.slug = w.slug WHERE ${policy}`, params);
   const byKey = new Map(pages.map(p => {
-    const fm = typeof p.frontmatter === 'string' ? JSON.parse(p.frontmatter) : p.frontmatter;
-    const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: p.import_filename, timeZone }), timeZone);
+    const fm = parseFrontmatterObject(p.frontmatter);
+    const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm, filename: p.import_filename, timeZone }), timeZone);
     return [`${p.source_id}\u0000${p.slug}`, day] as const;
   }));
   for (const r of wanted) {
@@ -263,6 +263,27 @@ export async function attachChunkDateHeaders<T extends HeaderHit & { chunk_text?
     return { ...r, chunk_text: `${prefix}${r.chunk_text ?? ''}` };
   });
   return { rows: out, dateHeader: true, unavailable };
+}
+
+function parseFrontmatterObject(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+const ASSEMBLE_DATE_META = Symbol('gbrain.assembleDateMeta');
+
+export function recordAssembleDateMeta(out: object, meta: { dateHeader: boolean; unavailable: boolean }): void {
+  Object.defineProperty(out, ASSEMBLE_DATE_META, { value: meta, enumerable: false, configurable: true });
+}
+
+export function readAssembleDateMeta(out: object): { dateHeader: boolean; unavailable: boolean } | undefined {
+  return (out as Record<symbol, { dateHeader: boolean; unavailable: boolean } | undefined>)[ASSEMBLE_DATE_META];
 }
 
 /** Optional metadata keys for chunk-path date headers when deliverEvidence did not run. */

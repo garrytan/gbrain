@@ -879,7 +879,7 @@ describe('ops', () => {
 
   test('auto keeps the subagent snippet economy, the remote cap and its own budget key', async () => {
     const sub = await op('search').handler(ctxOf({ viaSubagent: true } as Partial<OperationContext>), { query: 'narwhal' }) as SearchResult[];
-    expect(sub.every(r => r.delivered === undefined && r.chunk_text.length <= 300 + 80)).toBe(true);
+    expect(sub.every(r => r.delivered === undefined && r.chunk_text.replace(/^\[observed [^\]]+\]\n/, '').length <= 300 + 80)).toBe(true);
     await op('search').handler(ctxOf({ remote: true }), { query: 'narwhal', token_budget: 90000 });
     expect(lastMeta!.delivery).toMatchObject({ applied_unit: 'auto', budget_tokens: 32000, budget_clamped: { requested: 90000, max: 32000 } });
     await engine.setConfig('search.return_budget_conversation', '40000');
@@ -964,7 +964,7 @@ describe('ops', () => {
     try {
       const subDefault = await op('search').handler(sub, { query: 'narwhal' }) as SearchResult[];
       expect(subDefault[0].delivered).toBeUndefined();
-      expect(subDefault[0].chunk_text.length).toBeLessThanOrEqual(300 + 80);
+      expect(subDefault[0].chunk_text.replace(/^\[observed [^\]]+\]\n/, '').length).toBeLessThanOrEqual(300 + 80);
       const human = await op('search').handler(ctxOf(), { query: 'narwhal' }) as SearchResult[];
       expect(human[0].delivered).toBeDefined();
     } finally {

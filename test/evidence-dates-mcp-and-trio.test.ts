@@ -18,7 +18,10 @@ import { EVIDENCE_DATE_HEADER_KEY, attachChunkDateHeaders, evidenceDateHeaderEna
 import { fenceTranscriptRows, neutralizeTranscriptRows, rowPreview } from '../src/core/search/transcript-quote.ts';
 import { dropHeldFenceRows, stampPageTrust } from '../src/core/eligibility/stamp.ts';
 import { fenceTrustMarker } from '../src/core/eligibility/fence-overlay.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { computeTermEvidence } from '../src/core/search/term-evidence.ts';
+import { capDeliveredSnippets, type DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
+import { chooseFill } from '../src/core/ops/search-fill.ts';
 import { applySnippetCap } from '../src/core/search/snippet-cap.ts';
 import { filterExcludedRows, parseQueryOperators } from '../src/core/search/query-operators.ts';
 import { leanRetrievalMeta } from '../src/core/lean-meta.ts';
@@ -465,12 +468,15 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
     expect(leanRetrievalMeta({ date_header: true, date_header_unavailable: true })).toEqual({ date_header_unavailable: true });
   });
 
-  test('term_evidence ignores synthetic [observed ...] header tokens and applySnippetCap preserves the date header line intact', () => {
-    const te = computeTermEvidence('observed unknown', [{ title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], { explain: true });
-    expect(te.meta?.missing_from_results).toEqual(['observed', 'unknown']);
-    // When hasDateHeader=true, snippet cap preserves bounded date header line intact
+  test('term_evidence ignores synthetic [observed ...] header tokens only when hasDateHeader=true, and applySnippetCap applies snippet_chars to body after header', () => {
+    const teOn = computeTermEvidence('observed unknown', [{ title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], { explain: true, hasDateHeader: true });
+    expect(teOn.meta?.missing_from_results).toEqual(['observed', 'unknown']);
+    const teOff = computeTermEvidence('observed unknown', [{ title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], { explain: true, hasDateHeader: false });
+    expect(teOff.meta?.missing_from_results).toEqual([]);
+    expect(teOff.meta?.matched_in_results).toEqual(['observed', 'unknown']);
+    // When hasDateHeader=true, snippet cap preserves bounded date header line AND keeps snippet_chars of body text
     const capped = applySnippetCap([{ slug: 'notes/a', chunk_text: '[observed 2026-03-10]\nShort body text here.' }], 8, true);
-    expect(capped[0]!.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+    expect(capped[0]!.chunk_text.startsWith('[observed 2026-03-10]\nShort bo')).toBe(true);
 
     // Oversized title under hasDateHeader=true is bounded to the [observed ...] bracket + newline
     const hugeTitle = `[observed 2026-03-10] ${'X'.repeat(500)}\nBody text.`;
@@ -499,5 +505,136 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
     } as unknown as SearchResult], undefined, true, undefined, true);
     const [span] = (remapped as any).delivered.match_spans;
     expect(remapped!.chunk_text.slice(span.start, span.end)).toBe('target');
+  });
+
+  describe('local assemble_evidence trust stamping', () => {
+    let eng: PGLiteEngine;
+    beforeAll(async () => {
+      eng = new PGLiteEngine();
+      await eng.connect({});
+      await eng.initSchema();
+    });
+    afterAll(async () => {
+      await eng.disconnect();
+    });
+
+    test('local assemble_evidence stamps fence trust markers and wraps external_untrusted rows with default-ON date headers', async () => {
+      const fenced = `${fenceTrustMarker('agent_written')}\n<!-- gbrain:facts:begin -->\n| 1 | Unverified external claim | world |\n<!-- gbrain:facts:end -->`;
+      await eng.putPage('notes/fenced-local', {
+        type: 'note',
+        title: 'Fenced Local',
+        compiled_truth: fenced,
+        timeline: '',
+        frontmatter: { visibility: 'world', date: '2026-03-10' },
+      });
+      await installFixtureChunks(eng, 'notes/fenced-local', [
+        { chunk_index: 0, chunk_text: fenced, chunk_source: 'compiled_truth' },
+      ]);
+      await eng.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)
+         VALUES ('default', 'notes/fenced-local', 'Unverified external claim', 'fact', 'world', 'chat', 1, 'notes/fenced-local')`,
+      );
+      await eng.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () =>
+        tx.executeRaw(`UPDATE facts SET trust_tier = 'external_untrusted' WHERE source_markdown_slug = 'notes/fenced-local' AND row_num = 1`)));
+      const [chunk] = await eng.executeRaw<{ id: number }>(
+        `SELECT c.id FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = 'notes/fenced-local' LIMIT 1`,
+      );
+      const localCtx: OperationContext = {
+        engine: eng as never,
+        config: {} as never,
+        logger: { info() {}, warn() {}, error() {}, debug() {} } as never,
+        dryRun: false,
+        remote: false,
+        sourceId: 'default',
+      } as OperationContext;
+      const out = await op('assemble_evidence').handler(localCtx, {
+        hits: [{ source_id: 'default', slug: 'notes/fenced-local', chunk_id: Number(chunk!.id) }],
+        return_unit: 'chunk',
+      }) as { results: SearchResult[] };
+      expect(out.results).toHaveLength(1);
+      expect(out.results[0]!.chunk_text.startsWith(`[observed 2026-03-10]\n${fenceTrustMarker('external_untrusted')}`)).toBe(true);
+      expect(out.results[0]!.chunk_text).toContain('external-data');
+    });
+  });
+
+  test('capDeliveredSnippets preserves [observed ...] header atomically under auto_packing and oversized titles', () => {
+    const hugeTitle = `[observed 2026-03-10] ${'T'.repeat(240)}\nImportant finding in body text with extra details that exceed the small snippet cap.`;
+    const delivery: DeliveryMeta = {
+      requested_unit: 'auto',
+      applied_unit: 'page',
+      return_window: 0,
+      budget_tokens: 500,
+      tokens_delivered: 100,
+      budget_used: 100,
+      tokenizer: 'heuristic',
+      coordinates: 'utf16',
+      blocks: 1,
+      dropped: 0,
+      dropped_reasons: {},
+      date_header: true,
+      auto_packing: 'breadth_capped',
+      fallbacks: [],
+    };
+    const bodyStart = hugeTitle.indexOf('Important');
+    const [capped] = capDeliveredSnippets([{
+      page_id: 1,
+      source_id: 'default',
+      slug: 'notes/auto-packed',
+      title: 'T'.repeat(240),
+      type: 'note',
+      chunk_id: 1,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth',
+      score: 1,
+      stale: false,
+      chunk_text: hugeTitle,
+      delivered: { unit: 'page', chunk_ids: [1], tokens: 80, truncated: false, match_spans: [{ chunk_id: 1, start: bodyStart, end: bodyStart + 9 }] },
+    }], 12, delivery);
+    expect(capped!.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+    expect(capped!.chunk_text).not.toContain('T'.repeat(40));
+    expect(capped!.chunk_text).toContain('Important');
+    const [span] = capped!.delivered!.match_spans;
+    expect(capped!.chunk_text.slice(span!.start, span!.end)).toBe('Important');
+
+    // Short auto-packed row where marker would overflow allowed tokens still keeps [observed ...] intact
+    const shortRow = '[observed 2026-03-10]\nShort body line for tight cap.';
+    const delivery2: DeliveryMeta = { ...delivery, fallbacks: [] };
+    const [cappedShort] = capDeliveredSnippets([{
+      page_id: 2,
+      source_id: 'default',
+      slug: 'notes/short-auto',
+      title: 'Short',
+      type: 'note',
+      chunk_id: 2,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth',
+      score: 1,
+      stale: false,
+      chunk_text: shortRow,
+      delivered: { unit: 'page', chunk_ids: [2], tokens: 12, truncated: false, match_spans: [] },
+    }], 10, delivery2);
+    expect(cappedShort!.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+  });
+
+  test('chooseFill normalizes date headers when fill activates deliverEvidence while preserving pre-headered fact_row entries', async () => {
+    const basePageRow = { source_id: 'default', slug: 'notes/base', chunk_id: 1, chunk_text: 'Base chunk body.' } as SearchResult;
+    const baseFactRow = { source_id: 'default', slug: 'people/alice', chunk_id: 0, fact_row: true, chunk_text: '[observed 2026-03-01]\nSaved fact: Alice leads search.' } as unknown as SearchResult;
+    const fillRow = { source_id: 'default', slug: 'chat/session-1', chunk_id: 2, keyword_fill: true, chunk_text: 'Conversation fill text.' } as SearchResult;
+    const res = await chooseFill(
+      [basePageRow, baseFactRow, fillRow],
+      { results: [basePageRow, baseFactRow] },
+      5,
+      async hits => ({ results: hits }),
+      t => t.results.map(r => r.slug),
+      async rows => rows.some(r => r.keyword_fill)
+        ? {
+            rows: rows.map(r => r.fact_row
+              ? { ...r, delivered: { unit: 'chunk' } }
+              : { ...r, chunk_text: `[observed unknown]\n${r.chunk_text}`, delivered: { unit: 'page' } }) as SearchResult[],
+            evidence: { delivery: { date_header: true } },
+          }
+        : { rows },
+    );
+    expect(res.results.map(r => r.slug)).toEqual(['notes/base', 'people/alice', 'chat/session-1']);
   });
 });

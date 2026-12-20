@@ -42,9 +42,14 @@ export async function chooseFill<T extends { results: SearchResult[] }, D extend
   // Delivery's own per-row record (delivered) is left out: it appears on every row once any row is expanded, and the row's text is compared.
   // When fill activated deliverEvidence with date headers while base stayed chunk-mode (pre-header), normalize leading date headers for comparison.
   const stripHdr = !(base as { evidence?: unknown }).evidence && (delivered as { evidence?: { delivery?: { date_header?: boolean } } }).evidence?.delivery?.date_header === true;
-  const text = (rows: SearchResult[], norm = false) => rows.map(({ delivered: _record, ...row }: SearchResult & { delivered?: unknown }) =>
-    norm && typeof row.chunk_text === 'string' ? { ...row, chunk_text: row.chunk_text.replace(LEADING_DATE_HEADER_RE, '') } : row);
-  return same(text(withoutFill(delivered.rows), stripHdr), text(base.rows)) ? { ...filled, delivered } : { ...reference, delivered: base };
+  const baseRows = base.rows;
+  const text = (rows: SearchResult[], norm = false) => rows.map(({ delivered: _record, ...row }: SearchResult & { delivered?: unknown }, idx) => {
+    if (!norm || typeof row.chunk_text !== 'string') return row;
+    const baseText = baseRows[idx]?.chunk_text;
+    if (typeof baseText === 'string' && LEADING_DATE_HEADER_RE.test(baseText)) return row;
+    return { ...row, chunk_text: row.chunk_text.replace(LEADING_DATE_HEADER_RE, '') };
+  });
+  return same(text(withoutFill(delivered.rows), stripHdr), text(baseRows)) ? { ...filled, delivered } : { ...reference, delivered: base };
 }
 
 /**

@@ -50,7 +50,7 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
-import { attachChunkDateHeaders, chunkDateHeaderMeta } from '../search/evidence-date.ts';
+import { attachChunkDateHeaders, chunkDateHeaderMeta, readAssembleDateMeta } from '../search/evidence-date.ts';
 import { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
@@ -150,19 +150,17 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     const visibleMeta = includeFullMeta(ctx, p) ? outMeta : leanRetrievalMeta(outMeta);
     if (hasRedactionMarker(finalRows) || hasRedactionMarker(visibleMeta)) { delete outMeta.operators; return finalRows; }
     if (!queryText) return finalRows;
-    const te = computeTermEvidence(redactQueryForDiagnostics(queryText), visible, { explain: p.explain === true });
+    const te = computeTermEvidence(redactQueryForDiagnostics(queryText), visible, { explain: p.explain === true, hasDateHeader });
     if (te.meta) outMeta.term_evidence = te.meta;
-    if (p.explain === true && te.perRowMissing) return finalRows.map((row, idx) => ({ ...row, missing_terms: te.perRowMissing![idx] ?? [] }));
-    return finalRows;
+    return p.explain === true && te.perRowMissing ? finalRows.map((row, idx) => ({ ...row, missing_terms: te.perRowMissing![idx] ?? [] })) : finalRows;
   };
   if (!evidence) {
     const output = redactRetrievalOutput(results, { ...meta, ...chunkDateHeaderMeta(chunkDateHeader), ...shown });
     const effectiveCap = resultChunkCap(p.snippet_chars, snippetCap);
-    const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS });
+    const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS, hasDateHeader });
     if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
     const visible = applySnippetCap(trimmed, effectiveCap, hasDateHeader);
-    const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings, hasDateHeader).map(factRowOutput), rows, lean);
-    return emit(output, attachTerms(visible, finalRows, output.meta));
+    return emit(output, attachTerms(visible, projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings, hasDateHeader).map(factRowOutput), rows, lean), output.meta));
   }
   const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
   const rawScoreOf = new WeakMap(output.results.map((r, i) => [r, rawScores[i] ?? r.score]));
@@ -1346,7 +1344,9 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: appliesRemoteReadPolicy(ctx.remote), ...scope, excludePrivate },
     });
-    return appliesRemoteReadPolicy(ctx.remote) ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
+    const chunkMeta = out.delivery ? null : readAssembleDateMeta(out);
+    if (chunkMeta?.unavailable) ctx.emitResponseMeta?.('retrieval', { date_header: true, date_header_unavailable: true });
+    return appliesRemoteReadPolicy(ctx.remote) ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust, undefined, false, out.delivery ? out.delivery.date_header === true : chunkMeta?.dateHeader === true) };
   },
 };
 

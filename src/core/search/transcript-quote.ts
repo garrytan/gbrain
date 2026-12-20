@@ -562,12 +562,18 @@ export async function quoteFacts<T extends { id: number; fact: string; source?: 
  * (put_page, whose content is a whole-markdown read an agent edited), a fence opening the text whose closing line the edit
  * replaced is removed too, so the page is not stored with its read's marker and its frontmatter inside the body.
  */
+const LEADING_OBSERVED_LINE_RE = /(?:^|\n)(\[observed [^\]\r\n]*\][^\r\n]*\r?\n)$/;
+
 export function unquoteTranscriptText(text: string, slug: string, unclosed = false): string {
   const marker = markerLine(slug);
   return unquoteMarked(text, from => {
     for (let i = text.indexOf(marker, from); i >= 0; i = text.indexOf(marker, i + 1)) {
       const eol = text.startsWith('\n', i + marker.length) ? 1 : text.startsWith('\r\n', i + marker.length) ? 2 : 0;
-      if (eol) return { i, length: marker.length + eol };
+      if (eol) {
+        const hdr = LEADING_OBSERVED_LINE_RE.exec(text.slice(from, i));
+        const hdrLen = hdr ? hdr[1]!.length : 0;
+        return { i: i - hdrLen, length: hdrLen + marker.length + eol };
+      }
     }
     return null;
   }, unclosed);
