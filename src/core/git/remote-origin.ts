@@ -381,12 +381,6 @@ export function unpushedCommitsTouchingSubtrees(
   }
   const revInput = `${[target, ...excludes.map(r => `^${r}`)].join('\n')}\n`;
   const touched: string[] = [];
-  // Net merge-base diff against resolvedBase catches merges that discard/revert remote brain edits (e.g. git merge -s ours).
-  if (resolvedBase) {
-    const netDiff = git(root, ['diff', '--name-only', '--no-renames', '-z', `${resolvedBase}...${target}`], { timeoutMs: 30_000, returnStopped: true });
-    if (netDiff.code !== 0) return { ok: false, reason: netDiff.stderr.trim() || 'git diff failed' };
-    for (const p of netDiff.stdout.split('\0')) if (p) touched.push(p);
-  }
   const commitsRes = git(root, ['rev-list', '--no-merges', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
   if (commitsRes.code !== 0) return { ok: false, reason: commitsRes.stderr.trim() || 'git rev-list failed' };
   if (commitsRes.stdout.trim()) {
@@ -397,29 +391,22 @@ export function unpushedCommitsTouchingSubtrees(
   const mergesRes = git(root, ['rev-list', '--merges', '--parents', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
   if (mergesRes.code !== 0) return { ok: false, reason: mergesRes.stderr.trim() || 'git rev-list --merges failed' };
   const mergeLines = mergesRes.stdout.split('\n').map(s => s.trim()).filter(Boolean);
-  if (mergeLines.length) {
-    const mergeShas = mergeLines.map(line => line.split(' ')[0]!);
-    const dt = git(root, ['diff-tree', '--stdin', '-c', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z'], { timeoutMs: 30_000, returnStopped: true, input: `${mergeShas.join('\n')}\n` });
-    if (dt.code !== 0) return { ok: false, reason: dt.stderr.trim() || 'git diff-tree -c failed' };
-    for (const p of dt.stdout.split('\0')) if (p) touched.push(p);
-    // Also diff each unpushed merge against any parent already reachable from an excluded remote ref (catches merge -s ours even when base later advanced).
-    // diff-guard-ok: bounded by unpushed local merge commits on the current branch
-    for (const line of mergeLines) {
-      const [sha, ...parents] = line.split(' ');
-      if (!sha) continue;
-      for (const parent of parents) {
-        let onRemote = false;
-        for (const ref of excludes) {
-          const anc = git(root, ['merge-base', '--is-ancestor', parent, ref], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
-          if (anc.code === 0) { onRemote = true; break; }
-          if (anc.code !== 1) return { ok: false, reason: anc.stderr.trim() || 'git merge-base failed' };
-        }
-        if (!onRemote) continue;
-        const pDiff = git(root, ['diff', '--name-only', '--no-renames', '-z', parent, sha], { timeoutMs: 30_000, returnStopped: true });
-        if (pDiff.code !== 0) return { ok: false, reason: pDiff.stderr.trim() || 'git diff merge parent failed' };
-        for (const p of pDiff.stdout.split('\0')) if (p) touched.push(p);
-      }
+  // Verify each unpushed 2-parent merge against git merge-tree(p1, p2) in O(|merges|) independent of |excludes|; fail closed on octopus or error.
+  for (const line of mergeLines) {
+    const [sha, ...parents] = line.split(' ');
+    if (!sha) continue;
+    if (parents.length !== 2) return { ok: false, reason: `unpushed merge ${sha.slice(0, 12)} has ${parents.length} parents` };
+    const mt = git(root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', parents[0]!, parents[1]!], { timeoutMs: 30_000, returnStopped: true });
+    if (mt.code !== 0 && mt.code !== 1) return { ok: false, reason: mt.stderr.trim() || 'git merge-tree failed' };
+    const parts = mt.stdout.split('\0');
+    const mergeTree = parts[0]?.trim() ?? '';
+    if (!/^[0-9a-f]{40,64}$/i.test(mergeTree)) return { ok: false, reason: 'git merge-tree returned invalid tree id' };
+    if (mt.code === 1) {
+      for (const p of parts.slice(1)) if (p) touched.push(p);
     }
+    const dt = git(root, ['diff-tree', '-r', '--no-renames', '--name-only', '-z', mergeTree, sha], { timeoutMs: 30_000, returnStopped: true });
+    if (dt.code !== 0) return { ok: false, reason: dt.stderr.trim() || 'git diff-tree merge-tree failed' };
+    for (const p of dt.stdout.split('\0')) if (p) touched.push(p);
   }
   return { ok: true, offending: overlappingProtectedPaths(root, touched, subtrees) };
 }

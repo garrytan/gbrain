@@ -12,7 +12,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalFilesystemPath, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
-import { pathOverlapsSubtree } from '../src/core/git/remote-origin.ts';
+import { commitAndPush } from '../src/core/git/commit-push.ts';
+import { pathOverlapsSubtree, unpushedCommitsTouchingSubtrees } from '../src/core/git/remote-origin.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -577,5 +578,146 @@ test('sibling commit-push refuses merge -s ours, missing/rewound remote bases, e
   const enclosingRes = await commitPush(dir, enclosingHome, '--path', enclosingSibling, '--', 'scripts/app.ts');
   expect(enclosingRes.exitCode).toBe(1);
   expect(JSON.parse(enclosingRes.stdout).code).toBe('checkout_not_a_source');
+}, 120_000);
+
+test('p2 merge-tree equivalence, publish secret-ordering, diverged remote, commitPathsOnly, and 100-ref performance', async () => {
+  const remote = join(dir, 'p2-edge-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  const canon = join(dir, 'p2-edge-canon');
+  execFileSync('git', ['clone', '-q', remote, canon], { stdio: 'ignore' });
+  git(canon, 'checkout', '-q', '-b', 'main');
+  mkdirSync(join(canon, 'brain', 'people'), { recursive: true });
+  mkdirSync(join(canon, 'scripts'), { recursive: true });
+  writeFileSync(join(canon, 'brain', 'people', 'alice-example.md'), 'v1\n');
+  writeFileSync(join(canon, 'scripts', 'app.ts'), 'export const v = 1;\n');
+  git(canon, 'add', '.');
+  git(canon, 'commit', '-qm', 'c1');
+  git(canon, 'push', '-q', 'origin', 'main');
+  const c1 = git(canon, 'rev-parse', 'HEAD');
+
+  const home = join(dir, 'p2-edge-home');
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008685', [{ local_path: join(canon, 'brain'), source_id: 'p2-sub' }]);
+  });
+
+  // 1. Rewound remote where disallowed brain commit holds a synthetic token refuses checkout_not_a_source BEFORE redactUnpushed rewrites HEAD.
+  const synthSecret = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+  writeFileSync(join(canon, 'brain', 'people', 'alice-example.md'), `token=${synthSecret}\n`);
+  git(canon, 'add', 'brain/people/alice-example.md');
+  git(canon, 'commit', '-qm', 'c2 brain with synthetic token');
+  git(canon, 'push', '-q', 'origin', 'main');
+  const c2 = git(canon, 'rev-parse', 'HEAD');
+
+  const secretSibling = join(dir, 'p2-edge-secret-sib');
+  execFileSync('git', ['clone', '-q', '--sparse', remote, secretSibling], { stdio: 'ignore' });
+  git(secretSibling, 'sparse-checkout', 'set', '--cone', 'scripts');
+  execFileSync('git', ['--git-dir', remote, 'update-ref', 'refs/heads/main', c1]);
+  writeFileSync(join(secretSibling, 'scripts', 'app.ts'), 'export const v = 2;\n');
+  const secretRes = await commitPush(dir, home, '--path', secretSibling, '--', 'scripts/app.ts');
+  expect(secretRes.exitCode).toBe(1);
+  expect(JSON.parse(secretRes.stdout).code).toBe('checkout_not_a_source');
+  expect(git(secretSibling, 'rev-parse', 'HEAD^')).toBe(c2);
+  expect(git(secretSibling, 'for-each-ref', 'refs/gbrain/backup')).toBe('');
+
+  // 2. Diverged remote (rewound + divergent canonical commit) refuses at publish() pre-integrate guard without merging or rewriting remote.
+  git(canon, 'reset', '--hard', '-q', c1);
+  writeFileSync(join(canon, 'brain', 'people', 'alice-example.md'), 'v2-divergent\n');
+  git(canon, 'add', 'brain/people/alice-example.md');
+  git(canon, 'commit', '-qm', 'c2-div');
+  git(canon, 'push', '-q', 'origin', 'main');
+  const c2Div = git(canon, 'rev-parse', 'HEAD');
+  const divRes = await runCli(['git', 'commit-push', '--json', '--push-only', '--path', secretSibling], { cwd: dir, home, env: identity });
+  expect(divRes.exitCode).toBe(1);
+  expect(JSON.parse(divRes.stdout).code).toBe('checkout_not_a_source');
+  expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(c2Div);
+
+  // 3. commitAndPush -> commitManagedPaths -> commitPathsOnly forwards assertAllowedPaths.
+  const managedSibling = join(dir, 'p2-edge-managed-paths');
+  execFileSync('git', ['clone', '-q', remote, managedSibling], { stdio: 'ignore' });
+  const managedHome = join(dir, 'p2-edge-managed-home');
+  writeFileSync(join(managedSibling, 'scripts', 'app.ts'), 'export const v = 3;\n');
+  withEnv({ GBRAIN_HOME: managedHome }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008686', [{ local_path: managedSibling, source_id: 'p2-managed' }]);
+    expect(() => commitAndPush({
+      repo: managedSibling,
+      cwd: managedSibling,
+      paths: ['scripts/app.ts'],
+      message: 'blocked test',
+      assertAllowedPaths: (paths) => { throw new Error(`guard-hit:${paths.join(',')}`); },
+    })).toThrow('guard-hit:scripts/app.ts');
+  });
+
+  // 4. Clean git merge --no-ff origin/main on sibling checkout is NOT falsely refused.
+  const noffSibling = join(dir, 'p2-edge-noff');
+  execFileSync('git', ['clone', '-q', remote, noffSibling], { stdio: 'ignore' });
+  git(noffSibling, 'reset', '--hard', '-q', c1);
+  git(noffSibling, 'fetch', '-q', 'origin', 'main');
+  git(noffSibling, 'merge', '-q', '--no-ff', '-m', 'clean no-ff merge', 'origin/main');
+  expect(unpushedCommitsTouchingSubtrees(noffSibling, 'HEAD', 'refs/remotes/origin/main', 'origin', ['brain'])).toEqual({ ok: true, offending: [] });
+
+  // 5. New-branch merge -s ours of a local commit descending from origin/main IS refused.
+  const nbSibling = join(dir, 'p2-edge-newbranch');
+  execFileSync('git', ['clone', '-q', remote, nbSibling], { stdio: 'ignore' });
+  git(nbSibling, 'checkout', '-q', '-b', 'on-c2');
+  writeFileSync(join(nbSibling, 'scripts', 'app.ts'), 'export const v = 10;\n');
+  git(nbSibling, 'add', 'scripts/app.ts');
+  git(nbSibling, 'commit', '-qm', 'local non-brain on c2');
+  git(nbSibling, 'checkout', '-q', '-b', 'new-branch', c1);
+  writeFileSync(join(nbSibling, 'scripts', 'other.ts'), 'export const o = 1;\n');
+  git(nbSibling, 'add', 'scripts/other.ts');
+  git(nbSibling, 'commit', '-qm', 'l1');
+  git(nbSibling, 'merge', '-q', '-s', 'ours', '-m', 'discard on-c2 brain', 'on-c2');
+  const nbCheck = unpushedCommitsTouchingSubtrees(nbSibling, 'HEAD', 'refs/remotes/origin/new-branch', 'origin', ['brain']);
+  expect(nbCheck.ok).toBe(true);
+  if (nbCheck.ok) expect(nbCheck.offending).toEqual(['brain/people/alice-example.md']);
+
+  // 6. Clean criss-cross merge & multi-remote-parent new-branch merge pass; criss-cross merge -s ours refuses.
+  const ccSibling = join(dir, 'p2-edge-crisscross');
+  execFileSync('git', ['clone', '-q', remote, ccSibling], { stdio: 'ignore' });
+  git(ccSibling, 'checkout', '-q', '-b', 'feat', c1);
+  writeFileSync(join(ccSibling, 'scripts', 'feat.ts'), 'export const f = 1;\n');
+  git(ccSibling, 'add', 'scripts/feat.ts');
+  git(ccSibling, 'commit', '-qm', 'l1 feat');
+  git(ccSibling, 'push', '-q', 'origin', 'feat');
+  // Clean multi-remote-parent merge pushed as a new branch feat-2.
+  git(ccSibling, 'merge', '-q', '-m', 'clean merge main into feat', 'origin/main');
+  expect(unpushedCommitsTouchingSubtrees(ccSibling, 'HEAD', 'refs/remotes/origin/feat-2', 'origin', ['brain'])).toEqual({ ok: true, offending: [] });
+  // Criss-cross: origin/main merges feat (M_rem), while ccSibling already has M_loc(L1, C2).
+  git(canon, 'fetch', '-q', 'origin', 'feat');
+  git(canon, 'merge', '-q', '-m', 'canon merge feat', 'origin/feat');
+  git(canon, 'push', '-q', 'origin', 'main');
+  git(ccSibling, 'fetch', '-q', 'origin', 'main');
+  expect(unpushedCommitsTouchingSubtrees(ccSibling, 'HEAD', 'refs/remotes/origin/main', 'origin', ['brain'])).toEqual({ ok: true, offending: [] });
+  // Criss-cross merge -s ours of local commit on C2 into L1 against M_rem MUST refuse.
+  git(ccSibling, 'checkout', '-q', '-b', 'on-c2-cc', c2Div);
+  writeFileSync(join(ccSibling, 'scripts', 'app.ts'), 'export const v = 20;\n');
+  git(ccSibling, 'add', 'scripts/app.ts');
+  git(ccSibling, 'commit', '-qm', 'local on c2-div');
+  git(ccSibling, 'checkout', '-q', '-b', 'bad-cc', 'origin/feat');
+  git(ccSibling, 'merge', '-q', '-s', 'ours', '-m', 'criss-cross discard brain', 'on-c2-cc');
+  const badCc = unpushedCommitsTouchingSubtrees(ccSibling, 'HEAD', 'refs/remotes/origin/main', 'origin', ['brain']);
+  expect(badCc.ok).toBe(true);
+  if (badCc.ok) expect(badCc.offending).toEqual(['brain/people/alice-example.md']);
+
+  // 7. Performance: 100 remote branches + 10 clean local merges pushed as new branch completes well under 2000ms.
+  const perfSibling = join(dir, 'p2-edge-perf');
+  execFileSync('git', ['clone', '-q', remote, perfSibling], { stdio: 'ignore' });
+  const headSha = git(perfSibling, 'rev-parse', 'HEAD');
+  const refUpdates = Array.from({ length: 100 }, (_, i) => `create refs/remotes/origin/branch-${i} ${headSha}`).join('\n') + '\n';
+  execFileSync('git', ['-C', perfSibling, 'update-ref', '--stdin'], { input: refUpdates, stdio: ['pipe', 'ignore', 'pipe'] });
+  git(perfSibling, 'checkout', '-q', '-b', 'perf-new');
+  for (let i = 0; i < 10; i++) {
+    git(perfSibling, 'checkout', '-q', '-b', `side-${i}`, 'perf-new');
+    writeFileSync(join(perfSibling, 'scripts', `side-${i}.ts`), `export const s = ${i};\n`);
+    git(perfSibling, 'add', `scripts/side-${i}.ts`);
+    git(perfSibling, 'commit', '-qm', `side ${i}`);
+    git(perfSibling, 'checkout', '-q', 'perf-new');
+    git(perfSibling, 'merge', '-q', '--no-ff', '-m', `merge side ${i}`, `side-${i}`);
+  }
+  const t0 = Date.now();
+  const perfRes = unpushedCommitsTouchingSubtrees(perfSibling, 'HEAD', 'refs/remotes/origin/perf-new', 'origin', ['brain']);
+  const elapsed = Date.now() - t0;
+  expect(perfRes).toEqual({ ok: true, offending: [] });
+  expect(elapsed).toBeLessThan(2000);
 }, 120_000);
 
