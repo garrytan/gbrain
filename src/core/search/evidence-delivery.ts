@@ -27,7 +27,7 @@ import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
-import { buildSnippetMarker } from './snippet-cap.ts';
+import { buildSnippetMarker, capDeliveredRowText } from './snippet-cap.ts';
 import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
 import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
@@ -41,7 +41,7 @@ import { longPageSizeStatement } from './long-page-sizes.ts';
 import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
-import { blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled } from './evidence-date.ts';
+import { attachChunkDateHeaders, blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled, readPrefetchedPageDateRows, recordAssembleDateMeta, recordPrefetchedPageDateRows, type PageDateRow } from './evidence-date.ts';
 import { cutWholePages, resolvePageRankCut, type PageRankCut, type PageRankCutMeta } from './page-rank-cut.ts';
 import { evidenceTailTrimEnabled, trimEvidenceTail, type TailTrimMeta } from './evidence-tail-trim.ts';
 export { pagePlanHits } from './page-plan-hits.ts';
@@ -412,10 +412,21 @@ export async function selectLongPages(engine: BrainEngine, plan: EvidencePlan | 
   const { unit, minChars } = plan.longPage;
   let sizes: Map<number, { chars: number; bytes: number }>;
   try {
-    const { text, params } = longPageSizeStatement(ids, scope, scope.detail !== 'low');
-    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number }>(text, params), LONG_PAGE_DEADLINE_MS);
+    const includeDateMeta = plan.dateHeader === true;
+    const { text, params } = longPageSizeStatement(ids, scope, scope.detail !== 'low', includeDateMeta);
+    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number; slug?: string; frontmatter?: unknown; import_filename?: string | null }>(text, params), LONG_PAGE_DEADLINE_MS);
     sizes = new Map(rows.map(r => [Number(r.id), { chars: Number(r.chars), bytes: Number(r.bytes) }]));
+    if (includeDateMeta) {
+      const dateRows = new Map<number, PageDateRow>();
+      for (const r of rows) {
+        if (typeof r.slug === 'string') {
+          dateRows.set(Number(r.id), { id: Number(r.id), slug: r.slug, frontmatter: r.frontmatter ?? null, import_filename: r.import_filename ?? null });
+        }
+      }
+      recordPrefetchedPageDateRows(plan, dateRows);
+    }
   } catch (e) {
+    recordPrefetchedPageDateRows(plan, new Map());
     return { plan: base, ...(base ? { longPages: { unit, minChars, pages: new Set(), kept: new Map(), deadlineAt, fallbacks: [e instanceof EvidenceTimeout ? 'long_page_deadline' : 'long_page_preflight_failed'] } } : {}) };
   }
   const pages = new Set<number>();
@@ -957,7 +968,8 @@ function floorOf(b: Block, tokenizer: 'cl100k' | 'heuristic'): { tokens: number;
 function wholeCost(b: Block, tokenizer: 'cl100k' | 'heuristic', omitTok: number): number {
   const selected = b.selected;
   b.selected = new Set(b.anchors[0]?.pieces ?? []);
-  const cost = floorOf(b, tokenizer).tokens + Number.MAX_SAFE_INTEGER - enrichBlock(b, Number.MAX_SAFE_INTEGER, tokenizer, omitTok);
+  const spent = Number.MAX_SAFE_INTEGER - enrichBlock(b, Number.MAX_SAFE_INTEGER, tokenizer, omitTok);
+  const cost = floorOf(b, tokenizer).tokens + spent;
   b.selected = selected;
   return cost;
 }
@@ -1293,7 +1305,7 @@ export async function deliverEvidence(
     return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks)).catch(() => null)] as const] : [];
   }));
   // C1 date headers: one line per block (passthrough rows included), paid for inside the budget like the title.
-  const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true }) : () => '';
+  const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true, prefetched: readPrefetchedPageDateRows(plan) }) : () => '';
 
   const planned: Block[] = [];
   for (const g of groups) {
@@ -1557,30 +1569,22 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
   let any = false;
   const tokenizer = delivery.tokenizer;
   let markerOmitted = false;
+  const autoPack = delivery.auto_packing ? { countTokens: (s: string) => countEvidenceTokens(s, tokenizer), sliceToTokens: (s: string, m: number) => sliceToTokenCount(s, m, tokenizer) } : undefined;
   const out = results.map(r => {
-    if (typeof r.chunk_text !== 'string' || r.chunk_text.length <= cap || r.delivered?.reason === 'long_page') return r;
-    let keep = safeSplitIndex(r.chunk_text, atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true })); if (keep >= r.chunk_text.length) return r;
+    if (typeof r.chunk_text !== 'string' || r.delivered?.reason === 'long_page') return r;
+    const c = capDeliveredRowText(r.chunk_text, cap, delivery.date_header === true, r.slug, r.follow_up, autoPack);
+    if (!c) return r;
     any = true;
-    let text = r.chunk_text.slice(0, keep) + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up);
-    if (delivery.auto_packing) {
-      // Under the cap the marker is paid from the row's own allocation: a
-      // capped row never grows past what it held before the snippet cap.
-      const allowed = countEvidenceTokens(r.chunk_text, tokenizer);
-      if (countEvidenceTokens(text, tokenizer) > allowed) {
-        const markerTok = countEvidenceTokens(buildSnippetMarker(r.slug, r.chunk_text.length, r.follow_up), tokenizer);
-        const withMarker = allowed - markerTok >= 1;
-        const body = sliceToTokenCount(r.chunk_text.slice(0, keep), withMarker ? allowed - markerTok : allowed, tokenizer);
-        keep = body.length;
-        text = withMarker ? body + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up) : body;
-        if (!withMarker) markerOmitted = true;
-      }
-    }
+    if (c.markerOmitted) markerOmitted = true;
+    const { text, keep, keptPrefix, fullHeadLen, keptHeadLen } = c;
     if (!r.delivered) return { ...r, chunk_text: text };
-    const spans = r.delivered.match_spans.filter(s => s.start < keep).map(s => ({ ...s, end: Math.min(s.end, keep) }));
+    const headShift = keptHeadLen - fullHeadLen;
+    const spans = r.delivered.match_spans.filter(s => s.start < keep && s.end > fullHeadLen)
+      .map(s => ({ ...s, start: Math.max(keptHeadLen, s.start + headShift), end: Math.min(keptPrefix.length, Math.min(s.end, keep) + headShift) })).filter(s => s.end > s.start);
     const lost = r.delivered.match_spans.filter(s => s.start >= keep).map(s => s.chunk_id);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...lost.filter(id => !spans.some(s => s.chunk_id === id))])];
     const nextDelivered = { ...r.delivered, match_spans: spans, tokens: countEvidenceTokens(text, tokenizer), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
-    const adj = adjustClippedLineRange(r, r.chunk_text.slice(0, keep), spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
+    const adj = adjustClippedLineRange(r, keptPrefix, spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
     const { line_start: _ls, line_end: _le, ...baseRow } = r;
     return {
       ...baseRow,
@@ -1722,13 +1726,16 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
   });
   const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope), own = await loadOperatorMeetings(engine, rows); // GST-4961
   // GST-687: a remote reader's rows carry their page trust before the fence and the budget read it (quoteLabel's tier arm).
-  const trusted = <R extends SearchResult>(results: R[]) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote)) : Promise.resolve(results));
+  const trusted = <R extends SearchResult>(results: R[], hasDateHeader = false) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote), hasDateHeader) : Promise.resolve(results));
   if (!plan) {
-    const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(rows), false, own), {});
-    return { results: fenceTranscriptRows(out.results, undefined, remote, own), delivery: null, unresolved };
+    const d = await attachChunkDateHeaders(engine, await trusted(rows, false));
+    const out = redactRetrievalOutput(neutralizeTranscriptRows(d.rows, d.dateHeader, own, remote), {});
+    const res: AssembleEvidenceOutput = { results: fenceTranscriptRows(out.results, undefined, remote, own, d.dateHeader), delivery: null, unresolved };
+    recordAssembleDateMeta(res, { dateHeader: d.dateHeader, unavailable: d.unavailable });
+    return res;
   }
   const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}) });
-  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true, own), d.delivery);
+  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results, d.delivery.date_header === true), d.delivery.date_header === true, own, remote), d.delivery);
   return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote, own), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote, own), delivery: out.meta, unresolved };
 }
 
