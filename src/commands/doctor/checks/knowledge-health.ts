@@ -692,7 +692,7 @@ async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine
               MIN(created_at) AS oldest
          FROM minion_jobs
         WHERE name = 'facts-absorb'
-          AND status = 'delayed'
+          AND status IN ('delayed', 'waiting', 'active')
           AND error_text LIKE 'deferred (writer_lock_unavailable):%'
           AND created_at < now() - INTERVAL '1 hour'
           ${sourceIds !== null ? "AND COALESCE(data->>'sourceId', 'default') = ANY($1::text[])" : ''}

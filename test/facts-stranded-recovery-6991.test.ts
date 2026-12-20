@@ -496,7 +496,7 @@ for (const backend of testBackends()) {
           }
           await markDead(jobSyncConflict.id, 'concurrent sync in progress');
 
-          // Control 6 (Outcome 1 attempts_started > attempts_made: 1 deferral + 1 fatal unlogged timeout):
+          // Control 6 (Outcome 1 attempts_started > attempts_made with non-regex error_text -> hits attemptsStarted guard directly):
           const jobStartedGap = await putAndDispatch(ctx, sourceId, 'meetings/attempts-started-gap', body('attempts-started-gap'));
           await engine.logIngest({
             source_id: sourceId,
@@ -506,8 +506,25 @@ for (const backend of testBackends()) {
             summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy once`,
           });
           await engine.executeRaw(
-            `UPDATE minion_jobs SET status='dead', attempts_made=1, attempts_started=2, error_text='timeout exceeded', finished_at=now(), updated_at=now() WHERE id=$1`,
+            `UPDATE minion_jobs SET status='dead', attempts_made=1, attempts_started=2, error_text='worker crashed unexpectedly', finished_at=now(), updated_at=now() WHERE id=$1`,
             [jobStartedGap.id],
+          );
+
+          // Control 6b (Life-2 claim_generation + stacktrace guard: 6 total deferral logs across Life 1+2,
+          // final attempt logged busy, but earlier Life-2 claim in stacktrace had timeout/provider crash OR claim_generation=7 > 6 logs):
+          const jobLife2Stack = await putAndDispatch(ctx, sourceId, 'meetings/life2-stacktrace', body('life2-stacktrace'));
+          for (let i = 0; i < 6; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/life2-stacktrace',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+            });
+          }
+          await engine.executeRaw(
+            `UPDATE minion_jobs SET status='dead', attempts_made=5, attempts_started=5, stacktrace='["timeout exceeded","busy"]'::jsonb, error_text='The canonical fact writer is busy; extraction has not started.', started_at=now(), finished_at=now(), updated_at=now() WHERE id=$1`,
+            [jobLife2Stack.id],
           );
 
           // Control 7 (unknown × dry_run & unknown × apply: mixed writer_lock_unavailable + sync_conflict detail codes):
@@ -581,7 +598,8 @@ for (const backend of testBackends()) {
           expect(byId.get(jobMixed.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'mixed_or_provider_attempt', action: 'skipped' });
           expect(byId.get(jobPartial.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
           expect(byId.get(jobExpired.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'evidence_expired', action: 'skipped' });
-          expect(byId.get(jobStartedGap.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
+          expect(byId.get(jobStartedGap.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', reason: 'unaccounted_attempts_ambiguous', action: 'skipped' });
+          expect(byId.get(jobLife2Stack.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', reason: 'contradictory_terminal_error', action: 'skipped' });
           expect(byId.get(jobUnknownCode.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unknown', reason: 'ambiguous_deferral_code', action: 'skipped' });
           expect(byId.get(jobCleared.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unknown', reason: 'operator_cleared', action: 'skipped' });
           expect(byId.get(jobWriter.id)).toMatchObject({ category: 'sync_collision', eligible: true, disposition: 'writer_lock_contention', action: 'would_requeue' });
@@ -612,7 +630,7 @@ for (const backend of testBackends()) {
           // Apply #1: ONLY provable isolated jobs (jobWriter, jobSyncConflict, jobNewRevDead; plus jobRevoked if authority check didn't skip it — check separately)
           const applied = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
           expect(applied.reconciled).toBe(true);
-          for (const deadId of [jobA.id, jobB.id, jobMixed.id, jobPartial.id, jobExpired.id, jobStartedGap.id, jobUnknownCode.id, jobCleared.id]) {
+          for (const deadId of [jobA.id, jobB.id, jobMixed.id, jobPartial.id, jobExpired.id, jobStartedGap.id, jobLife2Stack.id, jobUnknownCode.id, jobCleared.id]) {
             const [r] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [deadId]);
             expect(r?.status).toBe('dead');
           }
@@ -621,10 +639,7 @@ for (const backend of testBackends()) {
             expect(r?.status).toBe('waiting');
           }
 
-          // Control 11 (Life-2 unlogged timeout loop guard):
-          // jobWriter was requeued in Apply #1 (keeping created_at from Life 1 along with Life 1's 5 deferral logs).
-          // Now simulate Life 2 dying 10 minutes later from an unlogged timeout (started_at=T2, finished_at=T2+5m, 0 new logs).
-          // Apply #2 MUST fail closed to unknown/unaccounted_attempts and NEVER re-queue it!
+          // Control 11 (Life-2 unlogged crash guard — non-regex error_text proves terminalStartedMs guard fires directly!):
           await engine.executeRaw(
             `UPDATE minion_jobs
                 SET status = 'dead',
@@ -633,14 +648,31 @@ for (const backend of testBackends()) {
                     started_at = now() + interval '10 minutes',
                     finished_at = now() + interval '15 minutes',
                     updated_at = now() + interval '15 minutes',
-                    error_text = 'timeout exceeded'
+                    error_text = 'worker crashed unexpectedly'
               WHERE id = $1`,
             [jobWriter.id],
           );
           const appliedLife2 = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
           expect(appliedLife2.reconciled).toBe(true);
           const life2Item = appliedLife2.items.find(i => i.job_id === jobWriter.id);
-          expect(life2Item).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
+          expect(life2Item).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', reason: 'terminal_attempt_unlogged', action: 'skipped' });
+
+          // Control 11b (corrupted facts.absorb_retry.state fails closed and never requeues keyed dead jobs):
+          const { FACTS_ABSORB_RETRY_STATE_KEY } = await import('../src/core/facts/dead-absorb-retry.ts');
+          const prevRetryState = await engine.getConfig(FACTS_ABSORB_RETRY_STATE_KEY);
+          await engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, '{corrupt');
+          try {
+            const corruptRun = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+            expect(corruptRun.reconciled).toBe(true);
+            expect(corruptRun.actions.requeued).toBe(0);
+            expect(corruptRun.items.find(i => i.job_id === jobCleared.id)).toMatchObject({
+              category: 'unknown',
+              eligible: false,
+              reason: 'cleared_state_unreadable',
+            });
+          } finally {
+            if (prevRetryState !== null) await engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, prevRetryState);
+          }
           const [life2Row] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jobWriter.id]);
           expect(life2Row?.status).toBe('dead');
 

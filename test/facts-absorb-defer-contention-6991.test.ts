@@ -676,6 +676,18 @@ for (const backend of testBackends()) {
           argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'],
         });
 
+        // Even when promoted from delayed -> waiting (preserving error_text), doctor still warns!
+        await engine.executeRaw("UPDATE minion_jobs SET status='waiting', delay_until=NULL WHERE id=$1", [job.id]);
+        const [warnedWaiting] = await factsExtractionEntry.run({
+          engine,
+          sourceIds: [sourceId],
+          progress: { heartbeat() {} },
+        } as unknown as DoctorContext) as Check[];
+        expect(warnedWaiting.status).toBe('warn');
+        expect(warnedWaiting.details).toMatchObject({
+          persistent_writer_contention: [{ source_id: sourceId, deferred: 1 }],
+        });
+
         // Once the job completes, the warning clears cleanly (even while otherSourceId stays delayed).
         await engine.executeRaw("UPDATE minion_jobs SET status='completed', error_text=NULL, finished_at=now() WHERE id=$1", [job.id]);
         const [cleared] = await factsExtractionEntry.run({

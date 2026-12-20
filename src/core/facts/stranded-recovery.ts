@@ -5,28 +5,23 @@
  * Strictly read-only in `dryRun: true` mode (zero DB writes). In `dryRun: false`
  * mode, re-queues ONLY dead jobs positively and unambiguously proven from
  * structured DB state to have failed exclusively due to pre-admission writer
- * or sync contention (`write_deferred_unadmitted` for EVERY failed attempt in
- * an isolated same-slug execution window, with ZERO overlapping same-slug
- * `facts-absorb` jobs, ZERO non-deferral `facts:absorb` log entries, and ZERO
- * structured refusals), whose live page revision and write authority STILL
- * pass `readFactsBackstopJobPage`, and that have neither an already-completed
- * nor an in-flight sibling.
+ * or sync contention (`write_deferred_unadmitted` for EVERY claim across the
+ * job's lifetime in an isolated same-slug execution window, with ZERO
+ * overlapping same-slug `facts-absorb` jobs, ZERO non-deferral `facts:absorb`
+ * log entries, ZERO contradictory error/stacktrace records, ZERO operator clear
+ * tombstones, and ZERO structured refusals), whose live page revision and write
+ * authority STILL pass `readFactsBackstopJobPage`, and that have neither an
+ * already-completed nor an in-flight sibling.
  *
  * Fail-closed rule: because `ingest_log` correlates by `(source_id, slug)`
  * rather than `job_id`, any overlapping same-slug job, mixed/prior provider
- * evidence, unaccounted failed attempt, or expired `ingest_log` evidence stays
- * `unknown` (`eligible: false`) and is NEVER auto-retried.
- *
- * Every examined dead job lands in exactly one of 5 disjoint categories so
- * aggregate counts reconcile 100% with zero silent drops:
- *   - `sync_collision`
- *   - `stale_superseded`
- *   - `already_completed`
- *   - `in_flight`
- *   - `unknown`
+ * evidence, unaccounted claim, corrupted clear-state config, or expired
+ * `ingest_log` evidence stays `unknown` (`eligible: false`) and is NEVER
+ * auto-retried.
  */
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from '../minions/queue.ts';
+import { OperationError } from '../ops/contract.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { WRITE_DEFERRED_UNADMITTED } from './absorb-log.ts';
@@ -101,7 +96,9 @@ interface DeadJobRow {
   idempotency_key: string | null;
   attempts_made: number | string | null;
   attempts_started: number | string | null;
+  claim_generation: number | string | null;
   error_text: string | null;
+  stacktrace: unknown;
   data: Record<string, unknown> | null;
   result: Record<string, unknown> | null;
   created_at: string | Date;
@@ -137,6 +134,18 @@ interface JobWindow {
   endMs: number;
 }
 
+interface StrandedContext {
+  completedByRev: Set<string>;
+  latestCompletionBySlug: Map<string, number>;
+  inFlightByRev: Set<string>;
+  inFlightBySlug: Set<string>;
+  inFlightByPage: Set<string>;
+  windowsBySlug: Map<string, JobWindow[]>;
+  logsBySlug: Map<string, AbsorbLogRow[]>;
+  clearedKeys: Set<string>;
+  clearedStateUnreadable: boolean;
+}
+
 const LIVE_JOB_STATUSES = new Set(['waiting', 'active', 'delayed', 'paused', 'waiting-children']);
 const WINDOW_PAD_MS = 1_000;
 const USABLE_COMPLETION_SQL = `COALESCE(result->>'skipped', '') = ''
@@ -144,6 +153,7 @@ const USABLE_COMPLETION_SQL = `COALESCE(result->>'skipped', '') = ''
   AND COALESCE(result->>'job_outcome', '') NOT IN ('failed', 'refused')
   AND CASE WHEN jsonb_typeof(result->'refused') = 'array' THEN jsonb_array_length(result->'refused') = 0 ELSE true END
   AND CASE WHEN jsonb_typeof(result->'fence_refused') = 'number' THEN (result->>'fence_refused')::numeric = 0 ELSE true END`;
+const CONTRADICTORY_TERMINAL_ERROR_RE = /timeout exceeded|wall-clock timeout exceeded|\bstalled\b|\babort(?:ed)?\b|^\[facts-extract\]|facts_absorb_write_refused/i;
 
 function emptyDispositions(): Record<StrandedDisposition, number> {
   return {
@@ -189,6 +199,24 @@ function hasStructuredRefusal(result: Record<string, unknown> | null | undefined
   return typeof refusal?.code === 'string' && refusal.code.length > 0;
 }
 
+function isExpectedRetryRefusal(err: unknown): boolean {
+  if (err instanceof OperationError) return true;
+  return err instanceof Error && err.name === 'DelegationDeniedError';
+}
+
+function stacktraceEntries(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === 'string');
+  if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === 'string');
+    } catch {
+      return [raw];
+    }
+  }
+  return [];
+}
+
 function hasOverlappingSameSlugJob(
   windows: readonly JobWindow[] | undefined,
   jobId: number,
@@ -209,26 +237,28 @@ function hasOverlappingSameSlugJob(
   return false;
 }
 
-const CONTRADICTORY_TERMINAL_ERROR_RE = /timeout exceeded|wall-clock timeout exceeded|\bstalled\b|\babort(?:ed)?\b|^\[facts-extract\]|facts_absorb_write_refused/i;
-
-function readClearedRetryKeys(rawConfig: string | null | undefined): Set<string> {
+function readClearedRetryKeys(rawConfig: string | null | undefined): { cleared: Set<string>; unreadable: boolean } {
   const cleared = new Set<string>();
-  if (!rawConfig) return cleared;
+  if (!rawConfig || rawConfig.trim() === '') return { cleared, unreadable: false };
   try {
-    const parsed = JSON.parse(rawConfig) as Record<string, unknown> | null;
-    const entries = parsed && typeof parsed === 'object' && parsed.keys && typeof parsed.keys === 'object'
-      ? parsed.keys as Record<string, { cleared_at?: unknown } | null>
-      : parsed as Record<string, { cleared_at?: unknown } | null>;
-    if (!entries || typeof entries !== 'object') return cleared;
+    const parsed = JSON.parse(rawConfig) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { cleared, unreadable: true };
+    }
+    const obj = parsed as Record<string, unknown>;
+    const entries = obj.keys && typeof obj.keys === 'object' && !Array.isArray(obj.keys)
+      ? obj.keys as Record<string, { cleared_at?: unknown } | null>
+      : obj as Record<string, { cleared_at?: unknown } | null>;
     for (const [k, v] of Object.entries(entries)) {
       if (v && typeof v === 'object' && typeof v.cleared_at === 'string' && v.cleared_at.length > 0) {
         cleared.add(k);
       }
     }
+    return { cleared, unreadable: false };
   } catch {
-    // Malformed config JSON must not crash recovery inspection.
+    // Fail closed if facts.absorb_retry.state is corrupt so operator --clear tombstones are never bypassed.
+    return { cleared, unreadable: true };
   }
-  return cleared;
 }
 
 function classifyIsolatedAbsorbWindow(
@@ -237,8 +267,10 @@ function classifyIsolatedAbsorbWindow(
   endMs: number,
   attemptsMade: number,
   attemptsStarted: number,
+  claimGeneration: number,
   terminalStartedMs: number,
   errorText: string | null,
+  stacktrace: unknown,
 ): { category: 'sync_collision' | 'unknown'; disposition: StrandedDisposition; reason: string } {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
     return { category: 'unknown', disposition: 'evidence_expired', reason: 'invalid_job_window' };
@@ -255,9 +287,6 @@ function classifyIsolatedAbsorbWindow(
   if (inWindow.length === 0) {
     return { category: 'unknown', disposition: 'evidence_expired', reason: 'evidence_expired_or_missing' };
   }
-  // Fail closed if ANY row in the job's execution window is not write_deferred_unadmitted.
-  // Checking every row (not just the latest) ensures a prior paid/provider failure can never
-  // be masked by a later transient writer-busy attempt.
   let lastNonDeferral: string | null = null;
   for (const row of inWindow) {
     if (row.reason !== WRITE_DEFERRED_UNADMITTED) lastNonDeferral = row.reason;
@@ -265,19 +294,22 @@ function classifyIsolatedAbsorbWindow(
   if (lastNonDeferral !== null) {
     return { category: 'unknown', disposition: 'mixed_or_provider_attempt', reason: lastNonDeferral };
   }
-  if (errorText && CONTRADICTORY_TERMINAL_ERROR_RE.test(errorText)) {
+  // Check both final error_text and every historical stacktrace entry (preserved across retryJob).
+  if (
+    (errorText && CONTRADICTORY_TERMINAL_ERROR_RE.test(errorText))
+    || stacktraceEntries(stacktrace).some((entry) => CONTRADICTORY_TERMINAL_ERROR_RE.test(entry))
+  ) {
     return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'contradictory_terminal_error' };
   }
-  // Every started/failed claim recorded on the dead job must be accounted for by a structured
-  // write_deferred_unadmitted row (prevents unlogged paid/timeout/abort claims from being retried).
-  const expectedMin = Math.max(1, attemptsMade, attemptsStarted);
+  // Every claim across the job's entire lifetime (including prior lives preserved in claim_generation)
+  // must be accounted for by a structured write_deferred_unadmitted log row.
+  const expectedMin = Math.max(1, attemptsMade, attemptsStarted, claimGeneration);
   if (inWindow.length < expectedMin) {
     return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'unaccounted_attempts_ambiguous' };
   }
-  // Life-2 guard: MinionQueue.retryJob preserves created_at across retries while clearing
-  // started_at. When started_at is present on the dead row, require at least one deferral log
-  // inside the terminal attempt's own window [started_at - 1s, endMs + 1s] so stale Life-1
-  // logs can never re-classify a Life-2 unlogged timeout/crash as sync_collision.
+  if (claimGeneration > attemptsStarted && !Number.isFinite(terminalStartedMs)) {
+    return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'unlogged_prior_life_claim' };
+  }
   if (Number.isFinite(terminalStartedMs)) {
     const termLo = Math.min(terminalStartedMs, endMs) - WINDOW_PAD_MS;
     const termHi = Math.max(terminalStartedMs, endMs) + WINDOW_PAD_MS;
@@ -289,8 +321,8 @@ function classifyIsolatedAbsorbWindow(
       return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'terminal_attempt_unlogged' };
     }
   }
-  // Separate writer-lock contention vs sync conflict disposition where provable.
-  const detailCodes = new Set(inWindow.map((r) => (r.detail_code ?? '').trim()).filter(Boolean));
+  // Do NOT filter empty detail codes: a blank/malformed deferral row must fail closed.
+  const detailCodes = new Set(inWindow.map((r) => (r.detail_code ?? '').trim()));
   if (detailCodes.size === 1 && detailCodes.has('writer_lock_unavailable')) {
     return {
       category: 'sync_collision',
@@ -308,51 +340,7 @@ function classifyIsolatedAbsorbWindow(
   return { category: 'unknown', disposition: 'unknown', reason: 'ambiguous_deferral_code' };
 }
 
-export async function recoverStrandedFactsAbsorb(
-  engine: BrainEngine,
-  opts: StrandedRecoveryOptions,
-): Promise<StrandedRecoveryReport> {
-  const sourceFilter = opts.sourceId && opts.sourceId !== '*' && opts.sourceId !== ALL_SOURCES ? opts.sourceId : null;
-  const deadRows = await engine.executeRaw<DeadJobRow>(
-    `SELECT id, idempotency_key, attempts_made, attempts_started, error_text, data, result, created_at, started_at, finished_at, updated_at
-       FROM minion_jobs
-      WHERE name = 'facts-absorb'
-        AND status = 'dead'
-        ${sourceFilter ? "AND COALESCE(data->>'sourceId', 'default') = $1" : ''}
-      ORDER BY id ASC`,
-    sourceFilter ? [sourceFilter] : undefined,
-  );
-
-  const counts = {
-    total_examined: deadRows.length,
-    sync_collision: 0,
-    stale_superseded: 0,
-    already_completed: 0,
-    in_flight: 0,
-    unknown: 0,
-  };
-  const dispositions = emptyDispositions();
-  const actions = {
-    requeued: 0,
-    would_requeue: 0,
-    skipped: 0,
-    changed_since_plan: 0,
-  };
-  const items: StrandedJobItem[] = [];
-
-  if (deadRows.length === 0) {
-    return {
-      schema_version: 1,
-      mode: opts.dryRun ? 'dry_run' : 'apply',
-      source_id: sourceFilter,
-      counts,
-      dispositions,
-      actions,
-      reconciled: true,
-      items,
-    };
-  }
-
+async function loadStrandedContext(engine: BrainEngine, deadRows: readonly DeadJobRow[]): Promise<StrandedContext> {
   const deadSources = new Set<string>();
   const deadSlugs = new Set<string>();
   const deadPageIds = new Set<string>();
@@ -363,13 +351,10 @@ export async function recoverStrandedFactsAbsorb(
     if (typeof data.slug === 'string' && data.slug) deadSlugs.add(data.slug);
     if (typeof data.page_id === 'number' && Number.isSafeInteger(data.page_id)) deadPageIds.add(String(data.page_id));
   }
-
   const sourceList = [...deadSources];
   const slugList = [...deadSlugs];
   const pageIdList = [...deadPageIds];
 
-  // Fetch all facts-absorb jobs touching the dead targets (every status) so we detect
-  // both usable completions / live siblings AND any overlapping same-slug execution window.
   const siblingRows = slugList.length > 0 || pageIdList.length > 0
     ? await engine.executeRaw<SiblingJobRow>(
         `SELECT id,
@@ -404,11 +389,7 @@ export async function recoverStrandedFactsAbsorb(
       const key = slugKey(s.source_id, s.slug);
       let arr = windowsBySlug.get(key);
       if (!arr) { arr = []; windowsBySlug.set(key, arr); }
-      arr.push({
-        id: sid,
-        startMs: toMs(s.created_at),
-        endMs: toMs(s.finished_at ?? s.updated_at),
-      });
+      arr.push({ id: sid, startMs: toMs(s.created_at), endMs: toMs(s.finished_at ?? s.updated_at) });
     }
     if (s.usable_completed) {
       if (pageId !== null && s.revision) completedByRev.add(revKey(s.source_id, pageId, s.revision));
@@ -451,111 +432,171 @@ export async function recoverStrandedFactsAbsorb(
     arr.push(row);
   }
 
-  const clearedKeys = readClearedRetryKeys(await engine.getConfig(FACTS_ABSORB_RETRY_STATE_KEY));
+  const clearedState = readClearedRetryKeys(await engine.getConfig(FACTS_ABSORB_RETRY_STATE_KEY));
+  return {
+    completedByRev,
+    latestCompletionBySlug,
+    inFlightByRev,
+    inFlightBySlug,
+    inFlightByPage,
+    windowsBySlug,
+    logsBySlug,
+    clearedKeys: clearedState.cleared,
+    clearedStateUnreadable: clearedState.unreadable,
+  };
+}
+
+async function classifyDeadJob(
+  engine: BrainEngine,
+  row: DeadJobRow,
+  ctx: StrandedContext,
+  plannedTargets: ReadonlySet<string>,
+): Promise<{
+  jobId: number;
+  sourceId: string;
+  slug: string | null;
+  pageId: number | null;
+  revision: string | null;
+  data: Record<string, unknown>;
+  category: StrandedCategory;
+  disposition: StrandedDisposition;
+  reason: string;
+}> {
+  const jobId = Number(row.id);
+  const attemptsMade = Number(row.attempts_made ?? 0);
+  const attemptsStarted = Number(row.attempts_started ?? 0);
+  const claimGeneration = Number(row.claim_generation ?? 0);
+  const data = row.data && typeof row.data === 'object' ? row.data : {};
+  const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
+  const slug = typeof data.slug === 'string' && data.slug ? data.slug : null;
+  const pageId = typeof data.page_id === 'number' && Number.isSafeInteger(data.page_id) ? data.page_id : null;
+  const revision = typeof data.revision === 'string' && data.revision ? data.revision : null;
+  const createdMs = toMs(row.created_at);
+  const startedMs = toMs(row.started_at);
+  const endedMs = toMs(row.finished_at ?? row.updated_at);
+  const base = { jobId, sourceId, slug, pageId, revision, data };
+
+  if (!slug) return { ...base, category: 'unknown', disposition: 'unknown', reason: 'missing_slug' };
+
+  const sKey = slugKey(sourceId, slug);
+  const tKey = targetKey(sourceId, slug, pageId, revision);
+  const rKey = pageId !== null && revision !== null ? revKey(sourceId, pageId, revision) : null;
+
+  if (rKey && ctx.completedByRev.has(rKey)) {
+    return { ...base, category: 'already_completed', disposition: 'completed', reason: 'same_revision_completed' };
+  }
+  if (rKey && (ctx.inFlightByRev.has(rKey) || plannedTargets.has(tKey))) {
+    return {
+      ...base,
+      category: 'in_flight',
+      disposition: 'in_flight',
+      reason: plannedTargets.has(tKey) ? 'duplicate_dead_target_already_planned' : 'same_revision_in_flight',
+    };
+  }
+
+  let pageCheck: Awaited<ReturnType<typeof readFactsBackstopJobPage>> | { error: true };
+  try {
+    pageCheck = await readFactsBackstopJobPage(engine, data);
+  } catch {
+    pageCheck = { error: true };
+  }
+  if ('error' in pageCheck) return { ...base, category: 'unknown', disposition: 'unknown', reason: 'revision_check_error' };
+  if ('skipped' in pageCheck) return { ...base, category: 'stale_superseded', disposition: 'stale', reason: pageCheck.skipped ?? 'stale_superseded' };
+  if (revision === null && (ctx.latestCompletionBySlug.get(sKey) ?? -Infinity) >= createdMs) {
+    return { ...base, category: 'already_completed', disposition: 'completed', reason: 'later_completion_exists' };
+  }
+  if (ctx.inFlightBySlug.has(sKey) || (pageId !== null && ctx.inFlightByPage.has(pageKey(sourceId, pageId))) || plannedTargets.has(tKey)) {
+    return {
+      ...base,
+      category: 'in_flight',
+      disposition: 'in_flight',
+      reason: plannedTargets.has(tKey) ? 'duplicate_dead_target_already_planned' : 'sibling_job_in_flight',
+    };
+  }
+  if (row.idempotency_key && ctx.clearedStateUnreadable) {
+    return { ...base, category: 'unknown', disposition: 'unknown', reason: 'cleared_state_unreadable' };
+  }
+  if (row.idempotency_key && ctx.clearedKeys.has(row.idempotency_key)) {
+    return { ...base, category: 'unknown', disposition: 'unknown', reason: 'operator_cleared' };
+  }
+  if (hasStructuredRefusal(row.result)) {
+    return {
+      ...base,
+      category: 'unknown',
+      disposition: 'structured_refusal',
+      reason: `write_refused:${String((row.result?.refusal as { code?: unknown } | undefined)?.code ?? 'refused')}`,
+    };
+  }
+  if (hasOverlappingSameSlugJob(ctx.windowsBySlug.get(sKey), jobId, createdMs, endedMs)) {
+    return { ...base, category: 'unknown', disposition: 'ambiguous_overlap', reason: 'overlapping_same_slug_job_ambiguous' };
+  }
+
+  const classified = classifyIsolatedAbsorbWindow(
+    ctx.logsBySlug.get(sKey),
+    createdMs,
+    endedMs,
+    attemptsMade,
+    attemptsStarted,
+    claimGeneration,
+    startedMs,
+    row.error_text,
+    row.stacktrace,
+  );
+  return { ...base, ...classified };
+}
+
+export async function recoverStrandedFactsAbsorb(
+  engine: BrainEngine,
+  opts: StrandedRecoveryOptions,
+): Promise<StrandedRecoveryReport> {
+  const sourceFilter = opts.sourceId && opts.sourceId !== '*' && opts.sourceId !== ALL_SOURCES ? opts.sourceId : null;
+  const deadRows = await engine.executeRaw<DeadJobRow>(
+    `SELECT id, idempotency_key, attempts_made, attempts_started, claim_generation, error_text, stacktrace, data, result, created_at, started_at, finished_at, updated_at
+       FROM minion_jobs
+      WHERE name = 'facts-absorb'
+        AND status = 'dead'
+        ${sourceFilter ? "AND COALESCE(data->>'sourceId', 'default') = $1" : ''}
+      ORDER BY id ASC`,
+    sourceFilter ? [sourceFilter] : undefined,
+  );
+
+  const counts = {
+    total_examined: deadRows.length,
+    sync_collision: 0,
+    stale_superseded: 0,
+    already_completed: 0,
+    in_flight: 0,
+    unknown: 0,
+  };
+  const dispositions = emptyDispositions();
+  const actions = { requeued: 0, would_requeue: 0, skipped: 0, changed_since_plan: 0 };
+  const items: StrandedJobItem[] = [];
+
+  if (deadRows.length === 0) {
+    return { schema_version: 1, mode: opts.dryRun ? 'dry_run' : 'apply', source_id: sourceFilter, counts, dispositions, actions, reconciled: true, items };
+  }
+
+  const ctx = await loadStrandedContext(engine, deadRows);
   const plannedTargets = new Set<string>();
   const queue = opts.dryRun ? null : new MinionQueue(engine);
 
   for (const row of deadRows) {
-    const jobId = Number(row.id);
-    const attemptsMade = Number(row.attempts_made ?? 0);
-    const attemptsStarted = Number(row.attempts_started ?? 0);
-    const data = row.data && typeof row.data === 'object' ? row.data : {};
-    const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
-    const slug = typeof data.slug === 'string' && data.slug ? data.slug : null;
-    const pageId = typeof data.page_id === 'number' && Number.isSafeInteger(data.page_id) ? data.page_id : null;
-    const revision = typeof data.revision === 'string' && data.revision ? data.revision : null;
-    const createdMs = toMs(row.created_at);
-    const startedMs = toMs(row.started_at);
-    const endedMs = toMs(row.finished_at ?? row.updated_at);
-
-    let category: StrandedCategory;
-    let disposition: StrandedDisposition;
-    let reason: string;
-
-    if (!slug) {
-      category = 'unknown';
-      disposition = 'unknown';
-      reason = 'missing_slug';
-    } else {
-      const sKey = slugKey(sourceId, slug);
-      const tKey = targetKey(sourceId, slug, pageId, revision);
-      const rKey = pageId !== null && revision !== null ? revKey(sourceId, pageId, revision) : null;
-
-      if (rKey && completedByRev.has(rKey)) {
-        category = 'already_completed';
-        disposition = 'completed';
-        reason = 'same_revision_completed';
-      } else if (rKey && (inFlightByRev.has(rKey) || plannedTargets.has(tKey))) {
-        category = 'in_flight';
-        disposition = 'in_flight';
-        reason = plannedTargets.has(tKey) ? 'duplicate_dead_target_already_planned' : 'same_revision_in_flight';
-      } else {
-        let pageCheck: Awaited<ReturnType<typeof readFactsBackstopJobPage>> | { error: true };
-        try {
-          pageCheck = await readFactsBackstopJobPage(engine, data);
-        } catch {
-          pageCheck = { error: true };
-        }
-        if ('error' in pageCheck) {
-          category = 'unknown';
-          disposition = 'unknown';
-          reason = 'revision_check_error';
-        } else if ('skipped' in pageCheck) {
-          category = 'stale_superseded';
-          disposition = 'stale';
-          reason = pageCheck.skipped ?? 'stale_superseded';
-        } else if (revision === null && (latestCompletionBySlug.get(sKey) ?? -Infinity) >= createdMs) {
-          category = 'already_completed';
-          disposition = 'completed';
-          reason = 'later_completion_exists';
-        } else if (inFlightBySlug.has(sKey) || (pageId !== null && inFlightByPage.has(pageKey(sourceId, pageId))) || plannedTargets.has(tKey)) {
-          category = 'in_flight';
-          disposition = 'in_flight';
-          reason = plannedTargets.has(tKey) ? 'duplicate_dead_target_already_planned' : 'sibling_job_in_flight';
-        } else if (row.idempotency_key && clearedKeys.has(row.idempotency_key)) {
-          category = 'unknown';
-          disposition = 'unknown';
-          reason = 'operator_cleared';
-        } else if (hasStructuredRefusal(row.result)) {
-          category = 'unknown';
-          disposition = 'structured_refusal';
-          reason = `write_refused:${String((row.result?.refusal as { code?: unknown } | undefined)?.code ?? 'refused')}`;
-        } else if (hasOverlappingSameSlugJob(windowsBySlug.get(sKey), jobId, createdMs, endedMs)) {
-          category = 'unknown';
-          disposition = 'ambiguous_overlap';
-          reason = 'overlapping_same_slug_job_ambiguous';
-        } else {
-          const classified = classifyIsolatedAbsorbWindow(
-            logsBySlug.get(sKey),
-            createdMs,
-            endedMs,
-            attemptsMade,
-            attemptsStarted,
-            startedMs,
-            row.error_text,
-          );
-          category = classified.category;
-          disposition = classified.disposition;
-          reason = classified.reason;
-        }
-      }
-    }
-
-    counts[category]++;
-    dispositions[disposition]++;
+    const info = await classifyDeadJob(engine, row, ctx, plannedTargets);
+    counts[info.category]++;
+    dispositions[info.disposition]++;
     let action: StrandedAction = 'skipped';
+    let reason = info.reason;
 
-    if (category === 'sync_collision' && slug) {
-      const tKey = targetKey(sourceId, slug, pageId, revision);
+    if (info.category === 'sync_collision' && info.slug) {
+      const tKey = targetKey(info.sourceId, info.slug, info.pageId, info.revision);
       if (opts.dryRun) {
         plannedTargets.add(tKey);
         action = 'would_requeue';
         actions.would_requeue++;
       } else {
-        // Re-verify live page revision/authority immediately before CAS requeue (TOCTOU guard).
         let recheck: Awaited<ReturnType<typeof readFactsBackstopJobPage>> | { error: true };
         try {
-          recheck = await readFactsBackstopJobPage(engine, data);
+          recheck = await readFactsBackstopJobPage(engine, info.data);
         } catch {
           recheck = { error: true };
         }
@@ -564,11 +605,9 @@ export async function recoverStrandedFactsAbsorb(
           reason = 'skipped' in recheck ? `changed_since_plan:${recheck.skipped ?? 'stale_superseded'}` : 'changed_since_plan:revision_check_error';
           actions.changed_since_plan++;
         } else {
-          // Record tKey before/regardless of CAS outcome so a concurrent status change never
-          // allows a second duplicate dead row for the same target to be requeued in this pass.
           plannedTargets.add(tKey);
           try {
-            const retried = await queue!.retryJob(jobId);
+            const retried = await queue!.retryJob(info.jobId);
             if (retried) {
               action = 'requeued';
               actions.requeued++;
@@ -577,7 +616,8 @@ export async function recoverStrandedFactsAbsorb(
               reason = 'changed_since_plan:status_changed';
               actions.changed_since_plan++;
             }
-          } catch {
+          } catch (err) {
+            if (!isExpectedRetryRefusal(err)) throw err;
             action = 'changed_since_plan';
             reason = 'changed_since_plan:retry_refused';
             actions.changed_since_plan++;
@@ -589,32 +629,23 @@ export async function recoverStrandedFactsAbsorb(
     }
 
     items.push({
-      job_id: jobId,
+      job_id: info.jobId,
       idempotency_key: row.idempotency_key,
-      source_id: sourceId,
-      slug,
-      page_id: pageId,
-      revision,
-      category,
-      disposition,
-      eligible: category === 'sync_collision',
+      source_id: info.sourceId,
+      slug: info.slug,
+      page_id: info.pageId,
+      revision: info.revision,
+      category: info.category,
+      disposition: info.disposition,
+      eligible: info.category === 'sync_collision',
       reason,
       action,
     });
   }
 
-  const categorySum =
-    counts.sync_collision +
-    counts.stale_superseded +
-    counts.already_completed +
-    counts.in_flight +
-    counts.unknown;
+  const categorySum = counts.sync_collision + counts.stale_superseded + counts.already_completed + counts.in_flight + counts.unknown;
   const dispositionSum = Object.values(dispositions).reduce((acc, n) => acc + n, 0);
-  const actionSum =
-    actions.requeued +
-    actions.would_requeue +
-    actions.skipped +
-    actions.changed_since_plan;
+  const actionSum = actions.requeued + actions.would_requeue + actions.skipped + actions.changed_since_plan;
 
   return {
     schema_version: 1,
