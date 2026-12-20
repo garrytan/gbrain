@@ -241,7 +241,9 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     signal?.throwIfAborted();
     const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     const companionFile = await strike(slug, snapshot);
+    const lockOnly = !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug);
     companions.push({ slug, pageId: snapshot?.page.id ?? null, observedRevision: snapshot?.revision ?? null,
+      ...(lockOnly ? { lockOnly: true } : {}),
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
