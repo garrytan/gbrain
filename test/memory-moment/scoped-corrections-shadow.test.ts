@@ -749,5 +749,86 @@ for (const backend of testBackends()) {
         }
       });
     }, 60_000);
+
+    test('correct_explain enumerates scoped rules when filters are omitted while turn-time resolve stays fail-closed', async () => {
+      const sourceId = nextSource();
+      await seedPersonalSource(sourceId);
+      const tempHome = mkdtempSync(join(tmpdir(), 'gbrain-explain-enum-'));
+      const ownerRoom = 'room-alpha';
+      const otherRoom = 'room-beta';
+      await withEnv({ GBRAIN_HOME: tempHome }, async () => {
+        try {
+          const capAlpha = await captureScopedCorrection(engine, {
+            source_id: sourceId,
+            claim: 'Always send alpha weekly notes as a draft first.',
+            disposition: 'draft_only',
+            project_id: 'project-alpha',
+            entity_slug: 'people/alice-example',
+            room_key: ownerRoom,
+            provenance: '2026-12-20 · owner DM',
+            owner_confirmed: true,
+            remote: false,
+          });
+          const capBeta = await captureScopedCorrection(engine, {
+            source_id: sourceId,
+            claim: 'Never send beta launch mail without approval.',
+            disposition: 'draft_only',
+            project_id: 'project-beta',
+            entity_slug: 'people/bob-example',
+            provenance: '2026-12-20 · owner DM',
+            owner_confirmed: true,
+            remote: false,
+          });
+          expect(capAlpha.status).toBe('created');
+          expect(capBeta.status).toBe('created');
+
+          const localCtx: OperationContext = {
+            engine,
+            config: {} as GBrainConfig,
+            logger: { info: () => {}, warn: () => {}, error: () => {} },
+            sourceId,
+            dryRun: false,
+            remote: false,
+          };
+
+          const allExplain = await runCorrectExplain(localCtx, { source_id: sourceId });
+          expect(allExplain.active_rule_count).toBe(2);
+          expect(allExplain.active_rules.map((r) => r.fact_id).sort((a, b) => a - b)).toEqual(
+            [capAlpha.fact_id!, capBeta.fact_id!].sort((a, b) => a - b),
+          );
+
+          const byEntity = await runCorrectExplain(localCtx, {
+            source_id: sourceId,
+            entity_slug: 'people/alice-example',
+          });
+          expect(byEntity.active_rule_count).toBe(1);
+          expect(byEntity.active_rules[0]!.fact_id).toBe(capAlpha.fact_id!);
+
+          const byProject = await runCorrectExplain(localCtx, {
+            source_id: sourceId,
+            project_id: 'project-beta',
+          });
+          expect(byProject.active_rule_count).toBe(1);
+          expect(byProject.active_rules[0]!.fact_id).toBe(capBeta.fact_id!);
+
+          const byRoom = await runCorrectExplain(localCtx, {
+            source_id: sourceId,
+            room_key: otherRoom,
+          });
+          expect(byRoom.active_rule_count).toBe(1);
+          expect(byRoom.active_rules[0]!.fact_id).toBe(capBeta.fact_id!);
+
+          const turnResolve = await resolveOwnerDirectRules(engine, {
+            source_id: sourceId,
+            session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+          });
+          expect(turnResolve.active_rule_count).toBe(0);
+          expect(turnResolve.internal_diagnostic).toBe('no_active_scoped_rules');
+          expect(Buffer.compare(Buffer.from(JSON.stringify(turnResolve.wire), 'utf8'), SILENT_WIRE_BYTES)).toBe(0);
+        } finally {
+          rmSync(tempHome, { recursive: true, force: true });
+        }
+      });
+    }, 60_000);
   });
 }

@@ -529,6 +529,7 @@ export async function runCorrectExplain(
       brain_audience: 'personal',
       ...(typeof params.room_key === 'string' && params.room_key.trim() ? { room_key: params.room_key.trim() } : {}),
     },
+    diagnostic_wildcard_omitted_filters: true,
     ...(typeof params.room_key === 'string' && params.room_key.trim() ? { room_key: params.room_key.trim() } : {}),
     ...(typeof params.project_id === 'string' && params.project_id.trim() ? { project_id: params.project_id.trim() } : {}),
     ...(typeof params.entity_slug === 'string' && params.entity_slug.trim() ? { entity_slug: params.entity_slug.trim() } : {}),

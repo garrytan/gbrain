@@ -152,6 +152,8 @@ export interface ResolveOwnerDirectRulesInput {
   project_id?: string | null;
   entity_slug?: string | null;
   action_class?: string | null;
+  /** Local-only diagnostic enumeration: omitted scope filters stay unrestricted instead of fail-closed null. Never set on turn-time paths. */
+  diagnostic_wildcard_omitted_filters?: boolean;
   now?: string | Date;
   signal?: AbortSignal;
 }
@@ -1274,12 +1276,13 @@ export async function resolveOwnerDirectRules(
     if (rowAudience !== 'owner_direct' && rowAudience !== 'project_shared' && rowAudience !== 'world') {
       return false;
     }
+    const wildcardOmitted = input.diagnostic_wildcard_omitted_filters === true;
     const rowRoom = normalizeRoomKey(parsed.scope.room_key);
-    if (rowRoom !== null && rowRoom !== targetRoom) return false;
+    if (rowRoom !== null && (!wildcardOmitted || targetRoom !== null) && rowRoom !== targetRoom) return false;
     const rowProject = normalizeOptionalToken(parsed.scope.project_id);
-    if (rowProject !== null && rowProject !== queryProject) return false;
+    if (rowProject !== null && (!wildcardOmitted || queryProject !== null) && rowProject !== queryProject) return false;
     const rowEntity = normalizeOptionalToken(parsed.scope.entity_slug);
-    if (rowEntity !== null && rowEntity !== queryEntity) return false;
+    if (rowEntity !== null && (!wildcardOmitted || queryEntity !== null) && rowEntity !== queryEntity) return false;
     const rowAction = normalizeScopeIdentifier(parsed.scope.action_class) ?? '*';
     if (rowAction !== '*' && queryAction !== null && rowAction !== queryAction) return false;
     return true;
