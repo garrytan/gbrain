@@ -62,16 +62,6 @@ export interface AssembleTurnParams {
   messages: AssembleAgentMessage[];
   effectiveMessages: AssembleAgentMessage[];
   hasCurrentPrompt: boolean;
-  /** Optional non-blocking shadow observer (receives classified room scope; never mutates assembled output). */
-  observeShadow?: (ctx: {
-    sessionId: string;
-    sessionKey?: string;
-    turnId?: string;
-    prompt: string;
-    ownerBrainAllowed: boolean;
-    scopeReason: string;
-    project?: string | null;
-  }) => void | Promise<void>;
   includesCurrentPrompt?: boolean;
   currentPrompt?: string;
   tokenBudget?: number;
@@ -722,26 +712,6 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       policy: params.sessionScopePolicy,
     });
     if (!factoryScope.ownerBrainAllowed) scope = factoryScope;
-  }
-
-  if (params.observeShadow) {
-    try {
-      const shadowPrompt = resolveCurrentPromptText(params) ?? '';
-      const maybePromise = params.observeShadow({
-        sessionId: params.sessionId,
-        sessionKey: effectiveSessionKey,
-        turnId: params.turnId,
-        prompt: shadowPrompt,
-        ownerBrainAllowed: scope.ownerBrainAllowed,
-        scopeReason: scope.reason,
-        project: params.boundedMemory?.project ?? null,
-      });
-      if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
-        // silent-read-ok: non-blocking shadow observer telemetry never mutates or gates turn assembly
-        (maybePromise as Promise<void>).catch(() => { /* silent-read-ok: shadow telemetry */ });
-      }
-    } catch { // silent-read-ok: non-blocking shadow observer telemetry never mutates or gates turn assembly
-    }
   }
 
   if (!scope.ownerBrainAllowed) {

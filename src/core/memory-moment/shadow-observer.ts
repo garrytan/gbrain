@@ -19,8 +19,8 @@ import {
   type SessionScopePolicy,
 } from '../context/session-scope.ts';
 import {
-  readHeartbeatTail,
-  writeHeartbeat,
+  readCorrectionShadowTail,
+  writeCorrectionShadowTelemetry,
   type HookHeartbeatEntry,
 } from '../context/hook-heartbeat.ts';
 import {
@@ -36,7 +36,10 @@ import {
 
 export const CORRECTION_SHADOW_EVENT = 'correction_shadow';
 const DEFAULT_SHADOW_BUDGET_MS = 40;
+const DEFAULT_REMOTE_SHADOW_BUDGET_MS = 250;
+const MAX_SHADOW_BUDGET_MS = 1000;
 const SHADOW_MODE_TIMEOUT_MS = 20;
+const REMOTE_SHADOW_MODE_TIMEOUT_MS = 150;
 
 export type ShadowReasonCode =
   | 'shadow_would_inject'
@@ -72,6 +75,9 @@ export interface ShadowObserveInput {
   unauthorized?: boolean;
   ownerBrainAllowed?: boolean;
   sessionScopePolicy?: SessionScopePolicy;
+  preResolvedMode?: CorrectionMode;
+  isRemoteEngine?: boolean;
+  signal?: AbortSignal;
   budgetMs?: number;
   now?: string | Date;
   heartbeatWriter?: (entry: HookHeartbeatEntry) => Promise<void>;
@@ -180,14 +186,15 @@ export function deriveShadowSessionContext(input: DeriveShadowSessionInput): Sco
       ...(input.room_key ? { room_key: input.room_key } : {}),
     };
   }
-  if (typeof input.sessionKey === 'string' && input.sessionKey.trim().length > 0) {
+  const trimmedKey = typeof input.sessionKey === 'string' ? input.sessionKey.trim() : '';
+  if (trimmedKey.length > 0 || input.sessionScopePolicy !== undefined) {
     const classified = classifySessionOwnerScope({
-      sessionKey: input.sessionKey.trim(),
+      sessionKey: trimmedKey || undefined,
       sessionId: input.sessionId,
       policy: input.sessionScopePolicy,
     });
     if (!classified.ownerBrainAllowed) {
-      const lower = input.sessionKey.trim().toLowerCase();
+      const lower = trimmedKey.toLowerCase();
       const roomType: ScopedSessionContext['room_type'] = lower.includes(':channel:')
         ? 'openclaw_channel'
         : lower.includes(':group:')
@@ -195,7 +202,8 @@ export function deriveShadowSessionContext(input: DeriveShadowSessionInput): Sco
           : 'different_room';
       return {
         room_type: roomType,
-        session_key: input.sessionKey.trim(),
+        ...(trimmedKey ? { session_key: trimmedKey } : {}),
+        ...(input.sessionScopePolicy ? { session_scope_policy: input.sessionScopePolicy } : {}),
         remote: false,
         brain_audience: 'personal',
         ...(input.room_key ? { room_key: input.room_key } : {}),
@@ -203,7 +211,8 @@ export function deriveShadowSessionContext(input: DeriveShadowSessionInput): Sco
     }
     return {
       room_type: input.room_type && input.room_type !== 'owner_direct' ? input.room_type : 'owner_direct',
-      session_key: input.sessionKey.trim(),
+      ...(trimmedKey ? { session_key: trimmedKey } : {}),
+      ...(input.sessionScopePolicy ? { session_scope_policy: input.sessionScopePolicy } : {}),
       remote: false,
       brain_audience: 'personal',
       ...(input.room_key ? { room_key: input.room_key } : {}),
@@ -289,8 +298,11 @@ export async function observeCorrectionShadow(
   input: ShadowObserveInput,
 ): Promise<ShadowObservationResult> {
   const startedAt = Date.now();
-  const mode = await getCorrectionMode(engine, { timeoutMs: SHADOW_MODE_TIMEOUT_MS });
-  if (mode !== 'shadow') {
+  const isRemote = input.isRemoteEngine === true;
+  const mode = input.preResolvedMode ?? await getCorrectionMode(engine, {
+    timeoutMs: isRemote ? REMOTE_SHADOW_MODE_TIMEOUT_MS : SHADOW_MODE_TIMEOUT_MS,
+  });
+  if (mode !== 'shadow' || input.signal?.aborted) {
     return {
       observed: false,
       mode,
@@ -312,10 +324,11 @@ export async function observeCorrectionShadow(
     turnId: input.turnId,
     tsIso,
   });
+  const defaultBudget = isRemote ? DEFAULT_REMOTE_SHADOW_BUDGET_MS : DEFAULT_SHADOW_BUDGET_MS;
   const budgetMs =
     typeof input.budgetMs === 'number' && Number.isFinite(input.budgetMs) && input.budgetMs > 0
-      ? Math.min(200, Math.floor(input.budgetMs))
-      : DEFAULT_SHADOW_BUDGET_MS;
+      ? Math.min(MAX_SHADOW_BUDGET_MS, Math.floor(input.budgetMs))
+      : defaultBudget;
   const session = deriveShadowSessionContext({
     remote: input.remote,
     unauthorized: input.unauthorized,
@@ -327,29 +340,47 @@ export async function observeCorrectionShadow(
     ownerBrainAllowed: input.ownerBrainAllowed,
   });
 
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (input.signal) {
+    if (input.signal.aborted) controller.abort();
+    else input.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
   let reason: ShadowReasonCode = 'shadow_silent';
   let activeRuleCount = 0;
   let wouldInjectCount = 0;
   let degraded = false;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolvePromise: Promise<Awaited<ReturnType<typeof resolveOwnerDirectRules>>> | undefined;
   try {
+    resolvePromise = resolveOwnerDirectRules(engine, {
+      source_id: sourceId,
+      session,
+      room_key: input.room_key,
+      project_id: input.project_id,
+      entity_slug: input.entity_slug,
+      action_class: input.action_class,
+      now: input.now,
+      signal: controller.signal,
+    });
     const raced = await Promise.race([
-      resolveOwnerDirectRules(engine, {
-        source_id: sourceId,
-        session,
-        room_key: input.room_key,
-        project_id: input.project_id,
-        entity_slug: input.entity_slug,
-        action_class: input.action_class,
-        now: input.now,
-      }).then((res) => ({ timedOut: false as const, res })),
+      resolvePromise.then((res) => ({ timedOut: false as const, res })),
       new Promise<{ timedOut: true }>((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true }), budgetMs);
+        timer = setTimeout(() => {
+          controller.abort();
+          resolve({ timedOut: true });
+        }, budgetMs);
         timer.unref?.();
       }),
     ]);
     if (raced.timedOut) {
+      reason = 'shadow_deadline_exceeded';
+      degraded = true;
+      // silent-read-ok: suppress unhandled rejection if aborted query rejects after timeout
+      resolvePromise.catch(() => undefined);
+    } else if (raced.res.internal_diagnostic === 'aborted') {
       reason = 'shadow_deadline_exceeded';
       degraded = true;
     } else {
@@ -368,9 +399,24 @@ export async function observeCorrectionShadow(
     degraded = true;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (input.signal) input.signal.removeEventListener('abort', onParentAbort);
   }
 
   const durationMs = Math.max(0, Date.now() - startedAt);
+  if (input.signal?.aborted) {
+    return {
+      observed: false,
+      mode,
+      turn_id: turnId,
+      reason: 'shadow_deadline_exceeded',
+      active_rule_count: 0,
+      would_inject_count: 0,
+      degraded: true,
+      duration_ms: durationMs,
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+    };
+  }
+
   const entry: HookHeartbeatEntry = {
     ts: tsIso,
     event: CORRECTION_SHADOW_EVENT,
@@ -387,10 +433,10 @@ export async function observeCorrectionShadow(
     if (input.heartbeatWriter) {
       await input.heartbeatWriter(entry);
     } else {
-      await writeHeartbeat(entry, { trim: false });
+      await writeCorrectionShadowTelemetry(entry, { trim: false });
     }
   } catch {
-    // Non-blocking telemetry: a heartbeat write error marks degraded locally without throwing.
+    // Non-blocking telemetry: a write error marks degraded locally without throwing.
     degraded = true;
   }
 
@@ -485,7 +531,7 @@ export async function runCorrectExplain(
     ...(typeof params.action_class === 'string' && params.action_class.trim() ? { action_class: params.action_class.trim() } : {}),
   });
 
-  const tail = await readHeartbeatTail(limit);
+  const tail = await readCorrectionShadowTail(limit);
   const personalOk = resolved.internal_diagnostic !== 'non_personal_brain_private_ceiling_blocked';
   const activeRules = resolved.wire.outcome === 'items'
     ? resolved.wire.items.map((it) => ({

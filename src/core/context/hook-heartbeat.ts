@@ -235,11 +235,9 @@ export async function writeHeartbeat(
   }
 }
 
-/** Last `n` heartbeat entries (oldest → newest). Doctor/status read surface. */
-export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]> {
+function readJsonlTail(filePath: string, n: number): HookHeartbeatEntry[] {
   try {
-    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'heartbeat.jsonl');
-    const raw = readFileSync(p, 'utf8');
+    const raw = readFileSync(filePath, 'utf8');
     const lines = raw.split('\n').filter((l) => l.trim().length > 0);
     const out: HookHeartbeatEntry[] = [];
     for (const line of lines.slice(-Math.max(0, n))) {
@@ -250,9 +248,66 @@ export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]
       }
     }
     return out;
-  } catch {
+  } catch { // silent-read-ok: telemetry tail read returns empty when JSONL file is absent or unreadable
     return [];
   }
+}
+
+/** Last `n` heartbeat entries (oldest → newest). Doctor/status read surface. */
+export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]> {
+  return readJsonlTail(join(resolveGbrainHome(), 'integrations', 'hooks', 'heartbeat.jsonl'), n);
+}
+
+/** Dedicated telemetry JSONL for correction shadow mode (isolated from hook heartbeat.jsonl). */
+export async function correctionShadowPath(): Promise<string> {
+  return join(await hooksTelemetryDir(), 'correction-shadow.jsonl');
+}
+
+/**
+ * Append one strictly allowlisted, zero-PII correction shadow telemetry line to
+ * `<gbrain home>/integrations/hooks/correction-shadow.jsonl`. Kept separate from
+ * `heartbeat.jsonl` so async shadow turns never race `gbrain bootstrap verify` or
+ * dilute user-prompt hook failure windows. Never throws.
+ */
+export async function writeCorrectionShadowTelemetry(
+  entry: HookHeartbeatEntry,
+  opts?: { trim?: boolean },
+): Promise<void> {
+  try {
+    const p = await correctionShadowPath();
+    const line = JSON.stringify({
+      ts: entry.ts,
+      event: entry.event,
+      outcome: entry.outcome,
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+      duration_ms: entry.duration_ms,
+      ...(entry.shadow_turn_id !== undefined ? { shadow_turn_id: entry.shadow_turn_id } : {}),
+      ...(entry.shadow_active_rules !== undefined ? { shadow_active_rules: entry.shadow_active_rules } : {}),
+      ...(entry.shadow_would_inject !== undefined ? { shadow_would_inject: entry.shadow_would_inject } : {}),
+      ...(entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {}),
+    });
+    appendFileSync(p, line + '\n', { mode: 0o600 });
+    if (opts?.trim === false) return;
+    let size = 0;
+    try {
+      size = statSync(p).size;
+    } catch { // silent-read-ok: best-effort stat after append
+    }
+    if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+      const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+      if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
+        const tmp = `${p}.tmp-${process.pid}`;
+        writeFileSync(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join('\n') + '\n', { mode: 0o600 });
+        renameSync(tmp, p);
+      }
+    }
+  } catch { // silent-read-ok: telemetry write is best-effort and never breaks a turn
+  }
+}
+
+/** Last `n` correction shadow telemetry entries (oldest → newest). */
+export async function readCorrectionShadowTail(n: number): Promise<HookHeartbeatEntry[]> {
+  return readJsonlTail(join(resolveGbrainHome(), 'integrations', 'hooks', 'correction-shadow.jsonl'), n);
 }
 
 // ── Session receipts (memorable integration) ────────────────────────────────

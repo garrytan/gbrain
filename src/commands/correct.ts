@@ -33,20 +33,23 @@ export function printUsage(): void {
   ].join('\n') + '\n');
 }
 
-const FLAGS: Readonly<Record<string, string>> = {
+const CORRECT_FLAGS: Readonly<Record<string, string>> = {
   '--fact-id': 'fact_id', '--corrected-fact': 'corrected_fact', '--entity': 'entity', '--scope': 'scope', '--question': 'question',
   '--expect': 'expect', '--reject': 'reject', '--source': 'source_id', '--request-id': 'request_id', '--provenance': 'provenance',
-  '--project': 'project_id', '--room': 'room_key', '--action': 'action_class', '--limit': 'limit',
 };
 
-function parse(args: string[]): { values: Record<string, string>; words: string[] } {
+const EXPLAIN_FLAGS: Readonly<Record<string, string>> = {
+  '--source': 'source_id', '--entity': 'entity', '--project': 'project_id', '--room': 'room_key', '--action': 'action_class', '--limit': 'limit',
+};
+
+function parse(args: string[], allowedFlags: Readonly<Record<string, string>>): { values: Record<string, string>; words: string[] } {
   const values: Record<string, string> = {};
   const words: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (!a.startsWith('--')) { words.push(a); continue; }
-    const name = FLAGS[a];
-    if (!name) throw usageError(`Unknown flag for gbrain correct: ${a}.`, `Use one of: ${Object.keys(FLAGS).join(', ')}, --json.`, { code: 'unknown_flag' });
+    const name = allowedFlags[a];
+    if (!name) throw usageError(`Unknown flag for gbrain correct: ${a}.`, `Use one of: ${Object.keys(allowedFlags).join(', ')}, --json.`, { code: 'unknown_flag' });
     const v = args[i + 1];
     if (v === undefined || v.startsWith('--')) throw usageError(`${a} needs a value.`, 'Example: gbrain correct "Alice-example is VP Engineering; never call her the CTO." --fact-id 42 --corrected-fact "Alice-example is VP Engineering."');
     values[name] = v; i++;
@@ -78,16 +81,28 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
   const json = args.includes('--json');
   if (!args.length || subcommandHelpRequested(args, ROUTERS.correct)) { printUsage(); return; }
   try {
-    const { values, words } = parse(args.filter(a => a !== '--json'));
+    const filtered = args.filter(a => a !== '--json');
+    const isExplain = filtered[0] === 'explain';
+    const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : CORRECT_FLAGS);
     let params: Record<string, unknown>;
     if (words[0] === 'explain') {
+      let parsedLimit: number | undefined;
+      if (values.limit !== undefined) {
+        if (!/^\d+$/.test(values.limit)) {
+          throw usageError(`--limit must be a positive integer (got "${values.limit}").`, 'Example: gbrain correct explain --limit 50 --json');
+        }
+        parsedLimit = Number.parseInt(values.limit, 10);
+        if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+          throw usageError(`--limit must be a positive integer (got "${values.limit}").`, 'Example: gbrain correct explain --limit 50 --json');
+        }
+      }
       const explainParams: Record<string, unknown> = {
         ...(values.source_id ? { source_id: values.source_id } : {}),
         ...(values.project_id ? { project_id: values.project_id } : {}),
         ...(values.entity ? { entity_slug: values.entity } : {}),
         ...(values.room_key ? { room_key: values.room_key } : {}),
         ...(values.action_class ? { action_class: values.action_class } : {}),
-        ...(values.limit ? { limit: Number(values.limit) } : {}),
+        ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
       };
       const result = await handleToolCall(engine, 'correct_explain', explainParams) as Record<string, unknown>;
       process.stdout.write((json ? JSON.stringify(result, null, 2) : humanExplain(result)) + '\n');

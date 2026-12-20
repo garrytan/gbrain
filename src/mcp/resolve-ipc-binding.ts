@@ -42,11 +42,32 @@ import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/c
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
+import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
 const pendingShadowObservations = new Set<Promise<void>>();
+const activeShadowControllers = new Set<AbortController>();
+const inFlightShadowByEngine = new WeakMap<BrainEngine, Set<string>>();
 
-function trackShadowObservation(promise: Promise<unknown>): void {
+function tryAcquireShadowFlight(engine: BrainEngine, sourceId: string): AbortController | null {
+  let active = inFlightShadowByEngine.get(engine);
+  if (!active) {
+    active = new Set<string>();
+    inFlightShadowByEngine.set(engine, active);
+  }
+  if (active.has(sourceId)) return null;
+  active.add(sourceId);
+  const controller = new AbortController();
+  activeShadowControllers.add(controller);
+  return controller;
+}
+
+function trackShadowObservation(
+  engine: BrainEngine,
+  sourceId: string,
+  controller: AbortController,
+  promise: Promise<unknown>,
+): void {
   const settled = promise.then(
     () => undefined,
     () => undefined, // silent-read-ok: shadow observation is non-blocking best-effort telemetry
@@ -54,6 +75,8 @@ function trackShadowObservation(promise: Promise<unknown>): void {
   pendingShadowObservations.add(settled);
   void settled.finally(() => {
     pendingShadowObservations.delete(settled);
+    activeShadowControllers.delete(controller);
+    inFlightShadowByEngine.get(engine)?.delete(sourceId);
   });
 }
 
@@ -61,6 +84,26 @@ function trackShadowObservation(promise: Promise<unknown>): void {
 export async function drainPendingShadowObservations(): Promise<void> {
   while (pendingShadowObservations.size > 0) {
     await Promise.allSettled([...pendingShadowObservations]);
+  }
+}
+
+/** Abort all in-flight shadow observations and drain them (bounded) prior to engine.disconnect(). */
+export async function shutdownShadowObservations(timeoutMs = 500): Promise<void> {
+  for (const controller of activeShadowControllers) {
+    controller.abort();
+  }
+  if (pendingShadowObservations.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      drainPendingShadowObservations(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 import { attachBrief, briefEnabled, BRIEF_MAX_BYTES, recordBriefDelivered, turnBrief, TURN_BRIEF_CUTOFF_MS, withBriefDeadline, type BriefClock } from '../core/context/proactive-brief.ts';
@@ -151,15 +194,30 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
   if (base.bounded_memory?.outcome === 'opaque_unknown') return base;
   const last = req.window?.at(-1);
   const prompt = last?.role === 'user' ? last.text : '';
-  trackShadowObservation(
-    observeCorrectionShadow(engine, {
-      sourceId,
-      prompt,
-      sessionId: req.sessionId,
-      project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
-      remote: false,
-    }),
-  );
+  // Read correction_mode while the request config snapshot is still open; only
+  // launch single-flight shadow observation when shadow mode is actually enabled.
+  const isRemote = isRemotePostgresConfig(tryLoadConfig());
+  const correctionMode = await getCorrectionMode(engine, { timeoutMs: isRemote ? 150 : 20 });
+  if (correctionMode === 'shadow') {
+    const controller = tryAcquireShadowFlight(engine, sourceId);
+    if (controller) {
+      trackShadowObservation(
+        engine,
+        sourceId,
+        controller,
+        observeCorrectionShadow(engine, {
+          sourceId,
+          prompt,
+          sessionId: req.sessionId,
+          project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
+          remote: false,
+          preResolvedMode: 'shadow',
+          isRemoteEngine: isRemote,
+          signal: controller.signal,
+        }),
+      );
+    }
+  }
   if (!briefOn || !prompt.trim()) return base;
   const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'hook.user_prompt').then((eligibility) => turnBrief(engine, {
     sourceId, prompt, sessionId: req.sessionId, priorContextText: req.priorContextText, eligibility, clock,

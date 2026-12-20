@@ -5,21 +5,26 @@
  * non-blocking error recovery, and >= 100 synthetic multi-topic CI shadow turns.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
-import { operations, type OperationContext } from '../../src/core/operations.ts';
+import { operations, operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import {
   HEARTBEAT_ALLOWED_KEYS,
-  heartbeatPath,
+  correctionShadowPath,
+  readCorrectionShadowTail,
   readHeartbeatTail,
   type HookHeartbeatEntry,
 } from '../../src/core/context/hook-heartbeat.ts';
-import { assembleTurn, type MemoizedTurnBundle } from '../../src/core/context/assemble-turn.ts';
-import { TurnMemory, TurnTailCoordinator } from '../../src/core/context/turn-tail.ts';
-import { drainPendingShadowObservations, turnContextWithBrief } from '../../src/mcp/resolve-ipc-binding.ts';
+import {
+  drainPendingShadowObservations,
+  shutdownShadowObservations,
+  turnContextWithBrief,
+} from '../../src/mcp/resolve-ipc-binding.ts';
+import { runCorrectCli } from '../../src/commands/correct.ts';
 import { CORRECTION_MODE_CONFIG_KEY } from '../../src/core/memory-moment/correction-mode.ts';
 import { CONSTANT_SILENT_WIRE_ENVELOPE } from '../../src/core/memory-moment/pre-action-check.ts';
 import {
@@ -32,6 +37,8 @@ import {
 } from '../../src/core/memory-moment/shadow-observer.ts';
 import {
   captureScopedCorrection,
+  isOwnerDirectSession,
+  resolveOwnerDirectRules,
   withdrawScopedCorrection,
 } from '../../src/core/facts/scoped-correction-capture.ts';
 import { stopPersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -40,6 +47,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
 const OWNER_DIRECT_KEY = 'agent:main:main';
+const CUSTOM_OPS_DIRECT_KEY = 'agent:ops:main';
 const UNVERIFIED_DM_KEY = 'agent:main:direct:owner';
 const GROUP_SESSION_KEY = 'agent:main:openclaw:group:ops-team';
 const CHANNEL_SESSION_KEY = 'agent:main:openclaw:channel:general';
@@ -248,62 +256,34 @@ for (const backend of testBackends()) {
       expect(Buffer.compare(Buffer.from(shadowTurn.text, 'utf8'), Buffer.from(offTurn.text, 'utf8'))).toBe(0);
       expect(shadowTurn.factsCount).toBe(offTurn.factsCount);
 
-      // 2. Zero prompt diff in assembleTurn + non-blocking observer error recovery
-      const mkAssembleParams = (observeShadow?: Parameters<typeof assembleTurn>[0]['observeShadow']) => ({
-        sessionId: 'asm-s1',
-        sessionKey: OWNER_DIRECT_KEY,
-        turnId: 'turn-1',
-        messages: [{ role: 'user', content: canaryPrompt }],
-        effectiveMessages: [{ role: 'user', content: canaryPrompt }],
-        hasCurrentPrompt: true,
-        currentPrompt: canaryPrompt,
-        tokenBudget: 8000,
-        workspaceDir: '/tmp/shadow-ws',
-        hasHostResolver: false,
-        checkpointSid: 'asm-s1',
-        promptCacheMode: 'tail_ephemeral' as const,
-        turnMemory: new TurnMemory<MemoizedTurnBundle>(),
-        tailCoordinator: new TurnTailCoordinator({ initialMode: 'prompt_build' }),
-        foldMessages: (msgs: Array<{ role: string; content: unknown }>) => msgs,
-        buildLiveContextBlock: () => '',
-        buildCoreParts: async () => ({ coreText: 'Core identity', identity: 'core-1', dynamicNotices: [], failed: false }),
-        buildReflex: async () => ({ text: '', degraded: false }),
-        buildMemoryAddition: () => '',
-        getCheckpointState: async () => ({ block: null, settled: true, pending: false }),
-        readBackupNote: () => null,
-        lastCoreIdentityBySession: new Map<string, string>(),
-        ...(observeShadow ? { observeShadow } : {}),
-      });
-
-      const asmOff = await assembleTurn(mkAssembleParams());
-      let observedAllowed = false;
-      const asmShadow = await assembleTurn(
-        mkAssembleParams(async (sctx) => {
-          observedAllowed = sctx.ownerBrainAllowed;
-          await observeCorrectionShadow(engine, {
-            sourceId,
-            prompt: sctx.prompt,
-            sessionId: sctx.sessionId,
-            sessionKey: sctx.sessionKey,
-            turnId: sctx.turnId,
-            ownerBrainAllowed: sctx.ownerBrainAllowed,
+      // 2. Session scope policy fail-closed on missing sessionKey + custom owner policy pass-through
+        expect(
+          deriveShadowSessionContext({
             remote: false,
-            heartbeatWriter: async () => {},
-          });
-        }),
-      );
-      expect(observedAllowed).toBe(true);
-      expect(Buffer.compare(Buffer.from(JSON.stringify(asmShadow), 'utf8'), Buffer.from(JSON.stringify(asmOff), 'utf8'))).toBe(0);
+            sessionScopePolicy: { strictOwnerScope: true },
+          }).room_type,
+        ).toBe('different_room');
+        expect(
+          deriveShadowSessionContext({
+            remote: false,
+            sessionScopePolicy: { ownerSessionPatterns: ['agent:main:main'] },
+          }).room_type,
+        ).toBe('different_room');
+        const customOpsSession = deriveShadowSessionContext({
+          remote: false,
+          sessionKey: CUSTOM_OPS_DIRECT_KEY,
+          sessionScopePolicy: { ownerAgentIds: ['ops'] },
+        });
+        expect(customOpsSession.room_type).toBe('owner_direct');
+        expect(isOwnerDirectSession(customOpsSession)).toBe(true);
+        const customResolved = await resolveOwnerDirectRules(engine, {
+          source_id: sourceId,
+          session: customOpsSession,
+          entity_slug: 'projects/canary-slug-example',
+        });
+        expect(customResolved.active_rule_count).toBe(1);
 
-      // Throwing shadow observer never fails assembleTurn
-      const asmWithThrow = await assembleTurn(
-        mkAssembleParams(() => {
-          throw new Error('simulated_observer_crash');
-        }),
-      );
-      expect(Buffer.compare(Buffer.from(JSON.stringify(asmWithThrow), 'utf8'), Buffer.from(JSON.stringify(asmOff), 'utf8'))).toBe(0);
-
-      // 3. Zero PII in real heartbeat.jsonl written to isolated GBRAIN_HOME
+      // 3. Zero PII in dedicated correction-shadow.jsonl AND zero pollution of heartbeat.jsonl
         const obs = await observeCorrectionShadow(engine, {
           sourceId,
           prompt: canaryPrompt,
@@ -317,14 +297,17 @@ for (const backend of testBackends()) {
         expect(obs.would_inject_count).toBe(1);
         expect(Buffer.compare(Buffer.from(JSON.stringify(obs.wire), 'utf8'), SILENT_WIRE_BYTES)).toBe(0);
 
-        const hbFile = await heartbeatPath();
-        const rawHb = readFileSync(hbFile, 'utf8');
-        expect(rawHb).not.toContain('CANARY_CLAIM_ZX91');
-        expect(rawHb).not.toContain('CANARY_PROMPT_QW42');
-        expect(rawHb).not.toContain('CANARY_SESSION_ID');
-        expect(rawHb).not.toContain('canary-slug-example');
+        const shadowFile = await correctionShadowPath();
+        const rawShadow = readFileSync(shadowFile, 'utf8');
+        expect(rawShadow).not.toContain('CANARY_CLAIM_ZX91');
+        expect(rawShadow).not.toContain('CANARY_PROMPT_QW42');
+        expect(rawShadow).not.toContain('CANARY_SESSION_ID');
+        expect(rawShadow).not.toContain('canary-slug-example');
 
-        const tail = await readHeartbeatTail(10);
+        // Shared hook heartbeat.jsonl must remain untouched by correction shadow turns.
+        expect((await readHeartbeatTail(10)).length).toBe(0);
+
+        const tail = await readCorrectionShadowTail(10);
         const shadowEntries = tail.filter((e) => e.event === CORRECTION_SHADOW_EVENT);
         expect(shadowEntries.length).toBe(2);
         const allowed = new Set<string>(HEARTBEAT_ALLOWED_KEYS);
@@ -541,6 +524,142 @@ for (const backend of testBackends()) {
       } finally {
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
       }
+    }, 60_000);
+
+    test('correct_explain redacts secrets, enforces CLI flags, handles non-personal/off modes, and aborts/drains shadow scans cleanly', async () => {
+      const sourceId = nextSource();
+      await seedPersonalSource(sourceId);
+      const tempHome = mkdtempSync(join(tmpdir(), 'gbrain-shadow-extra-'));
+      await withEnv({ GBRAIN_HOME: tempHome }, async () => {
+        try {
+          // 1. mode_not_shadow early return when mode is off or draft_only
+          await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'off');
+          const offObs = await observeCorrectionShadow(engine, {
+            sourceId,
+            prompt: 'weekly investor update',
+            remote: false,
+            heartbeatWriter: async () => {},
+          });
+          expect(offObs.observed).toBe(false);
+          expect(offObs.reason).toBe('mode_not_shadow');
+
+          // 2. correct_explain redacts secrets in stored rule metadata via registered retrieval wrapper
+          await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'shadow');
+          const plantedToken = ['gh', 'p_'].join('') + randomBytes(18).toString('hex');
+          await captureScopedCorrection(engine, {
+            source_id: sourceId,
+            claim: `Always draft investor updates before sending (${plantedToken}).`,
+            disposition: 'draft_only',
+            project_id: `proj-${plantedToken}`,
+            rule_ref: `rule-${plantedToken}`,
+            provenance: '2026-12-16 · owner DM',
+            owner_confirmed: true,
+            remote: false,
+          });
+          const localCtx: OperationContext = {
+            engine,
+            config: {} as GBrainConfig,
+            logger: { info: () => {}, warn: () => {}, error: () => {} },
+            sourceId,
+            dryRun: false,
+            remote: false,
+          };
+          const explainRaw = await operationsByName.correct_explain!.handler(localCtx, {
+            source_id: sourceId,
+            project_id: `proj-${plantedToken}`,
+          });
+          const serializedExplain = JSON.stringify(explainRaw);
+          expect(serializedExplain).not.toContain(plantedToken);
+
+          // 3. AbortSignal halts resolveOwnerDirectRules before scanning DB pages & shutdownShadowObservations drains cleanly
+          const abortedCtrl = new AbortController();
+          abortedCtrl.abort();
+          let scanCalls = 0;
+          const countingEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+            listFactsSince: (...args: Parameters<BrainEngine['listFactsSince']>) => {
+              scanCalls += 1;
+              return engine.listFactsSince(...args);
+            },
+          }) as BrainEngine;
+          const abortedRes = await resolveOwnerDirectRules(countingEngine, {
+            source_id: sourceId,
+            session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+            signal: abortedCtrl.signal,
+          });
+          expect(abortedRes.internal_diagnostic).toBe('aborted');
+          expect(scanCalls).toBe(0);
+          await shutdownShadowObservations(200);
+
+          // 4. Non-personal brain blocks shadow observation and sets personal_tenancy_ok = false
+          await engine.setConfig('access.serves', 'several');
+          try {
+            const nonPersonalObs = await observeCorrectionShadow(engine, {
+              sourceId,
+              prompt: 'weekly investor update',
+              remote: false,
+              heartbeatWriter: async () => {},
+            });
+            expect(nonPersonalObs.reason).toBe('shadow_non_personal_blocked');
+            const nonPersonalExplain = await runCorrectExplain(localCtx, { source_id: sourceId });
+            expect(nonPersonalExplain.personal_tenancy_ok).toBe(false);
+          } finally {
+            await engine.unsetConfig('access.serves');
+          }
+
+          // 5. CLI explain JSON/human output + invalid --limit + explain-only flag rejection on correct "<rule>"
+          const chunks: string[] = [];
+          const origWrite = process.stdout.write.bind(process.stdout);
+          const origExit = process.exit;
+          const origStderrWrite = process.stderr.write.bind(process.stderr);
+          let lastExitCode: number | null = null;
+          const readExitCode = () => lastExitCode;
+          process.stdout.write = ((chunk: string | Uint8Array) => {
+            chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+            return true;
+          }) as typeof process.stdout.write;
+          process.stderr.write = (() => true) as typeof process.stderr.write;
+          process.exit = ((code?: number) => {
+            lastExitCode = code ?? 0;
+            throw new Error(`CLI_EXIT_${lastExitCode}`);
+          }) as typeof process.exit;
+          try {
+            await runCorrectCli(engine, ['explain', '--source', sourceId, '--limit', '10', '--json']);
+            const parsedCli = JSON.parse(chunks.join('')) as { mode: string; source_id: string };
+            expect(parsedCli.mode).toBe('shadow');
+            expect(parsedCli.source_id).toBe(sourceId);
+
+            chunks.length = 0;
+            await runCorrectCli(engine, ['explain', '--source', sourceId]);
+            expect(chunks.join('')).toContain('Correction mode: shadow');
+
+            let threwInvalidLimit = false;
+            try {
+              await runCorrectCli(engine, ['explain', '--limit', 'not-a-number', '--json']);
+            } catch {
+              threwInvalidLimit = true;
+            }
+            expect(threwInvalidLimit).toBe(true);
+            expect(readExitCode()).toBe(2);
+
+            lastExitCode = null;
+            let threwExplainFlagOnRule = false;
+            try {
+              await runCorrectCli(engine, ['Never auto-send emails', '--project', 'acme', '--json']);
+            } catch {
+              threwExplainFlagOnRule = true;
+            }
+            expect(threwExplainFlagOnRule).toBe(true);
+            expect(readExitCode()).toBe(2);
+          } finally {
+            process.stdout.write = origWrite;
+            process.stderr.write = origStderrWrite;
+            process.exit = origExit;
+          }
+        } finally {
+          rmSync(tempHome, { recursive: true, force: true });
+          await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+        }
+      });
     }, 60_000);
   });
 }

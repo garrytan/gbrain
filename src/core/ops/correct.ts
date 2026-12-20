@@ -39,7 +39,7 @@ const correct_explain: Operation = {
   name: 'correct_explain',
   mutating: false,
   idempotent: true,
-  outputRedaction: 'no_stored_text',
+  outputRedaction: 'retrieval',
   description: 'Local-only diagnostic showing active scoped owner corrections, personal tenancy posture, and recent shadow telemetry counters.',
   scope: 'read',
   localOnly: true,
