@@ -929,24 +929,23 @@ ${bootstrapFromEnv
     // #6858 ask 6: on-commit sync of this host's managed checkouts while `sync.on_commit` is on (serve-head-watcher.ts).
     const { startServeHeadWatcher } = await import('../core/serve-head-watcher.ts');
     const headWatcher = startServeHeadWatcher(engine, { log: (line) => console.error(line), resident: 'serve-http' });
-    const stopDelegatedSync = (timeoutMs?: number) => import('../core/serve-sync-runner.ts').then(m => m.shutdownDelegatedSync(timeoutMs));
+    const stopDelegatedSync = (timeoutMs?: number) => {
+      ipcBinding.close();
+      return Promise.all([
+        import('../core/serve-sync-runner.ts').then(m => m.shutdownDelegatedSync(timeoutMs)),
+        import('../mcp/resolve-ipc-binding.ts').then(m => m.shutdownShadowObservations(500, engine)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
+      ]);
+    };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-      await headWatcher.stop();
-      movementWatch.stop();
-      await factsDrain?.stop();
-      await stopDelegatedSync(1_000);
+      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
     try {
       await waitForHttpServerLifecycle(httpServer);
     } finally {
-      await headWatcher.stop();
-      movementWatch.stop();
-      await factsDrain?.stop();
-      await stopDelegatedSync(); await closeRelayResources(options.relayStore, options.relayAudit);
-      // Close the IPC listener + reap the socket file on orderly shutdown
-      // (abnormal termination goes through the registered cleanup above).
       ipcBinding.close();
+      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
+      await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();
     }
