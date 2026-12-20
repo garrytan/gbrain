@@ -42,6 +42,7 @@ import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/c
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
+import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
@@ -525,8 +526,30 @@ export async function bindResolveIpcForServe(
       onTurnContextDelivered: (result, req) => {
         logTurnContextDeliveryFireAndForget(engine, result, req);
         briefDelivered(engine, defaultSource, result, req.sessionId);
+        if (!opts.lean) {
+          recordLiveTurnContextEpisodeFireAndForget({
+            engine,
+            remote: false,
+            kind: 'turn_context',
+            channel: req.channel,
+            sessionId: req.sessionId,
+            deliveredCount: (result.volunteered?.length ?? 0) + (result.pointers?.length ?? 0),
+          });
+        }
       },
-      onContextPackDelivered: (result, req) => briefDelivered(engine, defaultSource, result, req.sessionId),
+      onContextPackDelivered: (result, req) => {
+        briefDelivered(engine, defaultSource, result, req.sessionId);
+        if (!opts.lean) {
+          recordLiveTurnContextEpisodeFireAndForget({
+            engine,
+            remote: false,
+            kind: 'context_pack',
+            channel: 'gbrain-hook',
+            sessionId: req.sessionId,
+            deliveredCount: result.brief?.items.length ?? 0,
+          });
+        }
+      },
       boundSourceId: defaultSource,
       secret: ipcSecret,
       turnContextBudgetMs,
