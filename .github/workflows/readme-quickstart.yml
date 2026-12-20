@@ -8,6 +8,29 @@ name: README quick start
 on:
   pull_request:
     branches: [master]
+    paths:
+      - 'README.md'
+      - 'package.json'
+      - 'bun.lock'
+      - 'scripts/ci-readme-quickstart.ts'
+      - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-bounded-run.ts'
+      - '.github/workflows/readme-quickstart.yml'
+      - 'src/cli.ts'
+      - 'src/cli/**'
+      - 'src/version.ts'
+      - 'src/core/install-ref.ts'
+      - 'src/commands/setup*.ts'
+      - 'src/commands/init*.ts'
+      - 'src/commands/sources.ts'
+      - 'src/commands/sources-demo.ts'
+      - 'src/commands/company-brain-demo.ts'
+      - 'src/commands/import*.ts'
+      - 'src/commands/search*.ts'
+      - 'src/commands/backlinks.ts'
+      - 'src/core/company-brain/demo.ts'
+      - 'src/core/schema-pack/**'
+      - 'src/core/pglite-engine.ts'
   push:
     branches: [master]
   workflow_dispatch:

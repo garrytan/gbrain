@@ -604,6 +604,21 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
     expect(doc.concurrency['cancel-in-progress']).toBe(true);
     expect(doc.concurrency.group).toContain("github.event_name == 'push' && github.sha");
     expect(Object.keys(doc.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
+    const prTrigger = doc.on.pull_request as { branches?: string[]; paths?: string[] };
+    const pushTrigger = doc.on.push as { branches?: string[]; paths?: string[] };
+    expect(prTrigger.paths).toBeDefined();
+    expect(prTrigger.paths).toEqual(
+      expect.arrayContaining([
+        'README.md',
+        'package.json',
+        'bun.lock',
+        'scripts/ci-readme-quickstart.ts',
+        '.github/workflows/readme-quickstart.yml',
+        'src/cli.ts',
+        'src/commands/setup*.ts',
+      ]),
+    );
+    expect(pushTrigger.paths).toBeUndefined();
 
     const job = doc.jobs['readme-quickstart']!;
     expect(job['runs-on']).toBe('ubuntu-latest');

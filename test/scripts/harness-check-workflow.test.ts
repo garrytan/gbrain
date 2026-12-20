@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
-type Workflow = { env?: Record<string, string>; jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
+type Workflow = { on?: { pull_request?: { branches?: string[]; 'paths-ignore'?: string[] } }; env?: Record<string, string>; jobs: { keyless: { if?: string; 'runs-on': string; steps: Step[] } } };
 
 const REPO = join(import.meta.dir, '../..');
 const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
@@ -14,7 +14,11 @@ const wf = load(text) as Workflow;
 const steps = wf.jobs.keyless.steps;
 
 describe('harness-check workflow public base-image cache safety invariants', () => {
-  test('runs on ubuntu-latest and refuses fork heads before any checkout, cache, or Docker step', () => {
+  test('runs on ubuntu-latest, skips fork PRs cleanly via job-level if + paths-ignore, and retains in-step fork guard as defense-in-depth', () => {
+    expect(wf.on?.pull_request?.['paths-ignore']).toEqual(
+      expect.arrayContaining(['docs/**', 'rust/**', 'internal/**', '*.md']),
+    );
+    expect(wf.jobs.keyless.if).toBe("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository");
     expect(wf.jobs.keyless['runs-on']).toBe('ubuntu-latest');
     const gateIdx = steps.findIndex(s => s.id === 'gate');
     expect(gateIdx).toBe(0);

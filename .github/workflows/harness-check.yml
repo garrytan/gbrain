@@ -32,6 +32,20 @@ name: harness-check
 on:
   pull_request:
     branches: [master]
+    paths-ignore:
+      - 'docs/**'
+      - 'rust/**'
+      - 'internal/**'
+      - 'changelog.d/**'
+      - 'behavior-changes.d/**'
+      - 'test/**'
+      - 'tests/**'
+      - 'spec/**'
+      - 'benchmarks/**'
+      - 'recipes/**'
+      - '*.md'
+      - 'llms.txt'
+      - 'llms-full.txt'
 
 permissions:
   contents: read
@@ -45,8 +59,9 @@ env:
   HARNESS_EVALS_PIN: 331dbc3f037e74d1963b74496ce54cd119493dd7
 
 jobs:
-  # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): a fork head is refused, a missing token skips.
+  # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): same-repo pull requests only (fork heads skip cleanly instead of failing red; in-step gate remains defense-in-depth), a missing token skips.
   keyless:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
