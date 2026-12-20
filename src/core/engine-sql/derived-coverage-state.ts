@@ -1,0 +1,937 @@
+/**
+ * Pure TypeScript state machine for durable derived-state coverage rows
+ * (`page_extraction_state`, v358).
+ *
+ * Every mutation executes inside a single transactional lock order
+ * (`pages FOR SHARE` -> `page_extraction_state FOR UPDATE`) in
+ * `derived-coverage.ts`, delegates transition math here, and writes back one
+ * validated row. Keeping all invariants in pure functions eliminates divergent
+ * multi-branch `ON CONFLICT` SQL and guarantees monotonic pipeline versions,
+ * strict revision/attempt fencing, and Cut C dispatch preservation.
+ */
+
+export type DerivedPipeline = 'facts_backstop' | 'extract_atoms' | 'conversation_facts';
+
+export type DerivedCoverageOutcome =
+  | 'pending'
+  | 'covered_populated'
+  | 'covered_empty'
+  | 'partial_truncated'
+  | 'skipped_policy'
+  | 'deferred'
+  | 'failed'
+  | 'uncertain_reconciling'
+  | 'budget_exhausted'
+  | 'ambiguous_held';
+
+export interface DerivedCoverageWritePolicy {
+  origin_kind: string;
+  authority_revision?: string;
+  authority_extractable_hash?: string;
+  authority_body_generation?: number;
+  notability_filter?: 'all' | 'medium-and-up' | 'high-only';
+  visibility?: string;
+  remote_write?: boolean;
+  session_key?: string | null;
+  principal_kind?: string | null;
+  principal_id?: string | null;
+}
+
+export interface DerivedCoverageRow {
+  page_id: number;
+  pipeline: DerivedPipeline;
+  pipeline_version: number;
+  covered_revision: string | null;
+  covered_extractable_hash: string | null;
+  policy_hash: string | null;
+  lineage_hash: string | null;
+  outcome: DerivedCoverageOutcome | null;
+  last_attempted_revision: string | null;
+  last_attempted_at: string | null;
+  first_pending_at: string | null;
+  next_retry_at: string | null;
+  consecutive_failures: number;
+  failure_budget_spent: number;
+  last_error_code: string | null;
+  in_flight_owner: string | null;
+  in_flight_lease_expires_at: string | null;
+  in_flight_attempt_id: string | null;
+  in_flight_idempotency_key: string | null;
+  dispatched_at: string | null;
+  provider_batch_ref: string | null;
+  authority_request_id: string | null;
+  write_policy: DerivedCoverageWritePolicy | null;
+  updated_at: string;
+}
+
+export interface LockedPageSnapshot {
+  id: number;
+  knowledgeRevision: string | null;
+  deletedAt: string | null;
+}
+
+export interface TransitionClock {
+  nowIso: string;
+  nowMs: number;
+}
+
+export interface TransitionDecision<R> {
+  write: DerivedCoverageRow | null;
+  result: R;
+}
+
+export const DERIVED_COVERAGE_PIPELINE_VERSION: Readonly<Record<DerivedPipeline, number>> = {
+  facts_backstop: 1,
+  extract_atoms: 1,
+  conversation_facts: 1,
+};
+
+export const DEFAULT_MAX_FAILURE_BUDGET = 5;
+export const DEFAULT_IN_FLIGHT_LEASE_MS = 120_000;
+
+export const TERMINAL_COVERED_OUTCOMES: ReadonlySet<DerivedCoverageOutcome> = new Set([
+  'covered_populated',
+  'covered_empty',
+  'partial_truncated',
+  'skipped_policy',
+]);
+
+export const CONTENT_COVERED_OUTCOMES: ReadonlySet<DerivedCoverageOutcome> = new Set([
+  'covered_populated',
+  'covered_empty',
+  'partial_truncated',
+]);
+
+export const HELD_OUTCOMES: ReadonlySet<DerivedCoverageOutcome> = new Set([
+  'budget_exhausted',
+  'ambiguous_held',
+]);
+
+export function isTerminalCoveredOutcome(o: DerivedCoverageOutcome | null): boolean {
+  return o !== null && TERMINAL_COVERED_OUTCOMES.has(o);
+}
+
+export function isContentCoveredOutcome(o: DerivedCoverageOutcome | null): boolean {
+  return o !== null && CONTENT_COVERED_OUTCOMES.has(o);
+}
+
+export function isHeldOutcome(o: DerivedCoverageOutcome | null): boolean {
+  return o !== null && HELD_OUTCOMES.has(o);
+}
+
+export function isLiveLease(row: Pick<DerivedCoverageRow, 'in_flight_attempt_id' | 'in_flight_lease_expires_at'>, nowMs: number): boolean {
+  if (!row.in_flight_attempt_id || !row.in_flight_lease_expires_at) return false;
+  const expMs = Date.parse(row.in_flight_lease_expires_at);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+function blankCoverageRow(pageId: number, pipeline: DerivedPipeline, pipelineVersion: number, nowIso: string): DerivedCoverageRow {
+  return {
+    page_id: pageId,
+    pipeline,
+    pipeline_version: pipelineVersion,
+    covered_revision: null,
+    covered_extractable_hash: null,
+    policy_hash: null,
+    lineage_hash: null,
+    outcome: null,
+    last_attempted_revision: null,
+    last_attempted_at: null,
+    first_pending_at: null,
+    next_retry_at: null,
+    consecutive_failures: 0,
+    failure_budget_spent: 0,
+    last_error_code: null,
+    in_flight_owner: null,
+    in_flight_lease_expires_at: null,
+    in_flight_attempt_id: null,
+    in_flight_idempotency_key: null,
+    dispatched_at: null,
+    provider_batch_ref: null,
+    authority_request_id: null,
+    write_policy: null,
+    updated_at: nowIso,
+  };
+}
+
+function enrichWritePolicy(
+  writePolicy: DerivedCoverageWritePolicy | null | undefined,
+  extractableHash: string | null | undefined,
+  bodyGeneration: number | null | undefined,
+): DerivedCoverageWritePolicy | null {
+  if (!writePolicy) return null;
+  return {
+    ...writePolicy,
+    ...(extractableHash ? { authority_extractable_hash: extractableHash } : {}),
+    ...(bodyGeneration != null ? { authority_body_generation: bodyGeneration } : {}),
+  };
+}
+
+export interface MarkPendingInput {
+  pageId: number;
+  pipeline: DerivedPipeline;
+  pipelineVersion?: number;
+  revision: string;
+  extractableHash?: string | null;
+  bodyGeneration?: number | null;
+  policyHash: string | null;
+  authorityRequestId?: string | null;
+  writePolicy?: DerivedCoverageWritePolicy | null;
+}
+
+export interface MarkPendingResult {
+  noopAdvanced: boolean;
+  held: boolean;
+}
+
+export function transitionMarkPending(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  input: MarkPendingInput,
+  clock: TransitionClock,
+): TransitionDecision<MarkPendingResult> {
+  if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.revision) {
+    return { write: null, result: { noopAdvanced: false, held: false } };
+  }
+  const targetVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
+  const extractableHash = input.extractableHash ?? null;
+  const effectivePolicy = enrichWritePolicy(input.writePolicy, extractableHash, input.bodyGeneration);
+  const authReqId = input.authorityRequestId ?? null;
+
+  if (!existing) {
+    return {
+      write: {
+        ...blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso),
+        policy_hash: input.policyHash,
+        outcome: 'pending',
+        first_pending_at: clock.nowIso,
+        authority_request_id: authReqId,
+        write_policy: effectivePolicy,
+      },
+      result: { noopAdvanced: false, held: false },
+    };
+  }
+
+  // Rolling-deploy protection: an older worker never downgrades or wipes a newer pipeline version.
+  if (targetVer < existing.pipeline_version) {
+    return { write: null, result: { noopAdvanced: false, held: isHeldOutcome(existing.outcome) } };
+  }
+
+  // Pipeline version upgrade: cleanly reset the row to pending so held/reconciling/batch fields never tear.
+  if (targetVer > existing.pipeline_version) {
+    return {
+      write: {
+        ...existing,
+        pipeline_version: targetVer,
+        policy_hash: input.policyHash,
+        outcome: 'pending',
+        first_pending_at: clock.nowIso,
+        next_retry_at: null,
+        consecutive_failures: 0,
+        failure_budget_spent: 0,
+        last_error_code: null,
+        in_flight_owner: null,
+        in_flight_lease_expires_at: null,
+        in_flight_attempt_id: null,
+        in_flight_idempotency_key: null,
+        dispatched_at: null,
+        provider_batch_ref: null,
+        authority_request_id: authReqId,
+        write_policy: effectivePolicy,
+        updated_at: clock.nowIso,
+      },
+      result: { noopAdvanced: false, held: false },
+    };
+  }
+
+  const samePolicy = (existing.policy_hash ?? null) === (input.policyHash ?? null);
+
+  if (isContentCoveredOutcome(existing.outcome) && samePolicy) {
+    if (existing.covered_revision === input.revision) {
+      return { write: null, result: { noopAdvanced: false, held: false } };
+    }
+    if (extractableHash !== null && existing.covered_extractable_hash === extractableHash) {
+      return {
+        write: {
+          ...existing,
+          covered_revision: input.revision,
+          first_pending_at: null,
+          next_retry_at: null,
+          authority_request_id: authReqId ?? existing.authority_request_id,
+          write_policy: effectivePolicy ?? existing.write_policy,
+          updated_at: clock.nowIso,
+        },
+        result: { noopAdvanced: true, held: false },
+      };
+    }
+  }
+
+  const sameAttemptRevision = existing.last_attempted_revision === input.revision;
+
+  if (isHeldOutcome(existing.outcome) && sameAttemptRevision && samePolicy) {
+    return {
+      write: {
+        ...existing,
+        authority_request_id: authReqId ?? existing.authority_request_id,
+        write_policy: effectivePolicy ?? existing.write_policy,
+        updated_at: clock.nowIso,
+      },
+      result: { noopAdvanced: false, held: true },
+    };
+  }
+
+  // Preserve Cut C dispatch / remote-batch / uncertain_reconciling rows on the exact same scope
+  // (including 'failed' rows with preserved dispatched_at or provider_batch_ref).
+  const hasCutCState =
+    existing.outcome === 'uncertain_reconciling'
+    || existing.dispatched_at !== null
+    || existing.provider_batch_ref !== null;
+  if (sameAttemptRevision && samePolicy && hasCutCState) {
+    return {
+      write: {
+        ...existing,
+        authority_request_id: authReqId ?? existing.authority_request_id,
+        write_policy: effectivePolicy ?? existing.write_policy,
+        updated_at: clock.nowIso,
+      },
+      result: { noopAdvanced: false, held: false },
+    };
+  }
+
+  // Same revision & policy without Cut C state: keep failure counters and first_pending_at, clear retry delay.
+  if (samePolicy && (sameAttemptRevision || (existing.outcome === 'pending' && existing.last_attempted_revision === null))) {
+    return {
+      write: {
+        ...existing,
+        outcome: 'pending',
+        first_pending_at: existing.first_pending_at ?? clock.nowIso,
+        next_retry_at: null,
+        authority_request_id: authReqId ?? existing.authority_request_id,
+        write_policy: effectivePolicy ?? existing.write_policy,
+        updated_at: clock.nowIso,
+      },
+      result: { noopAdvanced: false, held: false },
+    };
+  }
+
+  // New revision or changed policy: fresh pending cycle with reset retry budget.
+  return {
+    write: {
+      ...existing,
+      policy_hash: input.policyHash,
+      outcome: 'pending',
+      first_pending_at: clock.nowIso,
+      next_retry_at: null,
+      consecutive_failures: 0,
+      failure_budget_spent: 0,
+      last_error_code: null,
+      dispatched_at: null,
+      provider_batch_ref: null,
+      authority_request_id: authReqId,
+      write_policy: effectivePolicy,
+      updated_at: clock.nowIso,
+    },
+    result: { noopAdvanced: false, held: false },
+  };
+}
+
+export interface AdvanceNonBodyWriteInput {
+  readRevision: string;
+  extractableHash: string | null;
+  bodyGeneration?: number | null;
+  forceBodyUnchanged?: boolean;
+}
+
+export function transitionAdvanceNonBodyWrite(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  input: AdvanceNonBodyWriteInput,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.readRevision || !existing || existing.outcome === null) {
+    return { write: null, result: false };
+  }
+  if (existing.outcome === 'skipped_policy') {
+    return { write: null, result: false };
+  }
+
+  let bodyMatches = input.forceBodyUnchanged === true;
+  if (!bodyMatches && input.bodyGeneration != null) {
+    bodyMatches = existing.write_policy?.authority_body_generation === input.bodyGeneration;
+  } else if (!bodyMatches && input.extractableHash !== null) {
+    if (isContentCoveredOutcome(existing.outcome)) {
+      bodyMatches = existing.covered_extractable_hash !== null && existing.covered_extractable_hash === input.extractableHash;
+    } else if (existing.write_policy !== null) {
+      bodyMatches = existing.write_policy.authority_extractable_hash != null
+        && existing.write_policy.authority_extractable_hash === input.extractableHash;
+    } else {
+      // Fail-closed: write_policy IS NULL requires a proven non-null covered_extractable_hash match.
+      bodyMatches = existing.covered_extractable_hash !== null && existing.covered_extractable_hash === input.extractableHash;
+    }
+  }
+
+  if (!bodyMatches) return { write: null, result: false };
+
+  const updatedPolicy = existing.write_policy?.authority_revision
+    ? { ...existing.write_policy, authority_revision: input.readRevision }
+    : existing.write_policy;
+
+  if (isContentCoveredOutcome(existing.outcome)) {
+    return {
+      write: {
+        ...existing,
+        covered_revision: input.readRevision,
+        write_policy: updatedPolicy,
+        updated_at: clock.nowIso,
+      },
+      result: true,
+    };
+  }
+
+  return {
+    write: {
+      ...existing,
+      last_attempted_revision: existing.last_attempted_revision !== null ? input.readRevision : null,
+      write_policy: updatedPolicy,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export interface ClearAuthorityOnSkipInput {
+  pageId: number;
+  pipeline: DerivedPipeline;
+  pipelineVersion?: number;
+  revision: string;
+  reason: string;
+  preserveCovered?: boolean;
+}
+
+export function transitionClearAuthorityOnSkip(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  input: ClearAuthorityOnSkipInput,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.revision) {
+    return { write: null, result: false };
+  }
+  const targetVer = Math.max(
+    existing?.pipeline_version ?? 1,
+    input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
+  );
+
+  if (input.preserveCovered && existing && isContentCoveredOutcome(existing.outcome)) {
+    return {
+      write: {
+        ...existing,
+        pipeline_version: targetVer,
+        covered_revision: input.revision,
+        first_pending_at: null,
+        next_retry_at: null,
+        in_flight_owner: null,
+        in_flight_lease_expires_at: null,
+        in_flight_attempt_id: null,
+        authority_request_id: null,
+        write_policy: null,
+        updated_at: clock.nowIso,
+      },
+      result: true,
+    };
+  }
+
+  const base = existing ?? blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso);
+  return {
+    write: {
+      ...base,
+      pipeline_version: targetVer,
+      covered_revision: input.revision,
+      outcome: 'skipped_policy',
+      last_attempted_revision: input.revision,
+      last_attempted_at: clock.nowIso,
+      first_pending_at: null,
+      next_retry_at: null,
+      consecutive_failures: 0,
+      failure_budget_spent: 0,
+      last_error_code: input.reason,
+      in_flight_owner: null,
+      in_flight_lease_expires_at: null,
+      in_flight_attempt_id: null,
+      in_flight_idempotency_key: null,
+      dispatched_at: null,
+      provider_batch_ref: null,
+      authority_request_id: null,
+      write_policy: null,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export interface ExpiredDispatchInfo {
+  previousAttemptId: string | null;
+  previousIdempotencyKey: string | null;
+  previousDispatchedAt: string;
+  previousProviderBatchRef: string | null;
+}
+
+export type ClaimLeaseResult =
+  | { claimed: true; row: DerivedCoverageRow; attemptId: string; expiredAfterDispatch: ExpiredDispatchInfo | null }
+  | {
+      claimed: false;
+      reason: 'page_missing' | 'revision_changed' | 'lease_active' | 'already_covered' | 'held_budget_exhausted' | 'held_ambiguous';
+      row: DerivedCoverageRow | null;
+    };
+
+export interface ClaimLeaseInput {
+  pageId: number;
+  pipeline: DerivedPipeline;
+  pipelineVersion?: number;
+  readRevision: string;
+  extractableHash?: string | null;
+  policyHash?: string | null;
+  owner: string;
+  attemptId: string;
+  leaseMs?: number;
+  idempotencyKey: string;
+}
+
+export function transitionClaimLease(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  input: ClaimLeaseInput,
+  clock: TransitionClock,
+): TransitionDecision<ClaimLeaseResult> {
+  if (!page || page.deletedAt !== null) {
+    return { write: null, result: { claimed: false, reason: 'page_missing', row: null } };
+  }
+  // Fence against stale readRevision before modifying any coverage state.
+  if (page.knowledgeRevision !== input.readRevision) {
+    return { write: null, result: { claimed: false, reason: 'revision_changed', row: null } };
+  }
+
+  const targetVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
+  const leaseMs = Math.max(1_000, input.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS);
+  const leaseExpiresAt = new Date(clock.nowMs + leaseMs).toISOString();
+  const extractableHash = input.extractableHash ?? null;
+
+  if (existing) {
+    if (targetVer < existing.pipeline_version) {
+      return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
+    }
+    if (isLiveLease(existing, clock.nowMs)) {
+      return { write: null, result: { claimed: false, reason: 'lease_active', row: existing } };
+    }
+
+    const sameVer = existing.pipeline_version === targetVer;
+    const samePolicy = !input.policyHash || existing.policy_hash === null || existing.policy_hash === input.policyHash;
+
+    if (sameVer && samePolicy && isTerminalCoveredOutcome(existing.outcome)) {
+      if (existing.covered_revision === input.readRevision) {
+        return { write: null, result: { claimed: false, reason: 'already_covered', row: existing } };
+      }
+      if (isContentCoveredOutcome(existing.outcome) && extractableHash !== null && existing.covered_extractable_hash === extractableHash) {
+        const advanced: DerivedCoverageRow = {
+          ...existing,
+          covered_revision: input.readRevision,
+          first_pending_at: null,
+          next_retry_at: null,
+          in_flight_owner: null,
+          in_flight_lease_expires_at: null,
+          in_flight_attempt_id: null,
+          updated_at: clock.nowIso,
+        };
+        return { write: advanced, result: { claimed: false, reason: 'already_covered', row: advanced } };
+      }
+    }
+
+    if (sameVer && samePolicy && existing.last_attempted_revision === input.readRevision) {
+      if (existing.outcome === 'budget_exhausted') {
+        return { write: null, result: { claimed: false, reason: 'held_budget_exhausted', row: existing } };
+      }
+      if (existing.outcome === 'ambiguous_held') {
+        return { write: null, result: { claimed: false, reason: 'held_ambiguous', row: existing } };
+      }
+    }
+
+    const scopeChanged = !sameVer || !samePolicy || existing.last_attempted_revision !== input.readRevision;
+    const needsCutCReconcile = !scopeChanged && (existing.dispatched_at !== null || existing.provider_batch_ref !== null);
+
+    if (needsCutCReconcile) {
+      const prevDispatchedAt = existing.dispatched_at ?? existing.last_attempted_at ?? existing.updated_at;
+      const next: DerivedCoverageRow = {
+        ...existing,
+        pipeline_version: Math.max(existing.pipeline_version, targetVer),
+        policy_hash: input.policyHash ?? existing.policy_hash,
+        outcome: 'uncertain_reconciling',
+        last_attempted_revision: input.readRevision,
+        last_attempted_at: clock.nowIso,
+        first_pending_at: existing.first_pending_at ?? clock.nowIso,
+        next_retry_at: null,
+        in_flight_owner: input.owner,
+        in_flight_lease_expires_at: leaseExpiresAt,
+        in_flight_attempt_id: input.attemptId,
+        in_flight_idempotency_key: existing.in_flight_idempotency_key ?? input.idempotencyKey,
+        dispatched_at: existing.dispatched_at,
+        provider_batch_ref: existing.provider_batch_ref,
+        updated_at: clock.nowIso,
+      };
+      return {
+        write: next,
+        result: {
+          claimed: true,
+          row: next,
+          attemptId: input.attemptId,
+          expiredAfterDispatch: {
+            previousAttemptId: existing.in_flight_attempt_id,
+            previousIdempotencyKey: existing.in_flight_idempotency_key,
+            previousDispatchedAt: prevDispatchedAt,
+            previousProviderBatchRef: existing.provider_batch_ref,
+          },
+        },
+      };
+    }
+
+    const next: DerivedCoverageRow = {
+      ...existing,
+      pipeline_version: Math.max(existing.pipeline_version, targetVer),
+      policy_hash: input.policyHash ?? existing.policy_hash,
+      outcome: 'pending',
+      last_attempted_revision: input.readRevision,
+      last_attempted_at: clock.nowIso,
+      first_pending_at: scopeChanged ? clock.nowIso : (existing.first_pending_at ?? clock.nowIso),
+      next_retry_at: null,
+      consecutive_failures: scopeChanged ? 0 : existing.consecutive_failures,
+      failure_budget_spent: scopeChanged ? 0 : existing.failure_budget_spent,
+      last_error_code: scopeChanged ? null : existing.last_error_code,
+      in_flight_owner: input.owner,
+      in_flight_lease_expires_at: leaseExpiresAt,
+      in_flight_attempt_id: input.attemptId,
+      in_flight_idempotency_key: input.idempotencyKey,
+      dispatched_at: null,
+      provider_batch_ref: null,
+      updated_at: clock.nowIso,
+    };
+    return { write: next, result: { claimed: true, row: next, attemptId: input.attemptId, expiredAfterDispatch: null } };
+  }
+
+  const fresh: DerivedCoverageRow = {
+    ...blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso),
+    policy_hash: input.policyHash ?? null,
+    outcome: 'pending',
+    last_attempted_revision: input.readRevision,
+    last_attempted_at: clock.nowIso,
+    first_pending_at: clock.nowIso,
+    in_flight_owner: input.owner,
+    in_flight_lease_expires_at: leaseExpiresAt,
+    in_flight_attempt_id: input.attemptId,
+    in_flight_idempotency_key: input.idempotencyKey,
+  };
+  return { write: fresh, result: { claimed: true, row: fresh, attemptId: input.attemptId, expiredAfterDispatch: null } };
+}
+
+export function transitionReclaimExpiredPreDispatchLease(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || !existing) return { write: null, result: false };
+  if (existing.in_flight_attempt_id !== attemptId) return { write: null, result: false };
+  if (isLiveLease(existing, clock.nowMs)) return { write: null, result: false };
+  if (existing.dispatched_at !== null || existing.provider_batch_ref !== null) return { write: null, result: false };
+
+  const preserveOutcome = isTerminalCoveredOutcome(existing.outcome) || isHeldOutcome(existing.outcome);
+  return {
+    write: {
+      ...existing,
+      outcome: preserveOutcome ? existing.outcome : 'deferred',
+      last_error_code: preserveOutcome ? existing.last_error_code : 'lease_expired_pre_dispatch',
+      next_retry_at: preserveOutcome ? existing.next_retry_at : clock.nowIso,
+      in_flight_owner: null,
+      in_flight_lease_expires_at: null,
+      in_flight_attempt_id: null,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export interface RecordOutcomeInput {
+  pageId: number;
+  pipeline: DerivedPipeline;
+  pipelineVersion?: number;
+  readRevision: string;
+  outcome: DerivedCoverageOutcome;
+  attemptId?: string | null;
+  extractableHash?: string | null;
+  policyHash?: string | null;
+  lineageHash?: string | null;
+  errorCode?: string | null;
+  retryDelayMs?: number | null;
+  budgetDelta?: number;
+  maxFailureBudget?: number;
+  preserveDispatchedAt?: boolean;
+  providerBatchRef?: string | null;
+  clearProviderBatchRef?: boolean;
+  keepLeaseOnRevisionChange?: boolean;
+}
+
+export interface RecordOutcomeResult {
+  applied: boolean;
+  outcome: DerivedCoverageOutcome;
+  reason?: 'page_missing' | 'attempt_mismatch' | 'revision_changed';
+}
+
+export function transitionRecordOutcome(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  input: RecordOutcomeInput,
+  clock: TransitionClock,
+): TransitionDecision<RecordOutcomeResult> {
+  if (!page || page.deletedAt !== null) {
+    return { write: null, result: { applied: false, outcome: input.outcome, reason: 'page_missing' } };
+  }
+  if (input.attemptId != null && (!existing || existing.in_flight_attempt_id !== input.attemptId)) {
+    return { write: null, result: { applied: false, outcome: input.outcome, reason: 'attempt_mismatch' } };
+  }
+  if (page.knowledgeRevision !== input.readRevision) {
+    if (input.attemptId != null && !input.keepLeaseOnRevisionChange && existing && existing.in_flight_attempt_id === input.attemptId) {
+      return {
+        write: {
+          ...existing,
+          in_flight_owner: null,
+          in_flight_lease_expires_at: null,
+          in_flight_attempt_id: null,
+          updated_at: clock.nowIso,
+        },
+        result: { applied: false, outcome: input.outcome, reason: 'revision_changed' },
+      };
+    }
+    return { write: null, result: { applied: false, outcome: input.outcome, reason: 'revision_changed' } };
+  }
+
+  const targetVer = Math.max(
+    existing?.pipeline_version ?? 1,
+    input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
+  );
+  const base = existing ?? blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso);
+
+  if (isTerminalCoveredOutcome(input.outcome)) {
+    const sameCoveredRev = existing !== null && existing.covered_revision === input.readRevision;
+    const nextExtractableHash = input.extractableHash !== undefined
+      ? input.extractableHash
+      : (sameCoveredRev ? existing.covered_extractable_hash : null);
+    const nextLineageHash = input.lineageHash !== undefined
+      ? input.lineageHash
+      : (sameCoveredRev ? existing.lineage_hash : null);
+
+    return {
+      write: {
+        ...base,
+        pipeline_version: targetVer,
+        covered_revision: input.readRevision,
+        covered_extractable_hash: nextExtractableHash,
+        policy_hash: input.policyHash !== undefined ? input.policyHash : base.policy_hash,
+        lineage_hash: nextLineageHash,
+        outcome: input.outcome,
+        last_attempted_revision: input.readRevision,
+        last_attempted_at: clock.nowIso,
+        first_pending_at: null,
+        next_retry_at: null,
+        consecutive_failures: 0,
+        failure_budget_spent: 0,
+        last_error_code: input.outcome === 'skipped_policy' ? (input.errorCode ?? null) : null,
+        in_flight_owner: null,
+        in_flight_lease_expires_at: null,
+        in_flight_attempt_id: null,
+        in_flight_idempotency_key: null,
+        dispatched_at: null,
+        provider_batch_ref: null,
+        authority_request_id: input.outcome === 'skipped_policy' ? null : base.authority_request_id,
+        write_policy: input.outcome === 'skipped_policy' ? null : base.write_policy,
+        updated_at: clock.nowIso,
+      },
+      result: { applied: true, outcome: input.outcome },
+    };
+  }
+
+  const delta = Math.max(0, Math.floor(input.budgetDelta ?? 0));
+  const sameRev = existing !== null && existing.last_attempted_revision === input.readRevision;
+  const nextSpent = (sameRev ? existing.failure_budget_spent : 0) + delta;
+  const nextConsec = (sameRev ? existing.consecutive_failures : 0) + (delta > 0 ? 1 : 0);
+  const maxBudget = input.maxFailureBudget ?? DEFAULT_MAX_FAILURE_BUDGET;
+  const finalOutcome: DerivedCoverageOutcome =
+    input.outcome === 'failed' && nextSpent >= maxBudget ? 'budget_exhausted' : input.outcome;
+
+  const nextBatchRef = input.clearProviderBatchRef
+    ? null
+    : (input.providerBatchRef !== undefined ? input.providerBatchRef : base.provider_batch_ref);
+  const keepDispatch =
+    input.preserveDispatchedAt === true
+    || finalOutcome === 'uncertain_reconciling'
+    || finalOutcome === 'ambiguous_held'
+    || nextBatchRef !== null;
+
+  const held = isHeldOutcome(finalOutcome);
+  const nextRetryAt = held
+    ? null
+    : new Date(clock.nowMs + Math.max(0, input.retryDelayMs ?? 0)).toISOString();
+
+  return {
+    write: {
+      ...base,
+      pipeline_version: targetVer,
+      policy_hash: input.policyHash !== undefined ? input.policyHash : base.policy_hash,
+      outcome: finalOutcome,
+      last_attempted_revision: input.readRevision,
+      last_attempted_at: clock.nowIso,
+      first_pending_at: held ? null : (base.first_pending_at ?? clock.nowIso),
+      next_retry_at: nextRetryAt,
+      consecutive_failures: nextConsec,
+      failure_budget_spent: nextSpent,
+      last_error_code: input.errorCode !== undefined ? input.errorCode : base.last_error_code,
+      in_flight_owner: null,
+      in_flight_lease_expires_at: null,
+      in_flight_attempt_id: null,
+      in_flight_idempotency_key: keepDispatch ? base.in_flight_idempotency_key : null,
+      dispatched_at: keepDispatch ? base.dispatched_at : null,
+      provider_batch_ref: nextBatchRef,
+      updated_at: clock.nowIso,
+    },
+    result: { applied: true, outcome: finalOutcome },
+  };
+}
+
+export interface AdvanceCoveredNoopInput {
+  readRevision: string;
+  extractableHash: string | null;
+  policyHash?: string | null;
+  pipelineVersion?: number;
+  attemptId?: string | null;
+  forceBodyUnchanged?: boolean;
+}
+
+export function transitionAdvanceCoveredRevisionNoop(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  input: AdvanceCoveredNoopInput,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.readRevision || !existing) {
+    return { write: null, result: false };
+  }
+  if (!isContentCoveredOutcome(existing.outcome)) return { write: null, result: false };
+  if (input.pipelineVersion !== undefined && input.pipelineVersion < existing.pipeline_version) {
+    return { write: null, result: false };
+  }
+  if (input.policyHash !== undefined && existing.policy_hash !== null && existing.policy_hash !== input.policyHash) {
+    return { write: null, result: false };
+  }
+  if (input.attemptId != null && existing.in_flight_attempt_id !== input.attemptId) {
+    return { write: null, result: false };
+  }
+  if (input.forceBodyUnchanged !== true) {
+    if (input.extractableHash === null || existing.covered_extractable_hash !== input.extractableHash) {
+      return { write: null, result: false };
+    }
+  }
+  return {
+    write: {
+      ...existing,
+      pipeline_version: Math.max(existing.pipeline_version, input.pipelineVersion ?? existing.pipeline_version),
+      covered_revision: input.readRevision,
+      last_attempted_revision: input.readRevision,
+      last_attempted_at: clock.nowIso,
+      first_pending_at: null,
+      next_retry_at: null,
+      in_flight_owner: null,
+      in_flight_lease_expires_at: null,
+      in_flight_attempt_id: null,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export function transitionMarkDispatched(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId || !isLiveLease(existing, clock.nowMs)) {
+    return { write: null, result: false };
+  }
+  return {
+    write: {
+      ...existing,
+      dispatched_at: existing.dispatched_at ?? clock.nowIso,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export function transitionAttachProviderBatchRef(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  providerBatchRef: string,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId) {
+    return { write: null, result: false };
+  }
+  return {
+    write: {
+      ...existing,
+      provider_batch_ref: providerBatchRef,
+      dispatched_at: existing.dispatched_at ?? clock.nowIso,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export function transitionRenewLease(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  leaseMs: number,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId || !isLiveLease(existing, clock.nowMs)) {
+    return { write: null, result: false };
+  }
+  return {
+    write: {
+      ...existing,
+      in_flight_lease_expires_at: new Date(clock.nowMs + Math.max(1_000, leaseMs)).toISOString(),
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}
+
+export function transitionReleaseLease(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  clock: TransitionClock,
+): TransitionDecision<boolean> {
+  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId) {
+    return { write: null, result: false };
+  }
+  return {
+    write: {
+      ...existing,
+      in_flight_owner: null,
+      in_flight_lease_expires_at: null,
+      in_flight_attempt_id: null,
+      updated_at: clock.nowIso,
+    },
+    result: true,
+  };
+}

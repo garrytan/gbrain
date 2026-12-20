@@ -154,11 +154,10 @@ async function reconcile(engine: BrainEngine, opts: { apply: boolean; record?: b
     if (!await isFactsExtractionEnabled(engine)) result.waiting_on = 'extraction_disabled';
     else if (!(await resolveExtractionAvailability(engine)).available) result.waiting_on = 'extraction_unavailable';
     else {
-      const { MinionQueue } = await import('../minions/queue.ts');
-      const queue = new MinionQueue(engine);
+      const { retryMinionJobWithGuard } = await import('../minions/queue.ts');
       for (const key of due.slice(0, MAX_RESUBMITS_PER_PASS)) {
         const entry = state.keys[key]!;
-        if (!await queue.retryJob(entry.job_id)) continue;
+        if (!await retryMinionJobWithGuard(engine, entry.job_id, undefined, { resetHeldCoverage: entry.class === 'not_retryable' ? true : 'transient_budget_only' })) continue;
         entry.resubmits++;
         entry.last_resubmit_at = new Date(opts.now).toISOString();
         result.resubmitted++;

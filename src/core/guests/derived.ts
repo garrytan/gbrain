@@ -55,7 +55,7 @@ export const GUEST_DERIVED_PRODUCERS = {
   publication_projections: { guest: 'skip', sites: ['src/core/persistence/page-prepare.ts'] },
   auto_links: { guest: 'skip', sites: ['src/core/persistence/page-prepare.ts'] },
   remote_links_effect: { guest: 'skip', sites: ['src/core/persistence/effect-links.ts'] },
-  facts_backstop: { guest: 'skip', sites: ['src/core/persistence/effect-facts.ts'] },
+  facts_backstop: { guest: 'skip', sites: ['src/core/persistence/effect-facts.ts', 'src/core/facts/durable-coverage.ts'] },
   think_writeback: { guest: 'none', reason: 'A persisted synthesis takes the lowest tier of its inputs (deriveTrust over taint_refs), so one built on a guest note lands at external_untrusted.' },
 } as const satisfies Record<GuestDerivedProducer, GuestDerivedEntry>;
 

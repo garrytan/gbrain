@@ -558,8 +558,8 @@ export class MinionWorker extends EventEmitter {
     // Stall + timeout detection on interval. Order matters: handleStalled FIRST
     // so a stalled job (lock_until expired) gets requeued before handleTimeouts'
     // `lock_until > now()` guard would skip it. Stall → retry, timeout → dead.
-    const stalledTimer = setInterval(async () => {
-      if (this.configurationError) return;
+    let stalledTickRunning = false;
+    const stalledTimer = setInterval(async () => { if (this.configurationError || stalledTickRunning) return; stalledTickRunning = true; try {
       // issue #1720: a dead pool used to spray "Stall detection error: write
       // CONNECTION_CLOSED ..." every tick forever — this interval was the only
       // background loop without the #1491-style reconnect. Rebuild the
@@ -630,7 +630,9 @@ export class MinionWorker extends EventEmitter {
         console.error('Waiting-TTL sweep error:', e instanceof Error ? e.message : String(e));
         await recoverConnection('handleWaitingTTL', e);
       }
+      } finally { stalledTickRunning = false; }
     }, this.opts.stalledInterval);
+    const reconcileTimer = (await import('../facts/durable-coverage.ts')).startFactsReconcileTimer(this.engine, this.opts.stalledInterval, () => Boolean(this.configurationError), async (s, e) => { if (isLocalConfigurationError(e)) this.blockForConfiguration(e); else if (isRetryableConnError(e)) await this.reconnectAfterConnectionError(s, e); });
 
     // Periodic RSS watchdog — closes the production-freeze regression where
     // all concurrency slots are wedged with zero job completions, so the
@@ -937,7 +939,7 @@ export class MinionWorker extends EventEmitter {
     try {
       await Promise.race([runLoop(), blocked]);
     } finally {
-      clearInterval(stalledTimer);
+      clearInterval(stalledTimer); clearInterval(reconcileTimer);
       if (rssTimer) clearInterval(rssTimer);
       if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
       process.removeListener('SIGTERM', shutdown);

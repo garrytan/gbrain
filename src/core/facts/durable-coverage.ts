@@ -1,0 +1,673 @@
+/**
+ * Durable derived-state coverage orchestrator for fact extraction
+ * (page_extraction_state, v358).
+ *
+ * Makes fact extraction survive queue wipes (persistence_effects / minion_jobs),
+ * worker crashes (Cut C receipt reconciliation before any retry), and managed-mode
+ * authority checks without ever re-extracting grandfathered pages.
+ */
+import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import {
+  advanceCoveredRevisionNoopSql,
+  attachDerivedProviderBatchRefSql,
+  claimDerivedCoverageLeaseSql,
+  clearStaleFactsAuthorityOnSkipSql,
+  clearTerminalReconcileIdempotencyKeySql,
+  DEFAULT_IN_FLIGHT_LEASE_MS,
+  DEFAULT_MAX_FAILURE_BUDGET,
+  discoverDueDerivedPagesSql,
+  FACTS_DURABLE_SINCE_KEY,
+  hasLiveFactsWorkForRevisionSql,
+  markDerivedDispatchedSql,
+  markDerivedPendingSql,
+  probeCutCFactsReceiptsSql,
+  readFactsCoverageHealthSql,
+  readPersistenceRequestByIdSql,
+  recordDerivedCoverageOutcomeSql,
+  releaseDerivedCoverageLeaseSql,
+  renewDerivedCoverageLeaseSql,
+  resetHeldDerivedCoverageForRetrySql,
+  type DerivedCoverageOutcome,
+  type DerivedCoverageRow,
+  type DerivedCoverageWritePolicy,
+  type DueDerivedPageRow,
+  type RecordOutcomeResult,
+  type SourceFactsCoverageHealth,
+} from '../engine-sql/derived-coverage.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
+import { isFactsBackstopEligible } from './eligibility.ts';
+import { isFactsExtractionEnabled } from './extract.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
+import { readManagedMode } from '../persistence/managed-mode.ts';
+import { OperationError } from '../ops/contract.ts';
+import type { WriteRequest } from '../persistence/model.ts';
+import type { FactsBackstopResult } from './backstop.ts';
+
+export { DEFAULT_IN_FLIGHT_LEASE_MS, DEFAULT_MAX_FAILURE_BUDGET, FACTS_DURABLE_SINCE_KEY };
+export type { SourceFactsCoverageHealth };
+
+export function computeExtractableContentHash(compiledTruth: string): string {
+  const normalized = compiledTruth.replace(/\r\n?/g, '\n').trim();
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+export function computeRawBodySha256(compiledTruth: string): string {
+  return createHash('sha256').update(compiledTruth, 'utf8').digest('hex');
+}
+
+export function computeFactsPolicyHash(opts: {
+  notabilityFilter: string;
+  visibility: string;
+  originKind?: string;
+}): string {
+  const canonical = JSON.stringify({
+    notabilityFilter: opts.notabilityFilter || 'all',
+    visibility: opts.visibility || 'private',
+    originKind: opts.originKind || 'put_page',
+  });
+  return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
+}
+
+const DERIVED_COVERAGE_TABLES = ['page_extraction_state', 'guest_sources', 'guest_marks'] as const;
+const DERIVED_COVERAGE_COLUMNS = [
+  'covered_revision',
+  'covered_extractable_hash',
+  'policy_hash',
+  'lineage_hash',
+  'outcome',
+  'last_attempted_revision',
+  'last_attempted_at',
+  'first_pending_at',
+  'next_retry_at',
+  'consecutive_failures',
+  'failure_budget_spent',
+  'last_error_code',
+  'in_flight_owner',
+  'in_flight_lease_expires_at',
+  'in_flight_attempt_id',
+  'in_flight_idempotency_key',
+  'dispatched_at',
+  'provider_batch_ref',
+  'authority_request_id',
+  'write_policy',
+  'watermark_updated_at',
+] as const;
+
+export function isMissingDerivedCoverageSchemaError(err: unknown): boolean {
+  return isMissingSchemaObject(err, 'table', DERIVED_COVERAGE_TABLES)
+    || isMissingSchemaObject(err, 'column', DERIVED_COVERAGE_COLUMNS);
+}
+
+export async function markFactsPending(
+  engine: BrainEngine,
+  params: {
+    pageId: number;
+    revision: string;
+    compiledTruth: string | null;
+    segmented?: boolean;
+    bodyGeneration?: number | null;
+    policyHash: string | null;
+    authorityRequestId?: string | null;
+    writePolicy?: DerivedCoverageWritePolicy | null;
+  },
+): Promise<{ noopAdvanced: boolean; held: boolean }> {
+  const extractableHash = !params.segmented && params.compiledTruth !== null
+    ? computeExtractableContentHash(params.compiledTruth)
+    : null;
+  return markDerivedPendingSql(engine, {
+    pageId: params.pageId,
+    pipeline: 'facts_backstop',
+    revision: params.revision,
+    extractableHash,
+    bodyGeneration: params.bodyGeneration ?? null,
+    policyHash: params.policyHash,
+    authorityRequestId: params.authorityRequestId ?? null,
+    writePolicy: params.writePolicy ?? null,
+  });
+}
+
+export interface UnmanagedPendingTarget {
+  pageId: number;
+  revision: string;
+  segmented: boolean;
+}
+
+export async function markUnmanagedInProcessFactsPending(
+  engine: BrainEngine,
+  params: {
+    slug: string;
+    sourceId: string;
+    compiledTruth: string;
+    source: string;
+    notabilityFilter: 'all' | 'medium-and-up' | 'high-only';
+    visibility: string;
+    remote: boolean;
+    sessionId: string | null;
+    policyHash: string;
+  },
+): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null }> {
+  // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
+  const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
+  const segmented = isSegmentedPage(snap.page);
+  const pageId = Number(snap.page.id);
+  const marked = await markFactsPending(engine, {
+    pageId,
+    revision: snap.revision,
+    compiledTruth: segmented ? null : params.compiledTruth,
+    segmented,
+    bodyGeneration: segmented ? ((snap.page as { body_generation?: number | null }).body_generation ?? null) : null,
+    policyHash: params.policyHash,
+    authorityRequestId: null,
+    writePolicy: {
+      origin_kind: params.source,
+      notability_filter: params.notabilityFilter,
+      visibility: params.visibility,
+      remote_write: params.remote,
+      session_key: params.sessionId ?? `put_page:${params.slug}`,
+    },
+  }).catch((err) => {
+    if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+    return { noopAdvanced: false, held: false };
+  });
+  if (marked.noopAdvanced) return { unmanaged: null, skipReason: 'body_unchanged' };
+  if (marked.held) return { unmanaged: null, skipReason: 'held' };
+  return { unmanaged: { pageId, revision: snap.revision, segmented }, skipReason: null };
+}
+
+export type FactsClaimAction =
+  | { action: 'proceed'; attemptId: string; row: DerivedCoverageRow }
+  | { action: 'skip_page_missing' }
+  | { action: 'skip_revision_changed' }
+  | { action: 'skip_lease_active' }
+  | { action: 'skip_already_covered' }
+  | { action: 'held_budget_exhausted' }
+  | { action: 'held_ambiguous' }
+  | { action: 'wait_remote_batch' }
+  | { action: 'settled_from_receipt'; matchedCount: number };
+
+export async function claimAndReconcileFactsAttempt(
+  engine: BrainEngine,
+  params: {
+    pageId: number;
+    sourceId: string;
+    slug: string;
+    readRevision: string;
+    extractableHash: string | null;
+    policyHash: string | null;
+    segmented: boolean;
+    bodySha256: string | null;
+    owner: string;
+    leaseMs?: number;
+    maxFailureBudget?: number;
+  },
+): Promise<FactsClaimAction> {
+  const maxFailureBudget = params.maxFailureBudget ?? DEFAULT_MAX_FAILURE_BUDGET;
+  const claim = await claimDerivedCoverageLeaseSql(engine, {
+    pageId: params.pageId,
+    pipeline: 'facts_backstop',
+    readRevision: params.readRevision,
+    extractableHash: params.extractableHash,
+    policyHash: params.policyHash,
+    owner: params.owner,
+    leaseMs: params.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS,
+  });
+
+  if (!claim.claimed) {
+    if (claim.reason === 'page_missing') return { action: 'skip_page_missing' };
+    if (claim.reason === 'revision_changed') return { action: 'skip_revision_changed' };
+    if (claim.reason === 'lease_active') return { action: 'skip_lease_active' };
+    if (claim.reason === 'already_covered') return { action: 'skip_already_covered' };
+    if (claim.reason === 'held_budget_exhausted') return { action: 'held_budget_exhausted' };
+    return { action: 'held_ambiguous' };
+  }
+
+  if (claim.expiredAfterDispatch) {
+    const probe = await probeCutCFactsReceiptsSql(engine, {
+      pageId: params.pageId,
+      sourceId: params.sourceId,
+      slug: params.slug,
+      readRevision: params.readRevision,
+      dispatchedAt: claim.expiredAfterDispatch.previousDispatchedAt,
+      bodySha256: params.segmented ? null : params.bodySha256,
+      providerBatchRef: claim.expiredAfterDispatch.previousProviderBatchRef,
+    });
+
+    if (probe.landed) {
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: params.pageId,
+        pipeline: 'facts_backstop',
+        readRevision: params.readRevision,
+        attemptId: claim.attemptId,
+        outcome: 'covered_populated',
+        extractableHash: params.extractableHash,
+        policyHash: params.policyHash,
+        clearProviderBatchRef: true,
+      });
+      return { action: 'settled_from_receipt', matchedCount: probe.matchedCount };
+    }
+
+    if (probe.inProgress) {
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: params.pageId,
+        pipeline: 'facts_backstop',
+        readRevision: params.readRevision,
+        attemptId: claim.attemptId,
+        outcome: 'deferred',
+        errorCode: 'remote_batch_in_progress',
+        retryDelayMs: 60_000,
+        budgetDelta: 0,
+        preserveDispatchedAt: true,
+      });
+      return { action: 'wait_remote_batch' };
+    }
+
+    await recordDerivedCoverageOutcomeSql(engine, {
+      pageId: params.pageId,
+      pipeline: 'facts_backstop',
+      readRevision: params.readRevision,
+      attemptId: claim.attemptId,
+      outcome: 'ambiguous_held',
+      errorCode: probe.terminalFailure ? 'remote_batch_item_not_applied' : 'post_dispatch_unknown',
+      budgetDelta: 1,
+      preserveDispatchedAt: true,
+      clearProviderBatchRef: true,
+    });
+    return { action: 'held_ambiguous' };
+  }
+
+  if (claim.row.last_attempted_revision === params.readRevision && claim.row.failure_budget_spent >= maxFailureBudget) {
+    await recordDerivedCoverageOutcomeSql(engine, {
+      pageId: params.pageId,
+      pipeline: 'facts_backstop',
+      readRevision: params.readRevision,
+      attemptId: claim.attemptId,
+      outcome: 'budget_exhausted',
+      errorCode: claim.row.last_error_code ?? 'failure_budget_exhausted',
+      budgetDelta: 0,
+    });
+    return { action: 'held_budget_exhausted' };
+  }
+
+  return { action: 'proceed', attemptId: claim.attemptId, row: claim.row };
+}
+
+export async function markFactsDispatched(engine: BrainEngine, pageId: number, attemptId: string): Promise<boolean> {
+  return markDerivedDispatchedSql(engine, pageId, attemptId, 'facts_backstop');
+}
+
+export async function attachFactsProviderBatchRef(
+  engine: BrainEngine,
+  pageId: number,
+  attemptId: string,
+  providerBatchRef: string,
+): Promise<boolean> {
+  return attachDerivedProviderBatchRefSql(engine, pageId, attemptId, providerBatchRef, 'facts_backstop');
+}
+
+export async function renewFactsLease(
+  engine: BrainEngine,
+  pageId: number,
+  attemptId: string,
+  leaseMs = DEFAULT_IN_FLIGHT_LEASE_MS,
+): Promise<boolean> {
+  return renewDerivedCoverageLeaseSql(engine, pageId, attemptId, leaseMs, 'facts_backstop');
+}
+
+export async function releaseFactsLease(engine: BrainEngine, pageId: number, attemptId: string): Promise<boolean> {
+  return releaseDerivedCoverageLeaseSql(engine, pageId, attemptId, 'facts_backstop');
+}
+
+export async function recordFactsCoverageOutcome(
+  engine: BrainEngine,
+  params: {
+    pageId: number;
+    readRevision: string;
+    outcome: DerivedCoverageOutcome;
+    attemptId?: string | null;
+    extractableHash?: string | null;
+    policyHash?: string | null;
+    lineageHash?: string | null;
+    errorCode?: string | null;
+    retryDelayMs?: number | null;
+    budgetDelta?: number;
+    maxFailureBudget?: number;
+    preserveDispatchedAt?: boolean;
+    providerBatchRef?: string | null;
+    clearProviderBatchRef?: boolean;
+    keepLeaseOnRevisionChange?: boolean;
+  },
+): Promise<RecordOutcomeResult> {
+  return recordDerivedCoverageOutcomeSql(engine, { ...params, pipeline: 'facts_backstop' });
+}
+
+export async function advanceFactsRevisionNoop(
+  engine: BrainEngine,
+  params: {
+    pageId: number;
+    readRevision: string;
+    extractableHash: string | null;
+    policyHash?: string | null;
+    attemptId?: string | null;
+    forceBodyUnchanged?: boolean;
+  },
+): Promise<boolean> {
+  return advanceCoveredRevisionNoopSql(engine, { ...params, pipeline: 'facts_backstop' });
+}
+
+export type FactsOutcomeClassification =
+  | { action: 'already_settled' }
+  | { action: 'defer'; errorCode: string; retryDelayMs: number }
+  | {
+      action: 'record';
+      outcome: DerivedCoverageOutcome;
+      errorCode?: string;
+      budgetDelta?: number;
+      retryDelayMs?: number;
+    };
+
+export function classifyFactsExtractionOutcome(
+  result: Extract<FactsBackstopResult, { mode: 'inline' }>,
+): FactsOutcomeClassification {
+  if (result.noop_settled) return { action: 'already_settled' };
+  if (result.segmented_stop === 'purge_sweep_pending' || result.segmented_stop === 'interrupted') {
+    return { action: 'defer', errorCode: `segmented_${result.segmented_stop}`, retryDelayMs: 30_000 };
+  }
+  if (result.refused?.length || (result.fence_refused ?? 0) > 0) {
+    return { action: 'record', outcome: 'failed', errorCode: 'facts_write_refused', budgetDelta: 1, retryDelayMs: 60_000 };
+  }
+  if (result.skipped_reason) {
+    return { action: 'record', outcome: 'failed', errorCode: result.skipped_reason, budgetDelta: 1, retryDelayMs: 60_000 };
+  }
+  if (result.input_truncated || result.segmented_stop === 'cap_reached') {
+    return { action: 'record', outcome: 'partial_truncated' };
+  }
+  const totalFacts = (result.inserted ?? 0) + (result.duplicate ?? 0) + (result.superseded ?? 0);
+  return { action: 'record', outcome: totalFacts > 0 ? 'covered_populated' : 'covered_empty' };
+}
+
+export async function runInProcessQueuedExtractionWithCoverage(
+  engine: BrainEngine,
+  params: {
+    unmanaged: UnmanagedPendingTarget | null;
+    slug: string;
+    sourceId: string;
+    queuedExtractableHash: string | null;
+    queuedBodySha256: string | null;
+    policyHash: string;
+    matchesSnapshot: (snap: PageSnapshot) => boolean;
+    execute: (hooks: {
+      readRevision?: string;
+      attemptId?: string | null;
+      strictCoverage?: boolean;
+      onBeforeLlmDispatch?: () => Promise<void>;
+    }) => Promise<Omit<Extract<FactsBackstopResult, { mode: 'inline' }>, 'mode'>>;
+  },
+): Promise<void> {
+  if (!params.unmanaged) {
+    await params.execute({});
+    return;
+  }
+  // silent-read-ok: in-process queue skips when page snapshot vanished before execution
+  const live = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+  if (!live || live.page.deleted_at || Number(live.page.id) !== params.unmanaged.pageId || !params.matchesSnapshot(live)) {
+    return;
+  }
+  const readRevision = live.revision;
+  const claim = await claimAndReconcileFactsAttempt(engine, {
+    pageId: params.unmanaged.pageId,
+    sourceId: params.sourceId,
+    slug: params.slug,
+    readRevision,
+    extractableHash: params.queuedExtractableHash,
+    policyHash: params.policyHash,
+    segmented: params.unmanaged.segmented,
+    bodySha256: params.queuedBodySha256,
+    owner: `inproc:${process.pid}`,
+  }).catch((err) => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+
+  if (claim && claim.action !== 'proceed') return;
+  const attemptId = claim?.action === 'proceed' ? claim.attemptId : null;
+  let llmDispatched = false;
+  try {
+    const res = await params.execute({
+      readRevision,
+      attemptId,
+      strictCoverage: attemptId !== null,
+      onBeforeLlmDispatch: async () => {
+        if (attemptId) {
+          const ok = await markFactsDispatched(engine, params.unmanaged!.pageId, attemptId);
+          if (!ok) throw new Error('lease_lost');
+        }
+        llmDispatched = true;
+      },
+    });
+    const classified = classifyFactsExtractionOutcome({ mode: 'inline', ...res });
+    if (classified.action === 'already_settled') return;
+    if (classified.action === 'defer') {
+      await recordFactsCoverageOutcome(engine, {
+        pageId: params.unmanaged.pageId, attemptId, readRevision, policyHash: params.policyHash,
+        outcome: 'deferred', errorCode: classified.errorCode, retryDelayMs: classified.retryDelayMs,
+      }).catch(() => undefined);
+      return;
+    }
+    await recordFactsCoverageOutcome(engine, {
+      pageId: params.unmanaged.pageId,
+      attemptId,
+      readRevision,
+      outcome: classified.outcome,
+      extractableHash: params.queuedExtractableHash,
+      policyHash: params.policyHash,
+      ...(classified.errorCode ? { errorCode: classified.errorCode } : {}),
+      ...(classified.budgetDelta !== undefined ? { budgetDelta: classified.budgetDelta } : {}),
+      ...(classified.retryDelayMs !== undefined ? { retryDelayMs: classified.retryDelayMs } : {}),
+    }).catch(() => undefined);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === 'lease_lost') return;
+    await recordFactsCoverageOutcome(engine, {
+      pageId: params.unmanaged.pageId,
+      attemptId,
+      readRevision,
+      policyHash: params.policyHash,
+      outcome: 'failed',
+      errorCode: err instanceof Error ? err.name : 'inproc_error',
+      retryDelayMs: 60_000,
+      budgetDelta: llmDispatched ? 1 : 0,
+    }).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function resetHeldDerivedCoverageForJobRetry(
+  tx: BrainEngine,
+  priorJob: Record<string, unknown>,
+  mode: 'all' | 'transient_budget_only' = 'all',
+): Promise<number> {
+  const rawData = typeof priorJob.data === 'string' ? (() => { try { return JSON.parse(priorJob.data); } catch { return {}; } })() : (priorJob.data ?? {});
+  const data = (rawData && typeof rawData === 'object' ? rawData : {}) as Record<string, unknown>;
+  const pageId = typeof data.page_id === 'number' ? data.page_id : (typeof data.page_id === 'string' && /^\d+$/.test(data.page_id) ? Number(data.page_id) : null);
+  const slug = typeof data.slug === 'string' ? data.slug : null;
+  const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
+  const jobId = priorJob.id != null ? String(priorJob.id) : null;
+  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, mode, jobId }).catch((err) => {
+    if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+    return 0;
+  });
+}
+
+export async function readFactsCoverageHealth(
+  engine: BrainEngine,
+  sourceIds?: readonly string[] | null,
+  stalledMs = 3_600_000,
+): Promise<SourceFactsCoverageHealth[]> {
+  return readFactsCoverageHealthSql(engine, sourceIds, stalledMs);
+}
+
+export interface ReconcileFactsResult {
+  scanned: number;
+  enqueued: number;
+  skippedPolicy: number;
+  alreadyQueued: number;
+}
+
+async function validateManagedAuthorityForDuePage(
+  engine: BrainEngine,
+  row: DueDerivedPageRow,
+): Promise<{ ok: true; requestId: string; remoteWrite: boolean } | { ok: false; reason: string }> {
+  if (!row.authority_request_id) return { ok: false, reason: 'missing_write_authority' };
+  if (!row.write_policy?.authority_revision || row.write_policy.authority_revision !== row.knowledge_revision) {
+    return { ok: false, reason: 'stale_write_authority' };
+  }
+  const req = await readPersistenceRequestByIdSql<WriteRequest>(engine, row.authority_request_id);
+  if (!req || req.state !== 'committed' || req.slug !== row.slug || req.source_id !== row.source_id) {
+    return { ok: false, reason: 'stale_write_authority' };
+  }
+  if (skipsGuestNote('facts_backstop', await isGuestWrite(engine, req.source_id, req.intent))) {
+    return { ok: false, reason: 'guest_source' };
+  }
+  const { authorizeFactsBackstop } = await import('../persistence/effect-facts.ts');
+  try {
+    await authorizeFactsBackstop(engine, req, false);
+  } catch (err) {
+    if (err instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(err.code)) {
+      return { ok: false, reason: err.code };
+    }
+    throw err;
+  }
+  return { ok: true, requestId: row.authority_request_id, remoteWrite: req.authority?.remote !== false };
+}
+
+export async function reconcileDueFactsPages(
+  engine: BrainEngine,
+  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean } = {},
+): Promise<ReconcileFactsResult> {
+  const res: ReconcileFactsResult = { scanned: 0, enqueued: 0, skippedPolicy: 0, alreadyQueued: 0 };
+  if (!(await isFactsExtractionEnabled(engine))) return res;
+
+  let due: DueDerivedPageRow[];
+  try {
+    due = await discoverDueDerivedPagesSql(engine, {
+      pipeline: 'facts_backstop',
+      limit: opts.limit ?? 50,
+      includeRevisionDrift: opts.includeRevisionDrift,
+    });
+  } catch (err) {
+    if (isMissingDerivedCoverageSchemaError(err)) return res;
+    throw err;
+  }
+
+  res.scanned = due.length;
+  if (due.length === 0 || opts.dryRun) return res;
+
+  const managed = await readManagedMode(engine);
+  const { MinionQueue } = await import('../minions/queue.ts');
+  const { resolveDefaultVisibility } = await import('./visibility.ts');
+  const queue = new MinionQueue(engine);
+  const defaultVisibility = await resolveDefaultVisibility(engine);
+
+  for (const row of due) {
+    if (await hasLiveFactsWorkForRevisionSql(engine, row.page_id, row.knowledge_revision)) {
+      res.alreadyQueued++;
+      continue;
+    }
+    // silent-read-ok: due page vanished or became unreadable concurrently; reconcile retries on next pass
+    const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+    if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
+      continue;
+    }
+    if (!isSegmentedPage(snap.page)) {
+      const elig = isFactsBackstopEligible(row.slug, snap.page);
+      if (!elig.ok) {
+        await clearStaleFactsAuthorityOnSkipSql(engine, {
+          pageId: row.page_id,
+          revision: row.knowledge_revision,
+          reason: elig.reason,
+        });
+        res.skippedPolicy++;
+        continue;
+      }
+    }
+
+    let persistenceRequestId: string | undefined;
+    let remoteWrite = row.write_policy?.remote_write === true;
+    if (managed) {
+      const auth = await validateManagedAuthorityForDuePage(engine, row);
+      if (!auth.ok) {
+        await clearStaleFactsAuthorityOnSkipSql(engine, {
+          pageId: row.page_id,
+          revision: row.knowledge_revision,
+          reason: auth.reason,
+        });
+        res.skippedPolicy++;
+        continue;
+      }
+      persistenceRequestId = auth.requestId;
+      remoteWrite = auth.remoteWrite;
+    }
+
+    const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
+    await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
+
+    const originKind = row.write_policy?.origin_kind ?? 'reconcile:facts_backstop';
+    const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
+    const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
+    await queue.add(
+      'facts-absorb',
+      {
+        slug: row.slug,
+        sourceId: row.source_id,
+        source: originKind,
+        sessionId: row.write_policy?.session_key ?? `put_page:${row.slug}`,
+        notabilityFilter,
+        visibility,
+        page_id: row.page_id,
+        revision: row.knowledge_revision,
+        ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
+        ...(remoteWrite ? { remote_write: true } : {}),
+      },
+      {
+        queue: 'default',
+        idempotency_key: reconcileKey,
+        max_attempts: 5,
+        backoff_delay: 60_000,
+      },
+    );
+    res.enqueued++;
+  }
+
+  return res;
+}
+
+export async function reconcileDueFactsPagesInWorker(
+  engine: BrainEngine,
+  onError: (stage: string, err: unknown) => Promise<void>,
+): Promise<void> {
+  try {
+    await reconcileDueFactsPages(engine, { limit: 25 });
+  } catch (err) {
+    await onError('reconcileDueFactsPages', err);
+  }
+}
+
+export function startFactsReconcileTimer(
+  engine: BrainEngine,
+  intervalMs: number,
+  isBlocked: () => boolean,
+  onError: (stage: string, err: unknown) => Promise<void>,
+): ReturnType<typeof setInterval> {
+  let running = false;
+  return setInterval(async () => {
+    if (isBlocked() || running) return;
+    running = true;
+    try {
+      await reconcileDueFactsPagesInWorker(engine, onError);
+    } finally {
+      running = false;
+    }
+  }, intervalMs);
+}

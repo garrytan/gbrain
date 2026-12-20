@@ -22,6 +22,8 @@ import { untakenWaitingJobs } from '../minions/no-worker.ts';
 export async function runPhaseFactsDrain(engine: BrainEngine | null, opts: { dryRun: boolean; signal?: AbortSignal; deadlineAtMs?: number | null }): Promise<PhaseResult> {
   const base = { phase: 'facts_drain' as const, duration_ms: 0 };
   if (!engine) return { ...base, status: 'skipped', summary: 'no database connected', details: { reason: 'no_database' } };
+  const { reconcileDueFactsPages } = await import('../facts/durable-coverage.ts');
+  await reconcileDueFactsPages(engine, { dryRun: opts.dryRun }).catch(() => undefined);
   const deadRetry = await retryDeadFactsAbsorb(engine, { dryRun: opts.dryRun }).catch((e: unknown): DeadAbsorbRetryResult & { error: string } => ({
     max_resubmits: 0, pending: 0, resubmitted: 0, exhausted: [], cleared: 0, not_retryable: [], error: e instanceof Error ? e.message : String(e) }));
   const retryNote = deadRetrySummary(deadRetry);

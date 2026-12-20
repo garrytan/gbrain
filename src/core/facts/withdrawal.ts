@@ -183,6 +183,18 @@ export async function recordFactWithdrawal(
       if (inline.length) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [inline.map(page => page.id)]);
       const pages = [...inline, ...segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(
         'SELECT id,slug,knowledge_revision FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : []];
+      if (pages.length) {
+        const { advanceCoveredRevisionOnNonBodyWriteSql } = await import('../engine-sql/derived-coverage.ts');
+        const { isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
+        for (const page of pages) {
+          await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+            pageId: Number(page.id),
+            readRevision: page.knowledge_revision,
+            extractableHash: null,
+            forceBodyUnchanged: true,
+          }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
+        }
+      }
       if (opts.requestId && !opts.publication) {
         await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
           SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id

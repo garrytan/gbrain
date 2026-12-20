@@ -308,7 +308,25 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     origin = { slug: input.pageSlug, pageId: snapshot.page.id, revision: snapshot.revision };
     if (ctx.persistenceRequestId) {
       const original = (await getWriteRequestById(engine, ctx.persistenceRequestId))!;
-      if (original.outcome?.revision !== snapshot.revision) throw opError('revision_conflict', 'The original page write has been superseded.',
+      let authorizedRevisionMatches = original.outcome?.revision === snapshot.revision;
+      if (!authorizedRevisionMatches) {
+        const { readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
+        const { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        const { isSegmentedPage } = await import('../page-body/page-shape.ts');
+        const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
+          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+        const wp = cov?.write_policy;
+        if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
+          if (isSegmentedPage(snapshot.page)) {
+            const gen = (snapshot.page as { body_generation?: number | null }).body_generation ?? null;
+            authorizedRevisionMatches = gen !== null && wp.authority_body_generation === gen;
+          } else {
+            authorizedRevisionMatches = wp.authority_extractable_hash != null
+              && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+          }
+        }
+      }
+      if (!authorizedRevisionMatches) throw opError('revision_conflict', 'The original page write has been superseded.',
         `A newer write replaced page ${input.pageSlug} in source ${ctx.sourceId} after request ${original.request_id} committed, so facts are not extracted from the superseded revision. Nothing needs resubmitting: the newer revision's write runs its own extraction.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
     }

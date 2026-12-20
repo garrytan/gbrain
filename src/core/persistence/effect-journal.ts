@@ -14,6 +14,12 @@ import { recordChronicleDecision } from '../chronicle/ledger.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { loadConfig } from '../config.ts';
 import { resolveDefaultVisibility } from '../facts/visibility.ts';
+import { resolvePageWriteNotabilityFilter } from '../facts/notability-filter.ts';
+import { isConnectorIntentKind } from './connector-identity.ts';
+import { connectorFactsSession } from '../facts/retire.ts';
+import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
+import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
@@ -111,8 +117,76 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if (!prepared?.deferEmbedding && !prepared?.embeddingCurrent) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
     outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
     if ((outcome.facts_backstop as { queued?: boolean } | undefined)?.queued) {
-      if (!(await isFactsExtractionEnabled(tx))) outcome.facts_backstop = { skipped: 'extraction_disabled' };
-      else queue('facts-backstop', { visibility: await resolveDefaultVisibility(tx) });
+      if (!(await isFactsExtractionEnabled(tx))) {
+        outcome.facts_backstop = { skipped: 'extraction_disabled' };
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          reason: 'extraction_disabled',
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+        });
+      } else {
+        const visibility = await resolveDefaultVisibility(tx);
+        const connector = isConnectorIntentKind(row.intent?.kind);
+        const notabilityFilter = connector ? 'high-only' : await resolvePageWriteNotabilityFilter(tx);
+        const originKind = typeof row.intent?.kind === 'string' ? row.intent.kind : (row.operation ?? 'put_page');
+        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
+        const segmented = isSegmentedPage(snapshot.page);
+        const marked = await markFactsPending(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          compiledTruth: segmented ? null : snapshot.page.compiled_truth,
+          segmented,
+          bodyGeneration: segmented ? ((snapshot.page as { body_generation?: number | null }).body_generation ?? null) : null,
+          policyHash,
+          authorityRequestId: row.id,
+          writePolicy: {
+            origin_kind: originKind,
+            authority_revision: snapshot.revision,
+            notability_filter: notabilityFilter,
+            visibility,
+            remote_write: row.authority?.remote !== false,
+            session_key: connector ? connectorFactsSession(row.source_id, snapshot.page.slug) : `put_page:${snapshot.page.slug}`,
+            ...(row.principal_kind ? { principal_kind: row.principal_kind } : {}),
+            ...(row.principal_id ? { principal_id: row.principal_id } : {}),
+          },
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          return { noopAdvanced: false, held: false };
+        });
+        if (marked.noopAdvanced) {
+          outcome.facts_backstop = { skipped: 'body_unchanged' };
+        } else if (marked.held) {
+          outcome.facts_backstop = { skipped: 'held' };
+        } else {
+          queue('facts-backstop', { visibility });
+        }
+      }
+    } else {
+      const skipReason = typeof (outcome.facts_backstop as { skipped?: unknown } | undefined)?.skipped === 'string'
+        ? String((outcome.facts_backstop as { skipped: string }).skipped)
+        : undefined;
+      if (skipReason === undefined) {
+        const seg = isSegmentedPage(snapshot.page);
+        await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+          pageId: Number(snapshot.page.id),
+          readRevision: snapshot.revision,
+          extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
+          bodyGeneration: seg ? ((snapshot.page as { body_generation?: number | null }).body_generation ?? null) : null,
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+        });
+      } else if (skipReason !== 'backstop_error') {
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          reason: skipReason,
+          preserveCovered: skipReason === 'body_unchanged',
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+        });
+      }
     }
     // The links effect is inserted with the others, gated in SQL on auto_link and mcp.remote_auto_links.
     if (queuesMentionLinks(row, prepared)) queued.push({ kind: 'links', data: { ...data, ...(prepared?.mentionRange ? { range: prepared.mentionRange } : {}) }, gated: true });

@@ -18,6 +18,8 @@ import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
+import { readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
+import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import type { WriteRequest } from './model.ts';
 
@@ -87,6 +89,12 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
   // A segmented prior body is not compared; the extraction's watermark finds nothing appended and calls no model.
   if (!live || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
   if (!isFactsBackstopEligible(slug, live).ok) return false;
+  const extractableHash = computeExtractableContentHash(live.compiled_truth);
+  const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash)
+    .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+  if (durable?.exists) {
+    return durable.covered && !durable.pending;
+  }
   if (!(await extractionCompletedForPage(engine, live.id))) return false;
   return !(await extractionPendingForPage(engine, live.id));
 }

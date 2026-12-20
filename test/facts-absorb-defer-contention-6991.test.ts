@@ -293,6 +293,7 @@ for (const backend of testBackends()) {
         await disposePersistenceConsumer(engine);
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         await engine.executeRaw("DELETE FROM minion_jobs WHERE data->>'sourceId'=$1", [sourceId]).catch(() => {});
+        await engine.executeRaw("DELETE FROM page_extraction_state WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)", [sourceId]).catch(() => {});
         await engine.executeRaw("DELETE FROM ingest_log WHERE source_type='facts:absorb' AND source_id=$1", [sourceId]).catch(() => {});
         rmSync(home, { recursive: true, force: true });
       }

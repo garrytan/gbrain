@@ -1,0 +1,511 @@
+/**
+ * Dual-engine regression suite for the unified transactional derived-state
+ * coverage state machine (derived-coverage-state.ts + derived-coverage.ts +
+ * derived-coverage-queries.ts) and Slice 1a follow-ups.
+ *
+ * Covers all 9 state-machine/concurrency/Cut-C invariants (C1-C9), lease-less
+ * revision_changed reporting, stalled failed health surfacing, soft-deleted
+ * authority compaction release, rolling-upgrade 42703 watermark fallback, and
+ * graduation lease-reset transforms on both PGLite and PostgreSQL 16.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import {
+  advanceCoveredRevisionNoopSql,
+  advanceCoveredRevisionOnNonBodyWriteSql,
+  attachDerivedProviderBatchRefSql,
+  claimDerivedCoverageLeaseSql,
+  clearStaleFactsAuthorityOnSkipSql,
+  markDerivedDispatchedSql,
+  markDerivedPendingSql,
+  probeCutCFactsReceiptsSql,
+  readDerivedCoverageRowSql,
+  readDurableFactsOfferStateSql,
+  readFactsCoverageHealthSql,
+  reclaimExpiredPreDispatchLeaseSql,
+  recordDerivedCoverageOutcomeSql,
+  resetHeldDerivedCoverageForRetrySql,
+} from '../src/core/engine-sql/derived-coverage.ts';
+import { hasUncoveredDerivedAuthoritySql } from '../src/core/engine-sql/derived-authority-guard.ts';
+import { listCompactableReceipts } from '../src/core/engine-sql/persistence-housekeeping.ts';
+import { commitExtractionPlan, planExtraction, setExtractionReceipt } from '../src/core/extraction-watermark.ts';
+import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
+import { computeExtractableContentHash } from '../src/core/facts/durable-coverage.ts';
+
+async function seedPage(
+  engine: BrainEngine,
+  opts: { slug: string; body?: string; sourceId?: string },
+): Promise<{ id: number; slug: string; sourceId: string; revision: string; body: string; hash: string }> {
+  const sourceId = opts.sourceId ?? 'default';
+  const body = opts.body ?? `Notes for ${opts.slug}: Alice Example launched Acme Example.`;
+  const revision = randomUUID();
+  await engine.executeRaw(
+    `INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2) ON CONFLICT (id) DO NOTHING`,
+    [sourceId, `/tmp/test-src-${sourceId}`],
+  );
+  const [row] = await engine.executeRaw<{ id: number }>(
+    `INSERT INTO pages (source_id, slug, type, title, compiled_truth, body_storage, knowledge_revision)
+     VALUES ($1, $2, 'note', $2, $3, 'inline', $4::uuid)
+     RETURNING id`,
+    [sourceId, opts.slug, body, revision],
+  );
+  return { id: Number(row!.id), slug: opts.slug, sourceId, revision, body, hash: computeExtractableContentHash(body) };
+}
+
+async function bumpPageRevision(
+  engine: BrainEngine,
+  pageId: number,
+  newBody?: string,
+): Promise<{ revision: string; hash?: string }> {
+  const revision = randomUUID();
+  if (newBody !== undefined) {
+    await engine.executeRaw(
+      `UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid, updated_at = now() WHERE id = $1`,
+      [pageId, newBody, revision],
+    );
+    return { revision, hash: computeExtractableContentHash(newBody) };
+  }
+  await engine.executeRaw(
+    `UPDATE pages SET knowledge_revision = $2::uuid, updated_at = now() WHERE id = $1`,
+    [pageId, revision],
+  );
+  return { revision };
+}
+
+for (const backend of testBackends()) {
+  describe(`derived-facts coverage state machine (${backend})`, () => {
+    let engine: BrainEngine;
+    let cleanup: (() => Promise<void>) | undefined;
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+        engine = pg.engine;
+        cleanup = pg.close;
+      } else {
+        const pgl = new PGLiteEngine();
+        await pgl.connect({});
+        await pgl.initSchema();
+        engine = pgl;
+        cleanup = async () => { await pgl.disconnect(); };
+      }
+    });
+
+    afterAll(async () => {
+      if (cleanup) await cleanup();
+    });
+
+    beforeEach(async () => {
+      await engine.executeRaw('DELETE FROM model_batch_attempts');
+      await engine.executeRaw('DELETE FROM model_batch_items');
+      await engine.executeRaw('DELETE FROM model_batches');
+      await engine.executeRaw('DELETE FROM page_extraction_state');
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      await engine.executeRaw('DELETE FROM persistence_effects');
+      await engine.executeRaw('DELETE FROM persistence_requests');
+      await engine.executeRaw('DELETE FROM pages');
+    });
+
+    test('C1: markDerivedPendingSql pipelineVersion bump resets held/remote-batch cleanly without tearing, and older worker never downgrades', async () => {
+      const pBatch = await seedPage(engine, { slug: 'c1-batch' });
+      const claimB = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pBatch.id, readRevision: pBatch.revision, policyHash: 'pol1', owner: 'w1', pipelineVersion: 1,
+      });
+      expect(claimB.claimed).toBe(true);
+      if (!claimB.claimed) throw new Error('expected claim');
+      await attachDerivedProviderBatchRefSql(engine, pBatch.id, claimB.attemptId, 'batch-1');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pBatch.id, readRevision: pBatch.revision, attemptId: claimB.attemptId,
+        outcome: 'deferred', errorCode: 'remote_batch_in_progress', retryDelayMs: 60_000, preserveDispatchedAt: true,
+      });
+
+      const pHeld = await seedPage(engine, { slug: 'c1-held' });
+      const claimH = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pHeld.id, readRevision: pHeld.revision, policyHash: 'pol1', owner: 'w1', pipelineVersion: 1,
+      });
+      if (!claimH.claimed) throw new Error('expected claim');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pHeld.id, readRevision: pHeld.revision, attemptId: claimH.attemptId,
+        outcome: 'budget_exhausted', errorCode: 'write_refused', budgetDelta: 1,
+      });
+
+      // Upgrade pipelineVersion 1 -> 2 cleanly transitions both to pending with cleared batch/error/retry.
+      const upB = await markDerivedPendingSql(engine, {
+        pageId: pBatch.id, revision: pBatch.revision, policyHash: 'pol1', pipelineVersion: 2,
+      });
+      expect(upB).toEqual({ noopAdvanced: false, held: false });
+      const rowB = await readDerivedCoverageRowSql(engine, pBatch.id);
+      expect(rowB!.pipeline_version).toBe(2);
+      expect(rowB!.outcome).toBe('pending');
+      expect(rowB!.next_retry_at).toBeNull();
+      expect(rowB!.provider_batch_ref).toBeNull();
+      expect(rowB!.dispatched_at).toBeNull();
+
+      const upH = await markDerivedPendingSql(engine, {
+        pageId: pHeld.id, revision: pHeld.revision, policyHash: 'pol1', pipelineVersion: 2,
+      });
+      expect(upH).toEqual({ noopAdvanced: false, held: false });
+      const rowH = await readDerivedCoverageRowSql(engine, pHeld.id);
+      expect(rowH!.pipeline_version).toBe(2);
+      expect(rowH!.outcome).toBe('pending');
+      expect(rowH!.failure_budget_spent).toBe(0);
+      expect(rowH!.last_error_code).toBeNull();
+
+      // Older rolling-deploy worker (pipelineVersion=1) cannot downgrade or wipe pipelineVersion=2 row.
+      await markDerivedPendingSql(engine, {
+        pageId: pHeld.id, revision: pHeld.revision, policyHash: 'old-pol', pipelineVersion: 1,
+      });
+      const afterOld = await readDerivedCoverageRowSql(engine, pHeld.id);
+      expect(afterOld!.pipeline_version).toBe(2);
+      expect(afterOld!.policy_hash).toBe('pol1');
+    });
+
+    test('C2: claimLease triggers Cut C reconciliation on failed/pending rows with preserved dispatched_at and markPending preserves them', async () => {
+      const page = await seedPage(engine, { slug: 'c2-failed-dispatched' });
+      const claim1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: page.revision, policyHash: 'pol1', owner: 'w1', idempotencyKey: 'idem-1',
+      });
+      if (!claim1.claimed) throw new Error('expected claim1');
+      expect(await markDerivedDispatchedSql(engine, page.id, claim1.attemptId)).toBe(true);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, readRevision: page.revision, attemptId: claim1.attemptId,
+        outcome: 'failed', errorCode: 'transient_post_dispatch', budgetDelta: 1, preserveDispatchedAt: true,
+      });
+
+      // Same-scope markDerivedPendingSql must preserve dispatched_at + idempotency key on the failed row.
+      await markDerivedPendingSql(engine, { pageId: page.id, revision: page.revision, policyHash: 'pol1' });
+      const afterMark = await readDerivedCoverageRowSql(engine, page.id);
+      expect(afterMark!.dispatched_at).not.toBeNull();
+      expect(afterMark!.in_flight_idempotency_key).toBe('idem-1');
+
+      // Next claim must detect preserved dispatched_at and enter uncertain_reconciling with expiredAfterDispatch.
+      const claim2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: page.revision, policyHash: 'pol1', owner: 'w2',
+      });
+      expect(claim2.claimed).toBe(true);
+      if (!claim2.claimed) throw new Error('expected claim2');
+      expect(claim2.expiredAfterDispatch).not.toBeNull();
+      expect(claim2.expiredAfterDispatch!.previousIdempotencyKey).toBe('idem-1');
+      expect(claim2.row.outcome).toBe('uncertain_reconciling');
+      expect(claim2.row.dispatched_at).not.toBeNull();
+    });
+
+    test('C3: stale readRevision in claimDerivedCoverageLeaseSql returns revision_changed without wiping newer held/covered/batch state', async () => {
+      const page = await seedPage(engine, { slug: 'c3-stale-claim' });
+      const rev1 = page.revision;
+      const { revision: rev2 } = await bumpPageRevision(engine, page.id, 'Updated body for rev2.');
+
+      const claimR2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: rev2, policyHash: 'pol1', owner: 'w-r2',
+      });
+      if (!claimR2.claimed) throw new Error('expected claimR2');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, readRevision: rev2, attemptId: claimR2.attemptId,
+        outcome: 'budget_exhausted', errorCode: 'provider_error', budgetDelta: 5,
+      });
+
+      // Stale worker holding rev1 attempts to claim -> must refuse with revision_changed and preserve R2 hold.
+      const staleClaim = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: rev1, policyHash: 'pol1', owner: 'w-stale-r1',
+      });
+      expect(staleClaim).toEqual({ claimed: false, reason: 'revision_changed', row: null });
+
+      const row = await readDerivedCoverageRowSql(engine, page.id);
+      expect(row!.outcome).toBe('budget_exhausted');
+      expect(row!.last_attempted_revision).toBe(rev2);
+      expect(row!.failure_budget_spent).toBe(5);
+    });
+
+    test('C4: probeCutCFactsReceiptsSql requires per-page applied item proof and never trusts batch-level collected/deleted', async () => {
+      const page = await seedPage(engine, { slug: 'c4-batch-page' });
+      const batchId = `batch-${randomUUID()}`;
+      await engine.executeRaw(
+        `INSERT INTO model_batches (id, provider_batch_id, phase, source_id, model, scope_fingerprint, state, request_count, manifest_hash)
+         VALUES ($1, $2, 'extract_atoms', $3, 'claude-test', 'fp1', 'collected', 2, 'mh1')`,
+        [batchId, `prov-${batchId}`, page.sourceId],
+      );
+
+      // 1. Batch collected with NO item for this page -> NOT landed, terminalFailure=true.
+      const probeMissing = await probeCutCFactsReceiptsSql(engine, {
+        pageId: page.id, sourceId: page.sourceId, slug: page.slug,
+        readRevision: page.revision, dispatchedAt: new Date(Date.now() - 5_000).toISOString(),
+        providerBatchRef: batchId,
+      });
+      expect(probeMissing.landed).toBe(false);
+      expect(probeMissing.inProgress).toBe(false);
+      expect(probeMissing.terminalFailure).toBe(true);
+
+      // 2. Batch collected but THIS page's item expired -> NOT landed, terminalFailure=true.
+      const [itemRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO model_batch_items (phase, source_id, origin_kind, origin_key, request_hash, state)
+         VALUES ('extract_atoms', $1, 'page', $2, 'rh-1', 'expired') RETURNING id`,
+        [page.sourceId, page.slug],
+      );
+      await engine.executeRaw(
+        `INSERT INTO model_batch_attempts (batch_id, custom_id, item_id, request_hash, outcome)
+         VALUES ($1, 'cid-1', $2, 'rh-1', 'expired')`,
+        [batchId, Number(itemRow!.id)],
+      );
+      const probeExpired = await probeCutCFactsReceiptsSql(engine, {
+        pageId: page.id, sourceId: page.sourceId, slug: page.slug,
+        readRevision: page.revision, dispatchedAt: new Date(Date.now() - 5_000).toISOString(),
+        providerBatchRef: batchId,
+      });
+      expect(probeExpired.landed).toBe(false);
+      expect(probeExpired.terminalFailure).toBe(true);
+
+      // 3. Item succeeded (answer downloaded, not yet applied) -> inProgress=true, landed=false.
+      await engine.executeRaw(`UPDATE model_batch_items SET state = 'succeeded' WHERE id = $1`, [Number(itemRow!.id)]);
+      const probePendingApply = await probeCutCFactsReceiptsSql(engine, {
+        pageId: page.id, sourceId: page.sourceId, slug: page.slug,
+        readRevision: page.revision, dispatchedAt: new Date(Date.now() - 5_000).toISOString(),
+        providerBatchRef: batchId,
+      });
+      expect(probePendingApply.landed).toBe(false);
+      expect(probePendingApply.inProgress).toBe(true);
+
+      // 4. Item applied with applied_at + publication_ref -> landed=true!
+      await engine.executeRaw(
+        `UPDATE model_batch_items SET state = 'applied', applied_at = now(), publication_ref = 'pub-1' WHERE id = $1`,
+        [Number(itemRow!.id)],
+      );
+      const probeApplied = await probeCutCFactsReceiptsSql(engine, {
+        pageId: page.id, sourceId: page.sourceId, slug: page.slug,
+        readRevision: page.revision, dispatchedAt: new Date(Date.now() - 5_000).toISOString(),
+        providerBatchRef: batchId,
+      });
+      expect(probeApplied.landed).toBe(true);
+      expect(probeApplied.source).toBe('remote_batch_item');
+    });
+
+    test('C5: recordDerivedCoverageOutcomeSql deferred honors clearProviderBatchRef', async () => {
+      const page = await seedPage(engine, { slug: 'c5-clear-batch' });
+      const claim = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: page.revision, policyHash: 'pol1', owner: 'w1',
+      });
+      if (!claim.claimed) throw new Error('expected claim');
+      await attachDerivedProviderBatchRefSql(engine, page.id, claim.attemptId, 'batch-clear-me');
+      const rec = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, readRevision: page.revision, attemptId: claim.attemptId,
+        outcome: 'deferred', errorCode: 'batch_cancelled', retryDelayMs: 5_000, clearProviderBatchRef: true,
+      });
+      expect(rec.applied).toBe(true);
+      const row = await readDerivedCoverageRowSql(engine, page.id);
+      expect(row!.outcome).toBe('deferred');
+      expect(row!.provider_batch_ref).toBeNull();
+    });
+
+    test('C6: advanceCoveredRevisionNoopSql refuses skipped_policy, pipeline downgrade, and policy_hash mismatch', async () => {
+      const page = await seedPage(engine, { slug: 'c6-noop' });
+      await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: page.id, revision: page.revision, reason: 'slug_bound_client', pipelineVersion: 2,
+      });
+      const { revision: rev2 } = await bumpPageRevision(engine, page.id);
+      // Must NOT clobber skipped_policy or its last_error_code.
+      expect(await advanceCoveredRevisionNoopSql(engine, {
+        pageId: page.id, readRevision: rev2, extractableHash: page.hash, forceBodyUnchanged: true, pipelineVersion: 1,
+      })).toBe(false);
+      const skipRow = await readDerivedCoverageRowSql(engine, page.id);
+      expect(skipRow!.outcome).toBe('skipped_policy');
+      expect(skipRow!.last_error_code).toBe('slug_bound_client');
+      expect(skipRow!.pipeline_version).toBe(2);
+
+      // Now seed a covered_populated row at pipelineVersion=2, policyHash='pol-A'.
+      const p2 = await seedPage(engine, { slug: 'c6-covered' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p2.id, readRevision: p2.revision, outcome: 'covered_populated',
+        extractableHash: p2.hash, policyHash: 'pol-A', pipelineVersion: 2,
+      });
+      const { revision: p2Rev2 } = await bumpPageRevision(engine, p2.id);
+      // Pipeline downgrade refused:
+      expect(await advanceCoveredRevisionNoopSql(engine, {
+        pageId: p2.id, readRevision: p2Rev2, extractableHash: p2.hash, policyHash: 'pol-A', pipelineVersion: 1,
+      })).toBe(false);
+      // Policy mismatch refused:
+      expect(await advanceCoveredRevisionNoopSql(engine, {
+        pageId: p2.id, readRevision: p2Rev2, extractableHash: p2.hash, policyHash: 'pol-B', pipelineVersion: 2,
+      })).toBe(false);
+      // Matching version + policy + hash advances cleanly:
+      expect(await advanceCoveredRevisionNoopSql(engine, {
+        pageId: p2.id, readRevision: p2Rev2, extractableHash: p2.hash, policyHash: 'pol-A', pipelineVersion: 2,
+      })).toBe(true);
+      const covRow = await readDerivedCoverageRowSql(engine, p2.id);
+      expect(covRow!.covered_revision).toBe(p2Rev2);
+      expect(covRow!.pipeline_version).toBe(2);
+    });
+
+    test('C7: clearStaleFactsAuthorityOnSkip clears lease, reclaimExpiredPreDispatchLease never clobbers skipped_policy, and offerState ignores expired leases', async () => {
+      const page = await seedPage(engine, { slug: 'c7-skip-lease' });
+      const claim = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: page.revision, policyHash: 'pol1', owner: 'w1',
+      });
+      if (!claim.claimed) throw new Error('expected claim');
+      const { revision: rev2 } = await bumpPageRevision(engine, page.id, 'Confined edit body');
+      await clearStaleFactsAuthorityOnSkipSql(engine, { pageId: page.id, revision: rev2, reason: 'slug_bound_client' });
+
+      const afterSkip = await readDerivedCoverageRowSql(engine, page.id);
+      expect(afterSkip!.outcome).toBe('skipped_policy');
+      expect(afterSkip!.in_flight_attempt_id).toBeNull();
+
+      // Even if a pre-dispatch expired lease existed on a skipped_policy row, reclaim must NOT flip outcome to deferred.
+      const fakeAttempt = randomUUID();
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET in_flight_attempt_id = $2::uuid, in_flight_lease_expires_at = now() - interval '10 seconds' WHERE page_id = $1`,
+        [page.id, fakeAttempt],
+      );
+      const offer = await readDurableFactsOfferStateSql(engine, page.id, page.hash);
+      expect(offer.pending).toBe(false);
+
+      expect(await reclaimExpiredPreDispatchLeaseSql(engine, page.id, fakeAttempt)).toBe(true);
+      const afterReclaim = await readDerivedCoverageRowSql(engine, page.id);
+      expect(afterReclaim!.outcome).toBe('skipped_policy');
+      expect(afterReclaim!.in_flight_attempt_id).toBeNull();
+    });
+
+    test('C8: recordDerivedCoverageOutcomeSql terminal branch never coalesces prior revision hashes onto a new revision', async () => {
+      const page = await seedPage(engine, { slug: 'c8-no-coalesce' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, readRevision: page.revision, outcome: 'covered_populated',
+        extractableHash: page.hash, lineageHash: 'lin-r1', policyHash: 'pol1',
+      });
+      const { revision: rev2 } = await bumpPageRevision(engine, page.id, 'Segmented or null-hash rev2');
+      const rec = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, readRevision: rev2, outcome: 'covered_populated',
+        extractableHash: null, lineageHash: null, policyHash: 'pol1',
+      });
+      expect(rec.applied).toBe(true);
+      const row = await readDerivedCoverageRowSql(engine, page.id);
+      expect(row!.covered_revision).toBe(rev2);
+      expect(row!.covered_extractable_hash).toBeNull();
+      expect(row!.lineage_hash).toBeNull();
+    });
+
+    test('C9: advanceCoveredRevisionOnNonBodyWriteSql refuses when write_policy and covered_extractable_hash are both NULL', async () => {
+      const page = await seedPage(engine, { slug: 'c9-fail-closed', body: 'Broken body rev1' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: page.id, readRevision: page.revision, outcome: 'budget_exhausted',
+        errorCode: 'provider_error', budgetDelta: 5,
+      });
+      const { revision: rev2, hash: h2 } = await bumpPageRevision(engine, page.id, 'Fixed body rev2');
+      // Must NOT blindly advance last_attempted_revision to rev2.
+      const advanced = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: page.id, readRevision: rev2, extractableHash: h2!,
+      });
+      expect(advanced).toBe(false);
+      const row = await readDerivedCoverageRowSql(engine, page.id);
+      expect(row!.last_attempted_revision).toBe(page.revision);
+      // Subsequent claim on rev2 succeeds (unblocked!).
+      const claim2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: rev2, extractableHash: h2!, owner: 'w2',
+      });
+      expect(claim2.claimed).toBe(true);
+    });
+
+    test('lease-less revision_changed, noopAdvanced=true, resetHeld guards, keepLeaseOnRevisionChange, and failed_stalled health', async () => {
+      const p1 = await seedPage(engine, { slug: 'bonus-leaseless' });
+      const staleRev = p1.revision;
+      await bumpPageRevision(engine, p1.id, 'Moved to rev2');
+      const res = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p1.id, readRevision: staleRev, outcome: 'deferred', errorCode: 'test',
+      });
+      expect(res).toEqual({ applied: false, outcome: 'deferred', reason: 'revision_changed' });
+
+      // markDerivedPendingSql noopAdvanced=true on unchanged extractable hash:
+      const p2 = await seedPage(engine, { slug: 'bonus-noop-adv' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p2.id, readRevision: p2.revision, outcome: 'covered_populated',
+        extractableHash: p2.hash, policyHash: 'pol1',
+      });
+      const { revision: p2Rev2 } = await bumpPageRevision(engine, p2.id);
+      const marked = await markDerivedPendingSql(engine, {
+        pageId: p2.id, revision: p2Rev2, extractableHash: p2.hash, policyHash: 'pol1',
+      });
+      expect(marked).toEqual({ noopAdvanced: true, held: false });
+      expect((await readDerivedCoverageRowSql(engine, p2.id))!.covered_revision).toBe(p2Rev2);
+
+      // resetHeldDerivedCoverageForRetrySql preserves unrecoverable under transient_budget_only & honors jobId owner:
+      const p3 = await seedPage(engine, { slug: 'bonus-reset-held' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p3.id, readRevision: p3.revision, outcome: 'budget_exhausted', errorCode: 'unrecoverable', budgetDelta: 1,
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: p3.id, mode: 'transient_budget_only' })).toBe(0);
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: p3.id, mode: 'all' })).toBe(1);
+
+      // keepLeaseOnRevisionChange preserves caller attemptId:
+      const p4 = await seedPage(engine, { slug: 'bonus-keep-lease' });
+      const c4 = await claimDerivedCoverageLeaseSql(engine, { pageId: p4.id, readRevision: p4.revision, owner: 'w4' });
+      if (!c4.claimed) throw new Error('expected c4');
+      await bumpPageRevision(engine, p4.id);
+      const r4 = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p4.id, readRevision: p4.revision, attemptId: c4.attemptId,
+        outcome: 'covered_populated', keepLeaseOnRevisionChange: true,
+      });
+      expect(r4).toEqual({ applied: false, outcome: 'covered_populated', reason: 'revision_changed' });
+      expect((await readDerivedCoverageRowSql(engine, p4.id))!.in_flight_attempt_id).toBe(c4.attemptId);
+
+      // readFactsCoverageHealthSql surfaces stalled failed rows:
+      const p5 = await seedPage(engine, { slug: 'bonus-failed-stalled' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: p5.id, readRevision: p5.revision, outcome: 'failed', errorCode: 'provider_500', budgetDelta: 1,
+      });
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET first_pending_at = now() - interval '3 hours' WHERE page_id = $1`,
+        [p5.id],
+      );
+      const health = await readFactsCoverageHealthSql(engine, [p5.sourceId], 3_600_000);
+      expect(health.length).toBe(1);
+      expect(health[0]!.failed_stalled).toBe(1);
+    });
+
+    test('Slice 1a follow-ups: soft-deleted page releases authority compaction guard, graduation resets leases, and watermark 42703 fallback works', async () => {
+      const page = await seedPage(engine, { slug: 's1a-soft-deleted' });
+      const reqId = randomUUID();
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation FROM sources WHERE id = $1`, [page.sourceId]);
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (id, request_id, principal_kind, principal_id, source_id, source_incarnation, slug, operation, state, digest, intent, authority, intent_bytes, terminal_reservation, completed_at)
+         VALUES ($1::uuid, $1::uuid, 'local_cli', 'owner', $2, $3::uuid, $4, 'put_page', 'committed', 'd1', '{}'::jsonb, '{"remote":false}'::jsonb, 0, 4096, now() - interval '60 days')`,
+        [reqId, page.sourceId, srcRow!.incarnation, page.slug],
+      );
+      await markDerivedPendingSql(engine, {
+        pageId: page.id, revision: page.revision, policyHash: 'pol1', authorityRequestId: reqId,
+      });
+      expect(await hasUncoveredDerivedAuthoritySql(engine, reqId)).toBe(true);
+
+      // Soft-deleting the page releases compaction guard so receipts are never pinned forever.
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [page.id]);
+      expect(await hasUncoveredDerivedAuthoritySql(engine, reqId)).toBe(false);
+      const compactable = await listCompactableReceipts<{ id: string }>(engine as never, 30);
+      expect(compactable.some((r) => r.id === reqId)).toBe(true);
+
+      // Graduation inventory resets process-owned lease columns while preserving Cut C keys.
+      const pesEntry = GRADUATION_INVENTORY.entries.find((e) => e.relation === 'page_extraction_state');
+      expect(pesEntry?.class).toBe('carry');
+      const resetCols = (pesEntry?.transforms ?? []).map((t) => t.column).sort();
+      expect(resetCols).toEqual(['in_flight_attempt_id', 'in_flight_lease_expires_at', 'in_flight_owner']);
+
+      // Rolling-upgrade 42703 fallback on missing watermark_updated_at column.
+      const calls: string[] = [];
+      const fakeEngine = {
+        executeRaw: async (sql: string) => {
+          calls.push(sql);
+          if (sql.includes('watermark_updated_at')) {
+            const err = new Error('column "watermark_updated_at" of relation "page_extraction_state" does not exist') as Error & { code?: string };
+            err.code = '42703';
+            throw err;
+          }
+          return [];
+        },
+      } as unknown as BrainEngine;
+      const plan = planExtraction('Short test body', null, { cap: 8_000, pipeline: 'facts_backstop', emptyTail: 'skip' });
+      await commitExtractionPlan(fakeEngine, 1, plan, { strict: true });
+      await setExtractionReceipt(fakeEngine, 1, 'facts_backstop', null);
+      expect(calls.length).toBe(4);
+      expect(calls[1]!.includes('watermark_updated_at')).toBe(false);
+      expect(calls[3]!.includes('watermark_updated_at')).toBe(false);
+    });
+  });
+}

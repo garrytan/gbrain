@@ -22,6 +22,9 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { truncateUtf8 } from './text-safe.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { clearExtractionReceiptLegacySql, commitExtractionWatermarkLegacySql } from './engine-sql/derived-coverage-queries.ts';
+import { isMissingSchemaObject } from './utils.ts';
 import { openSegmentedBody, readBodyRange } from './page-body/read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './page-body/segment-blocks.ts';
 
@@ -209,17 +212,26 @@ export async function commitExtractionPlan(
   opts: { strict?: boolean } = {},
 ): Promise<void> {
   const receipt = plan.truncated ? JSON.stringify(plan.truncated) : null;
+  const args = [
+    pageId, plan.pipeline, EXTRACTION_PIPELINE_VERSION[plan.pipeline],
+    plan.next.bytes, plan.next.sha256, receipt, plan.mode === 'tail' && !plan.truncated,
+  ];
   try {
-    await engine.executeRaw(
-      `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, watermark_updated_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now(), now())
-       ON CONFLICT (page_id, pipeline) DO UPDATE SET pipeline_version = EXCLUDED.pipeline_version,
-         watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
-         input_truncated = CASE WHEN $7 THEN page_extraction_state.input_truncated ELSE EXCLUDED.input_truncated END,
-         watermark_updated_at = now(),
-         updated_at = now()`,
-      [pageId, plan.pipeline, EXTRACTION_PIPELINE_VERSION[plan.pipeline], plan.next.bytes, plan.next.sha256, receipt,
-        plan.mode === 'tail' && !plan.truncated]);
+    try {
+      await engine.executeRaw(
+        `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, watermark_updated_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now(), now())
+         ON CONFLICT (page_id, pipeline) DO UPDATE SET pipeline_version = GREATEST(page_extraction_state.pipeline_version, EXCLUDED.pipeline_version),
+           watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
+           input_truncated = CASE WHEN $7 THEN page_extraction_state.input_truncated ELSE EXCLUDED.input_truncated END,
+           watermark_updated_at = now(),
+           updated_at = now()`,
+        args);
+    } catch (firstErr) {
+      rethrowCapabilityRefusal(firstErr);
+      if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
+      await commitExtractionWatermarkLegacySql(engine, args);
+    }
   } catch (error) {
     if (opts.strict) throw error;
     warnStorageOnce('store the extraction watermark', error);
@@ -244,16 +256,22 @@ export async function setExtractionReceipt(engine: BrainEngine, pageId: number, 
   receipt: InputTruncated | null): Promise<void> {
   try {
     if (!receipt) {
-      await engine.executeRaw(
-        `UPDATE page_extraction_state
-            SET input_truncated = NULL,
-                watermark_bytes = NULL,
-                watermark_sha256 = NULL,
-                watermark_updated_at = NULL,
-                updated_at = now()
-          WHERE page_id = $1 AND pipeline = $2`,
-        [pageId, pipeline],
-      );
+      try {
+        await engine.executeRaw(
+          `UPDATE page_extraction_state
+              SET input_truncated = NULL,
+                  watermark_bytes = NULL,
+                  watermark_sha256 = NULL,
+                  watermark_updated_at = NULL,
+                  updated_at = now()
+            WHERE page_id = $1 AND pipeline = $2`,
+          [pageId, pipeline],
+        );
+      } catch (firstErr) {
+        rethrowCapabilityRefusal(firstErr);
+        if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
+        await clearExtractionReceiptLegacySql(engine, pageId, pipeline);
+      }
       return;
     }
     await engine.executeRaw(

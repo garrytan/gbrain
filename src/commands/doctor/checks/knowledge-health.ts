@@ -235,40 +235,33 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         : '';
 
     let check: Check;
+    const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
+    const { isAvailable } = await import('../../../core/ai/gateway.ts');
+    const resolvedExtractionModel = await getFactsExtractionModel(engine);
+    const extractionAvailable = isAvailable('chat', resolvedExtractionModel);
+    let isKeylessExtraction = false;
+    let misconfiguredKeyedModel = false;
+    if (!extractionAvailable) {
+      const { classifyUnavailable } = await import('../../../core/facts/backstop.ts');
+      if ((await classifyUnavailable(resolvedExtractionModel)) === 'keyed') misconfiguredKeyedModel = true;
+      else isKeylessExtraction = true;
+    }
     if (rows.length === 0) {
-      // Zero failure rows is only "healthy" when extraction is actually
-      // configured. Keyless installs deliberately write NO absorb rows (the
-      // calm expected state) — reporting "ok: no failures" there would read
-      // as extraction-healthy while extraction never runs. Doctor HOLDS the
-      // engine, so probe the ACTUAL resolved extraction model (sees DB-plane
-      // facts.extraction_model / models.* overrides the engine-blind
-      // detectCapabilities() cannot) — the same gate the runtime uses.
-      const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
-      const { isAvailable } = await import('../../../core/ai/gateway.ts');
-      const extractionAvailable = isAvailable('chat', await getFactsExtractionModel(engine));
-      if (!extractionAvailable) {
-        // Keyless vs keyed-but-misrouted split (same classification the
-        // backstop uses): a quiet keyed brain whose pinned extraction model
-        // lost its key must NOT read as calm "(keyless)" — that masks a
-        // fixable misconfiguration.
-        const { KEYLESS_EXTRACTION_GUIDANCE, classifyUnavailable } = await import('../../../core/facts/backstop.ts');
-        const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
-        const unavailableModel = await getFactsExtractionModel(engine);
-        if ((await classifyUnavailable(unavailableModel)) === 'keyed') {
-          check = {
-            name: 'facts_extraction_health',
-            status: 'warn',
-            message:
-              `Automatic fact extraction is misconfigured: resolved model ${unavailableModel} has no usable ` +
-              `provider key. Fix: set the provider's API key, or \`gbrain config set facts.extraction_model <provider:model>\`.`,
-          };
-        } else {
-          check = {
-            name: 'facts_extraction_health',
-            status: 'ok',
-            message: `Automatic fact extraction not configured (keyless) — ${KEYLESS_EXTRACTION_GUIDANCE}`,
-          };
-        }
+      if (misconfiguredKeyedModel) {
+        check = {
+          name: 'facts_extraction_health',
+          status: 'warn',
+          message:
+            `Automatic fact extraction is misconfigured: resolved model ${resolvedExtractionModel} has no usable ` +
+            `provider key. Fix: set the provider's API key, or \`gbrain config set facts.extraction_model <provider:model>\`.`,
+        };
+      } else if (isKeylessExtraction) {
+        const { KEYLESS_EXTRACTION_GUIDANCE } = await import('../../../core/facts/backstop.ts');
+        check = {
+          name: 'facts_extraction_health',
+          status: 'ok',
+          message: `Automatic fact extraction not configured (keyless) — ${KEYLESS_EXTRACTION_GUIDANCE}`,
+        };
       } else {
         check = {
           name: 'facts_extraction_health',
@@ -368,6 +361,33 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         check.status = 'warn';
         check.fix ??= agentFix(['gbrain', 'facts', 'retry-dead', '--list', '--json'],
           'Read-only: lists the dead facts-absorb jobs the maintenance pass stopped re-submitting, each with its reset command.', 'facts_extraction_health');
+      }
+    }
+    if (!nearDeadline && check) {
+      const { readFactsCoverageHealth, isMissingDerivedCoverageSchemaError } = await import('../../../core/facts/durable-coverage.ts');
+      let coverageIssues: Awaited<ReturnType<typeof readFactsCoverageHealth>> = [];
+      try {
+        coverageIssues = await readFactsCoverageHealth(engine, sourceIds);
+      } catch (covErr) {
+        if (!isMissingDerivedCoverageSchemaError(covErr)) throw covErr;
+      }
+      const actionableCoverageIssues = isKeylessExtraction
+        ? coverageIssues.filter(c => c.uncertain_reconciling > 0 || c.budget_exhausted > 0 || c.ambiguous_held > 0)
+        : coverageIssues;
+      if (actionableCoverageIssues.length > 0) {
+        check.status = 'warn';
+        const parts = actionableCoverageIssues.map(c => {
+          const items: string[] = [];
+          if (!isKeylessExtraction && c.pending_stalled > 0) items.push(`${c.pending_stalled} pending >1h`);
+          if (!isKeylessExtraction && c.deferred_stalled > 0) items.push(`${c.deferred_stalled} deferred >1h`);
+          if (!isKeylessExtraction && c.failed_stalled > 0) items.push(`${c.failed_stalled} failed >1h`);
+          if (c.uncertain_reconciling > 0) items.push(`${c.uncertain_reconciling} uncertain reconciling`);
+          if (c.budget_exhausted > 0) items.push(`${c.budget_exhausted} failure-budget exhausted`);
+          if (c.ambiguous_held > 0) items.push(`${c.ambiguous_held} ambiguous provider held`);
+          return `source ${c.source_id}: ${items.join(', ')}`;
+        });
+        check.message = `${check.message} Durable facts coverage attention needed (${parts.join('; ')}).`;
+        check.details = { ...(check.details ?? {}), durable_facts_coverage: actionableCoverageIssues };
       }
     }
     const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);
