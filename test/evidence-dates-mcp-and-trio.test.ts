@@ -496,7 +496,7 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
       type: 'conversation',
       chunk_text: titledText,
       delivered: { tokens: 10, match_spans: [{ chunk_id: 1, start: targetStart, end: targetStart + 6 }] },
-    } as never], undefined, true, undefined, true);
+    } as unknown as SearchResult], undefined, true, undefined, true);
     const [span] = (remapped as any).delivered.match_spans;
     expect(remapped!.chunk_text.slice(span.start, span.end)).toBe('target');
   });
