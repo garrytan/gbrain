@@ -152,6 +152,7 @@ export interface CommitPushOptions {
   allowOutsideSourceRoot?: boolean;
   /** `--base <path>=<blob>`: the blob (or `absent`) each named path had at HEAD when the writer read it; a moved one refuses `commit_base_moved`. */
   bases?: Map<string, string>;
+  assertAllowedPaths?: (paths: readonly string[]) => void; assertAllowedCommits?: (target: string, trackingRef: string, remote: string) => void;
 }
 
 export type Resolution = { kind: 'ours' } | { kind: 'theirs' } | { kind: 'file'; path: string };
@@ -185,7 +186,6 @@ function absGitPath(root: string, rel: string): string {
   return isAbsolute(p) ? p : resolve(root, p);
 }
 
-/** The checkout's toplevel; throws `commit_paths_invalid` outside a work tree. */
 /** The operator step that commits and pushes only `paths` (relative to `root`) with one -m per message paragraph: the fix text doctor and repair print instead of a bare git add/commit. */
 export function commitPushCommand(root: string, paths: readonly string[], messages: readonly string[]): string {
   return shellQuote(['gbrain', 'git', 'commit-push', '--path', root, ...messages.flatMap(m => ['-m', m]), '--', ...paths]);
@@ -425,7 +425,7 @@ function restoreIndex(root: string, rel: string[], before: string[], flagged: st
  * `untrack`: commit the removal of the named paths instead (#7753); `db_only` (GST-2519, a managed canonical worktree)
  * admits only files under a storage.db_only dir HEAD's gbrain.yml declares (untrackAdmitted).
  */
-export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict } }
+export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict }; assertAllowedPaths?: (paths: readonly string[]) => void }
 
 /** GST-2116: a run that left a named path uncommitted fails after committing the rest (`writer_coordinator_required` in a managed worktree, else `commit_paths_skipped`). */
 function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitPushResult, managed?: ManagedFilesystemRoot, publish?: unknown, dryRun = false): OperationError {
@@ -593,6 +593,7 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
     const paths = withRenamePartners(root, rel);
     const cachedFiles = gitOk(root, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...literalPathspecs(paths)], 'diff --cached').split('\0').filter(Boolean);
     if (!scope.owned) assertNotOwnedPaths(cachedFiles, 'Refusing to commit');
+    scope.assertAllowedPaths?.([...paths, ...cachedFiles]);
     const partners = paths.filter(p => !insideSourceRoots(p, scope.roots));
     if (partners.length) throw outsideRootError(root, scope.roots, partners, 'A staged rename would commit');
     // A file git did not index would fail `commit --only` for every path; it is left out here and reported as skipped.
@@ -639,7 +640,7 @@ function previewRoots(root: string, allowOutsideSourceRoot?: boolean): { managed
  * side. Staging goes into a temporary copy of the index, so the preview takes no lock and leaves the real index and the
  * worktree as they were (git may add loose objects for the staged files); each refusal carries the real run's code and text.
  */
-export function previewPaths(root: string, rel: string[], opts: { allowOutsideSourceRoot?: boolean; bases?: Map<string, string>; cwd?: string } = {}): void {
+export function previewPaths(root: string, rel: string[], opts: { allowOutsideSourceRoot?: boolean; bases?: Map<string, string>; cwd?: string; assertAllowedPaths?: (paths: readonly string[]) => void } = {}): void {
   const { managed, roots } = previewRoots(root, opts.allowOutsideSourceRoot);
   admitPaths(root, rel, roots, scopeBases(root, { repo: root, bases: opts.bases, cwd: opts.cwd }, rel), true);
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-preview-'));
@@ -650,7 +651,8 @@ export function previewPaths(root: string, rel: string[], opts: { allowOutsideSo
     const env = { GIT_INDEX_FILE: index };
     const sparseOut: SkippedPath[] = [];
     stagePaths(root, rel, indexEntries(root, rel), flaggedEntries(root, rel), env, true, sparseOut);
-    const partners = withRenamePartners(root, rel, env).filter(p => !insideSourceRoots(p, roots));
+    const withPartners = withRenamePartners(root, rel, env); opts.assertAllowedPaths?.(withPartners);
+    const partners = withPartners.filter(p => !insideSourceRoots(p, roots));
     if (partners.length) throw outsideRootError(root, roots, partners, 'A staged rename would commit');
     const listed = gitOk(root, ['ls-files', '-v', '-z', '--', ...literalPathspecs(rel)], 'ls-files -v', { env }).split('\0').filter(Boolean);
     const skipped = unstagedPaths(root, rel, listed, new Map(), null, sparseOut);
@@ -1182,17 +1184,10 @@ export function readQuarantine(repo: string): QuarantineEntry[] {
   }
 }
 
-/**
- * Push `start` (an immutable sha), merging remote commits in memory as needed.
- * When the remote already holds the candidate, the published tip (which may be
- * a merge built over it earlier) is returned so a lagging checkout catches up.
- */
+/** Push `start`, merging remote commits in memory as needed; returns published tip if remote already holds it. */
 function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> | undefined, expectRemote: string | undefined, cwd: string): Published {
   const bound = expectRemote && !resolutions?.size ? gitOk(ctx.root, ['rev-parse', '--verify', `${expectRemote}^{commit}`], 'rev-parse --expect-remote') : undefined;
-  // #8896: every publish (GST-2650: the derived write-through and a handed-off request too) scans <base>..<candidate> before
-  // every push and leases the push on that base, so a remote that moved or was rewound since the tracking ref was fetched (a
-  // stale ref hides commits from the scan) is fetched and scanned again; a missing tracking ref is fetched first, so the scan
-  // covers what the remote lacks, never its whole history.
+  // #8896/GST-2650: scan <base>..<candidate> before every push and lease on that base; fetch missing/stale tracking refs first.
   let scannedBase = pushBase(ctx, git(ctx.root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim() || (fetchTracking(ctx) ?? ''), start);
   let candidate = start;
   let integrated = 0;
@@ -1498,7 +1493,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
     try {
       assertNoOperationInProgress(root);
       if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel),
-        ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
+        ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
       settlePending(root);
     } finally {
       lock.release();
@@ -1546,6 +1541,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
       const fromHead = !(start && !isAncestor(root, start, head));
       let target = fromHead ? pushableHead(root, head) : start!;
       if (!opts.allowOutsideSourceRoot) assertLocalCommitsInsideRoots(ctx, target, roots);
+      opts.assertAllowedCommits?.(target, ctx.trackingRef, ctx.remote);
       let published: Published;
       try {
         published = publish(ctx, target, resolutions, expectRemote, cwd);
@@ -1559,6 +1555,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
         head = outcome.new_head;
         target = outcome.push_target;
         if (!opts.allowOutsideSourceRoot) assertLocalCommitsInsideRoots(ctx, target, roots);
+      opts.assertAllowedCommits?.(target, ctx.trackingRef, ctx.remote);
         published = publish(ctx, target, resolutions, expectRemote, cwd);
       }
       if (!elsewhere) rmSync(absGitPath(root, CONFLICT_STATE_NAME), { force: true });

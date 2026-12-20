@@ -227,3 +227,228 @@ test('GST-7048: secondary sparse clone sharing origin with a registered canonica
   expect(JSON.parse(wtRes.stdout).code).toBe('checkout_not_a_source');
 }, 60_000);
 
+test('monorepo sibling sparse checkout with explicit --path admits strictly non-brain paths and refuses brain subtree touches', async () => {
+  const remote = join(dir, 'monorepo-shared.git');
+  const canonicalRepo = join(dir, 'monorepo-canonical');
+  const canonicalBrain = join(canonicalRepo, 'brain');
+  const sibling = join(dir, 'monorepo-sibling-sparse');
+  const home = join(dir, 'monorepo-home');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  execFileSync('git', ['clone', '-q', remote, canonicalRepo], { stdio: 'ignore' });
+  git(canonicalRepo, 'checkout', '-q', '-b', 'main');
+  mkdirSync(join(canonicalBrain, 'people'), { recursive: true });
+  mkdirSync(join(canonicalRepo, 'scripts'), { recursive: true });
+  mkdirSync(join(canonicalRepo, 'tests'), { recursive: true });
+  mkdirSync(join(canonicalRepo, 'docs'), { recursive: true });
+  mkdirSync(join(canonicalRepo, 'extras'), { recursive: true });
+  mkdirSync(join(canonicalRepo, 'brain-tools'), { recursive: true });
+  writeFileSync(join(canonicalBrain, 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nCanonical.\n');
+  writeFileSync(join(canonicalRepo, 'scripts', 'checker.ts'), 'export const v = 1;\n');
+  writeFileSync(join(canonicalRepo, 'tests', 'local.test.ts'), 'export const t = 1;\n');
+  writeFileSync(join(canonicalRepo, 'docs', 'old.md'), 'remove me\n');
+  writeFileSync(join(canonicalRepo, 'extras', 'outside.ts'), 'export const o = 1;\n');
+  writeFileSync(join(canonicalRepo, 'brain-tools', 'helper.ts'), 'export const h = 1;\n');
+  git(canonicalRepo, 'add', '.');
+  git(canonicalRepo, 'commit', '-qm', 'seed monorepo');
+  git(canonicalRepo, 'push', '-q', '-u', 'origin', 'main');
+
+  execFileSync('git', ['clone', '-q', '--sparse', remote, sibling], { stdio: 'ignore' });
+  git(sibling, 'sparse-checkout', 'set', '--cone', 'scripts', 'tests', 'docs', 'brain-tools');
+
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008681', [{ local_path: canonicalBrain, source_id: 'brain-sub' }]);
+  });
+
+  // Preserve an unrelated local test edit in sibling while committing scripts/checker.ts.
+  writeFileSync(join(sibling, 'scripts', 'checker.ts'), 'export const v = 2;\n');
+  writeFileSync(join(sibling, 'tests', 'local.test.ts'), 'export const t = 2; // preserve me\n');
+  writeFileSync(join(sibling, 'brain-tools', 'helper.ts'), 'export const h = 2;\n');
+
+  // 1. Ambient cwd (no --path) stays refused checkout_not_a_source even for non-brain paths.
+  const ambientRes = await commitPush(sibling, home, '--', 'scripts/checker.ts');
+  expect(ambientRes.exitCode).toBe(1);
+  expect(JSON.parse(ambientRes.stdout).code).toBe('checkout_not_a_source');
+
+  // 2. Explicit --path admits dry-run and real commit+push of non-brain paths (and prefix-adjacent brain-tools/).
+  const dryOk = await runCli(['git', 'commit-push', '--json', '--dry-run', '--path', sibling, '--', 'scripts/checker.ts', 'brain-tools/helper.ts'], { cwd: dir, home, env: identity });
+  expect(dryOk.exitCode, dryOk.stdout + dryOk.stderr).toBe(0);
+  expect(JSON.parse(dryOk.stdout)).toMatchObject({ dry_run: true, paths: ['scripts/checker.ts', 'brain-tools/helper.ts'] });
+
+  const pushOk = await commitPush(dir, home, '--path', sibling, '--', 'scripts/checker.ts', 'brain-tools/helper.ts');
+  expect(pushOk.exitCode, pushOk.stdout + pushOk.stderr).toBe(0);
+  expect(JSON.parse(pushOk.stdout)).toMatchObject({ outcome: 'pushed', paths: ['scripts/checker.ts', 'brain-tools/helper.ts'] });
+  // Local test edit stayed preserved and unstaged.
+  expect(git(sibling, 'diff', '--cached', '--name-only')).toBe('');
+  expect(git(sibling, 'diff', '--name-only')).toBe('tests/local.test.ts');
+
+  // 3. Brain subtree paths and mixed batches refuse checkout_not_a_source before staging (real and dry-run).
+  mkdirSync(join(sibling, 'brain', 'people'), { recursive: true });
+  writeFileSync(join(sibling, 'brain', 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nBad edit.\n');
+  writeFileSync(join(sibling, 'scripts', 'checker.ts'), 'export const v = 3;\n');
+  const beforeHead = git(sibling, 'rev-parse', 'HEAD');
+  for (const args of [
+    ['--path', sibling, '--', 'brain/people/alice-example.md'],
+    ['--path', sibling, '--', 'scripts/checker.ts', 'brain/people/alice-example.md'],
+    ['--dry-run', '--path', sibling, '--', 'brain/people/alice-example.md'],
+    ['--dry-run', '--path', sibling, '--', 'scripts/checker.ts', 'brain/people/alice-example.md'],
+    ['--untrack', '--path', sibling, '--', 'brain/people/alice-example.md'],
+  ]) {
+    const res = await commitPush(dir, home, ...args);
+    expect(res.exitCode, `expected refusal for ${args.join(' ')}`).toBe(1);
+    expect(JSON.parse(res.stdout).code).toBe('checkout_not_a_source');
+  }
+  expect(git(sibling, 'rev-parse', 'HEAD')).toBe(beforeHead);
+  expect(git(sibling, 'diff', '--cached', '--name-only')).toBe('');
+  rmSync(join(sibling, 'brain'), { recursive: true, force: true });
+
+  // 4. --untrack on a non-brain path succeeds with explicit --path.
+  const untrackOk = await commitPush(dir, home, '--untrack', '--path', sibling, '--', 'docs/old.md');
+  expect(untrackOk.exitCode, untrackOk.stdout + untrackOk.stderr).toBe(0);
+  expect(JSON.parse(untrackOk.stdout)).toMatchObject({ outcome: 'pushed', paths: ['docs/old.md'] });
+
+  // 5. --pull with explicit --path succeeds while ambient --pull refuses checkout_not_a_source.
+  const ambientPull = await runCli(['git', 'commit-push', '--json', '--pull'], { cwd: sibling, home, env: identity });
+  expect(ambientPull.exitCode).toBe(1);
+  expect(JSON.parse(ambientPull.stdout).code).toBe('checkout_not_a_source');
+
+  git(canonicalRepo, 'pull', '-q', '--ff-only', 'origin', 'main');
+  writeFileSync(join(canonicalBrain, 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nUpdated canon.\n');
+  git(canonicalRepo, 'add', 'brain/people/alice-example.md');
+  git(canonicalRepo, 'commit', '-qm', 'canon brain update');
+  git(canonicalRepo, 'push', '-q', 'origin', 'main');
+
+  const explicitPull = await runCli(['git', 'commit-push', '--json', '--pull', '--path', sibling], { cwd: dir, home, env: identity });
+  expect(explicitPull.exitCode, explicitPull.stdout + explicitPull.stderr).toBe(0);
+  expect(JSON.parse(explicitPull.stdout)).toMatchObject({ status: 'advanced' });
+
+  // 5b. Concurrent remote brain push merges cleanly in memory when sibling publishes disjoint non-brain paths.
+  writeFileSync(join(canonicalBrain, 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nConcurrent canon push.\n');
+  git(canonicalRepo, 'add', 'brain/people/alice-example.md');
+  git(canonicalRepo, 'commit', '-qm', 'concurrent canon brain push');
+  git(canonicalRepo, 'push', '-q', 'origin', 'main');
+  writeFileSync(join(sibling, 'brain-tools', 'helper.ts'), 'export const h = 3;\n');
+  const concurrentOk = await commitPush(dir, home, '--path', sibling, '--', 'brain-tools/helper.ts');
+  expect(concurrentOk.exitCode, concurrentOk.stdout + concurrentOk.stderr).toBe(0);
+  expect(JSON.parse(concurrentOk.stdout)).toMatchObject({ outcome: 'pushed', integrated: 1, paths: ['brain-tools/helper.ts'] });
+
+  // 6. --push-only admits clean non-brain commits and refuses when any unpushed commit touches brain/.
+  git(sibling, 'add', '--', 'scripts/checker.ts');
+  git(sibling, 'commit', '--only', '-qm', 'local checker commit', '--', 'scripts/checker.ts');
+  const pushOnlyOk = await runCli(['git', 'commit-push', '--json', '--push-only', '--path', sibling], { cwd: dir, home, env: identity });
+  expect(pushOnlyOk.exitCode, pushOnlyOk.stdout + pushOnlyOk.stderr).toBe(0);
+  expect(JSON.parse(pushOnlyOk.stdout)).toMatchObject({ outcome: 'pushed' });
+
+  // Simulate an out-of-band bare commit touching brain/ in sibling (widen cone temporarily to commit it).
+  const remoteBeforeBad = git(remote, 'rev-parse', 'refs/heads/main');
+  git(sibling, 'sparse-checkout', 'add', 'brain');
+  writeFileSync(join(sibling, 'brain', 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nStray local brain commit.\n');
+  git(sibling, 'add', '--', 'brain/people/alice-example.md');
+  git(sibling, 'commit', '--only', '-qm', 'stray brain commit', '--', 'brain/people/alice-example.md');
+  const pushOnlyBad = await runCli(['git', 'commit-push', '--json', '--push-only', '--path', sibling], { cwd: dir, home, env: identity });
+  expect(pushOnlyBad.exitCode).toBe(1);
+  expect(JSON.parse(pushOnlyBad.stdout).code).toBe('checkout_not_a_source');
+  // Even committing a clean non-brain path refuses while that unpushed brain commit sits on HEAD.
+  writeFileSync(join(sibling, 'scripts', 'checker.ts'), 'export const v = 4;\n');
+  const commitBlockedByHistory = await commitPush(dir, home, '--path', sibling, '--', 'scripts/checker.ts');
+  expect(commitBlockedByHistory.exitCode).toBe(1);
+  expect(JSON.parse(commitBlockedByHistory.stdout).code).toBe('checkout_not_a_source');
+  expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(remoteBeforeBad);
+
+  // Reset sibling back to origin/main (keeping tests/local.test.ts) and verify sparse_out_of_cone + --pending + nested clone.
+  git(sibling, 'reset', '--soft', 'origin/main');
+  git(sibling, 'restore', '--staged', '--', 'brain/people/alice-example.md');
+  git(sibling, 'checkout', '--', 'brain/people/alice-example.md');
+  git(sibling, 'sparse-checkout', 'set', '--cone', 'scripts', 'tests', 'docs', 'brain-tools');
+
+  // 7. Out-of-cone non-brain tracked file still refuses commit_paths_skipped (sparse_out_of_cone).
+  mkdirSync(join(sibling, 'extras'), { recursive: true });
+  writeFileSync(join(sibling, 'extras', 'outside.ts'), 'export const o = 2;\n');
+  const sparseRes = await commitPush(dir, home, '--path', sibling, '--', 'extras/outside.ts');
+  expect(sparseRes.exitCode).toBe(1);
+  const sparseEnv = JSON.parse(sparseRes.stdout) as { code: string; detail?: string };
+  expect(sparseEnv.code).toBe('commit_paths_skipped');
+  expect(sparseEnv.detail).toContain('sparse_out_of_cone');
+
+  // 8. --pending stays refused checkout_not_a_source on a sibling checkout.
+  const pendingRes = await runCli(['git', 'commit-push', '--json', '--pending', '--path', sibling], { cwd: dir, home, env: identity });
+  expect(pendingRes.exitCode).toBe(1);
+  expect(JSON.parse(pendingRes.stdout).code).toBe('checkout_not_a_source');
+
+  // 9. Secondary clone nested physically inside canonical brain dir stays refused even with --path and non-brain path.
+  const nestedInBrain = join(canonicalBrain, 'tmp-nested-sibling');
+  execFileSync('git', ['clone', '-q', '--sparse', remote, nestedInBrain], { stdio: 'ignore' });
+  git(nestedInBrain, 'sparse-checkout', 'set', '--cone', 'scripts');
+  writeFileSync(join(nestedInBrain, 'scripts', 'checker.ts'), 'export const v = 99;\n');
+  const nestedInBrainRes = await commitPush(dir, home, '--path', nestedInBrain, '--', 'scripts/checker.ts');
+  expect(nestedInBrainRes.exitCode).toBe(1);
+  expect(JSON.parse(nestedInBrainRes.stdout).code).toBe('checkout_not_a_source');
+}, 120_000);
+
+test('canonical checkout at repo root with gbrain.sourceRoot admits disjoint sibling non-brain paths and refuses brain paths or ancestor dirs', async () => {
+  const remote = join(dir, 'root-scoper.git');
+  const canonical = join(dir, 'root-scoper-canon');
+  const sibling = join(dir, 'root-scoper-sibling');
+  const home = join(dir, 'root-scoper-home');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  execFileSync('git', ['clone', '-q', remote, canonical], { stdio: 'ignore' });
+  git(canonical, 'checkout', '-q', '-b', 'main');
+  mkdirSync(join(canonical, 'nested', 'brain'), { recursive: true });
+  mkdirSync(join(canonical, 'scripts'), { recursive: true });
+  writeFileSync(join(canonical, 'nested', 'brain', 'note.md'), 'note\n');
+  writeFileSync(join(canonical, 'scripts', 'run.ts'), 'export const r = 1;\n');
+  git(canonical, 'add', '.');
+  git(canonical, 'commit', '-qm', 'seed');
+  git(canonical, 'push', '-q', '-u', 'origin', 'main');
+  git(canonical, 'config', '--local', 'gbrain.sourceRoot', 'nested/brain');
+
+  execFileSync('git', ['clone', '-q', '--sparse', remote, sibling], { stdio: 'ignore' });
+  git(sibling, 'sparse-checkout', 'set', '--cone', 'scripts', 'nested');
+
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008682', [{ local_path: canonical, source_id: 'root-scoped' }]);
+  });
+
+  // Ancestor dir 'nested' overlaps protected subtree 'nested/brain' -> refused.
+  writeFileSync(join(sibling, 'nested', 'other.md'), 'other\n');
+  const ancestorRes = await commitPush(dir, home, '--path', sibling, '--', 'nested');
+  expect(ancestorRes.exitCode).toBe(1);
+  expect(JSON.parse(ancestorRes.stdout).code).toBe('checkout_not_a_source');
+
+  // Staged rename from nested/brain/note.md -> scripts/moved.md must be refused even when only scripts/moved.md is named.
+  git(sibling, 'mv', 'nested/brain/note.md', 'scripts/moved.md');
+  const renameDry = await runCli(['git', 'commit-push', '--json', '--dry-run', '--path', sibling, '--', 'scripts/moved.md'], { cwd: dir, home, env: identity });
+  expect(renameDry.exitCode).toBe(1);
+  expect(JSON.parse(renameDry.stdout).code).toBe('checkout_not_a_source');
+  const renameReal = await commitPush(dir, home, '--path', sibling, '--', 'scripts/moved.md');
+  expect(renameReal.exitCode).toBe(1);
+  expect(JSON.parse(renameReal.stdout).code).toBe('checkout_not_a_source');
+  git(sibling, 'reset', '--hard', 'HEAD');
+
+  // Strictly disjoint non-brain path scripts/run.ts succeeds with explicit --path.
+  writeFileSync(join(sibling, 'scripts', 'run.ts'), 'export const r = 2;\n');
+  const ok = await commitPush(dir, home, '--path', sibling, '--', 'scripts/run.ts');
+  expect(ok.exitCode, ok.stdout + ok.stderr).toBe(0);
+  expect(JSON.parse(ok.stdout)).toMatchObject({ outcome: 'pushed', paths: ['scripts/run.ts'] });
+
+  // Multiple registered canonical checkouts sharing origin: if a second canonical root owns another subdir, both subtrees are protected.
+  const secondBrain = join(canonical, 'second-brain');
+  mkdirSync(secondBrain, { recursive: true });
+  writeFileSync(join(secondBrain, 'page.md'), 'page\n');
+  git(canonical, 'pull', '-q', '--ff-only', 'origin', 'main');
+  git(canonical, 'add', 'second-brain/page.md');
+  git(canonical, 'commit', '-qm', 'add second-brain');
+  git(canonical, 'push', '-q', 'origin', 'main');
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008682', [
+      { local_path: canonical, source_id: 'root-scoped' },
+      { local_path: secondBrain, source_id: 'second-sub' },
+    ]);
+  });
+  git(sibling, 'sparse-checkout', 'add', 'second-brain');
+  git(sibling, 'pull', '-q', '--ff-only', 'origin', 'main');
+  writeFileSync(join(sibling, 'second-brain', 'page.md'), 'bad edit\n');
+  const secondSubRefused = await commitPush(dir, home, '--path', sibling, '--', 'second-brain/page.md');
+  expect(secondSubRefused.exitCode).toBe(1);
+  expect(JSON.parse(secondSubRefused.stdout).code).toBe('checkout_not_a_source');
+}, 60_000);
+

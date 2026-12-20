@@ -225,37 +225,169 @@ function isSameCanonicalCheckout(top: string, metadata: string | null, recCanoni
  * as non-canonical duplicates; plain non-Git directories or untracked subdirectories
  * (`recMeta === null`) never borrow an enclosing repository's origin.
  */
-export function findCanonicalDuplicateOrigin(
+export interface ProtectedSubtreesResult {
+  /** Normalized repo-relative subtrees owned by canonical brain checkouts; null when any canonical checkout owns the whole repo (fail-closed) or candidate sits inside one. */
+  subtrees: string[] | null;
+  primary: DuplicateOriginMatch;
+  matches: DuplicateOriginMatch[];
+}
+
+function normalizeSubtreeRel(raw: string): string | null {
+  const clean = raw.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  if (clean === '.') return '';
+  if (clean === '..' || clean.startsWith('../') || isAbsolute(clean)) return null;
+  return clean;
+}
+
+/**
+ * When `candidateRoot` is NOT one of `registered`'s canonical checkouts (neither
+ * inside one sharing its git metadata nor enclosing a registered subdirectory of
+ * the same repository), returns every registered canonical checkout whose
+ * normalized Git `origin` URL matches `candidateRoot`'s; empty array otherwise.
+ */
+export function findCanonicalDuplicateOrigins(
   candidateRoot: string,
   registered: ReadonlyArray<CanonicalRootCandidate>,
-): DuplicateOriginMatch | null {
-  if (!registered.length) return null;
+): DuplicateOriginMatch[] {
+  if (!registered.length) return [];
   const top = canonicalPathOrResolve(candidateRoot);
   const metadata = checkoutGitMetadata(top);
   const canonicals = registered.map(rec => {
     const root = canonicalPathOrResolve(rec.root);
     return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
-  if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
+  if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return [];
   const enclosedSubdirs = !hasSymlinkedDotGit(top) && metadata !== null
     ? canonicals.filter(rec => rec.meta !== null && within(top, rec.root))
     : [];
   if (enclosedSubdirs.length) {
     const topGitDir = canonicalGitDir(top);
     // diff-guard-ok: bounded loop over registered subdirs enclosed by candidateRoot; resolves stray/broken .git directories ignored by Git
-    if (topGitDir && enclosedSubdirs.some(rec => canonicalGitDir(rec.root) === topGitDir)) return null;
+    if (topGitDir && enclosedSubdirs.some(rec => canonicalGitDir(rec.root) === topGitDir)) return [];
   }
   const origin = gitOriginUrl(top);
-  if (!origin) return null;
+  if (!origin) return [];
+  const sparse = isSparseCheckout(top);
+  const linkedWorktree = isLinkedGitWorktree(top);
+  const matches: DuplicateOriginMatch[] = [];
   // diff-guard-ok: bounded loop over distinct registered source roots; each worktree requires its own git -C directory
   for (const rec of canonicals) {
     if (rec.meta === null) continue;
     const recOrigin = gitOriginUrl(rec.root);
     if (recOrigin && recOrigin === origin) {
-      return { root: rec.root, source_id: rec.source_id, origin, sparse: isSparseCheckout(top), linkedWorktree: isLinkedGitWorktree(top) };
+      matches.push({ root: rec.root, source_id: rec.source_id, origin, sparse, linkedWorktree });
     }
   }
-  return null;
+  return matches;
+}
+
+export function findCanonicalDuplicateOrigin(
+  candidateRoot: string,
+  registered: ReadonlyArray<CanonicalRootCandidate>,
+): DuplicateOriginMatch | null {
+  return findCanonicalDuplicateOrigins(candidateRoot, registered)[0] ?? null;
+}
+
+/**
+ * Compute protected repo-relative brain subtrees for canonical checkouts sharing normalized `origin`
+ * with `candidateRoot`. Returns `subtrees: null` (fail-closed) when `candidateRoot` is physically nested
+ * inside a canonical root, when any canonical root owns the entire repo (`['']`), or when Git metadata cannot be read.
+ */
+export function protectedBrainSubtreesForDuplicates(
+  candidateRoot: string,
+  matches: ReadonlyArray<DuplicateOriginMatch>,
+): ProtectedSubtreesResult {
+  const primary = matches[0]!;
+  const all = [...matches];
+  const top = canonicalPathOrResolve(candidateRoot);
+  if (all.some(m => within(canonicalPathOrResolve(m.root), top))) return { subtrees: null, primary, matches: all };
+  const subtrees: string[] = [];
+  // diff-guard-ok: bounded loop over registered canonical checkouts sharing the same normalized origin
+  for (const m of all) {
+    const canonTopRaw = gitWorktreeTopLevel(m.root);
+    if (!canonTopRaw) return { subtrees: null, primary, matches: all };
+    const canonTop = canonicalPathOrResolve(canonTopRaw);
+    const canonRoot = canonicalPathOrResolve(m.root);
+    const rel = normalizeSubtreeRel(relative(canonTop, canonRoot));
+    if (rel === null) return { subtrees: null, primary, matches: all };
+    if (rel !== '') {
+      subtrees.push(rel);
+      continue;
+    }
+    const rawCfg = safeGit(canonTop, ['config', '--get-all', 'gbrain.sourceRoot']);
+    if (!rawCfg) return { subtrees: null, primary, matches: all };
+    const entries = rawCfg.split('\n').map(v => v.trim()).filter(Boolean);
+    if (!entries.length) return { subtrees: null, primary, matches: all };
+    for (const raw of entries) {
+      const candidate = isAbsolute(raw) ? relative(canonTop, canonicalPathOrResolve(raw)) : raw;
+      const norm = normalizeSubtreeRel(candidate);
+      if (norm === null || norm === '') return { subtrees: null, primary, matches: all };
+      subtrees.push(norm);
+    }
+  }
+  return { subtrees: subtrees.length ? [...new Set(subtrees)] : null, primary, matches: all };
+}
+
+/** True when `path` is equal to, inside, or an ancestor directory of `subtree` (fails closed on empty/invalid inputs). */
+export function pathOverlapsSubtree(path: string, subtree: string, ignoreCase = false): boolean {
+  const p0 = normalizeSubtreeRel(path);
+  const s0 = normalizeSubtreeRel(subtree);
+  if (p0 === null || s0 === null || p0 === '' || s0 === '') return true;
+  const p = ignoreCase ? p0.toLowerCase() : p0;
+  const s = ignoreCase ? s0.toLowerCase() : s0;
+  return p === s || p.startsWith(`${s}/`) || s.startsWith(`${p}/`);
+}
+
+function isRepoIgnoreCase(root: string): boolean {
+  if (process.platform === 'darwin' || process.platform === 'win32') return true;
+  return safeGit(root, ['config', '--type', 'bool', '--get', 'core.ignorecase'])?.trim() === 'true';
+}
+
+/** Repo-relative paths from `paths` that overlap any protected brain subtree in `subtrees`. */
+export function overlappingProtectedPaths(root: string, paths: ReadonlyArray<string>, subtrees: ReadonlyArray<string>): string[] {
+  if (!paths.length) return [];
+  const ignoreCase = isRepoIgnoreCase(root);
+  return [...new Set(paths.filter(p => subtrees.some(s => pathOverlapsSubtree(p, s, ignoreCase))))];
+}
+
+/**
+ * Fail-closed check of every unpushed non-merge commit (and any evil-merge resolution) on `target`
+ * against `subtrees`. Excludes commits already on `trackingRef` (or refs under `refs/remotes/<remote>` when pushing
+ * a new branch without a tracking ref yet). Returns `ok: false` on any Git read failure.
+ */
+export function unpushedCommitsTouchingSubtrees(
+  root: string,
+  target: string,
+  trackingRef: string,
+  remote: string,
+  subtrees: ReadonlyArray<string>,
+): { ok: true; offending: string[] } | { ok: false; reason: string } {
+  const excludes: string[] = [];
+  const hasTracking = git(root, ['rev-parse', '--verify', '--quiet', `${trackingRef}^{commit}`], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
+  if (hasTracking.code === 0) {
+    excludes.push(trackingRef);
+  } else {
+    const anyRemote = git(root, ['for-each-ref', '--format', '%(refname)', `refs/remotes/${remote}`], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
+    if (anyRemote.code !== 0) return { ok: false, reason: anyRemote.stderr.trim() || 'git for-each-ref failed' };
+    for (const ref of anyRemote.stdout.split('\n').map(s => s.trim()).filter(Boolean)) excludes.push(ref);
+  }
+  const revInput = `${[target, ...excludes.map(r => `^${r}`)].join('\n')}\n`;
+  const touched: string[] = [];
+  const commitsRes = git(root, ['rev-list', '--no-merges', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
+  if (commitsRes.code !== 0) return { ok: false, reason: commitsRes.stderr.trim() || 'git rev-list failed' };
+  if (commitsRes.stdout.trim()) {
+    const dt = git(root, ['diff-tree', '--stdin', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', '--root'], { timeoutMs: 30_000, returnStopped: true, input: commitsRes.stdout });
+    if (dt.code !== 0) return { ok: false, reason: dt.stderr.trim() || 'git diff-tree failed' };
+    for (const p of dt.stdout.split('\0')) if (p) touched.push(p);
+  }
+  const mergesRes = git(root, ['rev-list', '--merges', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
+  if (mergesRes.code !== 0) return { ok: false, reason: mergesRes.stderr.trim() || 'git rev-list --merges failed' };
+  if (mergesRes.stdout.trim()) {
+    const dt = git(root, ['diff-tree', '--stdin', '-c', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z'], { timeoutMs: 30_000, returnStopped: true, input: mergesRes.stdout });
+    if (dt.code !== 0) return { ok: false, reason: dt.stderr.trim() || 'git diff-tree -c failed' };
+    for (const p of dt.stdout.split('\0')) if (p) touched.push(p);
+  }
+  return { ok: true, offending: overlappingProtectedPaths(root, touched, subtrees) };
 }
 
 /** Async non-blocking duplicate-origin check for resident server event loops (`gbrain serve`). */
