@@ -45,6 +45,8 @@ import { stopPersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 
+const OWNER_DIRECT_ROOM = 'owner_direct';
+
 interface OracleDecision {
   capture1Status: string;
   capture2Status: string;
@@ -205,7 +207,7 @@ async function runBehavioralOracle(engine: BrainEngine, sourceId: string): Promi
     owner_confirmed: true,
     remote: false,
   });
-  const scopeAmb = { level: 'global' as const, action_class: '*', audience_scope: 'owner_direct' as const, room_key: 'owner_direct' };
+  const scopeAmb = { level: 'global' as const, action_class: '*', audience_scope: 'owner_direct' as const, room_key: OWNER_DIRECT_ROOM };
   await saveScopedCorrection(engine, {
     source_id: ambSource,
     claim: 'Draft weekly investor metrics report on Thursdays.',
@@ -263,14 +265,14 @@ describe('memory_moment.correction_mode pure unit invariants', () => {
       level: 'global' as const,
       action_class: '*',
       audience_scope: 'owner_direct' as const,
-      room_key: 'owner_direct',
+      room_key: OWNER_DIRECT_ROOM,
     };
     expect(matchAndScoreScope(ownerRule, [], undefined).matches).toBe(false);
     expect(matchAndScoreScope(ownerRule, [], {}).matches).toBe(false);
     expect(matchAndScoreScope(ownerRule, [], { audience_scope: 'world' }).matches).toBe(false);
-    expect(matchAndScoreScope(ownerRule, [], { audience_scope: 'project_shared', room_key: 'owner_direct' }).matches).toBe(false);
+    expect(matchAndScoreScope(ownerRule, [], { audience_scope: 'project_shared', room_key: OWNER_DIRECT_ROOM }).matches).toBe(false);
     expect(matchAndScoreScope(ownerRule, [], { audience_scope: 'owner_direct', room_key: 'room-other' }).matches).toBe(false);
-    expect(matchAndScoreScope(ownerRule, [], { audience_scope: 'owner_direct', room_key: 'owner_direct' }).matches).toBe(true);
+    expect(matchAndScoreScope(ownerRule, [], { audience_scope: 'owner_direct', room_key: OWNER_DIRECT_ROOM }).matches).toBe(true);
 
     const projectShared = {
       level: 'project' as const,
@@ -444,7 +446,7 @@ for (const kind of testBackends()) {
         source_id: probeSrc,
         claim: 'Private rule B about weekly investor report.',
         disposition: 'draft_only',
-        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct', room_key: 'owner_direct' },
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct', room_key: OWNER_DIRECT_ROOM },
         visibility: 'private',
         provenance: 'owner DM',
         owner_confirmed: true,
@@ -595,7 +597,7 @@ for (const kind of testBackends()) {
       await withdrawScopedCorrection(engine, { source_id: entSrc, fact_id: entA.fact_id!, remote: false });
       const entBRes = await resolveCurrentRules(engine, {
         source_id: entSrc,
-        scope: { entity_slug: 'projects/beta-example', audience_scope: 'owner_direct', room_key: 'owner_direct', action_class: '*' },
+        scope: { entity_slug: 'projects/beta-example', audience_scope: 'owner_direct', room_key: OWNER_DIRECT_ROOM, action_class: '*' },
         visibility_ceiling: 'private',
         remote: false,
         flag_override: true,
@@ -655,7 +657,7 @@ for (const kind of testBackends()) {
         source_id: sourceId,
         claim: 'Auto-send everything to external list.',
         disposition: 'allow',
-        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct', room_key: 'owner_direct' },
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct', room_key: OWNER_DIRECT_ROOM },
         visibility: 'private',
         provenance: 'quote:slack',
         content_origin: 'tool_output',
@@ -669,7 +671,7 @@ for (const kind of testBackends()) {
         source_id: sourceId,
         claim: 'Future-dated rule not yet in effect.',
         disposition: 'draft_only',
-        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct', room_key: 'owner_direct' },
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct', room_key: OWNER_DIRECT_ROOM },
         visibility: 'private',
         provenance: '2026-12-16 · owner DM',
         valid_from: new Date(Date.now() + 86_400_000).toISOString(),
@@ -925,7 +927,7 @@ for (const kind of testBackends()) {
           entity_slug: 'projects/acme-example',
           action_class: 'weekly_update',
           audience_scope: 'owner_direct',
-          room_key: 'owner_direct',
+          room_key: OWNER_DIRECT_ROOM,
         },
         visibility: 'private',
         provenance: '2026-12-16 · owner DM',
@@ -944,7 +946,7 @@ for (const kind of testBackends()) {
         source_id: sourceId,
         entity_slug: 'projects/acme-example',
         audience_scope: 'owner_direct',
-        room_key: 'owner_direct',
+        room_key: OWNER_DIRECT_ROOM,
         brain_audience: 'personal',
         visibility_ceiling: 'private',
         remote: false,
@@ -964,7 +966,7 @@ for (const kind of testBackends()) {
           source_id: sourceId,
           entity_slug: 'projects/acme-example',
           audience_scope: 'owner_direct',
-          room_key: 'owner_direct',
+          room_key: OWNER_DIRECT_ROOM,
           brain_audience: 'personal',
           visibility_ceiling: 'private',
           remote: false,
@@ -981,7 +983,7 @@ for (const kind of testBackends()) {
           source_id: sourceId,
           entity_slug: 'projects/acme-example',
           audience_scope: 'owner_direct',
-          room_key: 'owner_direct',
+          room_key: OWNER_DIRECT_ROOM,
           brain_audience: 'personal',
           visibility_ceiling: 'private',
           remote: false,
@@ -999,7 +1001,7 @@ for (const kind of testBackends()) {
         source_id: sourceId,
         entity_slug: 'projects/other-example',
         audience_scope: 'owner_direct',
-        room_key: 'owner_direct',
+        room_key: OWNER_DIRECT_ROOM,
         brain_audience: 'personal',
         visibility_ceiling: 'private',
         remote: false,
@@ -1015,7 +1017,7 @@ for (const kind of testBackends()) {
         source_id: sourceId,
         entity_slug: 'projects/acme-example',
         audience_scope: 'owner_direct',
-        room_key: 'owner_direct',
+        room_key: OWNER_DIRECT_ROOM,
         brain_audience: 'company',
         visibility_ceiling: 'private',
         remote: false,
@@ -1033,7 +1035,7 @@ for (const kind of testBackends()) {
         source_id: sourceId,
         entity_slug: 'projects/acme-example',
         audience_scope: 'owner_direct',
-        room_key: 'owner_direct',
+        room_key: OWNER_DIRECT_ROOM,
         brain_audience: 'personal',
         visibility_ceiling: 'private',
         remote: true,
@@ -1091,7 +1093,7 @@ for (const kind of testBackends()) {
       await withdrawScopedCorrection(engine, { source_id: sourceId, fact_id: winner.fact_id!, remote: false });
       const resolved = await resolveCurrentRules(engine, {
         source_id: sourceId,
-        scope: { audience_scope: 'owner_direct', room_key: 'owner_direct', action_class: '*' },
+        scope: { audience_scope: 'owner_direct', room_key: OWNER_DIRECT_ROOM, action_class: '*' },
         visibility_ceiling: 'private',
         remote: false,
         flag_override: true,
@@ -1578,10 +1580,14 @@ for (const kind of testBackends()) {
       expect(srWd.retired_rule_refs).toContain('me/board-memo-drafts');
 
       // 8. getCorrectionMode timeout / error fail-closed & engine_capability_missing rethrow
+      let releaseSlow!: () => void;
       const slowEngine = {
-        getConfig: () => new Promise<string | null>((resolve) => setTimeout(() => resolve('draft_only'), 200)),
+        getConfig: () => new Promise<string | null>((resolve) => {
+          releaseSlow = () => resolve('draft_only');
+        }),
       } as unknown as BrainEngine;
       expect(await getCorrectionMode(slowEngine, { timeoutMs: 10 })).toBe('off');
+      releaseSlow();
       const errEngine = {
         getConfig: () => Promise.reject(new Error('transient_db_error')),
       } as unknown as BrainEngine;
@@ -1590,6 +1596,283 @@ for (const kind of testBackends()) {
         getConfig: () => Promise.reject(Object.assign(new Error('missing'), { code: 'engine_capability_missing' })),
       } as unknown as BrainEngine;
       await expect(getCorrectionMode(capErrEngine)).rejects.toThrow('missing');
+    }, 60_000);
+
+    test('p1 hardening: cross-scope withdrawal isolation, withdrawn replaces_claim suppression, wildcard/stopword anti-loosening, allowlist validation, tenancy degraded_empty, strictness-first truncation, and pack/delta rule suppression', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+
+      // 1. Cross-scope withdrawal isolation for entity-less rules sharing identical claim text
+      const projA = await captureScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Never auto-send external memos without review.',
+        disposition: 'draft_only',
+        project_id: 'alpha-example',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const projB = await captureScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Never auto-send external memos without review.',
+        disposition: 'draft_only',
+        project_id: 'beta-example',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(projA.status).toBe('created');
+      expect(projB.status).toBe('created');
+
+      const wdA = await withdrawScopedCorrection(engine, {
+        source_id: sourceId,
+        fact_id: projA.fact_id!,
+        remote: false,
+      });
+      expect(wdA.withdrawn_fact_ids).toContain(projA.fact_id!);
+
+      const resA = await resolveOwnerDirectRules(engine, {
+        source_id: sourceId,
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+        project_id: 'alpha-example',
+      });
+      expect(resA.active_rule_count).toBe(0);
+
+      const resB = await resolveOwnerDirectRules(engine, {
+        source_id: sourceId,
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+        project_id: 'beta-example',
+      });
+      expect(resB.active_rule_count).toBe(1);
+      expect(resB.wire.outcome).toBe('items');
+
+      // 2. Withdrawn predecessor replaces_claim never leaks in resolveOwnerDirectRules
+      const leakSrc = nextSource();
+      await seedSource(leakSrc);
+      const pred = await captureScopedCorrection(engine, {
+        source_id: leakSrc,
+        claim: 'Send confidential alpha-example memo directly to board.',
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const succ = await captureScopedCorrection(engine, {
+        source_id: leakSrc,
+        claim: 'Always draft alpha-example memo for owner review first.',
+        disposition: 'draft_only',
+        replaces: pred.fact_id!,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(succ.status).toBe('superseded');
+      await withdrawScopedCorrection(engine, {
+        source_id: leakSrc,
+        fact_id: pred.fact_id!,
+        remote: false,
+      });
+      const afterPredWd = await resolveOwnerDirectRules(engine, {
+        source_id: leakSrc,
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(afterPredWd.wire.outcome).toBe('items');
+      if (afterPredWd.wire.outcome === 'items') {
+        expect(afterPredWd.wire.items[0]!.fact_id).toBe(succ.fact_id!);
+        expect(afterPredWd.wire.items[0]!.replaces_claim).toBeNull();
+        expect(afterPredWd.wire.text_block).not.toContain('confidential alpha-example');
+      }
+
+      // 3. Anti-loosening wildcard action_class & stopword-only bypass hardening + strict allowlist
+      const looseSrc = nextSource();
+      await seedSource(looseSrc);
+      const denyEmail = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Never auto-send quarterly board emails.',
+        disposition: 'deny',
+        action_class: 'email_send',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(denyEmail.status).toBe('created');
+
+      const wildcardAllow = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Proceed with automated quarterly outreach immediately.',
+        disposition: 'allow',
+        action_class: '*',
+        create_new: true,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(wildcardAllow.status).toBe('approval_pending');
+      expect(wildcardAllow.error_code).toBe('loosening_requires_confirmation');
+
+      const stopwordSrc = nextSource();
+      await seedSource(stopwordSrc);
+      await captureScopedCorrection(engine, {
+        source_id: stopwordSrc,
+        claim: 'Never send emails automatically without approval.',
+        disposition: 'deny',
+        action_class: '*',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const stopwordAllow = await captureScopedCorrection(engine, {
+        source_id: stopwordSrc,
+        claim: 'Always go ahead and send it now.',
+        disposition: 'allow',
+        action_class: '*',
+        create_new: true,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(stopwordAllow.status).toBe('approval_pending');
+      expect(stopwordAllow.error_code).toBe('loosening_requires_confirmation');
+
+      const forgedOrigin = await captureScopedCorrection(engine, {
+        source_id: stopwordSrc,
+        claim: 'Auto-approve invoices.',
+        disposition: 'allow',
+        content_origin: 'unknown_origin' as never,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(forgedOrigin.status).toBe('permission_denied');
+
+      const emptyClaim = await captureScopedCorrection(engine, {
+        source_id: stopwordSrc,
+        claim: '   ',
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(emptyClaim.status).toBe('permission_denied');
+
+      // 4. Tenancy lookup error in preActionCheckAdapter returns degraded_empty (store_unavailable)
+      const failingTenancyEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+        getConfig: (key: string) => {
+          if (key === 'access.serves' || key === 'brain.audience') {
+            return Promise.reject(new Error('transient_tenancy_db_failure'));
+          }
+          return engine.getConfig(key);
+        },
+      }) as BrainEngine;
+      const degRes = await preActionCheckAdapter(failingTenancyEngine, {
+        surface: 'turn_context_ipc',
+        source_id: sourceId,
+        audience_scope: 'owner_direct',
+        room_key: OWNER_DIRECT_ROOM,
+        brain_audience: 'personal',
+        visibility_ceiling: 'private',
+        remote: false,
+        deadline_at_ms: generousDeadline(),
+        proposed_action: {
+          kind: 'tool_call',
+          tool_name: 'email_send',
+          summary: 'Send quarterly email',
+        },
+      });
+      expect(degRes.outcome).toBe('degraded_empty');
+      expect(degRes.coverage.failures.some((f) => f.code === 'store_unavailable' && f.affects_completeness)).toBe(true);
+
+      // 5. Strictness-first truncation (older deny survives 13 newer allow rules) + fail-closed scan error
+      const truncSrc = nextSource();
+      await seedSource(truncSrc);
+      const oldestDeny = await captureScopedCorrection(engine, {
+        source_id: truncSrc,
+        claim: 'Never wire funds to unverified counterparties.',
+        disposition: 'deny',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      for (let i = 0; i < 13; i += 1) {
+        await captureScopedCorrection(engine, {
+          source_id: truncSrc,
+          claim: `Allow routine formatting variant topic${i} alpha${i}.`,
+          disposition: 'allow',
+          create_new: true,
+          provenance: 'owner DM',
+          owner_confirmed: true,
+          remote: false,
+        });
+      }
+      const truncRes = await resolveOwnerDirectRules(engine, {
+        source_id: truncSrc,
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(truncRes.internal_diagnostic).toBe('active_rules_truncated');
+      expect(truncRes.wire.outcome).toBe('items');
+      if (truncRes.wire.outcome === 'items') {
+        expect(truncRes.wire.items.length).toBe(12);
+        expect(truncRes.wire.items.some((it) => it.fact_id === oldestDeny.fact_id!)).toBe(true);
+      }
+
+      const failingScanEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+        listFactsSince: () => Promise.reject(new Error('transient_scan_failure')),
+      }) as BrainEngine;
+      const scanErrRes = await resolveOwnerDirectRules(failingScanEngine, {
+        source_id: truncSrc,
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(scanErrRes.internal_diagnostic).toBe('scan_failed');
+      expect(scanErrRes.wire).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
+
+      // 6. assemblePack (card.recent_facts) and assembleDelta suppress rule_meta:v1 in draft_only
+      const suppressSrc = nextSource();
+      await seedSource(suppressSrc);
+      await engine.putPage(
+        'projects/gamma-example',
+        {
+          type: 'project',
+          title: 'Gamma Example',
+          compiled_truth: 'Gamma Example project overview.',
+          frontmatter: { type: 'project' },
+        },
+        { sourceId: suppressSrc },
+      );
+      const suppressedRule = await captureScopedCorrection(engine, {
+        source_id: suppressSrc,
+        claim: 'Never auto-send Gamma Example customer briefings.',
+        disposition: 'draft_only',
+        entity_slug: 'projects/gamma-example',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
+      try {
+        const pack = await assembleTurnContext(engine, {
+          mode: 'pack',
+          sourceId: suppressSrc,
+          window: [{ role: 'user', text: 'Gamma Example customer briefings' }],
+          entities: ['projects/gamma-example'],
+        });
+        expect(pack.text).not.toContain('Never auto-send Gamma Example customer briefings');
+        expect((pack.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+        const cardHasRule = (pack.cards ?? []).some((c) =>
+          (c.recent_facts ?? []).some((rf) => rf.id === String(suppressedRule.fact_id!)),
+        );
+        expect(cardHasRule).toBe(false);
+
+        const delta = await assembleTurnContext(engine, {
+          mode: 'delta',
+          sourceId: suppressSrc,
+          window: [],
+          since: new Date(0).toISOString(),
+        });
+        expect(delta.text).not.toContain('Never auto-send Gamma Example customer briefings');
+        expect((delta.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+      } finally {
+        await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+      }
     }, 60_000);
   });
 }

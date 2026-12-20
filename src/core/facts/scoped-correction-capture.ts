@@ -26,7 +26,7 @@ import {
   type RuleAudienceScope,
   type RuleScopeDescriptor,
 } from './rule-resolution-pure.ts';
-import { isFactWithdrawn, recordFactWithdrawal } from './withdrawal.ts';
+import { recordFactWithdrawal } from './withdrawal.ts';
 
 export const MAX_INJECTED_RULES = 12;
 const SCAN_PAGE_SIZE = 100;
@@ -276,7 +276,7 @@ async function filterOutWithdrawnRows(
     for (let i = 0; i < rows.length; i += WITHDRAW_BATCH_SIZE) {
       const slice = rows.slice(i, i + WITHDRAW_BATCH_SIZE);
       const flags = await Promise.all(
-        slice.map((r) => isFactWithdrawn(engine, sourceId, r.visibility, r.fact, r.entity_slug ?? null)),
+        slice.map((r) => engine.isFactWithdrawn(sourceId, r.visibility, r.fact, r.entity_slug ?? null, null)),
       );
       for (let j = 0; j < slice.length; j += 1) {
         if (!flags[j]) out.push(slice[j]!);
@@ -382,13 +382,15 @@ function renderActiveRulesBlock(items: ActiveScopedRuleItem[]): string {
 
 function isUntrustedCaptureCaller(input: NaturalCaptureInput): boolean {
   const prov = typeof input.provenance === 'string' ? input.provenance.trim() : '';
+  const claim = typeof input.claim === 'string' ? input.claim.trim() : '';
+  const normOrigin = input.content_origin === undefined ? 'user_said' : String(input.content_origin).trim().toLowerCase();
+  const normAttr = input.attributed_to === undefined ? 'user' : String(input.attributed_to).trim().toLowerCase();
   return (
     input.remote !== false ||
     input.quoted === true ||
-    input.attributed_to === 'assistant' ||
-    input.attributed_to === 'other' ||
-    input.content_origin === 'tool_output' ||
-    input.content_origin === 'inferred' ||
+    normOrigin !== 'user_said' ||
+    normAttr !== 'user' ||
+    claim.length === 0 ||
     prov.length === 0 ||
     UNTRUSTED_PROVENANCE_PREFIX_RE.test(prov)
   );
@@ -417,7 +419,7 @@ function matchesCaptureScope(rowScope: RuleScopeDescriptor, target: CaptureScope
 
 function scopesIntersectForLoosening(existing: RuleScopeDescriptor, incoming: CaptureScopeKey): boolean {
   const exAud = existing.audience_scope;
-  if (exAud !== 'owner_direct' && exAud !== 'project_shared' && exAud !== 'world') return false;
+  if (exAud !== undefined && exAud !== 'owner_direct' && exAud !== 'project_shared' && exAud !== 'world') return false;
   // Symmetric intersection: every pair of (owner_direct, project_shared, world) can overlap in owner_direct turns.
   const exRoom = normalizeRoomKey(existing.room_key);
   if (exRoom !== null && incoming.roomKey !== null && exRoom !== incoming.roomKey) return false;
@@ -500,10 +502,11 @@ function checkLooseningGuard(
   input: NaturalCaptureInput,
   intersectingRows: FactRow[],
   targetRow: FactRow | null,
-  incomingAction: string,
+  targetScope: CaptureScopeKey,
 ): NaturalCaptureResult | null {
   if (input.explicit_loosening_confirmed === true) return null;
   const newStrictness = DISPOSITION_STRICTNESS[input.disposition] ?? 1;
+  const incomingStems = tokenizeStem(input.claim);
   const candidates = targetRow
     ? [targetRow, ...intersectingRows.filter((r) => r.id !== targetRow.id)]
     : intersectingRows;
@@ -513,10 +516,18 @@ function checkLooseningGuard(
     const prevStrictness = DISPOSITION_STRICTNESS[parsed.disposition] ?? 1;
     if (prevStrictness <= newStrictness) continue;
     const rowAction = normalizeScopeIdentifier(parsed.scope.action_class) ?? '*';
+    const rowProject = normalizeOptionalToken(parsed.scope.project_id);
+    const rowEntity = normalizeOptionalToken(parsed.scope.entity_slug);
+    const rowRoom = normalizeRoomKey(parsed.scope.room_key);
     const isDirectTarget = targetRow?.id === row.id;
-    const sameConcreteAction = rowAction !== '*' && incomingAction === rowAction;
-    const subjectRelated = claimsShareLooseningSubject(input.claim, row.fact);
-    if (!isDirectTarget && !sameConcreteAction && !subjectRelated) continue;
+    const concreteActionOverlap = rowAction !== '*' || targetScope.actionClass !== '*';
+    const concreteScopeMatch =
+      (rowProject !== null && rowProject === targetScope.projectId) ||
+      (rowEntity !== null && rowEntity === targetScope.entitySlug) ||
+      (rowRoom !== null && rowRoom === targetScope.roomKey);
+    const emptyStems = incomingStems.size === 0 || tokenizeStem(row.fact).size === 0;
+    const subjectRelated = emptyStems || claimsShareLooseningSubject(input.claim, row.fact);
+    if (!isDirectTarget && !concreteActionOverlap && !concreteScopeMatch && !subjectRelated) continue;
     return {
       status: 'approval_pending',
       error_code: 'loosening_requires_confirmation',
@@ -655,7 +666,7 @@ async function executeCaptureLocked(
     return targetRefusal;
   }
 
-  const looseningRefusal = checkLooseningGuard(normalizedInput, intersectingRows, targetRow, normAction);
+  const looseningRefusal = checkLooseningGuard(normalizedInput, intersectingRows, targetRow, targetScope);
   if (looseningRefusal) return looseningRefusal;
 
   if (targetRow && normalizedInput.valid_from) {
@@ -709,6 +720,8 @@ async function executeCaptureLocked(
       provenance: normalizedInput.provenance,
       valid_from: normalizedInput.valid_from,
       owner_confirmed: true,
+      content_origin: 'user_said',
+      attributed_to: 'user',
       replaces: targetRow ? targetRow.id : undefined,
       rule_ref: ruleRef,
       ...(safeReplacesClaim ? { replaces_claim: safeReplacesClaim } : {}),
@@ -814,6 +827,14 @@ export async function captureScopedCorrection(
     disposition: rawDisp,
   };
   const roomKey = normalizeRoomKey(normalizedInput.room_key);
+  if (normalizedInput.visibility !== undefined && normalizedInput.visibility !== 'private' && normalizedInput.visibility !== 'world') {
+    return {
+      status: 'permission_denied',
+      error_code: 'invalid_params',
+      message: `Invalid visibility "${String(normalizedInput.visibility)}". Expected private or world.`,
+      fix: { next: 'ask_user', why: 'Pass a valid visibility ("private" or "world").' },
+    };
+  }
   const requestedVis: FactVisibility = normalizedInput.visibility ?? (audienceScope === 'world' ? 'world' : 'private');
   const normProject = normalizeOptionalToken(input.project_id);
   const normEntity = normalizeOptionalToken(input.entity_slug);
@@ -849,6 +870,33 @@ export async function captureScopedCorrection(
   );
 }
 
+async function withdrawSingleScopedRowUnlocked(
+  engine: BrainEngine,
+  sourceId: string,
+  row: FactRow,
+  allRows: readonly FactRow[],
+  batchIds: ReadonlySet<number>,
+): Promise<boolean> {
+  const normClaim = row.fact.trim().toLowerCase();
+  const hasOtherActiveSameClaim =
+    row.entity_slug == null &&
+    allRows.some(
+      (other) =>
+        !batchIds.has(other.id) &&
+        !other.expired_at &&
+        other.superseded_by == null &&
+        other.visibility === row.visibility &&
+        other.fact.trim().toLowerCase() === normClaim,
+    );
+  if (hasOtherActiveSameClaim) {
+    if (row.expired_at) return false;
+    const expired = await engine.expireFactsByIds(sourceId, [row.id]);
+    return expired.length > 0;
+  }
+  const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
+  return res.withdrawn;
+}
+
 export async function withdrawScopedCorrection(
   engine: BrainEngine,
   input: WithdrawScopedCorrectionInput,
@@ -859,28 +907,64 @@ export async function withdrawScopedCorrection(
   const sourceId = input.source_id ?? 'default';
   const withdrawnIds: number[] = [];
   const retiredRefs = new Set<string>();
-
   const explicitRuleRef = canonicalRuleRef(input.rule_ref) ?? null;
   let resolvedRuleRef = explicitRuleRef;
-  let targetFactIsRuleMeta = false;
-  if (input.fact_id !== undefined) {
-    const { rows: allPrefRows } = await scanPreferenceFacts(engine, sourceId, { unbounded: true, activeOnly: false });
-    const target = allPrefRows.find((r) => r.id === input.fact_id);
-    const parsed = target ? parseRuleContext(target.context) : null;
-    if (parsed) {
-      targetFactIsRuleMeta = true;
-      // Only cascade rule_ref from fact_id when the fact is NOT an already-superseded predecessor
-      // (so withdrawing an obsolete predecessor never accidentally retires the active successor).
-      if (!resolvedRuleRef && parsed.rule_ref && target!.superseded_by == null) {
-        resolvedRuleRef = canonicalRuleRef(parsed.rule_ref) ?? null;
-      }
-    }
-  }
 
   const { retireRule, withScopedCaptureLease } = await import('../rules/correct.ts');
 
-  // Retire linked standing rule FIRST (strict lock order: withRuleLease -> withScopedCaptureLease)
-  // and merge any withdrawn_fact_ids that retireHeld already withdrew.
+  // Perform target inspection + atomic withdrawal INSIDE withScopedCaptureLease so a concurrent
+  // captureScopedCorrection cannot supersede target between check and withdrawal (zero TOCTOU).
+  await withScopedCaptureLease(engine, sourceId, async () => {
+    const { rows: allPrefRows } = await scanPreferenceFacts(engine, sourceId, { unbounded: true, activeOnly: false });
+    const rowsToWithdraw: FactRow[] = [];
+    const seenIds = new Set<number>();
+
+    if (input.fact_id !== undefined) {
+      const target = allPrefRows.find((r) => r.id === input.fact_id);
+      const parsed = target ? parseRuleContext(target.context) : null;
+      if (target && parsed) {
+        rowsToWithdraw.push(target);
+        seenIds.add(target.id);
+        if (!resolvedRuleRef && parsed.rule_ref && target.superseded_by == null) {
+          resolvedRuleRef = canonicalRuleRef(parsed.rule_ref) ?? null;
+        }
+      }
+    }
+
+    if (resolvedRuleRef) {
+      const targetAliases = normalizeRuleRefAliases(resolvedRuleRef);
+      for (const r of allPrefRows) {
+        if (seenIds.has(r.id)) continue;
+        const parsed = parseRuleContext(r.context);
+        if (!parsed?.rule_ref) continue;
+        const rowAliases = normalizeRuleRefAliases(parsed.rule_ref);
+        let matches = false;
+        for (const alias of rowAliases) {
+          if (targetAliases.has(alias)) {
+            matches = true;
+            break;
+          }
+        }
+        if (matches) {
+          rowsToWithdraw.push(r);
+          seenIds.add(r.id);
+        }
+      }
+    }
+
+    for (const row of rowsToWithdraw) {
+      const withdrew = await withdrawSingleScopedRowUnlocked(engine, sourceId, row, allPrefRows, seenIds);
+      if (withdrew && !withdrawnIds.includes(row.id)) {
+        withdrawnIds.push(row.id);
+      }
+    }
+    if (resolvedRuleRef && withdrawnIds.length > 0) {
+      retiredRefs.add(resolvedRuleRef);
+    }
+  });
+
+  // Retire linked standing rule AFTER releasing withScopedCaptureLease (zero nested locks;
+  // retireRule acquires withRuleLease -> withScopedCaptureLease cleanly and idempotently).
   if (resolvedRuleRef) {
     const bareId = resolvedRuleRef.replace(/^rules\//i, '');
     if (ruleSlugOf(bareId)) {
@@ -902,24 +986,6 @@ export async function withdrawScopedCorrection(
     }
   }
 
-  await withScopedCaptureLease(engine, sourceId, async () => {
-    if (input.fact_id !== undefined && targetFactIsRuleMeta) {
-      const res = await recordFactWithdrawal(engine, input.fact_id, sourceId, false);
-      if (res.withdrawn && !withdrawnIds.includes(input.fact_id)) {
-        withdrawnIds.push(input.fact_id);
-      }
-    }
-    if (resolvedRuleRef) {
-      const matching = await withdrawScopedFactsByRuleRefUnlocked(engine, resolvedRuleRef, sourceId);
-      for (const id of matching) {
-        if (!withdrawnIds.includes(id)) withdrawnIds.push(id);
-      }
-      if (matching.length > 0 || withdrawnIds.length > 0) {
-        retiredRefs.add(resolvedRuleRef);
-      }
-    }
-  });
-
   return {
     withdrawn_fact_ids: withdrawnIds,
     retired_rule_refs: [...retiredRefs],
@@ -934,7 +1000,8 @@ async function withdrawScopedFactsByRuleRefUnlocked(
   const targetAliases = normalizeRuleRefAliases(ruleRef);
   if (targetAliases.size === 0) return [];
   const { rows } = await scanPreferenceFacts(engine, sourceId, { unbounded: true, activeOnly: false });
-  const withdrawnIds: number[] = [];
+  const matching: FactRow[] = [];
+  const batchIds = new Set<number>();
   for (const r of rows) {
     const parsed = parseRuleContext(r.context);
     if (!parsed?.rule_ref) continue;
@@ -947,8 +1014,13 @@ async function withdrawScopedFactsByRuleRefUnlocked(
       }
     }
     if (!matches) continue;
-    const res = await recordFactWithdrawal(engine, r.id, sourceId, false);
-    if (res.withdrawn) withdrawnIds.push(r.id);
+    matching.push(r);
+    batchIds.add(r.id);
+  }
+  const withdrawnIds: number[] = [];
+  for (const r of matching) {
+    const withdrew = await withdrawSingleScopedRowUnlocked(engine, sourceId, r, rows, batchIds);
+    if (withdrew) withdrawnIds.push(r.id);
   }
   return withdrawnIds;
 }
@@ -1035,7 +1107,20 @@ export async function resolveOwnerDirectRules(
       active_rule_count: 0,
     };
   }
-  const { rows: rawRows, truncated: scanTruncated } = await scanPreferenceFacts(engine, sourceId, { activeOnly: true });
+  let rawRows: FactRow[];
+  let scanTruncated: boolean;
+  try {
+    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: input.now === undefined });
+    rawRows = scan.rows;
+    scanTruncated = scan.truncated;
+  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
+    rethrowCapabilityRefusal(err);
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'scan_failed',
+      active_rule_count: 0,
+    };
+  }
 
   const candidateRows = rawRows.filter((r) => {
     if (r.expired_at) return false;
@@ -1084,14 +1169,32 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  activeRows.sort((a, b) => b.id - a.id);
+  activeRows.sort((a, b) => {
+    const pa = parseRuleContext(a.context);
+    const pb = parseRuleContext(b.context);
+    const sa = DISPOSITION_STRICTNESS[pa?.disposition ?? ''] ?? 0;
+    const sb = DISPOSITION_STRICTNESS[pb?.disposition ?? ''] ?? 0;
+    return sb - sa || b.id - a.id;
+  });
   const rulesTruncated = activeRows.length > MAX_INJECTED_RULES;
   const bounded = activeRows.slice(0, MAX_INJECTED_RULES);
-  const items: ActiveScopedRuleItem[] = bounded.map((r) => {
+  const replacesWithdrawnFlags = await Promise.all(
+    bounded.map(async (r) => {
+      const parsed = parseRuleContext(r.context);
+      if (!parsed?.replaces_claim) return false;
+      try {
+        return await engine.isFactWithdrawn(sourceId, r.visibility, parsed.replaces_claim, r.entity_slug ?? null, null);
+      } catch (err) { // silent-read-ok: fail closed by suppressing replaces_claim if withdrawal check errors
+        rethrowCapabilityRefusal(err);
+        return true;
+      }
+    }),
+  );
+  const items: ActiveScopedRuleItem[] = bounded.map((r, idx) => {
     const parsed = parseRuleContext(r.context)!;
     const validFrom = r.valid_from ? r.valid_from.toISOString() : r.created_at.toISOString();
     const safeClaim = sanitizeRuleText(r.fact);
-    const safeRep = parsed.replaces_claim ? sanitizeRuleText(parsed.replaces_claim) : null;
+    const safeRep = parsed.replaces_claim && !replacesWithdrawnFlags[idx] ? sanitizeRuleText(parsed.replaces_claim) : null;
     const safeRawProv = sanitizeRuleText(r.source || 'owner');
     const safeDisplay = sanitizeRuleText(formatCitationDisplay(validFrom, safeRawProv, r.id, safeClaim));
     const safeDisposition = sanitizeRuleText(parsed.disposition);

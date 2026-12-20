@@ -10,6 +10,7 @@
  *   - Legacy memory_moment.* booleans remain untouched when correction_mode === 'off'.
  */
 import type { BrainEngine } from '../engine.ts';
+import { parseRuleContext } from '../facts/rule-resolution-pure.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readMemoryMomentEnvRaw } from './contract-envelope.ts';
 
@@ -51,6 +52,7 @@ export async function getCorrectionMode(
       readPromise,
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref?.();
       }),
     ]);
     return parseCorrectionMode(stored);
@@ -64,4 +66,27 @@ export async function getCorrectionMode(
 
 export function isHotMemoryRuleSuppressionActive(mode: CorrectionMode): boolean {
   return mode === 'draft_only';
+}
+
+export function isRuleMetaFact(fact: { context?: string | null }): boolean {
+  return parseRuleContext(fact.context) !== null;
+}
+
+export function filterRuleMetaCardFacts<
+  TCard extends { recent_facts?: ReadonlyArray<{ id: string }> },
+  TRow extends { id: number | string; context?: string | null },
+>(
+  card: TCard,
+  factRows: readonly TRow[] | undefined,
+  suppressRuleMeta: boolean,
+  copyVis: (src: TCard, next: TCard) => TCard,
+): { card: TCard; factRows: TRow[] } {
+  const rows = [...(factRows ?? [])];
+  if (!suppressRuleMeta) return { card, factRows: rows };
+  const ruleFactIds = new Set(rows.filter(isRuleMetaFact).map((r) => String(r.id)));
+  const cleanedCard =
+    ruleFactIds.size > 0 && Array.isArray(card.recent_facts)
+      ? copyVis(card, { ...card, recent_facts: card.recent_facts.filter((rf) => !ruleFactIds.has(rf.id)) })
+      : card;
+  return { card: cleanedCard, factRows: rows.filter((r) => !isRuleMetaFact(r)) };
 }

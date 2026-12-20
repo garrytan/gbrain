@@ -1077,13 +1077,59 @@ async function raceWithDeadline<T>(
   }
 }
 
+function makeTenancyErrorBundle(opts: {
+  surface: BoundedMemorySurface;
+  sources: string[];
+  input: PreActionCheckInput;
+  behavior: { action_class: string; signal_category: string | null };
+  effectiveCeiling: 'world' | 'private';
+  isPushSurface: boolean;
+  startedAt: number;
+}): PreActionBundle {
+  const failure: BoundedMemoryCoverageFailure = {
+    code: 'store_unavailable',
+    stage: 'pre_action_check',
+    reason: 'personal_tenancy_lookup_failed',
+    observable: true,
+    affects_completeness: true,
+  };
+  const fp = computePreActionFingerprint({
+    source_ids: opts.sources,
+    project: opts.input.project ?? null,
+    entity_slug: opts.input.entity_slug ?? null,
+    audience_scope: opts.input.audience_scope ?? null,
+    room_key: opts.input.room_key ?? null,
+    visibility_ceiling: opts.effectiveCeiling,
+    action_class: opts.behavior.action_class,
+    signal_category: opts.behavior.signal_category,
+    revision_digest: 'tenancy_error',
+  });
+  return buildPreActionBundle({
+    surface: opts.surface,
+    outcome: 'degraded_empty',
+    silenceReason: null,
+    visibilityCeiling: opts.effectiveCeiling,
+    isPushSurface: opts.isPushSurface,
+    failures: [failure],
+    items: [],
+    usedTokens: 0,
+    startedAt: opts.startedAt,
+    enabled: true,
+    fp,
+    scopeReEvaluated: Boolean(opts.input.previous_fingerprint && opts.input.previous_fingerprint !== fp),
+    evidenceDisposition: null,
+    neutralizedAny: false,
+    resolution: null,
+  });
+}
+
 async function resolvePersonalTenancyCeiling(
   engine: BrainEngine,
   wantsPrivate: boolean,
   effectiveDeadlineAtMs: number,
-): Promise<{ effectiveCeiling: 'world' | 'private'; tenancyTimedOut: boolean }> {
-  if (!wantsPrivate) return { effectiveCeiling: 'world', tenancyTimedOut: false };
-  if (Date.now() >= effectiveDeadlineAtMs) return { effectiveCeiling: 'world', tenancyTimedOut: true };
+): Promise<{ effectiveCeiling: 'world' | 'private'; tenancyTimedOut: boolean; tenancyError: boolean }> {
+  if (!wantsPrivate) return { effectiveCeiling: 'world', tenancyTimedOut: false, tenancyError: false };
+  if (Date.now() >= effectiveDeadlineAtMs) return { effectiveCeiling: 'world', tenancyTimedOut: true, tenancyError: false };
   try {
     const tenancyRace = await raceWithDeadline(
       () =>
@@ -1096,7 +1142,7 @@ async function resolvePersonalTenancyCeiling(
         ]),
       effectiveDeadlineAtMs,
     );
-    if (tenancyRace.timedOut) return { effectiveCeiling: 'world', tenancyTimedOut: true };
+    if (tenancyRace.timedOut) return { effectiveCeiling: 'world', tenancyTimedOut: true, tenancyError: false };
     const [explicitServes, derivedServes, shared, declaredAudience, classified] = tenancyRace.value;
     const servesPolicy = servesPolicyFrom({
       [SERVES_KEY]: explicitServes ?? undefined,
@@ -1109,10 +1155,10 @@ async function resolvePersonalTenancyCeiling(
       (audNorm === '' || audNorm === 'personal') &&
       classified.audience === 'personal' &&
       !classified.unproven;
-    return { effectiveCeiling: isPersonal ? 'private' : 'world', tenancyTimedOut: false };
-  } catch (err) { // silent-read-ok: fail closed to world visibility ceiling when personal tenancy lookup errors
+    return { effectiveCeiling: isPersonal ? 'private' : 'world', tenancyTimedOut: false, tenancyError: false };
+  } catch (err) { // silent-read-ok: fail closed to degraded_empty when personal tenancy lookup errors
     rethrowCapabilityRefusal(err);
-    return { effectiveCeiling: 'world', tenancyTimedOut: false };
+    return { effectiveCeiling: 'world', tenancyTimedOut: false, tenancyError: true };
   }
 }
 
@@ -1175,7 +1221,7 @@ async function evaluatePreActionCore(
     input.brain_audience !== 'company' &&
     (!isPushSurface || (input.brain_audience === 'personal' && input.audience_scope === 'owner_direct'));
 
-  const { effectiveCeiling, tenancyTimedOut } = await resolvePersonalTenancyCeiling(
+  const { effectiveCeiling, tenancyTimedOut, tenancyError } = await resolvePersonalTenancyCeiling(
     engine,
     wantsPrivate,
     effectiveDeadlineAtMs,
@@ -1295,6 +1341,9 @@ async function evaluatePreActionCore(
 
   if (tenancyTimedOut || Date.now() >= effectiveDeadlineAtMs) {
     return makeDeadlineBundle();
+  }
+  if (tenancyError) {
+    return makeTenancyErrorBundle({ surface, sources, input, behavior, effectiveCeiling, isPushSurface, startedAt });
   }
 
   const resolveFor = (b: ClassifiedBehavior) =>
