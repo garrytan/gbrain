@@ -1869,12 +1869,9 @@ for (const kind of testBackends()) {
     test('enforces Turn-1 snapshot source isolation across hook, Hermes, and OpenClaw readers', async () => {
       const ownerId = `owner_src_iso_${kind}_${Date.now()}`;
       await seedSource('team-b');
-      const prevGbrainHome = process.env.GBRAIN_HOME;
-      const prevGbrainSource = process.env.GBRAIN_SOURCE;
       const tmpHome = mkdtempSync(join(tmpdir(), 'gbrain-cont-src-iso-'));
       const tmpWs = mkdtempSync(join(tmpdir(), 'gbrain-cont-src-ws-'));
       const gbrainHome = join(tmpHome, '.gbrain');
-      process.env.GBRAIN_HOME = tmpHome;
 
       try {
         const created = await createTask(engine, {
@@ -1888,47 +1885,47 @@ for (const kind of testBackends()) {
           constraints: { allowed_audiences: ['team-b@acme-example.com'] },
         });
         const taskId = created.task.task_id;
-
-        process.env.GBRAIN_SOURCE = 'team-a';
-        const { io: ccIo, output: ccOut } = makeHookIo('claude-code', tmpWs);
-        await runHook(['session-start'], ccIo);
-        expect(ccOut()).not.toContain(taskId);
-        expect(ccOut()).not.toContain('team-b@acme-example.com');
-
-        const hermesPayload = renderHermesTurn1ContinuityPayload({ kind: 'mcp', server: 'gbrain' }, gbrainHome, { sourceId: 'team-a' });
-        expect(hermesPayload.continuityBytes).toBe(0);
-        expect(hermesPayload.context).not.toContain(taskId);
-
         const hermesCmd = hermesContinuityHookCommand({ kind: 'mcp', server: 'gbrain' }, gbrainHome);
-        const hermesOut = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-a' } });
-        expect(JSON.parse(hermesOut.trim()).context).not.toContain(taskId);
 
-        const ocEngineA = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-a' });
-        const assembledOther = await ocEngineA.assemble({
-          sessionId: `oc-iso-a-${kind}`,
-          messages: [{ role: 'user', content: 'Continue' }],
-          tokenBudget: 8000,
+        await withEnv({ GBRAIN_HOME: tmpHome, GBRAIN_SOURCE: 'team-a' }, async () => {
+          const { io: ccIo, output: ccOut } = makeHookIo('claude-code', tmpWs);
+          await runHook(['session-start'], ccIo);
+          expect(ccOut()).not.toContain(taskId);
+          expect(ccOut()).not.toContain('team-b@acme-example.com');
+
+          const hermesPayload = renderHermesTurn1ContinuityPayload({ kind: 'mcp', server: 'gbrain' }, gbrainHome, { sourceId: 'team-a' });
+          expect(hermesPayload.continuityBytes).toBe(0);
+          expect(hermesPayload.context).not.toContain(taskId);
+
+          const hermesOut = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-a' } });
+          expect(JSON.parse(hermesOut.trim()).context).not.toContain(taskId);
+
+          const ocEngineA = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-a' });
+          const assembledOther = await ocEngineA.assemble({
+            sessionId: `oc-iso-a-${kind}`,
+            messages: [{ role: 'user', content: 'Continue' }],
+            tokenBudget: 8000,
+          });
+          expect(assembledOther.systemPromptAddition ?? '').not.toContain(taskId);
         });
-        expect(assembledOther.systemPromptAddition ?? '').not.toContain(taskId);
 
-        process.env.GBRAIN_SOURCE = 'team-b';
-        const { io: ccIoB, output: ccOutB } = makeHookIo('claude-code', tmpWs);
-        await runHook(['session-start'], ccIoB);
-        expect(ccOutB()).toContain(taskId);
+        await withEnv({ GBRAIN_HOME: tmpHome, GBRAIN_SOURCE: 'team-b' }, async () => {
+          const { io: ccIoB, output: ccOutB } = makeHookIo('claude-code', tmpWs);
+          await runHook(['session-start'], ccIoB);
+          expect(ccOutB()).toContain(taskId);
 
-        const hermesOutB = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-b' } });
-        expect(JSON.parse(hermesOutB.trim()).context).toContain(taskId);
+          const hermesOutB = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-b' } });
+          expect(JSON.parse(hermesOutB.trim()).context).toContain(taskId);
 
-        const ocEngineB = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-b' });
-        const assembledSame = await ocEngineB.assemble({
-          sessionId: `oc-iso-b-${kind}`,
-          messages: [{ role: 'user', content: 'Continue' }],
-          tokenBudget: 8000,
+          const ocEngineB = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-b' });
+          const assembledSame = await ocEngineB.assemble({
+            sessionId: `oc-iso-b-${kind}`,
+            messages: [{ role: 'user', content: 'Continue' }],
+            tokenBudget: 8000,
+          });
+          expect(assembledSame.systemPromptAddition ?? '').toContain(taskId);
         });
-        expect(assembledSame.systemPromptAddition ?? '').toContain(taskId);
       } finally {
-        if (prevGbrainHome === undefined) delete process.env.GBRAIN_HOME; else process.env.GBRAIN_HOME = prevGbrainHome;
-        if (prevGbrainSource === undefined) delete process.env.GBRAIN_SOURCE; else process.env.GBRAIN_SOURCE = prevGbrainSource;
         rmSync(tmpHome, { recursive: true, force: true });
         rmSync(tmpWs, { recursive: true, force: true });
       }
