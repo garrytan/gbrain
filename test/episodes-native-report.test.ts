@@ -129,7 +129,8 @@ test('real Bun JUnit A->B->C + decoys + paired recipe through public CLI and sch
     expect((await emitReport('r-none', xmlFail, makeJob({ release_order: 8, run_id: 'r8', session_id: 's8', commit: COMMIT_C }, { recipe: { ...noReasonRecipe, experiment_id: 'exp2' } }))).emitted).toBe(4);
 
     // Actual scheduled maintenance sync (archive off, daily upkeep not due -> real episodes_sync, no mocks)
-    await withEnv({ GBRAIN_HOME: home }, async () => {
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
       await engine.connect({ database_url: '', database_path: dbPath });
       const now = new Date();
       await engine.setConfig('transcripts.archive.enabled', 'false');
@@ -188,8 +189,10 @@ test('real Bun JUnit A->B->C + decoys + paired recipe through public CLI and sch
       const history = projectEpisodes(stored, { source_id: 'build', project: 'demo', view: 'timeline' }, now.toISOString());
       expect(history.items.find(r => r.event_id === attWith.event_id)?.reason_evidence).toBe('stated');
       expect(history.items.find(r => r.event_id === attNone.event_id)?.reason_evidence).toBe('unknown');
-    });
-    await engine.disconnect();
+      });
+    } finally {
+      await engine.disconnect();
+    }
 
     const status = await runCli(home, ['episodes', 'status', '--source', 'build', '--project', 'demo', '--json']);
     expect(status.exitCode).toBe(0);
