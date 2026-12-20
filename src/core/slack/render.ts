@@ -22,7 +22,7 @@ import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, Slac
 /** A rendered page larger than this is held, never truncated. */
 export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
 /** Bumped when the render changes, so every day in the lookback re-renders once. */
-const RENDER_VERSION = 1;
+const RENDER_VERSION = 2;
 
 export class SlackPageTooLargeError extends Error {
   readonly code = 'connector_item_too_large';
@@ -96,6 +96,19 @@ export function slackText(text: string, userName: (id: string) => string): strin
   }).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
+const FENCE = '```';
+/**
+ * Slack code blocks to Markdown fences. Slack opens and closes a block at any ``` run, with text glued to it
+ * (```SELECT *\nFROM orders```); Markdown needs each fence on its own line, and a glued opener at the start of a
+ * line is a fence that never closes, so the rest of the day reads as code to the page's readers and to
+ * stripCodeBlocks (mentions, attendance, lint). An unpaired run is left as text.
+ */
+function slackCodeFences(text: string): string {
+  const parts = text.split(FENCE);
+  if (parts.length % 2 === 0) return text;
+  return parts.map((part, i) => i % 2 ? `\n${FENCE}\n${part.replace(/^\n+|\n+$/g, '')}\n${FENCE}\n` : part).join('');
+}
+
 /** Outside text on one line: whitespace collapsed, then neutralized. */
 const inline = (text: string) => neutralizeOutsideText(text.replace(/\s+/g, ' ').trim());
 /** A speaker name inside gbrain's own anchor: no emphasis, colon, bracket or parenthesis can break out of it. */
@@ -141,10 +154,15 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   const speaker = `${speakerName(base)}${user?.deleted ? ' (deactivated)' : ''}${user?.bot || (!m.user && m.bot_id) ? ' (bot)' : ''}`;
   const userName = (id: string) => users[id]?.name ?? id;
   const files = (m.files ?? []).map(f => `[file: ${(f.name ?? f.title ?? 'attachment').replace(/[[\]]/g, ' ')}]`);
+  const plain = slackText(m.text ?? '', userName);
+  const body = slackCodeFences(plain);
   const lines = m.subtype === 'tombstone' ? ['_(message deleted)_']
-    : neutralizeOutsideText([slackText(m.text ?? '', userName), files.join(' ')].filter(Boolean).join('\n').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
-  const edited = m.edited ? ' _(edited)_' : '';
-  const text = `${marker}${lines.shift() ?? ''}`;
+    : neutralizeOutsideText([body, files.join(' ')].filter(Boolean).join('\n').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
+  // A converted fence keeps its own line: one that opens the message stays below the anchor, and `(edited)` never trails a closing one.
+  const fenced = body !== plain;
+  let edited = m.edited ? ' _(edited)_' : '';
+  if (edited && fenced && lines.at(-1) === FENCE) { lines.push('_(edited)_'); edited = ''; }
+  const text = `${marker}${fenced && lines[0] === FENCE ? '' : lines.shift() ?? ''}`;
   for (let i = 0; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!))) lines[i] = `\\${lines[i]}`;
   if (!lines.length) return [`**${speaker}** (${anchorTime(m.ts)}): ${text}${edited}`];
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`];

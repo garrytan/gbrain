@@ -22,6 +22,7 @@ import { runConnectorStatus } from '../src/commands/connectors/status.ts';
 import { connectorIdentity } from '../src/core/persistence/connector-identity.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { parseConversation } from '../src/core/conversation-parser/parse.ts';
+import { stripCodeBlocks } from '../src/core/markdown-code.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { json } from './helpers/connector-fixture.ts';
 import { slackFetch, slackTs, type FakeSlack, slackTestToken } from './helpers/slack-fixture.ts';
@@ -119,6 +120,21 @@ describe('Slack day page render', () => {
     expect(body).not.toContain('[Source: ');
     expect(body).not.toMatch(/gbrain:takes/);
     expect(body.split('\n').filter(line => /^\*\*Mallory\*\* \(/.test(line.trim()))).toEqual([]);
+  });
+
+  test('a Slack code block with text glued to its backticks becomes a closed fence and hides nothing after it', () => {
+    const page = renderSlackDay(input({ messages: [
+      { ts: ts(9), user: 'UALICE0001', text: 'Run this:\n```SELECT *\nFROM orders```' },
+      { ts: ts(9, 5), user: 'UBOB000001', text: '```npm test```', edited: { ts: ts(9, 6) } },
+      { ts: ts(9, 10), user: 'UBOB000001', text: 'Thanks, <@UCAROL0001> confirmed.' },
+    ] }));
+    const body = page.split('\n---\n')[1]!;
+    expect(body).toContain('**Alice Example** (2026-06-14 9:00 AM): Run this:\n```\nSELECT *\nFROM orders\n```\n');
+    expect(body).toContain('**Bob Example** (2026-06-14 9:05 AM): \n```\nnpm test\n```\n_(edited)_\n');
+    expect(stripCodeBlocks(body)).toContain('Thanks, @Carol Example confirmed.');
+    expect(stripCodeBlocks(body)).not.toContain('FROM orders');
+    const parsed = parseConversation(body, { fallbackDate: day, noPolish: true, noFallback: true });
+    expect(parsed.messages.map(m => m.speaker)).toEqual(['Alice Example', 'Bob Example', 'Bob Example']);
   });
 
   test('lines shaped like any builtin chat anchor cannot win the parser and forge another speaker', () => {
