@@ -1387,6 +1387,210 @@ for (const kind of testBackends()) {
         await engine.executeRaw("DELETE FROM config WHERE key = 'memory_moment.correction_mode'");
       }
     }, 60_000);
+
+    test('p2 hardening: symmetric widening loosening guard, refusal secret redaction, contraction safety, invalid now fail-closed, future supersession refusal, standing-rule withdrawn_fact_ids, and superseded-only withdrawal', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+
+      // 1. Widening room_key from room:a to audience-wide cannot bypass loosening_requires_confirmation
+      //    AND refusal candidates redact secrets
+      const refTok = ['sk', 'live', 'REFUSALSECRETTOKEN1234567890ABCD'].join('_');
+      const denyRoom = await captureScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: `Never share pricing token ${refTok} externally.`,
+        disposition: 'deny',
+        room_key: 'room:a',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(denyRoom.status).toBe('created');
+      const widerAllow = await captureScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Allow sharing pricing externally.',
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(widerAllow.status).toBe('approval_pending');
+      expect(widerAllow.error_code).toBe('loosening_requires_confirmation');
+      expect(JSON.stringify(widerAllow)).not.toContain('REFUSALSECRETTOKEN1234567890ABCD');
+
+      // 2. Unrelated global deny ('wire transfers') does NOT block unrelated allow ('coffee calendar invites')
+      const unRelSrc = nextSource();
+      await seedSource(unRelSrc);
+      await captureScopedCorrection(engine, {
+        source_id: unRelSrc,
+        claim: 'Never execute wire transfers automatically.',
+        disposition: 'deny',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const unRelAllow = await captureScopedCorrection(engine, {
+        source_id: unRelSrc,
+        claim: 'Allow scheduling coffee calendar invites directly.',
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(unRelAllow.status).toBe('created');
+
+      // 3. Two unrelated rules both starting with "Don't" do NOT falsely overwrite each other
+      const contSrc = nextSource();
+      await seedSource(contSrc);
+      const r1 = await captureScopedCorrection(engine, {
+        source_id: contSrc,
+        claim: "Don't send investor updates without my review.",
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const r2 = await captureScopedCorrection(engine, {
+        source_id: contSrc,
+        claim: "Don't send weekly engineering memos.",
+        disposition: 'deny',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(r1.status).toBe('created');
+      expect(r2.status).toBe('created');
+
+      // 4. Invalid now timestamp fails closed (never admits future-dated rules)
+      const invNowSrc = nextSource();
+      await seedSource(invNowSrc);
+      await captureScopedCorrection(engine, {
+        source_id: invNowSrc,
+        claim: 'Future scheduled partner brief rule.',
+        disposition: 'draft_only',
+        valid_from: '2099-01-01T00:00:00.000Z',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const badNow = await resolveOwnerDirectRules(engine, {
+        source_id: invNowSrc,
+        now: 'not-a-valid-date',
+        session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+      });
+      expect(badNow.wire.outcome).toBe('silent');
+      expect(badNow.internal_diagnostic).toBe('invalid_now_timestamp');
+
+      // 5. Future-dated supersession of an active rule is refused (no safety gap)
+      const futSrc = nextSource();
+      await seedSource(futSrc);
+      const activeBase = await captureScopedCorrection(engine, {
+        source_id: futSrc,
+        claim: 'Draft quarterly board decks before sending.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const futSup = await captureScopedCorrection(engine, {
+        source_id: futSrc,
+        claim: 'Draft quarterly board decks on Fridays only.',
+        disposition: 'draft_only',
+        replaces: activeBase.fact_id,
+        valid_from: '2099-01-01T00:00:00.000Z',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(futSup.status).toBe('permission_denied');
+      expect(futSup.error_code).toBe('future_supersession_not_supported');
+
+      // 6. Withdrawing an old superseded fact_id alone does NOT retire the active successor
+      const supSrc = nextSource();
+      await seedSource(supSrc);
+      const v1 = await captureScopedCorrection(engine, {
+        source_id: supSrc,
+        claim: 'Send monthly partner digest on Mondays.',
+        disposition: 'allow',
+        rule_ref: 'me/monthly-partner-digest',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const v2 = await captureScopedCorrection(engine, {
+        source_id: supSrc,
+        claim: 'Draft monthly partner digest on Thursdays only.',
+        disposition: 'draft_only',
+        replaces: v1.fact_id,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(v2.status).toBe('superseded');
+      await withdrawScopedCorrection(engine, { source_id: supSrc, fact_id: v1.fact_id!, remote: false });
+      const stillActive = await resolveOwnerDirectRules(engine, {
+        source_id: supSrc,
+        session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+      });
+      expect(stillActive.wire.outcome).toBe('items');
+
+      // 7. withdrawScopedCorrection returns withdrawn_fact_ids even when a real standing rule page exists
+      const srSrc = nextSource();
+      await seedSource(srSrc);
+      const srSlug = 'rules/me/board-memo-drafts';
+      const srText = 'Draft board memos before sending.';
+      const srContent = renderRulePage({
+        scope: 'me',
+        status: 'active',
+        text: srText,
+        corrects: 'projects/acme-example',
+        attribution: 'gbrain correct',
+        receipt: 'rcpt-sr-1',
+        checks: [],
+        visibility: 'private',
+      });
+      await withRuleWriter(() =>
+        engine.putPage(
+          srSlug,
+          {
+            type: RULE_TYPE as never,
+            title: srText,
+            compiled_truth: srContent,
+            frontmatter: { type: RULE_TYPE, visibility: 'private' },
+          },
+          { sourceId: srSrc },
+        ),
+      );
+      const srCap = await captureScopedCorrection(engine, {
+        source_id: srSrc,
+        claim: srText,
+        disposition: 'draft_only',
+        rule_ref: 'Me/Board-Memo-Drafts',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const srWd = await withdrawScopedCorrection(engine, {
+        source_id: srSrc,
+        rule_ref: 'Me/Board-Memo-Drafts',
+        remote: false,
+      });
+      expect(srWd.withdrawn_fact_ids).toContain(srCap.fact_id!);
+      expect(srWd.retired_rule_refs).toContain('me/board-memo-drafts');
+
+      // 8. getCorrectionMode timeout / error fail-closed & engine_capability_missing rethrow
+      const slowEngine = {
+        getConfig: () => new Promise<string | null>((resolve) => setTimeout(() => resolve('draft_only'), 200)),
+      } as unknown as BrainEngine;
+      expect(await getCorrectionMode(slowEngine, { timeoutMs: 10 })).toBe('off');
+      const errEngine = {
+        getConfig: () => Promise.reject(new Error('transient_db_error')),
+      } as unknown as BrainEngine;
+      expect(await getCorrectionMode(errEngine)).toBe('off');
+      const capErrEngine = {
+        getConfig: () => Promise.reject(Object.assign(new Error('missing'), { code: 'engine_capability_missing' })),
+      } as unknown as BrainEngine;
+      await expect(getCorrectionMode(capErrEngine)).rejects.toThrow('missing');
+    }, 60_000);
   });
 }
 

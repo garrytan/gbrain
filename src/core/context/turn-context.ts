@@ -857,6 +857,8 @@ async function assemblePack(
   let cooperativeCutoff = false;
   // #5575 (CEO-20): context_pack is a proactive surface.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
+  const packCorrectionMode = await getCorrectionMode(engine);
+  const packSuppressRuleMeta = isHotMemoryRuleSuppressionActive(packCorrectionMode);
   const admitCard = async (res: Awaited<ReturnType<typeof buildEntityCard>>): Promise<boolean> => {
     if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
     // The card's OWN source decides activation: a same-slug page in another source never gates or admits it.
@@ -866,7 +868,10 @@ async function assemblePack(
     // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
     if (verdict && !verdict.belowFloor) {
       acc.cards.push(verdict.unconfirmed ? copyRecordVisibility(res.card, { ...res.card, unconfirmed: true as const }) : res.card);
-      acc.entityFacts.push(...entityFactsOf(res.card, res.factRows ?? [], isStrictPushPack).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
+      const cardFactRows = packSuppressRuleMeta
+        ? (res.factRows ?? []).filter((r) => parseRuleContext(r.context) === null)
+        : (res.factRows ?? []);
+      acc.entityFacts.push(...entityFactsOf(res.card, cardFactRows, isStrictPushPack).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
       return true;
     }
     return false;

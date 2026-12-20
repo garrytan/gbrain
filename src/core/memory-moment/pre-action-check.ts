@@ -19,7 +19,8 @@
 
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { brainServes, brainShared } from '../access/serves.ts';
+import { brainShared } from '../access/serves.ts';
+import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -1076,6 +1077,45 @@ async function raceWithDeadline<T>(
   }
 }
 
+async function resolvePersonalTenancyCeiling(
+  engine: BrainEngine,
+  wantsPrivate: boolean,
+  effectiveDeadlineAtMs: number,
+): Promise<{ effectiveCeiling: 'world' | 'private'; tenancyTimedOut: boolean }> {
+  if (!wantsPrivate) return { effectiveCeiling: 'world', tenancyTimedOut: false };
+  if (Date.now() >= effectiveDeadlineAtMs) return { effectiveCeiling: 'world', tenancyTimedOut: true };
+  try {
+    const tenancyRace = await raceWithDeadline(
+      () =>
+        Promise.all([
+          engine.getConfig(SERVES_KEY),
+          engine.getConfig(SERVES_DERIVED_KEY),
+          brainShared(engine),
+          engine.getConfig('brain.audience'),
+          classifyBrainAudience(engine, null),
+        ]),
+      effectiveDeadlineAtMs,
+    );
+    if (tenancyRace.timedOut) return { effectiveCeiling: 'world', tenancyTimedOut: true };
+    const [explicitServes, derivedServes, shared, declaredAudience, classified] = tenancyRace.value;
+    const servesPolicy = servesPolicyFrom({
+      [SERVES_KEY]: explicitServes ?? undefined,
+      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
+    });
+    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+    const isPersonal =
+      !servesPolicy.several &&
+      !shared &&
+      (audNorm === '' || audNorm === 'personal') &&
+      classified.audience === 'personal' &&
+      !classified.unproven;
+    return { effectiveCeiling: isPersonal ? 'private' : 'world', tenancyTimedOut: false };
+  } catch (err) { // silent-read-ok: fail closed to world visibility ceiling when personal tenancy lookup errors
+    rethrowCapabilityRefusal(err);
+    return { effectiveCeiling: 'world', tenancyTimedOut: false };
+  }
+}
+
 async function evaluatePreActionCore(
   engine: BrainEngine,
   input: PreActionCheckInput,
@@ -1135,35 +1175,11 @@ async function evaluatePreActionCore(
     input.brain_audience !== 'company' &&
     (!isPushSurface || (input.brain_audience === 'personal' && input.audience_scope === 'owner_direct'));
 
-  let brainIsSingleUserPersonal = false;
-  if (wantsPrivate && Date.now() < effectiveDeadlineAtMs) {
-    try {
-      const tenancyRace = await raceWithDeadline(
-        () =>
-          Promise.all([
-            brainServes(engine),
-            brainShared(engine),
-            engine.getConfig('brain.audience'),
-            classifyBrainAudience(engine, null),
-          ]),
-        effectiveDeadlineAtMs,
-      );
-      if (!tenancyRace.timedOut) {
-        const [serves, shared, declaredAudience, classified] = tenancyRace.value;
-        const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-        brainIsSingleUserPersonal =
-          serves.serves === 'one' &&
-          !shared &&
-          (audNorm === '' || audNorm === 'personal') &&
-          classified.audience === 'personal' &&
-          !classified.unproven;
-      }
-    } catch (err) { // silent-read-ok: fail closed to world visibility ceiling when personal tenancy lookup errors
-      rethrowCapabilityRefusal(err);
-      brainIsSingleUserPersonal = false;
-    }
-  }
-  const effectiveCeiling: 'world' | 'private' = wantsPrivate && brainIsSingleUserPersonal ? 'private' : 'world';
+  const { effectiveCeiling, tenancyTimedOut } = await resolvePersonalTenancyCeiling(
+    engine,
+    wantsPrivate,
+    effectiveDeadlineAtMs,
+  );
   const sources = Array.isArray(input.allowed_sources) ? [...input.allowed_sources] : [input.source_id];
 
   // Fail closed when caller explicitly passes an empty authorized source list (allowed_sources: []).
@@ -1277,7 +1293,7 @@ async function evaluatePreActionCore(
     });
   };
 
-  if (Date.now() >= effectiveDeadlineAtMs) {
+  if (tenancyTimedOut || Date.now() >= effectiveDeadlineAtMs) {
     return makeDeadlineBundle();
   }
 

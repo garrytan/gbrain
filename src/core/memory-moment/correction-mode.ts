@@ -15,7 +15,7 @@ import { readMemoryMomentEnvRaw } from './contract-envelope.ts';
 
 export const CORRECTION_MODE_CONFIG_KEY = 'memory_moment.correction_mode';
 export const CORRECTION_MODE_ENV = 'GBRAIN_MEMORY_MOMENT_CORRECTION_MODE';
-const DEFAULT_CONFIG_READ_TIMEOUT_MS = 50;
+const DEFAULT_CONFIG_READ_TIMEOUT_MS = 500;
 
 export type CorrectionMode = 'off' | 'shadow' | 'draft_only';
 

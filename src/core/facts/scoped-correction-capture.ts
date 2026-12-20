@@ -3,7 +3,8 @@
  * fail-closed bounded active-rule resolution for memory_moment.correction_mode.
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
-import { brainServes, brainShared } from '../access/serves.ts';
+import { brainShared } from '../access/serves.ts';
+import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
 import { classifyBrainAudience } from './writeback-audience.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -49,17 +50,18 @@ const DISPOSITION_STRICTNESS: Readonly<Record<string, number>> = {
 
 const STOPWORDS = new Set([
   'the', 'a', 'an', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'are', 'be', 'do', 'does',
-  'not', 'no', 'never', 'always', 'just', 'only', 'it', 'this', 'that', 'my', 'our', 'your',
+  'not', 'no', 'never', 'always', 'alway', 'just', 'only', 'it', 'this', 'that', 'my', 'our', 'your',
   'with', 'by', 'from', 'at', 'as', 'every', 'about', 'me', 'we', 'you', 'i', 'please', 'can',
   'go', 'ahead', 'out', 'all', 'now', 'plan', 'change', 'hold', 'off', 'instead', 'anymore',
   'prepare', 'review', 'have', 'approval', 'make', 'sure', 'get', 'take', 'care', 'let',
   'before', 'first', 'without', 'auto', 'automatically', 'ask', 'asking', 'check', 'confirm',
-  'draft', 'send', 'email', 'slack', 'message', 'reply', 'rule', 'client', 'dont', 'wait',
+  'draft', 'send', 'email', 'slack', 'message', 'reply', 'rule', 'client', 'wait', 'share',
+  'dont', 'wont', 'doesnt', 'shouldnt', 'wouldnt', 'couldnt', 'isnt', 'arent', 'havent', 'hasnt',
 ]);
 
 const COMM_DOMAIN_STEMS = new Set([
-  'update', 'note', 'brief', 'recap', 'statu', 'investor', 'weekly', 'communication',
-  'wednesday', 'thursday', 'report', 'summary', 'digest', 'memo', 'newsletter', 'outreach',
+  'update', 'updat', 'note', 'brief', 'recap', 'statu', 'investor', 'weekly', 'communication',
+  'wednesday', 'thursday', 'report', 'summary', 'summar', 'digest', 'memo', 'newsletter', 'outreach',
 ]);
 
 export interface ScopedSessionContext {
@@ -207,15 +209,18 @@ function canonicalRuleRef(raw: string | undefined): string | undefined {
 function tokenizeStem(text: string): Set<string> {
   const words = text
     .toLowerCase()
+    .replace(/['\u2019]/g, '')
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOPWORDS.has(w));
   const stems = new Set<string>();
   for (const w of words) {
     let s = w;
-    if (s.endsWith('ing') && s.length > 5) s = s.slice(0, -3);
+    if (s.endsWith('ies') && s.length > 4) s = `${s.slice(0, -3)}y`;
+    else if (s.endsWith('ing') && s.length > 5) s = s.slice(0, -3);
     else if (s.endsWith('ed') && s.length > 4) s = s.slice(0, -2);
     else if (s.endsWith('s') && s.length > 4 && !s.endsWith('ss')) s = s.slice(0, -1);
+    if (s === 'updat') s = 'update';
     if (!STOPWORDS.has(s) && s.length >= 3) stems.add(s);
   }
   return stems;
@@ -350,10 +355,14 @@ function formatCitationDisplay(validFrom: string, provenance: string, factId: nu
 
 function formatRuleScopeTag(item: ActiveScopedRuleItem): string {
   const parts: string[] = [];
-  if (item.project_id) parts.push(`project=${item.project_id}`);
-  if (item.entity_slug) parts.push(`entity=${item.entity_slug}`);
-  if (item.room_key && !AUDIENCE_ROOM_SENTINELS.has(item.room_key)) parts.push(`room=${item.room_key}`);
-  if (item.action_class && item.action_class !== '*') parts.push(`action=${item.action_class}`);
+  if (item.project_id) parts.push(`project=${sanitizeRuleText(item.project_id)}`);
+  if (item.entity_slug) parts.push(`entity=${sanitizeRuleText(item.entity_slug)}`);
+  if (item.room_key && !AUDIENCE_ROOM_SENTINELS.has(item.room_key)) {
+    parts.push(`room=${sanitizeRuleText(item.room_key)}`);
+  }
+  if (item.action_class && item.action_class !== '*') {
+    parts.push(`action=${sanitizeRuleText(item.action_class)}`);
+  }
   return parts.length > 0 ? ` [${parts.join(', ')}]` : '';
 }
 
@@ -394,8 +403,8 @@ interface CaptureScopeKey {
 }
 
 function matchesCaptureScope(rowScope: RuleScopeDescriptor, target: CaptureScopeKey): boolean {
-  const rowAudience = rowScope.audience_scope ?? 'world';
-  if (rowAudience !== target.audienceScope) return false;
+  const rowAudience = rowScope.audience_scope;
+  if (!rowAudience || rowAudience !== target.audienceScope) return false;
   const rowRoom = normalizeRoomKey(rowScope.room_key);
   if (rowRoom !== target.roomKey) return false;
   const rowProject = normalizeOptionalToken(rowScope.project_id);
@@ -406,19 +415,28 @@ function matchesCaptureScope(rowScope: RuleScopeDescriptor, target: CaptureScope
   return rowAction === target.actionClass;
 }
 
-function scopeCoversTarget(existing: RuleScopeDescriptor, incoming: CaptureScopeKey): boolean {
-  const exAud = existing.audience_scope ?? 'world';
-  if (exAud === 'owner_direct' && incoming.audienceScope !== 'owner_direct') return false;
-  if (exAud === 'project_shared' && incoming.audienceScope === 'world') return false;
+function scopesIntersectForLoosening(existing: RuleScopeDescriptor, incoming: CaptureScopeKey): boolean {
+  const exAud = existing.audience_scope;
+  if (exAud !== 'owner_direct' && exAud !== 'project_shared' && exAud !== 'world') return false;
+  // Symmetric intersection: every pair of (owner_direct, project_shared, world) can overlap in owner_direct turns.
   const exRoom = normalizeRoomKey(existing.room_key);
-  if (exRoom !== null && exRoom !== incoming.roomKey) return false;
+  if (exRoom !== null && incoming.roomKey !== null && exRoom !== incoming.roomKey) return false;
   const exProject = normalizeOptionalToken(existing.project_id);
-  if (exProject !== null && exProject !== incoming.projectId) return false;
+  if (exProject !== null && incoming.projectId !== null && exProject !== incoming.projectId) return false;
   const exEntity = normalizeOptionalToken(existing.entity_slug);
-  if (exEntity !== null && exEntity !== incoming.entitySlug) return false;
+  if (exEntity !== null && incoming.entitySlug !== null && exEntity !== incoming.entitySlug) return false;
   const exAction = normalizeScopeIdentifier(existing.action_class) ?? '*';
-  if (exAction !== '*' && exAction !== incoming.actionClass) return false;
+  if (exAction !== '*' && incoming.actionClass !== '*' && exAction !== incoming.actionClass) return false;
   return true;
+}
+
+function claimsShareLooseningSubject(newClaim: string, existingClaim: string): boolean {
+  const a = tokenizeStem(newClaim);
+  const b = tokenizeStem(existingClaim);
+  for (const t of a) {
+    if (b.has(t)) return true;
+  }
+  return hasCommDomainSignal(a) && hasCommDomainSignal(b);
 }
 
 function resolveSupersessionTarget(
@@ -465,7 +483,7 @@ function resolveSupersessionTarget(
         message: 'Multiple active rules in this scope overlap the new claim; refusing silent supersession.',
         candidates: matches.map((r) => ({
           fact_id: r.id,
-          claim: r.fact,
+          claim: sanitizeRuleText(r.fact),
           disposition: parseRuleContext(r.context)?.disposition ?? 'unknown',
         })),
         fix: {
@@ -480,34 +498,41 @@ function resolveSupersessionTarget(
 
 function checkLooseningGuard(
   input: NaturalCaptureInput,
-  coveringRows: FactRow[],
+  intersectingRows: FactRow[],
   targetRow: FactRow | null,
+  incomingAction: string,
 ): NaturalCaptureResult | null {
   if (input.explicit_loosening_confirmed === true) return null;
   const newStrictness = DISPOSITION_STRICTNESS[input.disposition] ?? 1;
-  const candidates = targetRow ? [targetRow, ...coveringRows.filter((r) => r.id !== targetRow.id)] : coveringRows;
+  const candidates = targetRow
+    ? [targetRow, ...intersectingRows.filter((r) => r.id !== targetRow.id)]
+    : intersectingRows;
   for (const row of candidates) {
     const parsed = parseRuleContext(row.context);
     if (!parsed) continue;
     const prevStrictness = DISPOSITION_STRICTNESS[parsed.disposition] ?? 1;
-    if (prevStrictness > newStrictness) {
-      return {
-        status: 'approval_pending',
-        error_code: 'loosening_requires_confirmation',
-        message: `Loosening active ${parsed.disposition} rule #${row.id} to ${input.disposition} requires explicit owner confirmation.`,
-        candidates: [
-          {
-            fact_id: row.id,
-            claim: row.fact,
-            disposition: parsed.disposition,
-          },
-        ],
-        fix: {
-          next: 'ask_user',
-          why: `Confirm with the owner before loosening active ${parsed.disposition} rule #${row.id} to ${input.disposition}.`,
+    if (prevStrictness <= newStrictness) continue;
+    const rowAction = normalizeScopeIdentifier(parsed.scope.action_class) ?? '*';
+    const isDirectTarget = targetRow?.id === row.id;
+    const sameConcreteAction = rowAction !== '*' && incomingAction === rowAction;
+    const subjectRelated = claimsShareLooseningSubject(input.claim, row.fact);
+    if (!isDirectTarget && !sameConcreteAction && !subjectRelated) continue;
+    return {
+      status: 'approval_pending',
+      error_code: 'loosening_requires_confirmation',
+      message: `Loosening active ${parsed.disposition} rule #${row.id} to ${input.disposition} requires explicit owner confirmation.`,
+      candidates: [
+        {
+          fact_id: row.id,
+          claim: sanitizeRuleText(row.fact),
+          disposition: parsed.disposition,
         },
-      };
-    }
+      ],
+      fix: {
+        next: 'ask_user',
+        why: `Confirm with the owner before loosening active ${parsed.disposition} rule #${row.id} to ${input.disposition}.`,
+      },
+    };
   }
   return null;
 }
@@ -582,8 +607,9 @@ async function executeCaptureLocked(
     actionClass: normAction,
   };
 
+  const nowMs = Date.now();
   const ruleRows = rawRows.filter((r) => !r.expired_at && parseRuleContext(r.context) !== null);
-  const { trusted: allTrusted, enrichmentFailed } = await filterTrustedOwnerRows(engine, ruleRows);
+  const { trusted: allTrusted, enrichmentFailed } = await filterTrustedOwnerRows(engine, ruleRows, nowMs);
   if (enrichmentFailed) {
     return {
       status: 'permission_denied',
@@ -607,9 +633,9 @@ async function executeCaptureLocked(
     const parsed = parseRuleContext(r.context);
     return parsed ? matchesCaptureScope(parsed.scope, targetScope) : false;
   });
-  const coveringRows = allActiveTrusted.filter((r) => {
+  const intersectingRows = allActiveTrusted.filter((r) => {
     const parsed = parseRuleContext(r.context);
-    return parsed ? scopeCoversTarget(parsed.scope, targetScope) : false;
+    return parsed ? scopesIntersectForLoosening(parsed.scope, targetScope) : false;
   });
 
   const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(normalizedInput, exactScopeRows);
@@ -629,8 +655,20 @@ async function executeCaptureLocked(
     return targetRefusal;
   }
 
-  const looseningRefusal = checkLooseningGuard(normalizedInput, coveringRows, targetRow);
+  const looseningRefusal = checkLooseningGuard(normalizedInput, intersectingRows, targetRow, normAction);
   if (looseningRefusal) return looseningRefusal;
+
+  if (targetRow && normalizedInput.valid_from) {
+    const vfMs = Date.parse(normalizedInput.valid_from);
+    if (Number.isFinite(vfMs) && vfMs > nowMs) {
+      return {
+        status: 'permission_denied',
+        error_code: 'future_supersession_not_supported',
+        message: 'Cannot supersede an active rule with a future-dated valid_from; doing so would create a safety gap.',
+        fix: { next: 'ask_user', why: 'Apply the replacement immediately or schedule a separate rule when it takes effect.' },
+      };
+    }
+  }
 
   if (targetRow && targetRow.visibility !== requestedVis) {
     return {
@@ -822,31 +860,39 @@ export async function withdrawScopedCorrection(
   const withdrawnIds: number[] = [];
   const retiredRefs = new Set<string>();
 
-  let resolvedRuleRef = canonicalRuleRef(input.rule_ref) ?? null;
+  const explicitRuleRef = canonicalRuleRef(input.rule_ref) ?? null;
+  let resolvedRuleRef = explicitRuleRef;
   let targetFactIsRuleMeta = false;
   if (input.fact_id !== undefined) {
-    // Scan activeOnly: false so retries after transient retireRule failures still recover rule_ref
-    // and we verify fact_id is actually a rule_meta:v1 preference fact before withdrawing it.
     const { rows: allPrefRows } = await scanPreferenceFacts(engine, sourceId, { unbounded: true, activeOnly: false });
     const target = allPrefRows.find((r) => r.id === input.fact_id);
     const parsed = target ? parseRuleContext(target.context) : null;
     if (parsed) {
       targetFactIsRuleMeta = true;
-      if (!resolvedRuleRef && parsed.rule_ref) {
+      // Only cascade rule_ref from fact_id when the fact is NOT an already-superseded predecessor
+      // (so withdrawing an obsolete predecessor never accidentally retires the active successor).
+      if (!resolvedRuleRef && parsed.rule_ref && target!.superseded_by == null) {
         resolvedRuleRef = canonicalRuleRef(parsed.rule_ref) ?? null;
       }
     }
   }
 
-  // Retire linked standing rule FIRST so a transient rule_busy failure never expires the
-  // scoped fact while leaving the standing rule active to resurrect.
+  const { retireRule, withScopedCaptureLease } = await import('../rules/correct.ts');
+
+  // Retire linked standing rule FIRST (strict lock order: withRuleLease -> withScopedCaptureLease)
+  // and merge any withdrawn_fact_ids that retireHeld already withdrew.
   if (resolvedRuleRef) {
     const bareId = resolvedRuleRef.replace(/^rules\//i, '');
     if (ruleSlugOf(bareId)) {
-      const { retireRule } = await import('../rules/correct.ts');
       try {
-        await retireRule(engine, bareId, { sourceId });
+        const retired = await retireRule(engine, bareId, { sourceId });
         retiredRefs.add(bareId);
+        const alreadyWithdrawn = Array.isArray(retired?.withdrawn_fact_ids)
+          ? (retired.withdrawn_fact_ids as number[])
+          : [];
+        for (const id of alreadyWithdrawn) {
+          if (!withdrawnIds.includes(id)) withdrawnIds.push(id);
+        }
       } catch (err) {
         const code = (err as { code?: string })?.code;
         if (code !== 'page_not_found' && code !== 'not_found') {
@@ -856,20 +902,23 @@ export async function withdrawScopedCorrection(
     }
   }
 
-  if (input.fact_id !== undefined && targetFactIsRuleMeta) {
-    const res = await recordFactWithdrawal(engine, input.fact_id, sourceId, false);
-    if (res.withdrawn) withdrawnIds.push(input.fact_id);
-  }
-
-  if (resolvedRuleRef) {
-    const matching = await withdrawScopedFactsByRuleRef(engine, resolvedRuleRef, sourceId, false);
-    for (const id of matching) {
-      if (!withdrawnIds.includes(id)) withdrawnIds.push(id);
+  await withScopedCaptureLease(engine, sourceId, async () => {
+    if (input.fact_id !== undefined && targetFactIsRuleMeta) {
+      const res = await recordFactWithdrawal(engine, input.fact_id, sourceId, false);
+      if (res.withdrawn && !withdrawnIds.includes(input.fact_id)) {
+        withdrawnIds.push(input.fact_id);
+      }
     }
-    if (matching.length > 0) {
-      retiredRefs.add(resolvedRuleRef);
+    if (resolvedRuleRef) {
+      const matching = await withdrawScopedFactsByRuleRefUnlocked(engine, resolvedRuleRef, sourceId);
+      for (const id of matching) {
+        if (!withdrawnIds.includes(id)) withdrawnIds.push(id);
+      }
+      if (matching.length > 0 || withdrawnIds.length > 0) {
+        retiredRefs.add(resolvedRuleRef);
+      }
     }
-  }
+  });
 
   return {
     withdrawn_fact_ids: withdrawnIds,
@@ -877,19 +926,13 @@ export async function withdrawScopedCorrection(
   };
 }
 
-export async function withdrawScopedFactsByRuleRef(
+async function withdrawScopedFactsByRuleRefUnlocked(
   engine: BrainEngine,
   ruleRef: string | readonly string[],
-  sourceId = 'default',
-  remote = true,
+  sourceId: string,
 ): Promise<number[]> {
-  if (remote !== false) {
-    return [];
-  }
   const targetAliases = normalizeRuleRefAliases(ruleRef);
   if (targetAliases.size === 0) return [];
-  // Scan activeOnly: false so superseded predecessors sharing rule_ref are also withdrawn
-  // against historical as_of queries, and offset pagination stays stable on concurrent expiry.
   const { rows } = await scanPreferenceFacts(engine, sourceId, { unbounded: true, activeOnly: false });
   const withdrawnIds: number[] = [];
   for (const r of rows) {
@@ -910,6 +953,23 @@ export async function withdrawScopedFactsByRuleRef(
   return withdrawnIds;
 }
 
+export async function withdrawScopedFactsByRuleRef(
+  engine: BrainEngine,
+  ruleRef: string | readonly string[],
+  sourceId = 'default',
+  remote = true,
+): Promise<number[]> {
+  if (remote !== false) {
+    return [];
+  }
+  const targetAliases = normalizeRuleRefAliases(ruleRef);
+  if (targetAliases.size === 0) return [];
+  const { withScopedCaptureLease } = await import('../rules/correct.ts');
+  return withScopedCaptureLease(engine, sourceId, () =>
+    withdrawScopedFactsByRuleRefUnlocked(engine, ruleRef, sourceId),
+  );
+}
+
 export async function resolveOwnerDirectRules(
   engine: BrainEngine,
   input: ResolveOwnerDirectRulesInput,
@@ -922,17 +982,22 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  // Verify DB-authoritative single-user personal tenancy (fileCfg=null ignores ambient host config.json).
+  // Verify DB-authoritative single-user personal tenancy via typed config reads (zero executeRaw; fileCfg=null ignores ambient host config.json).
   try {
-    const [serves, shared, declaredAudience, classified] = await Promise.all([
-      brainServes(engine),
+    const [explicitServes, derivedServes, shared, declaredAudience, classified] = await Promise.all([
+      engine.getConfig(SERVES_KEY),
+      engine.getConfig(SERVES_DERIVED_KEY),
       brainShared(engine),
       engine.getConfig('brain.audience'),
       classifyBrainAudience(engine, null),
     ]);
+    const servesPolicy = servesPolicyFrom({
+      [SERVES_KEY]: explicitServes ?? undefined,
+      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
+    });
     const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
     const isPersonal =
-      serves.serves === 'one' &&
+      !servesPolicy.several &&
       !shared &&
       (audNorm === '' || audNorm === 'personal') &&
       classified.audience === 'personal' &&
@@ -963,6 +1028,13 @@ export async function resolveOwnerDirectRules(
     : typeof input.now === 'string'
       ? Date.parse(input.now)
       : Date.now();
+  if (input.now !== undefined && !Number.isFinite(nowMs)) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'invalid_now_timestamp',
+      active_rule_count: 0,
+    };
+  }
   const { rows: rawRows, truncated: scanTruncated } = await scanPreferenceFacts(engine, sourceId, { activeOnly: true });
 
   const candidateRows = rawRows.filter((r) => {
@@ -1007,7 +1079,7 @@ export async function resolveOwnerDirectRules(
   if (activeRows.length === 0) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-      internal_diagnostic: 'no_active_scoped_rules',
+      internal_diagnostic: scanTruncated ? 'scan_cap_exceeded' : 'no_active_scoped_rules',
       active_rule_count: 0,
     };
   }
