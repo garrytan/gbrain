@@ -348,11 +348,12 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
   const json = args.includes('--json');
   const dryRun = args.includes('--dry-run');
   const apply = args.includes('--apply');
+  const hasList = args.includes('--list');
   const hasReset = args.includes('--reset');
   const hasClear = args.includes('--clear');
-  const modeCount = [dryRun, apply, hasReset, hasClear].filter(Boolean).length;
+  const modeCount = [dryRun, apply, hasList, hasReset, hasClear].filter(Boolean).length;
   if (modeCount > 1) {
-    console.error('gbrain facts retry-dead: pass only one of --dry-run, --apply, --reset, or --clear.');
+    console.error('gbrain facts retry-dead: pass only one of --dry-run, --apply, --list, --reset, or --clear.');
     return 1;
   }
   if (dryRun || apply) {

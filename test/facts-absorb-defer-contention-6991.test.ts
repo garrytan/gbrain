@@ -120,9 +120,15 @@ describe('GST-6991 unit invariants: pre-extraction boundary & bounded jittered d
     expect(err).toBeInstanceOf(JobDeferredError);
     expect(llmHaltCooldownRemainingMs('anthropic', nowMs)).toBe(0);
 
-    // Even when a probe is in flight after a lapsed cooldown, JobDeferredError releases the probe cleanly.
+    // Even when a probe is in flight after a lapsed cooldown, JobDeferredError releases the probe
+    // slot WITHOUT disarming the cooldown gate, preserving single-probe bounding and strike escalation.
     const { withGlobalLlmHaltCooldown } = await import('../src/core/minions/llm-halt-cooldown.ts');
-    let phase: 'auth' | 'defer' | 'ok' = 'auth';
+    const { RateLeaseUnavailableError } = await import('../src/core/minions/rate-leases.ts');
+    let phase: 'auth' | 'defer' | 'slow-auth' | 'ok' = 'auth';
+    let releaseSlowProbe!: () => void;
+    let probeEntered!: () => void;
+    const probeEnteredPromise = new Promise<void>(r => { probeEntered = r; });
+    const slowProbeGate = new Promise<void>(r => { releaseSlowProbe = r; });
     const probeWrapped = withGlobalLlmHaltCooldown(
       () => 'anthropic-probe-test',
       async () => {
@@ -132,18 +138,38 @@ describe('GST-6991 unit invariants: pre-extraction boundary & bounded jittered d
           throw e;
         }
         if (phase === 'defer') throw new JobDeferredError('writer_lock_unavailable', 'busy', 5_000);
+        if (phase === 'slow-auth') {
+          probeEntered();
+          await slowProbeGate;
+          const e = new Error('HTTP 401 invalid_api_key');
+          (e as { status?: number }).status = 401;
+          throw e;
+        }
         return { ok: true };
       },
       { now: () => nowMs },
     );
     await expect(probeWrapped(fakeJob)).rejects.toThrow('401');
-    expect(llmHaltCooldownRemainingMs('anthropic-probe-test', nowMs)).toBeGreaterThan(0);
-    // Advance past cooldown expiry -> next call is the probe.
+    const strike1Remaining = llmHaltCooldownRemainingMs('anthropic-probe-test', nowMs);
+    expect(strike1Remaining).toBeGreaterThan(0);
+    // Advance past strike-1 cooldown expiry -> next call is the bounded probe, throws JobDeferredError.
     nowMs += 10 * 60_000;
     phase = 'defer';
     const probeErr = await probeWrapped(fakeJob).catch(e => e);
     expect(probeErr).toBeInstanceOf(JobDeferredError);
-    // Probe slot MUST be released so the next job runs instead of deferring forever.
+    // Next job acquires the single bounded probe slot; a concurrent follower MUST defer with RateLeaseUnavailableError!
+    phase = 'slow-auth';
+    const probe2 = probeWrapped(fakeJob).catch(e => e);
+    await probeEnteredPromise;
+    const followerErr = await probeWrapped(fakeJob).catch(e => e);
+    expect(followerErr).toBeInstanceOf(RateLeaseUnavailableError);
+    releaseSlowProbe();
+    const probe2Err = await probe2;
+    expect((probe2Err as Error).message).toContain('401');
+    // Strike MUST have escalated past strike 1 (5m -> 10m) because probe2 ran with isProbe=true.
+    expect(llmHaltCooldownRemainingMs('anthropic-probe-test', nowMs)).toBeGreaterThan(strike1Remaining);
+    // After strike-2 cooldown expires, a healthy probe clears cooldown cleanly.
+    nowMs += 20 * 60_000;
     phase = 'ok';
     expect(await probeWrapped(fakeJob)).toEqual({ ok: true });
     _resetLlmHaltCooldownsForTests();
@@ -387,7 +413,8 @@ for (const backend of testBackends()) {
           "SELECT summary FROM ingest_log WHERE source_type='facts:absorb' AND source_id=$1 ORDER BY id",
           [sourceId],
         );
-        expect(absorb.length).toBe(6);
+        // Power-of-two deferral logging throttles repeated busy logs (deferrals 0, 1, 2, 4 logged; 3 & 5 throttled).
+        expect(absorb.length).toBe(4);
         expect(absorb.every(r => r.summary.startsWith(`${WRITE_DEFERRED_UNADMITTED}:`))).toBe(true);
       });
     }, 90_000);
@@ -615,19 +642,24 @@ for (const backend of testBackends()) {
 
     test('NO SILENT STARVATION: doctor facts_extraction_health warns on stale >1h deferred writer_lock_unavailable jobs even when ingest_log aged out (>24h)', async () => {
       const sourceId = `starve-${randomUUID().slice(0, 8)}`;
+      const otherSourceId = `starve-other-${randomUUID().slice(0, 8)}`;
       const queue = new MinionQueue(engine);
       const job = await queue.add('facts-absorb', { slug: 'notes/starved', sourceId }, { queue: 'default' });
+      const otherJob = await queue.add('facts-absorb', { slug: 'notes/starved-other', sourceId: otherSourceId }, { queue: 'default' });
       try {
-        await engine.executeRaw(
-          `UPDATE minion_jobs
-              SET status = 'delayed',
-                  error_text = 'deferred (writer_lock_unavailable): The canonical fact writer is busy; extraction has not started.',
-                  created_at = now() - interval '2 hours',
-                  delay_until = now() + interval '60 seconds'
-            WHERE id = $1`,
-          [job.id],
-        );
+        for (const id of [job.id, otherJob.id]) {
+          await engine.executeRaw(
+            `UPDATE minion_jobs
+                SET status = 'delayed',
+                    error_text = 'deferred (writer_lock_unavailable): The canonical fact writer is busy; extraction has not started.',
+                    created_at = now() - interval '2 hours',
+                    delay_until = now() + interval '60 seconds'
+              WHERE id = $1`,
+            [id],
+          );
+        }
         // Zero ingest_log rows in the last 24h -> simulates 24h ingest_log age-out while job stays delayed.
+        // Cross-source isolation: otherSourceId must NOT leak into a run scoped to [sourceId].
         const [warned] = await factsExtractionEntry.run({
           engine,
           sourceIds: [sourceId],
@@ -636,6 +668,7 @@ for (const backend of testBackends()) {
         expect(warned.status).toBe('warn');
         expect(warned.message).toContain('Writer contention persists');
         expect(warned.message).toContain(sourceId);
+        expect(warned.message).not.toContain(otherSourceId);
         expect(warned.details).toMatchObject({
           persistent_writer_contention: [{ source_id: sourceId, deferred: 1 }],
         });
@@ -643,7 +676,7 @@ for (const backend of testBackends()) {
           argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'],
         });
 
-        // Once the job completes, the warning clears cleanly.
+        // Once the job completes, the warning clears cleanly (even while otherSourceId stays delayed).
         await engine.executeRaw("UPDATE minion_jobs SET status='completed', error_text=NULL, finished_at=now() WHERE id=$1", [job.id]);
         const [cleared] = await factsExtractionEntry.run({
           engine,
@@ -653,7 +686,7 @@ for (const backend of testBackends()) {
         expect(cleared.status).toBe('ok');
         expect(cleared.details?.persistent_writer_contention).toBeUndefined();
       } finally {
-        await engine.executeRaw('DELETE FROM minion_jobs WHERE id=$1', [job.id]).catch(() => {});
+        await engine.executeRaw('DELETE FROM minion_jobs WHERE id = ANY($1::int[])', [[job.id, otherJob.id]]).catch(() => {});
       }
     }, 60_000);
   });

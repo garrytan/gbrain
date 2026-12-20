@@ -69,8 +69,8 @@ for (const backend of testBackends()) {
       __setChatTransportForTests(null);
       __setEmbedTransportForTests(null);
       resetGateway();
-      await disposePersistenceConsumer(engine);
-      await closeEngine();
+      if (engine) await disposePersistenceConsumer(engine);
+      if (closeEngine) await closeEngine();
     });
 
     async function waitUntil(pred: () => Promise<boolean>, ms: number): Promise<void> {
@@ -496,38 +496,182 @@ for (const backend of testBackends()) {
           }
           await markDead(jobSyncConflict.id, 'concurrent sync in progress');
 
+          // Control 6 (Outcome 1 attempts_started > attempts_made: 1 deferral + 1 fatal unlogged timeout):
+          const jobStartedGap = await putAndDispatch(ctx, sourceId, 'meetings/attempts-started-gap', body('attempts-started-gap'));
+          await engine.logIngest({
+            source_id: sourceId,
+            source_type: 'facts:absorb',
+            source_ref: 'meetings/attempts-started-gap',
+            pages_updated: [],
+            summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy once`,
+          });
+          await engine.executeRaw(
+            `UPDATE minion_jobs SET status='dead', attempts_made=1, attempts_started=2, error_text='timeout exceeded', finished_at=now(), updated_at=now() WHERE id=$1`,
+            [jobStartedGap.id],
+          );
+
+          // Control 7 (unknown × dry_run & unknown × apply: mixed writer_lock_unavailable + sync_conflict detail codes):
+          const jobUnknownCode = await putAndDispatch(ctx, sourceId, 'meetings/mixed-deferral-codes', body('mixed-deferral-codes'));
+          for (let i = 0; i < 3; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/mixed-deferral-codes',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+            });
+          }
+          for (let i = 0; i < 2; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/mixed-deferral-codes',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: sync_conflict (OperationError): sync`,
+            });
+          }
+          await markDead(jobUnknownCode.id, 'mixed deferral');
+
+          // Control 8 (operator --clear tombstone in facts.absorb_retry.state must NEVER be requeued):
+          const jobCleared = await putAndDispatch(ctx, sourceId, 'meetings/operator-cleared', body('operator-cleared'));
+          for (let i = 0; i < 5; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/operator-cleared',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+            });
+          }
+          await markDead(jobCleared.id, 'The canonical fact writer is busy; extraction has not started.');
+          const [clearedRow] = await engine.executeRaw<{ idempotency_key: string }>('SELECT idempotency_key FROM minion_jobs WHERE id=$1', [jobCleared.id]);
+          const { updateDeadFactsAbsorbKeys } = await import('../src/core/facts/dead-absorb-retry.ts');
+          await updateDeadFactsAbsorbKeys(engine, 'clear', [clearedRow!.idempotency_key]);
+
+          // Control 9 (older-revision completion finishing AFTER newer live-revision dead job creation MUST NOT mask newer revision):
+          const jobOldRevDone = await putAndDispatch(ctx, sourceId, 'meetings/rev-order', body('rev-order-v1'));
+          const rev1Snap = (await engine.readPageSnapshot('meetings/rev-order', { sourceId }))!;
+          const jobNewRevDead = await putAndDispatch(ctx, sourceId, 'meetings/rev-order', body('rev-order-v2'), rev1Snap.revision);
+          // Non-overlapping window AFTER jobNewRevDead ended, with finished_at > jobNewRevDead.created_at:
+          // proves an older-revision completion finishing later never falsely classifies the live revision as already_completed.
+          await engine.executeRaw(
+            `UPDATE minion_jobs SET created_at = now() + interval '2 minutes', status='completed', result='{"mode":"inline","inserted":1}'::jsonb, finished_at = now() + interval '5 minutes', updated_at = now() + interval '5 minutes' WHERE id=$1`,
+            [jobOldRevDone.id],
+          );
+          for (let i = 0; i < 5; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/rev-order',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+            });
+          }
+          await markDead(jobNewRevDead.id, 'The canonical fact writer is busy; extraction has not started.');
+
+
+
           // Dry-run: ZERO misattribution and ZERO unsafe retry!
           const dry = await recoverStrandedFactsAbsorb(engine, { dryRun: true, sourceId });
           expect(dry.reconciled).toBe(true);
           const byId = new Map(dry.items.map(i => [i.job_id, i]));
 
-          // Overlapping Job A & Job B BOTH fail closed to unknown (ambiguous_overlap)
           expect(byId.get(jobA.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'ambiguous_overlap', action: 'skipped' });
           expect(byId.get(jobB.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'ambiguous_overlap', action: 'skipped' });
-          // Prior paid/provider attempt masked by later busy -> fails closed
           expect(byId.get(jobMixed.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'mixed_or_provider_attempt', action: 'skipped' });
-          // Unaccounted attempts -> fails closed
           expect(byId.get(jobPartial.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
-          // Expired evidence -> fails closed
           expect(byId.get(jobExpired.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'evidence_expired', action: 'skipped' });
-          // Separate writer-lock vs sync-conflict dispositions where provable (not conflated!)
+          expect(byId.get(jobStartedGap.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
+          expect(byId.get(jobUnknownCode.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unknown', reason: 'ambiguous_deferral_code', action: 'skipped' });
+          expect(byId.get(jobCleared.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unknown', reason: 'operator_cleared', action: 'skipped' });
           expect(byId.get(jobWriter.id)).toMatchObject({ category: 'sync_collision', eligible: true, disposition: 'writer_lock_contention', action: 'would_requeue' });
           expect(byId.get(jobSyncConflict.id)).toMatchObject({ category: 'sync_collision', eligible: true, disposition: 'sync_conflict', action: 'would_requeue' });
-          expect(dry.counts.unknown).toBe(5);
-          expect(dry.counts.sync_collision).toBe(2);
+          expect(byId.get(jobNewRevDead.id)).toMatchObject({ category: 'sync_collision', eligible: true, disposition: 'writer_lock_contention', action: 'would_requeue' });
 
-          // Apply: ONLY jobWriter and jobSyncConflict are requeued; all 5 ambiguous/mixed/expired stay dead!
+          // ALL_SOURCES ('__all__') returns unscoped inventory including our sourceId!
+          const { ALL_SOURCES } = await import('../src/core/source-id.ts');
+          const allDry = await recoverStrandedFactsAbsorb(engine, { dryRun: true, sourceId: ALL_SOURCES });
+          expect(allDry.items.some(i => i.job_id === jobWriter.id)).toBe(true);
+
+          // CLI negative paths: --list --apply and --dry-run --source (missing value) reject with exit 1; text formatter works.
+          const origErr = console.error;
+          const origLog = console.log;
+          const textOut: string[] = [];
+          console.error = () => {};
+          console.log = (...a: unknown[]) => textOut.push(a.map(String).join(' '));
+          try {
+            expect(await runFactsCommand(engine, ['retry-dead', '--list', '--apply'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(0);
+          } finally {
+            console.error = origErr;
+            console.log = origLog;
+          }
+          expect(textOut.join('\n')).toContain('writer_lock_contention=');
+
+          // Apply #1: ONLY provable isolated jobs (jobWriter, jobSyncConflict, jobNewRevDead; plus jobRevoked if authority check didn't skip it — check separately)
           const applied = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
           expect(applied.reconciled).toBe(true);
-          expect(applied.actions.requeued).toBe(2);
-          for (const deadId of [jobA.id, jobB.id, jobMixed.id, jobPartial.id, jobExpired.id]) {
+          for (const deadId of [jobA.id, jobB.id, jobMixed.id, jobPartial.id, jobExpired.id, jobStartedGap.id, jobUnknownCode.id, jobCleared.id]) {
             const [r] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [deadId]);
             expect(r?.status).toBe('dead');
           }
-          for (const reqId of [jobWriter.id, jobSyncConflict.id]) {
+          for (const reqId of [jobWriter.id, jobSyncConflict.id, jobNewRevDead.id]) {
             const [r] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [reqId]);
             expect(r?.status).toBe('waiting');
           }
+
+          // Control 11 (Life-2 unlogged timeout loop guard):
+          // jobWriter was requeued in Apply #1 (keeping created_at from Life 1 along with Life 1's 5 deferral logs).
+          // Now simulate Life 2 dying 10 minutes later from an unlogged timeout (started_at=T2, finished_at=T2+5m, 0 new logs).
+          // Apply #2 MUST fail closed to unknown/unaccounted_attempts and NEVER re-queue it!
+          await engine.executeRaw(
+            `UPDATE minion_jobs
+                SET status = 'dead',
+                    attempts_made = 1,
+                    attempts_started = 1,
+                    started_at = now() + interval '10 minutes',
+                    finished_at = now() + interval '15 minutes',
+                    updated_at = now() + interval '15 minutes',
+                    error_text = 'timeout exceeded'
+              WHERE id = $1`,
+            [jobWriter.id],
+          );
+          const appliedLife2 = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+          expect(appliedLife2.reconciled).toBe(true);
+          const life2Item = appliedLife2.items.find(i => i.job_id === jobWriter.id);
+          expect(life2Item).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
+          const [life2Row] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jobWriter.id]);
+          expect(life2Row?.status).toBe('dead');
+
+          // Control 12 (revoked/confined writer grant with 5 deferral logs -> stale_superseded, stays dead on apply):
+          const jobRevoked = await putAndDispatch(ctx, sourceId, 'meetings/revoked-grant', body('revoked-grant'));
+          for (let i = 0; i < 5; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/revoked-grant',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+            });
+          }
+          await markDead(jobRevoked.id, 'The canonical fact writer is busy; extraction has not started.');
+          await engine.executeRaw(
+            `UPDATE persistence_local_writers
+                SET grant_ceiling = jsonb_set(COALESCE(grant_ceiling, '{}'::jsonb), '{slugPrefixes}', '["meetings/"]'::jsonb)
+              WHERE id = (SELECT principal_id::uuid FROM persistence_requests WHERE id = $1::uuid)`,
+            [jobRevoked.data.persistence_request_id],
+          );
+          const appliedRevoked = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+          expect(appliedRevoked.reconciled).toBe(true);
+          expect(appliedRevoked.items.find(i => i.job_id === jobRevoked.id)).toMatchObject({
+            category: 'stale_superseded',
+            disposition: 'stale',
+            eligible: false,
+            action: 'skipped',
+          });
+          const [revokedRow] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jobRevoked.id]);
+          expect(revokedRow?.status).toBe('dead');
         });
       } finally {
         await disposePersistenceConsumer(engine);

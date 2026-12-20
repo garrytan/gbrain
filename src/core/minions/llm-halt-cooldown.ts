@@ -189,7 +189,10 @@ export function withGlobalLlmHaltCooldown(
           const s = cooldowns.get(key);
           if (s) {
             s.probeInFlight = false;
-            s.until = 0;
+            // Only clear the lapsed gate when a nested rate-lease wrapper handled it;
+            // a JobDeferredError (e.g. pre-extraction writer_lock_unavailable) never probed
+            // the provider, so keep s.until positive so the next job remains a single bounded probe.
+            if (err instanceof RateLeaseUnavailableError) s.until = 0;
           }
         }
         throw err;

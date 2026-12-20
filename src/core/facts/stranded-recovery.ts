@@ -28,7 +28,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
+import { ALL_SOURCES } from '../source-id.ts';
 import { WRITE_DEFERRED_UNADMITTED } from './absorb-log.ts';
+import { FACTS_ABSORB_RETRY_STATE_KEY } from './dead-absorb-retry.ts';
 
 export type StrandedCategory =
   | 'sync_collision'
@@ -98,9 +100,12 @@ interface DeadJobRow {
   id: number | string;
   idempotency_key: string | null;
   attempts_made: number | string | null;
+  attempts_started: number | string | null;
+  error_text: string | null;
   data: Record<string, unknown> | null;
   result: Record<string, unknown> | null;
   created_at: string | Date;
+  started_at: string | Date | null;
   finished_at: string | Date | null;
   updated_at: string | Date;
 }
@@ -204,11 +209,36 @@ function hasOverlappingSameSlugJob(
   return false;
 }
 
+const CONTRADICTORY_TERMINAL_ERROR_RE = /timeout exceeded|wall-clock timeout exceeded|\bstalled\b|\babort(?:ed)?\b|^\[facts-extract\]|facts_absorb_write_refused/i;
+
+function readClearedRetryKeys(rawConfig: string | null | undefined): Set<string> {
+  const cleared = new Set<string>();
+  if (!rawConfig) return cleared;
+  try {
+    const parsed = JSON.parse(rawConfig) as Record<string, unknown> | null;
+    const entries = parsed && typeof parsed === 'object' && parsed.keys && typeof parsed.keys === 'object'
+      ? parsed.keys as Record<string, { cleared_at?: unknown } | null>
+      : parsed as Record<string, { cleared_at?: unknown } | null>;
+    if (!entries || typeof entries !== 'object') return cleared;
+    for (const [k, v] of Object.entries(entries)) {
+      if (v && typeof v === 'object' && typeof v.cleared_at === 'string' && v.cleared_at.length > 0) {
+        cleared.add(k);
+      }
+    }
+  } catch {
+    // Malformed config JSON must not crash recovery inspection.
+  }
+  return cleared;
+}
+
 function classifyIsolatedAbsorbWindow(
   logs: readonly AbsorbLogRow[] | undefined,
   startMs: number,
   endMs: number,
   attemptsMade: number,
+  attemptsStarted: number,
+  terminalStartedMs: number,
+  errorText: string | null,
 ): { category: 'sync_collision' | 'unknown'; disposition: StrandedDisposition; reason: string } {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
     return { category: 'unknown', disposition: 'evidence_expired', reason: 'invalid_job_window' };
@@ -235,11 +265,29 @@ function classifyIsolatedAbsorbWindow(
   if (lastNonDeferral !== null) {
     return { category: 'unknown', disposition: 'mixed_or_provider_attempt', reason: lastNonDeferral };
   }
-  // Every failed attempt recorded on the dead job must be accounted for by a structured
-  // write_deferred_unadmitted row (prevents unlogged paid/timeout attempts from being retried).
-  const expectedMin = Math.max(1, attemptsMade);
+  if (errorText && CONTRADICTORY_TERMINAL_ERROR_RE.test(errorText)) {
+    return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'contradictory_terminal_error' };
+  }
+  // Every started/failed claim recorded on the dead job must be accounted for by a structured
+  // write_deferred_unadmitted row (prevents unlogged paid/timeout/abort claims from being retried).
+  const expectedMin = Math.max(1, attemptsMade, attemptsStarted);
   if (inWindow.length < expectedMin) {
     return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'unaccounted_attempts_ambiguous' };
+  }
+  // Life-2 guard: MinionQueue.retryJob preserves created_at across retries while clearing
+  // started_at. When started_at is present on the dead row, require at least one deferral log
+  // inside the terminal attempt's own window [started_at - 1s, endMs + 1s] so stale Life-1
+  // logs can never re-classify a Life-2 unlogged timeout/crash as sync_collision.
+  if (Number.isFinite(terminalStartedMs)) {
+    const termLo = Math.min(terminalStartedMs, endMs) - WINDOW_PAD_MS;
+    const termHi = Math.max(terminalStartedMs, endMs) + WINDOW_PAD_MS;
+    const hasTerminalLog = inWindow.some((row) => {
+      const ts = toMs(row.created_at);
+      return Number.isFinite(ts) && ts >= termLo && ts <= termHi;
+    });
+    if (!hasTerminalLog) {
+      return { category: 'unknown', disposition: 'unaccounted_attempts', reason: 'terminal_attempt_unlogged' };
+    }
   }
   // Separate writer-lock contention vs sync conflict disposition where provable.
   const detailCodes = new Set(inWindow.map((r) => (r.detail_code ?? '').trim()).filter(Boolean));
@@ -264,9 +312,9 @@ export async function recoverStrandedFactsAbsorb(
   engine: BrainEngine,
   opts: StrandedRecoveryOptions,
 ): Promise<StrandedRecoveryReport> {
-  const sourceFilter = opts.sourceId && opts.sourceId !== '*' ? opts.sourceId : null;
+  const sourceFilter = opts.sourceId && opts.sourceId !== '*' && opts.sourceId !== ALL_SOURCES ? opts.sourceId : null;
   const deadRows = await engine.executeRaw<DeadJobRow>(
-    `SELECT id, idempotency_key, attempts_made, data, result, created_at, finished_at, updated_at
+    `SELECT id, idempotency_key, attempts_made, attempts_started, error_text, data, result, created_at, started_at, finished_at, updated_at
        FROM minion_jobs
       WHERE name = 'facts-absorb'
         AND status = 'dead'
@@ -403,18 +451,21 @@ export async function recoverStrandedFactsAbsorb(
     arr.push(row);
   }
 
+  const clearedKeys = readClearedRetryKeys(await engine.getConfig(FACTS_ABSORB_RETRY_STATE_KEY));
   const plannedTargets = new Set<string>();
   const queue = opts.dryRun ? null : new MinionQueue(engine);
 
   for (const row of deadRows) {
     const jobId = Number(row.id);
     const attemptsMade = Number(row.attempts_made ?? 0);
+    const attemptsStarted = Number(row.attempts_started ?? 0);
     const data = row.data && typeof row.data === 'object' ? row.data : {};
     const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
     const slug = typeof data.slug === 'string' && data.slug ? data.slug : null;
     const pageId = typeof data.page_id === 'number' && Number.isSafeInteger(data.page_id) ? data.page_id : null;
     const revision = typeof data.revision === 'string' && data.revision ? data.revision : null;
     const createdMs = toMs(row.created_at);
+    const startedMs = toMs(row.started_at);
     const endedMs = toMs(row.finished_at ?? row.updated_at);
 
     let category: StrandedCategory;
@@ -453,7 +504,7 @@ export async function recoverStrandedFactsAbsorb(
           category = 'stale_superseded';
           disposition = 'stale';
           reason = pageCheck.skipped ?? 'stale_superseded';
-        } else if ((latestCompletionBySlug.get(sKey) ?? -Infinity) >= createdMs) {
+        } else if (revision === null && (latestCompletionBySlug.get(sKey) ?? -Infinity) >= createdMs) {
           category = 'already_completed';
           disposition = 'completed';
           reason = 'later_completion_exists';
@@ -461,6 +512,10 @@ export async function recoverStrandedFactsAbsorb(
           category = 'in_flight';
           disposition = 'in_flight';
           reason = plannedTargets.has(tKey) ? 'duplicate_dead_target_already_planned' : 'sibling_job_in_flight';
+        } else if (row.idempotency_key && clearedKeys.has(row.idempotency_key)) {
+          category = 'unknown';
+          disposition = 'unknown';
+          reason = 'operator_cleared';
         } else if (hasStructuredRefusal(row.result)) {
           category = 'unknown';
           disposition = 'structured_refusal';
@@ -470,7 +525,15 @@ export async function recoverStrandedFactsAbsorb(
           disposition = 'ambiguous_overlap';
           reason = 'overlapping_same_slug_job_ambiguous';
         } else {
-          const classified = classifyIsolatedAbsorbWindow(logsBySlug.get(sKey), createdMs, endedMs, attemptsMade);
+          const classified = classifyIsolatedAbsorbWindow(
+            logsBySlug.get(sKey),
+            createdMs,
+            endedMs,
+            attemptsMade,
+            attemptsStarted,
+            startedMs,
+            row.error_text,
+          );
           category = classified.category;
           disposition = classified.disposition;
           reason = classified.reason;
@@ -501,14 +564,22 @@ export async function recoverStrandedFactsAbsorb(
           reason = 'skipped' in recheck ? `changed_since_plan:${recheck.skipped ?? 'stale_superseded'}` : 'changed_since_plan:revision_check_error';
           actions.changed_since_plan++;
         } else {
-          const retried = await queue!.retryJob(jobId);
-          if (retried) {
-            plannedTargets.add(tKey);
-            action = 'requeued';
-            actions.requeued++;
-          } else {
+          // Record tKey before/regardless of CAS outcome so a concurrent status change never
+          // allows a second duplicate dead row for the same target to be requeued in this pass.
+          plannedTargets.add(tKey);
+          try {
+            const retried = await queue!.retryJob(jobId);
+            if (retried) {
+              action = 'requeued';
+              actions.requeued++;
+            } else {
+              action = 'changed_since_plan';
+              reason = 'changed_since_plan:status_changed';
+              actions.changed_since_plan++;
+            }
+          } catch {
             action = 'changed_since_plan';
-            reason = 'changed_since_plan:status_changed';
+            reason = 'changed_since_plan:retry_refused';
             actions.changed_since_plan++;
           }
         }

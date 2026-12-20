@@ -71,6 +71,17 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const page = input.page;
     const refuse = async (err: unknown): Promise<never> => {
       const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
+      const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
+      if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
+        const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
+        const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
+        // Log initial deferral and power-of-two milestones to avoid ingest_log write amplification
+        // under sustained contention; stale >1h waits are observed directly on minion_jobs.
+        if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
+          await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+        }
+        throw new JobDeferredError('writer_lock_unavailable', err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
+      }
       await writeFactsAbsorbFailure(engine, slug, err, sourceId);
       const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
         target_slug?: string;
@@ -87,12 +98,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           ].join(', ')})`
         : '';
       // #5362: a deterministic write refusal goes straight to dead; retrying re-runs inference before the same refusal.
-      const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
-      if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
-        const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
-        const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
-        throw new JobDeferredError('writer_lock_unavailable', err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
-      }
       const refusal = writeRefusalCode(err);
       if (refusal && DETERMINISTIC_WRITE_REFUSALS.includes(refusal)) {
         const baseMsg = (err as Error).message;
