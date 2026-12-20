@@ -397,6 +397,9 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
       // status 'skipped' with no error == content_hash short-circuit
       // (already imported, unchanged). It IS done for checkpoint purposes,
       // so mark it completed (matches import-checkpoint's posture).
+      // #12922: retain slug so recovery after an unreadable-tree partial
+      // still extracts any page left stale from the prior aborted run.
+      if (result.slug && !result.skip_reason) run.unchangedSlugs.push(result.slug);
       await clearLegacyHold(eng, holds, path);
       await markCompleted(run, path);
     }

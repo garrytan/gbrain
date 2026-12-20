@@ -173,7 +173,9 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       if (result.reason === 'unreadable_paths') {
         write(
           `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
-          `unreadable path(s) could not be checked on disk; kept live page(s).`,
+          (result.extract_error
+            ? `unreadable path(s) prevented link/timeline extraction; saved links were preserved.`
+            : `unreadable path(s) could not be checked on disk; kept live page(s).`),
         );
         write(`  Restore directory/file permissions (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
         break;
