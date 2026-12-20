@@ -102,11 +102,10 @@ export async function resolveDraftOnlyCorrectionLines(
         if (item.project_id && !explicitProject && !matchesScopedIdentifier(prompt, item.project_id)) return false;
         if (matchRuleRelevanceForShadow(prompt, item)) return true;
         if (promptHasSendSignal && (item.action_class === 'send' || item.action_class === '*')) {
-          return (
-            isBlanketSendRule(item) ||
-            (item.action_class === 'send' && (Boolean(item.entity_slug) || (Boolean(item.project_id) && explicitProject))) ||
-            matchesSingleTargetSendRule(prompt, item)
-          );
+          const hasScopedSendMatch =
+            (Boolean(item.entity_slug) || (Boolean(item.project_id) && explicitProject)) &&
+            (item.action_class === 'send' || (item.action_class === '*' && hasExplicitSendSignal(item.claim)));
+          return isBlanketSendRule(item) || hasScopedSendMatch || matchesSingleTargetSendRule(prompt, item);
         }
         return false;
       })
@@ -141,11 +140,12 @@ function fitCorrectionBlock(lines: readonly string[], maxBlockBytes: number): { 
  */
 export function reserveDraftOnlyCorrectionBytes(lines: readonly string[], maxBytes: number): number {
   if (lines.length === 0 || maxBytes <= 0) return 0;
-  const fullBytes = byteLen(`\n\n${CORRECTIONS_HEADER}\n${lines.join('\n')}`);
   const envOverhead = byteLen(TURN_CONTEXT_ENVELOPE);
-  const protectedCap = Math.max(0, Math.min(maxBytes - envOverhead, Math.max(512, Math.floor(maxBytes * 0.5))));
+  const protectedCap = Math.max(0, Math.min(maxBytes - envOverhead - 2, Math.max(512, Math.floor(maxBytes * 0.5))));
   if (protectedCap <= 0) return 0;
-  return Math.min(fullBytes, protectedCap);
+  const { block } = fitCorrectionBlock(lines, protectedCap);
+  if (!block) return 0;
+  return byteLen(`\n\n${block}`);
 }
 
 /**
@@ -187,13 +187,3 @@ export function mergeDraftOnlyCorrectionsIntoTurnText(
   return { text: `${baseText}\n\n${block}`, truncated: fitted < lines.length };
 }
 
-export async function appendDraftOnlyCorrectionsToTurnText(
-  engine: BrainEngine,
-  opts: { sourceId: string; project?: string | null; ownerSession?: OwnerTurnSessionContext; deadlineAt?: number },
-  prompt: string,
-  baseText: string,
-  maxBytes: number,
-): Promise<string> {
-  const lines = await resolveDraftOnlyCorrectionLines(engine, opts, prompt);
-  return mergeDraftOnlyCorrectionsIntoTurnText(lines, baseText, maxBytes).text;
-}

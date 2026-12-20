@@ -552,7 +552,8 @@ export async function assembleTurnContext(
   } else {
     [reflex, rawFacts, correctionLines] = await Promise.all([pointersVolunteerArm, factsArm, correctionsArm]);
   }
-  const contentBudget = Math.max(0, maxBytes - reserveDraftOnlyCorrectionBytes(correctionLines, maxBytes));
+  const snappedCorrections = [...correctionLines];
+  const contentBudget = Math.max(0, maxBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, maxBytes));
   let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget);
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
@@ -568,7 +569,7 @@ export async function assembleTurnContext(
       contentBudget,
     );
   }
-  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(correctionLines, budget.text, maxBytes);
+  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
   const degradedReason = budget.degradedReason ?? (mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {

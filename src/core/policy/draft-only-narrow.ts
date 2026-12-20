@@ -37,6 +37,7 @@ const DEGRADED_DIAGNOSTICS = new Set([
   'personal_tenancy_lookup_failed',
   'degraded_empty',
   'aborted',
+  'invalid_now_timestamp',
 ]);
 const CAP_EXCEEDED_DIAGNOSTICS = new Set([
   'scan_cap_exceeded',

@@ -31,6 +31,7 @@ import {
   CORRECTION_MODE_ENV,
   getCorrectionMode,
   getCorrectionModeStrict,
+  shouldSuppressRuleMetaInHotMemory,
 } from '../../src/core/memory-moment/correction-mode.ts';
 import {
   captureScopedCorrection,
@@ -1643,6 +1644,17 @@ for (const backend of testBackends()) {
           starSingleSrc,
         );
         expect(afterValidFrom.decision).toBe('ask');
+
+        // Invalid caller 'now' timestamp fails closed ('ask') rather than failing open
+        const invalidNowRes = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'boardmembers@example.com', subject: 'Update', body: 'Hello' }),
+          new Date('invalid'),
+          starSingleSrc,
+        );
+        expect(invalidNowRes.decision).toBe('ask');
+        expect(invalidNowRes.side_effects).toBe('none');
       } finally {
         _resetCliExitVerdictForTests();
         process.exitCode = 0;
@@ -1693,12 +1705,25 @@ for (const backend of testBackends()) {
 
       const ipcTmp = mkdtempSync(join(tmpdir(), 'gbrain-pr4b-ipc-'));
       try {
-        // Pure pre-budget reservation & placement helpers
+        // Pure pre-budget reservation & placement helpers (including empty baseText and oversize first line)
         const sampleLine = '- [draft_only] Never auto-send emails to AcmeCorp — source: 2026-12-20 · owner DM';
         expect(reserveDraftOnlyCorrectionBytes([sampleLine], 1200)).toBeGreaterThan(0);
+        expect(reserveDraftOnlyCorrectionBytes([`- [draft_only] ${'x'.repeat(2000)}`], 1200)).toBe(0);
+        const mergedEmpty = mergeDraftOnlyCorrectionsIntoTurnText([sampleLine], '', 1200);
+        expect(mergedEmpty.text.startsWith(`${TURN_CONTEXT_ENVELOPE}\n\n## Active owner corrections (draft_only)`)).toBe(true);
+        expect(mergedEmpty.truncated).toBe(false);
         const merged = mergeDraftOnlyCorrectionsIntoTurnText([sampleLine], `${TURN_CONTEXT_ENVELOPE}\n\nExisting hot memory`, 1200);
         expect(merged.text.startsWith(`${TURN_CONTEXT_ENVELOPE}\n\n## Active owner corrections (draft_only)`)).toBe(true);
         expect(merged.text.indexOf('## Active owner corrections (draft_only)')).toBeLessThan(merged.text.indexOf('Existing hot memory'));
+
+        // shouldSuppressRuleMetaInHotMemory enforces opts.timeoutMs on tenancy config reads (failing closed to false)
+        const stalledTenancyEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+          getConfig: async (key: string) => {
+            if (key === CORRECTION_MODE_CONFIG_KEY) return 'draft_only';
+            return new Promise<string | null>(() => {});
+          },
+        }) as BrainEngine;
+        expect(await shouldSuppressRuleMetaInHotMemory(stalledTenancyEngine, { timeoutMs: 25 })).toBe(false);
 
         // Live assembleTurnContext with tight maxBytes reserves budget for the correction ahead of filler hot facts
         const tightTurn = await assembleTurnContext(engine, {
@@ -1745,7 +1770,29 @@ for (const backend of testBackends()) {
           deadlineMs: 5000,
         });
         expect(offTurn.text).not.toContain('## Active owner corrections (draft_only)');
+
+        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'shadow');
+        const shadowTurn = await assembleTurnContext(engine, {
+          window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+          sourceId: citeSrc,
+          ownerSession: { remote: false, sessionKey: OWNER_MAIN_SESSION },
+          deadlineMs: 5000,
+        });
+        expect(shadowTurn.text).not.toContain('## Active owner corrections (draft_only)');
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+
+        await engine.setConfig('access.serves', 'several');
+        try {
+          const sharedBrainTurn = await assembleTurnContext(engine, {
+            window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+            sourceId: citeSrc,
+            ownerSession: { remote: false, sessionKey: OWNER_MAIN_SESSION },
+            deadlineMs: 5000,
+          });
+          expect(sharedBrainTurn.text).not.toContain('CITE_CANARY_4B');
+        } finally {
+          await engine.setConfig('access.serves', 'one');
+        }
 
         // Live resolve-ipc-binding assembleScopedTurn forwards ownerSession for local owner-direct sessions
         const dataDir = join(ipcTmp, 'db');
@@ -1772,6 +1819,22 @@ for (const backend of testBackends()) {
             const ownerText = typeof ipcOwner === 'object' && ipcOwner !== null && 'block' in ipcOwner ? (ipcOwner.block?.text ?? '') : '';
             expect(ownerText).toContain('## Active owner corrections (draft_only)');
             expect(ownerText).toContain('CITE_CANARY_4B');
+
+            // Realistic Claude Code / Codex opaque UUID sessionId MUST also receive draft_only citations
+            const ipcClaudeUuid = await requestTurnContext(
+              binding.socketPath!,
+              {
+                secret,
+                window: [{ role: 'user', text: 'Please email AcmeCorp the Q4 summary' }],
+                sessionId: '550e8400-e29b-41d4-a716-446655440000',
+                sourceId: citeSrc,
+              },
+              { timeoutMs: 5000 },
+            );
+            expect(typeof ipcClaudeUuid === 'object' && ipcClaudeUuid !== null && 'ok' in ipcClaudeUuid && ipcClaudeUuid.ok).toBe(true);
+            const uuidText = typeof ipcClaudeUuid === 'object' && ipcClaudeUuid !== null && 'block' in ipcClaudeUuid ? (ipcClaudeUuid.block?.text ?? '') : '';
+            expect(uuidText).toContain('## Active owner corrections (draft_only)');
+            expect(uuidText).toContain('CITE_CANARY_4B');
 
             const ipcGroup = await requestTurnContext(
               binding.socketPath!,

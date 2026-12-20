@@ -136,15 +136,31 @@ export async function shouldSuppressRuleMetaInHotMemory(
   engine: BrainEngine | null | undefined,
   opts: { env?: Record<string, string | undefined>; timeoutMs?: number } = {},
 ): Promise<boolean> {
+  const startedAt = Date.now();
   const mode = await getCorrectionMode(engine, opts);
   if (!isHotMemoryRuleSuppressionActive(mode)) return false;
   if (!engine) return false;
+  const totalBudgetMs = opts.timeoutMs ?? DEFAULT_CONFIG_READ_TIMEOUT_MS;
+  const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+  if (remainingMs <= 0) return false;
+  const TIMEOUT_SENTINEL = Symbol('hot_memory_tenancy_timeout');
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const [explicitServes, derivedServes, declaredAudience] = await Promise.all([
+    const readPromise = Promise.all([
       engine.getConfig(SERVES_KEY),
       engine.getConfig(SERVES_DERIVED_KEY),
       engine.getConfig('brain.audience'),
     ]);
+    readPromise.catch(() => {}); // silent-read-ok: error handled below if read settles before timeout
+    const res = await Promise.race([
+      readPromise,
+      new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), remainingMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (res === TIMEOUT_SENTINEL) return false;
+    const [explicitServes, derivedServes, declaredAudience] = res;
     const servesPolicy = servesPolicyFrom({
       [SERVES_KEY]: explicitServes ?? undefined,
       [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
@@ -157,6 +173,8 @@ export async function shouldSuppressRuleMetaInHotMemory(
   } catch (err) { // silent-read-ok: fail closed to non-suppression on transient config error while rethrowing capability refusal
     rethrowCapabilityRefusal(err);
     return false;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

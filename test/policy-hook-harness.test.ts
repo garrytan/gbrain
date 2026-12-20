@@ -13,7 +13,7 @@ import { readCodexTomlTable, removeCodexTomlTable } from '../src/core/bootstrap/
 import { codexHookTrustHash } from '../src/core/bootstrap/codex-hooks.ts';
 import { renderHookOutput, timeoutAnswer, toolCallOf } from '../src/core/policy/hook.ts';
 import { resolveHookOwnerRoom } from '../src/core/policy/draft-only-narrow.ts';
-import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import { describeOpenclawSkill, type OpenclawSkillView } from '../src/commands/doctor/checks/skill-resolver-openclaw.ts';
 
 const roots: string[] = [];
@@ -354,10 +354,12 @@ describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
         "await h.before_tool_call(call, { trigger: 'user', sessionId: 's-no-aid', sessionKey: 'direct:owner-1', memoryAudience: { kind: 'owner-private' } });",
         // 18. All 8 parent lineage fields + conflicting event.sessionKey keeps conflicting event.sessionKey FIRST in 9-slot lineage_keys
         "await h.before_tool_call({ ...call, sessionKey: 'agent:main:openclaw:group:conflict', parentSessionKey: 'p5', parentSession: 'p6', spawnedBy: 'p7', requesterSessionKey: 'p8' }, { agentId: 'main', trigger: 'user', sessionId: 's-lin-9', sessionKey: 'agent:main:telegram:direct:owner-1', parentSessionKey: 'p1', parentSession: 'p2', spawnedBy: 'p3', requesterSessionKey: 'p4', requester: { senderId: 'owner-1', channel: 'telegram', senderIsOwner: true } });",
+        // 19. Verified owner on bare sessionKey='main' (without agentId) reads main's owner_sender_ids -> ALLOWED
+        "await h.before_tool_call(call, { trigger: 'user', sessionId: 's-bare-main-owner', sessionKey: 'main', requester: { senderId: 'owner-1', senderIsOwner: true } });",
       ],
     });
 
-    expect(entries).toHaveLength(19);
+    expect(entries).toHaveLength(20);
     expect(entries[2]).toMatchObject({ agent_id: 'main', session_key: 'agent:main:telegram:direct:owner-1', owner_sender_verified: true, owner_sender_required: true, plugin_agent_excluded: false, state_usable: true });
     expect(entries[12]).toMatchObject({ memory_audience: 'conversation', owner_sender_verified: true });
     expect(entries[13]).toMatchObject({ memory_audience: 'shared', owner_sender_verified: true });
@@ -368,21 +370,36 @@ describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
     const lin18 = entries[18]?.lineage_keys as string[] | undefined;
     expect(lin18).toHaveLength(9);
     expect(lin18?.[0]).toBe('agent:main:openclaw:group:conflict');
+    expect(entries[19]).toMatchObject({ session_key: 'main', owner_sender_verified: true, owner_sender_required: true, plugin_agent_excluded: false });
+    expect(entries[19]?.agent_id).toBeUndefined();
 
     for (let i = 0; i < entries.length; i++) {
       const room = resolvePayload(entries[i]!);
-      if (i === 2) {
+      if (i === 2 || i === 19) {
         expect(room).toEqual({ room_type: 'owner_direct', remote: false, brain_audience: 'personal' });
       } else {
         expect(room).toBeNull();
       }
     }
 
-    // Doctor v18 -> v19 upgrade diagnostic explicitly names policyGuard host-scope forwarding
-    const v18View: OpenclawSkillView = {
+    // excludedAgentIds: ['main'] denies bare sessionKey='main' even without explicit agentId
+    const excludedBareMain = runPluginScenario({
+      stateContent: JSON.stringify({ v: 1, agents: {} }),
+      registerArg: "pluginConfig: { excludedAgentIds: ['main'] }",
+      calls: [
+        "await h.before_tool_call(call, { trigger: 'user', sessionId: 's-excl-main', sessionKey: 'main', memoryAudience: { kind: 'owner-private' } });",
+      ],
+    });
+    expect(excludedBareMain).toHaveLength(1);
+    expect(excludedBareMain[0]?.plugin_agent_excluded).toBe(true);
+    expect(resolvePayload(excludedBareMain[0]!)).toBeNull();
+
+    // Doctor v19 -> v20 upgrade diagnostic explicitly flags installed v19 loaders
+    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThanOrEqual(20);
+    const v19View: OpenclawSkillView = {
       plugin: 'installed',
-      loader_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1,
-      running_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1,
+      loader_version: OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION,
+      running_version: OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION,
       library: 'ok',
       gbrain_version: null,
       gbrain_home: null,
@@ -426,13 +443,13 @@ describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
         owner_skills_outside_owner_ids: [],
         rebuilds: 0,
         rebuilds_by_cause: {},
-        running_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1,
+        running_version: OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION,
       },
     };
-    const v18Diag = describeOpenclawSkill(v18View);
-    expect(v18Diag.problem?.code).toBe('skill_resolver_plugin_outdated');
-    expect(v18Diag.problem?.what).toContain('policyGuard');
-    expect(v18Diag.problem?.what).toContain('draft_only');
+    const v19Diag = describeOpenclawSkill(v19View);
+    expect(v19Diag.problem?.code).toBe('skill_resolver_plugin_outdated');
+    expect(v19Diag.problem?.what).toContain('policyGuard');
+    expect(v19Diag.problem?.what).toContain('draft_only');
 
     // Explicit empty ownerAgentIds: [] in pluginConfig -> MUST deny 'main' via canonical sessionScopePolicyFromPluginConfig
     const [emptyPluginCfg] = runPluginScenario({

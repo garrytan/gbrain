@@ -13,4 +13,4 @@ bump: patch
 
 ### Fixed
 - Allow wildcard `action_class === '*'` single-target send rules with an explicit send signal to narrow matching outbound sends in `draft-only-narrow.ts`, and forward caller `now` timestamps from `hook-serve.ts` into `resolveOwnerDirectRules`.
-- Avoid fabricating `agent_id: 'main'` in OpenClaw `policyGuard` by using `guardAgentIdOf`, place conflicting `event.sessionKey` first in `lineage_keys` with a 9-slot cap, reject flag-only values on `gbrain config set memory_moment.correction_mode`, and update the outdated OpenClaw plugin doctor message for v19 host-scope forwarding.
+- Bump OpenClaw skill-resolver plugin code version to 20 so hosts upgrade to the updated `policyGuard` (using `guardAgentIdOf` with consistent bare-`main` resolution, omitting fabricated `agent_id` on unprefixed keys, and placing conflicting `event.sessionKey` first in a 9-slot `lineage_keys` cap), reject flag-only values on `gbrain config set memory_moment.correction_mode`, and update the outdated OpenClaw plugin doctor message.

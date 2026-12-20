@@ -212,17 +212,29 @@ export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req:
   return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
 }
 
+const STRUCTURED_OPENCLAW_SESSION_KEY_RE = /^(?:agent|openclaw|group|channel|thread|subagent|cron|hook|webhook|relay|room|dm|direct):/i;
+
+function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
+  const trimmed = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!trimmed) return null;
+  if (trimmed.includes(':') || trimmed.toLowerCase() === 'main' || STRUCTURED_OPENCLAW_SESSION_KEY_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
     ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
     : undefined;
+  const structuredKey = structuredSessionKeyFromId(req.sessionId);
   const base = await assembleTurnContext(engine, {
     sourceId,
     window: req.window ?? [],
     priorContextText: req.priorContextText,
     sessionId: req.sessionId,
-    ownerSession: { remote: false, sessionKey: req.sessionId ?? null },
+    ownerSession: { remote: false, ...(structuredKey ? { sessionKey: structuredKey } : {}) },
     maxBytes: briefOn ? Math.max(1024, (req.maxBytes ?? TURN_CONTEXT_DEFAULT_MAX_BYTES) - BRIEF_MAX_BYTES - 2) : req.maxBytes,
     // Per-request config read: `gbrain serve` is long-running, and the
     // lexical-arms switch reverts a false-fire regression on the NEXT turn

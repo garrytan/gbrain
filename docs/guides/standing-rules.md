@@ -190,12 +190,12 @@ Scoped owner corrections (`rule_meta:v1`, inspectable locally with `gbrain corre
 single configuration enum, `memory_moment.correction_mode`, with three modes:
 
 - `draft_only` (default for eligible personal brains on fresh and upgraded installs): silent no-op when no active
-  scoped corrections exist; non-personal or shared brains (`brain.audience`) and group or unverified rooms fail
-  closed silently. For verified local owner-direct sessions on personal brains, suppresses raw `rule_meta:v1`
-  preference noise from hot memory, `context_pack`, and `delta`, injects matched active owner corrections directly
-  beneath the turn-context envelope with pre-reserved byte budget and provenance citations
-  (`<date> · <provenance> · fact #<id> · "<excerpt>"`), and when `policy.enforcement` is `enforced` and live
-  `gbrain serve` answers the hook, monotonically narrows mapped `send` tool calls in `gbrain hook pre-tool` so
+  scoped corrections exist; non-personal or shared brains (`access.serves` / `brain.audience`) and group or
+  unverified rooms fail closed silently. On personal brains, suppresses raw `rule_meta:v1` preference noise from hot
+  memory, `context_pack`, and `delta`; for verified local owner-direct `turn_context` sessions, injects matched
+  active owner corrections directly beneath the turn-context envelope with pre-reserved byte budget and provenance
+  citations (`<date> · <provenance> · fact #<id> · "<excerpt>"`); and when `policy.enforcement` is `enforced` and
+  live `gbrain serve` answers the hook, monotonically narrows mapped `send` tool calls in `gbrain hook pre-tool` so
   outbound sends ask or deny before execution (`side_effects: none`).
 - `shadow`: local zero-mutation observation writing allowlisted zero-PII `correction_shadow` counters to
   `correction-shadow.jsonl`. Inspect active rules and shadow counters locally with `gbrain correct explain`.
