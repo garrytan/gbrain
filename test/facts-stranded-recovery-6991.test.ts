@@ -627,7 +627,7 @@ for (const backend of testBackends()) {
             expect(await runFactsCommand(engine, ['retry-dead', '--apply', 'unexpected-arg'], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId, '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--list', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
-            expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', `--source=${sourceId}`], { engine: engine.kind } as never, sourceId)).toBe(0);
+            expect(await runFactsCommand(engine, ['retry-dead', '--apply', `--source=${sourceId}`], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(0);
           } finally {
             console.error = origErr;
@@ -711,7 +711,7 @@ for (const backend of testBackends()) {
             setCliExitVerdict(0);
             await cliFacts.run(['retry-dead', '--dry-run', '--source', '*', '--json'], cliCtx);
             expect(process.exitCode).toBe(0);
-            await cliFacts.run(['retry-dead', '--dry-run', `--source=${sourceId}`, '--json'], cliCtx);
+            await cliFacts.run(['retry-dead', '--dry-run', '--source', sourceId, '--json'], cliCtx);
             expect(process.exitCode).toBe(0);
             await cliFacts.run(['retry-dead', '--apply', '--source-id', sourceId], cliCtx);
             expect(process.exitCode).toBe(1);

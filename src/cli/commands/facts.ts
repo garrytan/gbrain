@@ -16,28 +16,13 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   const eng = await ctx.connectEngine();
   try {
     const { resolveSourceId, ALL_SOURCES } = await import('../../core/source-resolver.ts');
-    let explicitSource: string | null = null;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      if (a === '--source') {
-        const next = args[i + 1];
-        if (!next || next.startsWith('--')) {
-          console.error('gbrain facts: --source requires a value.');
-          setCliExitVerdict(1);
-          return;
-        }
-        explicitSource = next;
-        i++;
-      } else if (a.startsWith('--source=')) {
-        const val = a.slice('--source='.length);
-        if (!val) {
-          console.error('gbrain facts: --source requires a value.');
-          setCliExitVerdict(1);
-          return;
-        }
-        explicitSource = val;
-      }
+    const flag = args.indexOf('--source');
+    if (flag >= 0 && (!args[flag + 1] || args[flag + 1]!.startsWith('--'))) {
+      console.error('gbrain facts: --source requires a value.');
+      setCliExitVerdict(1);
+      return;
     }
+    const explicitSource = flag >= 0 ? args[flag + 1]! : null;
     const sourceId = args[0] === 'retry-dead' && (explicitSource === '*' || explicitSource === ALL_SOURCES)
       ? ALL_SOURCES
       : await resolveSourceId(eng, explicitSource);

@@ -357,40 +357,29 @@ function parseRetryDeadArgs(args: string[]): ParsedRetryDeadArgs {
   let all = false;
   let sourceFilter: string | undefined;
   let target: string | undefined;
-  const setMode = (next: ParsedRetryDeadArgs['mode']): string | undefined => {
-    if (mode !== null && mode !== next) return 'pass only one of --dry-run, --apply, --list, --reset, or --clear.';
-    mode = next;
-    return undefined;
-  };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--json') { json = true; continue; }
     if (a === '--all') { all = true; continue; }
     if (a === '--dry-run' || a === '--apply' || a === '--list') {
-      const err = setMode(a.slice(2) as 'dry-run' | 'apply' | 'list');
-      if (err) return { mode: 'list', json, all, error: err };
+      const next: ParsedRetryDeadArgs['mode'] = a === '--dry-run' ? 'dry-run' : a === '--apply' ? 'apply' : 'list';
+      if (mode !== null && mode !== next) return { mode: 'list', json, all, error: 'pass only one of --dry-run, --apply, --list, --reset, or --clear.' };
+      mode = next;
       continue;
     }
-    if (a === '--reset' || a === '--clear' || a.startsWith('--reset=') || a.startsWith('--clear=')) {
-      const eq = a.indexOf('=');
-      const nextMode = (eq >= 0 ? a.slice(2, eq) : a.slice(2)) as 'reset' | 'clear';
-      const err = setMode(nextMode);
-      if (err) return { mode: 'list', json, all, error: err };
-      if (eq >= 0) {
-        const v = a.slice(eq + 1);
-        if (!v) return { mode: 'list', json, all, error: `--${nextMode} requires a key or --all.` };
-        target = v;
-      } else if (args[i + 1] && !args[i + 1]!.startsWith('--')) {
-        target = args[++i];
-      }
+    if (a === '--reset' || a === '--clear') {
+      const next: ParsedRetryDeadArgs['mode'] = a === '--reset' ? 'reset' : 'clear';
+      if (mode !== null && mode !== next) return { mode: 'list', json, all, error: 'pass only one of --dry-run, --apply, --list, --reset, or --clear.' };
+      mode = next;
+      if (args[i + 1] && !args[i + 1]!.startsWith('--')) target = args[++i];
       continue;
     }
-    if (a === '--source' || a.startsWith('--source=')) {
+    if (a === '--source') {
       if (sourceFilter !== undefined) return { mode: 'list', json, all, error: '--source may only be passed once.' };
-      const v = a === '--source' ? args[i + 1] : a.slice('--source='.length);
-      if (!v || (a === '--source' && v.startsWith('--'))) return { mode: 'list', json, all, error: '--source requires a value.' };
+      const v = args[i + 1];
+      if (!v || v.startsWith('--')) return { mode: 'list', json, all, error: '--source requires a value.' };
       sourceFilter = v;
-      if (a === '--source') i++;
+      i++;
       continue;
     }
     return {
