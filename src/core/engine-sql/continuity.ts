@@ -337,6 +337,26 @@ export function markIntentExpiredAtClaim(
   );
 }
 
+export function markIntentInvalidatedAtClaim(
+  tx: ContinuitySqlExec,
+  ownerId: string,
+  taskId: string,
+  intentId: string,
+  failureCode: string,
+  failureDetail: string,
+  nowIso: string,
+): Promise<unknown[]> {
+  return tx.executeRaw(
+    `UPDATE action_intents
+       SET state = 'invalidated',
+           failure_code = $4,
+           failure_detail = $5,
+           updated_at = $6::timestamptz
+     WHERE owner_id = $1 AND task_id = $2 AND intent_id = $3 AND state = 'approved'`,
+    [ownerId, taskId, intentId, failureCode, failureDetail, nowIso],
+  );
+}
+
 export function updateIntentClaiming(
   tx: ContinuitySqlExec,
   params: [string, string, string, string, string, string, string | null],
