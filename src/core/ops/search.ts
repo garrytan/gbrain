@@ -50,6 +50,7 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
+import { attachChunkDateHeaders, chunkDateHeaderMeta, readAssembleDateMeta, readPrefetchedPageDateRows } from '../search/evidence-date.ts';
 import { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
@@ -127,7 +128,7 @@ function thinkScopeFromQueryScope(scope: SourceScope): { sourceId?: string; allo
  * (capture, response meta, last-retrieved bump) has already read full rows.
  */
 function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], meta: Record<string, unknown>, snippetCap: number,
-  timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet): SearchResult[] {
+  timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet, chunkDateHeader?: { unavailable: boolean }): SearchResult[] {
   const rows = resultRowsFor(ctx, p.fields);
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
@@ -135,8 +136,8 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   // #7156: scores follow rank; save raw pre-clamp scores so GST-6435 weak_keyword trimming runs after redaction.
   const rawScores = results.map(r => r.score);
   const weakTrim = { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0, rawScores };
-  results = neutralizeTranscriptRows(scoresFollowRank(results), evidence?.delivery.date_header === true, operatorMeetings);
-  const untrusted = appliesRemoteReadPolicy(ctx.remote);
+  const untrusted = appliesRemoteReadPolicy(ctx.remote), hasDateHeader = evidence?.delivery.date_header === true || chunkDateHeader !== undefined;
+  results = neutralizeTranscriptRows(scoresFollowRank(results), hasDateHeader, operatorMeetings, untrusted);
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
     recordRecallOutcome(returned); recordSearchOutcomeRetrievalMeta(output.meta);
@@ -149,19 +150,17 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     const visibleMeta = includeFullMeta(ctx, p) ? outMeta : leanRetrievalMeta(outMeta);
     if (hasRedactionMarker(finalRows) || hasRedactionMarker(visibleMeta)) { delete outMeta.operators; return finalRows; }
     if (!queryText) return finalRows;
-    const te = computeTermEvidence(redactQueryForDiagnostics(queryText), visible, { explain: p.explain === true });
+    const te = computeTermEvidence(redactQueryForDiagnostics(queryText), visible, { explain: p.explain === true, hasDateHeader });
     if (te.meta) outMeta.term_evidence = te.meta;
-    if (p.explain === true && te.perRowMissing) return finalRows.map((row, idx) => ({ ...row, missing_terms: te.perRowMissing![idx] ?? [] }));
-    return finalRows;
+    return p.explain === true && te.perRowMissing ? finalRows.map((row, idx) => ({ ...row, missing_terms: te.perRowMissing![idx] ?? [] })) : finalRows;
   };
   if (!evidence) {
-    const output = redactRetrievalOutput(results, { ...meta, ...shown });
+    const output = redactRetrievalOutput(results, { ...meta, ...chunkDateHeaderMeta(chunkDateHeader), ...shown });
     const effectiveCap = resultChunkCap(p.snippet_chars, snippetCap);
-    const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS });
+    const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS, hasDateHeader });
     if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
-    const visible = applySnippetCap(trimmed, effectiveCap);
-    const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
-    return emit(output, attachTerms(visible, finalRows, output.meta));
+    const visible = applySnippetCap(trimmed, effectiveCap, hasDateHeader);
+    return emit(output, attachTerms(visible, projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings, hasDateHeader).map(factRowOutput), rows, lean), output.meta));
   }
   const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
   const rawScoreOf = new WeakMap(output.results.map((r, i) => [r, rawScores[i] ?? r.score]));
@@ -232,7 +231,7 @@ async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, r
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
   // keepEnumeratedRows() to preserve the enumerated hit with chunk_text='' and evidence_omitted:true.
-  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results;
+  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators, d.delivery.date_header === true) : d.results;
   return { rows, evidence: { delivery: d.delivery, explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars) } };
 }
 
@@ -244,11 +243,11 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
-    const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
-    const evDelivery = ev.evidence?.delivery;
-    const rows = dropWeakKeywordTailRows(trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
+    const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote), ev.evidence?.delivery.date_header === true));
+    const evDelivery = ev.evidence?.delivery, cdh = !ev.evidence ? await attachChunkDateHeaders(ctx.engine, trusted, readPrefetchedPageDateRows(plan)) : null;
+    const rows = dropWeakKeywordTailRows(cdh ? cdh.rows : trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
-    return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
+    return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own, cdh?.dateHeader ? { unavailable: cdh.unavailable } : undefined);
   });
 }
 
@@ -1345,7 +1344,9 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: appliesRemoteReadPolicy(ctx.remote), ...scope, excludePrivate },
     });
-    return appliesRemoteReadPolicy(ctx.remote) ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
+    const chunkMeta = out.delivery ? null : readAssembleDateMeta(out);
+    if (chunkMeta?.unavailable) ctx.emitResponseMeta?.('retrieval', { date_header: true, date_header_unavailable: true });
+    return appliesRemoteReadPolicy(ctx.remote) ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust, undefined, false, out.delivery ? out.delivery.date_header === true : chunkMeta?.dateHeader === true) };
   },
 };
 
