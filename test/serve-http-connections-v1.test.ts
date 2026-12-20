@@ -150,8 +150,10 @@ describe('/admin/api/v1/connections/* auth, CSRF, and capabilities parity', () =
     expect(capRes.status).toBe(200);
     expect(capRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(capRes.headers.get('cache-control')).toBe('no-store');
-    const cap = await capRes.json() as { api_version: string; csrf_token: string; features: Record<string, boolean> };
+    const cap = await capRes.json() as { api_version: string; server_version: string; csrf_token: string; features: Record<string, boolean> };
     expect(cap.api_version).toBe('v1');
+    expect(cap.server_version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(cap.server_version).not.toContain('REDACTED');
     expect(cap.features.connections_v1).toBe(true);
     expect(cap.csrf_token).toMatch(/^[a-f0-9]{64}$/);
 
@@ -396,7 +398,8 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
       body: JSON.stringify({}),
     });
     expect(startRes.status).toBe(200);
-    const started = await startRes.json() as { state: string; authorization_url: string; expected_generation: number | null };
+    const started = await startRes.json() as { state: string; redirect_uri: string; authorization_url: string; expected_generation: number | null };
+    expect(started.redirect_uri).toBe(`${h.baseUrl}/oauth/callback/google`);
     expect(started.expected_generation).toBeNull();
     expect(started.authorization_url).toContain('code_challenge_method=S256');
     expect(started.authorization_url).toContain('prompt=consent');
@@ -1185,10 +1188,13 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
 
   test('vault testConnection uses pre-probe CAS generation and revoke deletes locally before provider revocation', async () => {
     let revokeCalls = 0;
+    let markProbeStarted!: () => void;
+    const probeStarted = new Promise<void>((r) => { markProbeStarted = r; });
     let releaseProbe!: () => void;
     const probeGate = new Promise<void>((r) => { releaseProbe = r; });
     const h = await startConnectionsHarness({
       probeConnection: async () => {
+        markProbeStarted();
         await probeGate;
         return { ok: true };
       },
@@ -1214,7 +1220,7 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
         headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      await new Promise((r) => setTimeout(r, 20));
+      await probeStarted;
       const rotRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
         method: 'POST',
         headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },

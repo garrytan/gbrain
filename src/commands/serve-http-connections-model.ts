@@ -10,6 +10,7 @@ import {
   type ConnectorCredential,
   type CredentialProviderName,
 } from '../core/connectors/types.ts';
+import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import {
   ConnectionProblemError,
   buildProblemDetails,
@@ -176,6 +177,10 @@ export function isConnectorStoreProvider(provider: string): provider is Credenti
   return CONNECTOR_STORE_SET.has(provider);
 }
 
+export function isApiTokenConnectorProvider(provider: string): boolean {
+  return isTokenProviderName(provider) || provider === 'imessage';
+}
+
 export function parseConnectionId(rawId: string, correlationId?: string): ParsedConnectionId {
   const trimmed = rawId.trim();
   const sep = trimmed.indexOf(':');
@@ -226,9 +231,12 @@ export function detectEnvShadow(
   provider: string,
   env: Record<string, string | undefined>,
 ): EnvShadow {
+  if (Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider)) {
+    return { shadowed: false, envVarName: null, secretValue: null };
+  }
   if (isConnectorStoreProvider(provider)) {
     const names = connectorEnvVarNames(provider);
-    if (!isTokenProviderName(provider)) {
+    if (!isApiTokenConnectorProvider(provider)) {
       const cookieVal = env[names.cookieEnv]?.trim();
       if (cookieVal) return { shadowed: true, envVarName: names.cookieEnv, secretValue: cookieVal };
     }

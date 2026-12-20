@@ -118,7 +118,9 @@ function sendProblem(res: Response, problem: ProblemDetails): void {
 
 const PROTOCOL_SAFE_KEYS = new Set([
   'api_version',
+  'server_version',
   'contract_schema_version',
+  'redirect_uri',
   'csrf_token',
   'completion_ticket',
   'state',

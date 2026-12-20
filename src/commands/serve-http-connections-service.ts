@@ -79,6 +79,7 @@ import {
   connectorKindFromStrategy,
   detectEnvShadow,
   hashSessionId,
+  isApiTokenConnectorProvider,
   isConnectorStoreProvider,
   parseConnectionId,
   parseExpectedGeneration,
@@ -386,7 +387,7 @@ export class ConnectionsService {
         }),
       );
     }
-    if (requestedKind === 'browser_session' && isTokenProviderName(parsed.provider)) {
+    if (requestedKind === 'browser_session' && isApiTokenConnectorProvider(parsed.provider)) {
       throw new ConnectionProblemError(
         buildProblemDetails({
           code: 'INVALID_REQUEST',
