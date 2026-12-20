@@ -10,6 +10,80 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.870.0] - 2026-12-20
+
+**Add cross-process non-blocking credential locking and the versioned admin outbound connections API.**
+
+**Add opt-in scoped correction capture, fail-closed audience_scope, cascading retirement withdrawal, and single correction_mode enum.**
+
+<!-- behavior-change: memory_moment_correction_mode -->
+
+**Enforce immediate write-scope refusal on OAuth start, report `side_effects: none` on secret CAS conflicts, and isolate connections tests from ambient provider env vars.**
+
+**Transient writer lock contention before fact extraction now defers without burning retries, and `gbrain facts retry-dead` gains read-only `--dry-run` and idempotent `--apply` recovery.**
+
+**Stop Hermes transcript imports from duplicating carried messages after in-place compression or across rotated continuation sessions.**
+
+**Isolate daily ledger clocks and table state across fence-repair budget cap tests.**
+
+**Bind PGLite bare-date timestamptz parameters in UTC and harden PGLite directory guards for mount roots, symlinks, and lock-wait races.**
+
+<!-- behavior-change: pglite_bare_date_timestamptz_utc_12819 -->
+
+**Attach the source worktree when `remember` retires a file-backed holding row for a missing entity page and fail closed on worktree-less companion updates.**
+
+**Split the mount and init safety-wave serial test suite into three balanced files so CI serial runs stay well below the 300-second per-file timeout.**
+
+**Narrow the CI doc-deletion guard to CHANGELOG.md protection and tighten low-signal GitHub Actions workflows.**
+
+### Added
+- **Cross-process non-blocking credential file locking** — Add `withVaultLockAsync` in `src/core/creds/vault.ts` with atomic `0600` UUID-staged writes and dead-PID or stale-lock recovery so concurrent CLI and HTTP admin mutations serialize cleanly without freezing the event loop. Upgrade `src/core/connectors/credentials.ts` to cross-process locked atomic `0600` writes with random staging suffixes and compare-and-swap generation tracking.
+- **Versioned `/admin/api/v1/connections/*` owner admin endpoints** — Mount owner-only endpoints for redacted connection listing (`GET /admin/api/v1/connections`), capabilities discovery (`GET /admin/api/v1/capabilities`), write-only secret storage with `verify_first` prior-secret retention and `save_unverified` mode (`POST /admin/api/v1/connections/:id/secret`), two-step OAuth with cookie-less `GET /oauth/callback/:provider` 60-second single-use `completion_ticket`, required `Idempotency-Key`, and `expectedGeneration` CAS (`409 Conflict`), live verification (`POST /admin/api/v1/connections/:id/test`), and explicit local-vs-provider revocation reporting `file_deleted_env_still_active` with `env_var_name` when shadowed by an environment variable.
+- **Secret-redacting RFC 9457 error normalizer and regression tests** — Add `src/core/creds/problem-details.ts` scrubbing raw, JSON-escaped, URL-encoded, and Base64 secret forms across responses, error bodies, logs, and stack traces, backed by concurrency stress tests (`test/creds-concurrency-locking.test.ts`) and API, auth, OAuth, revoke, and canary-secret zero-leak tests (`test/serve-http-connections-v1.test.ts`).
+
+- Add `memory_moment.correction_mode` (`off` | `shadow` | `draft_only`, default `off`, env override `GBRAIN_MEMORY_MOMENT_CORRECTION_MODE`) in `src/core/memory-moment/correction-mode.ts` and register it in runtime config keys.
+- Add single-store `rule_meta:v1` natural capture, bounded active-rule withdrawal filtering, fail-closed owner-direct session resolution, and cascading rule withdrawal in `src/core/facts/scoped-correction-capture.ts`.
+- Add dual-engine PGLite and PostgreSQL 16 regression coverage and an independent behavioral oracle in `test/memory-moment/scoped-corrections-v2.test.ts` (registered in `test/postgres-unit-arms.txt`).
+
+### Changed
+- Enforce fail-closed `audience_scope` and `room_key` matching in `matchAndScoreScope` and persist `replaces_claim` lineage on `saveScopedCorrection`.
+- Restrict raw hot-memory exclusion of `rule_meta:v1` preference facts in `assembleTurnContext` strictly to `draft_only` mode so `off` and `shadow` emit byte-identical turn context.
+- Cascade durable fact withdrawal from `retireRule` in `src/core/rules/correct.ts` to any linked scoped rule facts.
+- Support personal-brain local owner-private visibility ceiling and `entity_slug` forwarding in `preActionCheckAdapter`, failing closed for company brains and remote callers.
+
+- Narrow `scripts/ci-doc-deletion-guard.ts` to guard `CHANGELOG.md` moves, binary replacements, and large truncations while allowing routine `docs/**/*.md` and root Markdown pruning without a waiver label.
+- Path-scope `.github/workflows/readme-quickstart.yml` on pull requests to `README.md`, runtime sources, bundled assets, and quickstart CI scripts while keeping pushes to `master` and manual dispatch unconditional.
+- Add `paths-ignore` and a job-level same-repository guard to `.github/workflows/harness-check.yml` while retaining the in-step fork refusal as defense-in-depth.
+- Reduce `.github/workflows/eval-gates-pin.yml` from an every-3-hour schedule to once daily at 06:17 UTC.
+- Remove the no-op `dynamic-ci` job from `.github/workflows/scale-tier.yml` where `scale` was pinned to always run.
+
+### Fixed
+- Validate and refuse write-capable OAuth scopes (`403 WRITE_SCOPE_REFUSED`) before checking OAuth client configuration in `/admin/api/v1/connections/:id/oauth/start`.
+- Set `side_effects` to `"none"` on `409 GENERATION_CONFLICT` responses from `/admin/api/v1/connections/:id/secret` while keeping the error detail explicit that nothing changed and any prior secret stayed untouched.
+- Clear and restore ambient provider environment variables in `test/serve-http-connections-v1.test.ts` via `envForFile` so the end-to-end `buildServeHttpApp` test passes even when keys such as `EXA_API_KEY` are set in the runner environment.
+
+- Defer pre-extraction `facts-absorb` writer lock contention (`writer_lock_unavailable`) with bounded jittered backoff instead of incrementing `attempts_made` or parking jobs as `dead`, while preserving existing retry and refusal behavior for all other errors and passing deferrals cleanly through provider cooldown wrappers.
+- Surface long-waiting `delayed` `facts-absorb` jobs (>1 hour) in `gbrain doctor` so persistent writer lock stalls remain visible after 24-hour `ingest_log` retention.
+- Extend `gbrain facts retry-dead` with structured `--dry-run` inventory classification (100% reconciliation across 5 disjoint categories) and revision-checked, TOCTOU-guarded, idempotent `--apply` recovery for dead jobs previously stranded by pre-admission writer collisions.
+
+- **Hermes in-place compression deduplication and summary filtering** — Inspect `messages` dynamically for `message_uid` and `_compressed_summary` in `src/core/transcripts/hermes-snapshot.ts` and `src/core/transcripts/hermes.ts` while staying compatible with older stores that lack those columns, drop generated summaries without suppressing real turns that share a UID, and deduplicate UID-tagged carried dialogue and `clarify` tool rows after compaction-wrapper stripping and user-body normalization while preserving legitimate repeated messages and original chronological order.
+- **Rotated continuation session chains** — Inspect `sessions` dynamically for `parent_session_id`, order continuation chains topologically with cycle and dangling-parent guards, and deduplicate carried turns across parent and child sessions consistently on both full scans and targeted session loads.
+- **Monotonic archive reconciliation** — Record dropped carried-copy, wrapped-copy, generated-summary, and carried-`clarify` archive message IDs in `filteredMessageIds` so backfill re-runs rewrite previously archived Hermes days that retain kept turns without freezing later same-day turns while keeping the lost-history guard active for genuinely missing turns.
+
+- Clear `budget_reservations` and `budget_ledger` between tests and pin each fence-repair daily ledger test to a distinct past UTC date so wall-clock UTC dates never collide with fixed test dates.
+
+- Bind exact `YYYY-MM-DD` strings passed to `timestamptz` (and `timestamptz[]`) parameters in PGLite as UTC midnight (`YYYY-MM-DDT00:00:00.000Z`) across unnamed and prepared queries so bare ISO dates match PostgreSQL across all host timezones instead of shifting in non-UTC sessions (#12819).
+- Allow filesystem mount-root `lost+found` directories in `assertSafePgliteDir` while still refusing regular files or symlinks named `lost+found`, and inspect symlinked paths via `lstatSync` and `realpathSync` so dangling symlinks (with or without trailing slashes) fail closed with `invalid_path`.
+- Re-check PGLite directory safety, repair-failed markers (including legacy trailing-slash markers), and canonical locked-directory identity after `acquireLock` returns in `PGLiteEngine._connectInternal`, failing closed on leaf symlinks or ancestor-symlink swaps while preserving idempotent `connect()` and `reconnect()` behavior on symlinked ancestors.
+- Add three-timezone (`UTC`, `America/Los_Angeles`, `Asia/Tokyo`) dual-engine PGLite and PostgreSQL regression tests for bare-date `timestamptz` binding and zero-mock tests for `lost+found`, dangling symlinks, legacy repair markers, and lock-wait TOCTOU races.
+
+- **Prevent `memory/unattributed.md` drift when linking to a nonexistent entity slug** — Resolve and attach the source's canonical worktree at `remember` admission whenever the call retires a row on a file-backed holding page via implicit unlinked-copy linking or explicit `replaces`, so `memory/unattributed.md` is struck atomically on disk instead of committing database-only and wedging later unattributed saves with `file_database_drift` (#12876).
+- **Preserve `write_through` receipt and missing-entity notice semantics** — Keep `outcome.write_through` anchored to the remembered target page when only a companion holding file is written, so `write_through.skipped` stays `entity_page_missing` and the `entity_page_missing` notice is still emitted.
+- **Parity across `sync.write_through=off`, sandboxed subagents, and TOCTOU races** — Refuse linking a file-backed holding row under `sync.write_through=off` or a sandboxed subagent (matching `forget`), allow database-only holding pages to keep linking, and fail closed in `prepareFenceRowRetirement` and `publishMutation` if a file-backed companion page is updated without a bound worktree while preserving read-only mirrors, detached pages, and unbound database-only or connector pages.
+
+- Split `test/mount-init-safety-wave.serial.test.ts` into three balanced serial test files (`test/mount-init-safety-wave.serial.test.ts`, `test/mount-init-safety-wave-part2.serial.test.ts`, and `test/mount-init-safety-wave-part3.serial.test.ts`) sharing a common harness in `test/helpers/mount-init-safety-wave.ts`, preserving all 49 test cases and 565 assertions unchanged.
+- Updated `scripts/serial-files.tsv`, `test/postgres-unit-arms.txt`, `scripts/structural-suites.tsv`, and `.gitleaks.toml` so serial discovery, the live Postgres dual-engine arm, the structural test inventory, and the exact-value synthetic test-secret allowlist track all three split files accurately.
+
 ## [0.60.869.0] - 2026-12-20
 
 **Surface load errors with retry and prevent stale filter races in the admin Request Log and Dashboard.**
