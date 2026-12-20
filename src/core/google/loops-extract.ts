@@ -34,6 +34,8 @@ import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelId
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { retireLoopFact } from '../persistence/loop-fact-retirement.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
@@ -481,7 +483,7 @@ async function writePendingLoopLinks(
   }
 }
 
-async function commitThreadLoopRevision(
+export async function commitThreadLoopRevision(
   engine: BrainEngine,
   opts: {
     sourceId: string;
@@ -493,10 +495,12 @@ async function commitThreadLoopRevision(
     priorLoops: readonly ExistingThreadLoop[];
     pendingUpserts: readonly PendingLoopUpsert[];
   },
-): Promise<{ staleRevision: boolean; loopIds: number[] }> {
+): Promise<{ staleRevision: boolean; loopIds: number[]; retireFailed: number[] }> {
   const snapshotMs = Date.parse(opts.messageDate);
   let staleRevision = false;
   const loopIds: number[] = [];
+  const closedIds: number[] = [];
+  const retireFailed: number[] = [];
   await engine.transaction(async (tx) => {
     // Hold FOR SHARE on the live page revision through the entire commit so no
     // concurrent page revision can commit between our revision check and our
@@ -533,11 +537,33 @@ async function commitThreadLoopRevision(
         const liveMs = toEpochMs(live.last_activity_at);
         if ((Number.isFinite(priorMs) || Number.isFinite(liveMs)) && liveMs !== priorMs) continue;
         if (Number.isFinite(snapshotMs) && Number.isFinite(liveMs) && liveMs > snapshotMs) continue;
-        await closeOpenLoop(tx, opts.sourceId, prior.id, 'dropped', 'superseded');
+        if (await closeOpenLoop(tx, opts.sourceId, prior.id, 'dropped', 'superseded')) closedIds.push(prior.id);
       }
     }
   });
-  return { staleRevision, loopIds };
+  // #12895: a closed commitment loop retires its fact (same coordinated
+  // publication as loops_close). It publishes through the coordinator, so it
+  // runs after the revision-locked transaction commits; a refusal leaves the
+  // closed loop for `repair loop-facts`, as with loops_close.
+  // The closures are already committed, so a job retry cannot see these ids
+  // again: retry transient failures here, keep going for the remaining ids, and
+  // leave any residue to `repair loop-facts` / doctor `loop_facts_drift`.
+  for (const id of closedIds) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await retireLoopFact({ engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: opts.sourceId,
+          logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext, id);
+        break;
+      } catch (error) {
+        const transient = transientInterruption(error) || transientDatabaseFailure(error);
+        if (!transient || attempt === 2) {
+          retireFailed.push(id);
+          break;
+        }
+      }
+    }
+  }
+  return { staleRevision, loopIds, retireFailed };
 }
 
 export async function runLoopsExtract(
@@ -804,7 +830,7 @@ export async function runLoopsExtract(
   // one revision-locked transaction (FOR SHARE on pages.knowledge_revision +
   // FOR UPDATE on thread open_loops).
   rethrowIfAborted(signal, 'loops_extract aborted');
-  const { staleRevision, loopIds } = await commitThreadLoopRevision(engine, {
+  const { staleRevision, loopIds, retireFailed } = await commitThreadLoopRevision(engine, {
     sourceId: payload.sourceId,
     slug: payload.slug,
     threadId,
@@ -825,5 +851,7 @@ export async function runLoopsExtract(
     commitments: extraction.commitments.length,
     decisions: extraction.decisions_pending.length,
     loop_ids: loopIds,
+    // Surface unretired facts so the operator need not find them via drift.
+    ...(retireFailed.length > 0 ? { reason: `loop_fact_retire_failed:${retireFailed.join(',')}` } : {}),
   };
 }
