@@ -2920,6 +2920,38 @@ for (const kind of testBackends()) {
         }),
         { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
       );
+
+      // Case Q: deny(*) with allow(email.send_email) and unrelated deny(slack) still permits email.send_email
+      const q = nextIds();
+      await seedSource(q.sourceId);
+      const qOwner: ContinuityCallerContext = { remote: false, ownerId: q.ownerId, sourceId: q.sourceId };
+      const qWorker: ContinuityCallerContext = { remote: true, ownerId: q.ownerId, sourceId: q.sourceId, allowedSources: [q.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: q.sourceId,
+        claim: 'Deny all except email.send_email; explicitly deny slack',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+        exceptions: [
+          { id: 'allow-email-send', action_classes: ['email.send_email'], disposition: 'allow' },
+          { id: 'deny-slack', action_classes: ['slack'], disposition: 'deny' },
+        ],
+        provenance: 'test:unrelated-blocking-exc',
+      });
+      const taskQ = await createTask(engine, qOwner, {
+        source_id: q.sourceId,
+        title: 'Unrelated blocking exception does not poison allowed email.send_email',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const propQ = await proposeAction(engine, qWorker, {
+        task_id: taskQ.task.task_id,
+        op_id: `op_allow_email_despite_slack_${q.ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Permitted by allow-email-send' },
+      });
+      expect(propQ.intent.state).toBe('proposed');
     });
   });
 }

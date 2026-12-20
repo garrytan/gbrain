@@ -508,13 +508,9 @@ export async function evaluateContinuityPolicyInTx(
             signalRaws,
           );
           const baseDisp = (matchedRule.disposition || '').trim().toLowerCase();
-          const hasBlockingException = (matchedRule.exceptions ?? []).some((e) =>
-            BLOCKING_RULE_DISPOSITIONS.has((e.disposition || '').trim().toLowerCase()),
-          );
           if (
             resolved.matchedException &&
             BLOCKING_RULE_DISPOSITIONS.has(baseDisp) &&
-            !hasBlockingException &&
             !BLOCKING_RULE_DISPOSITIONS.has(resolved.disp)
           ) {
             return true;
