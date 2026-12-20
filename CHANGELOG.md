@@ -10,6 +10,36 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.873.0] - 2026-12-20
+
+**Add migration v358 expanding `page_extraction_state` for durable derived-state coverage and protecting uncovered write-receipt authority snapshots from compaction.**
+
+**Wire fail-closed delegated PGLite IPC live episode capture with owner grant-ceiling enforcement, per-task async-context isolation, and post-COMMIT policy reconciliation.**
+
+**Add `draft_only` pre-tool send narrowing in `gbrain hook pre-tool` for scoped owner corrections.**
+
+**Refuse unexpected extra positional arguments across CLI operations and recall so unquoted multi-word inputs fail closed with exit 2 instead of silently truncating writes or narrowing lookups.**
+
+<!-- behavior-change: cli_extra_positional_args_fail_closed -->
+
+### Added
+- Migration `v358` expands `page_extraction_state` for durable coverage tracking across facts, embeddings, search indexes, links, and summaries, seeds idle inline `facts_backstop` rows via cryptographic UTF-8 SHA-256 content matching, switches `setExtractionReceipt(null)` to non-destructive column clearing, and aligns write-receipt compaction guards across all five compaction, housekeeping, and repair surfaces.
+
+- Wire fail-closed live episode capture into delegated local PGLite IPC (`src/core/persistence/provider.ts`) restricted strictly to unrestricted owner-ceiling `local_cli` grants (`sourceIds: ['*']`, unrestricted operations and slug prefixes, `read`+`write` scopes, non-remote, live config verification).
+- Isolate every queued background episode hook task from caller `AsyncLocalStorage` contexts (caller visibility, remote-caller flag, verified local writer registration, delegated agent marker, request config snapshot, abort signal, and read deadline).
+
+- Narrow mapped send tool calls in `gbrain hook pre-tool` when `memory_moment.correction_mode` is `draft_only` across Claude Code, Codex (with one-time `gbrain policy approve <action_id>`), and OpenClaw via canonical `classifySessionOwnerScope` delegation, with zero-rule silent no-op and fail-closed refusal guarantees.
+- Reserve `facts.scoped_withdrawn_ids` from plain config writes, validate `memory_moment.correction_mode` values, and require an interactive owner terminal to change `memory_moment.correction_mode` while `policy.enforcement` is `enforced`.
+
+### Fixed
+- Make personal-default retention policy reconciliation (`reconcilePersonalDefaultPolicyRetention`) strictly post-COMMIT under cross-process lock with SHA-256 tamper verification and automatic crash self-healing if a process exits between DB `COMMIT` and policy file swap.
+- Release dropped turn dedup keys on `drainPersonalEpisodeHooks(..., 'disconnect')` timeouts and validate per-turn UTC timestamps in `recordLiveArchiveVoiceEpisodes` so a single out-of-range timestamp cannot drop valid voice turns in the same batch.
+
+- Rejected unexpected extra positional tokens in `parseOpArgs` across all shared CLI operations, aliases, `gbrain episodes query`, `gbrain put --file`, `gbrain edit`, and the warm CLI socket with `invalid_params` (exit 2) and an Agent Operator v1 `--json` envelope before any database write or socket exchange.
+- Rejected unquoted extra positional words in `gbrain recall` (`src/commands/recall.ts`) with the same `invalid_params` exit-2 contract instead of silently dropping trailing words.
+- Stripped the leading `list` subcommand for `gbrain skills list` in `routeCommand` so `gbrain skills list` and `gbrain skills list --json` continue working while `gbrain skills list <extra>` fails closed.
+- Tailored positional error guidance to direct callers to flags on zero-positional commands and quoting on positional commands, and updated `episode_query` CLI usage labels to print `gbrain episodes query`.
+
 ## [0.60.872.0] - 2026-12-20
 
 <!-- public-surface: no-behavior-change: strictly additive Phase A continuity MCP tools (task_context, action_propose) with no changes to existing commands, flags, tools, or exit codes -->
