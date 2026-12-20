@@ -359,6 +359,23 @@ export async function evaluateDraftOnlySendNarrow(
       const hit = pickStrictestMatchingRule(resolved.wire.items, sendContext.text, Boolean(req.session_scope?.project_id?.trim()));
       if (hit) {
         const isDeny = hit.disposition === 'deny';
+        if (
+          !isDeny &&
+          (req.truncated === true || sendContext.clipped) &&
+          resolved.wire.items.some((r) => isSendApplicableRule(r) && r.disposition === 'deny')
+        ) {
+          return {
+            narrowed: true,
+            decision: 'ask',
+            code: 'policy_ask',
+            fact_id: null,
+            disposition: 'truncated_input_fail_closed',
+            source_citation: null,
+            reason: 'send tool input was truncated while active owner deny send corrections exist; refusing silent send',
+            side_effects: 'none',
+            docs: DRAFT_ONLY_DOCS_ANCHOR,
+          };
+        }
         const decision = isDeny ? ('deny' as const) : ('ask' as const);
         const code = isDeny ? ('policy_denied' as const) : ('policy_ask' as const);
         const citation = hit.provenance_display;

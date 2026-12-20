@@ -4,6 +4,7 @@
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
 import { brainShared } from '../access/serves.ts';
+import { withReservedConfigWrite } from '../config-snapshot.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
 import { classifyBrainAudience } from './writeback-audience.ts';
@@ -971,7 +972,10 @@ async function recordScopedWithdrawnIdUnlocked(
   const existing = Array.isArray(map[sourceId]) ? map[sourceId]! : [];
   if (existing.includes(factId)) return false;
   map[sourceId] = [...existing, factId];
-  await engine.setConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY, JSON.stringify(map));
+  await withReservedConfigWrite(
+    () => engine.setConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY, JSON.stringify(map)),
+    [SCOPED_WITHDRAWN_IDS_CONFIG_KEY],
+  );
   return true;
 }
 
@@ -1192,6 +1196,37 @@ async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyC
   }
 }
 
+async function preCheckAndScanRules(
+  engine: BrainEngine,
+  sourceId: string,
+  signal: AbortSignal | undefined,
+): Promise<{ kind: 'short_circuit'; diagnostic: ResolveOwnerDirectRulesResult['internal_diagnostic'] } | { kind: 'proceed'; rows: FactRow[]; truncated: boolean }> {
+  try {
+    const [explicitServes, derivedServes, declaredAudience] = await Promise.all([
+      engine.getConfig(SERVES_KEY), engine.getConfig(SERVES_DERIVED_KEY), engine.getConfig('brain.audience'),
+    ]);
+    const servesPolicy = servesPolicyFrom({ [SERVES_KEY]: explicitServes ?? undefined, [SERVES_DERIVED_KEY]: derivedServes ?? undefined });
+    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+    if (servesPolicy.several || (audNorm !== '' && audNorm !== 'personal')) {
+      return { kind: 'short_circuit', diagnostic: 'non_personal_brain_private_ceiling_blocked' };
+    }
+  } catch (err) { // silent-read-ok: fail closed when shared-declaration read errors
+    rethrowCapabilityRefusal(err);
+    return { kind: 'short_circuit', diagnostic: 'personal_tenancy_lookup_failed' };
+  }
+  try {
+    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal });
+    if (scan.aborted || signal?.aborted) return { kind: 'short_circuit', diagnostic: 'aborted' };
+    if (!scan.truncated && !scan.rows.some((r) => !r.expired_at && parseRuleContext(r.context) !== null)) {
+      return { kind: 'short_circuit', diagnostic: 'no_active_scoped_rules' };
+    }
+    return { kind: 'proceed', rows: scan.rows, truncated: scan.truncated };
+  } catch (err) { // silent-read-ok: fail closed when preference scan fails
+    rethrowCapabilityRefusal(err);
+    return { kind: 'short_circuit', diagnostic: 'scan_failed' };
+  }
+}
+
 export async function resolveOwnerDirectRules(
   engine: BrainEngine,
   input: ResolveOwnerDirectRulesInput,
@@ -1214,31 +1249,11 @@ export async function resolveOwnerDirectRules(
   const sourceId = input.source_id ?? 'default';
   let preScanned: { rows: FactRow[]; truncated: boolean } | null = null;
   if (input.skip_tenancy_when_no_rules === true) {
-    try {
-      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal });
-      if (scan.aborted || input.signal?.aborted) {
-        return {
-          wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-          internal_diagnostic: 'aborted',
-          active_rule_count: 0,
-        };
-      }
-      if (scan.rows.length === 0 && !scan.truncated) {
-        return {
-          wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-          internal_diagnostic: 'no_active_scoped_rules',
-          active_rule_count: 0,
-        };
-      }
-      preScanned = { rows: scan.rows, truncated: scan.truncated };
-    } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
-      rethrowCapabilityRefusal(err);
-      return {
-        wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-        internal_diagnostic: 'scan_failed',
-        active_rule_count: 0,
-      };
+    const pre = await preCheckAndScanRules(engine, sourceId, input.signal);
+    if (pre.kind === 'short_circuit') {
+      return { wire: CONSTANT_SILENT_WIRE_ENVELOPE, internal_diagnostic: pre.diagnostic, active_rule_count: 0 };
     }
+    preScanned = { rows: pre.rows, truncated: pre.truncated };
   }
 
   const tenancyErr = await verifyPersonalBrainTenancy(engine);

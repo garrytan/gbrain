@@ -189,15 +189,15 @@ or finish a stopped one with `correct {"receipt_id": ..., "resume": true}`.
 Scoped owner corrections (`rule_meta:v1`, inspectable locally with `gbrain correct explain`) are controlled by a
 single configuration enum, `memory_moment.correction_mode`, with three modes:
 
-- `draft_only` (default for eligible personal brains): works out of the box on both fresh and upgraded personal
-  installs once you save a scoped correction (silent no-op when no scoped corrections exist; non-personal or shared
-  brains and group or unverified rooms fail closed silently). Suppresses raw `rule_meta:v1` preference noise from
-  hot memory, `context_pack`, and `delta`, and when `policy.enforcement` is `enforced`, monotonically narrows
-  mapped `send` tool calls in `gbrain hook pre-tool` so outbound sends ask or deny before execution
-  (`side_effects: none`) with human-readable provenance (`<date> · <provenance> · fact #<id> · "<excerpt>"`).
+- `draft_only` (opt-in via `gbrain config set memory_moment.correction_mode draft_only`): for eligible personal
+  brains once you save a scoped correction (silent no-op when no active scoped corrections exist; non-personal or
+  shared brains and group or unverified rooms fail closed silently). Suppresses raw `rule_meta:v1` preference noise
+  from hot memory, `context_pack`, and `delta`, and when `policy.enforcement` is `enforced` and live `gbrain serve`
+  answers the hook, monotonically narrows mapped `send` tool calls in `gbrain hook pre-tool` so outbound sends ask or
+  deny before execution (`side_effects: none`) with human-readable provenance (`<date> · <provenance> · fact #<id> · "<excerpt>"`).
 - `shadow`: local zero-mutation observation writing allowlisted zero-PII `correction_shadow` counters to
   `correction-shadow.jsonl`. Inspect active rules and shadow counters locally with `gbrain correct explain`.
-- `off`: explicit opt-out with zero scoped-correction observation, suppression, citation, or send narrowing.
+- `off` (default): zero scoped-correction observation, suppression, citation, or send narrowing.
 
 Rollback:
 
@@ -216,7 +216,7 @@ It requires `policy.enforcement` set to `enforced` (`gbrain policy enforce enfor
 
 | Harness | Pre-tool enforcement | Shared-room privacy | Recovery when blocked |
 |---|---|---|---|
-| **Claude Code** | `PreToolUse` -> `gbrain hook pre-tool --harness claude-code` (`ask` / `deny`, fail-closed) | Host `session_scope` gates private citations | Show draft and confirm in session |
+| **Claude Code** | `PreToolUse` -> `gbrain hook pre-tool --harness claude-code` via live `gbrain serve` (`ask` / `deny`, fail-closed; offline `served.json` fallback uses base policy) | Host `session_scope` gates private citations | Show draft and confirm in session |
 | **Codex** | `PreToolUse` -> `gbrain hook pre-tool --harness codex` (every `ask` is hard `deny`, `side_effects: none`) | Host `session_scope` gates private citations | Owner runs `gbrain policy approve <action_id>` and retries once |
 | **OpenClaw** | `before_tool_call` runs `policyGuard` before `openclaw-send-guard` (`owner-direct`) | Shared groups, channels, relays, unverified DMs, and missing `session_key` skip private rule evaluation and citation | Approve card or update correction in owner terminal |
 | **Raw / standalone MCP** | Out of scope for third-party send tools (no host `PreToolUse` hook) | N/A | Use a hooked harness (`claude-code`, `codex`, or `openclaw`) for hard send blocking |

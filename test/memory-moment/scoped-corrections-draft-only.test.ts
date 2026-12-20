@@ -12,6 +12,8 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:f
 import { createServer } from 'node:net';
 import { ipcSecretPathForConfig, requestPolicyHook, resolveSocketPathForConfig } from '../../src/core/context/resolve-ipc.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
+import { enforcePolicyProtectedConfigKeys, runReservedConfigKey } from '../../src/commands/config/reserved-keys.ts';
+import { _resetCliExitVerdictForTests } from '../../src/core/cli-force-exit.ts';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -389,11 +391,12 @@ for (const backend of testBackends()) {
       }
     }, 60_000);
 
-    test('eligible personal brains default ON (draft_only) on fresh and upgraded installs while honoring opt-outs and non-personal/shared-room silence', async () => {
+    test('default off stays silent until draft_only opt-in, invalid config fails closed in strict mode, and non-personal/shared brains stay silent', async () => {
       await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
       const sendInput = { to: 'investors@example.com', subject: 'Quarterly investor letter', body: 'Sending Q4 letter' };
 
-      expect(await getCorrectionMode(engine, { env: {} })).toBe('draft_only');
+      expect(await getCorrectionMode(engine, { env: {} })).toBe('off');
+      expect(await getCorrectionModeStrict(engine, { env: { [CORRECTION_MODE_ENV]: 'draft-only' } })).toEqual({ ok: false, reason: 'config_invalid' });
 
       const emptySend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
       expect(emptySend.decision).toBe('none');
@@ -428,6 +431,19 @@ for (const backend of testBackends()) {
       expect(cap.status).toBe('created');
 
       try {
+        // Unset default ('off') stays silent even when a scoped rule exists
+        const unsetSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
+        expect(unsetSend.decision).toBe('none');
+
+        // Typo config value fails closed in strict mode instead of silently disabling send narrowing
+        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft-only');
+        const typoSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
+        expect(typoSend.decision).toBe('ask');
+        expect(typoSend.code).toBe('policy_ask');
+        expect(typoSend.side_effects).toBe('none');
+
+        // Explicit draft_only opt-in narrows matching sends on personal brains
+        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
         const defaultSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
         expect(defaultSend.decision).toBe('ask');
         expect(defaultSend.side_effects).toBe('none');
@@ -736,7 +752,7 @@ for (const backend of testBackends()) {
 
     test('default-ON production regressions: ruleMetaOnly fast-path, >12 rules, cap_exceeded Codex approval, blanket stopwords, full 64KB scanning, depth clipping, zero-rule tenancy skip, and engine_capability_missing', async () => {
       const cleanupIds: Array<{ source_id: string; fact_id: number }> = [];
-      await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+      await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
       try {
         // 1. High-cardinality plain preference facts with ZERO scoped rules stay silent no-op via ruleMetaOnly=true (1 SQL page)
         const zeroRuleSrc = 'zero-rule-many-prefs';
@@ -1217,9 +1233,58 @@ for (const backend of testBackends()) {
           rmSync(tmpServeHome, { recursive: true, force: true });
         }
 
-        // 12. Zero-rule brain skips tenancy entirely (0 executeRaw tenancy queries) even on Rust/pre-OAuth engines with unset brain.audience
+        // 11c. Clipped <64KB payload with blanket draft_only matching visible prefix AND hidden deny rule past depth 12
+        // MUST return truncated_input_fail_closed (refusing Codex approval minting) instead of downgrading to approvable draft_only
+        const mixedClipSrc = 'mixed-clip-deny-src';
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [mixedClipSrc]);
+        const mixedBlanket = await captureScopedCorrection(engine, {
+          source_id: mixedClipSrc,
+          claim: 'Never auto-send outbound emails without owner review',
+          disposition: 'draft_only',
+          audience_scope: 'owner_direct',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(mixedBlanket.status).toBe('created');
+        cleanupIds.push({ source_id: mixedClipSrc, fact_id: mixedBlanket.fact_id! });
+        const mixedDeny = await captureScopedCorrection(engine, {
+          source_id: mixedClipSrc,
+          claim: 'Never send to Acme',
+          disposition: 'deny',
+          audience_scope: 'owner_direct',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(mixedDeny.status).toBe('created');
+        cleanupIds.push({ source_id: mixedClipSrc, fact_id: mixedDeny.fact_id! });
+        const clippedHiddenDeny = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('codex', 'mcp__gmail__send_email', { to: 'team@example.com', subject: 'Notes', meta: deepPayload }, { session: 'codex-hidden-deny' }),
+          new Date(),
+          mixedClipSrc,
+        );
+        expect(clippedHiddenDeny.decision).toBe('ask');
+        expect(clippedHiddenDeny.action_id).toBeUndefined();
+        expect(clippedHiddenDeny.side_effects).toBe('none');
+        expect(clippedHiddenDeny.reason).not.toContain('gbrain policy approve');
+
+        // 12. Zero-rule Rust-like engine rejecting ruleMetaOnly (falling back to 150 plain preference rows),
+        // retired-only rule brains, and explicitly shared brains skip tenancy/facts cleanly with 0 degraded blocks
         let tenancyExecCalls = 0;
         const zeroRuleEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+          listFactsSince: async (...args: Parameters<BrainEngine['listFactsSince']>) => {
+            if ((args[2] as { ruleMetaOnly?: boolean } | undefined)?.ruleMetaOnly === true) {
+              const err = new Error('ruleMetaOnly unsupported on RustEngine') as Error & { code?: string };
+              err.code = 'engine_capability_missing';
+              throw err;
+            }
+            return origListFacts(...args);
+          },
           executeRaw: async (sql: string, params?: unknown[]) => {
             if (sql.includes('mcp_request_log') || sql.includes('brain_config')) {
               tenancyExecCalls += 1;
@@ -1235,21 +1300,83 @@ for (const backend of testBackends()) {
             throw err;
           },
         }) as BrainEngine;
+        const retiredOnlySrc = 'retired-only-rule-src';
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [retiredOnlySrc]);
+        const retiredCap = await captureScopedCorrection(engine, {
+          source_id: retiredOnlySrc,
+          claim: 'Retired send rule for Acme',
+          disposition: 'deny',
+          audience_scope: 'owner_direct',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(retiredCap.status).toBe('created');
+        await withdrawScopedCorrection(engine, { source_id: retiredOnlySrc, fact_id: retiredCap.fact_id!, remote: false });
+
         const savedAud = await engine.getConfig('brain.audience');
         await engine.unsetConfig('brain.audience');
         try {
           const zeroRuleRustRes = await policyHookOnServe(
             zeroRuleEngine,
             null,
-            mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'bob@example.com', subject: 'Hello', body: 'Hi' }),
+            mkPreReq('codex', 'mcp__gmail__send_email', { to: 'bob@example.com', subject: 'Hello', body: 'Hi' }),
             new Date(),
             zeroRuleSrc,
           );
           expect(zeroRuleRustRes.decision).toBe('none');
           expect(tenancyExecCalls).toBe(0);
+
+          const retiredOnlyRes = await policyHookOnServe(
+            zeroRuleEngine,
+            null,
+            mkPreReq('codex', 'mcp__gmail__send_email', { to: 'acme-lead@example.com', subject: 'Hello', body: 'Hi' }),
+            new Date(),
+            retiredOnlySrc,
+          );
+          expect(retiredOnlyRes.decision).toBe('none');
+          expect(tenancyExecCalls).toBe(0);
+
+          // Explicitly shared brain short-circuits before any facts scan
+          await engine.setConfig('brain.audience', 'shared');
+          let sharedScanCalls = 0;
+          const sharedSpyEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+            listFactsSince: async (...args: Parameters<BrainEngine['listFactsSince']>) => {
+              sharedScanCalls += 1;
+              return origListFacts(...args);
+            },
+          }) as BrainEngine;
+          const sharedFastExit = await policyHookOnServe(
+            sharedSpyEngine,
+            null,
+            mkPreReq('codex', 'mcp__gmail__send_email', { to: 'acme-lead@example.com', subject: 'Hello', body: 'Hi' }),
+            new Date(),
+            singleTargetSrc,
+          );
+          expect(sharedFastExit.decision).toBe('none');
+          expect(sharedScanCalls).toBe(0);
         } finally {
           if (savedAud !== null) await engine.setConfig('brain.audience', savedAud);
+          else await engine.unsetConfig('brain.audience');
         }
+
+        // 12b. Owner-terminal L1/F1 authority guard prevents governed agent shell from disarming draft_only enforcement
+        await expect(engine.setConfig('facts.scoped_withdrawn_ids', '{"default":[1]}')).rejects.toThrow(/reserved/i);
+        expect(await runReservedConfigKey(['set', 'facts.scoped_withdrawn_ids', '{}'])).toBe(true);
+        expect(await runReservedConfigKey(['unset', '--pattern', 'facts.'])).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'draft-only'], OWNER_PROBE)).toBe(true);
+        // Enforced brain: agent marker or non-TTY cannot disarm correction_mode or brain.audience, while owner TTY can
+        const agentProbe: TerminalProbe = { env: { CLAUDECODE: '1' }, stdinIsTTY: true, stderrIsTTY: true };
+        const nonTtyProbe: TerminalProbe = { env: {}, stdinIsTTY: false, stderrIsTTY: false };
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'off'], agentProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', CORRECTION_MODE_CONFIG_KEY], nonTtyProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'brain.audience', 'shared'], agentProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', '--pattern', 'brain.'], nonTtyProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'off'], OWNER_PROBE)).toBe(false);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'brain.audience', 'shared'], OWNER_PROBE)).toBe(false);
+        _resetCliExitVerdictForTests();
+        process.exitCode = 0;
 
         // 13. Active scoped rule + engine_capability_missing from readRowTrustRows/getConfig returns structured fail-closed ask in BOTH policyHookOnServe and previewPreTool (never throws)
         const capMissingEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {

@@ -765,7 +765,9 @@ export function printUsage(): void {
 
 export async function runConfig(engine: BrainEngine, args: string[]) {
   if (subcommandHelpRequested(args, ROUTERS.config)) { printUsage(); return; }
-  if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return;
+  const reservedKeysMod = await import('./config/reserved-keys.ts');
+  if (await reservedKeysMod.runReservedConfigKey(args)) return;
+  if (await reservedKeysMod.enforcePolicyProtectedConfigKeys(engine, args)) return;
   if (await (await import('./config/noise-scrubber.ts')).handleNoiseScrubberConfigCli(engine, args, hostBrainSelected)) return;
   const action = args[0] as (typeof CONFIG_SUBCOMMANDS)[number] | undefined;
 
