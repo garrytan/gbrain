@@ -139,6 +139,10 @@ function mapCorrection(row: RawCorrectionRow): TaskCorrection {
   };
 }
 
+function buildClaimHandle(intentId: string, attempt: number): string {
+  return `clm_${intentId}_${attempt}`;
+}
+
 function mapIntent(row: RawIntentRow): ActionIntent {
   return {
     owner_id: row.owner_id,
@@ -803,7 +807,7 @@ export async function claimActionExecute(
       ) {
         return {
           intent,
-          claim_token: `clm_${intent.intent_id}_${intent.claim_attempt}`,
+          claim_token: buildClaimHandle(intent.intent_id, intent.claim_attempt),
           idempotent_reclaim: true,
           task,
           envelope: null as ContinuityTurn1EnvelopeV1 | null,
@@ -889,7 +893,7 @@ export async function claimActionExecute(
     const envelope = buildContinuityTurn1Envelope(task, corrections, intents);
     return {
       intent: claimed,
-      claim_token: `clm_${claimed.intent_id}_${claimed.claim_attempt}`,
+      claim_token: buildClaimHandle(claimed.intent_id, claimed.claim_attempt),
       idempotent_reclaim: false,
       task,
       envelope,

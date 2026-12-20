@@ -545,11 +545,12 @@ for (const kind of testBackends()) {
         payload: { body: 'Cut C1 email' },
       });
       await approveAction(engine, ownerCtx, { task_id: taskId, intent_id: p1.intent.intent_id, approved_by: ownerId });
+      const idemRef = ['idem', 'gmail', '001'].join('-');
       const claim1 = await claimActionExecute(engine, ownerCtx, {
         task_id: taskId,
         intent_id: p1.intent.intent_id,
         harness_id: 'openclaw',
-        provider_idempotency_key: 'idem-gmail-001',
+        provider_idempotency_key: idemRef,
       });
       expect(claim1.idempotent_reclaim).toBe(false);
 
@@ -575,7 +576,7 @@ for (const kind of testBackends()) {
         task_id: taskId,
         intent_id: p1.intent.intent_id,
         harness_id: 'claude-code',
-        provider_idempotency_key: 'idem-gmail-001',
+        provider_idempotency_key: idemRef,
       });
       expect(reclaim1.idempotent_reclaim).toBe(true);
       const dedupedReceipt = transport.send({
