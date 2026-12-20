@@ -1,3 +1,7 @@
+import { spawnSync } from 'child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { describe, expect, test } from 'bun:test';
 import { applyThinClientSourceScope, findUnknownOpFlag, parseOpArgs } from '../src/cli/main.ts';
 import { operations, operationsByName } from '../src/core/operations.ts';
@@ -162,3 +166,93 @@ describe('missing and empty op flag values fail closed across parseOpArgs', () =
   });
 });
 
+
+// An op command given more words than its declared positional slots used to
+// drop the extra words and exit 0: `gbrain remember My wife is called Alice`
+// stored the fact "My", `whois Alice Example` looked up "Alice", `search body
+// zebra` searched "body" and `tag notes/a t1 t2` added only t1. Over MCP the
+// whole string arrives, so CLI and MCP disagreed. An extra word is now refused
+// before the op runs, as `gbrain forget` already does for extra ids (#9738).
+describe('an extra positional word is refused, not dropped', () => {
+  const byCli = (name: string) => {
+    const op = operations.find(o => (o.cliHints?.name ?? o.name) === name);
+    if (!op) throw new Error(`no op for ${name}`);
+    return op;
+  };
+  const refusal = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (err) {
+      return err as { code?: string; message?: string; suggestion?: string };
+    }
+    throw new Error('expected parseOpArgs to throw');
+  };
+
+  test('remember with an unquoted sentence names the first extra word and the fix', () => {
+    const err = refusal(() => parseOpArgs(byCli('remember'), ['My', 'wife', 'is', 'called', 'Alice', '--content-origin', 'user_said']));
+    expect(err.code).toBe('invalid_params');
+    expect(err.message).toBe("unexpected extra argument 'wife': gbrain remember takes 1 positional argument (<fact>); nothing ran.");
+    expect(err.suggestion).toBe('Quote an argument that contains spaces, e.g. gbrain remember "<fact>" (see `gbrain remember --help`).');
+  });
+
+  test.each([
+    ['whois', ['Alice', 'Example']],
+    ['search', ['body', 'zebra']],
+    ['query', ['what', 'is', 'acme-example']],
+    ['tag', ['notes/a', 't1', 't2']],
+    ['put', ['notes/a', 'notes/b']],
+  ])('%s with one word too many is refused', (name, argv) => {
+    expect(() => parseOpArgs(byCli(name), argv)).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+  });
+
+  test('the message lists every declared slot', () => {
+    expect(refusal(() => parseOpArgs(byCli('tag'), ['notes/a', 't1', 't2'])).message)
+      .toBe("unexpected extra argument 't2': gbrain tag takes 2 positional arguments (<slug> <tag>); nothing ran.");
+  });
+
+  test('a command with no positional slot says so', () => {
+    const op = operations.find(o => !o.cliHints?.positional?.length && Object.keys(o.params).length > 0)!;
+    const name = op.cliHints?.name ?? op.name;
+    expect(refusal(() => parseOpArgs(op, ['stray'])).message)
+      .toBe(`unexpected extra argument 'stray': gbrain ${name} takes no positional arguments; nothing ran.`);
+  });
+
+  test('a word after a bare -- is still positional, so an extra one is refused', () => {
+    expect(() => parseOpArgs(byCli('remember'), ['first', '--', 'second'])).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+  });
+
+  test('the extra word is quoted as inert one-line text, cut when long', () => {
+    const err = refusal(() => parseOpArgs(byCli('whois'), ['Alice', `line1\nline2 ${'x'.repeat(80)}`]));
+    expect(err.message).not.toContain('\n');
+    expect(err.message).toStartWith("unexpected extra argument 'line1 line2 xxx");
+    expect(err.message).toContain("…': gbrain whois takes 1 positional argument");
+  });
+
+  test('the nominal forms are unchanged', () => {
+    expect(parseOpArgs(byCli('remember'), ['My wife is called Alice', '--content-origin', 'user_said']))
+      .toEqual({ fact: 'My wife is called Alice', content_origin: 'user_said' });
+    expect(parseOpArgs(byCli('tag'), ['notes/a', 't1'])).toEqual({ slug: 'notes/a', tag: 't1' });
+    expect(parseOpArgs(byCli('search'), ['--limit', '3', 'body zebra'])).toEqual({ query: 'body zebra', limit: 3 });
+    expect(parseOpArgs(byCli('put'), ['notes/a', '--content'])).toEqual({ slug: 'notes/a' });
+    expect(parseOpArgs(byCli('remember'), ['--', '--looks-like-a-flag'])).toEqual({ fact: '--looks-like-a-flag' });
+  });
+});
+
+describe('extra positional words, subprocess: the real command stops before writing', () => {
+  test('gbrain remember with an unquoted sentence exits 2 and creates nothing', () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-extra-positional-'));
+    try {
+      const r = spawnSync('bun', ['src/cli.ts', 'remember', 'My', 'wife', 'is', 'called', 'Alice', '--content-origin', 'user_said'], {
+        encoding: 'utf-8',
+        timeout: 60_000,
+        env: { ...process.env, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1', DATABASE_URL: '', GBRAIN_DATABASE_URL: '' },
+      });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("unexpected extra argument 'wife': gbrain remember takes 1 positional argument (<fact>); nothing ran.");
+      expect(r.stdout).not.toContain('inserted');
+      expect(readdirSync(home)).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

@@ -58,6 +58,23 @@ export function missingOpFlagValue(op: OperationMeta, key: string, flag: string)
   return usageError(`${flag} requires a value.`, `Pass a value after ${flag} (see \`gbrain ${op.cliHints?.name ?? op.name} --help\`).`);
 }
 
+/**
+ * The positional slot for the next bare word. A word past the declared slots
+ * used to be dropped with exit 0 (`remember My wife is called Alice` stored
+ * "My"; over MCP the whole text arrives), so it is refused before the op runs,
+ * as `gbrain forget` refuses extra ids (#9738).
+ */
+export function opPositionalSlot(op: OperationMeta, positional: readonly string[], index: number, raw: string): string {
+  if (index < positional.length) return positional[index]!;
+  const name = op.cliHints?.name ?? op.name;
+  const slots = positional.map(p => `<${p}>`).join(' ');
+  const takes = positional.length === 0 ? 'takes no positional arguments'
+    : `takes ${positional.length} positional argument${positional.length === 1 ? '' : 's'} (${slots})`;
+  const example = positional.length ? `, e.g. gbrain ${name} ${positional.map(p => `"<${p}>"`).join(' ')}` : '';
+  throw usageError(`unexpected extra argument '${inertText(raw, 40)}': gbrain ${name} ${takes}; nothing ran.`,
+    `Quote an argument that contains spaces${example} (see \`gbrain ${name} --help\`).`);
+}
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
   if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
     throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);

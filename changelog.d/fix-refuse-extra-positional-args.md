@@ -1,0 +1,4 @@
+**CLI commands now stop with exit code 2 when given more words than they take, instead of keeping the first word and dropping the rest.**
+
+### Fixed
+- An operation command given unquoted words past its declared arguments used to keep the first word and drop the rest with exit 0: `gbrain remember My wife is called Alice` stored the fact "My", `gbrain whois Alice Example` looked up "Alice", `gbrain search body zebra` searched "body" and `gbrain tag notes/a t1 t2` added only `t1`. Over MCP the whole text arrives, so the CLI and MCP disagreed. The command now stops before it runs with `invalid_params` (exit 2), naming the extra word and the arguments it takes, and says to quote text that contains spaces. Quoted arguments, flags in any position and `put <slug>` reading stdin are unchanged. Contributed by @Barack-zero-to-one.
