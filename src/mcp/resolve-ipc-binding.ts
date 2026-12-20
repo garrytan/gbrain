@@ -42,6 +42,27 @@ import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/c
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
+import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
+
+const pendingShadowObservations = new Set<Promise<void>>();
+
+function trackShadowObservation(promise: Promise<unknown>): void {
+  const settled = promise.then(
+    () => undefined,
+    () => undefined, // silent-read-ok: shadow observation is non-blocking best-effort telemetry
+  );
+  pendingShadowObservations.add(settled);
+  void settled.finally(() => {
+    pendingShadowObservations.delete(settled);
+  });
+}
+
+/** Await all currently tracked fire-and-forget shadow observations from turnContextWithBrief. */
+export async function drainPendingShadowObservations(): Promise<void> {
+  while (pendingShadowObservations.size > 0) {
+    await Promise.allSettled([...pendingShadowObservations]);
+  }
+}
 import { attachBrief, briefEnabled, BRIEF_MAX_BYTES, recordBriefDelivered, turnBrief, TURN_BRIEF_CUTOFF_MS, withBriefDeadline, type BriefClock } from '../core/context/proactive-brief.ts';
 
 const turnBriefClock = (now = Date.now()): BriefClock => ({ now, stopAt: now + TURN_BRIEF_CUTOFF_MS });
@@ -130,6 +151,15 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
   if (base.bounded_memory?.outcome === 'opaque_unknown') return base;
   const last = req.window?.at(-1);
   const prompt = last?.role === 'user' ? last.text : '';
+  trackShadowObservation(
+    observeCorrectionShadow(engine, {
+      sourceId,
+      prompt,
+      sessionId: req.sessionId,
+      project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
+      remote: false,
+    }),
+  );
   if (!briefOn || !prompt.trim()) return base;
   const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'hook.user_prompt').then((eligibility) => turnBrief(engine, {
     sourceId, prompt, sessionId: req.sessionId, priorContextText: req.priorContextText, eligibility, clock,

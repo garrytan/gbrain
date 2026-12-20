@@ -1,0 +1,6 @@
+---
+section: Added
+---
+
+- Added local zero-mutation shadow observation for `memory_moment.correction_mode = 'shadow'` across turn-context IPC and context-engine assembly, recording allowlisted zero-PII `correction_shadow` heartbeat counters and opaque turn correlation IDs without mutating prompts or wire payloads.
+- Added local-only `gbrain correct explain` diagnostics (refusing remote callers) to inspect active owner-direct scoped corrections, personal tenancy status, and recent shadow telemetry counters.

@@ -785,6 +785,7 @@ test/managed-sync-stale-group-head.test.ts
 test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
+test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
 test/migration-0-53-host-move-7900.test.ts

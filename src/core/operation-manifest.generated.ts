@@ -4679,6 +4679,58 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "correct_explain",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "no_stored_text",
+    "description": "Local-only diagnostic showing active scoped owner corrections, personal tenancy posture, and recent shadow telemetry counters.",
+    "scope": "read",
+    "localOnly": true,
+    "cliOnly": {
+      "argv": [
+        "gbrain",
+        "correct",
+        "explain"
+      ]
+    },
+    "params": {
+      "source_id": {
+        "type": "string",
+        "description": "Source id (default: bound source)."
+      },
+      "project_id": {
+        "type": "string",
+        "description": "Optional project filter."
+      },
+      "entity_slug": {
+        "type": "string",
+        "description": "Optional entity slug filter."
+      },
+      "room_key": {
+        "type": "string",
+        "description": "Optional room key filter."
+      },
+      "action_class": {
+        "type": "string",
+        "description": "Optional action class filter."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max recent heartbeat entries to summarize (default 200)."
+      }
+    },
+    "cliHints": {
+      "hidden": true
+    },
+    "annotations": {
+      "title": "correct_explain",
+      "readOnlyHint": true,
+      "idempotentHint": true
+    },
+    "effect": "read",
+    "destructive": false
+  },
+  {
     "name": "policy_check",
     "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
     "params": {

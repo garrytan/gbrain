@@ -57,6 +57,14 @@ export interface HookHeartbeatEntry {
   pressure_pct?: number;
   /** GST-5464: shadow-mode noise scrubber observation (boolean/count only, never content). */
   shadow_would_skip?: boolean;
+  /** Opaque `sha256:<hex16>` turn correlation ID for correction shadow mode (never prompt/slug/PII). */
+  shadow_turn_id?: string;
+  /** Count of active owner-direct scoped corrections evaluated in shadow mode (count only). */
+  shadow_active_rules?: number;
+  /** Count of active rules that would have injected in shadow mode (count only). */
+  shadow_would_inject?: number;
+  /** Degraded counter (0 or 1) for correction shadow mode (count only). */
+  shadow_degraded?: number;
   /** Cathedral 5 — checkpoint-harvest fact counters (counts only) [S3#7].
    * The ambient-writeback lane (`event: 'writeback'`) reports the same
    * counters plus `superseded` — these are PERSISTED results from the
@@ -91,7 +99,8 @@ export const HEARTBEAT_ALLOWED_KEYS = [
   'ts', 'event', 'outcome', 'reason', 'duration_ms', 'turns', 'bytes', 'redactions',
   'segment', 'inserted', 'duplicate', 'superseded', 'near_duplicate', 'dedup_vetoed', 'links', 'flush',
   'pattern', 'fingerprint', 'hint', 'core_chars', 'core_revision', 'pressure_pct',
-  'shadow_would_skip', 'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
+  'shadow_would_skip', 'shadow_turn_id', 'shadow_active_rules', 'shadow_would_inject', 'shadow_degraded',
+  'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
 ] as const;
 
 /**
@@ -193,6 +202,10 @@ export async function writeHeartbeat(
       ...(entry.core_revision !== undefined ? { core_revision: entry.core_revision } : {}),
       ...(entry.pressure_pct !== undefined ? { pressure_pct: entry.pressure_pct } : {}),
       ...(entry.shadow_would_skip !== undefined ? { shadow_would_skip: entry.shadow_would_skip } : {}),
+      ...(entry.shadow_turn_id !== undefined ? { shadow_turn_id: entry.shadow_turn_id } : {}),
+      ...(entry.shadow_active_rules !== undefined ? { shadow_active_rules: entry.shadow_active_rules } : {}),
+      ...(entry.shadow_would_inject !== undefined ? { shadow_would_inject: entry.shadow_would_inject } : {}),
+      ...(entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {}),
       ...(entry.trimmed !== undefined ? { trimmed: entry.trimmed } : {}),
       ...(entry.shed_blocks !== undefined ? { shed_blocks: entry.shed_blocks } : {}),
       ...(entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {}),
