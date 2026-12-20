@@ -487,6 +487,7 @@ test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
+test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
 test/facts-embedding-refusal-heal-8526.test.ts
@@ -497,6 +498,7 @@ test/facts-insert-guards-7105.test.ts
 test/facts-multi-fence-safety-11003.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
+test/facts-stranded-recovery-6991.test.ts
 test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
 test/facts-unknown-event-date-10288.test.ts
@@ -796,7 +798,7 @@ test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
-test/mount-init-safety-wave.serial.test.ts
+test/mount-init-safety-wave-part3.serial.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
 test/notifier-passed-freshness-marker-7941.test.ts

@@ -234,6 +234,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         ? 'Dead facts-absorb scan hit its cap before inspecting older rows; older dead facts-absorb jobs may remain unresolved.'
         : '';
 
+    let check: Check;
     if (rows.length === 0) {
       // Zero failure rows is only "healthy" when extraction is actually
       // configured. Keyless installs deliberately write NO absorb rows (the
@@ -254,26 +255,26 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
         const unavailableModel = await getFactsExtractionModel(engine);
         if ((await classifyUnavailable(unavailableModel)) === 'keyed') {
-          checks.push({
+          check = {
             name: 'facts_extraction_health',
             status: 'warn',
             message:
               `Automatic fact extraction is misconfigured: resolved model ${unavailableModel} has no usable ` +
               `provider key. Fix: set the provider's API key, or \`gbrain config set facts.extraction_model <provider:model>\`.`,
-          });
+          };
         } else {
-          checks.push({
+          check = {
             name: 'facts_extraction_health',
             status: 'ok',
             message: `Automatic fact extraction not configured (keyless) — ${KEYLESS_EXTRACTION_GUIDANCE}`,
-          });
+          };
         }
       } else {
-        checks.push({
+        check = {
           name: 'facts_extraction_health',
           status: 'ok',
           message: 'No facts:absorb failures in the last 24h.',
-        });
+        };
       }
     } else {
       // Group per source so the breakdown is operator-friendly.
@@ -296,12 +297,9 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
         reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted; the job retries.` : '',
       ].filter(Boolean).join(' ');
-      const contention = reasons.has(WRITE_DEFERRED_UNADMITTED) ? await persistentWriterContention(engine, WRITE_DEFERRED_UNADMITTED, sourceIds) : [];
-      const contended = contention.map(c =>
-        `source ${c.source_id}: ${c.n} facts write(s) deferred before admission with no later completed facts-absorb job, oldest ${new Date(c.oldest).toISOString()}`).join('; ');
-      checks.push({
+      check = {
         name: 'facts_extraction_health',
-        status: anyOverThreshold || contention.length || dead.total > 0 ? 'warn' : 'ok',
+        status: anyOverThreshold || dead.total > 0 ? 'warn' : 'ok',
         message: [
           anyOverThreshold
             ? `Facts:absorb failures over the threshold (${threshold}) in the last 24h: ${summary}. ` +
@@ -309,17 +307,15 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
               ((dead.total || dead.truncated) ? '.' : '; 0 jobs still dead. No facts-absorb job is unresolved, so these are past attempts: nothing needs retrying, and the warning clears as they age out.')
             : `Facts:absorb activity in last 24h (under threshold ${threshold}): ${summary}.`,
           notes,
-          contended ? `Writer contention persists (${contended}). Check the canonical writer with \`gbrain sources writer status --source ${contention[0].source_id} --json\`.` : '',
         ].filter(Boolean).join(' '),
-        ...(contention.length ? {
-          details: { persistent_writer_contention: contention.map(c => ({ source_id: c.source_id, deferred: c.n, oldest: new Date(c.oldest).toISOString() })) },
-          fix: agentFix(['gbrain', 'sources', 'writer', 'status', '--source', contention[0].source_id, '--json'],
-            `Read-only: names source ${contention[0].source_id}'s canonical owner, the write holding it and every write waiting behind it, so the contention can be traced to its holder.`,
-            'facts_extraction_health'),
-        } : {}),
-      });
+      };
     }
-    const check = checks[checks.length - 1];
+    const hasDeferredLog = rows.some(r => r.reason === WRITE_DEFERRED_UNADMITTED);
+    const contention = mergeWriterContention(
+      hasDeferredLog ? await persistentWriterContention(engine, WRITE_DEFERRED_UNADMITTED, sourceIds) : [],
+      await staleDeferredWriterJobs(engine, sourceIds),
+    );
+    if (check && contention.length) applyPersistentWriterContention(check, contention);
     if (check && (rows.length > 0 || dead.total > 0 || dead.truncated)) {
       if (dead.total > 0 || dead.truncated) check.status = 'warn';
       if (deadSentence) check.message = `${check.message} ${deadSentence}`;
@@ -375,12 +371,14 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       }
     }
     const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);
-    if (note && check) {
+    if (note) {
       check.message = `${check.message} ${note.message}`;
       check.details = { ...(check.details ?? {}), conversation_pipeline: note.details };
       if (!check.fix) check.fix = note.fix;
     }
+    checks.push(check);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const code = (err as { code?: string } | null)?.code;
     if (isMissingSchemaObject(err, 'table', 'ingest_log') || isMissingSchemaObject(err, 'column', 'source_id')) {
       // ingest_log missing entirely (extreme legacy) or source_id column
@@ -391,10 +389,13 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         message: 'Skipped (ingest_log.source_id unavailable — run `gbrain apply-migrations --yes`).',
       });
     } else if (code === '42501') {
+      const deniedMinionJobs = /minion_jobs/i.test(String((err as { message?: unknown } | null)?.message ?? ''));
       checks.push({
         name: 'facts_extraction_health',
         status: 'warn',
-        message: 'RLS denies SELECT on ingest_log. The check can\'t see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table.',
+        message: deniedMinionJobs
+          ? "RLS denies SELECT on minion_jobs. The check can't see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table."
+          : "RLS denies SELECT on ingest_log. The check can't see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table.",
       });
     } else {
       checks.push(checkError('facts_extraction_health', 'read ingest_log for facts:absorb', err));
@@ -679,6 +680,76 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
     if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return [];
     throw err;
   }
+}
+
+interface WriterContentionRow { source_id: string; n: number; oldest: string | Date }
+
+/**
+ * GST-6991: live facts-absorb jobs still delayed on pre-extraction writer_lock_unavailable for >1h.
+ * Keeps stale deferred waits visible even after ingest_log's 24h window ages out.
+ */
+async function staleDeferredWriterJobs(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null): Promise<WriterContentionRow[]> {
+  if (sourceIds !== null && sourceIds.length === 0) return [];
+  try {
+    return await engine.executeRaw<WriterContentionRow>(
+      `SELECT COALESCE(data->>'sourceId', 'default') AS source_id,
+              COUNT(*)::int AS n,
+              MIN(created_at) AS oldest
+         FROM minion_jobs
+        WHERE name = 'facts-absorb'
+          AND status IN ('delayed', 'waiting', 'active')
+          AND error_text LIKE 'deferred (writer_lock_unavailable):%'
+          AND created_at < now() - INTERVAL '1 hour'
+          ${sourceIds !== null ? "AND COALESCE(data->>'sourceId', 'default') = ANY($1::text[])" : ''}
+        GROUP BY COALESCE(data->>'sourceId', 'default')
+        ORDER BY source_id`,
+      sourceIds !== null ? [sourceIds] : undefined,
+    );
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return [];
+    throw err;
+  }
+}
+
+function mergeWriterContention(fromLog: WriterContentionRow[], fromJobs: WriterContentionRow[]): WriterContentionRow[] {
+  if (!fromJobs.length) return fromLog;
+  if (!fromLog.length) return fromJobs;
+  const merged = new Map<string, WriterContentionRow>();
+  for (const row of fromLog) merged.set(row.source_id, { ...row, n: Number(row.n) });
+  for (const row of fromJobs) {
+    const prev = merged.get(row.source_id);
+    if (!prev) merged.set(row.source_id, { ...row, n: Number(row.n) });
+    else {
+      const prevMs = new Date(prev.oldest).getTime();
+      const rowMs = new Date(row.oldest).getTime();
+      merged.set(row.source_id, {
+        source_id: row.source_id,
+        n: Math.max(prev.n, Number(row.n)),
+        oldest: Number.isFinite(rowMs) && (!Number.isFinite(prevMs) || rowMs < prevMs) ? row.oldest : prev.oldest,
+      });
+    }
+  }
+  return [...merged.values()].sort((a, b) => a.source_id.localeCompare(b.source_id));
+}
+
+function applyPersistentWriterContention(check: Check, contention: WriterContentionRow[]): void {
+  const contended = contention.map(c =>
+    `source ${c.source_id}: ${c.n} facts write(s) deferred before admission with no later completed facts-absorb job, oldest ${new Date(c.oldest).toISOString()}`).join('; ');
+  check.status = 'warn';
+  check.message = [
+    check.message,
+    `Writer contention persists (${contended}). Check the canonical writer with \`gbrain sources writer status --source ${contention[0]!.source_id} --json\`.`,
+  ].filter(Boolean).join(' ');
+  check.details = {
+    ...(check.details ?? {}),
+    persistent_writer_contention: contention.map(c => ({ source_id: c.source_id, deferred: c.n, oldest: new Date(c.oldest).toISOString() })),
+  };
+  check.fix ??= agentFix(
+    ['gbrain', 'sources', 'writer', 'status', '--source', contention[0]!.source_id, '--json'],
+    `Read-only: names source ${contention[0]!.source_id}'s canonical owner, the write holding it and every write waiting behind it, so the contention can be traced to its holder.`,
+    'facts_extraction_health',
+  );
 }
 
 /**
