@@ -88,3 +88,17 @@ export function readContinuityTurn1BlockFromHome(
 ): string | null {
   return readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, opts);
 }
+
+export async function readContinuityTurn1BlockForSession(
+  gbrainHome: string | null | undefined,
+  resolveSource: () => Promise<string | undefined>,
+): Promise<string | null> {
+  let sourceId: string | undefined = process.env.GBRAIN_SOURCE?.trim() || undefined;
+  if (!sourceId) {
+    try {
+      const resolved = await resolveSource();
+      if (resolved) sourceId = resolved;
+    } catch { /* silent-read-ok: fall back to unscoped default when source resolution is unavailable */ }
+  }
+  return readContinuityTurn1BlockFromHome(gbrainHome, { sourceId });
+}

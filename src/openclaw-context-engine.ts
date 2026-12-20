@@ -516,6 +516,7 @@ export function register(api: PluginApi) {
     return createGBrainContextEngine({
       workspaceDir,
       gbrainHome: (typeof process !== 'undefined' && process.env.GBRAIN_HOME?.trim()) ? join(process.env.GBRAIN_HOME.trim(), '.gbrain') : join(homedir(), '.gbrain'),
+      sourceId: (typeof process !== 'undefined' && process.env.GBRAIN_SOURCE?.trim()) ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
       foldStore: ensureFoldStore(),

@@ -103,8 +103,7 @@ import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
 /** Cold Hermes Turn-1 pre_llm_call payload carrying the bounded <= 2 KB continuity envelope (CF-6). */
 export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): { context: string; continuityBytes: number } {
   const base = renderBrainFirstTurnRule(access, 'hermes');
-  const sourceId = opts.sourceId ?? (process.env.GBRAIN_SOURCE?.trim() || undefined);
-  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId, ownerId: opts.ownerId });
+  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId: opts.sourceId, ownerId: opts.ownerId });
   if (!continuity) return { context: base, continuityBytes: 0 };
   return { context: `${continuity}\n\n${base}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
 }

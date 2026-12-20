@@ -1866,8 +1866,9 @@ for (const kind of testBackends()) {
       );
     });
 
-    it('enforces Turn-1 snapshot source isolation across hook, Hermes, and OpenClaw readers', async () => {
-      const ownerId = `owner_src_iso_${label}_${Date.now()}`;
+    test('enforces Turn-1 snapshot source isolation across hook, Hermes, and OpenClaw readers', async () => {
+      const ownerId = `owner_src_iso_${kind}_${Date.now()}`;
+      await seedSource('team-b');
       const prevGbrainHome = process.env.GBRAIN_HOME;
       const prevGbrainSource = process.env.GBRAIN_SOURCE;
       const tmpHome = mkdtempSync(join(tmpdir(), 'gbrain-cont-src-iso-'));
@@ -1894,7 +1895,7 @@ for (const kind of testBackends()) {
         expect(ccOut()).not.toContain(taskId);
         expect(ccOut()).not.toContain('team-b@acme-example.com');
 
-        const hermesPayload = renderHermesTurn1ContinuityPayload({ kind: 'mcp', server: 'gbrain' }, gbrainHome);
+        const hermesPayload = renderHermesTurn1ContinuityPayload({ kind: 'mcp', server: 'gbrain' }, gbrainHome, { sourceId: 'team-a' });
         expect(hermesPayload.continuityBytes).toBe(0);
         expect(hermesPayload.context).not.toContain(taskId);
 
@@ -1902,9 +1903,9 @@ for (const kind of testBackends()) {
         const hermesOut = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-a' } });
         expect(JSON.parse(hermesOut.trim()).context).not.toContain(taskId);
 
-        const ocEngine = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome });
-        const assembledOther = await ocEngine.assemble({
-          sessionId: `oc-iso-a-${label}`,
+        const ocEngineA = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-a' });
+        const assembledOther = await ocEngineA.assemble({
+          sessionId: `oc-iso-a-${kind}`,
           messages: [{ role: 'user', content: 'Continue' }],
           tokenBudget: 8000,
         });
@@ -1918,8 +1919,9 @@ for (const kind of testBackends()) {
         const hermesOutB = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-b' } });
         expect(JSON.parse(hermesOutB.trim()).context).toContain(taskId);
 
-        const assembledSame = await ocEngine.assemble({
-          sessionId: `oc-iso-b-${label}`,
+        const ocEngineB = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome, sourceId: 'team-b' });
+        const assembledSame = await ocEngineB.assemble({
+          sessionId: `oc-iso-b-${kind}`,
           messages: [{ role: 'user', content: 'Continue' }],
           tokenBudget: 8000,
         });
@@ -1932,9 +1934,10 @@ for (const kind of testBackends()) {
       }
     });
 
-    it('re-checks approval_expires_at against fresh post-lock clock in claimAction', async () => {
-      const ownerId = `owner_postlock_${label}_${Date.now()}`;
-      const sourceId = `src_postlock_${label}`;
+    test('re-checks approval_expires_at against fresh post-lock clock in claimAction', async () => {
+      const ownerId = `owner_postlock_${kind}_${Date.now()}`;
+      const sourceId = `src-postlock-${kind}`;
+      await seedSource(sourceId);
       const ownerCtx = { remote: false, ownerId, sourceId } as const;
       const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
       const created = await createTask(engine, ownerCtx, {
@@ -1954,7 +1957,7 @@ for (const kind of testBackends()) {
         task_id: created.task.task_id,
         intent_id: proposed.intent.intent_id,
         approved_by: ownerId,
-        approval_ttl_ms: 60_000,
+        ttl_ms: 60_000,
       }, { now: () => new Date(baseMs) });
 
       let reads = 0;
@@ -1963,12 +1966,11 @@ for (const kind of testBackends()) {
         return reads === 1 ? new Date(baseMs + 59_000) : new Date(baseMs + 61_000);
       };
       await expectContinuityError(
-        () => claimAction(engine, ownerCtx, {
+        () => claimActionExecute(engine, ownerCtx, {
           task_id: created.task.task_id,
           intent_id: proposed.intent.intent_id,
           harness_id: 'openclaw',
           expected_lease_epoch: created.task.lease_epoch,
-          expected_correction_seq: 0,
         }, { now: advancingClock }),
         { code: 'APPROVAL_EXPIRED', status: 410, invariant: 'CF-7' },
       );
