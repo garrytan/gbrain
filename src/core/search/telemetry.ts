@@ -121,7 +121,10 @@ export const SEARCH_STATS_METRIC_GLOSSARY = {
   graph_signals_enabled: 'whether graph_signals is on for the active mode (or via search.graph_signals override)',
   graph_signals_failures_count: 'count of fail-open events in the JSONL audit over the window',
   rerank_gate_would_skip_rate: 'rerank_gate.would_skip / rerank_gate.graded — fraction of graded searches whose pre-rerank grade was strong for a skip reason (search.reranker.gate shadow)',
-  outcomes: 'per-request search/query/recall outcomes across 5 independent buckets (normal, recovered, partial_degraded, empty_legitimate, failed), query families, speculative 2s index-walk timeout recoveries, per-arm attempts/statuses, and sanitized hard-error codes (zero raw query text)',
+  outcomes: 'per-request search/query/recall outcomes across 5 independent buckets (normal, recovered, partial_degraded, empty_legitimate, failed), query families, speculative 2s index-walk timeout recoveries, per-arm attempts/statuses, keyword execution path/outcome rollups, joint per-request outcome causes, and sanitized hard-error codes (zero raw query text)',
+  keyword_paths: 'Postgres keyword search execution paths (chunk_fts vs legacy) grouped by normalized closed-enum chunk_fts routing reason (omitted on non-Postgres engines)',
+  keyword_outcomes: 'Postgres keyword search terminal outcomes (ok, timeout, skipped_after_timeout, error) grouped by executed path (chunk_fts vs legacy)',
+  outcome_causes: 'joint per-request attribution for recovered, partial_degraded, and failed searches by (outcome, contributor, kw_path, vector_fb, error_class), sorted by count descending (strictly closed enums, zero raw query text)',
 } as const;
 
 /** The rerank gate counter rows one search contributes (intent slot of the reserved rows). */

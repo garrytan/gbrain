@@ -83,6 +83,7 @@ interface SearchRequestContext {
   outcome?: unknown;
   outcomeObserver?: (record: unknown) => void;
   vectorArmSlot?: unknown;
+  keywordExecSlot?: unknown;
 }
 
 const current = new AsyncLocalStorage<SearchRequestContext>();
@@ -102,7 +103,7 @@ export function searchCostSnapshot(): SearchCostMeta | undefined {
 /** Internal slot helper for per-request search-outcome telemetry (shares the existing request ALS). */
 export function runWithSearchOutcomeSlot<T>(outcome: unknown, run: () => Promise<T>): Promise<T> {
   const parent = current.getStore();
-  return current.run({ ...parent, outcome, vectorArmSlot: undefined }, run);
+  return current.run({ ...parent, outcome, vectorArmSlot: undefined, keywordExecSlot: undefined }, run);
 }
 
 /** Current request's search-outcome tracker slot, if active. */
@@ -119,6 +120,17 @@ export function runWithVectorArmSlot<T>(vectorArmSlot: unknown, run: () => Promi
 /** Current vector arm invocation slot, if active. */
 export function currentVectorArmSlot<T>(): T | undefined {
   return current.getStore()?.vectorArmSlot as T | undefined;
+}
+
+/** Invocation-scoped Postgres keyword execution slot (shares the existing request ALS). */
+export function runWithKeywordExecSlot<T>(keywordExecSlot: unknown, run: () => Promise<T>): Promise<T> {
+  const parent = current.getStore();
+  return current.run({ ...parent, keywordExecSlot }, run);
+}
+
+/** Current Postgres keyword execution slot, if active. */
+export function currentKeywordExecSlot<T>(): T | undefined {
+  return current.getStore()?.keywordExecSlot as T | undefined;
 }
 
 /** Scope a per-request privacy-safe outcome observer across async execution without module-global state. */

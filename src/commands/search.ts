@@ -291,6 +291,18 @@ function printOutcomesSection(o: SearchOutcomeStats): void {
   if (hardErrs.length > 0) {
     console.log(`    hard errors:    ${hardErrs.map(([c, n]) => `${c}=${n}`).join(', ')}`);
   }
+  const kwOutcomes = Object.entries(o.keyword_outcomes).flatMap(([path, outcomes]) =>
+    Object.entries(outcomes ?? {}).map(([st, n]) => `${path}:${st}=${n}`),
+  );
+  if (kwOutcomes.length > 0) {
+    console.log(`    keyword paths:  ${kwOutcomes.join(', ')}`);
+  }
+  if (o.outcome_causes.length > 0) {
+    const topCauses = o.outcome_causes.slice(0, 5).map(
+      c => `${c.outcome}/${c.contributor}/${c.kw_path}/${c.vector_fb}/${c.error_class}=${c.count}`,
+    );
+    console.log(`    outcome causes: ${topCauses.join(', ')}`);
+  }
 }
 
 function printRerankGateSection(g: RerankGateStats): void {

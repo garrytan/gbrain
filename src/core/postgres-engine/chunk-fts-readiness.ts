@@ -445,6 +445,34 @@ export function peekChunkFtsRouting(
 }
 
 /**
+ * Stale-tolerant synchronous peek of the last observed routing decision (even across the
+ * 15s readiness TTL), overlaid with live fileConfig and request-snapshot kill-switch overrides.
+ * Used for negative-cache skip attribution and routing keys without issuing any SQL.
+ */
+export function peekChunkFtsRoutingStale(
+  engine: object | null | undefined,
+  fileConfig?: ChunkFtsFileConfig,
+  scopeKey = '',
+): ChunkFtsRouting | undefined {
+  if (!engine) return undefined;
+  if (parseUseChunkFts(fileConfig?.use_chunk_fts) === 'off') {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_file_config' };
+  }
+  const liveUse = peekRequestConfigValue(engine, USE_CHUNK_FTS_KEY);
+  if (parseUseChunkFts(liveUse) === 'off') {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_config' };
+  }
+  const liveState = peekRequestConfigValue(engine, CHUNK_FTS_STATE_KEY);
+  if (liveState !== undefined && liveState !== 'ready') {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: `state_${liveState ?? 'pending'}` };
+  }
+  const cached = getOwnReadiness(engine, scopeKey);
+  if (!cached) return undefined;
+  const liveCap = peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
+  return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
+}
+
+/**
  * Stale-tolerant routing key for `KeywordTimeoutNegativeCache`: keeps the last observed
  * `<indexMode>:<candidateCap>` key across the 15s readiness TTL (while honoring live
  * fileConfig / request-snapshot kill-switch overrides) and returns `'probe'` on a cold
@@ -456,19 +484,12 @@ export function peekChunkFtsRoutingKey(
   scopeKey = '',
 ): string {
   if (!engine) return 'legacy';
-  if (parseUseChunkFts(fileConfig?.use_chunk_fts) === 'off') return 'legacy';
-  const liveUse = peekRequestConfigValue(engine, USE_CHUNK_FTS_KEY);
-  if (parseUseChunkFts(liveUse) === 'off') return 'legacy';
-  const liveState = peekRequestConfigValue(engine, CHUNK_FTS_STATE_KEY);
-  if (liveState !== undefined && liveState !== 'ready') return 'legacy';
-  const cached = getOwnReadiness(engine, scopeKey);
-  if (!cached) {
+  const routing = peekChunkFtsRoutingStale(engine, fileConfig, scopeKey);
+  if (!routing) {
     return Object.hasOwn(engine, CHUNK_FTS_INVALIDATED_SYM) && (engine as EngineWithReadinessSlot)[CHUNK_FTS_INVALIDATED_SYM]
       ? 'probe'
       : 'legacy';
   }
-  const liveCap = peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
-  const routing = evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
   return routing.active && routing.indexMode ? `${routing.indexMode}:${routing.candidateCap}` : 'legacy';
 }
 

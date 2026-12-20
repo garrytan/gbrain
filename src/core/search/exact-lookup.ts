@@ -54,6 +54,7 @@ import { isLookupShapedQuery } from './query-intent.ts';
 import { applySupersedeDownrank } from './hybrid.ts';
 import { identityTypeAllowed, isExcludedIdentity } from './alias-hop.ts';
 import { identifierKeywordQuery, parseIdentifier, textContainsIdentifier } from './identifier-query.ts';
+import { withoutSearchOutcomeTracking } from './outcome-telemetry.ts';
 
 /** Keyword rows read for an identifier query before the containment check. */
 export const IDENTIFIER_POOL = 30;
@@ -218,7 +219,7 @@ export async function structuralExactLookup(
   const ident = parseIdentifier(q);
   if (ident) {
     try {
-      const rows = await engine.searchKeyword(identifierKeywordQuery(ident), {
+      const rows = await withoutSearchOutcomeTracking(() => engine.searchKeyword(identifierKeywordQuery(ident), {
         limit: IDENTIFIER_POOL,
         sourceId: opts.sourceId,
         sourceIds: opts.sourceIds,
@@ -228,7 +229,7 @@ export async function structuralExactLookup(
         ...(opts.types?.length ? { types: opts.types as SearchResult['type'][] } : {}),
         ...(opts.afterDate ? { afterDate: opts.afterDate, afterDateInclusive: opts.afterDateInclusive } : {}),
         ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
-      });
+      }));
       for (const r of rows) {
         if (!r.keyword_relaxed && textContainsIdentifier(r.chunk_text, ident)) push({ ...r, keyword_hit: true, exact_lookup: 'identifier' });
       }

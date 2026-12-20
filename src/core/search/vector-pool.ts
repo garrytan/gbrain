@@ -2,11 +2,15 @@ import type { SearchOpts } from '../types.ts';
 import type { VectorSearchStatement } from './vector-statement.ts';
 import { isTimeoutError } from './hybrid/degraded.ts';
 import {
+  clearVectorWalkFallthrough,
   recordSearchArmAttempt,
   recordSearchArmStatus,
   recordSearchArmSuccess,
   recordSpeculativeVectorTimeout,
+  recordVectorFallbackStage,
+  recordVectorPoolError,
   recordVectorPoolUnderfilled,
+  recordVectorWalkFallthrough,
 } from './outcome-telemetry.ts';
 
 export interface VectorPoolBatch {
@@ -88,6 +92,7 @@ export async function searchIndexWalk(
       const batch = await attempt({ indexWalk: true }, innerLimit);
       if (!batch || batch.candidatePool < innerLimit) break;
       if (batch.rows.length >= limit) {
+        clearVectorWalkFallthrough();
         recordSearchArmSuccess('vector');
         return batch.rows;
       }
@@ -99,13 +104,16 @@ export async function searchIndexWalk(
       ) break;
       innerLimit = nextInnerLimit;
     }
+    recordVectorWalkFallthrough('index_walk');
   }
   if (stmt.scopeScanSql) {
     const batch = await attempt({ scopeScan: true });
     if (batch && (batch.rows.length >= limit || batch.candidatePool < stmt.innerLimit)) {
+      clearVectorWalkFallthrough();
       recordSearchArmSuccess('vector');
       return batch.rows;
     }
+    recordVectorWalkFallthrough('scope_scan');
   }
   return null;
 }
@@ -162,6 +170,7 @@ export async function searchVectorPool(
   try {
     for (;;) {
       if (remaining() === 0) { reason = 'deadline'; break; }
+      recordVectorFallbackStage('pool');
       recordSearchArmAttempt('vector_pool');
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: remaining(), exact: false });
       if (batch.rows.length >= limit) {
@@ -186,6 +195,7 @@ export async function searchVectorPool(
     }
     if (engine === 'postgres' && indexed && remaining() > 0) {
       exactFallback = true;
+      recordVectorFallbackStage('exact');
       recordSearchArmAttempt('vector_exact');
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: remaining(), exact: true });
       if (batch.rows.length >= limit || batch.exhausted) {
@@ -195,14 +205,17 @@ export async function searchVectorPool(
       reason = remaining() === 0 ? 'deadline' : 'candidate_budget';
     }
   } catch (error) {
+    recordVectorPoolError(error);
     if (engine !== 'postgres' || (error as { code?: string }).code !== '57014') {
       recordSearchArmStatus('vector', isTimeoutError(error) ? 'timeout' : 'error');
       throw error;
     }
     reason = 'deadline';
+  } finally {
+    clearVectorWalkFallthrough();
   }
   if (reason === 'deadline') recordSearchArmStatus('vector', 'timeout');
-  recordVectorPoolUnderfilled();
+  recordVectorPoolUnderfilled(reason);
   onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit, candidatePool: batch.candidatePool, exactFallback });
   return batch.rows;
 }

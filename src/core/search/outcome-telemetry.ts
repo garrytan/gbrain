@@ -25,9 +25,11 @@ import { isDbAccessFailure } from '../pg-access-classify.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { isTimeoutError } from './hybrid/degraded.ts';
 import {
+  currentKeywordExecSlot,
   currentSearchOutcomeObserver,
   currentSearchOutcomeSlot,
   currentVectorArmSlot,
+  runWithKeywordExecSlot,
   runWithSearchOutcomeObserverSlot,
   runWithSearchOutcomeSlot,
   runWithVectorArmSlot,
@@ -86,6 +88,92 @@ export type SearchArmStatus =
   | 'skipped_after_timeout'
   | 'error';
 
+export const KEYWORD_EXECUTION_PATHS = ['chunk_fts', 'legacy'] as const;
+export type KeywordExecutionPath = (typeof KEYWORD_EXECUTION_PATHS)[number];
+
+export const KEYWORD_ROUTING_REASONS = [
+  'ready',
+  'disabled_by_file_config',
+  'disabled_by_db_config',
+  'state_not_ready',
+  'table_missing',
+  'index_invalid',
+  'index_not_composite',
+  'empty_projection',
+  'rls_unreadable',
+  'source_rls_mismatch',
+  'privilege_denied',
+  'probe_timeout',
+  'probe_error',
+  'other',
+] as const;
+export type KeywordRoutingReason = (typeof KEYWORD_ROUTING_REASONS)[number];
+
+export const KEYWORD_EXECUTION_OUTCOMES = [
+  'ok',
+  'timeout',
+  'skipped_after_timeout',
+  'error',
+] as const;
+export type KeywordExecutionOutcome = (typeof KEYWORD_EXECUTION_OUTCOMES)[number];
+
+export const OUTCOME_CAUSE_OUTCOMES = [
+  'recovered',
+  'partial_degraded',
+  'failed',
+] as const;
+export type OutcomeCauseOutcome = (typeof OUTCOME_CAUSE_OUTCOMES)[number];
+
+export const OUTCOME_CAUSE_CONTRIBUTORS = [
+  'vector_only',
+  'keyword_only',
+  'both_arms',
+  'title_only',
+  'other',
+] as const;
+export type OutcomeCauseContributor = (typeof OUTCOME_CAUSE_CONTRIBUTORS)[number];
+
+export const OUTCOME_CAUSE_KEYWORD_PATHS = [
+  'chunk_fts',
+  'legacy',
+  'unknown',
+  'not_attempted',
+] as const;
+export type OutcomeCauseKeywordPath = (typeof OUTCOME_CAUSE_KEYWORD_PATHS)[number];
+
+export const VECTOR_FALLBACK_PROGRESSIONS = [
+  'none',
+  'index_walk_to_pool',
+  'scope_scan_to_pool',
+  'pool_to_exact',
+  'index_walk_to_exact',
+  'scope_scan_to_exact',
+] as const;
+export type VectorFallbackProgression = (typeof VECTOR_FALLBACK_PROGRESSIONS)[number];
+
+export const OUTCOME_CAUSE_ERROR_CLASSES = [
+  'none',
+  '57014',
+  'timeout',
+  'db_access',
+  'candidate_budget',
+  'skipped_after_timeout',
+  'error',
+] as const;
+export type OutcomeCauseErrorClass = (typeof OUTCOME_CAUSE_ERROR_CLASSES)[number];
+
+export interface SearchOutcomeCause {
+  contributor: OutcomeCauseContributor;
+  kw_path: OutcomeCauseKeywordPath;
+  vector_fb: VectorFallbackProgression;
+  error_class: OutcomeCauseErrorClass;
+}
+
+export interface SearchOutcomeCauseEntry extends SearchOutcomeCause {
+  outcome: OutcomeCauseOutcome;
+  count: number;
+}
+
 export interface SearchOutcomeRecord {
   op: 'search' | 'query' | 'recall';
   outcome: SearchOutcomeKind;
@@ -100,6 +188,10 @@ export interface SearchOutcomeRecord {
   arm_statuses: Record<SearchArmName, SearchArmStatus>;
   degraded_stages: string[];
   cache_hit: boolean;
+  keyword_path?: KeywordExecutionPath;
+  keyword_routing_reason?: KeywordRoutingReason;
+  keyword_outcome?: KeywordExecutionOutcome;
+  outcome_cause?: SearchOutcomeCause;
 }
 
 export interface SearchOutcomeFamilyStats {
@@ -125,6 +217,9 @@ export interface SearchOutcomeStats {
   arm_attempts: Partial<Record<SearchAttemptKind, number>>;
   arm_statuses: Partial<Record<SearchArmName, Partial<Record<SearchArmStatus, number>>>>;
   hard_errors_by_code: Record<string, number>;
+  keyword_paths: Partial<Record<KeywordExecutionPath, Partial<Record<KeywordRoutingReason, number>>>>;
+  keyword_outcomes: Partial<Record<KeywordExecutionPath, Partial<Record<KeywordExecutionOutcome, number>>>>;
+  outcome_causes: SearchOutcomeCauseEntry[];
 }
 
 export interface SearchOutcomeTelemetryRow {
@@ -199,6 +294,115 @@ const VALID_ARM_STATUSES: ReadonlySet<string> = new Set<SearchArmStatus>([
   'skipped_after_timeout',
   'error',
 ]);
+const VALID_KEYWORD_PATHS: ReadonlySet<string> = new Set(KEYWORD_EXECUTION_PATHS);
+const VALID_KEYWORD_ROUTING_REASONS: ReadonlySet<string> = new Set(KEYWORD_ROUTING_REASONS);
+const VALID_KEYWORD_OUTCOMES: ReadonlySet<string> = new Set(KEYWORD_EXECUTION_OUTCOMES);
+const VALID_OUTCOME_CAUSE_OUTCOMES: ReadonlySet<string> = new Set(OUTCOME_CAUSE_OUTCOMES);
+const VALID_OUTCOME_CAUSE_CONTRIBUTORS: ReadonlySet<string> = new Set(OUTCOME_CAUSE_CONTRIBUTORS);
+const VALID_OUTCOME_CAUSE_KEYWORD_PATHS: ReadonlySet<string> = new Set(OUTCOME_CAUSE_KEYWORD_PATHS);
+const VALID_VECTOR_FALLBACKS: ReadonlySet<string> = new Set(VECTOR_FALLBACK_PROGRESSIONS);
+const VALID_OUTCOME_CAUSE_ERROR_CLASSES: ReadonlySet<string> = new Set(OUTCOME_CAUSE_ERROR_CLASSES);
+
+const KEYWORD_OUTCOME_RANK: Record<KeywordExecutionOutcome, number> = {
+  ok: 1,
+  skipped_after_timeout: 2,
+  timeout: 3,
+  error: 4,
+};
+
+const VECTOR_FALLBACK_RANK: Record<VectorFallbackProgression, number> = {
+  none: 0,
+  index_walk_to_pool: 1,
+  scope_scan_to_pool: 1,
+  pool_to_exact: 2,
+  index_walk_to_exact: 3,
+  scope_scan_to_exact: 3,
+};
+
+const ERROR_CLASS_RANK: Record<OutcomeCauseErrorClass, number> = {
+  none: 0,
+  error: 1,
+  candidate_budget: 2,
+  skipped_after_timeout: 3,
+  timeout: 4,
+  '57014': 5,
+  db_access: 6,
+};
+
+const VECTOR_DEGRADED_STAGES: ReadonlySet<string> = new Set([
+  'vector_arm_failed',
+  'vector_candidates_incomplete',
+  'embed_timeout',
+  'embed_unavailable',
+]);
+
+const KEYWORD_DEGRADED_STAGES: ReadonlySet<string> = new Set([
+  'keyword_arm_failed',
+  'keyword_candidates_incomplete',
+  'keyword_count_unavailable',
+]);
+
+/** Normalize any raw chunk_fts routing reason into the closed privacy-safe enum. */
+export function normalizeKeywordRoutingReason(raw: string | null | undefined): KeywordRoutingReason {
+  if (!raw || typeof raw !== 'string') return 'other';
+  const v = raw.trim();
+  if (v === 'ready') return 'ready';
+  if (v === 'disabled_by_file_config') return 'disabled_by_file_config';
+  if (v === 'disabled_by_config' || v === 'disabled_by_db_config') return 'disabled_by_db_config';
+  if (v === 'state_not_ready' || v.startsWith('state_')) return 'state_not_ready';
+  if (v === 'table_missing') return 'table_missing';
+  if (v === 'index_invalid') return 'index_invalid';
+  if (v === 'index_not_composite') return 'index_not_composite';
+  if (v === 'projection_empty' || v === 'empty_projection') return 'empty_projection';
+  if (v === 'rls_unreadable') return 'rls_unreadable';
+  if (v === 'source_rls_mismatch') return 'source_rls_mismatch';
+  if (v === 'privilege_denied' || v === 'permission_denied') return 'privilege_denied';
+  if (v === 'probe_timeout') return 'probe_timeout';
+  if (v === 'probe_error' || v === 'probe_failed' || v === 'probe_empty') return 'probe_error';
+  return 'other';
+}
+
+function normalizeErrorClassFromCode(code: string | undefined): OutcomeCauseErrorClass {
+  if (!code) return 'none';
+  if (code === '57014') return '57014';
+  if (code === 'timeout') return 'timeout';
+  if (code === 'db_access') return 'db_access';
+  if (code === 'candidate_budget') return 'candidate_budget';
+  if (code === 'skipped_after_timeout') return 'skipped_after_timeout';
+  if (code === 'none') return 'none';
+  return 'error';
+}
+
+/** Extract a closed-enum outcome-cause error class from a thrown runtime error. */
+export function classifyOutcomeCauseErrorClass(err: unknown): OutcomeCauseErrorClass {
+  if (isKeywordSkippedAfterTimeout(err)) return 'skipped_after_timeout';
+  return normalizeErrorClassFromCode(classifyOutcomeErrorCode(err));
+}
+
+function pickHigherErrorClass(a: OutcomeCauseErrorClass, b: OutcomeCauseErrorClass): OutcomeCauseErrorClass {
+  return ERROR_CLASS_RANK[b] > ERROR_CLASS_RANK[a] ? b : a;
+}
+
+function errorClassFromDegradedEntry(entry: DegradedStageEntry): OutcomeCauseErrorClass {
+  const reason = typeof entry.reason === 'string' ? entry.reason : '';
+  if (reason === 'skipped_after_timeout') return 'skipped_after_timeout';
+  if (reason === 'timeout' || entry.stage === 'embed_timeout') return 'timeout';
+  if (reason === 'candidate_budget' || reason === 'iterative_scan_unavailable') return 'candidate_budget';
+  if (reason === 'provider_error') return 'error';
+  return 'none';
+}
+
+function isArmDegradedStatus(st: SearchArmStatus): boolean {
+  return st === 'timeout' || st === 'skipped_after_timeout' || st === 'error';
+}
+
+function keywordOutcomeFromArmStatus(st: SearchArmStatus): KeywordExecutionOutcome | undefined {
+  if (st === 'ok' || st === 'recovered_timeout') return 'ok';
+  if (st === 'timeout') return 'timeout';
+  if (st === 'skipped_after_timeout') return 'skipped_after_timeout';
+  if (st === 'error') return 'error';
+  return undefined;
+}
 
 function hasNonEmptyArrayOrString(v: unknown): boolean {
   if (Array.isArray(v)) return v.length > 0;
@@ -363,6 +567,12 @@ class SearchOutcomeTracker {
     title: 'not_run',
     relational: 'not_run',
   };
+  keywordPath?: KeywordExecutionPath;
+  keywordRoutingReason?: KeywordRoutingReason;
+  keywordOutcome?: KeywordExecutionOutcome;
+  vectorFallback: VectorFallbackProgression = 'none';
+  walkFallthrough?: 'index_walk' | 'scope_scan';
+  readonly armErrorClasses: Partial<Record<SearchArmName, OutcomeCauseErrorClass>> = {};
 
   constructor(op: 'search' | 'query' | 'recall', params: Record<string, unknown>) {
     this.op = op;
@@ -392,6 +602,41 @@ class SearchOutcomeTracker {
   markSpeculativeTimeout(kind: 'index_walk' | 'scope_scan'): void {
     if (kind === 'index_walk') this.speculativeIndexWalkTimedOut = true;
     else this.speculativeScopeScanTimedOut = true;
+    this.recordArmErrorClass('vector', '57014');
+  }
+
+  recordArmErrorClass(arm: SearchArmName, errorClass: OutcomeCauseErrorClass): void {
+    if (errorClass === 'none') return;
+    const prev = this.armErrorClasses[arm] ?? 'none';
+    this.armErrorClasses[arm] = pickHigherErrorClass(prev, errorClass);
+  }
+
+  registerKeywordAttempt(path: KeywordExecutionPath, reason: KeywordRoutingReason): void {
+    // Only pre-populate when no terminal keyword outcome has been committed yet so
+    // an already-recorded timeout/error path cannot be overwritten by a subsequent attempt.
+    if (this.keywordOutcome === undefined) {
+      this.keywordPath = path;
+      this.keywordRoutingReason = reason;
+    }
+  }
+
+  recordKeywordOutcome(
+    path: KeywordExecutionPath,
+    reason: KeywordRoutingReason,
+    outcome: KeywordExecutionOutcome,
+  ): void {
+    const prevRank = this.keywordOutcome ? KEYWORD_OUTCOME_RANK[this.keywordOutcome] : 0;
+    if (KEYWORD_OUTCOME_RANK[outcome] >= prevRank) {
+      this.keywordPath = path;
+      this.keywordRoutingReason = reason;
+      this.keywordOutcome = outcome;
+    }
+  }
+
+  recordVectorFallback(progression: VectorFallbackProgression): void {
+    if (VECTOR_FALLBACK_RANK[progression] > VECTOR_FALLBACK_RANK[this.vectorFallback]) {
+      this.vectorFallback = progression;
+    }
   }
 
   adoptFrom(child: SearchOutcomeTracker): void {
@@ -401,13 +646,141 @@ class SearchOutcomeTracker {
     if (child.cacheHit) this.cacheHit = true;
     if (child.capturedDegraded.length) this.capturedDegraded.push(...child.capturedDegraded);
     for (const kind of SEARCH_ATTEMPT_KINDS) this.attempts[kind] += child.attempts[kind];
-    for (const arm of SEARCH_ARM_NAMES) this.setArmStatus(arm, child.armStatuses[arm]);
+    for (const arm of SEARCH_ARM_NAMES) {
+      this.setArmStatus(arm, child.armStatuses[arm]);
+      const childErr = child.armErrorClasses[arm];
+      if (childErr) this.recordArmErrorClass(arm, childErr);
+    }
+    this.recordVectorFallback(child.vectorFallback);
+    if (child.keywordPath && child.keywordRoutingReason) {
+      if (child.keywordOutcome) {
+        this.recordKeywordOutcome(child.keywordPath, child.keywordRoutingReason, child.keywordOutcome);
+      } else {
+        this.registerKeywordAttempt(child.keywordPath, child.keywordRoutingReason);
+      }
+    }
+  }
+
+  private computeOutcomeCause(
+    outcome: OutcomeCauseOutcome,
+    input: {
+      hardError: boolean;
+      hardErrorCode?: string;
+      hardErrorClass?: OutcomeCauseErrorClass;
+      vectorPoolUnderfilled: boolean;
+    },
+    runtimeDegraded: DegradedStageEntry[],
+  ): SearchOutcomeCause {
+    let vectorContributed = false;
+    let keywordContributed = false;
+    let titleContributed = false;
+
+    if (outcome === 'recovered') {
+      vectorContributed =
+        this.speculativeIndexWalkTimedOut ||
+        this.speculativeScopeScanTimedOut ||
+        this.armStatuses.vector === 'recovered_timeout';
+      keywordContributed = this.armStatuses.keyword === 'recovered_timeout';
+      titleContributed = this.armStatuses.title === 'recovered_timeout';
+    } else {
+      const hasVectorStage = runtimeDegraded.some(d => VECTOR_DEGRADED_STAGES.has(d.stage));
+      const hasKeywordStage = runtimeDegraded.some(d => KEYWORD_DEGRADED_STAGES.has(d.stage));
+      const hasTitleStage = runtimeDegraded.some(d => d.stage === 'title_arm_failed');
+      vectorContributed = isArmDegradedStatus(this.armStatuses.vector) || input.vectorPoolUnderfilled || hasVectorStage;
+      keywordContributed =
+        isArmDegradedStatus(this.armStatuses.keyword) ||
+        (this.keywordOutcome !== undefined && this.keywordOutcome !== 'ok') ||
+        hasKeywordStage;
+      titleContributed = isArmDegradedStatus(this.armStatuses.title) || hasTitleStage;
+    }
+
+    const contributor: OutcomeCauseContributor =
+      vectorContributed && keywordContributed
+        ? 'both_arms'
+        : vectorContributed
+          ? 'vector_only'
+          : keywordContributed
+            ? 'keyword_only'
+            : titleContributed
+              ? 'title_only'
+              : 'other';
+
+    const kw_path: OutcomeCauseKeywordPath = keywordContributed
+      ? (this.keywordPath ?? 'unknown')
+      : 'not_attempted';
+
+    const vector_fb: VectorFallbackProgression = vectorContributed ? this.vectorFallback : 'none';
+
+    let error_class: OutcomeCauseErrorClass = 'none';
+    if (outcome === 'failed') {
+      error_class = input.hardErrorClass ?? normalizeErrorClassFromCode(input.hardErrorCode);
+    } else if (outcome === 'recovered') {
+      if (vectorContributed) {
+        error_class = pickHigherErrorClass(
+          error_class,
+          this.armErrorClasses.vector ?? ((this.speculativeIndexWalkTimedOut || this.speculativeScopeScanTimedOut) ? '57014' : 'timeout'),
+        );
+      }
+      if (keywordContributed) {
+        error_class = pickHigherErrorClass(error_class, this.armErrorClasses.keyword ?? 'timeout');
+      }
+      if (titleContributed) {
+        error_class = pickHigherErrorClass(error_class, this.armErrorClasses.title ?? 'timeout');
+      }
+    } else {
+      if (vectorContributed) {
+        if (this.armErrorClasses.vector) error_class = pickHigherErrorClass(error_class, this.armErrorClasses.vector);
+        else if (this.armStatuses.vector === 'timeout') error_class = pickHigherErrorClass(error_class, 'timeout');
+        else if (this.armStatuses.vector === 'error') error_class = pickHigherErrorClass(error_class, 'error');
+        for (const d of runtimeDegraded) {
+          if (VECTOR_DEGRADED_STAGES.has(d.stage)) {
+            error_class = pickHigherErrorClass(error_class, errorClassFromDegradedEntry(d));
+          }
+        }
+      }
+      if (keywordContributed) {
+        if (this.armErrorClasses.keyword) error_class = pickHigherErrorClass(error_class, this.armErrorClasses.keyword);
+        else if (this.armStatuses.keyword === 'skipped_after_timeout' || this.keywordOutcome === 'skipped_after_timeout') {
+          error_class = pickHigherErrorClass(error_class, 'skipped_after_timeout');
+        } else if (this.armStatuses.keyword === 'timeout' || this.keywordOutcome === 'timeout') {
+          error_class = pickHigherErrorClass(error_class, 'timeout');
+        } else if (this.armStatuses.keyword === 'error' || this.keywordOutcome === 'error') {
+          error_class = pickHigherErrorClass(error_class, 'error');
+        }
+        for (const d of runtimeDegraded) {
+          if (KEYWORD_DEGRADED_STAGES.has(d.stage)) {
+            error_class = pickHigherErrorClass(error_class, errorClassFromDegradedEntry(d));
+          }
+        }
+      }
+      if (titleContributed && !vectorContributed && !keywordContributed) {
+        if (this.armErrorClasses.title) error_class = pickHigherErrorClass(error_class, this.armErrorClasses.title);
+        else if (this.armStatuses.title === 'timeout') error_class = pickHigherErrorClass(error_class, 'timeout');
+        else if (this.armStatuses.title === 'error') error_class = pickHigherErrorClass(error_class, 'error');
+        for (const d of runtimeDegraded) {
+          if (d.stage === 'title_arm_failed') {
+            error_class = pickHigherErrorClass(error_class, errorClassFromDegradedEntry(d));
+          }
+        }
+      }
+      if (contributor === 'other') {
+        if (this.armErrorClasses.relational) error_class = pickHigherErrorClass(error_class, this.armErrorClasses.relational);
+        else if (this.armStatuses.relational === 'timeout') error_class = pickHigherErrorClass(error_class, 'timeout');
+        else if (this.armStatuses.relational === 'error') error_class = pickHigherErrorClass(error_class, 'error');
+        for (const d of runtimeDegraded) {
+          error_class = pickHigherErrorClass(error_class, errorClassFromDegradedEntry(d));
+        }
+      }
+    }
+
+    return { contributor, kw_path, vector_fb, error_class };
   }
 
   finalize(input: {
     resultsCount: number;
     hardError: boolean;
     hardErrorCode?: string;
+    hardErrorClass?: OutcomeCauseErrorClass;
     degraded: DegradedStageEntry[];
     vectorPoolUnderfilled: boolean;
     cacheHit: boolean;
@@ -422,9 +795,18 @@ class SearchOutcomeTracker {
       degraded: input.degraded,
       armStatuses: this.armStatuses,
     });
+    const runtimeDegraded = input.degraded.filter(isRuntimeDegradedStage);
     const degraded_stages = [
-      ...new Set(input.degraded.filter(isRuntimeDegradedStage).map(d => d.stage)),
+      ...new Set(runtimeDegraded.map(d => d.stage)),
     ];
+    const effectiveKeywordOutcome =
+      this.keywordPath !== undefined
+        ? (this.keywordOutcome ?? keywordOutcomeFromArmStatus(this.armStatuses.keyword))
+        : undefined;
+    const outcome_cause =
+      outcome === 'recovered' || outcome === 'partial_degraded' || outcome === 'failed'
+        ? this.computeOutcomeCause(outcome, input, runtimeDegraded)
+        : undefined;
     return {
       op: this.op,
       outcome,
@@ -439,6 +821,11 @@ class SearchOutcomeTracker {
       arm_statuses: { ...this.armStatuses },
       degraded_stages,
       cache_hit: input.cacheHit,
+      ...(this.keywordPath && this.keywordRoutingReason
+        ? { keyword_path: this.keywordPath, keyword_routing_reason: this.keywordRoutingReason }
+        : {}),
+      ...(this.keywordPath && effectiveKeywordOutcome ? { keyword_outcome: effectiveKeywordOutcome } : {}),
+      ...(outcome_cause ? { outcome_cause } : {}),
     };
   }
 }
@@ -447,11 +834,23 @@ function activeTracker(): SearchOutcomeTracker | undefined {
   return currentSearchOutcomeSlot<SearchOutcomeTracker>();
 }
 
+interface VectorArmSlot {
+  tracker: SearchOutcomeTracker;
+  recorded: boolean;
+  walkFallthrough?: 'index_walk' | 'scope_scan';
+}
+
+interface KeywordExecSlot {
+  tracker: SearchOutcomeTracker;
+  path?: KeywordExecutionPath;
+  reason?: KeywordRoutingReason;
+}
+
 export function recordSearchArmAttempt(kind: SearchAttemptKind): void {
   const tracker = activeTracker();
   if (!tracker) return;
   if (kind.startsWith('vector_')) {
-    const slot = currentVectorArmSlot<{ tracker: SearchOutcomeTracker; recorded: boolean }>();
+    const slot = currentVectorArmSlot<VectorArmSlot>();
     if (slot && slot.tracker === tracker) slot.recorded = true;
   }
   tracker.bumpAttempt(kind);
@@ -483,9 +882,158 @@ export function recordSpeculativeVectorTimeout(kind: 'index_walk' | 'scope_scan'
   activeTracker()?.markSpeculativeTimeout(kind);
 }
 
-export function recordVectorPoolUnderfilled(): void {
+/** Record that searchIndexWalk did not return early and fell through toward searchVectorPool. */
+export function recordVectorWalkFallthrough(kind: 'index_walk' | 'scope_scan'): void {
   const tracker = activeTracker();
-  if (tracker) tracker.vectorPoolUnderfilled = true;
+  if (!tracker) return;
+  const slot = currentVectorArmSlot<VectorArmSlot>();
+  if (slot && slot.tracker === tracker) {
+    slot.walkFallthrough ??= kind;
+  } else {
+    tracker.walkFallthrough ??= kind;
+  }
+}
+
+/** Record entry into vector_pool or vector_exact and update the request's vector fallback progression. */
+export function recordVectorFallbackStage(stage: 'pool' | 'exact'): void {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  const slot = currentVectorArmSlot<VectorArmSlot>();
+  const src = slot && slot.tracker === tracker ? slot.walkFallthrough : tracker.walkFallthrough;
+  if (stage === 'pool') {
+    if (src === 'index_walk') tracker.recordVectorFallback('index_walk_to_pool');
+    else if (src === 'scope_scan') tracker.recordVectorFallback('scope_scan_to_pool');
+  } else {
+    if (src === 'index_walk') tracker.recordVectorFallback('index_walk_to_exact');
+    else if (src === 'scope_scan') tracker.recordVectorFallback('scope_scan_to_exact');
+    else tracker.recordVectorFallback('pool_to_exact');
+  }
+}
+
+/** Clear per-invocation walk-fallthrough state once a vector search completes. */
+export function clearVectorWalkFallthrough(): void {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  const slot = currentVectorArmSlot<VectorArmSlot>();
+  if (slot && slot.tracker === tracker) {
+    slot.walkFallthrough = undefined;
+  } else {
+    tracker.walkFallthrough = undefined;
+  }
+}
+
+/** Record a sanitized vector-pool error class (e.g. caught Postgres 57014 or rethrown error). */
+export function recordVectorPoolError(err: unknown): void {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  tracker.recordArmErrorClass('vector', classifyOutcomeCauseErrorClass(err));
+}
+
+export function recordVectorPoolUnderfilled(
+  reason?: 'candidate_budget' | 'iterative_scan_unavailable' | 'deadline',
+): void {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  tracker.vectorPoolUnderfilled = true;
+  if (reason === 'candidate_budget' || reason === 'iterative_scan_unavailable') {
+    tracker.recordArmErrorClass('vector', 'candidate_budget');
+  } else if (reason === 'deadline') {
+    tracker.recordArmErrorClass('vector', 'timeout');
+  }
+}
+
+/**
+ * Step 1 (pre-SQL): Register the attempted Postgres keyword path (chunk_fts vs legacy)
+ * and normalized bounded routing reason BEFORE executing tx.unsafe(...).
+ * Strictly separated from terminal outcome recording so a 57014 timeout inside SQL
+ * always attributes to the exact attempted path.
+ */
+export function registerKeywordExecutionAttempt(
+  path: KeywordExecutionPath,
+  rawReason: string | null | undefined,
+): void {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  const reason = normalizeKeywordRoutingReason(rawReason);
+  const slot = currentKeywordExecSlot<KeywordExecSlot>();
+  if (slot && slot.tracker === tracker) {
+    slot.path = path;
+    slot.reason = reason;
+  }
+  tracker.registerKeywordAttempt(path, reason);
+}
+
+/**
+ * Step 2 (post-SQL / catch / skip): Record the terminal Postgres keyword execution outcome
+ * against the previously registered attempted path (or explicit fallback when SQL never ran).
+ */
+export function recordKeywordExecutionOutcome(
+  outcome: KeywordExecutionOutcome,
+  opts?: {
+    path?: KeywordExecutionPath;
+    reason?: string | null;
+    errorClass?: OutcomeCauseErrorClass;
+  },
+): void {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  const slot = currentKeywordExecSlot<KeywordExecSlot>();
+  const path = opts?.path ?? (slot && slot.tracker === tracker ? slot.path : undefined) ?? tracker.keywordPath;
+  if (!path) return;
+  const reason =
+    opts?.reason !== undefined
+      ? normalizeKeywordRoutingReason(opts.reason)
+      : (slot && slot.tracker === tracker ? slot.reason : undefined) ?? tracker.keywordRoutingReason ?? 'other';
+  tracker.recordKeywordOutcome(path, reason, outcome);
+  const errClass =
+    opts?.errorClass ??
+    (outcome === 'skipped_after_timeout'
+      ? 'skipped_after_timeout'
+      : outcome === 'timeout'
+        ? 'timeout'
+        : outcome === 'error'
+          ? 'error'
+          : 'none');
+  if (errClass !== 'none') tracker.recordArmErrorClass('keyword', errClass);
+}
+
+/**
+ * Scope one Postgres keyword execution so attempted-path registration (before SQL) and
+ * terminal outcome recording (after SQL / catch / negative-cache skip) remain isolated
+ * across concurrent keyword calls in the same request. Zero-overhead no-op outside a search request.
+ */
+export async function trackPostgresKeywordExecution<T>(
+  peekFallback: () => { active: boolean; reason: string } | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  const tracker = activeTracker();
+  if (!tracker) return run();
+  const slot: KeywordExecSlot = { tracker };
+  return runWithKeywordExecSlot(slot, async () => {
+    try {
+      const res = await run();
+      if (slot.path) {
+        recordKeywordExecutionOutcome('ok');
+      }
+      return res;
+    } catch (err) {
+      if (isKeywordSkippedAfterTimeout(err)) {
+        if (!slot.path) {
+          const fb = peekFallback();
+          registerKeywordExecutionAttempt(fb?.active ? 'chunk_fts' : 'legacy', fb?.reason ?? 'other');
+        }
+        recordKeywordExecutionOutcome('skipped_after_timeout', { errorClass: 'skipped_after_timeout' });
+      } else {
+        const errorClass = classifyOutcomeCauseErrorClass(err);
+        const isTimeout = errorClass === '57014' || errorClass === 'timeout' || isTimeoutError(err);
+        if (!slot.path) {
+          registerKeywordExecutionAttempt('legacy', isTimeout ? 'probe_timeout' : 'probe_error');
+        }
+        recordKeywordExecutionOutcome(isTimeout ? 'timeout' : 'error', { errorClass });
+      }
+      throw err;
+    }
+  });
 }
 
 export function markSearchOutcomeCacheHit(): void {
@@ -541,7 +1089,7 @@ export async function trackSearchArm<T>(arm: SearchArmName, work: () => Promise<
   const tracker = activeTracker();
   if (!tracker) return work();
   if (arm !== 'vector') tracker.bumpAttempt(arm);
-  const vectorSlot = arm === 'vector' ? { tracker, recorded: false } : undefined;
+  const vectorSlot: VectorArmSlot | undefined = arm === 'vector' ? { tracker, recorded: false } : undefined;
   const runWork = () => (vectorSlot ? runWithVectorArmSlot(vectorSlot, work) : work());
   try {
     const res = await runWork();
@@ -556,8 +1104,10 @@ export async function trackSearchArm<T>(arm: SearchArmName, work: () => Promise<
     }
     if (arm === 'keyword' && isKeywordSkippedAfterTimeout(err)) {
       tracker.setArmStatus('keyword', 'skipped_after_timeout');
+      tracker.recordArmErrorClass('keyword', 'skipped_after_timeout');
     } else {
       tracker.setArmStatus(arm, isTimeoutError(err) ? 'timeout' : 'error');
+      tracker.recordArmErrorClass(arm, classifyOutcomeCauseErrorClass(err));
     }
     throw err;
   }
@@ -684,6 +1234,7 @@ export async function withSearchOutcome<T>(
           resultsCount: 0,
           hardError: true,
           hardErrorCode: classifyOutcomeErrorCode(err),
+          hardErrorClass: classifyOutcomeCauseErrorClass(err),
           degraded,
           vectorPoolUnderfilled: tracker.vectorPoolUnderfilled,
           cacheHit: false,
@@ -697,7 +1248,7 @@ export async function withSearchOutcome<T>(
 
 /**
  * Encode one SearchOutcomeRecord into bounded zero-DDL rows for search_telemetry
- * (mode = SEARCH_OUTCOME_TELEMETRY_MODE). Max ~65 distinct intent keys/day.
+ * (mode = SEARCH_OUTCOME_TELEMETRY_MODE). Strictly closed-enum intent keys only.
  */
 export function encodeSearchOutcomeTelemetryRows(record: SearchOutcomeRecord): SearchOutcomeTelemetryRow[] {
   const rows: SearchOutcomeTelemetryRow[] = [
@@ -721,6 +1272,22 @@ export function encodeSearchOutcomeTelemetryRows(record: SearchOutcomeRecord): S
   if (record.hard_error && record.hard_error_code) {
     rows.push({ intent: `hard_error:${record.hard_error_code}`, count: 1 });
   }
+  if (record.keyword_path && record.keyword_routing_reason) {
+    rows.push({ intent: `keyword_path:${record.keyword_path}:${record.keyword_routing_reason}`, count: 1 });
+  }
+  if (record.keyword_path && record.keyword_outcome) {
+    rows.push({ intent: `keyword_outcome:${record.keyword_path}:${record.keyword_outcome}`, count: 1 });
+  }
+  if (
+    record.outcome_cause &&
+    (record.outcome === 'recovered' || record.outcome === 'partial_degraded' || record.outcome === 'failed')
+  ) {
+    const c = record.outcome_cause;
+    rows.push({
+      intent: `outcome_cause:${record.outcome}:${c.contributor}:${c.kw_path}:${c.vector_fb}:${c.error_class}`,
+      count: 1,
+    });
+  }
   return rows;
 }
 
@@ -728,6 +1295,7 @@ export interface SearchOutcomeStatsAccumulator {
   stats: SearchOutcomeStats;
   totalLatencyMs: number;
   familyLatencyMs: Partial<Record<SearchQueryFamily, number>>;
+  outcomeCauseMap: Map<string, SearchOutcomeCauseEntry>;
 }
 
 export function emptySearchOutcomeStats(): SearchOutcomeStats {
@@ -748,11 +1316,14 @@ export function emptySearchOutcomeStats(): SearchOutcomeStats {
     arm_attempts: {},
     arm_statuses: {},
     hard_errors_by_code: {},
+    keyword_paths: {},
+    keyword_outcomes: {},
+    outcome_causes: [],
   };
 }
 
 export function createSearchOutcomeStatsAccumulator(): SearchOutcomeStatsAccumulator {
-  return { stats: emptySearchOutcomeStats(), totalLatencyMs: 0, familyLatencyMs: {} };
+  return { stats: emptySearchOutcomeStats(), totalLatencyMs: 0, familyLatencyMs: {}, outcomeCauseMap: new Map() };
 }
 
 export function addSearchOutcomeTelemetryRow(
@@ -819,6 +1390,63 @@ export function addSearchOutcomeTelemetryRow(
       const prev = Object.hasOwn(s.hard_errors_by_code, code) ? s.hard_errors_by_code[code]! : 0;
       s.hard_errors_by_code[code] = prev + count;
     }
+    return;
+  }
+  if (intent.startsWith('keyword_path:')) {
+    const parts = intent.split(':');
+    const path = parts[1];
+    const reason = parts[2];
+    if (parts.length === 3 && path && reason && VALID_KEYWORD_PATHS.has(path) && VALID_KEYWORD_ROUTING_REASONS.has(reason)) {
+      const p = path as KeywordExecutionPath;
+      const r = reason as KeywordRoutingReason;
+      const map = Object.hasOwn(s.keyword_paths, p) ? s.keyword_paths[p]! : {};
+      const prev = Object.hasOwn(map, r) ? map[r]! : 0;
+      map[r] = prev + count;
+      s.keyword_paths[p] = map;
+    }
+    return;
+  }
+  if (intent.startsWith('keyword_outcome:')) {
+    const parts = intent.split(':');
+    const path = parts[1];
+    const outcome = parts[2];
+    if (parts.length === 3 && path && outcome && VALID_KEYWORD_PATHS.has(path) && VALID_KEYWORD_OUTCOMES.has(outcome)) {
+      const p = path as KeywordExecutionPath;
+      const o = outcome as KeywordExecutionOutcome;
+      const map = Object.hasOwn(s.keyword_outcomes, p) ? s.keyword_outcomes[p]! : {};
+      const prev = Object.hasOwn(map, o) ? map[o]! : 0;
+      map[o] = prev + count;
+      s.keyword_outcomes[p] = map;
+    }
+    return;
+  }
+  if (intent.startsWith('outcome_cause:')) {
+    const parts = intent.split(':');
+    if (parts.length !== 6) return;
+    const [, outcome, contributor, kwPath, vectorFb, errorClass] = parts;
+    if (
+      !outcome || !contributor || !kwPath || !vectorFb || !errorClass ||
+      !VALID_OUTCOME_CAUSE_OUTCOMES.has(outcome) ||
+      !VALID_OUTCOME_CAUSE_CONTRIBUTORS.has(contributor) ||
+      !VALID_OUTCOME_CAUSE_KEYWORD_PATHS.has(kwPath) ||
+      !VALID_VECTOR_FALLBACKS.has(vectorFb) ||
+      !VALID_OUTCOME_CAUSE_ERROR_CLASSES.has(errorClass)
+    ) {
+      return;
+    }
+    const existing = acc.outcomeCauseMap.get(intent);
+    if (existing) {
+      existing.count += count;
+    } else {
+      acc.outcomeCauseMap.set(intent, {
+        outcome: outcome as OutcomeCauseOutcome,
+        contributor: contributor as OutcomeCauseContributor,
+        kw_path: kwPath as OutcomeCauseKeywordPath,
+        vector_fb: vectorFb as VectorFallbackProgression,
+        error_class: errorClass as OutcomeCauseErrorClass,
+        count,
+      });
+    }
   }
 }
 
@@ -831,5 +1459,14 @@ export function finalizeSearchOutcomeStats(acc: SearchOutcomeStatsAccumulator): 
       entry.avg_latency_ms = Math.round(((acc.familyLatencyMs[fam] ?? 0) / entry.total) * 10) / 10;
     }
   }
+  s.outcome_causes = [...acc.outcomeCauseMap.values()].sort(
+    (a, b) =>
+      b.count - a.count ||
+      a.outcome.localeCompare(b.outcome) ||
+      a.contributor.localeCompare(b.contributor) ||
+      a.kw_path.localeCompare(b.kw_path) ||
+      a.vector_fb.localeCompare(b.vector_fb) ||
+      a.error_class.localeCompare(b.error_class),
+  );
   return s;
 }
