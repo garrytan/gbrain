@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { userInfo } from 'node:os';
 import type { Action } from '../agent-output.ts';
-import { ownerWriteAgentMarker, promptLineStderr } from '../interaction.ts';
+import { delegatedCallerTerminal, ownerWriteAgentMarker, promptLineStderr, withDelegatedAgentMarker } from '../interaction.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { reservedConfigWriteRefused, withReservedConfigWrite } from '../config-snapshot.ts';
 
@@ -46,7 +46,6 @@ export interface OwnerProof {
 }
 
 const proofScope = new AsyncLocalStorage<OwnerProof>();
-const delegatedTerminalAuthority = new AsyncLocalStorage<{ agentMarker: string | null; isTTY: boolean }>();
 
 /** True inside an owner-confirmed proof scope (terminal confirmation, owner session, or trust confirm). */
 export function hasOwnerProof(): boolean {
@@ -61,7 +60,7 @@ export function withDelegatedTerminalAuthority<T>(
   caller: { agentMarker: string | null; isTTY: boolean },
   fn: () => T,
 ): T {
-  return delegatedTerminalAuthority.run(caller, fn);
+  return withDelegatedAgentMarker(caller.agentMarker ?? undefined, fn, caller.isTTY);
 }
 
 /** The one guard every config writer calls: a reserved key is written only inside a confirmed path. */
@@ -94,7 +93,7 @@ export interface TerminalProbe {
 /** Why this process cannot confirm as the owner, or null when it can prompt. */
 export function terminalAuthorityProblem(probe: TerminalProbe = {}): { reason: 'agent_marker'; marker: string } | { reason: 'no_terminal' } | null {
   if (probe.env === undefined && probe.stdinIsTTY === undefined && probe.stderrIsTTY === undefined) {
-    const delegated = delegatedTerminalAuthority.getStore();
+    const delegated = delegatedCallerTerminal();
     if (delegated) {
       if (delegated.agentMarker) return { reason: 'agent_marker', marker: delegated.agentMarker };
       return delegated.isTTY ? null : { reason: 'no_terminal' };
