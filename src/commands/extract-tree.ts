@@ -7,9 +7,10 @@ import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync } f
 import { join, relative, sep } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
-import { pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
+import type { BrainEngine } from '../core/engine.ts';
+import { pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
 import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
-import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
 
 /**
  * Thrown when `markdownWalk` encounters an unreadable directory or entry
@@ -41,6 +42,40 @@ export class UnreadableMarkdownTreeError extends Error {
 export interface MarkdownWalkFilter {
   /** Return true to ignore an unreadable entry (e.g. excluded via `--exclude` or outside a subpath scope). */
   shouldIgnoreUnreadable?: (entry: UncheckablePath) => boolean;
+  /** Translate a root-relative path to source-root-relative for metafile depth and retired-atom checks. */
+  rootRelative?: (relPath: string) => string;
+}
+
+/**
+ * Build a fail-closed `MarkdownWalkFilter` from persisted `sync.exclude` and
+ * `sync.include_hidden` config so `gbrain extract --source fs`, `gbrain cycle`,
+ * and `extractTakesFromFs` honor the same operator exclusions as `gbrain sync`.
+ */
+export async function buildConfigMarkdownWalkFilter(
+  engine: Pick<BrainEngine, 'getConfig'>,
+  extraExclude: readonly string[] = [],
+): Promise<MarkdownWalkFilter> {
+  const excludePatterns = [
+    ...extraExclude,
+    ...(await engine.getConfig('sync.exclude') ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean),
+  ].map(v => (v.endsWith('/') ? `${v}**` : v));
+  const includeHidden = [...new Set(
+    (await engine.getConfig('sync.include_hidden') ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean)
+      .map(v => (v.endsWith('/') ? `${v}**` : v)),
+  )];
+  const excluded = (p: string): boolean => excludePatterns.length > 0 && matchesAnyGlob(p, excludePatterns);
+  return {
+    shouldIgnoreUnreadable: (entry) => {
+      const p = entry.path;
+      if (entry.isDir !== false) {
+        if (p === '.' || p === '') return false;
+        if (isSubtreeExcludedDir(p, excluded)) return true;
+        if (isPrunedUnreadableDir(p, includeHidden)) return true;
+        return false;
+      }
+      return excluded(p);
+    },
+  };
 }
 
 /**
@@ -66,6 +101,7 @@ function strictDiskMetafileHeads(root: string, onUnreadable: (entry: Uncheckable
           path: relPath.split(sep).join('/'),
           code: errnoCodeOf(err),
           message: errorMessageOf(err),
+          isDir: false,
         });
       }
       return undefined;
@@ -80,6 +116,7 @@ function* markdownWalkDir(
   metafilePages: MetafilePagesMode,
   metafilePage: (path: string) => boolean,
   onUnreadable: (entry: UncheckablePath) => void,
+  rootRelative?: (relPath: string) => string,
 ): Generator<void> {
   let entries: string[];
   try {
@@ -117,8 +154,9 @@ function* markdownWalkDir(
       // v0.37.7.0 #1169: pass parentDir so pruneDir can detect git
       // submodule pointers (`.git` as a file inside the candidate).
       if (!pruneDir(entry, d)) continue;
-      if (isRetiredAtomPath(relative(dir, full).split(sep).join('/'))) continue;
-      yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable);
+      const relDir = relative(dir, full).split(sep).join('/');
+      if (isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
+      yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative);
     } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
       const rel = relative(dir, full);
       if (!isSyncable(rel, { strategy: 'markdown', metafilePage })) continue;
@@ -145,8 +183,8 @@ export function* markdownWalk(dir: string, d: string, emit: (file: { path: strin
     if (onUnreadable) onUnreadable(entry);
     else collected!.push(entry);
   };
-  const resolvedMetafilePage = metafilePage ?? metafilePagePredicate(metafilePages, strictDiskMetafileHeads(dir, report));
-  yield* markdownWalkDir(dir, d, emit, metafilePages, resolvedMetafilePage, report);
+  const resolvedMetafilePage = metafilePage ?? metafilePagePredicate(metafilePages, strictDiskMetafileHeads(dir, report), filter?.rootRelative);
+  yield* markdownWalkDir(dir, d, emit, metafilePages, resolvedMetafilePage, report, filter?.rootRelative);
   if (collected && collected.length > 0) {
     throw new UnreadableMarkdownTreeError(dir, collected);
   }
@@ -173,6 +211,26 @@ export async function indexMarkdownTree(
   };
   for (const _ of markdownWalk(dir, dir, emit, metafilePages, undefined, undefined, filter)) await new Promise<void>(resolve => setImmediate(resolve));
   return tree;
+}
+
+/** Walk `dir` honoring persisted `sync.exclude` / `sync.include_hidden` and `sync.metafile_pages`. */
+export async function walkEngineMarkdownFiles(
+  engine: Pick<BrainEngine, 'getConfig'>,
+  dir: string,
+): Promise<{ path: string; relPath: string }[]> {
+  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
+  const files: { path: string; relPath: string }[] = [];
+  for (const _ of markdownWalk(dir, dir, file => files.push(file), metafilePages, undefined, undefined, filter)) { /* one directory done */ }
+  return files;
+}
+
+/** Index `dir` honoring persisted `sync.exclude` / `sync.include_hidden` and `sync.metafile_pages`. */
+export async function indexEngineMarkdownTree(
+  engine: Pick<BrainEngine, 'getConfig'>,
+  dir: string,
+): Promise<MarkdownTree> {
+  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
+  return indexMarkdownTree(dir, metafilePages, filter);
 }
 
 export function indexSlugPath(index: Map<string, string>, slug: string, relPath: string): void {

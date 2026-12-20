@@ -81,7 +81,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { indexMarkdownTree, indexSlugPath, markdownWalk, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { indexEngineMarkdownTree, indexSlugPath, markdownWalk, walkEngineMarkdownFiles, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -803,7 +803,7 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
   let stampRefs: Array<{ slug: string; source_id: string; extractedAt: string }> = [];
   if (!dryRun && opts.mode === 'all') {
     const stampSourceId = opts.sourceId ?? 'default';
-    const walkRefs = walkMarkdownFiles(opts.dir, await readMetafilePagesMode(engine))
+    const walkRefs = (await walkEngineMarkdownFiles(engine, opts.dir))
       .map(f => ({ slug: pathToSlug(f.relPath), source_id: stampSourceId }));
     stampRefs = refsWithSnapshotStamps(walkRefs, await snapshotStampTimes(engine, walkRefs));
   }
@@ -1368,7 +1368,7 @@ async function extractForSlugs(
   const lost = new LostWrites();
   const stdoutQuiet = jsonMode || quiet;
   // Build the full slug set for link resolution (fast: just readdir, no file reads)
-  const allFiles = walkMarkdownFiles(brainDir, await readMetafilePagesMode(engine));
+  const allFiles = await walkEngineMarkdownFiles(engine, brainDir);
   // Same real-path resolution the sync hooks use (see buildSlugPathIndex).
   // Rebuilding `slug + '.md'` here made the cycle's incremental extract treat
   // every non-slug filename as a deleted file and skip it without a word.
@@ -1544,7 +1544,7 @@ async function extractLinksFromDir(
   lost: LostWrites = new LostWrites(),
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const stdoutQuiet = jsonMode || quiet;
-  const files = walkMarkdownFiles(brainDir, await readMetafilePagesMode(engine));
+  const files = await walkEngineMarkdownFiles(engine, brainDir);
   const allSlugs = new Set(files.map(f => pathToSlug(f.relPath)));
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
@@ -1634,7 +1634,7 @@ async function extractTimelineFromDir(
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const processed: string[] = [];
   const stdoutQuiet = jsonMode || quiet;
-  const files = walkMarkdownFiles(brainDir, await readMetafilePagesMode(engine));
+  const files = await walkEngineMarkdownFiles(engine, brainDir);
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -1740,7 +1740,7 @@ export async function extractLinksForSlugs(
   slugs: string[],
   opts?: { sourceId?: string; includeFrontmatter?: boolean; tree?: MarkdownTree },
 ): Promise<ExtractForSlugsResult> {
-  const tree = opts?.tree ?? await indexMarkdownTree(repoPath, await readMetafilePagesMode(engine));
+  const tree = opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath);
   // Resolve each requested slug to its REAL path (see buildSlugPathIndex).
   // The old reconstructed path missed any file whose name is not already a
   // slug: `existsSync` was false, the page was skipped in silence, and the
@@ -1823,7 +1823,7 @@ export async function extractTimelineForSlugs(
 ): Promise<ExtractForSlugsResult> {
   // Real-path resolution, same as extractLinksForSlugs. Both halves come off
   // one `links_extracted_at` stamp, so both must agree on what was read.
-  const slugToPath = (opts?.tree ?? await indexMarkdownTree(repoPath, await readMetafilePagesMode(engine))).slugToPath;
+  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath)).slugToPath;
   // v0.18.0+ multi-source: source-qualify so timeline rows don't fan out
   // across every source containing the slug (Data R1's HIGH 2).
   const sourceId = opts?.sourceId ?? 'default';

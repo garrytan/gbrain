@@ -342,7 +342,7 @@ async function collectExtractSlugs(run: SyncRun, sourceId: string): Promise<stri
   return [...run.pagesAffected, ...candidates];
 }
 
-function buildExtractTreeFilter(
+export function buildExtractTreeFilter(
   plan: Pick<SyncPlan, 'company' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
 ): MarkdownWalkFilter {
   const scoped = plan.syncScopeRelPath.length > 0;
@@ -352,9 +352,10 @@ function buildExtractTreeFilter(
   const isScopeAncestor = (p: string): boolean =>
     p === '.' || p === '' || (scoped && (p === plan.syncScopeRelPath || plan.syncScopeRelPath.startsWith(`${p}/`)));
   return {
+    rootRelative: plan.scopeRel,
     shouldIgnoreUnreadable: (entry) => {
       const p = entry.path;
-      if (entry.isDir) {
+      if (entry.isDir !== false) {
         if (isScopeAncestor(p)) return false;
         if (!plan.inScope(p)) return true;
         const rel = plan.scopeRel(p);
