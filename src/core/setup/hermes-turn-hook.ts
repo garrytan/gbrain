@@ -49,6 +49,22 @@ function isTurnRuleEcho(command: string): boolean {
 export interface HermesTurnHookOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip'; path: string; detail: string; snippet?: string }
 
 /** `/bin/echo '<json>'`: Hermes splits the command without a shell (and checks the first path, /bin/echo, exists), and a quote in the rule is a JSON escape. */
+import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
+
+/** Cold Hermes Turn-1 pre_llm_call payload carrying the bounded <= 2 KB continuity envelope (CF-6). */
+export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): { context: string; continuityBytes: number } {
+  const base = renderBrainFirstTurnRule(access, 'hermes');
+  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId: opts.sourceId, ownerId: opts.ownerId });
+  if (!continuity) return { context: base, continuityBytes: 0 };
+  return { context: `${continuity}\n\n${base}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
+}
+
+/** Self-contained Hermes pre_llm_call echo command including bounded <= 2 KB Turn-1 continuity block when active. */
+export function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): string {
+  const { context } = renderHermesTurn1ContinuityPayload(access, gbrainHome, opts);
+  return `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
+}
+
 export function hermesTurnHookCommand(access: BrainFirstAccess): string {
   return `/bin/echo '${JSON.stringify({ context: renderBrainFirstTurnRule(access, 'hermes') }).replace(/'/g, '\\u0027')}'`;
 }

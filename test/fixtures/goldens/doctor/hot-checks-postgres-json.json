@@ -1536,7 +1536,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 209/209 public tables",
+            "message": "RLS enabled on 212/212 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1595,7 +1595,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1499 column(s) verified against live schema",
+            "message": "1553 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -1603,7 +1603,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 209 table(s) the applied migrations create exist.",
+            "message": "All 212 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -5512,7 +5512,7 @@
           {
             "category": "brain",
             "elapsed_ms": "<volatile>",
-            "message": "No retrieval-affecting files changed in working tree.",
+            "message": "1 retrieval-affecting file(s) changed since HEAD: src/core/operations.ts. Re-run `gbrain eval run-all` after committing these changes.",
             "name": "eval_drift",
             "priority": "hygiene",
             "status": "ok"
@@ -7702,7 +7702,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 209/209 public tables",
+            "message": "RLS enabled on 212/212 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7761,7 +7761,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1499 column(s) verified against live schema",
+            "message": "1553 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7769,7 +7769,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 209 table(s) the applied migrations create exist.",
+            "message": "All 212 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -11690,7 +11690,7 @@
           {
             "category": "brain",
             "elapsed_ms": "<volatile>",
-            "message": "No retrieval-affecting files changed in working tree.",
+            "message": "1 retrieval-affecting file(s) changed since HEAD: src/core/operations.ts. Re-run `gbrain eval run-all` after committing these changes.",
             "name": "eval_drift",
             "priority": "hygiene",
             "status": "ok"

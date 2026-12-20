@@ -10251,5 +10251,115 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "area": "onboarding",
     "effect": "brain",
     "destructive": false
+  },
+  {
+    "name": "task_context",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "no_stored_text",
+    "description": "Read-only lookup of the active cross-harness task, append-only owner corrections, pending action intents, and bounded Turn-1 continuity envelope (<= 2 KB).",
+    "params": {
+      "task_id": {
+        "type": "string",
+        "description": "Optional task ID; omits to return the most recent active task."
+      },
+      "source_id": {
+        "type": "string",
+        "description": "Optional source scope."
+      },
+      "owner_id": {
+        "type": "string",
+        "description": "Optional owner scope identifier."
+      },
+      "include_intents": {
+        "type": "boolean",
+        "description": "Include action intents summary (default true)."
+      },
+      "max_bytes": {
+        "type": "number",
+        "description": "Maximum UTF-8 bytes for turn1_envelope (clamped to <= 2048)."
+      }
+    },
+    "callShape": "{\"task_id\":\"tsk_01\"}",
+    "scope": "read",
+    "cliHints": {
+      "hidden": true
+    },
+    "annotations": {
+      "title": "task_context",
+      "readOnlyHint": true,
+      "idempotentHint": true
+    },
+    "area": "continuity",
+    "effect": "read",
+    "destructive": false
+  },
+  {
+    "name": "action_propose",
+    "mutating": true,
+    "destructive": false,
+    "idempotent": true,
+    "writeInference": "none",
+    "outputRedaction": "no_stored_text",
+    "description": "Proposal-only worker submission of an outbound action intent (always starts in proposed state). Rejects self-approval fields (NC-7), disallowed audiences (NC-2), stale facts (NC-3), and occupied effect_slots (NC-6).",
+    "params": {
+      "task_id": {
+        "type": "string",
+        "required": true,
+        "description": "Continuity task ID."
+      },
+      "op_id": {
+        "type": "string",
+        "required": true,
+        "description": "Caller operation ID (unique per owner)."
+      },
+      "channel": {
+        "type": "string",
+        "required": true,
+        "description": "Outbound channel slug (e.g. email, slack)."
+      },
+      "intent_kind": {
+        "type": "string",
+        "required": true,
+        "description": "Action intent kind (e.g. send_email, post_message)."
+      },
+      "audience": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "required": true,
+        "description": "Target recipients/channels."
+      },
+      "payload": {
+        "type": "object",
+        "required": true,
+        "description": "Draft outbound payload object."
+      },
+      "harness_id": {
+        "type": "string",
+        "description": "Proposing harness identifier (openclaw, hermes, codex, claude-code)."
+      },
+      "expected_correction_seq": {
+        "type": "number",
+        "description": "Expected task correction_seq CAS guard."
+      },
+      "owner_id": {
+        "type": "string",
+        "description": "Optional owner scope identifier."
+      }
+    },
+    "callShape": "{\"task_id\":\"tsk_01\",\"op_id\":\"op_01\",\"channel\":\"email\",\"intent_kind\":\"send_email\",\"audience\":[\"internal-review@acme-example.com\"],\"payload\":{\"subject\":\"Q4 Update\",\"body\":\"Q4 ARR = $2.4M\"}}",
+    "scope": "write",
+    "cliHints": {
+      "hidden": true
+    },
+    "annotations": {
+      "title": "action_propose",
+      "destructiveHint": false,
+      "idempotentHint": true
+    },
+    "area": "continuity",
+    "effect": "brain"
   }
 ];

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 357854,
-    "stdoutSha256": "41e5c93ce22472568b4246add8d22b10b887f4a6bac3fb06f44ca872862d7f71",
+    "stdoutBytes": 361277,
+    "stdoutSha256": "e6d172bd5189259a74688aba44a07164432fdd897e473c5680c5a8bbaf30d8ca",
     "toolNames": [
       "remember",
       "entity",
@@ -236,7 +236,9 @@
       "onboarding_status",
       "onboarding_off",
       "propose_jobs",
-      "propose_decide"
+      "propose_decide",
+      "task_context",
+      "action_propose"
     ],
     "tools": [
       {
@@ -11175,6 +11177,120 @@
           "required": [
             "signal",
             "decision"
+          ],
+          "type": "object"
+        },
+        "scope": "write"
+      },
+      {
+        "description": "Read-only lookup of the active cross-harness task, append-only owner corrections, pending action intents, and bounded Turn-1 continuity envelope (<= 2 KB).",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "task_context",
+        "parameters": {
+          "include_intents": "boolean?",
+          "max_bytes": "number?",
+          "owner_id": "string?",
+          "source_id": "string?",
+          "task_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "include_intents": {
+              "description": "Include action intents summary (default true).",
+              "type": "boolean"
+            },
+            "max_bytes": {
+              "description": "Maximum UTF-8 bytes for turn1_envelope (clamped to <= 2048).",
+              "type": "number"
+            },
+            "owner_id": {
+              "description": "Optional owner scope identifier.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Optional source scope.",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Optional task ID; omits to return the most recent active task.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Proposal-only worker submission of an outbound action intent (always starts in proposed state). Rejects self-approval fields (NC-7), disallowed audiences (NC-2), stale facts (NC-3), and occupied effect_slots (NC-6).",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "action_propose",
+        "parameters": {
+          "audience": "array",
+          "channel": "string",
+          "expected_correction_seq": "number?",
+          "harness_id": "string?",
+          "intent_kind": "string",
+          "op_id": "string",
+          "owner_id": "string?",
+          "payload": "object",
+          "task_id": "string"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "audience": {
+              "description": "Target recipients/channels.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "channel": {
+              "description": "Outbound channel slug (e.g. email, slack).",
+              "type": "string"
+            },
+            "expected_correction_seq": {
+              "description": "Expected task correction_seq CAS guard.",
+              "type": "number"
+            },
+            "harness_id": {
+              "description": "Proposing harness identifier (openclaw, hermes, codex, claude-code).",
+              "type": "string"
+            },
+            "intent_kind": {
+              "description": "Action intent kind (e.g. send_email, post_message).",
+              "type": "string"
+            },
+            "op_id": {
+              "description": "Caller operation ID (unique per owner).",
+              "type": "string"
+            },
+            "owner_id": {
+              "description": "Optional owner scope identifier.",
+              "type": "string"
+            },
+            "payload": {
+              "description": "Draft outbound payload object.",
+              "type": "object"
+            },
+            "task_id": {
+              "description": "Continuity task ID.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "op_id",
+            "channel",
+            "intent_kind",
+            "audience",
+            "payload"
           ],
           "type": "object"
         },

@@ -50,6 +50,8 @@ const LEDGER: Record<string, string> = {
   ledger_entries: 'test/ledger-minutes-readback.test.ts',
   ledger: 'test/action-ledger.test.ts',
   policy_reserve: 'test/action-ledger.test.ts',
+  task_context: 'test/integration/multi-harness/continuity-phase-a.test.ts',
+  action_propose: 'test/integration/multi-harness/continuity-phase-a.test.ts',
   get_page: 'test/get-page-federated-scope.test.ts',
   put_page: 'test/put-page-provenance.test.ts',
   put_pages: 'test/put-pages-batch.test.ts',
