@@ -101,6 +101,8 @@ export interface SyncRun {
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
   readonly pagesAffected: string[];
+  /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
+  readonly unchangedSlugs: string[];
   /** #1284: slugs deleted this run; never handed to auto-embed. */
   readonly deletedSlugs: Set<string>;
   /** issue #1939: paths that imported cleanly (the gate clears their ledger rows). */
@@ -168,6 +170,7 @@ export function createSyncRun(
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
     pagesAffected: [],
+    unchangedSlugs: [],
     deletedSlugs: new Set<string>(),
     succeededPaths: [],
     failedFiles: [],

@@ -4,34 +4,110 @@
  * Full `gbrain extract` keeps its whole-tree page-type parse in extract.ts.
  */
 import { readFileSync, readdirSync, lstatSync } from 'fs';
-import { join, relative } from 'path';
+import { join, relative, sep } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
-import { pathToSlug, pruneDir, isSyncable, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
+import { pathToSlug, pruneDir, isSyncable, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 
-/** The walk behind `walkMarkdownFiles`, in its order; yields after each directory it finishes. */
-export function* markdownWalk(dir: string, d: string, emit: (file: { path: string; relPath: string }) => void,
-  metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE,
-  metafilePage: (path: string) => boolean = metafilePagePredicate(metafilePages, diskMetafileHeads(dir))): Generator<void> {
-  for (const entry of readdirSync(d)) {
+/**
+ * Thrown when `markdownWalk` encounters an unreadable directory or entry
+ * (EACCES, EPERM, EIO, etc.) so callers abort before replacing or pruning
+ * saved links against an incomplete slug index (#12922).
+ */
+export class UnreadableMarkdownTreeError extends Error {
+  readonly code = 'unreadable_paths';
+  readonly rootDir: string;
+  readonly unreadable: ReadonlyArray<UncheckablePath>;
+
+  constructor(rootDir: string, unreadable: ReadonlyArray<UncheckablePath>) {
+    const sample = unreadable
+      .slice(0, 20)
+      .map(u => `${sanitizePathForDisplay(u.path || '.')} (${u.code})`)
+      .join(', ');
+    const more = unreadable.length > 20 ? `, ... (+${unreadable.length - 20} more)` : '';
+    super(
+      `Cannot read ${sample}${more} under ${sanitizePathForDisplay(rootDir)}: ` +
+      `aborted before link extraction so saved links into unreadable folders are preserved. ` +
+      `Restore directory/file permissions and re-run.`,
+    );
+    this.name = 'UnreadableMarkdownTreeError';
+    this.rootDir = rootDir;
+    this.unreadable = unreadable;
+  }
+}
+
+function* markdownWalkDir(
+  dir: string,
+  d: string,
+  emit: (file: { path: string; relPath: string }) => void,
+  metafilePages: MetafilePagesMode,
+  metafilePage: (path: string) => boolean,
+  onUnreadable: (entry: UncheckablePath) => void,
+): Generator<void> {
+  let entries: string[];
+  try {
+    entries = readdirSync(d);
+  } catch (err) {
+    if (isConfirmedMissingError(err)) {
+      if (d === dir) throw err;
+      return;
+    }
+    onUnreadable({
+      path: relative(dir, d).split(sep).join('/') || '.',
+      code: errnoCodeOf(err),
+      message: errorMessageOf(err),
+      isDir: true,
+    });
+    return;
+  }
+  for (const entry of entries) {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- d is the walk's own directory (the brain root or one of its subdirectories, never a symlink: lstat below) and entry is a directory entry read from it; moved unchanged from extract.ts walkMarkdownFiles
     const full = join(d, entry);
+    let st;
     try {
-      const st = lstatSync(full);
-      if (st.isDirectory()) {
-        // v0.37.7.0 #1169: pass parentDir so pruneDir can detect git
-        // submodule pointers (`.git` as a file inside the candidate).
-        if (!pruneDir(entry, d)) continue;
-        yield* markdownWalk(dir, full, emit, metafilePages, metafilePage);
-      } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
-        const rel = relative(dir, full);
-        if (!isSyncable(rel, { strategy: 'markdown', metafilePage })) continue;
-        emit({ path: full, relPath: rel });
+      st = lstatSync(full);
+    } catch (err) {
+      if (!isConfirmedMissingError(err)) {
+        onUnreadable({
+          path: relative(dir, full).split(sep).join('/'),
+          code: errnoCodeOf(err),
+          message: errorMessageOf(err),
+        });
       }
-    } catch { /* skip unreadable */ }
+      continue;
+    }
+    if (st.isDirectory()) {
+      // v0.37.7.0 #1169: pass parentDir so pruneDir can detect git
+      // submodule pointers (`.git` as a file inside the candidate).
+      if (!pruneDir(entry, d)) continue;
+      yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable);
+    } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
+      const rel = relative(dir, full);
+      if (!isSyncable(rel, { strategy: 'markdown', metafilePage })) continue;
+      emit({ path: full, relPath: rel });
+    }
   }
   yield;
+}
+
+/**
+ * The walk behind `walkMarkdownFiles`, in its order; yields after each directory
+ * it finishes. Only confirmed mid-walk removals (ENOENT/ENOTDIR) are skipped;
+ * any other read error (EACCES, EPERM, EIO, etc.) is reported to `onUnreadable`
+ * or, by default, throws `UnreadableMarkdownTreeError` once the walk finishes.
+ */
+export function* markdownWalk(dir: string, d: string, emit: (file: { path: string; relPath: string }) => void,
+  metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE,
+  metafilePage: (path: string) => boolean = metafilePagePredicate(metafilePages, diskMetafileHeads(dir)),
+  onUnreadable?: (entry: UncheckablePath) => void): Generator<void> {
+  const collected: UncheckablePath[] | null = onUnreadable ? null : [];
+  const report = onUnreadable ?? ((entry: UncheckablePath) => { collected!.push(entry); });
+  yield* markdownWalkDir(dir, d, emit, metafilePages, metafilePage, report);
+  if (collected && collected.length > 0) {
+    throw new UnreadableMarkdownTreeError(dir, collected);
+  }
 }
 
 /** A source tree as the sync hooks read it: `walkMarkdownFiles` entries with their slugs, and `buildSlugPathIndex` of them. */

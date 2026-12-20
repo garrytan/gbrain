@@ -1,0 +1,436 @@
+/**
+ * Regression tests for #12922: an unreadable directory (EACCES / EIO) must
+ * NEVER cause incremental `gbrain sync` or `gbrain extract --source fs` to
+ * silently drop saved links into that folder or stamp affected pages fresh.
+ *
+ * Covers (synthetic fixtures only, non-root POSIX UID):
+ *   1. Incremental `gbrain sync` under chmod 000: preserves saved links, does
+ *      not stamp links_extracted_at, holds last_commit, surfaces partial
+ *      (unreadable_paths -> isFailedPartial=true -> CLI exit 1), and recovers
+ *      automatically on the next ordinary `gbrain sync` once chmod 755 returns.
+ *   2. Incremental `gbrain sync` under chmod 111 (execute-only) and chmod 444
+ *      (read-only, non-executable) directories.
+ *   3. `gbrain extract --source fs` (mode=links, mode=all, incremental slugs)
+ *      under chmod 000: refuses before any link write, preserves saved links,
+ *      does not stamp extracted, and recovers cleanly once chmod 755 returns
+ *      (both via `extract --source fs` and `extract --stale`).
+ *   4. Real CLI exit codes: non-zero exit on unreadable folder for both
+ *      `gbrain sync` and `gbrain extract --source fs`, exit 0 after restore.
+ *   5. Genuine deletion control under readable parents: deleting a file or its
+ *      directory cleanly prunes obsolete links.
+ *   6. Pruned unreadable directories (node_modules, .hidden, *.raw) do not
+ *      falsely block extraction; unreadable root dir fails closed.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { isFailedPartial, printSyncResult } from '../src/commands/sync/report.ts';
+import { syncOutcome } from '../src/core/persistence/sync-drain.ts';
+import { extractStaleFromDB, runExtractCore, walkMarkdownFiles } from '../src/commands/extract.ts';
+import { indexMarkdownTree } from '../src/commands/extract-tree.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const isNonRootPosix = process.platform !== 'win32' && (process.getuid?.() ?? 1) !== 0;
+const testChmod = isNonRootPosix ? test : test.skip;
+const CLI_PATH = resolve(import.meta.dir, '../src/cli.ts');
+
+let engine: PGLiteEngine;
+let homeDir: string;
+let sourceSeq = 0;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function commitAll(cwd: string, msg: string): string {
+  git(cwd, 'add', '-A');
+  git(cwd, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', msg);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+async function createLinkedFixture() {
+  const sourceId = `acme-links-12922-${++sourceSeq}`;
+  const repoPath = mkdtempSync(join(homeDir, 'repo-'));
+  git(repoPath, 'init', '-q');
+  for (const dir of ['people', 'companies']) mkdirSync(join(repoPath, dir), { recursive: true });
+
+  const alicePath = join(repoPath, 'people', 'alice-example.md');
+  writeFileSync(
+    alicePath,
+    '---\ntitle: Alice Example\ntype: person\n---\n\nAlice collaborates with [[people/bob-example]] and [[companies/acme-example]].\n',
+  );
+  writeFileSync(join(repoPath, 'people', 'bob-example.md'), '---\ntitle: Bob Example\ntype: person\n---\n\nBob.\n');
+  writeFileSync(join(repoPath, 'people', 'charlie-example.md'), '---\ntitle: Charlie Example\ntype: person\n---\n\nCharlie.\n');
+  writeFileSync(join(repoPath, 'companies', 'acme-example.md'), '---\ntitle: Acme Example\ntype: company\n---\n\nAcme.\n');
+  commitAll(repoPath, 'initial synthetic graph');
+
+  await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [sourceId, repoPath]);
+
+  const sync = (extra: Record<string, unknown> = {}) =>
+    withEnv({ GBRAIN_HOME: homeDir }, () =>
+      performSync(engine, {
+        repoPath,
+        sourceId,
+        noPull: true,
+        noEmbed: true,
+        concurrency: 1,
+        ...extra,
+      } as never),
+    );
+
+  // First sync imports pages; second incremental sync extracts & stamps baseline links.
+  await sync();
+  appendFileSync(alicePath, 'Baseline note.\n');
+  const baselineCommit = commitAll(repoPath, 'baseline edit');
+  const baselineRes = await sync();
+  expect(baselineRes.status).toBe('synced');
+
+  const aliceLinks = async (): Promise<string[]> =>
+    (await engine.getLinks('people/alice-example', { sourceId })).map(l => l.to_slug).sort();
+
+  const isAliceStale = async (): Promise<boolean> => {
+    const rows = await engine.executeRaw<{ stale: boolean }>(
+      `SELECT (links_extracted_at IS NULL OR links_extracted_at < updated_at) AS stale FROM pages WHERE source_id = $1 AND slug = 'people/alice-example'`,
+      [sourceId],
+    );
+    return rows[0]?.stale === true;
+  };
+
+  const lastCommit = async (): Promise<string | null> =>
+    (await engine.executeRaw<{ last_commit: string | null }>(
+      `SELECT last_commit FROM sources WHERE id = $1`,
+      [sourceId],
+    ))[0]?.last_commit ?? null;
+
+  expect(await aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+  expect(await isAliceStale()).toBe(false);
+  expect(await lastCommit()).toBe(baselineCommit);
+
+  return {
+    sourceId,
+    repoPath,
+    alicePath,
+    companiesDir: join(repoPath, 'companies'),
+    baselineCommit,
+    sync,
+    aliceLinks,
+    isAliceStale,
+    lastCommit,
+  };
+}
+
+beforeAll(async () => {
+  homeDir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-12922-pglite-')));
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  await engine.executeRaw(`UPDATE persistence_brain SET enabled = false WHERE singleton = 1`);
+}, 120_000);
+
+afterAll(async () => {
+  if (engine) await engine.disconnect();
+  if (homeDir) rmSync(homeDir, { recursive: true, force: true });
+}, 60_000);
+
+describe('#12922: unreadable folders preserve links in incremental sync and extract --source fs', () => {
+  testChmod('incremental sync preserves links on chmod 000, surfaces partial failure, leaves page stale, and recovers automatically on next ordinary sync', async () => {
+    const f = await createLinkedFixture();
+    appendFileSync(f.alicePath, 'Now also working with [[people/charlie-example]].\n');
+    const editCommit = commitAll(f.repoPath, 'add link to charlie');
+
+    const stderrLines: string[] = [];
+    const errSpy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      stderrLines.push(args.map(String).join(' '));
+    });
+
+    chmodSync(f.companiesDir, 0o000);
+    let failedRes: Awaited<ReturnType<typeof performSync>>;
+    try {
+      failedRes = await f.sync();
+    } finally {
+      chmodSync(f.companiesDir, 0o755);
+      errSpy.mockRestore();
+    }
+
+    // Invariant 1 & 2: existing links preserved, failure surfaced loudly, page stays stale, anchor held.
+    expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    expect(failedRes.status).toBe('partial');
+    expect(failedRes.reason).toBe('unreadable_paths');
+    expect(isFailedPartial(failedRes)).toBe(true);
+    expect(syncOutcome(failedRes)).toBe('blocked');
+    expect(failedRes.extract_error ?? '').toContain('companies');
+    expect(failedRes.extract_error ?? '').toContain('EACCES');
+    expect(stderrLines.join('\n')).toContain('EACCES');
+    expect(stderrLines.join('\n')).toContain('companies');
+    expect(await f.isAliceStale()).toBe(true);
+    expect(await f.lastCommit()).toBe(f.baselineCommit);
+
+    // Human output must reflect the held anchor cleanly.
+    const rendered: string[] = [];
+    printSyncResult(failedRes, { write: (s: string) => { rendered.push(s); return true; } } as unknown as NodeJS.WriteStream);
+    expect(rendered.join('')).toContain('Sync INCOMPLETE');
+
+    // Invariant 3: automatic recovery on the next ordinary sync once chmod 755 is restored.
+    const recovered = await f.sync();
+    expect(recovered.status).toBe('synced');
+    expect(recovered.extract_error).toBeUndefined();
+    expect(await f.lastCommit()).toBe(editCommit);
+    expect(await f.aliceLinks()).toEqual([
+      'companies/acme-example',
+      'people/bob-example',
+      'people/charlie-example',
+    ]);
+    expect(await f.isAliceStale()).toBe(false);
+  }, 60_000);
+
+  testChmod('incremental sync fails closed on both chmod 111 (execute-only) and chmod 444 (read-only non-executable) folders', async () => {
+    for (const mode of [0o111, 0o444] as const) {
+      const f = await createLinkedFixture();
+      appendFileSync(f.alicePath, `Mode ${mode.toString(8)} edit.\n`);
+      const editCommit = commitAll(f.repoPath, `edit under mode ${mode.toString(8)}`);
+
+      const errSpy = spyOn(console, 'error').mockImplementation(() => {});
+      chmodSync(f.companiesDir, mode);
+      let res: Awaited<ReturnType<typeof performSync>>;
+      try {
+        res = await f.sync();
+      } finally {
+        chmodSync(f.companiesDir, 0o755);
+        errSpy.mockRestore();
+      }
+
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('unreadable_paths');
+      expect(isFailedPartial(res)).toBe(true);
+      expect(res.extract_error ?? '').toContain('EACCES');
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+      expect(await f.isAliceStale()).toBe(true);
+      expect(await f.lastCommit()).toBe(f.baselineCommit);
+
+      const recovered = await f.sync();
+      expect(recovered.status).toBe('synced');
+      expect(await f.lastCommit()).toBe(editCommit);
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+      expect(await f.isAliceStale()).toBe(false);
+    }
+  }, 60_000);
+
+  testChmod('extract --source fs (links, all, and incremental slugs) preserves links on chmod 000, does not stamp, and recovers after restore', async () => {
+    const f = await createLinkedFixture();
+    // Clear extraction watermark so we can verify extraction does not advance links_extracted_at on failure.
+    await engine.executeRaw(
+      `UPDATE pages SET links_extracted_at = NULL WHERE source_id = $1 AND slug = 'people/alice-example'`,
+      [f.sourceId],
+    );
+    expect(await f.isAliceStale()).toBe(true);
+
+    chmodSync(f.companiesDir, 0o000);
+    try {
+      for (const opts of [
+        { dir: f.repoPath, mode: 'links' as const, sourceId: f.sourceId, quiet: true },
+        { dir: f.repoPath, mode: 'all' as const, sourceId: f.sourceId, quiet: true },
+        { dir: f.repoPath, mode: 'all' as const, slugs: ['people/alice-example'], sourceId: f.sourceId, quiet: true },
+      ]) {
+        let caught: Error | null = null;
+        try {
+          await runExtractCore(engine, opts);
+        } catch (err) {
+          caught = err as Error;
+        }
+        expect(caught).not.toBeNull();
+        expect(caught!.name).toBe('UnreadableMarkdownTreeError');
+        expect(caught!.message).toContain('companies');
+        expect(caught!.message).toContain('EACCES');
+        expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+        expect(await f.isAliceStale()).toBe(true);
+      }
+    } finally {
+      chmodSync(f.companiesDir, 0o755);
+    }
+
+    // Recovery via extract --source fs
+    const okRes = await runExtractCore(engine, { dir: f.repoPath, mode: 'all', sourceId: f.sourceId, quiet: true });
+    expect(okRes.pages_processed).toBe(4);
+    expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    expect(await f.isAliceStale()).toBe(false);
+
+    // Also verify extract --stale recovers a page left stale by a failed chmod 000 sync.
+    appendFileSync(f.alicePath, 'Added [[people/charlie-example]] for stale sweep.\n');
+    commitAll(f.repoPath, 'add charlie for stale sweep');
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {});
+    chmodSync(f.companiesDir, 0o000);
+    try {
+      const part = await f.sync();
+      expect(part.status).toBe('partial');
+      expect(part.reason).toBe('unreadable_paths');
+    } finally {
+      chmodSync(f.companiesDir, 0o755);
+      errSpy.mockRestore();
+    }
+    expect(await f.isAliceStale()).toBe(true);
+
+    const staleRes = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, catchUp: false, sourceIdFilter: f.sourceId, quiet: true });
+    expect(staleRes.pagesProcessed).toBeGreaterThanOrEqual(1);
+    expect(await f.aliceLinks()).toEqual([
+      'companies/acme-example',
+      'people/bob-example',
+      'people/charlie-example',
+    ]);
+    expect(await f.isAliceStale()).toBe(false);
+  }, 60_000);
+
+  testChmod('genuine deletions under readable parents still prune obsolete links cleanly', async () => {
+    const f = await createLinkedFixture();
+
+    // Case 1: delete a single file inside a readable folder.
+    unlinkSync(join(f.companiesDir, 'acme-example.md'));
+    appendFileSync(f.alicePath, 'After acme removal.\n');
+    commitAll(f.repoPath, 'delete acme-example');
+
+    const syncRes = await f.sync();
+    expect(syncRes.status).toBe('synced');
+    expect(syncRes.extract_error).toBeUndefined();
+    expect(await f.aliceLinks()).toEqual(['people/bob-example']);
+    expect(await f.isAliceStale()).toBe(false);
+
+    // Case 2: delete an entire folder under a readable parent + run extract --source fs.
+    const f2 = await createLinkedFixture();
+    rmSync(f2.companiesDir, { recursive: true, force: true });
+    commitAll(f2.repoPath, 'remove companies folder');
+
+    const extractRes = await runExtractCore(engine, { dir: f2.repoPath, mode: 'all', sourceId: f2.sourceId, quiet: true });
+    expect(extractRes.pages_processed).toBe(3);
+    expect(await f2.aliceLinks()).toEqual(['people/bob-example']);
+    expect(await f2.isAliceStale()).toBe(false);
+  }, 60_000);
+
+  testChmod('pruned unreadable directories do not block walk, while unreadable root fails closed', async () => {
+    const treeRoot = mkdtempSync(join(homeDir, 'walk-pruned-'));
+    mkdirSync(join(treeRoot, 'people'), { recursive: true });
+    mkdirSync(join(treeRoot, 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(join(treeRoot, '.hidden'), { recursive: true });
+    mkdirSync(join(treeRoot, 'notes.raw'), { recursive: true });
+    writeFileSync(join(treeRoot, 'people', 'alice-example.md'), '---\ntitle: Alice\ntype: person\n---\nAlice.\n');
+    writeFileSync(join(treeRoot, 'node_modules', 'pkg', 'readme.md'), 'Ignored.\n');
+    writeFileSync(join(treeRoot, '.hidden', 'secret.md'), 'Ignored.\n');
+    writeFileSync(join(treeRoot, 'notes.raw', 'raw.md'), 'Ignored.\n');
+
+    chmodSync(join(treeRoot, 'node_modules'), 0o000);
+    chmodSync(join(treeRoot, '.hidden'), 0o000);
+    chmodSync(join(treeRoot, 'notes.raw'), 0o000);
+    try {
+      const files = walkMarkdownFiles(treeRoot);
+      expect(files.map(f => f.relPath)).toEqual(['people/alice-example.md']);
+      const tree = await indexMarkdownTree(treeRoot);
+      expect([...tree.slugToPath.keys()]).toEqual(['people/alice-example']);
+    } finally {
+      chmodSync(join(treeRoot, 'node_modules'), 0o755);
+      chmodSync(join(treeRoot, '.hidden'), 0o755);
+      chmodSync(join(treeRoot, 'notes.raw'), 0o755);
+    }
+
+    // Unreadable root directory fails closed with UnreadableMarkdownTreeError.
+    chmodSync(treeRoot, 0o000);
+    try {
+      expect(() => walkMarkdownFiles(treeRoot)).toThrow(/EACCES/);
+    } finally {
+      chmodSync(treeRoot, 0o755);
+    }
+  }, 30_000);
+
+  testChmod('CLI gbrain sync and gbrain extract --source fs exit non-zero on chmod 000 and exit 0 on recovery', async () => {
+    const cliRoot = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-12922-cli-')));
+    const gbrainHome = cliRoot;
+    const repo = join(cliRoot, 'repo');
+    mkdirSync(join(repo, 'people'), { recursive: true });
+    mkdirSync(join(repo, 'companies'), { recursive: true });
+    git(repo, 'init', '-q');
+    const alice = join(repo, 'people', 'alice-example.md');
+    writeFileSync(alice, '---\ntitle: Alice Example\ntype: person\n---\n\nLinks: [[people/bob-example]] and [[companies/acme-example]].\n');
+    writeFileSync(join(repo, 'people', 'bob-example.md'), '---\ntitle: Bob Example\ntype: person\n---\n\nBob.\n');
+    writeFileSync(join(repo, 'companies', 'acme-example.md'), '---\ntitle: Acme Example\ntype: company\n---\n\nAcme.\n');
+    commitAll(repo, 'init');
+
+    const cliEnv = {
+      ...process.env,
+      HOME: cliRoot,
+      GBRAIN_HOME: gbrainHome,
+      GBRAIN_NO_UPDATE_CHECK: '1',
+      GBRAIN_SYNC_NO_EXTRACT_NUDGE: '1',
+    };
+    const runCli = (args: string[]) =>
+      spawnSync(process.execPath, [CLI_PATH, ...args], {
+        cwd: repo,
+        env: cliEnv,
+        encoding: 'utf8',
+        timeout: 90_000,
+      });
+
+    try {
+      const init = runCli(['init', '--pglite', '--no-embedding']);
+      expect(init.status, init.stderr).toBe(0);
+      // Configure classic unmanaged PGLite mode in an isolated child process (R3-clean)
+      // so CLI exercises the incremental FS-extract sync path.
+      const dotDir = join(gbrainHome, '.gbrain');
+      const cfg = JSON.parse(readFileSync(join(dotDir, 'config.json'), 'utf8')) as { database_path?: string };
+      const dbPath = cfg.database_path ?? join(dotDir, 'pglite');
+      const toggle = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          `import { PGlite } from '@electric-sql/pglite'; const db = new PGlite(process.argv[1]); await db.exec('UPDATE persistence_brain SET enabled = false WHERE singleton = 1'); await db.close();`,
+          dbPath,
+        ],
+        { cwd: resolve(import.meta.dir, '..'), env: cliEnv, encoding: 'utf8', timeout: 60_000 },
+      );
+      expect(toggle.status, toggle.stderr).toBe(0);
+      const addSrc = runCli(['sources', 'add', 'acme-cli', '--path', repo, '--federated', '--force']);
+      expect(addSrc.status, addSrc.stderr).toBe(0);
+
+      const s1 = runCli(['sync', '--source', 'acme-cli', '--no-pull', '--no-embed']);
+      expect(s1.status, s1.stderr).toBe(0);
+      appendFileSync(alice, 'Seed extract.\n');
+      commitAll(repo, 'seed');
+      const s2 = runCli(['sync', '--source', 'acme-cli', '--no-pull', '--no-embed']);
+      expect(s2.status, s2.stderr).toBe(0);
+
+      appendFileSync(alice, 'Edit under locked folder.\n');
+      commitAll(repo, 'edit under lock');
+
+      chmodSync(join(repo, 'companies'), 0o000);
+      let syncFail: ReturnType<typeof runCli>;
+      let extractAllFail: ReturnType<typeof runCli>;
+      let extractLinksFail: ReturnType<typeof runCli>;
+      try {
+        syncFail = runCli(['sync', '--source', 'acme-cli', '--no-pull', '--no-embed']);
+        extractAllFail = runCli(['extract', 'all', '--source', 'fs', '--source-id', 'acme-cli', '--dir', repo]);
+        extractLinksFail = runCli(['extract', 'links', '--source', 'fs', '--source-id', 'acme-cli', '--dir', repo]);
+      } finally {
+        chmodSync(join(repo, 'companies'), 0o755);
+      }
+
+      expect(syncFail.status).toBe(1);
+      expect(syncFail.stderr + syncFail.stdout).toContain('EACCES');
+      expect(syncFail.stderr + syncFail.stdout).toContain('companies');
+      expect(extractAllFail.status).toBe(1);
+      expect(extractAllFail.stderr + extractAllFail.stdout).toContain('EACCES');
+      expect(extractLinksFail.status).toBe(1);
+      expect(extractLinksFail.stderr + extractLinksFail.stdout).toContain('EACCES');
+
+      // Recovery via ordinary CLI commands exits 0.
+      const syncRecover = runCli(['sync', '--source', 'acme-cli', '--no-pull', '--no-embed']);
+      expect(syncRecover.status, syncRecover.stderr).toBe(0);
+      const extractRecover = runCli(['extract', 'all', '--source', 'fs', '--source-id', 'acme-cli', '--dir', repo]);
+      expect(extractRecover.status, extractRecover.stderr).toBe(0);
+    } finally {
+      rmSync(cliRoot, { recursive: true, force: true });
+    }
+  }, 180_000);
+});
