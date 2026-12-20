@@ -136,11 +136,19 @@ export function parseFlags(args: string[]): ParsedFlags {
     rollup: false,
     watchSeconds: null,
   };
+  const extraPositional = (token: string) => usageError(
+    `Unexpected extra argument '${token.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 60)}' for 'gbrain recall' (expected at most 1 positional argument: <entity>).`,
+    'If an entity name or query contains spaces, wrap it in quotes (e.g. gbrain recall "Alice Example"). Run `gbrain recall --help` for usage.',
+    { why: 'Unquoted extra words would be silently ignored and narrow recall to only the first word.' },
+  );
   let positional = '';
   let entityFlag: string | null = null;
   let rawBudget: string | undefined;
+  let endOfOptions = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === '--' && !endOfOptions) { endOfOptions = true; continue; }
+    if (endOfOptions) { if (positional) throw extraPositional(a); positional = a; continue; }
     if (a === '--since') {
       const raw = args[i + 1];
       const valueGiven = raw !== undefined && !raw.startsWith('--');
@@ -229,7 +237,8 @@ export function parseFlags(args: string[]): ParsedFlags {
       continue;
     }
     if (a.startsWith('--')) continue; // skip unknown flags silently
-    if (!positional) positional = a;
+    if (positional) throw extraPositional(a);
+    positional = a;
   }
   if (entityFlag !== null && positional && positional !== entityFlag) {
     throw usageError(`--entity "${entityFlag.slice(0, 60)}" and the positional "${positional.slice(0, 60)}" name different entities.`,

@@ -7074,7 +7074,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "cliHints": {
-      "name": "episode-query",
+      "name": "episodes query",
       "hidden": true
     },
     "destructive": false

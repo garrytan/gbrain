@@ -56,7 +56,7 @@ import type { Notice } from '../core/agent-output.ts';
 import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-notice.ts';
 import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
-import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
+import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue, unexpectedPositionalError } from './op-param-values.ts';
 import { parseGlobalFlags, setCliOptions, getCliOptions, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
 import { runCliPreflight } from '../core/cli-preflight.ts';
 import { hasDryRunFlag, isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
@@ -1176,11 +1176,10 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
       } else if ((paramDef || key === 'source') && op.cliHints?.stdin !== key) {
         throw missingOpFlagValue(op, key, arg);
       }
-    } else if (posIdx < positional.length) {
+    } else if (posIdx < positional.length && params[positional[posIdx]] === undefined) {
       const key = positional[posIdx++];
-      const paramDef = op.params[key];
-      params[key] = opParamValue(op, key, paramDef, arg, true);
-    }
+      params[key] = opParamValue(op, key, op.params[key], arg, true);
+    } else throw unexpectedPositionalError(op, arg, positional);
   }
 
   for (const [key, def] of Object.entries(op.params)) {
