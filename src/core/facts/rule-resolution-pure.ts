@@ -288,7 +288,7 @@ export function encodeRuleContext(meta: RuleMetaEnvelope, extraContext?: string 
     disposition: meta.disposition.trim().toLowerCase(),
     ...(meta.exceptions && meta.exceptions.length > 0 ? { exceptions: normalizeExceptions(meta.exceptions) } : {}),
     ...(meta.quoted ? { quoted: true } : {}),
-    ...(meta.rule_ref ? { rule_ref: meta.rule_ref } : {}),
+    ...(typeof meta.rule_ref === 'string' && meta.rule_ref.trim().length > 0 ? { rule_ref: meta.rule_ref.trim() } : {}),
     ...(typeof meta.replaces_claim === 'string' && meta.replaces_claim.trim()
       ? { replaces_claim: meta.replaces_claim.trim().slice(0, 240) }
       : {}),
@@ -314,7 +314,7 @@ export function parseRuleContext(context: string | null | undefined): RuleMetaEn
       disposition: parsed.disposition.trim().toLowerCase(),
       ...(parsed.exceptions ? { exceptions: normalizeExceptions(parsed.exceptions) } : {}),
       ...(parsed.quoted === true ? { quoted: true } : {}),
-      ...(typeof parsed.rule_ref === 'string' ? { rule_ref: parsed.rule_ref } : {}),
+      ...(typeof parsed.rule_ref === 'string' && parsed.rule_ref.trim().length > 0 ? { rule_ref: parsed.rule_ref.trim() } : {}),
       ...(typeof parsed.replaces_claim === 'string' && parsed.replaces_claim.trim()
         ? { replaces_claim: parsed.replaces_claim.trim() }
         : {}),

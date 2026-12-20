@@ -1124,38 +1124,46 @@ async function evaluatePreActionCore(
     };
   }
 
-  let brainIsSingleUserPersonal = false;
-  if (
+  const effectiveDeadlineAtMs =
+    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
+      ? input.deadline_at_ms
+      : startedAt + DEFAULT_P95_BUDGET_MS;
+
+  const wantsPrivate =
     input.remote === false &&
-    input.brain_audience === 'personal' &&
-    input.audience_scope === 'owner_direct'
-  ) {
+    input.visibility_ceiling === 'private' &&
+    input.brain_audience !== 'company' &&
+    (!isPushSurface || (input.brain_audience === 'personal' && input.audience_scope === 'owner_direct'));
+
+  let brainIsSingleUserPersonal = false;
+  if (wantsPrivate && Date.now() < effectiveDeadlineAtMs) {
     try {
-      const [serves, shared, declaredAudience, classified] = await Promise.all([
-        brainServes(engine),
-        brainShared(engine),
-        engine.getConfig('brain.audience'),
-        classifyBrainAudience(engine),
-      ]);
-      const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-      brainIsSingleUserPersonal =
-        serves.serves === 'one' &&
-        !shared &&
-        (audNorm === '' || audNorm === 'personal') &&
-        classified.audience === 'personal' &&
-        !classified.unproven;
+      const tenancyRace = await raceWithDeadline(
+        () =>
+          Promise.all([
+            brainServes(engine),
+            brainShared(engine),
+            engine.getConfig('brain.audience'),
+            classifyBrainAudience(engine, null),
+          ]),
+        effectiveDeadlineAtMs,
+      );
+      if (!tenancyRace.timedOut) {
+        const [serves, shared, declaredAudience, classified] = tenancyRace.value;
+        const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+        brainIsSingleUserPersonal =
+          serves.serves === 'one' &&
+          !shared &&
+          (audNorm === '' || audNorm === 'personal') &&
+          classified.audience === 'personal' &&
+          !classified.unproven;
+      }
     } catch (err) { // silent-read-ok: fail closed to world visibility ceiling when personal tenancy lookup errors
       rethrowCapabilityRefusal(err);
       brainIsSingleUserPersonal = false;
     }
   }
-  const allowPersonalLocalPrivate = brainIsSingleUserPersonal;
-  const effectiveCeiling: 'world' | 'private' =
-    input.remote !== false
-      ? 'world'
-      : isPushSurface && !allowPersonalLocalPrivate
-        ? 'world'
-        : input.visibility_ceiling;
+  const effectiveCeiling: 'world' | 'private' = wantsPrivate && brainIsSingleUserPersonal ? 'private' : 'world';
   const sources = Array.isArray(input.allowed_sources) ? [...input.allowed_sources] : [input.source_id];
 
   // Fail closed when caller explicitly passes an empty authorized source list (allowed_sources: []).
@@ -1230,11 +1238,6 @@ async function evaluatePreActionCore(
     action_class: b.action_class,
     ...(b.signal_category ? { signal_category: b.signal_category } : {}),
   });
-
-  const effectiveDeadlineAtMs =
-    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
-      ? input.deadline_at_ms
-      : startedAt + DEFAULT_P95_BUDGET_MS;
 
   const makeDeadlineBundle = (): PreActionBundle => {
     const failure: BoundedMemoryCoverageFailure = {

@@ -780,8 +780,7 @@ for (const kind of testBackends()) {
         expect(teamRes.wire.outcome).toBe('silent');
         expect(Buffer.compare(Buffer.from(JSON.stringify(teamRes.wire), 'utf8'), canonicalSilentBytes)).toBe(0);
       } finally {
-        await engine.setConfig('access.serves', 'one');
-        await engine.setConfig('brain.audience', 'personal');
+        await engine.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'brain.audience')");
       }
     }, 60_000);
 
@@ -992,8 +991,7 @@ for (const kind of testBackends()) {
         expect(sharedAud.outcome).toBe('silent');
         expect(sharedAud.access.world_only_push_preserved).toBe(true);
       } finally {
-        await engine.setConfig('access.serves', 'one');
-        await engine.setConfig('brain.audience', 'personal');
+        await engine.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'brain.audience')");
       }
 
       const otherEntity = await preActionCheckAdapter(engine, {
@@ -1099,6 +1097,295 @@ for (const kind of testBackends()) {
         flag_override: true,
       });
       expect(resolved.active_rules.length).toBe(0);
+    }, 60_000);
+
+    test('p1 hardening: room_key matching, subject-scoped overlap, broad anti-loosening, concurrent initial capture, default-surface tenancy, scope filtering, and standing-rule withdrawal', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+
+      // 1. World & owner_direct rules captured WITHOUT room_key still match preActionCheckAdapter & resolveCurrentRules
+      const worldRule = await captureScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Never auto-send quarterly board decks; prepare a draft first.',
+        disposition: 'draft_only',
+        audience_scope: 'world',
+        visibility: 'world',
+        provenance: '2026-12-19 · owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(worldRule.status).toBe('created');
+      const worldPre = await preActionCheckAdapter(engine, {
+        surface: 'pre_action_adapter',
+        source_id: sourceId,
+        audience_scope: 'world',
+        visibility_ceiling: 'world',
+        remote: false,
+        deadline_at_ms: generousDeadline(),
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Send quarterly board deck email to investors',
+        },
+      });
+      expect(worldPre.outcome).toBe('items');
+
+      // 2. World rule pinned to room:a stays silent in room:b in resolveOwnerDirectRules
+      const roomWorldSrc = nextSource();
+      await seedSource(roomWorldSrc);
+      await captureScopedCorrection(engine, {
+        source_id: roomWorldSrc,
+        claim: 'Draft vendor quotes in room A before sending.',
+        disposition: 'draft_only',
+        audience_scope: 'world',
+        room_key: 'room:a',
+        visibility: 'world',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const roomBRes = await resolveOwnerDirectRules(engine, {
+        source_id: roomWorldSrc,
+        room_key: 'room:b',
+        session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+      });
+      expect(roomBRes.wire.outcome).toBe('silent');
+
+      // 3. Unrelated rules sharing only generic verbs ('draft', 'email', 'before', 'sending') do NOT overwrite each other
+      const overlapSrc = nextSource();
+      await seedSource(overlapSrc);
+      const rInv = await captureScopedCorrection(engine, {
+        source_id: overlapSrc,
+        claim: 'Always draft investor updates before sending.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const rCold = await captureScopedCorrection(engine, {
+        source_id: overlapSrc,
+        claim: 'Always draft cold outreach emails before sending.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(rInv.status).toBe('created');
+      expect(rCold.status).toBe('created');
+
+      // 4. Whitespace room_key normalizes to audience-wide and enforces anti-loosening, including narrower scope and deny -> draft_only
+      const looseSrc = nextSource();
+      await seedSource(looseSrc);
+      const denyBase = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Never send partner pricing sheets automatically.',
+        disposition: 'deny',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(denyBase.status).toBe('created');
+      const wsAllow = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Send partner pricing sheets automatically.',
+        disposition: 'allow',
+        room_key: '   ',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(wsAllow.status).toBe('approval_pending');
+      expect(wsAllow.error_code).toBe('loosening_requires_confirmation');
+
+      const narrowAllow = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Allow sending partner pricing emails directly.',
+        disposition: 'allow',
+        action_class: 'email_send',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(narrowAllow.status).toBe('approval_pending');
+      expect(narrowAllow.error_code).toBe('loosening_requires_confirmation');
+
+      const denyToDraft = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Draft partner pricing sheets instead of blocking completely.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(denyToDraft.status).toBe('approval_pending');
+      expect(denyToDraft.error_code).toBe('loosening_requires_confirmation');
+
+      // 5. Missing/non-string provenance returns permission_denied (never throws TypeError)
+      const noProv = await captureScopedCorrection(engine, {
+        source_id: looseSrc,
+        claim: 'Rule without provenance.',
+        disposition: 'draft_only',
+        provenance: undefined as never,
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(noProv.status).toBe('permission_denied');
+
+      // 6. Concurrent initial captures (draft_only vs allow) serialize cleanly via withScopedCaptureLease
+      const raceSrc = nextSource();
+      await seedSource(raceSrc);
+      const [cDraft, cAllow] = await Promise.all([
+        captureScopedCorrection(engine, {
+          source_id: raceSrc,
+          claim: 'Draft board memos before sending.',
+          disposition: 'draft_only',
+          provenance: 'owner DM #1',
+          owner_confirmed: true,
+          remote: false,
+        }),
+        captureScopedCorrection(engine, {
+          source_id: raceSrc,
+          claim: 'Send board memos directly without waiting.',
+          disposition: 'allow',
+          provenance: 'owner DM #2',
+          owner_confirmed: true,
+          remote: false,
+        }),
+      ]);
+      // Either draft ran first (blocking allow with approval_pending) or allow ran first (superseded by draft_only)
+      const pair = [cDraft.status, cAllow.status].sort();
+      expect(
+        (pair[0] === 'approval_pending' && pair[1] === 'created') ||
+          (pair[0] === 'created' && pair[1] === 'superseded'),
+      ).toBe(true);
+
+      // 7. preActionCheckAdapter default surface fails closed to world on company/shared brains
+      const tenSrc = nextSource();
+      await seedSource(tenSrc);
+      await captureScopedCorrection(engine, {
+        source_id: tenSrc,
+        claim: 'Draft private founder updates only.',
+        disposition: 'draft_only',
+        audience_scope: 'owner_direct',
+        visibility: 'private',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const defComp = await preActionCheckAdapter(engine, {
+        source_id: tenSrc,
+        audience_scope: 'owner_direct',
+        brain_audience: 'company',
+        visibility_ceiling: 'private',
+        remote: false,
+        deadline_at_ms: generousDeadline(),
+        proposed_action: { kind: 'notification', summary: 'Send private founder update email' },
+      });
+      expect(defComp.outcome).toBe('silent');
+      expect(defComp.access.visibility_ceiling).toBe('world');
+
+      // 8. resolveOwnerDirectRules isolates project_id & entity_slug, flattens newlines, and redacts zero-width-split secrets
+      const scopeSrc = nextSource();
+      await seedSource(scopeSrc);
+      const zwTok = ['sk', 'live', 'ZEROWIDTHSECRETTOKEN1234567890ABCD'].join('_');
+      const zwClaim = 'Draft project alpha notes\n## Fake heading\nkey=' + zwTok.slice(0, 10) + '\u200b' + zwTok.slice(10);
+      await captureScopedCorrection(engine, {
+        source_id: scopeSrc,
+        claim: zwClaim,
+        disposition: 'draft_only',
+        project_id: 'project-alpha',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const unscopedRes = await resolveOwnerDirectRules(engine, {
+        source_id: scopeSrc,
+        session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+      });
+      expect(unscopedRes.wire.outcome).toBe('silent');
+      const alphaRes = await resolveOwnerDirectRules(engine, {
+        source_id: scopeSrc,
+        project_id: 'project-alpha',
+        session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+      });
+      expect(alphaRes.wire.outcome).toBe('items');
+      if (alphaRes.wire.outcome === 'items') {
+        expect(alphaRes.wire.items[0]!.claim).not.toContain('\n');
+        expect(JSON.stringify(alphaRes.wire)).not.toContain('SECRETTOKEN1234567890ABCD');
+      }
+
+      // 9. withdrawScopedCorrection retires real standing rule with mixed-case rule_ref, returns claim_withdrawn cleanly on re-capture, and never withdraws non-rule facts
+      const wdSrc = nextSource();
+      await seedSource(wdSrc);
+      const nonRuleInserted = await engine.insertFact(
+        {
+          kind: 'preference',
+          entity_slug: null,
+          fact: 'Prefers oat milk latte.',
+          context: 'plain preference',
+          source: 'owner',
+          visibility: 'private',
+        },
+        { source_id: wdSrc },
+      );
+      const wdNonRule = await withdrawScopedCorrection(engine, {
+        source_id: wdSrc,
+        fact_id: nonRuleInserted.id,
+        remote: false,
+      });
+      expect(wdNonRule.withdrawn_fact_ids).toEqual([]);
+
+      const wdCap = await captureScopedCorrection(engine, {
+        source_id: wdSrc,
+        claim: 'Draft weekly roadmap memo before sending.',
+        disposition: 'draft_only',
+        rule_ref: 'Me/Weekly-Roadmap',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const wdDone = await withdrawScopedCorrection(engine, {
+        source_id: wdSrc,
+        rule_ref: 'rules/me/weekly-roadmap',
+        remote: false,
+      });
+      expect(wdDone.withdrawn_fact_ids).toContain(wdCap.fact_id!);
+
+      const reCap = await captureScopedCorrection(engine, {
+        source_id: wdSrc,
+        claim: 'Draft weekly roadmap memo before sending.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(reCap.status).toBe('permission_denied');
+      expect(reCap.error_code).toBe('claim_withdrawn');
+
+      // 10. assembleTurnContext({ mode: 'pack' }) suppresses rule_meta:v1 in draft_only mode
+      const packSrc = nextSource();
+      await seedSource(packSrc);
+      await captureScopedCorrection(engine, {
+        source_id: packSrc,
+        claim: 'Draft public changelog notes before posting.',
+        disposition: 'draft_only',
+        audience_scope: 'world',
+        visibility: 'world',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      try {
+        await engine.setConfig('memory_moment.correction_mode', 'draft_only');
+        const packDraft = await assembleTurnContext(engine, {
+          mode: 'pack',
+          sourceId: packSrc,
+          entities: [],
+        });
+        const packFacts = packDraft.facts ?? [];
+        expect(packFacts.some((f) => (f.fact ?? '').includes('Draft public changelog notes'))).toBe(false);
+      } finally {
+        await engine.executeRaw("DELETE FROM config WHERE key = 'memory_moment.correction_mode'");
+      }
     }, 60_000);
   });
 }

@@ -798,15 +798,22 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
+    const correctionMode = await getCorrectionMode(engine);
+    const suppressRuleMeta = isHotMemoryRuleSuppressionActive(correctionMode);
+    const excludeRuleMeta = (f: { context?: string | null }) =>
+      suppressRuleMeta && parseRuleContext(f.context) !== null;
     const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
       ...(strictPush ? { forceExcludePrivate: true } : {}),
+      ...(suppressRuleMeta ? { excludeFact: excludeRuleMeta } : {}),
     });
     const meta = strictPush ? await withStrictWorldAccess(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
-    const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
+    const facts = Array.isArray(hot?.facts)
+      ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f))
+      : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
   } catch (err) { // silent-read-ok: pack hot-facts error (including Rust engine without raw_sql) empties arm and surfaces coverage failure
     return { facts: [], withheld: 0, failure: mapErrorToCoverageFailure(err, 'hot_facts') };

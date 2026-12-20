@@ -148,6 +148,12 @@ async function withRuleLease<T>(engine: BrainEngine, sourceId: string, slug: str
     'Retry in a few seconds; the other call finishes on its own.'), fn);
 }
 
+/** Serializes scoped-correction natural capture per source across processes on PGLite and PostgreSQL. */
+export async function withScopedCaptureLease<T>(engine: BrainEngine, sourceId: string, fn: () => Promise<T>): Promise<T> {
+  return withLease(engine, `scoped-capture:${sourceId}`, () => opError('rule_busy', `Another scoped correction capture is running for source ${sourceId}, so nothing was written.`,
+    'Retry in a few seconds; the other capture finishes on its own.'), fn);
+}
+
 async function withLease<T>(engine: BrainEngine, name: string, busy: () => OperationError, fn: () => Promise<T>): Promise<T> {
   const key = `${LEASE_PREFIX}${name}`;
   const value = JSON.stringify({ token: randomUUID(), at: new Date().toISOString() });
@@ -885,12 +891,10 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   const snap = await engine.readPageSnapshot(slug, { sourceId });
   const rule = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: sourceId }) : null;
   if (!rule) throw opError('page_not_found', `No standing rule ${ruleIdOf(slug)}.`, 'gbrain rules list shows each rule\'s id.');
+  const retireRefs = rule.id === slug ? [rule.id] : [rule.id, slug];
   if (rule.status === 'retired') {
     await settleRetired(engine, rule.receipt, slug);
-    await withdrawScopedFactsByRuleRef(engine, rule.id, sourceId, false);
-    if (rule.id !== slug) {
-      await withdrawScopedFactsByRuleRef(engine, slug, sourceId, false);
-    }
+    await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
     return { retired: true, rule_id: rule.id, unchanged: true };
   }
   const fm = snap!.page.frontmatter ?? {};
@@ -900,10 +904,7 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);
-  await withdrawScopedFactsByRuleRef(engine, rule.id, sourceId, false);
-  if (rule.id !== slug) {
-    await withdrawScopedFactsByRuleRef(engine, slug, sourceId, false);
-  }
+  await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
   return { retired: true, rule_id: rule.id };
 }
 
