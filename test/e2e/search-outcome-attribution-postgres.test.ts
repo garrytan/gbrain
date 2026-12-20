@@ -332,4 +332,84 @@ async function withForcedSqlTimeoutOnce(
       },
     ]);
   });
+
+  test('attributes legacy-plan fallbacks (date/frontmatter/CJK/slug-handle) to legacy even when chunk_fts is ready', async () => {
+    const baseOpts = { remote: true, sourceId: 'default', config: { engine: 'postgres' as const, embedding_disabled: true } };
+    const observed: SearchOutcomeRecord[] = [];
+
+    await withSearchOutcomeObserver(r => observed.push(r), async () => {
+      // 1. searchKeyword with since (afterDate) filter falls back to legacy pageJoin SQL despite ready chunk_fts — forced 57014 must attribute to legacy
+      await withForcedSqlTimeoutOnce(engine, sql => sql.includes('ranked_chunks') && sql.includes('content_chunks'), async () => {
+        await dispatchToolCall(engine, 'search', { query: 'meridian', since: '2025-01-01', use_cache: false, include_meta: true }, baseOpts);
+      });
+
+      // 2. searchKeywordPages with since (afterDate) filter falls back to legacy SQL despite ready chunk_fts — forced 57014 must attribute to legacy
+      await withForcedSqlTimeoutOnce(engine, sql => sql.includes('FROM content_chunks cc') && !sql.includes('FROM chunk_fts cf'), async () => {
+        await dispatchToolCall(engine, 'search', { query: 'meridian', match: 'keyword', since: '2025-01-01', use_cache: false, include_meta: true }, baseOpts);
+      });
+
+      // 3. searchKeywordPages with CJK query runs legacy SQL despite ready chunk_fts
+      await dispatchToolCall(engine, 'search', { query: '東京検索', match: 'keyword', use_cache: false, include_meta: true }, baseOpts);
+
+      // 4. searchKeywordPages with slug-handle query runs legacy SQL despite ready chunk_fts
+      await dispatchToolCall(engine, 'search', { query: 'meridian-note-1', match: 'keyword', use_cache: false, include_meta: true }, baseOpts);
+
+      // 5. Plain searchKeywordPages uses chunk_fts when ready
+      await dispatchToolCall(engine, 'search', { query: 'meridian', match: 'keyword', use_cache: false, include_meta: true }, baseOpts);
+    });
+
+    expect(observed).toHaveLength(5);
+    expect(observed[0]!.keyword_path).toBe('legacy');
+    expect(observed[0]!.keyword_routing_reason).toBe('other');
+    expect(observed[0]!.keyword_outcome).toBe('timeout');
+    expect(observed[0]!.outcome_cause).toEqual({
+      contributor: 'keyword_only',
+      kw_path: 'legacy',
+      vector_fb: 'none',
+      error_class: '57014',
+    });
+
+    expect(observed[1]!.keyword_path).toBe('legacy');
+    expect(observed[1]!.keyword_routing_reason).toBe('other');
+    expect(observed[1]!.keyword_outcome).toBe('timeout');
+    expect(observed[1]!.outcome_cause).toEqual({
+      contributor: 'keyword_only',
+      kw_path: 'legacy',
+      vector_fb: 'none',
+      error_class: '57014',
+    });
+
+    expect(observed[2]!.keyword_path).toBe('legacy');
+    expect(observed[2]!.keyword_routing_reason).toBe('other');
+    expect(observed[2]!.keyword_outcome).toBe('ok');
+
+    expect(observed[3]!.keyword_path).toBe('legacy');
+    expect(observed[3]!.keyword_routing_reason).toBe('other');
+    expect(observed[3]!.keyword_outcome).toBe('ok');
+
+    expect(observed[4]!.keyword_path).toBe('chunk_fts');
+    expect(observed[4]!.keyword_routing_reason).toBe('ready');
+    expect(observed[4]!.keyword_outcome).toBe('ok');
+
+    await getTelemetryWriter(engine).flush();
+    const stats = await readSearchStats(engine, { days: 7 });
+    expect(stats.outcomes.keyword_paths).toEqual({
+      legacy: { other: 4 },
+      chunk_fts: { ready: 1 },
+    });
+    expect(stats.outcomes.keyword_outcomes).toEqual({
+      legacy: { ok: 2, timeout: 2 },
+      chunk_fts: { ok: 1 },
+    });
+    expect(stats.outcomes.outcome_causes).toEqual([
+      {
+        outcome: 'partial_degraded',
+        contributor: 'keyword_only',
+        kw_path: 'legacy',
+        vector_fb: 'none',
+        error_class: '57014',
+        count: 2,
+      },
+    ]);
+  });
 });

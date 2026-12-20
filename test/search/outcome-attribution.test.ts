@@ -31,6 +31,8 @@ import { searchIndexWalk, searchVectorPool } from '../../src/core/search/vector-
 import { searchAliasRequired } from '../../src/core/search/alias-fanout.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
+import { buildChunkFtsKeywordQuery } from '../../src/core/search/chunk-fts-statement.ts';
+import { buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { HybridRequest } from '../../src/core/search/hybrid/request.ts';
 import {
@@ -1117,5 +1119,72 @@ describe('PGLite end-to-end: paired swap, 10-search acceptance, read-only skip, 
       vector_fb: 'index_walk_to_pool',
       error_class: '57014',
     });
+  });
+
+  test('SQL builders report usesChunkFts=false for legacy-plan fallback branches even when chunk_fts is ready', () => {
+    const cfCommon = {
+      ftsLang: 'english',
+      rankIdx: 0,
+      keywordPhrase: false,
+      sourceFactorCase: '1.0',
+      detailLow: false,
+      candidateCap: 500,
+      innerLimitParam: '$2',
+      limitParam: '$3',
+      offsetParam: '$4',
+      pushdown: { source: null, typeIdx: null, typesIdx: null },
+      typeClause: '',
+      typesClause: '',
+      hasFrontmatterOrDateFilter: false,
+      excludeSlugsClause: '',
+      languageClause: '',
+      symbolKindClause: '',
+      afterDateClause: '',
+      beforeDateClause: '',
+      sourceClause: '',
+      hardExcludeClause: '',
+    };
+
+    const plainCf = buildChunkFtsKeywordQuery({ ...cfCommon, indexMode: 'btree_gin' });
+    expect(plainCf.usesChunkFts).toBe(true);
+    expect(plainCf.rawQuery).toContain('FROM chunk_fts cf');
+
+    const dateFilteredCf = buildChunkFtsKeywordQuery({
+      ...cfCommon,
+      indexMode: 'btree_gin',
+      hasFrontmatterOrDateFilter: true,
+      afterDateClause: "AND p.effective_date >= $5",
+    });
+    expect(dateFilteredCf.usesChunkFts).toBe(false);
+    expect(dateFilteredCf.rawQuery).not.toContain('FROM chunk_fts cf');
+
+    const ginTypeFilteredCf = buildChunkFtsKeywordQuery({
+      ...cfCommon,
+      indexMode: 'gin_only',
+      typeClause: 'AND p.type = $5',
+    });
+    expect(ginTypeFilteredCf.usesChunkFts).toBe(false);
+    expect(ginTypeFilteredCf.rawQuery).not.toContain('FROM chunk_fts cf');
+
+    const readyDialect = { indexMode: 'btree_gin' as const };
+    const plainPages = buildKeywordPagesStatement('beacon telemetry', {}, { limit: 10 }, readyDialect);
+    expect(plainPages?.usesChunkFts).toBe(true);
+    expect(plainPages?.sql).toContain('FROM chunk_fts cf');
+
+    const datePages = buildKeywordPagesStatement('beacon telemetry', { afterDate: '2025-01-01' }, { limit: 10 }, readyDialect);
+    expect(datePages?.usesChunkFts).toBe(false);
+    expect(datePages?.sql).not.toContain('FROM chunk_fts cf');
+
+    const fmPages = buildKeywordPagesStatement('beacon telemetry', { where: { status: ['active'] } }, { limit: 10 }, readyDialect);
+    expect(fmPages?.usesChunkFts).toBe(false);
+    expect(fmPages?.sql).not.toContain('FROM chunk_fts cf');
+
+    const cjkPages = buildKeywordPagesStatement('東京検索テスト', {}, { limit: 10 }, readyDialect);
+    expect(cjkPages?.usesChunkFts).toBe(false);
+    expect(cjkPages?.sql).not.toContain('FROM chunk_fts cf');
+
+    const handlePages = buildKeywordPagesStatement('alice-example', {}, { limit: 10 }, readyDialect);
+    expect(handlePages?.usesChunkFts).toBe(false);
+    expect(handlePages?.sql).not.toContain('FROM chunk_fts cf');
   });
 });

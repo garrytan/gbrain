@@ -375,7 +375,7 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
 }
 
 /** One page of matching pages, best chunk each, in keyset order. */
-export function buildKeywordPagesStatement(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, chunkFts?: KeywordChunkFtsDialect): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
+export function buildKeywordPagesStatement(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, chunkFts?: KeywordChunkFtsDialect): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean; usesChunkFts?: boolean } | null {
   return pagesStatement(buildKeywordMatch(query, opts, slugHandles(query, true), false, chunkFts), page, false);
 }
 
@@ -383,12 +383,12 @@ export function buildKeywordPagesStatement(query: string, opts: SearchOpts | und
  * GBRA-108: only the pages the query's slug handles name (best chunk each, the keyword arm's rows for them), or null
  * when it names none. One statement served by idx_pages_slug_basename; the same filters and visibility as the match.
  */
-export function buildKeywordHandlePagesStatement(query: string, handles: readonly string[], opts: SearchOpts | undefined, limit: number, chunkFts?: KeywordChunkFtsDialect): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
+export function buildKeywordHandlePagesStatement(query: string, handles: readonly string[], opts: SearchOpts | undefined, limit: number, chunkFts?: KeywordChunkFtsDialect): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean; usesChunkFts?: boolean } | null {
   const m = buildKeywordMatch(query, opts, handles, true, chunkFts);
   return m?.handleWhere ? pagesStatement(m, { limit }, true) : null;
 }
 
-function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handlesOnly: boolean): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
+function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handlesOnly: boolean): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean; usesChunkFts?: boolean } | null {
   if (!m) return null;
   const useChunkDriven = m.chunkDriven && !handlesOnly && !m.handleWhere;
   const buildChunkArm = () => {
@@ -506,5 +506,6 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
     params,
     chunkDriven: useChunkDriven,
     ...(useChunkDriven || (!handlesOnly && !m.handleWhere && Boolean(m.broadScopeCheck)) ? { preferIndex: true } : {}),
+    usesChunkFts: Boolean(m.useChunkFts && (useChunkDriven || (!handlesOnly && !m.handleWhere && Boolean(m.broadScopeCheck)))),
   };
 }

@@ -222,7 +222,7 @@ import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
 import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS } from './search/keyword-chunk-match.ts';
 import { adoptChunkFtsPoolSeed, computeChunkFtsAttemptDeadline, invalidateChunkFtsReadiness, makeBoundedChunkFtsExecutor, maybeInvalidateChunkFtsForRawSql, peekChunkFtsDialect, peekChunkFtsRouting, peekChunkFtsRoutingKey, peekChunkFtsRoutingStale, remainingChunkFtsTimeout, resolveChunkFtsDialect, resolveChunkFtsRouting } from './postgres-engine/chunk-fts-readiness.ts';
-import { registerKeywordExecutionAttempt, trackPostgresKeywordExecution } from './search/outcome-telemetry.ts';
+import { registerKeywordExecutionAttempt, trackPostgresKeywordExecution, withoutSearchOutcomeTracking } from './search/outcome-telemetry.ts';
 import { buildChunkFtsKeywordChunksQuery, buildChunkFtsKeywordQuery } from './search/chunk-fts-statement.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment, privateFactFilterForReader, privatePagesFilterForCaller } from './search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from './eligibility/sql.ts';
@@ -1684,14 +1684,14 @@ export class PostgresEngine implements BrainEngine {
       const exec = async (runAfter: boolean) => {
         const attemptDeadline = computeChunkFtsAttemptDeadline(baseTimeout), boundedProbe = !this._pageTransaction && !this.rlsScopeBindingEnabled ? makeBoundedChunkFtsExecutor(this, baseTimeout, attemptDeadline) : undefined;
         const preRouting = boundedProbe ? await resolveChunkFtsRouting(this, boundedProbe, undefined, { inTransaction: false, scopeKey, peekConfigOnly: true }) : undefined;
-        if (preRouting) registerKeywordExecutionAttempt(preRouting.active ? 'chunk_fts' : 'legacy', preRouting.reason);
         const statementTimeout = boundedProbe?.probed ? remainingChunkFtsTimeout(baseTimeout, attemptDeadline) : baseTimeout;
         const prePlan = preRouting?.active && preRouting.indexMode ? buildChunkFtsKeywordQuery({ ...cfBase, indexMode: preRouting.indexMode, candidateCap: preRouting.candidateCap }) : null;
+        if (preRouting) registerKeywordExecutionAttempt(prePlan?.usesChunkFts ? 'chunk_fts' : 'legacy', preRouting.active && !prePlan?.usesChunkFts ? 'other' : preRouting.reason);
         const wantSeqscanOff = relaxed || (prePlan ? prePlan.preferIndex : candidates !== pageJoin);
         return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (tx) => {
-          const routing = preRouting ?? await resolveChunkFtsRouting(this, tx, undefined, { inTransaction: true, scopeKey }); if (!preRouting) registerKeywordExecutionAttempt(routing.active ? 'chunk_fts' : 'legacy', routing.reason);
+          const routing = preRouting ?? await resolveChunkFtsRouting(this, tx, undefined, { inTransaction: true, scopeKey });
           routingKey = routing.active && routing.indexMode ? `${routing.indexMode}:${routing.candidateCap}` : 'legacy';
-          const plan = prePlan ?? (routing.active && routing.indexMode ? buildChunkFtsKeywordQuery({ ...cfBase, indexMode: routing.indexMode, candidateCap: routing.candidateCap }) : null);
+          const plan = prePlan ?? (routing.active && routing.indexMode ? buildChunkFtsKeywordQuery({ ...cfBase, indexMode: routing.indexMode, candidateCap: routing.candidateCap }) : null); if (!preRouting) registerKeywordExecutionAttempt(plan?.usesChunkFts ? 'chunk_fts' : 'legacy', routing.active && !plan?.usesChunkFts ? 'other' : routing.reason);
           lastCap = routing.active ? routing.candidateCap : KEYWORD_RANK_CANDIDATES; lastUseCf = routing.active;
           const actualSeqscanOff = relaxed || (plan ? plan.preferIndex : candidates !== pageJoin);
           const boundParams = params.map((v, i) => i === 0 ? collapseWebsearchDashRuns(queryText) : i === rankIdx && !opts?.rankQuery ? collapseWebsearchDashRuns(rankText) : v);
@@ -1716,7 +1716,7 @@ export class PostgresEngine implements BrainEngine {
           rarityRows = rareTerms.length ? await runRareProbe(tx, rareTerms, useCf).catch(() => []) : [];
         } : undefined);
         if (narrowed || Number(rows[0]?.bounded_rows) >= lastCap) opts?.onKeywordIncomplete?.('candidate_budget');
-        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, runRare: q => runKeyword(q, true, orQuery),
+        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, runRare: q => withoutSearchOutcomeTracking(() => runKeyword(q, true, orQuery)),
           readTermPages: terms => rarityRows !== undefined ? Promise.resolve(rarityRows) : runScoped(tx => runRareProbe(tx, terms.filter(t => !common.has(t)), lastUseCf), { statement_timeout: baseTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) });
       } });
   }
@@ -1729,8 +1729,8 @@ export class PostgresEngine implements BrainEngine {
   }
   async searchKeywordPages(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): Promise<SearchResult[]> {
     const scopeKey = this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '';
-    let curTx: ReturnType<typeof postgres> | undefined;
-    return trackPostgresKeywordExecution(() => peekChunkFtsRoutingStale(this, undefined, scopeKey), async () => keywordPagesImpl.searchKeywordPages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => { curTx = tx; return read(scopedRead(this.engineSqlOn(tx))); }, { alwaysTransaction: true, jitOff: true, settings }), query, opts, page, { statementTimeout: await this.keywordStatementTimeoutSetting(), statementSettings: KEYWORD_STATEMENT_SETTINGS, preferIndex: true, chunkFts: async exec => { const r = await resolveChunkFtsRouting(this, curTx ?? exec, undefined, { inTransaction: true, scopeKey }); registerKeywordExecutionAttempt(r.active ? 'chunk_fts' : 'legacy', r.reason); return r.active && r.indexMode ? { indexMode: r.indexMode } : undefined; }, peekChunkFts: peekChunkFtsDialect(this, undefined, scopeKey) }));
+    let curTx: ReturnType<typeof postgres> | undefined, routing: Awaited<ReturnType<typeof resolveChunkFtsRouting>> | undefined;
+    return trackPostgresKeywordExecution(() => peekChunkFtsRoutingStale(this, undefined, scopeKey), async () => keywordPagesImpl.searchKeywordPages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => { curTx = tx; return read(scopedRead(this.engineSqlOn(tx))); }, { alwaysTransaction: true, jitOff: true, settings }), query, opts, page, { statementTimeout: await this.keywordStatementTimeoutSetting(), statementSettings: KEYWORD_STATEMENT_SETTINGS, preferIndex: true, chunkFts: async exec => { routing = await resolveChunkFtsRouting(this, curTx ?? exec, undefined, { inTransaction: true, scopeKey }); return routing.active && routing.indexMode ? { indexMode: routing.indexMode } : undefined; }, onStatementPlan: ({ usesChunkFts }) => registerKeywordExecutionAttempt(usesChunkFts ? 'chunk_fts' : 'legacy', routing?.active && !usesChunkFts ? 'other' : (routing?.reason ?? 'other')), peekChunkFts: peekChunkFtsDialect(this, undefined, scopeKey) }));
   }
 
   async searchTitles(query: string, opts?: SearchOpts): Promise<SearchResult[]> {

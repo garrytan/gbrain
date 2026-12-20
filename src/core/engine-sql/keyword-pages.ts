@@ -27,6 +27,7 @@ export interface KeywordPagesDialect {
   preferIndex?: boolean;
   chunkFts?: (exec: ScopedRead) => Promise<KeywordChunkFtsDialect | undefined>;
   peekChunkFts?: KeywordChunkFtsDialect;
+  onStatementPlan?: (plan: { usesChunkFts: boolean }) => void;
 }
 
 function parseTimeoutMs(raw: string): number {
@@ -97,7 +98,7 @@ export async function searchHandlePages(
 
 async function readPages(
   scoped: ScopedReadRunner,
-  build: (cf: KeywordChunkFtsDialect | undefined) => { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null,
+  build: (cf: KeywordChunkFtsDialect | undefined) => { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean; usesChunkFts?: boolean } | null,
   dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
   const initial = build(dialect.peekChunkFts);
@@ -110,6 +111,7 @@ async function readPages(
     const cf = dialect.chunkFts ? await dialect.chunkFts(exec) : dialect.peekChunkFts;
     const statement = cf?.indexMode === dialect.peekChunkFts?.indexMode ? initial : build(cf);
     if (!statement) return [];
+    dialect.onStatementPlan?.({ usesChunkFts: Boolean(statement.usesChunkFts) });
     const actualSeqscanOff = Boolean(dialect.preferIndex && (statement.chunkDriven || statement.preferIndex));
     return runWithSeqscanAdjustment(
       exec,

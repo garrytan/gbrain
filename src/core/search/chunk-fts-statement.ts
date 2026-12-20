@@ -81,6 +81,7 @@ function buildCfPushdownSql(detailLow: boolean, pushdown: ChunkFtsPushdownParams
 export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
   rawQuery: string;
   preferIndex: boolean;
+  usesChunkFts: boolean;
 } {
   const visibilityClause = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cf' });
   const cfPushdown = buildCfPushdownSql(input.detailLow, input.pushdown);
@@ -143,24 +144,30 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
 
   let candidates: string;
   let preferIndex: boolean;
+  let usesChunkFts: boolean;
   if (input.hasFrontmatterOrDateFilter) {
     candidates = pageJoin;
     preferIndex = false;
+    usesChunkFts = false;
   } else if (input.indexMode === 'btree_gin') {
     candidates = chunkDriven;
     preferIndex = true;
+    usesChunkFts = true;
   } else if (input.typeClause || input.typesClause) {
     candidates = pageJoin;
     preferIndex = false;
+    usesChunkFts = false;
   } else if (input.pushdown.source) {
     const allSources = `NOT EXISTS (SELECT 1 FROM sources ls WHERE NOT ls.archived AND (ls.id <> ${input.pushdown.source.many ? `ALL($${input.pushdown.source.idx}::text[])` : `$${input.pushdown.source.idx}`}) IS NOT FALSE)`;
     candidates = `SELECT * FROM (${chunkDriven} WHERE ${allSources}
         UNION ALL
         ${pageJoin} AND NOT ${allSources}) arms`;
     preferIndex = true;
+    usesChunkFts = true;
   } else {
     candidates = chunkDriven;
     preferIndex = true;
+    usesChunkFts = true;
   }
 
   const rawQuery = `
@@ -183,7 +190,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
       OFFSET ${input.offsetParam}
     `;
 
-  return { rawQuery, preferIndex };
+  return { rawQuery, preferIndex, usesChunkFts };
 }
 
 export interface ChunkFtsKeywordChunksQueryInput {
