@@ -130,7 +130,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         const visibility = await resolveDefaultVisibility(tx);
         const connector = isConnectorIntentKind(row.intent?.kind);
         const notabilityFilter = connector ? 'high-only' : await resolvePageWriteNotabilityFilter(tx);
-        const originKind = typeof row.intent?.kind === 'string' ? row.intent.kind : (row.operation ?? 'put_page');
+        const originKind = connector ? 'sync:import' : 'mcp:put_page';
         const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
         const segmented = isSegmentedPage(snapshot.page);
         const marked = await markFactsPending(tx, {
@@ -138,7 +138,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           revision: snapshot.revision,
           compiledTruth: segmented ? null : snapshot.page.compiled_truth,
           segmented,
-          bodyGeneration: segmented ? ((snapshot.page as { body_generation?: number | null }).body_generation ?? null) : null,
+          bodyGeneration: segmented ? (snapshot.bodyGeneration ?? null) : null,
           policyHash,
           authorityRequestId: row.id,
           writePolicy: {
@@ -173,7 +173,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           pageId: Number(snapshot.page.id),
           readRevision: snapshot.revision,
           extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
-          bodyGeneration: seg ? ((snapshot.page as { body_generation?: number | null }).body_generation ?? null) : null,
+          bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
         }).catch(err => {
           if (!isMissingDerivedCoverageSchemaError(err)) throw err;
         });

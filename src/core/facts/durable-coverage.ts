@@ -59,6 +59,27 @@ export function computeRawBodySha256(compiledTruth: string): string {
   return createHash('sha256').update(compiledTruth, 'utf8').digest('hex');
 }
 
+export const CANONICAL_FACTS_ORIGINS = [
+  'sync:import',
+  'mcp:put_page',
+  'mcp:extract_facts',
+  'file_upload',
+  'code_import',
+  'hook:writeback',
+] as const;
+
+export type CanonicalFactsOrigin = typeof CANONICAL_FACTS_ORIGINS[number];
+
+export function normalizeFactsOriginKind(raw?: string | null): CanonicalFactsOrigin {
+  if (typeof raw === 'string') {
+    if ((CANONICAL_FACTS_ORIGINS as readonly string[]).includes(raw)) {
+      return raw as CanonicalFactsOrigin;
+    }
+    if (raw.startsWith('connector')) return 'sync:import';
+  }
+  return 'mcp:put_page';
+}
+
 export function computeFactsPolicyHash(opts: {
   notabilityFilter: string;
   visibility: string;
@@ -67,7 +88,7 @@ export function computeFactsPolicyHash(opts: {
   const canonical = JSON.stringify({
     notabilityFilter: opts.notabilityFilter || 'all',
     visibility: opts.visibility || 'private',
-    originKind: opts.originKind || 'put_page',
+    originKind: normalizeFactsOriginKind(opts.originKind),
   });
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
 }
@@ -160,7 +181,7 @@ export async function markUnmanagedInProcessFactsPending(
     revision: snap.revision,
     compiledTruth: segmented ? null : params.compiledTruth,
     segmented,
-    bodyGeneration: segmented ? ((snap.page as { body_generation?: number | null }).body_generation ?? null) : null,
+    bodyGeneration: segmented ? (snap.bodyGeneration ?? null) : null,
     policyHash: params.policyHash,
     authorityRequestId: null,
     writePolicy: {
@@ -370,17 +391,34 @@ export type FactsOutcomeClassification =
       retryDelayMs?: number;
     };
 
+const NON_RETRYABLE_SKIPPED_REASONS = new Set([
+  'refusal',
+  'content_filter',
+  'malformed_output',
+  'non_terminal_stop',
+]);
+
 export function classifyFactsExtractionOutcome(
   result: Extract<FactsBackstopResult, { mode: 'inline' }>,
 ): FactsOutcomeClassification {
   if (result.noop_settled) return { action: 'already_settled' };
-  if (result.segmented_stop === 'purge_sweep_pending' || result.segmented_stop === 'interrupted') {
+  if (result.skipped) {
+    return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped };
+  }
+  if (
+    result.segmented_stop === 'purge_sweep_pending'
+    || result.segmented_stop === 'interrupted'
+    || result.segmented_stop === 'skipped'
+  ) {
     return { action: 'defer', errorCode: `segmented_${result.segmented_stop}`, retryDelayMs: 30_000 };
   }
   if (result.refused?.length || (result.fence_refused ?? 0) > 0) {
     return { action: 'record', outcome: 'failed', errorCode: 'facts_write_refused', budgetDelta: 1, retryDelayMs: 60_000 };
   }
   if (result.skipped_reason) {
+    if (NON_RETRYABLE_SKIPPED_REASONS.has(result.skipped_reason)) {
+      return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped_reason };
+    }
     return { action: 'record', outcome: 'failed', errorCode: result.skipped_reason, budgetDelta: 1, retryDelayMs: 60_000 };
   }
   if (result.input_truncated || result.segmented_stop === 'cap_reached') {
@@ -388,6 +426,17 @@ export function classifyFactsExtractionOutcome(
   }
   const totalFacts = (result.inserted ?? 0) + (result.duplicate ?? 0) + (result.superseded ?? 0);
   return { action: 'record', outcome: totalFacts > 0 ? 'covered_populated' : 'covered_empty' };
+}
+
+function hasLeaseLostCause(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let i = 0; i < 6 && cur; i++) {
+    if (cur instanceof Error && (cur.message === 'lease_lost' || (cur as { reason?: unknown }).reason === 'lease_lost')) {
+      return true;
+    }
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 export async function runInProcessQueuedExtractionWithCoverage(
@@ -399,6 +448,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     queuedExtractableHash: string | null;
     queuedBodySha256: string | null;
     policyHash: string;
+    signal?: AbortSignal;
     matchesSnapshot: (snap: PageSnapshot) => boolean;
     execute: (hooks: {
       readRevision?: string;
@@ -446,6 +496,19 @@ export async function runInProcessQueuedExtractionWithCoverage(
         llmDispatched = true;
       },
     });
+    if (params.signal?.aborted) {
+      await recordFactsCoverageOutcome(engine, {
+        pageId: params.unmanaged.pageId,
+        attemptId,
+        readRevision,
+        policyHash: params.policyHash,
+        outcome: llmDispatched ? 'failed' : 'deferred',
+        errorCode: llmDispatched ? 'aborted_post_dispatch' : 'aborted',
+        retryDelayMs: llmDispatched ? 60_000 : 5_000,
+        budgetDelta: llmDispatched ? 1 : 0,
+      }).catch(() => undefined);
+      return;
+    }
     const classified = classifyFactsExtractionOutcome({ mode: 'inline', ...res });
     if (classified.action === 'already_settled') return;
     if (classified.action === 'defer') {
@@ -467,16 +530,16 @@ export async function runInProcessQueuedExtractionWithCoverage(
       ...(classified.retryDelayMs !== undefined ? { retryDelayMs: classified.retryDelayMs } : {}),
     }).catch(() => undefined);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg === 'lease_lost') return;
+    if (hasLeaseLostCause(err)) return;
+    const aborted = params.signal?.aborted === true;
     await recordFactsCoverageOutcome(engine, {
       pageId: params.unmanaged.pageId,
       attemptId,
       readRevision,
       policyHash: params.policyHash,
-      outcome: 'failed',
-      errorCode: err instanceof Error ? err.name : 'inproc_error',
-      retryDelayMs: 60_000,
+      outcome: aborted && !llmDispatched ? 'deferred' : 'failed',
+      errorCode: aborted ? (llmDispatched ? 'aborted_post_dispatch' : 'aborted') : (err instanceof Error ? err.name : 'inproc_error'),
+      retryDelayMs: aborted && !llmDispatched ? 5_000 : 60_000,
       budgetDelta: llmDispatched ? 1 : 0,
     }).catch(() => undefined);
     throw err;
@@ -613,7 +676,7 @@ export async function reconcileDueFactsPages(
     const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
     await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
 
-    const originKind = row.write_policy?.origin_kind ?? 'reconcile:facts_backstop';
+    const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
     const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
     const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
     await queue.add(

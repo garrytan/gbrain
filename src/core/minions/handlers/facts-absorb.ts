@@ -72,13 +72,23 @@ function findErrorInChain(err: unknown, pred: (e: unknown) => boolean): boolean 
   return false;
 }
 
+function findDeferredError(err: unknown): JobDeferredError | null {
+  let cur: unknown = err;
+  for (let i = 0; i < 6 && cur; i++) {
+    if (cur instanceof JobDeferredError) return cur;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 function isBenignDeferralError(err: unknown): boolean {
-  if (err instanceof JobDeferredError) return true;
+  if (findDeferredError(err)) return true;
   return findErrorInChain(err, (e) => {
     if (!(e instanceof Error)) return false;
     return (
       e.name === 'BudgetExhausted'
       || e.name === 'RateLeaseUnavailableError'
+      || e.name === 'SpendGroupPressureError'
       || e.name === 'AbortError'
       || (e as { code?: unknown }).code === 'budget_exhausted'
     );
@@ -156,16 +166,21 @@ async function recordFactsAbsorbCatchCoverage(
     }).catch(() => undefined);
     return;
   }
-  if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
-    await recordCoverageSafe({
-      pageId, attemptId, readRevision, policyHash, outcome: 'budget_exhausted',
-      errorCode: err instanceof JobRefusedError ? 'write_refused' : 'unrecoverable',
-      budgetDelta: 1,
-    }).catch(() => undefined);
-  } else if (err instanceof JobDeferredError) {
+  const deferred = findDeferredError(err);
+  if (deferred) {
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
-      errorCode: err.reason || 'deferred', retryDelayMs: err.retryInMs,
+      errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
+    }).catch(() => undefined);
+  } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
+    const isWriteRefused = findErrorInChain(
+      err,
+      e => e instanceof JobRefusedError || (e instanceof UnrecoverableError && e.message.startsWith('facts_absorb_write_refused')),
+    );
+    await recordCoverageSafe({
+      pageId, attemptId, readRevision, policyHash, outcome: 'budget_exhausted',
+      errorCode: isWriteRefused ? 'write_refused' : 'unrecoverable',
+      budgetDelta: 1,
     }).catch(() => undefined);
   } else if (!llmDispatched && (isBenignDeferralError(err) || aborted)) {
     const deferCode = findErrorInChain(err, e => e instanceof Error && (e.name === 'BudgetExhausted' || (e as { code?: unknown }).code === 'budget_exhausted'))
@@ -198,19 +213,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const page = input.page;
     const refuse = (err: unknown): Promise<never> => handleFactsAbsorbRefusal(engine, job, slug, sourceId, err);
 
-    if (!await readManagedMode(engine)) {
-      const [sourceRow] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
-      if (sourceRow?.local_path) {
-        const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
-        await assertLegacyFilesystemWriter(engine, sourceRow.local_path).catch(refuse);
-      }
-    }
-
     const { runFactsBackstop, coerceNotabilityFilter } = await import('../../facts/backstop.ts');
-    const KNOWN_SOURCES = ['sync:import', 'mcp:put_page', 'mcp:extract_facts', 'file_upload', 'code_import', 'hook:writeback'] as const;
-    const source = (KNOWN_SOURCES as readonly string[]).includes(job.data.source as string)
-      ? (job.data.source as typeof KNOWN_SOURCES[number])
-      : 'mcp:put_page';
     const notabilityFilter = coerceNotabilityFilter(job.data.notabilityFilter);
     const visibility = job.data.visibility === 'world' ? 'world' : 'private';
     const { isSegmentedPage } = await import('../../page-body/page-shape.ts');
@@ -226,11 +229,13 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       DEFAULT_IN_FLIGHT_LEASE_MS,
       isMissingDerivedCoverageSchemaError,
       markFactsDispatched,
+      normalizeFactsOriginKind,
       recordFactsCoverageOutcome,
       releaseFactsLease,
       renewFactsLease,
     } = await import('../../facts/durable-coverage.ts');
 
+    const source = normalizeFactsOriginKind(typeof job.data.source === 'string' ? job.data.source : null);
     const pageId = Number(page.id);
     const readRevision = typeof (page as { knowledge_revision?: unknown }).knowledge_revision === 'string'
       ? String((page as { knowledge_revision?: unknown }).knowledge_revision)
@@ -336,7 +341,15 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       }
     };
 
+    const legacyLocalPath = await readManagedMode(engine)
+      ? null
+      : (await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]))[0]?.local_path ?? null;
+
     try {
+      if (legacyLocalPath) {
+        const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
+        await assertLegacyFilesystemWriter(engine, legacyLocalPath).catch(refuse);
+      }
       const result = await runFactsBackstop(
         {
           slug: page.slug,
@@ -424,6 +437,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       }
       return result;
     } catch (err) {
+      rethrowCapabilityRefusal(err);
       if (!coverageRecorded) {
         await recordFactsAbsorbCatchCoverage(recordCoverageSafe, {
           err, pageId, attemptId, readRevision, policyHash, llmDispatched, extractionCompleted,

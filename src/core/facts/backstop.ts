@@ -51,7 +51,7 @@ import type { ManagedFactsRefusal, ManagedFactsSession } from '../persistence/fa
 import type { ExtractedFact } from './extract.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
-import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
+import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
 import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
@@ -491,7 +491,7 @@ export async function runFactsBackstop(
             revision: pageRow.revision,
             compiledTruth: seg ? null : parsedPage.compiled_truth,
             segmented: seg,
-            bodyGeneration: seg ? ((pageRow.page as { body_generation?: number | null }).body_generation ?? null) : null,
+            bodyGeneration: seg ? (pageRow.bodyGeneration ?? null) : null,
             policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source }),
             authorityRequestId: null,
             writePolicy: {
@@ -596,6 +596,7 @@ export async function runFactsBackstop(
           queuedExtractableHash,
           queuedBodySha256,
           policyHash: queuePolicyHash,
+          signal,
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)
             : (!isSegmentedPage(snap.page) && computeExtractableContentHash(snap.page.compiled_truth) === queuedExtractableHash),
@@ -1123,17 +1124,18 @@ async function runPipelineBodyInner(
     ...(managed ? { embedding: managed.embedding ?? null } : {}),
   });
   let dispatchSignaled = false;
-  const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationPreflight(async call => {
+  const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationGuard(async call => {
     if (call.kind === 'chat' && ctx.onBeforeLlmDispatch && !dispatchSignaled) {
-      dispatchSignaled = true;
       await ctx.onBeforeLlmDispatch();
+      dispatchSignaled = true;
     }
     if (managed && call.kind === 'embedding') {
       abortSignal?.throwIfAborted();
       await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
       if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
     }
-  }, extract) : await extract();
+    return { settle: async () => {} };
+  }, extract, { inherit: true }) : await extract();
 
   if (!outcome.ok) {
     // Transport-class failures PROPAGATE as a typed error: the queue-mode

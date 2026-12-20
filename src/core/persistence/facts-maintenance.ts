@@ -318,7 +318,7 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
         const wp = cov?.write_policy;
         if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
           if (isSegmentedPage(snapshot.page)) {
-            const gen = (snapshot.page as { body_generation?: number | null }).body_generation ?? null;
+            const gen = snapshot.bodyGeneration ?? null;
             authorizedRevisionMatches = gen !== null && wp.authority_body_generation === gen;
           } else {
             authorizedRevisionMatches = wp.authority_extractable_hash != null

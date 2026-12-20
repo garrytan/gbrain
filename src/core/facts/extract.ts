@@ -774,7 +774,7 @@ export async function extractFactsFromTurnWithOutcome(
     // Re-throw aborts. Strict callers receive a failure outcome; the historical
     // wrapper below converts that outcome to [] for best-effort call sites.
     rethrowIfAborted(input.abortSignal, 'facts extract aborted');
-    if (isAbort(err)) throw err;
+    if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
     return { ok: false, reason: 'provider_error', model, error: err };
   }
 

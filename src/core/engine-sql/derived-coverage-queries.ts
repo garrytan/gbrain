@@ -166,7 +166,7 @@ export async function discoverDueDerivedPagesSql(
   const pipeline = opts.pipeline ?? 'facts_backstop';
   const pipelineVersion = opts.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[pipeline];
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
-  const includeRevisionDrift = opts.includeRevisionDrift !== false;
+  const includeRevisionDrift = opts.includeRevisionDrift === true;
 
   const rows = await engine.executeRaw<Record<string, unknown>>(
     `WITH cutoff AS (
@@ -201,6 +201,20 @@ export async function discoverDueDerivedPagesSql(
         AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
         AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
         AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
+        AND NOT EXISTS (
+          SELECT 1 FROM persistence_effects pe
+           WHERE pe.kind = 'facts-backstop'
+             AND pe.state IN ('queued', 'running')
+             AND pe.data->>'page_id' = p.id::text
+             AND pe.revision::text = p.knowledge_revision::text
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM minion_jobs mj
+           WHERE mj.name = 'facts-absorb'
+             AND mj.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active')
+             AND mj.data->>'page_id' = p.id::text
+             AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
+        )
         AND (
           (
             s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
@@ -224,10 +238,8 @@ export async function discoverDueDerivedPagesSql(
               )
               OR (
                 (s.page_id IS NULL OR s.outcome IS NULL)
-                AND (
-                  (SELECT since_at FROM cutoff) IS NULL
-                  OR p.updated_at > (SELECT since_at FROM cutoff)
-                )
+                AND (SELECT since_at FROM cutoff) IS NOT NULL
+                AND p.updated_at > (SELECT since_at FROM cutoff)
               )
             )
           )
@@ -264,8 +276,9 @@ export async function readFactsCoverageHealthSql(
   sourceIds?: readonly string[] | null,
   stalledMs = 3_600_000,
 ): Promise<SourceFactsCoverageHealth[]> {
+  if (sourceIds != null && sourceIds.length === 0) return [];
   const stalledSeconds = Math.max(1, Math.floor(stalledMs / 1_000));
-  const filterSources = sourceIds && sourceIds.length > 0 ? [...sourceIds] : null;
+  const filterSources = sourceIds != null ? [...sourceIds] : null;
   const rows = await engine.executeRaw<{
     source_id: string;
     pending_stalled: string | number;
@@ -328,10 +341,25 @@ export async function probeCutCFactsReceiptsSql(
        FROM minion_jobs
       WHERE name = 'facts-absorb'
         AND status = 'completed'
+        AND finished_at IS NOT NULL
+        AND finished_at >= $3::timestamptz
         AND data->>'page_id' = $1::text
         AND data->>'revision' = $2::text
-        AND (result IS NULL OR result->>'skipped' IS NULL)`,
-    [String(params.pageId), params.readRevision],
+        AND (
+          result IS NULL
+          OR (
+            result->>'skipped' IS NULL
+            AND result->>'skipped_reason' IS NULL
+            AND result->>'segmented_stop' IS NULL
+            AND COALESCE((result->>'fence_refused')::int, 0) = 0
+            AND (
+              result->'refused' IS NULL
+              OR jsonb_typeof(result->'refused') <> 'array'
+              OR jsonb_array_length(result->'refused') = 0
+            )
+          )
+        )`,
+    [String(params.pageId), params.readRevision, params.dispatchedAt],
   );
   const completedCount = Number(completedJob?.cnt ?? 0);
   if (completedCount > 0) {
@@ -479,58 +507,53 @@ export async function resetHeldDerivedCoverageForRetrySql(
   const mode = params.mode ?? 'all';
   const sameOwner = params.jobId != null ? `job:${params.jobId}` : null;
 
-  let targetPageId = params.pageId ?? null;
-  if (targetPageId == null && params.slug) {
-    const [p] = await engine.executeRaw<{ id: number }>(
-      `SELECT id FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL LIMIT 1`,
-      [params.sourceId ?? 'default', params.slug],
-    );
-    if (!p) return 0;
-    targetPageId = Number(p.id);
-  }
-  if (targetPageId == null) return 0;
+  return engine.transaction(async (tx) => {
+    let targetPageId = params.pageId ?? null;
+    if (targetPageId == null && params.slug) {
+      const [p] = await tx.executeRaw<{ id: number }>(
+        `SELECT id FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL LIMIT 1`,
+        [params.sourceId ?? 'default', params.slug],
+      );
+      if (!p) return 0;
+      targetPageId = Number(p.id);
+    }
+    if (targetPageId == null) return 0;
 
-  const rows = await engine.executeRaw<{ page_id: number }>(
-    `UPDATE page_extraction_state
-        SET outcome = 'pending',
-            failure_budget_spent = 0,
-            consecutive_failures = 0,
-            last_error_code = NULL,
-            next_retry_at = NULL,
-            first_pending_at = now(),
-            dispatched_at = NULL,
-            provider_batch_ref = NULL,
-            in_flight_owner = CASE
-              WHEN in_flight_attempt_id IS NOT NULL
-               AND in_flight_lease_expires_at > now()
-               AND ($4::text IS NULL OR in_flight_owner <> $4::text)
-              THEN in_flight_owner ELSE NULL END,
-            in_flight_lease_expires_at = CASE
-              WHEN in_flight_attempt_id IS NOT NULL
-               AND in_flight_lease_expires_at > now()
-               AND ($4::text IS NULL OR in_flight_owner <> $4::text)
-              THEN in_flight_lease_expires_at ELSE NULL END,
-            in_flight_attempt_id = CASE
-              WHEN in_flight_attempt_id IS NOT NULL
-               AND in_flight_lease_expires_at > now()
-               AND ($4::text IS NULL OR in_flight_owner <> $4::text)
-              THEN in_flight_attempt_id ELSE NULL END,
-            in_flight_idempotency_key = NULL,
-            updated_at = now()
-      WHERE page_id = $1::integer
-        AND pipeline = $2::text
-        AND (
-          ($3::text = 'all' AND outcome IN ('budget_exhausted', 'ambiguous_held', 'failed', 'uncertain_reconciling'))
-          OR (
-            $3::text = 'transient_budget_only'
-            AND outcome = 'budget_exhausted'
-            AND COALESCE(last_error_code, '') NOT IN ('write_refused', 'unrecoverable')
+    const rows = await tx.executeRaw<{ page_id: number }>(
+      `UPDATE page_extraction_state
+          SET outcome = 'pending',
+              failure_budget_spent = 0,
+              consecutive_failures = 0,
+              last_error_code = NULL,
+              next_retry_at = NULL,
+              first_pending_at = now(),
+              dispatched_at = NULL,
+              provider_batch_ref = NULL,
+              in_flight_owner = NULL,
+              in_flight_lease_expires_at = NULL,
+              in_flight_attempt_id = NULL,
+              in_flight_idempotency_key = NULL,
+              updated_at = now()
+        WHERE page_id = $1::integer
+          AND pipeline = $2::text
+          AND NOT (
+            in_flight_attempt_id IS NOT NULL
+            AND in_flight_lease_expires_at > now()
+            AND ($4::text IS NULL OR in_flight_owner <> $4::text)
           )
-        )
-      RETURNING page_id`,
-    [targetPageId, pipeline, mode, sameOwner],
-  );
-  return rows.length;
+          AND (
+            ($3::text = 'all' AND outcome IN ('budget_exhausted', 'ambiguous_held', 'failed', 'uncertain_reconciling'))
+            OR (
+              $3::text = 'transient_budget_only'
+              AND outcome = 'budget_exhausted'
+              AND COALESCE(last_error_code, '') NOT IN ('write_refused', 'unrecoverable')
+            )
+          )
+        RETURNING page_id`,
+      [targetPageId, pipeline, mode, sameOwner],
+    );
+    return rows.length;
+  });
 }
 
 export async function hasLiveFactsWorkForRevisionSql(

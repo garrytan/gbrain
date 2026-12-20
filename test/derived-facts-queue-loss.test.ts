@@ -12,6 +12,9 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -26,7 +29,9 @@ import {
 import { v358 } from '../src/core/schema-migrations/v358-derived-coverage-state.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
-import type { MinionJobContext } from '../src/core/minions/types.ts';
+import { JobDeferredError, UnrecoverableError, type MinionJobContext } from '../src/core/minions/types.ts';
+import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
+import { SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
 import {
   advanceCoveredRevisionOnNonBodyWriteSql,
   attachDerivedProviderBatchRefSql,
@@ -39,13 +44,16 @@ import {
 } from '../src/core/engine-sql/derived-coverage.ts';
 import {
   claimAndReconcileFactsAttempt,
+  classifyFactsExtractionOutcome,
   computeExtractableContentHash,
   computeFactsPolicyHash,
   computeRawBodySha256,
   FACTS_DURABLE_SINCE_KEY,
   markFactsPending,
+  normalizeFactsOriginKind,
   readFactsCoverageHealth,
   reconcileDueFactsPages,
+  runInProcessQueuedExtractionWithCoverage,
 } from '../src/core/facts/durable-coverage.ts';
 
 const EXTRACTABLE_BODY = (
@@ -254,7 +262,7 @@ for (const backend of testBackends()) {
       await engine.executeRaw('DELETE FROM persistence_effects');
       await engine.executeRaw('DELETE FROM minion_jobs');
 
-      const recBeforeEdit = await reconcileDueFactsPages(engine, { limit: 200 });
+      const recBeforeEdit = await reconcileDueFactsPages(engine, { limit: 200, includeRevisionDrift: true });
       expect(recBeforeEdit.scanned).toBe(0);
       expect(recBeforeEdit.enqueued).toBe(0);
       expect(llmCalls).toBe(0);
@@ -266,7 +274,10 @@ for (const backend of testBackends()) {
         [pageIds[42]!, `${EXTRACTABLE_BODY} Newly appended update for page 42.`, newRev],
       );
 
-      const recAfterEdit = await reconcileDueFactsPages(engine, { limit: 200 });
+      // Default (includeRevisionDrift: false) never auto-sweeps unmarked bulk-imported pages.
+      expect((await reconcileDueFactsPages(engine, { limit: 200 })).enqueued).toBe(0);
+      // Explicit includeRevisionDrift: true catches ONLY the 1 post-cutoff edited page.
+      const recAfterEdit = await reconcileDueFactsPages(engine, { limit: 200, includeRevisionDrift: true });
       expect(recAfterEdit.scanned).toBe(1);
       expect(recAfterEdit.enqueued).toBe(1);
 
@@ -528,10 +539,15 @@ for (const backend of testBackends()) {
 
       // Editing page to R2 resets budget and converges.
       const rev2 = randomUUID();
+      const body2 = `${EXTRACTABLE_BODY} Revised content for rev2.`;
       await engine.executeRaw(
         `UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid, updated_at = now() WHERE id = $1`,
-        [page.id, `${EXTRACTABLE_BODY} Revised content for rev2.`, rev2],
+        [page.id, body2, rev2],
       );
+      await markFactsPending(engine, {
+        pageId: page.id, revision: rev2, compiledTruth: body2,
+        policyHash: computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' }),
+      });
       await engine.executeRaw('DELETE FROM minion_jobs');
 
       const recR2 = await reconcileDueFactsPages(engine);
@@ -543,6 +559,172 @@ for (const backend of testBackends()) {
       expect(afterR2!.outcome).toBe('covered_populated');
       expect(afterR2!.covered_revision).toBe(rev2);
       expect(afterR2!.failure_budget_spent).toBe(0);
+    });
+
+    test('review regressions: skipped classification, in-process abort, policy_hash parity, segmented bodyGeneration, AI guard ordering & lease_lost, and unmanaged writer refusal', async () => {
+      // 1. classifyFactsExtractionOutcome handles skipped, segmented_stop=skipped, and deterministic vs transient skipped_reason.
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'extraction_disabled' }))
+        .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'extraction_disabled' });
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'eligibility_failed:excluded_type' }))
+        .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'eligibility_failed:excluded_type' });
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], segmented_stop: 'skipped' }))
+        .toEqual({ action: 'defer', errorCode: 'segmented_skipped', retryDelayMs: 30_000 });
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped_reason: 'refusal' }))
+        .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'refusal' });
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped_reason: 'chat_unavailable' }))
+        .toEqual({ action: 'record', outcome: 'failed', errorCode: 'chat_unavailable', budgetDelta: 1, retryDelayMs: 60_000 });
+
+      // 2. In-process queued extraction aborted via signal records deferred (never covered_empty).
+      const abortPage = await insertPage(engine, { slug: 'inproc-abort-page' });
+      const abortPolicy = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'sync:import' });
+      await markFactsPending(engine, {
+        pageId: abortPage.id, revision: abortPage.revision, compiledTruth: abortPage.body, policyHash: abortPolicy,
+      });
+      const ac = new AbortController();
+      ac.abort(new Error('shutdown'));
+      await runInProcessQueuedExtractionWithCoverage(engine, {
+        unmanaged: { pageId: abortPage.id, revision: abortPage.revision, segmented: false },
+        slug: abortPage.slug,
+        sourceId: abortPage.sourceId,
+        queuedExtractableHash: computeExtractableContentHash(abortPage.body),
+        queuedBodySha256: computeRawBodySha256(abortPage.body),
+        policyHash: abortPolicy,
+        signal: ac.signal,
+        matchesSnapshot: () => true,
+        execute: async () => ({ inserted: 0, duplicate: 0, superseded: 0, fact_ids: [] }),
+      });
+      const abortRow = await readDerivedCoverageRowSql(engine, abortPage.id);
+      expect(abortRow!.outcome).toBe('deferred');
+      expect(abortRow!.last_error_code).toBe('aborted');
+      expect(abortRow!.covered_extractable_hash).toBeNull();
+
+      // 3. Policy hash normalization parity between put_page / connector intents and facts-absorb.
+      expect(normalizeFactsOriginKind('put_page')).toBe('mcp:put_page');
+      expect(normalizeFactsOriginKind('connector_v2_slack')).toBe('sync:import');
+      expect(computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'put_page' }))
+        .toBe(computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' }));
+      expect(computeFactsPolicyHash({ notabilityFilter: 'high-only', visibility: 'private', originKind: 'connector_v2_slack' }))
+        .toBe(computeFactsPolicyHash({ notabilityFilter: 'high-only', visibility: 'private', originKind: 'sync:import' }));
+
+      // 4. Segmented page bodyGeneration read from PageSnapshot preserves authority on non-body write.
+      const segRev1 = randomUUID();
+      const [segRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages (slug, title, type, compiled_truth, timeline, source_id, knowledge_revision, body_storage, body_generation, body_bytes)
+         VALUES ('seg-body-gen', 'Seg', 'note', NULL, NULL, 'default', $1::uuid, 'segmented', 3, 128) RETURNING id`,
+        [segRev1],
+      );
+      const segSnap = await engine.readPageSnapshot('seg-body-gen', { sourceId: 'default' });
+      expect(segSnap?.bodyGeneration).toBe(3);
+      await markFactsPending(engine, {
+        pageId: Number(segRow!.id), revision: segRev1, compiledTruth: null, segmented: true,
+        bodyGeneration: segSnap!.bodyGeneration ?? null, policyHash: abortPolicy,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: segRev1, notability_filter: 'all', visibility: 'private' },
+      });
+      const segRev2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET title = 'Seg Renamed', knowledge_revision = $2::uuid WHERE id = $1`, [Number(segRow!.id), segRev2]);
+      const segAdvanced = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: Number(segRow!.id), readRevision: segRev2, extractableHash: null, bodyGeneration: 3,
+      });
+      expect(segAdvanced).toBe(true);
+      const segCov = await readDerivedCoverageRowSql(engine, Number(segRow!.id));
+      expect(segCov!.write_policy?.authority_body_generation).toBe(3);
+      expect(segCov!.write_policy?.authority_revision).toBe(segRev2);
+
+      // 5. Parent AI guard SpendGroupPressureError never stamps dispatched_at or burns failure_budget_spent.
+      let transportCalled = 0;
+      __setChatTransportForTests(async (): Promise<ChatResult> => {
+        transportCalled++;
+        return {
+          text: JSON.stringify({ facts: [] }),
+          model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test',
+          usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        };
+      });
+      const guardPage = await insertPage(engine, { slug: 'ai-guard-order-page' });
+      const guardPolicy = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: guardPage.id, revision: guardPage.revision, compiledTruth: guardPage.body, policyHash: guardPolicy,
+      });
+      const handler = makeFactsAbsorbHandler(engine);
+      const makeJob = (id: number, p: { id: number; slug: string; sourceId: string; revision: string }): MinionJobContext => ({
+        id, name: 'facts-absorb',
+        data: { page_id: p.id, slug: p.slug, sourceId: p.sourceId, source: 'mcp:put_page', revision: p.revision, notabilityFilter: 'all', visibility: 'private' },
+        attempts_made: 0, idempotency_key: null, signal: new AbortController().signal,
+        deadlineAtMs: null, shutdownSignal: new AbortController().signal,
+        updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {},
+        isActive: async () => true, readInbox: async () => [],
+      });
+      let guardErr: unknown = null;
+      try {
+        await withAIInvocationGuard(async () => {
+          throw new SpendGroupPressureError('facts', 100, 100);
+        }, () => handler(makeJob(701, guardPage)));
+      } catch (e) {
+        guardErr = e;
+      }
+      expect(guardErr).toBeInstanceOf(SpendGroupPressureError);
+      expect(transportCalled).toBe(0);
+      const afterGuard = await readDerivedCoverageRowSql(engine, guardPage.id);
+      expect(afterGuard!.dispatched_at).toBeNull();
+      expect(afterGuard!.outcome).toBe('deferred');
+      expect(afterGuard!.failure_budget_spent).toBe(0);
+
+      // 6. Expired lease inside onBeforeLlmDispatch throws JobDeferredError('lease_lost') directly without burning budget.
+      const leasePage = await insertPage(engine, { slug: 'lease-lost-page' });
+      await markFactsPending(engine, {
+        pageId: leasePage.id, revision: leasePage.revision, compiledTruth: leasePage.body, policyHash: guardPolicy,
+      });
+      let leaseErr: unknown = null;
+      try {
+        await withAIInvocationGuard(async () => {
+          // Expire the lease right after claim and right before onBeforeLlmDispatch runs.
+          await engine.executeRaw(
+            `UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '10 seconds' WHERE page_id = $1`,
+            [leasePage.id],
+          );
+          return { settle: async () => {} };
+        }, () => handler(makeJob(702, leasePage)));
+      } catch (e) {
+        leaseErr = e;
+      }
+      expect(leaseErr).toBeInstanceOf(JobDeferredError);
+      expect((leaseErr as JobDeferredError).reason).toBe('lease_lost');
+      expect(transportCalled).toBe(0);
+      const afterLease = await readDerivedCoverageRowSql(engine, leasePage.id);
+      expect(afterLease!.failure_budget_spent).toBe(0);
+
+      // 7. Unmanaged claimed worktree refusal records budget_exhausted (write_refused) so reconcileDueFactsPages stops re-enqueuing.
+      const claimedDir = mkdtempSync(join(tmpdir(), 'gbrain-claimed-refusal-'));
+      try {
+        writeFileSync(join(claimedDir, '.gbrain-managed'), JSON.stringify({ brain_id: 'other-brain', source_id: 'claimed-src' }));
+        await engine.executeRaw(
+          `INSERT INTO sources (id, name, local_path) VALUES ('claimed-src', 'claimed-src', $1)
+           ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path`,
+          [claimedDir],
+        );
+        const claimedPage = await insertPage(engine, { slug: 'claimed-refusal-page', sourceId: 'claimed-src' });
+        await markFactsPending(engine, {
+          pageId: claimedPage.id, revision: claimedPage.revision, compiledTruth: claimedPage.body, policyHash: guardPolicy,
+        });
+        let refusedErr: unknown = null;
+        try {
+          await handler(makeJob(703, claimedPage));
+        } catch (e) {
+          refusedErr = e;
+        }
+        expect(refusedErr).toBeInstanceOf(UnrecoverableError);
+        const afterClaimed = await readDerivedCoverageRowSql(engine, claimedPage.id);
+        expect(afterClaimed!.outcome).toBe('budget_exhausted');
+        expect(afterClaimed!.last_error_code).toBe('write_refused');
+        await reconcileDueFactsPages(engine);
+        const claimedJobs = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'page_id' = $1`,
+          [String(claimedPage.id)],
+        );
+        expect(claimedJobs.length).toBe(0);
+      } finally {
+        rmSync(claimedDir, { recursive: true, force: true });
+      }
     });
   });
 }

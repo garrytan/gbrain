@@ -363,7 +363,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
           'Read-only: lists the dead facts-absorb jobs the maintenance pass stopped re-submitting, each with its reset command.', 'facts_extraction_health');
       }
     }
-    if (!nearDeadline && check) {
+    if (!nearDeadline && check && (sourceIds === null || sourceIds.length > 0)) {
       const { readFactsCoverageHealth, isMissingDerivedCoverageSchemaError } = await import('../../../core/facts/durable-coverage.ts');
       let coverageIssues: Awaited<ReturnType<typeof readFactsCoverageHealth>> = [];
       try {

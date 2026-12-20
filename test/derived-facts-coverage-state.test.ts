@@ -20,6 +20,7 @@ import {
   attachDerivedProviderBatchRefSql,
   claimDerivedCoverageLeaseSql,
   clearStaleFactsAuthorityOnSkipSql,
+  discoverDueDerivedPagesSql,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   probeCutCFactsReceiptsSql,
@@ -34,7 +35,8 @@ import { hasUncoveredDerivedAuthoritySql } from '../src/core/engine-sql/derived-
 import { listCompactableReceipts } from '../src/core/engine-sql/persistence-housekeeping.ts';
 import { commitExtractionPlan, planExtraction, setExtractionReceipt } from '../src/core/extraction-watermark.ts';
 import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
-import { computeExtractableContentHash } from '../src/core/facts/durable-coverage.ts';
+import { computeExtractableContentHash, FACTS_DURABLE_SINCE_KEY } from '../src/core/facts/durable-coverage.ts';
+import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
 
 async function seedPage(
   engine: BrainEngine,
@@ -506,6 +508,239 @@ for (const backend of testBackends()) {
       expect(calls.length).toBe(4);
       expect(calls[1]!.includes('watermark_updated_at')).toBe(false);
       expect(calls[3]!.includes('watermark_updated_at')).toBe(false);
+    });
+
+    test('resetHeldDerivedCoverageForRetrySql full 10-cell state matrix + foreign live-lease protection', async () => {
+      // 1. budget_exhausted_transient x all & transient_budget_only
+      for (const mode of ['all', 'transient_budget_only'] as const) {
+        const p = await seedPage(engine, { slug: `sm-bet-${mode}` });
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: p.id, readRevision: p.revision, outcome: 'budget_exhausted', errorCode: 'provider_500', budgetDelta: 5,
+        });
+        expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: p.id, mode })).toBe(1);
+        const row = await readDerivedCoverageRowSql(engine, p.id);
+        expect(row!.outcome).toBe('pending');
+        expect(row!.failure_budget_spent).toBe(0);
+        expect(row!.consecutive_failures).toBe(0);
+        expect(row!.last_error_code).toBeNull();
+        expect(row!.next_retry_at).toBeNull();
+      }
+
+      // 2. budget_exhausted_refused (write_refused & unrecoverable) x all & transient_budget_only
+      for (const code of ['write_refused', 'unrecoverable'] as const) {
+        const pTbo = await seedPage(engine, { slug: `sm-ber-tbo-${code}` });
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: pTbo.id, readRevision: pTbo.revision, outcome: 'budget_exhausted', errorCode: code, budgetDelta: 1,
+        });
+        expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pTbo.id, mode: 'transient_budget_only' })).toBe(0);
+        const rowTbo = await readDerivedCoverageRowSql(engine, pTbo.id);
+        expect(rowTbo!.outcome).toBe('budget_exhausted');
+        expect(rowTbo!.last_error_code).toBe(code);
+        expect(rowTbo!.failure_budget_spent).toBe(1);
+
+        const pAll = await seedPage(engine, { slug: `sm-ber-all-${code}` });
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: pAll.id, readRevision: pAll.revision, outcome: 'budget_exhausted', errorCode: code, budgetDelta: 1,
+        });
+        expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pAll.id, mode: 'all' })).toBe(1);
+        const rowAll = await readDerivedCoverageRowSql(engine, pAll.id);
+        expect(rowAll!.outcome).toBe('pending');
+        expect(rowAll!.failure_budget_spent).toBe(0);
+        expect(rowAll!.last_error_code).toBeNull();
+      }
+
+      // 3. ambiguous_held x all & transient_budget_only
+      for (const mode of ['all', 'transient_budget_only'] as const) {
+        const p = await seedPage(engine, { slug: `sm-amb-${mode}` });
+        const c = await claimDerivedCoverageLeaseSql(engine, { pageId: p.id, readRevision: p.revision, owner: 'job:1' });
+        if (!c.claimed) throw new Error('expected claim');
+        await markDerivedDispatchedSql(engine, p.id, c.attemptId);
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: p.id, readRevision: p.revision, attemptId: c.attemptId,
+          outcome: 'ambiguous_held', errorCode: 'post_dispatch_unknown', budgetDelta: 1, preserveDispatchedAt: true,
+        });
+        const count = await resetHeldDerivedCoverageForRetrySql(engine, { pageId: p.id, mode });
+        const row = await readDerivedCoverageRowSql(engine, p.id);
+        if (mode === 'all') {
+          expect(count).toBe(1);
+          expect(row!.outcome).toBe('pending');
+          expect(row!.dispatched_at).toBeNull();
+          expect(row!.provider_batch_ref).toBeNull();
+          expect(row!.in_flight_idempotency_key).toBeNull();
+        } else {
+          expect(count).toBe(0);
+          expect(row!.outcome).toBe('ambiguous_held');
+          expect(row!.dispatched_at).not.toBeNull();
+          expect(row!.last_error_code).toBe('post_dispatch_unknown');
+        }
+      }
+
+      // 4. failed x all & transient_budget_only
+      for (const mode of ['all', 'transient_budget_only'] as const) {
+        const p = await seedPage(engine, { slug: `sm-fail-${mode}` });
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: p.id, readRevision: p.revision, outcome: 'failed', errorCode: 'provider_500', budgetDelta: 2, retryDelayMs: 60_000,
+        });
+        const count = await resetHeldDerivedCoverageForRetrySql(engine, { pageId: p.id, mode });
+        const row = await readDerivedCoverageRowSql(engine, p.id);
+        if (mode === 'all') {
+          expect(count).toBe(1);
+          expect(row!.outcome).toBe('pending');
+          expect(row!.failure_budget_spent).toBe(0);
+          expect(row!.next_retry_at).toBeNull();
+        } else {
+          expect(count).toBe(0);
+          expect(row!.outcome).toBe('failed');
+          expect(row!.failure_budget_spent).toBe(2);
+          expect(row!.next_retry_at).not.toBeNull();
+        }
+      }
+
+      // 5. uncertain_reconciling x all (unleased/same-owner vs foreign live lease) & transient_budget_only
+      const pUrAll = await seedPage(engine, { slug: 'sm-ur-all' });
+      const cUrAll = await claimDerivedCoverageLeaseSql(engine, { pageId: pUrAll.id, readRevision: pUrAll.revision, owner: 'job:1' });
+      if (!cUrAll.claimed) throw new Error('expected claim');
+      await markDerivedDispatchedSql(engine, pUrAll.id, cUrAll.attemptId);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pUrAll.id, readRevision: pUrAll.revision, attemptId: cUrAll.attemptId,
+        outcome: 'uncertain_reconciling', errorCode: 'coverage_commit_error', preserveDispatchedAt: true,
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pUrAll.id, mode: 'all', jobId: 1 })).toBe(1);
+      const rowUrAll = await readDerivedCoverageRowSql(engine, pUrAll.id);
+      expect(rowUrAll!.outcome).toBe('pending');
+      expect(rowUrAll!.dispatched_at).toBeNull();
+
+      const pUrForeign = await seedPage(engine, { slug: 'sm-ur-foreign' });
+      const cUrForeign = await claimDerivedCoverageLeaseSql(engine, { pageId: pUrForeign.id, readRevision: pUrForeign.revision, owner: 'job:10' });
+      if (!cUrForeign.claimed) throw new Error('expected claim');
+      await attachDerivedProviderBatchRefSql(engine, pUrForeign.id, cUrForeign.attemptId, 'batch-live');
+      await engine.executeRaw(`UPDATE page_extraction_state SET outcome = 'uncertain_reconciling' WHERE page_id = $1`, [pUrForeign.id]);
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pUrForeign.id, mode: 'all', jobId: 99 })).toBe(0);
+      const rowUrForeign = await readDerivedCoverageRowSql(engine, pUrForeign.id);
+      expect(rowUrForeign!.outcome).toBe('uncertain_reconciling');
+      expect(rowUrForeign!.dispatched_at).not.toBeNull();
+      expect(rowUrForeign!.provider_batch_ref).toBe('batch-live');
+      expect(rowUrForeign!.in_flight_attempt_id).toBe(cUrForeign.attemptId);
+
+      const pUrTbo = await seedPage(engine, { slug: 'sm-ur-tbo' });
+      const cUrTbo = await claimDerivedCoverageLeaseSql(engine, { pageId: pUrTbo.id, readRevision: pUrTbo.revision, owner: 'job:2' });
+      if (!cUrTbo.claimed) throw new Error('expected claim');
+      await attachDerivedProviderBatchRefSql(engine, pUrTbo.id, cUrTbo.attemptId, 'batch-ur');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pUrTbo.id, readRevision: pUrTbo.revision, attemptId: cUrTbo.attemptId,
+        outcome: 'uncertain_reconciling', errorCode: 'coverage_commit_error', preserveDispatchedAt: true,
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pUrTbo.id, mode: 'transient_budget_only' })).toBe(0);
+      const rowUrTbo = await readDerivedCoverageRowSql(engine, pUrTbo.id);
+      expect(rowUrTbo!.outcome).toBe('uncertain_reconciling');
+      expect(rowUrTbo!.provider_batch_ref).toBe('batch-ur');
+    });
+
+    test('security, Cut C completed_job guards, cutoff fail-closed, cross-source starvation, and retry savepoint isolation', async () => {
+      // 1. Security: empty sourceIds [] fails closed (never leaks other sources).
+      const secretPage = await seedPage(engine, { slug: 'secret-page', sourceId: 'private-src' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: secretPage.id, readRevision: secretPage.revision, outcome: 'ambiguous_held', errorCode: 'post_dispatch_unknown',
+      });
+      expect(await readFactsCoverageHealthSql(engine, [])).toEqual([]);
+      const scoped = await readFactsCoverageHealthSql(engine, ['private-src']);
+      expect(scoped.length).toBe(1);
+
+      // 2. Cut C completed_job ignores skipped_reason, refused, fence_refused, segmented_stop, and pre-dispatch jobs.
+      const cutCPage = await seedPage(engine, { slug: 'cutc-guard-page' });
+      const dispatchIso = new Date().toISOString();
+      const badResults = [
+        { mode: 'inline', inserted: 0, skipped_reason: 'parse_error' },
+        { mode: 'inline', inserted: 0, refused: [{ reason: 'scope' }] },
+        { mode: 'inline', inserted: 0, fence_refused: 1 },
+        { mode: 'inline', inserted: 0, segmented_stop: 'interrupted' },
+      ];
+      for (const bad of badResults) {
+        await engine.executeRaw(
+          `INSERT INTO minion_jobs (name, queue, status, data, result, finished_at, submission_authority)
+           VALUES ('facts-absorb', 'default', 'completed', $1::text::jsonb, $2::text::jsonb, now() + interval '5 seconds', '{"kind":"local_cli"}'::jsonb)`,
+          [JSON.stringify({ page_id: cutCPage.id, revision: cutCPage.revision }), JSON.stringify(bad)],
+        );
+      }
+      // Also a clean job finished BEFORE dispatchedAt.
+      await engine.executeRaw(
+        `INSERT INTO minion_jobs (name, queue, status, data, result, finished_at, submission_authority)
+         VALUES ('facts-absorb', 'default', 'completed', $1::text::jsonb, $2::text::jsonb, now() - interval '30 seconds', '{"kind":"local_cli"}'::jsonb)`,
+        [JSON.stringify({ page_id: cutCPage.id, revision: cutCPage.revision }), JSON.stringify({ mode: 'inline', inserted: 1 })],
+      );
+      const badProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: cutCPage.id, sourceId: cutCPage.sourceId, slug: cutCPage.slug,
+        readRevision: cutCPage.revision, dispatchedAt: dispatchIso,
+      });
+      expect(badProbe.landed).toBe(false);
+
+      // 3. discoverDueDerivedPagesSql: default includeRevisionDrift=false skips unmarked pages; missing cutoff fails closed.
+      await seedPage(engine, { slug: 'unmarked-bulk-page' });
+      await engine.executeRaw(`DELETE FROM config WHERE key = $1`, [FACTS_DURABLE_SINCE_KEY]);
+      expect((await discoverDueDerivedPagesSql(engine, { limit: 50 })).length).toBe(0);
+      expect((await discoverDueDerivedPagesSql(engine, { limit: 50, includeRevisionDrift: true })).length).toBe(0);
+
+      // 4. Cross-source head-of-line starvation: 30 older pages in sourceA with live persistence_effects do not starve sourceB.
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ('src-a', 'src-a', '/tmp/src-a'), ('src-b', 'src-b', '/tmp/src-b') ON CONFLICT (id) DO NOTHING`);
+      const [srcA] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation FROM sources WHERE id = 'src-a'`);
+      for (let i = 0; i < 30; i++) {
+        const pa = await seedPage(engine, { slug: `starve-a-${i}`, sourceId: 'src-a' });
+        await markDerivedPendingSql(engine, { pageId: pa.id, revision: pa.revision, policyHash: 'pol1' });
+        await engine.executeRaw(`UPDATE page_extraction_state SET first_pending_at = now() - interval '2 hours' WHERE page_id = $1`, [pa.id]);
+        const reqId = randomUUID();
+        await engine.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, principal_kind, principal_id, source_id, source_incarnation, slug, operation, state, digest, intent, authority, intent_bytes, terminal_reservation)
+           VALUES ($1::uuid, $1::uuid, 'local_cli', 'owner', 'src-a', $2::uuid, $3, 'put_page', 'committed', $4, '{}'::jsonb, '{"remote":false}'::jsonb, 0, 0)`,
+          [reqId, srcA!.incarnation, pa.slug, `d-${i}`],
+        );
+        await engine.executeRaw(
+          `INSERT INTO persistence_effects (request_id, kind, revision, state, data)
+           VALUES ($1::uuid, 'facts-backstop', $2::uuid, 'queued', $3::text::jsonb)`,
+          [reqId, pa.revision, JSON.stringify({ page_id: pa.id })],
+        );
+      }
+      const pb = await seedPage(engine, { slug: 'healthy-b', sourceId: 'src-b' });
+      await markDerivedPendingSql(engine, { pageId: pb.id, revision: pb.revision, policyHash: 'pol1' });
+      const due = await discoverDueDerivedPagesSql(engine, { limit: 25 });
+      expect(due.some((r) => r.page_id === pb.id)).toBe(true);
+
+      // 5. Savepoint isolation: retryMinionJobWithGuard commits minion_jobs status='waiting' even if coverage reset hits 42703.
+      const mq = new MinionQueue(engine);
+      const addedJob = await mq.add('facts-absorb', { page_id: pb.id, slug: pb.slug, sourceId: 'src-b' }, { queue: 'default' });
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead' WHERE id = $1`, [addedJob.id]);
+      const deadJob = { id: addedJob.id };
+      const proxiedEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'transaction') {
+            return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => target.transaction(async (outerTx) => {
+              const wrapTx = (tx: BrainEngine, depth: number): BrainEngine => new Proxy(tx, {
+                get(t, p, r) {
+                  if (p === 'transaction') {
+                    return async <U>(innerFn: (itx: BrainEngine) => Promise<U>): Promise<U> => t.transaction(async (itx) => innerFn(wrapTx(itx, depth + 1)));
+                  }
+                  if (p === 'executeRaw') {
+                    return async (sql: string, params?: unknown[]) => {
+                      if (sql.includes('UPDATE page_extraction_state')) {
+                        await t.executeRaw(`SELECT outcome FROM sources LIMIT 1`);
+                      }
+                      return t.executeRaw(sql, params);
+                    };
+                  }
+                  const val = Reflect.get(t, p, r);
+                  return typeof val === 'function' ? val.bind(t) : val;
+                },
+              });
+              return fn(wrapTx(outerTx, 0));
+            });
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+      const retried = await retryMinionJobWithGuard(proxiedEngine, Number(deadJob!.id));
+      expect(retried?.status).toBe('waiting');
+      const [persisted] = await engine.executeRaw<{ status: string }>(`SELECT status FROM minion_jobs WHERE id = $1`, [Number(deadJob!.id)]);
+      expect(persisted!.status).toBe('waiting');
     });
   });
 }
