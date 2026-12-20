@@ -10,6 +10,41 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.871.0] - 2026-12-20
+
+**Enable private-by-default local execution history on eligible personal host brains with automatic owner-private voice reference and archived conversation linkage.**
+
+<!-- behavior-change: personal_episodes_private_default -->
+
+**Add local zero-mutation shadow observation for scoped corrections and local-only `gbrain correct explain` diagnostics.**
+
+**Admit disjoint non-brain paths in sibling checkouts sharing origin with a subdirectory-scoped canonical brain checkout.**
+
+**Prevent auto-enrolled personal-default episodes from preempting explicit episode enrollments during scheduled maintenance.**
+
+**Unblock non-runtime pull requests on the required `keyless` harness check by moving path filtering inside the job.**
+
+### Added
+- Single-source fail-closed personal-brain eligibility gate and forward-only auto-enrollment for local execution history on eligible personal host brains (`episodes.personal_default.*`) with zero new schema migrations.
+- Automatic owner-local resolution of already-authorized private voice references (`voice:v1:<sha256>`) against archived conversation `raw_data` (`voice-ref:v1`) with zero raw audio replication and zero remote exposure.
+- Disposable isolated-fixture PGLite and PostgreSQL E2E coverage for fresh and upgraded personal installs, negative controls (shared, unknown audience, mounted, opt-out), forward-only fencing, bounded retention, and explicit stop.
+
+- Local zero-mutation shadow observation for `memory_moment.correction_mode = 'shadow'` on turn-context IPC, recording allowlisted zero-PII `correction_shadow` telemetry counters in dedicated `correction-shadow.jsonl` and opaque turn correlation IDs without mutating prompts or wire payloads.
+- Local-only `gbrain correct explain` diagnostics (refusing remote callers) to inspect active owner-direct scoped corrections, personal tenancy status, and recent shadow telemetry counters.
+
+<!-- public-surface: no-behavior-change: adds new local-only correct_explain op and CLI subcommand without changing or breaking any existing tool or flag -->
+
+### Security
+- Remote MCP publication (`mcp.publish_episodes`) remains off by default, auto-enrolled partitions carry `readers: []`, and non-personal, multi-member, unknown-audience, mounted, thin-client, and remote contexts fail closed with zero auto-capture.
+
+### Fixed
+- **Subtree-disjoint sibling workspace publication in `gbrain git commit-push`** — When every registered canonical checkout sharing a normalized Git `origin` is scoped to strict brain subtrees (a registered subdirectory below its Git toplevel or non-root `gbrain.sourceRoot` entries), `gbrain git commit-push --path <sibling>` now admits commits, `--untrack`, `--dry-run`, `--push-only`, and `--pull` whose named paths, staged rename partners, and unpushed commits are strictly disjoint from all protected brain subtrees. Ambient working-directory runs without `--path`, `--pending`, clones nested inside a canonical root, whole-repo canonical checkouts, and any named, renamed, or unpushed path overlapping a protected brain subtree remain refused with `checkout_not_a_source`.
+
+- **Deterministic scheduled episode selection across explicit and auto-enrolled partitions** — `due()` in `src/core/episodes/sync.ts` now anchors each uninitialized `personal_default` input (`due === 0`) to its fixed enrollment timestamp (clamped to `now`) rather than epoch zero and breaks equal-due ties in favor of explicit operator enrollments before comparing random `epoch` UUIDs. This stops `#12906` auto-enrollment from preempting explicit partitions on scheduled ticks without starving `personal_default` on subsequent intervals. `syncDueEpisodes()` also now reports `more` as `true` when other enrollments remain due after syncing the selected partition.
+
+- Removed workflow-level `on.pull_request.paths-ignore` from `.github/workflows/harness-check.yml` so GitHub always triggers the required `keyless` check on pull requests instead of deadlocking non-runtime branches.
+- Added a fail-open in-job `scope` step that skips the heavy Docker and harness build quickly when every changed file and rename origin matches non-runtime paths, while running in full on runtime, nested Markdown, workflow, or incomplete-diff pull requests.
+
 ## [0.60.870.0] - 2026-12-20
 
 **Add cross-process non-blocking credential locking and the versioned admin outbound connections API.**
