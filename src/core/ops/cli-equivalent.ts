@@ -29,6 +29,7 @@ const OVERRIDES: Readonly<Record<string, readonly string[]>> = {
   schema_graph: ['gbrain', 'schema', 'graph'],
   schema_explain_type: ['gbrain', 'schema', 'explain'],
   schema_review_orphans: ['gbrain', 'schema', 'review-orphans'],
+  episode_query: ['gbrain', 'episodes', 'query'],
 };
 
 export function cliEquivalent(op: Pick<Operation, 'name' | 'cliHints' | 'cliOnly'>): string[] {

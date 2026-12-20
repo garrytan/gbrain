@@ -357,6 +357,8 @@ import { v353 } from './v353-pages-source-lower-path-index.ts';
 import { v354 } from './v354-chunk-fts-projection.ts';
 import { v355 } from './v355-engineering-episodes.ts';
 import { v356 } from './v356-write-gate-receipt-acknowledgments.ts';
+import { v357 } from './v357-continuity-ledger.ts';
+import { v358 } from './v358-derived-coverage-state.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -712,4 +714,6 @@ export const MIGRATIONS: Migration[] = [
   v354,
   v355,
   v356,
+  v357,
+  v358,
 ];

@@ -138,6 +138,7 @@ test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
 test/delta-beliefs-link-context-2957.test.ts
+test/derived-facts-schema-foundation.test.ts
 test/derived-link-reconciliation.test.ts
 test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
@@ -606,6 +607,7 @@ test/ingest-capture-keeps-readers.test.ts
 test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
 test/init-cold-home-embedding.test.ts
+test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts

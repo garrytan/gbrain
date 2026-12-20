@@ -58,6 +58,27 @@ export function missingOpFlagValue(op: OperationMeta, key: string, flag: string)
   return usageError(`${flag} requires a value.`, `Pass a value after ${flag} (see \`gbrain ${op.cliHints?.name ?? op.name} --help\`).`);
 }
 
+export function unexpectedPositionalError(
+  op: OperationMeta,
+  extraArg: string,
+  positional: readonly string[] = op.cliHints?.positional ?? [],
+): OperationError {
+  const cliName = op.cliHints?.name ?? op.name;
+  const token = inertText(extraArg.replace(/[\x00-\x1f\x7f]+/g, ' '), 60);
+  if (positional.length === 0) {
+    return usageError(
+      `Unexpected positional argument '${token}' for 'gbrain ${cliName}' (takes no positional arguments).`,
+      `Pass options as flags instead (see \`gbrain ${cliName} --help\`).`,
+    );
+  }
+  const expected = positional.map(p => `<${p}>`).join(' ');
+  const noun = positional.length === 1 ? '1 positional argument' : `${positional.length} positional arguments`;
+  return usageError(
+    `Unexpected extra argument '${token}' for 'gbrain ${cliName}' (expected at most ${noun}: ${expected}).`,
+    `If a value contains spaces, wrap it in quotes (e.g. gbrain ${cliName} ${positional.map(p => `"<${p}>"`).join(' ')}). Run \`gbrain ${cliName} --help\` for usage.`,
+  );
+}
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
   if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
     throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);

@@ -48,7 +48,7 @@ import {
 import { isAbsolute, join } from 'node:path';
 import { execFile, spawn } from '../core/spawn.ts';
 import { gitChildEnv } from '../core/git-env.ts';
-import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts'; import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
+import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts'; import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts'; import { readContinuityTurn1BlockForSession } from './continuity-turn1-snapshot.ts';
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import {
@@ -567,8 +567,8 @@ async function hookSessionStart(io: HookIo): Promise<number> {
       // 4. Visible degradation [B3] + parser-drift status file [G3].
       const failNote = await hookFailureNotice();
       if (failNote) blocks.push({ key: 'health:fail', priority: 10, text: failNote, kind: 'atomic' });
-      const statusNote = await statusFileNotice();
-      if (statusNote) blocks.push({ key: 'health:status', priority: 10, text: statusNote, kind: 'atomic' });
+      const statusNote = await statusFileNotice(); if (statusNote) blocks.push({ key: 'health:status', priority: 10, text: statusNote, kind: 'atomic' });
+      const continuityTurn1 = await readContinuityTurn1BlockForSession(resolveGbrainHome(), () => contextSource(io, tryLoadConfig(), j?.session_id, ws)); if (continuityTurn1) blocks.push({ key: 'continuity:turn1', priority: 15, text: continuityTurn1, kind: 'atomic' });
 
       // 5. Dirty-tree recovery push [G4] — bootstrap workspaces ONLY.
       const dirty = await dirtyTreePush(ws, io);
