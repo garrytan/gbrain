@@ -180,7 +180,7 @@ export function resolveLockedPgliteOpenDir(dbPath: string, lockDir?: string): { 
   try {
     lst = lstatSync(targetPath);
     realTarget = realpathSync(targetPath);
-    realLocked = realpathSync(lockedDir);
+    realLocked = lockDir ? resolve(lockedDir) : realpathSync(lockedDir);
   } catch (err) {
     throw opError(
       'invalid_params',

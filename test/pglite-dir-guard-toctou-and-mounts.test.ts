@@ -6,7 +6,7 @@
  *     a folder populated between pre-lock inspection and lock acquisition.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -14,7 +14,7 @@ import { openedPgliteDatastore, registerPgliteReopen } from '../src/core/pglite-
 import { clearRepairFailedMarker, readRepairFailedMarker, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import { repairFailedRefusal } from '../src/core/pglite-repair-consent.ts';
 import { acquireKernelLockOnly, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
-import { assertSafePgliteDir, samePgliteDatastorePath } from '../src/core/pglite-path-guard.ts';
+import { assertSafePgliteDir, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from '../src/core/pglite-path-guard.ts';
 
 const tmpDirs: string[] = [];
 function mktmp(prefix: string): string {
@@ -415,4 +415,42 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
       await raceEngine.disconnect().catch(() => {});
     }
   }, 30_000);
+
+  test('resolveLockedPgliteOpenDir detects swapping a real ancestor directory to a symlink during lock wait', () => {
+    const root = realpathSync(mktmp('gbrain-real-ancestor-swap-'));
+    const realParent = join(root, 'parent');
+    const brainDir = join(realParent, 'brain');
+    mkdirSync(brainDir, { recursive: true });
+    const otherParent = join(root, 'other');
+    const otherBrain = join(otherParent, 'brain');
+    mkdirSync(otherBrain, { recursive: true });
+
+    // Pre-wait lockDir captured when realParent was a real directory (no symlinks).
+    const lockDir = pgliteLockDirFor(brainDir);
+
+    // Swap the real ancestor directory for a symlink pointing to otherParent.
+    renameSync(realParent, join(root, 'parent-moved'));
+    symlinkSync(otherParent, realParent);
+
+    let err: { reason?: string; message?: string } | undefined;
+    try {
+      resolveLockedPgliteOpenDir(brainDir, lockDir);
+    } catch (e) {
+      err = e as { reason?: string; message?: string };
+    }
+    expect(err?.reason).toBe('invalid_path');
+    expect(err?.message).toMatch(/changed while waiting for its lock/i);
+  });
+
+  test('readRepairFailedMarker and clearRepairFailedMarker preserve pre-existing trailing-slash markers written inside dataDir', () => {
+    const brainDir = mktmp('gbrain-legacy-slash-marker-');
+    const trailingPath = `${brainDir}/`;
+    const legacyMarkerPath = `${trailingPath}.repair-failed.json`;
+    writeFileSync(legacyMarkerPath, JSON.stringify({ ts: 789, repair: 'failed-restored' }));
+
+    expect(readRepairFailedMarker(trailingPath)?.repair).toBe('failed-restored');
+    clearRepairFailedMarker(trailingPath);
+    expect(existsSync(legacyMarkerPath)).toBe(false);
+    expect(readRepairFailedMarker(trailingPath)).toBeNull();
+  });
 });

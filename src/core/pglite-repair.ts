@@ -159,13 +159,25 @@ export function repairFailedMarkerPath(dataDir: string): string {
   return `${resolve(dataDir)}${REPAIR_FAILED_SUFFIX}`;
 }
 
-function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
-  const direct = repairFailedMarkerPath(dataDir);
-  if (existsSync(direct)) return direct;
+function repairFailedMarkerCandidatePaths(dataDir: string): string[] {
+  const resolved = resolve(dataDir);
+  const paths = new Set<string>([
+    repairFailedMarkerPath(dataDir),
+    `${dataDir}${REPAIR_FAILED_SUFFIX}`,
+    join(resolved, REPAIR_FAILED_SUFFIX),
+  ]);
   try {
-    const canonical = `${realpathSync(resolve(dataDir))}${REPAIR_FAILED_SUFFIX}`;
-    if (canonical !== direct && existsSync(canonical)) return canonical;
-  } catch { // silent-read-ok: dataDir does not exist yet or cannot resolve canonically; direct marker path already checked above
+    const canonical = realpathSync(resolved);
+    paths.add(`${canonical}${REPAIR_FAILED_SUFFIX}`);
+    paths.add(join(canonical, REPAIR_FAILED_SUFFIX));
+  } catch { // silent-read-ok: dataDir does not exist yet or cannot resolve canonically; direct and legacy marker paths already included
+  }
+  return [...paths];
+}
+
+function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
+  for (const candidate of repairFailedMarkerCandidatePaths(dataDir)) {
+    if (existsSync(candidate)) return candidate;
   }
   return null;
 }
@@ -208,12 +220,9 @@ export function recordFailedAutoRepair(dataDir: string, repair: string, backupPa
 }
 
 export function clearRepairFailedMarker(dataDir: string): void {
-  const direct = repairFailedMarkerPath(dataDir);
-  try { rmSync(direct, { force: true }); } catch { /* best-effort */ }
-  try {
-    const canonical = `${realpathSync(resolve(dataDir))}${REPAIR_FAILED_SUFFIX}`;
-    if (canonical !== direct) rmSync(canonical, { force: true });
-  } catch { /* best-effort */ }
+  for (const candidate of repairFailedMarkerCandidatePaths(dataDir)) {
+    try { rmSync(candidate, { force: true }); } catch { /* best-effort */ }
+  }
 }
 
 function sidecarPath(dataDir: string): string {
