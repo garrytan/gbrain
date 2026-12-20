@@ -29,7 +29,7 @@ export const DRAFT_ONLY_DOCS_ANCHOR = 'docs/guides/standing-rules.md#draft-only-
 
 const SEND_RESTRICTING_DISPOSITIONS = new Set(['draft_only', 'ask', 'deny']);
 const PRETOOL_MAX_ACTIVE_RULES = 200;
-const PRETOOL_TOTAL_BUDGET_MS = 1500;
+const PRETOOL_TOTAL_BUDGET_MS = 900;
 const DEGRADED_DIAGNOSTICS = new Set([
   'scan_failed',
   'withdrawal_check_failed',
@@ -336,9 +336,12 @@ export async function evaluateDraftOnlySendNarrow(
   const ac = new AbortController();
   let resolveTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const modeRead = await getCorrectionModeStrict(engine, { timeoutMs: Math.min(500, totalBudgetMs) });
+    const modeRead = await getCorrectionModeStrict(engine, { timeoutMs: Math.min(350, totalBudgetMs) });
     if (!modeRead.ok) {
-      // Fail-closed when correction_mode config read itself fails: never silently allow a send.
+      // Fail-closed when correction_mode config read fails or holds an invalid value: never silently allow a send.
+      const reason = modeRead.reason === 'config_invalid'
+        ? 'invalid memory_moment.correction_mode value; run gbrain config set memory_moment.correction_mode off|shadow|draft_only'
+        : 'correction_mode config lookup failed; refusing silent send';
       return {
         narrowed: true,
         decision: 'ask',
@@ -346,7 +349,7 @@ export async function evaluateDraftOnlySendNarrow(
         fact_id: null,
         disposition: 'degraded_fail_closed',
         source_citation: null,
-        reason: 'correction_mode config lookup failed; refusing silent send',
+        reason,
         side_effects: 'none',
         docs: DRAFT_ONLY_DOCS_ANCHOR,
       };
@@ -397,6 +400,23 @@ export async function evaluateDraftOnlySendNarrow(
       const hit = pickStrictestMatchingRule(resolved.wire.items, sendContext.text, Boolean(req.session_scope?.project_id?.trim()));
       if (hit) {
         const isDeny = hit.disposition === 'deny';
+        if (
+          !isDeny &&
+          resolved.internal_diagnostic !== null &&
+          CAP_EXCEEDED_DIAGNOSTICS.has(resolved.internal_diagnostic)
+        ) {
+          return {
+            narrowed: true,
+            decision: 'ask',
+            code: 'policy_ask',
+            fact_id: null,
+            disposition: 'cap_exceeded_fail_closed',
+            source_citation: null,
+            reason: `owner scoped correction rule cap exceeded (${resolved.internal_diagnostic}); approve this send once or retire unused rules`,
+            side_effects: 'none',
+            docs: DRAFT_ONLY_DOCS_ANCHOR,
+          };
+        }
         if (
           !isDeny &&
           (req.truncated === true || sendContext.clipped) &&

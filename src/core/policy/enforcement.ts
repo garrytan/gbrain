@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
-import { confirmOnTerminal, confirmRequiredError, hasOwnerProof, OWNER_SESSION_ENFORCE_ROUTE, POLICY_ENFORCEMENT_KEY, terminalAuthorityProblem, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
+import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, POLICY_ENFORCEMENT_KEY, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
 
 export const ENFORCEMENT_MODES = ['advisory', 'enforced', 'host'] as const;
 export type EnforcementMode = (typeof ENFORCEMENT_MODES)[number];
@@ -52,22 +52,6 @@ export async function readEnforcement(engine: Pick<BrainEngine, 'getConfig'>): P
 
 export async function enforcementMode(engine: Pick<BrainEngine, 'getConfig'>): Promise<EnforcementMode> {
   return (await readEnforcement(engine)).mode;
-}
-
-/**
- * When policy.enforcement is 'enforced' and no owner-confirmed proof scope is active,
- * refuse agent-marked or non-TTY mutations with policy_confirm_required.
- */
-export async function assertEnforcedOwnerAuthority(
-  engine: Pick<BrainEngine, 'getConfig'>,
-  argv: string[],
-  detail: string,
-  probe?: TerminalProbe,
-): Promise<void> {
-  if (hasOwnerProof()) return;
-  if ((await readEnforcement(engine)).mode !== 'enforced') return;
-  const problem = terminalAuthorityProblem(probe);
-  if (problem) throw confirmRequiredError(argv, problem, detail);
 }
 
 /** The owner's one step for an unverified record: set the mode again, which writes a fresh proof. */

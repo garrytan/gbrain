@@ -113,7 +113,6 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   const first = refused(a);
   if (first) return first;
   if (a.decision === 'deny') return denied();
-  if (m.ambiguous) return asks('the tool input was too large to tell which tool-map entry it matches');
   if (verb === 'spend' && req.truncated && !m.effect.amount) return asks('the tool input was too large to read the amount from, so no budget can count it');
   const narrow = await evaluateDraftOnlySendNarrow(ctx.engine, ctx.sourceId, req, m);
   if (narrow.narrowed && narrow.decision === 'deny') {
@@ -127,6 +126,7 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
         + narrow.docs + '. side_effects: none.',
     });
   }
+  if (m.ambiguous) return asks('the tool input was too large to tell which tool-map entry it matches');
   const effectiveReason = narrow.narrowed ? narrow.reason : a.reason;
   const asked = a.requires_approval || a.decision !== 'allow' || narrow.narrowed;
   if (asked && req.harness === 'codex' && (req.truncated || (narrow.narrowed && narrow.disposition === 'truncated_input_fail_closed'))) return answer('ask', {

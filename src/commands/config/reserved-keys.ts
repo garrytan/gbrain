@@ -2,8 +2,8 @@
  * Reserved config keys (agent policy, L1): `policy.approved.*` (the owner's policy approvals), `policy.enforcement` and
  * `policy.approval.*` (the enforcement mode and one-time action approvals, written only by gbrain policy), plus
  * `facts.scoped_withdrawn_ids` (engine-maintained index of withdrawn scoped corrections). `config set|unset` never
- * writes reserved keys. While `policy.enforcement` is `enforced`, changing `memory_moment.correction_mode` or
- * brain tenancy keys also requires an interactive owner terminal.
+ * writes reserved keys. While `policy.enforcement` is `enforced`, changing `memory_moment.correction_mode` requires
+ * an interactive owner terminal (general local-CLI tenancy/memory owner-proof hardening is tracked separately).
  */
 import type { BrainEngine } from '../../core/engine.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
@@ -24,10 +24,6 @@ export const SCOPED_WITHDRAWN_IDS_RESERVED_KEY = 'facts.scoped_withdrawn_ids';
 const RESERVED_PREFIXES = [POLICY_APPROVAL_PREFIX, POLICY_ENFORCEMENT_KEY, ACTION_APPROVAL_PREFIX];
 const ENFORCED_OWNER_TERMINAL_KEYS = [
   CORRECTION_MODE_CONFIG_KEY,
-  'brain.audience',
-  'access.serves',
-  'access.serves_derived',
-  'access.owner_member',
 ] as const;
 
 /** A `--pattern` prefix covers a reserved policy prefix when either one is a prefix of the other. */
@@ -56,7 +52,7 @@ function enforcedTerminalError(args: string[], problem: { reason: 'agent_marker'
         consent: [],
         actor: 'user',
         requires_exclusive: false,
-        why: `Changing scoped-correction mode or brain tenancy while policy.enforcement is enforced requires the owner's own terminal (${cause}).`,
+        why: `Changing ${CORRECTION_MODE_CONFIG_KEY} while policy.enforcement is enforced requires the owner's own terminal (${cause}).`,
         user_message: `Run this in your own terminal, outside the agent session: ${command}`,
       },
       reason: problem.reason,
@@ -100,8 +96,7 @@ export async function runReservedConfigKey(args: string[]): Promise<boolean> {
 
 /**
  * Validates memory_moment.correction_mode values and, while policy.enforcement is 'enforced',
- * requires an interactive owner terminal (no agent marker) before changing memory_moment.correction_mode
- * or brain tenancy keys so a governed agent shell cannot disarm draft_only send narrowing.
+ * requires an interactive owner terminal (no agent marker) before changing memory_moment.correction_mode.
  */
 export async function enforcePolicyProtectedConfigKeys(
   engine: BrainEngine,

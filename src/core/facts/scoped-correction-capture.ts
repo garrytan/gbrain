@@ -175,8 +175,8 @@ export interface WithdrawScopedCorrectionInput {
   source_id?: string;
   fact_id?: number;
   rule_ref?: string;
+  /** Fail-closed: MUST be explicitly false (trusted local caller). */
   remote?: boolean;
-  probe?: import('../policy/authority.ts').TerminalProbe;
 }
 
 export interface WithdrawScopedCorrectionResult {
@@ -1017,8 +1017,7 @@ export async function withdrawScopedCorrection(
   const explicitRuleRef = canonicalRuleRef(input.rule_ref) ?? null;
   let resolvedRuleRef = explicitRuleRef;
 
-  const [{ retireRule, withScopedCaptureLease }, { assertEnforcedOwnerAuthority }] = await Promise.all([import('../rules/correct.ts'), import('../policy/enforcement.ts')]);
-  await assertEnforcedOwnerAuthority(engine, ['gbrain', 'rules', 'retire', explicitRuleRef ?? String(input.fact_id ?? '')], 'Withdrawing a scoped correction while policy.enforcement is enforced requires the owner in their own terminal.', input.probe);
+  const { retireRule, withScopedCaptureLease } = await import('../rules/correct.ts');
 
   // Perform target inspection + atomic withdrawal INSIDE withScopedCaptureLease so a concurrent
   // captureScopedCorrection cannot supersede target between check and withdrawal (zero TOCTOU).
@@ -1085,7 +1084,7 @@ export async function withdrawScopedCorrection(
     const bareId = resolvedRuleRef.replace(/^rules\//i, '');
     if (ruleSlugOf(bareId)) {
       try {
-        const retired = await retireRule(engine, bareId, { sourceId, probe: input.probe });
+        const retired = await retireRule(engine, bareId, { sourceId });
         retiredRefs.add(bareId);
         const alreadyWithdrawn = Array.isArray(retired?.withdrawn_fact_ids)
           ? (retired.withdrawn_fact_ids as number[])

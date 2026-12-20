@@ -42,8 +42,6 @@ import { assertReceiptTarget, latestReceipt, loadReceipt, markStep, newReceipt, 
 import { addFolderRules, currentFolderRules } from './access-rules.ts';
 import { mintToken } from './auth-mint.ts';
 import { gitRootAbove, memberKeyDir, memberKeyName, unboundCredentials, writeKeyFile } from './access-serves.ts';
-import type { TerminalProbe } from '../core/policy/authority.ts';
-import { assertEnforcedOwnerAuthority } from '../core/policy/enforcement.ts';
 
 export const TEMPLATE = 'household';
 export type TemplateRole = 'owner' | 'adult' | 'helper' | 'chat';
@@ -111,7 +109,6 @@ export interface TemplateOpts {
   resume?: string;
   keyDir?: string;
   receiptDir?: string;
-  probe?: TerminalProbe;
 }
 
 const srcFlag = (source: string) => `--source ${source}`;
@@ -232,11 +229,6 @@ function abortAfter(step: string): void {
   if (process.env.GBRAIN_SETUP_ABORT_AFTER === step) throw new Error(`GBRAIN_SETUP_ABORT_AFTER=${step}: stopped on purpose after ${step}.`);
 }
 
-export async function assertHouseholdTemplateWritable(engine: BrainEngine, apply: boolean, probe?: TerminalProbe): Promise<void> {
-  if (!apply) return;
-  await assertEnforcedOwnerAuthority(engine, ['gbrain', 'household', 'template', '--yes'], 'Applying the household template while policy.enforcement is enforced requires the owner in their own terminal.', probe);
-}
-
 /** Plans, and with `apply` writes, the household template; a failure is reported in the result and the receipt, never thrown. */
 export async function householdTemplate(engine: BrainEngine, opts: TemplateOpts): Promise<TemplateResult> {
   const dir = opts.receiptDir ?? receiptDir();
@@ -248,7 +240,6 @@ export async function householdTemplate(engine: BrainEngine, opts: TemplateOpts)
   const finished = (id: StepId) => prior !== null && stepState(prior, id) === 'done' && id !== 'keys';
   for (const s of result.steps) if (finished(s.id) && s.state !== 'blocked') s.state = 'done';
   if (!opts.apply || isBlocked(result)) return result;
-  await assertHouseholdTemplateWritable(engine, true, opts.probe);
   const receipt = prior ?? newReceipt(TEMPLATE, { harness: result.harness, source_id: source }, { owner: result.owner, roster: result.roster }, [...STEPS]);
   result.receipt_id = receipt.id;
   result.applied = true;

@@ -49,25 +49,17 @@ export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null 
   for (const k of Object.keys(env).sort()) {
     if (env[k] && !HUMAN_SHELL_VARS.has(k) && (k.startsWith('CODEX_') || k.startsWith('OPENCLAW_'))) return k;
   }
-  return given === undefined ? delegatedAgentMarker.getStore()?.marker ?? null : null;
+  return given === undefined ? delegatedAgentMarker.getStore() ?? null : null;
 }
 
-const delegatedAgentMarker = new AsyncLocalStorage<{ marker?: string; isTTY?: boolean }>();
+const delegatedAgentMarker = new AsyncLocalStorage<string>();
 
 /**
  * GST-4183: a resident owner (gbrain serve) runs a call its local CLI delegated under that CLI's agent marker, so the
  * agent policy guard and every owner-only check see the calling agent, not the serve's own environment.
  */
-export function withDelegatedAgentMarker<T>(marker: string | undefined, fn: () => T, callerTty?: boolean): T {
-  if (marker === undefined && callerTty === undefined) return fn();
-  return delegatedAgentMarker.run({ ...(marker !== undefined ? { marker } : {}), ...(callerTty !== undefined ? { isTTY: callerTty } : {}) }, fn);
-}
-
-/** Returns the delegated local_cli caller's terminal authority when running inside a persistence IPC dispatch. */
-export function delegatedCallerTerminal(): { agentMarker: string | null; isTTY: boolean } | null {
-  const store = delegatedAgentMarker.getStore();
-  if (!store || store.isTTY === undefined) return null;
-  return { agentMarker: store.marker ?? null, isTTY: store.isTTY };
+export function withDelegatedAgentMarker<T>(marker: string | undefined, fn: () => T): T {
+  return marker ? delegatedAgentMarker.run(marker, fn) : fn();
 }
 
 const truthy = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';

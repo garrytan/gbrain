@@ -33,7 +33,6 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { ownerReachesFact, readForgetTarget } from '../persistence/forget-prepare.ts';
-import { assertEnforcedOwnerAuthority } from '../policy/enforcement.ts';
 import { withdrawScopedFactsByRuleRef } from '../facts/scoped-correction-capture.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { writeResponse } from '../persistence/service.ts';
@@ -903,10 +902,9 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
 }
 
 /** Retire a rule (owner, local): it stops rendering at once and is never revived. */
-export async function retireRule(engine: BrainEngine, id: string, opts: { sourceId?: string; probe?: TerminalProbe } = {}): Promise<Record<string, unknown>> {
+export async function retireRule(engine: BrainEngine, id: string, opts: { sourceId?: string } = {}): Promise<Record<string, unknown>> {
   const slug = ruleSlugOf(id);
   if (!slug) throw opError('invalid_params', `"${id.slice(0, 80)}" is not a rule id (me/<name> or team/<name>).`, 'gbrain rules list shows each rule\'s id.');
-  await assertEnforcedOwnerAuthority(engine, ['gbrain', 'rules', 'retire', id], 'Retiring a standing rule while policy.enforcement is enforced requires the owner in their own terminal.', opts.probe);
   const sourceId = opts.sourceId ?? 'default';
   return withRuleLease(engine, sourceId, slug, () => retireHeld(engine, slug, sourceId));
 }
