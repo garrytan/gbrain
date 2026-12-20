@@ -1,7 +1,7 @@
 /**
- * Slice 1a (DERIVED-287200) minimal schema foundation suite:
- * - v357 schema, widened pipeline CHECK, closed-enum outcome CHECK, partial indexes
- * - v357 cryptographic content-hash seeding (skips mid-extraction edits even when
+ * Durable derived-state coverage schema foundation suite:
+ * - v358 schema, widened pipeline CHECK, closed-enum outcome CHECK, partial indexes
+ * - v358 cryptographic content-hash seeding (skips mid-extraction edits even when
  *   p.updated_at <= s.updated_at, active facts-absorb jobs, active facts-backstop
  *   effects, segmented pages, and soft-deleted pages), grandfather cutoff, idempotency
  * - extraction-watermark.ts: watermark_updated_at, strict mode, non-destructive
@@ -35,7 +35,7 @@ import { hasUncoveredDerivedAuthoritySql } from '../src/core/engine-sql/derived-
 import { housekeepReceipts } from '../src/core/persistence/compaction-pass.ts';
 import { listCompactableReceipts } from '../src/core/engine-sql/persistence-housekeeping.ts';
 import { receiptCompactionRepair } from '../src/core/repair/receipt-compaction.ts';
-import { v357 } from '../src/core/schema-migrations/v357-derived-coverage-state.ts';
+import { v358 } from '../src/core/schema-migrations/v358-derived-coverage-state.ts';
 import { DELETION_INVENTORY_BY_TABLE } from '../src/core/deletion-inventory.ts';
 import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
 // testBackends imported above
@@ -235,7 +235,7 @@ for (const backend of testBackends()) {
       ).rejects.toThrow();
     });
 
-    test('v357 upgrade seeding uses cryptographic SHA-256 content match, skips mid-extraction edits / active work / segmented / soft-deleted, and is idempotent', async () => {
+    test('v358 upgrade seeding uses cryptographic SHA-256 content match, skips mid-extraction edits / active work / segmented / soft-deleted, and is idempotent', async () => {
       const idleUtf8Body = '# Café — résumé 🚀\n\nAlice Example founded Acme Example in Zürich.';
       const idlePage = await seedPage(engine, {
         slug: 'seed-idle-utf8',
@@ -328,7 +328,7 @@ for (const backend of testBackends()) {
       await insertPreV357Watermark(segmentedPage.id, segmentedPage.body);
       await insertPreV357Watermark(deletedPage.id, deletedPage.body);
 
-      await v357.handler!(engine);
+      await v358.handler!(engine);
 
       const cutoff1 = await engine.getConfig(FACTS_DURABLE_SINCE_KEY);
       expect(cutoff1).toBeTruthy();
@@ -349,8 +349,8 @@ for (const backend of testBackends()) {
       expect(await readRow(segmentedPage.id)).toEqual({ covered_revision: null, outcome: null });
       expect(await readRow(deletedPage.id)).toEqual({ covered_revision: null, outcome: null });
 
-      // Idempotency: running v357 again preserves existing rows and cutoff untouched.
-      await v357.handler!(engine);
+      // Idempotency: running v358 again preserves existing rows and cutoff untouched.
+      await v358.handler!(engine);
       expect(await engine.getConfig(FACTS_DURABLE_SINCE_KEY)).toBe(cutoff1);
       expect(await readRow(idlePage.id)).toEqual({ covered_revision: idlePage.revision, outcome: 'covered_populated' });
       expect(await readRow(midEditPage.id)).toEqual({ covered_revision: null, outcome: null });

@@ -4,7 +4,7 @@ import { buildIndexesOnlineOrStop, runMigrationStatement } from './helpers.ts';
 // Applied by src/core/migrate.ts on the next initSchema(); the fresh-install
 // CREATE TABLE in src/schema.sql carries the same columns and constraints, while
 // the two new partial indexes live here via buildIndexesOnlineOrStop (as in v353)
-// so schema.sql never forward-references v357 columns on pre-v357 brains and
+// so schema.sql never forward-references v358 columns on pre-v358 brains and
 // Postgres builds them CONCURRENTLY outside a transaction.
 //
 // Durable derived-state coverage schema on page_extraction_state:
@@ -98,8 +98,8 @@ FROM pages
 HAVING COUNT(*) > 0
 ON CONFLICT (key) DO NOTHING`;
 
-export const v357: Migration = {
-  version: 357,
+export const v358: Migration = {
+  version: 358,
   name: 'derived_coverage_state',
   idempotent: true,
   transaction: false,
