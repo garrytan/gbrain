@@ -6,36 +6,25 @@ name: README quick start
 # graph edge (scripts/ci-readme-quickstart.ts).
 
 on:
+  # Event parity: docs/ci-event-parity.md#classification (readme-quickstart.yml):
+  # PRs run on README.md, full TypeScript runtime/bundled assets, and quickstart CI scripts;
+  # pushes to master run unconditionally so master always proves end-to-end quickstart health.
   pull_request:
     branches: [master]
     paths:
       - 'README.md'
+      - 'src/**'
+      - 'skills/**'
+      - 'templates/**'
+      - 'patches/**'
       - 'package.json'
       - 'bun.lock'
+      - 'bunfig.toml'
+      - 'tsconfig.json'
       - 'scripts/ci-readme-quickstart.ts'
       - 'scripts/ci-bun-install.ts'
       - 'scripts/ci-bounded-run.ts'
       - '.github/workflows/readme-quickstart.yml'
-      - 'src/cli.ts'
-      - 'src/cli/**'
-      - 'src/version.ts'
-      - 'src/core/install-ref.ts'
-      - 'src/commands/setup*.ts'
-      - 'src/commands/init*.ts'
-      - 'src/commands/sources.ts'
-      - 'src/commands/sources-demo.ts'
-      - 'src/commands/company-brain-demo.ts'
-      - 'src/commands/import*.ts'
-      - 'src/commands/search*.ts'
-      - 'src/commands/backlinks.ts'
-      - 'src/core/company-brain/demo.ts'
-      - 'src/core/company-brain/sample.ts'
-      - 'src/core/company-brain/sample/**'
-      - 'src/core/import-file.ts'
-      - 'src/core/link-extraction.ts'
-      - 'src/core/link-reconciliation.ts'
-      - 'src/core/schema-pack/**'
-      - 'src/core/pglite-engine.ts'
   push:
     branches: [master]
   workflow_dispatch:

@@ -610,18 +610,46 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
     expect(prTrigger.paths).toEqual(
       expect.arrayContaining([
         'README.md',
+        'src/**',
+        'skills/**',
+        'templates/**',
+        'patches/**',
         'package.json',
         'bun.lock',
+        'bunfig.toml',
+        'tsconfig.json',
         'scripts/ci-readme-quickstart.ts',
+        'scripts/ci-bun-install.ts',
+        'scripts/ci-bounded-run.ts',
         '.github/workflows/readme-quickstart.yml',
-        'src/cli.ts',
-        'src/commands/setup*.ts',
-        'src/core/company-brain/sample.ts',
-        'src/core/import-file.ts',
-        'src/core/link-extraction.ts',
-        'src/core/link-reconciliation.ts',
       ]),
     );
+    // Broad runtime globs must match every core setup/search/links/schema path
+    // while skipping non-runtime docs/test/Rust/changelog edits.
+    const matchesPrPath = (file: string) =>
+      (prTrigger.paths ?? []).some((pattern) => new Bun.Glob(pattern).match(file));
+    for (const corePath of [
+      'README.md',
+      'src/core/setup/claude-code.ts',
+      'src/core/ops/search.ts',
+      'src/core/ops/links.ts',
+      'src/core/pglite-schema.ts',
+      'src/schema.sql',
+      'skills/conventions/brain-first.md',
+      'scripts/ci-readme-quickstart.ts',
+    ]) {
+      expect(matchesPrPath(corePath), corePath).toBe(true);
+    }
+    for (const nonRuntimePath of [
+      'docs/ci-event-parity.md',
+      'test/scripts/ci-readme-quickstart.test.ts',
+      'rust/Cargo.toml',
+      'rust-next/Cargo.toml',
+      'changelog.d/example.md',
+      'AGENTS.md',
+    ]) {
+      expect(matchesPrPath(nonRuntimePath), nonRuntimePath).toBe(false);
+    }
     expect(pushTrigger.paths).toBeUndefined();
 
     const job = doc.jobs['readme-quickstart']!;

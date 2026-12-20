@@ -16,7 +16,7 @@ const steps = wf.jobs.keyless.steps;
 describe('harness-check workflow public base-image cache safety invariants', () => {
   test('runs on ubuntu-latest, skips fork PRs cleanly via job-level if + paths-ignore, and retains in-step fork guard as defense-in-depth', () => {
     expect(wf.on?.pull_request?.['paths-ignore']).toEqual(
-      expect.arrayContaining(['docs/**', 'rust/**', 'internal/**', '*.md']),
+      expect.arrayContaining(['docs/**', 'rust/**', 'rust-next/**', 'internal/**', '*.md']),
     );
     expect(wf.jobs.keyless.if).toBe("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository");
     expect(wf.jobs.keyless['runs-on']).toBe('ubuntu-latest');

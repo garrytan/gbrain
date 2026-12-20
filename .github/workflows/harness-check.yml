@@ -35,6 +35,7 @@ on:
     paths-ignore:
       - 'docs/**'
       - 'rust/**'
+      - 'rust-next/**'
       - 'internal/**'
       - 'changelog.d/**'
       - 'behavior-changes.d/**'
