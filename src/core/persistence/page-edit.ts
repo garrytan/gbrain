@@ -38,6 +38,7 @@ import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
 import {
   SectionScanner,
+  normalizeParsedSectionHeading,
   normalizeSectionHeading,
   scanMarkdownSectionsSync,
   stripLeadingHeadingHashes,
@@ -569,7 +570,7 @@ function resolveSectionReplacement(
     const nlIdx = effectiveBody.indexOf('\n');
     const firstLine = (nlIdx === -1 ? effectiveBody : effectiveBody.slice(0, nlIdx)).replace(/\r$/, '');
     const leadingHeading = HEADING.exec(firstLine);
-    if (leadingHeading && normalizeSectionHeading(leadingHeading[2]!) === normalizeSectionHeading(span.heading)) {
+    if (leadingHeading && normalizeParsedSectionHeading(leadingHeading[2]!) === normalizeParsedSectionHeading(span.heading)) {
       effectiveBody = nlIdx === -1 ? '' : effectiveBody.slice(nlIdx + 1).replace(/^(?:\r?\n)+/, '');
     }
   }

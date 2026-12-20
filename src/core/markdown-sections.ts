@@ -28,6 +28,11 @@ export function normalizeSectionHeading(heading: string): string {
   return heading.replace(/^\s*#{1,6}(?=\s)/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+/** Fold parsed heading text without treating literal hashes in its title as ATX syntax. */
+export function normalizeParsedSectionHeading(heading: string): string {
+  return heading.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /** Strip optional leading ATX hashes from a user-supplied heading (for create_if_missing `## <heading>`). */
 export function stripLeadingHeadingHashes(heading: string): string {
   return heading.trim().replace(/^#{1,6}[ \t]+/, '').trim();
@@ -149,7 +154,7 @@ export class SectionScanner {
   private stopped = false;
 
   constructor(opts: ScanSectionsOptions = {}) {
-    this.want = opts.targetHeading !== undefined ? normalizeSectionHeading(opts.targetHeading) : null;
+    this.want = opts.targetHeading !== undefined ? normalizeParsedSectionHeading(opts.targetHeading) : null;
     this.skipProtectedFences = opts.skipProtectedFences === true;
     this.stopAfterFirstMatch = opts.stopAfterFirstMatch === true;
     this.timelinePolicy = opts.timelinePolicy ?? 'stop';
@@ -352,7 +357,7 @@ export class SectionScanner {
       const path = [...this.stack.map(s => s.text), headingText];
       this.stack.push({ level, text: headingText });
 
-      if (this.want !== null && normalizeSectionHeading(headingText) === this.want) {
+      if (this.want !== null && normalizeParsedSectionHeading(headingText) === this.want) {
         const isFirst = !this.sawFirstMatch;
         this.sawFirstMatch = true;
         const span: MarkdownSectionSpan = {

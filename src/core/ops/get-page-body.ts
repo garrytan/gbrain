@@ -61,7 +61,7 @@ import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type 
 import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
 import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
+import { normalizeParsedSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
@@ -637,7 +637,7 @@ async function countSegmentedSectionMatches(
 ): Promise<number> {
   const seg = doc.segments;
   if (!seg) return 1;
-  const want = normalizeSectionHeading(heading);
+  const want = normalizeParsedSectionHeading(heading);
   const { body } = seg;
   const layout = await projectedLayout(ctx.engine, body);
   const visibleRows = body.rows
@@ -676,7 +676,7 @@ async function countSegmentedSectionMatches(
         slots.forEach((slot, k) => { if (slot.proj_byte <= h.proj_byte) byte += facts[k] ?? 0; });
         if (byte >= cutoff) continue;
       }
-      if (normalizeSectionHeading(h.text) === want) count++;
+      if (normalizeParsedSectionHeading(h.text) === want) count++;
     }
   }
   return count;
