@@ -12,6 +12,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
 import {
   commitConnectorCredentialAsync,
+  connectorEnvVarNames,
   deleteCredentialAsync,
   loadCredential,
 } from '../core/connectors/credentials.ts';
@@ -82,6 +83,7 @@ import {
   parseConnectionId,
   parseExpectedGeneration,
   parseOptionalHttpUrl,
+  parseOptionalSameOriginReturnUrl,
   safeFingerprintLast4,
   type ConnectionKind,
   type ConnectionRecord,
@@ -184,6 +186,7 @@ export class ConnectionsService {
     provider: string,
     kind: ConnectionKind,
     secret: string,
+    existingCred?: { cookie?: string; accessToken?: string },
   ): Promise<SecretProbeOutcome | null> {
     if (isTokenProviderName(provider)) {
       const common = {
@@ -204,8 +207,8 @@ export class ConnectionsService {
       const cred: ConnectorCredential = {
         provider: chatProv.name,
         strategy: 'browser-session',
-        cookie: kind === 'browser_session' ? secret : undefined,
-        accessToken: kind !== 'browser_session' ? secret : undefined,
+        cookie: existingCred ? existingCred.cookie : (kind === 'browser_session' ? secret : undefined),
+        accessToken: existingCred ? existingCred.accessToken : (kind !== 'browser_session' ? secret : undefined),
         savedAt: new Date(this.now()).toISOString(),
       };
       const client = new ConnectorClient({
@@ -238,7 +241,9 @@ export class ConnectionsService {
   private async resolveGoogleClient(account: string, requestedClientId?: string): Promise<ProviderClientRecord | null> {
     if (isGrantVault(this.vault)) {
       if (requestedClientId) {
-        return this.vault.getClientById(GOOGLE_PROVIDER, requestedClientId, account);
+        const found = await this.vault.getClientById(GOOGLE_PROVIDER, requestedClientId, account);
+        if (found?.account && found.account.toLowerCase() !== account.toLowerCase()) return null;
+        return found;
       }
       const all = await this.vault.listClients(GOOGLE_PROVIDER);
       const acctMatch = all.find((c) => c.account === account.toLowerCase());
@@ -602,7 +607,7 @@ export class ConnectionsService {
 
     const redirectUri = parseOptionalHttpUrl(body.redirect_uri, 'redirect_uri', correlationId)
       ?? new URL(`/oauth/callback/${parsed.provider}`, this.issuerUrl).toString();
-    const returnUrl = parseOptionalHttpUrl(body.return_url, 'return_url', correlationId);
+    const returnUrl = parseOptionalSameOriginReturnUrl(body.return_url, this.issuerUrl, correlationId);
 
     const nowMs = this.now();
     this.sweepExpiredState(nowMs);
@@ -713,7 +718,7 @@ export class ConnectionsService {
       code,
       createdAt: nowMs,
       expiresAt,
-      consumed: false,
+      status: 'pending',
     });
 
     return {
@@ -783,50 +788,58 @@ export class ConnectionsService {
         }),
       );
     }
-    if (ticket.consumed) {
+    if (ticket.status !== 'pending') {
       throw new ConnectionProblemError(
         buildProblemDetails({
           code: 'TICKET_ALREADY_USED',
-          detail: 'OAuth completion ticket has already been consumed.',
+          detail: 'OAuth completion ticket has already been consumed or is currently in flight.',
           upstream: parsed.provider,
           correlationId,
         }),
       );
     }
 
-    const expectedGenOverride = parseExpectedGeneration(body, correlationId);
-    const expectedGen = expectedGenOverride !== undefined ? expectedGenOverride : ticket.flow.expectedGeneration;
-    const existing = await this.vault.get(parsed.credentialId);
-    collectVaultEntrySecrets(existing, secretsOut);
-    const currentGen = grantGeneration(existing);
-    if (currentGen !== expectedGen) {
-      throw new ConnectionProblemError(
-        buildProblemDetails({
-          code: 'GENERATION_CONFLICT',
-          detail: `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}).`,
-          upstream: parsed.provider,
-          correlationId,
-          secrets: secretsOut,
-        }),
-      );
+    // Reserve synchronously before any await so concurrent callers cannot double-redeem the auth code.
+    ticket.status = 'inflight';
+    let client: ProviderClientRecord | null = null;
+    let expectedGen: number | null = null;
+    try {
+      const expectedGenOverride = parseExpectedGeneration(body, correlationId);
+      expectedGen = expectedGenOverride !== undefined ? expectedGenOverride : ticket.flow.expectedGeneration;
+      const existing = await this.vault.get(parsed.credentialId);
+      collectVaultEntrySecrets(existing, secretsOut);
+      const currentGen = grantGeneration(existing);
+      if (currentGen !== expectedGen) {
+        throw new ConnectionProblemError(
+          buildProblemDetails({
+            code: 'GENERATION_CONFLICT',
+            detail: `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}).`,
+            upstream: parsed.provider,
+            correlationId,
+            secrets: secretsOut,
+          }),
+        );
+      }
+
+      client = await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
+      if (!client) {
+        throw new ConnectionProblemError(
+          buildProblemDetails({
+            code: 'OAUTH_CLIENT_NOT_CONFIGURED',
+            detail: 'Configured OAuth client record is no longer present in the vault.',
+            upstream: parsed.provider,
+            correlationId,
+            secrets: secretsOut,
+          }),
+        );
+      }
+      secretsOut.push(client.client_secret, ticket.code, ticket.flow.pkceVerifier);
+    } catch (preErr) {
+      ticket.status = 'pending';
+      throw preErr;
     }
 
-    const client = await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
-    if (!client) {
-      throw new ConnectionProblemError(
-        buildProblemDetails({
-          code: 'OAUTH_CLIENT_NOT_CONFIGURED',
-          detail: 'Configured OAuth client record is no longer present in the vault.',
-          upstream: parsed.provider,
-          correlationId,
-          secrets: secretsOut,
-        }),
-      );
-    }
-    secretsOut.push(client.client_secret, ticket.code, ticket.flow.pkceVerifier);
-
-    // Mark ticket consumed atomically before awaiting network exchange so concurrent calls cannot double-redeem.
-    ticket.consumed = true;
+    ticket.status = 'consumed';
 
     try {
       const tokens = await exchangeCode(
@@ -947,7 +960,14 @@ export class ConnectionsService {
         );
       }
       const kind = connectorKindFromStrategy(cred, prov);
-      const activeSecret = shadow.secretValue ?? cred?.accessToken ?? cred?.cookie ?? '';
+      const envNames = connectorEnvVarNames(prov);
+      const probeCred = shadow.shadowed
+        ? {
+            cookie: shadow.envVarName === envNames.cookieEnv ? (shadow.secretValue ?? undefined) : undefined,
+            accessToken: shadow.envVarName === envNames.tokenEnv ? (shadow.secretValue ?? undefined) : undefined,
+          }
+        : { cookie: cred?.cookie, accessToken: cred?.accessToken };
+      const activeSecret = shadow.secretValue ?? (kind === 'browser_session' ? (cred?.cookie ?? cred?.accessToken) : (cred?.accessToken ?? cred?.cookie)) ?? '';
       try {
         const probeOutcome = this.probeConnectionHook
           ? await this.probeConnectionHook({
@@ -958,7 +978,7 @@ export class ConnectionsService {
               secret: activeSecret,
               kind,
             })
-          : await this.runBuiltInSecretProbe(parsed.provider, kind, activeSecret);
+          : await this.runBuiltInSecretProbe(parsed.provider, kind, activeSecret, probeCred);
         if (probeOutcome === null) {
           throw new ConnectionProblemError(
             buildProblemDetails({
@@ -995,11 +1015,16 @@ export class ConnectionsService {
 
       let updatedCred = cred;
       if (cred && !shadow.shadowed) {
-        updatedCred = { ...cred, verificationStatus: 'verified', lastVerifiedAt: nowIso };
-        await commitConnectorCredentialAsync(updatedCred, {
-          gbrainHome: this.gbrainHome,
-          expectedGeneration: cred.grantGeneration ?? 0,
-        }).catch(() => { /* best-effort verification timestamp update */ });
+        const candidate: ConnectorCredential = { ...cred, verificationStatus: 'verified', lastVerifiedAt: nowIso };
+        try {
+          updatedCred = await commitConnectorCredentialAsync(candidate, {
+            gbrainHome: this.gbrainHome,
+            expectedGeneration: cred.grantGeneration ?? 0,
+            preserveGeneration: true,
+          });
+        } catch {
+          updatedCred = loadCredential(prov, this.gbrainHome) ?? cred;
+        }
       }
       const record = buildConnectorConnectionRecord(prov, updatedCred, shadow, nowMs);
       return {
@@ -1080,7 +1105,7 @@ export class ConnectionsService {
     }
 
     const latest = (await this.vault.get(parsed.credentialId)) ?? entry;
-    if (isGrantVault(this.vault)) {
+    if (!shadow.shadowed && isGrantVault(this.vault)) {
       const gen = grantGeneration(latest);
       if (gen !== null) {
         await this.vault
@@ -1185,6 +1210,7 @@ export class ConnectionsService {
               redirect: 'manual',
               headers: { 'content-type': 'application/x-www-form-urlencoded' },
               body: new URLSearchParams({ token: tokenToRevoke }).toString(),
+              signal: AbortSignal.timeout(10_000),
             });
             providerRevocation = {
               supported: true,
@@ -1216,15 +1242,32 @@ export class ConnectionsService {
         }
       }
 
-      if (this.vault instanceof FileVaultBackend) {
-        if (body.purge_client === true && parsed.provider === GOOGLE_PROVIDER && expectedGen === undefined) {
-          const disc = await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true);
-          fileDeleted = disc.disconnected;
+      const deleteSideEffects = providerRevocation.outcome === 'revoked' ? 'partial' as const : 'none' as const;
+      try {
+        if (this.vault instanceof FileVaultBackend) {
+          if (body.purge_client === true && parsed.provider === GOOGLE_PROVIDER && expectedGen === undefined) {
+            const disc = await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true);
+            fileDeleted = disc.disconnected;
+          } else {
+            fileDeleted = await this.vault.deleteCas(parsed.credentialId, expectedGen);
+            if (fileDeleted && body.purge_client === true && parsed.provider === GOOGLE_PROVIDER) {
+              await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true);
+            }
+          }
         } else {
-          fileDeleted = await this.vault.deleteCas(parsed.credentialId, expectedGen);
+          fileDeleted = await this.vault.delete(parsed.credentialId);
         }
-      } else {
-        fileDeleted = await this.vault.delete(parsed.credentialId);
+      } catch (deleteErr) {
+        this.log(formatSafeConnectionLog('revoke_delete_failed', correlationId, deleteErr, secretsOut, new Date(nowMs).toISOString()));
+        throw new ConnectionProblemError(
+          normalizeConnectionError(deleteErr, {
+            correlationId,
+            upstream: parsed.provider,
+            sideEffects: deleteSideEffects,
+            secrets: secretsOut,
+          }),
+          deleteErr,
+        );
       }
     }
 

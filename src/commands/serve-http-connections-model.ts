@@ -163,7 +163,7 @@ export interface PendingCompletionTicket {
   code: string;
   createdAt: number;
   expiresAt: number;
-  consumed: boolean;
+  status: 'pending' | 'inflight' | 'consumed';
 }
 
 export interface EnvShadow {
@@ -386,6 +386,42 @@ export function parseOptionalHttpUrl(raw: unknown, field: string, correlationId:
       buildProblemDetails({ code: 'INVALID_REQUEST', detail: `${field} must be a valid http(s) URL without credentials.`, correlationId }),
     );
   }
+}
+
+export function parseOptionalSameOriginReturnUrl(
+  raw: unknown,
+  issuerUrl: URL,
+  correlationId: string,
+): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new ConnectionProblemError(
+      buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must be a same-origin URL or relative path.', correlationId }),
+    );
+  }
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || /[\r\n]/.test(trimmed)) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must be a safe same-origin path.', correlationId }),
+      );
+    }
+    const resolved = new URL(trimmed, issuerUrl.origin);
+    if (resolved.origin !== issuerUrl.origin) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must match the server origin.', correlationId }),
+      );
+    }
+    return resolved.toString();
+  }
+  const absolute = parseOptionalHttpUrl(trimmed, 'return_url', correlationId)!;
+  const parsed = new URL(absolute);
+  if (parsed.origin !== issuerUrl.origin) {
+    throw new ConnectionProblemError(
+      buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must match the server origin.', correlationId }),
+    );
+  }
+  return parsed.toString();
 }
 
 export function hashSessionId(sessionId: string): string {

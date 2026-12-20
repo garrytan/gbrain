@@ -15,7 +15,9 @@ import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
 import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import type { ConnectionsServiceDeps } from '../src/commands/serve-http-connections-service.ts';
-import { credentialPath, loadCredential } from '../src/core/connectors/credentials.ts';
+import { ConnectorNetworkError } from '../src/core/connectors/client.ts';
+import { credentialPath, loadCredential, saveCredential } from '../src/core/connectors/credentials.ts';
+import { normalizeConnectionError } from '../src/core/creds/problem-details.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
@@ -228,7 +230,7 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     // 1. Save working initial secret via verify_first
     const first = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'save-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'save-1' },
       body: JSON.stringify({ secret: 'ff-working-secret-0001', save_mode: 'verify_first' }),
     });
     expect(first.status).toBe(200);
@@ -243,7 +245,7 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     // 2. Replay same Idempotency-Key returns cached 200 without re-mutating
     const replay = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'save-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'save-1' },
       body: JSON.stringify({ secret: 'ff-working-secret-0001', save_mode: 'verify_first' }),
     });
     expect(replay.status).toBe(200);
@@ -252,7 +254,7 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     // 3. Same Idempotency-Key with different payload -> 409 IDEMPOTENCY_KEY_CONFLICT
     const conflict = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'save-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'save-1' },
       body: JSON.stringify({ secret: 'ff-different-secret-0002', save_mode: 'verify_first' }),
     });
     expect(conflict.status).toBe(409);
@@ -262,7 +264,7 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     probeAccept = false;
     const failedRotate = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: 'ff-bad-replacement-9999', save_mode: 'verify_first', expectedGeneration: 1 }),
     });
     expect(failedRotate.status).toBe(422);
@@ -279,7 +281,7 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     // 5. Explicit save_unverified stores without probe and marks status saved_unverified
     const unverified = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: 'ff-unprobed-key-7777', save_mode: 'save_unverified', expectedGeneration: 1 }),
     });
     expect(unverified.status).toBe(200);
@@ -291,7 +293,7 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     // 6. Stale expectedGeneration -> 409 GENERATION_CONFLICT
     const stale = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: 'ff-stale-write-8888', save_mode: 'save_unverified', expectedGeneration: 1 }),
     });
     expect(stale.status).toBe(409);
@@ -302,12 +304,12 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
   test('GET /admin/api/v1/connections lists vault + connector metadata and NEVER returns secret values', async () => {
     await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: 'exa-secret-never-return-1234', save_mode: 'save_unverified' }),
     });
     await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/secret`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: joinDash('xoxb', 'slack', 'never', 'return', '5678'), save_mode: 'verify_first' }),
     });
 
@@ -390,7 +392,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 1. Start OAuth
     const startRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
     expect(startRes.status).toBe(200);
@@ -418,7 +420,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 5. Missing Idempotency-Key on complete -> 400 IDEMPOTENCY_KEY_REQUIRED
     const noIdem = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ completion_ticket: cb.completion_ticket, expectedGeneration: null }),
     });
     expect(noIdem.status).toBe(400);
@@ -427,7 +429,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 6. Cross-session ticket hijack -> 403 TICKET_BINDING_MISMATCH
     const hijack = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.otherCookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'hijack-1' },
+      headers: { Cookie: h.otherCookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'hijack-1' },
       body: JSON.stringify({ completion_ticket: cb.completion_ticket, expectedGeneration: null }),
     });
     expect(hijack.status).toBe(403);
@@ -436,7 +438,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 7. Complete with valid session + Idempotency-Key -> 200 OK
     const completeRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-1' },
       body: JSON.stringify({ completion_ticket: cb.completion_ticket, expectedGeneration: null }),
     });
     expect(completeRes.status).toBe(200);
@@ -448,7 +450,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 8. Network retry with SAME Idempotency-Key returns cached 200 without second token exchange
     const retryRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-1' },
       body: JSON.stringify({ completion_ticket: cb.completion_ticket, expectedGeneration: null }),
     });
     expect(retryRes.status).toBe(200);
@@ -458,7 +460,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 9. Replaying consumed completion_ticket with NEW Idempotency-Key -> 409 TICKET_ALREADY_USED
     const reuseTicket = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-new-key' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-new-key' },
       body: JSON.stringify({ completion_ticket: cb.completion_ticket, expectedGeneration: 1 }),
     });
     expect(reuseTicket.status).toBe(409);
@@ -467,7 +469,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 10. Start a reconnect at gen 1, then simulate concurrent update -> stale CAS complete returns 409 GENERATION_CONFLICT
     const start2 = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedGeneration: 1 }),
     });
     const s2 = await start2.json() as { state: string };
@@ -477,7 +479,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     await h.vault.commitGrant({ entry: existing, expectedGeneration: 1 });
     const casConflict = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-cas-fail' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'oauth-complete-cas-fail' },
       body: JSON.stringify({ completion_ticket: cb2.completion_ticket, expectedGeneration: 1 }),
     });
     expect(casConflict.status).toBe(409);
@@ -488,7 +490,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 11. Live test endpoint verifies the stored Google connection
     const testRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/test`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
     expect(testRes.status).toBe(200);
@@ -497,7 +499,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     // 12. Revoke Google OAuth2 reports provider_revocation.attempted=true & outcome=revoked
     const revRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedGeneration: 2 }),
     });
     expect(revRes.status).toBe(200);
@@ -516,14 +518,14 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
   test('rejects expired completion_ticket and write-capable scopes fail-closed', async () => {
     const s1 = await (await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     })).json() as { state: string };
     const cb1 = await (await fetch(`${h.baseUrl}/oauth/callback/google?state=${encodeURIComponent(s1.state)}&code=code-exp`)).json() as { completion_ticket: string };
     h.advanceTime(61_000);
     const expRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'exp-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'exp-1' },
       body: JSON.stringify({ completion_ticket: cb1.completion_ticket }),
     });
     expect(expRes.status).toBe(400);
@@ -533,13 +535,13 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
     scopeToReturn = 'openid email https://www.googleapis.com/auth/gmail.modify';
     const s2 = await (await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     })).json() as { state: string };
     const cb2 = await (await fetch(`${h.baseUrl}/oauth/callback/google?state=${encodeURIComponent(s2.state)}&code=code-write`)).json() as { completion_ticket: string };
     const writeRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
       method: 'POST',
-      headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'write-1' },
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'write-1' },
       body: JSON.stringify({ completion_ticket: cb2.completion_ticket }),
     });
     expect(writeRes.status).toBe(403);
@@ -556,14 +558,14 @@ describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak ve
     try {
       await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/secret`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: JSON.stringify({ secret: joinDash('xoxb', 'file', 'to', 'delete', '1111'), save_mode: 'save_unverified' }),
       });
       expect(loadCredential('slack', h.home)).not.toBeNull();
 
       const revRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/revoke`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
       expect(revRes.status).toBe(200);
@@ -627,7 +629,7 @@ describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak ve
       // Seed prior secret
       await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: JSON.stringify({ secret: CANARY_PRIOR, save_mode: 'save_unverified' }),
       });
 
@@ -642,7 +644,7 @@ describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak ve
       // 1. Failing probe throwing raw/url/b64/stack canary secrets
       const r1 = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: JSON.stringify({ secret: CANARY_INPUT, save_mode: 'verify_first' }),
       });
       expect(r1.status).toBe(500);
@@ -651,7 +653,7 @@ describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak ve
       // 2. Malformed JSON containing canary secret
       const r2 = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: `{"secret": "${CANARY_INPUT}`,
       });
       expect(r2.status).toBe(400);
@@ -671,14 +673,14 @@ describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak ve
       });
       const s = await (await fetch(`${h.baseUrl}/admin/api/v1/connections/google:bob@example.com/oauth/start`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       })).json() as { state: string };
       const cb = await fetch(`${h.baseUrl}/oauth/callback/google?state=${encodeURIComponent(s.state)}&code=${encodeURIComponent(CANARY_OAUTH_CODE)}`);
       const cbBody = JSON.parse(await recordResponse(cb)) as { completion_ticket: string };
       const comp = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:bob@example.com/oauth/complete`, {
         method: 'POST',
-        headers: { Cookie: h.cookie, 'Content-Type': 'application/json', 'Idempotency-Key': 'canary-oauth-1' },
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'canary-oauth-1' },
         body: JSON.stringify({ completion_ticket: cbBody.completion_ticket }),
       });
       expect(comp.status).toBe(500);
@@ -790,5 +792,266 @@ describe('buildServeHttpApp end-to-end wiring for /admin/api/v1/connections/*', 
       body: JSON.stringify({}),
     });
     expect(revRes.status).toBe(200);
+  });
+});
+
+describe('Security, redaction-boundary, concurrency, and probe regressions', () => {
+  test('fails closed on mutation omitting Origin, Sec-Fetch-Site, and X-GBrain-CSRF', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json() as { code: string }).code).toBe('CSRF_REJECTED');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('rejects cross-origin return_url on oauth/start, allows relative return_url with HTML 302 callback, and handles OAuth error query', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      await h.vault.putClient({
+        provider: 'google',
+        client_id: '111-aaa.apps.googleusercontent.com',
+        client_secret: joinDash('GOCSPX', 'returnUrlTestSecret01'),
+        created_at: '2026-12-19T00:00:00.000Z',
+      });
+
+      const badStart = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ return_url: 'https://evil.example/steal' }),
+      });
+      expect(badStart.status).toBe(400);
+      expect((await badStart.json() as { code: string }).code).toBe('INVALID_REQUEST');
+
+      const protoRel = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ return_url: '//evil.example/steal' }),
+      });
+      expect(protoRel.status).toBe(400);
+
+      const goodStart = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ return_url: '/admin/connections?tab=oauth' }),
+      });
+      expect(goodStart.status).toBe(200);
+      const started = await goodStart.json() as { state: string };
+
+      const htmlCb = await fetch(
+        `${h.baseUrl}/oauth/callback/google?code=auth-code-html&state=${encodeURIComponent(started.state)}`,
+        { redirect: 'manual', headers: { Accept: 'text/html' } },
+      );
+      expect(htmlCb.status).toBe(302);
+      const loc = htmlCb.headers.get('location') ?? '';
+      expect(loc.startsWith(`${h.baseUrl}/admin/connections?tab=oauth#completion_ticket=`)).toBe(true);
+
+      const start2 = await (await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })).json() as { state: string };
+      const errCb = await fetch(
+        `${h.baseUrl}/oauth/callback/google?error=access_denied&state=${encodeURIComponent(start2.state)}`,
+      );
+      expect(errCb.status).toBe(400);
+      const errBody = await errCb.json() as { code: string; detail: string };
+      expect(errBody.code).toBe('INVALID_OAUTH_STATE');
+      expect(errBody.detail).toContain('access_denied');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('normalizeConnectionError scrubs secrets spanning the 240-char boundary before slicing and maps ConnectorNetworkError to 502', () => {
+    const secret = joinDash('exa', 'canary', 'BoundarySecretValue987654');
+    const prob = normalizeConnectionError(new Error('x'.repeat(228) + secret), { secrets: [secret] });
+    expect(prob.detail).not.toContain('exa-canary-Boundary');
+    expect(prob.detail).toContain('[REDACTED]');
+
+    const netProb = normalizeConnectionError(new ConnectorNetworkError('https://api.example/probe', { code: 'ECONNRESET' }));
+    expect(netProb.status).toBe(502);
+    expect(netProb.code).toBe('UPSTREAM_ERROR');
+    expect(netProb.retryable).toBe(true);
+  });
+
+  test('connector testConnection preserves disk-accurate grant_generation so subsequent CAS revoke succeeds', async () => {
+    const h = await startConnectionsHarness({
+      probeConnection: async () => ({ ok: true }),
+    });
+    try {
+      const saveRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: joinDash('xoxb', 'cas', 'test', '0001'), save_mode: 'save_unverified' }),
+      });
+      expect(saveRes.status).toBe(200);
+      const saved = await saveRes.json() as { connection: { grant_generation: number } };
+      expect(saved.connection.grant_generation).toBe(1);
+
+      const testRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/test`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(testRes.status).toBe(200);
+      const tested = await testRes.json() as { connection: { grant_generation: number; status: string } };
+      expect(tested.connection.status).toBe('ready');
+      expect(tested.connection.grant_generation).toBe(1);
+      expect(loadCredential('slack', h.home)?.grantGeneration).toBe(1);
+
+      const revRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected_generation: tested.connection.grant_generation }),
+      });
+      expect(revRes.status).toBe(200);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('concurrent oauth/complete with distinct Idempotency-Keys invokes exchangeCode once', async () => {
+    let exchangeCount = 0;
+    const h = await startConnectionsHarness({
+      fetchImpl: async (url) => {
+        if (url.includes('oauth2.googleapis.com/token')) {
+          exchangeCount++;
+          await new Promise((r) => setTimeout(r, 40));
+          return new Response(
+            JSON.stringify({
+              access_token: ['ya29', 'race-access-token'].join('.'),
+              refresh_token: ['1//', 'race-refresh-token'].join(''),
+              expires_in: 3600,
+              scope: 'openid email https://www.googleapis.com/auth/gmail.readonly',
+              id_token: fakeJwt({
+                iss: 'https://accounts.google.com',
+                aud: '111-aaa.apps.googleusercontent.com',
+                exp: Math.floor(Date.now() / 1000) + 3600,
+                email: 'alice@example.com',
+                email_verified: true,
+              }),
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.includes('gmail/v1/users/me/settings/sendAs')) {
+          return new Response(JSON.stringify({ sendAs: [{ sendAsEmail: 'alice@example.com' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    try {
+      await h.vault.putClient({
+        provider: 'google',
+        client_id: '111-aaa.apps.googleusercontent.com',
+        client_secret: joinDash('GOCSPX', 'raceSecret01'),
+        created_at: '2026-12-19T00:00:00.000Z',
+      });
+      const started = await (await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })).json() as { state: string };
+      const cb = await (await fetch(
+        `${h.baseUrl}/oauth/callback/google?code=auth-race-code&state=${encodeURIComponent(started.state)}`,
+      )).json() as { completion_ticket: string };
+
+      const [r1, r2] = await Promise.all([
+        fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
+          method: 'POST',
+          headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'race-k1' },
+          body: JSON.stringify({ completion_ticket: cb.completion_ticket }),
+        }),
+        fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/complete`, {
+          method: 'POST',
+          headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', 'Idempotency-Key': 'race-k2' },
+          body: JSON.stringify({ completion_ticket: cb.completion_ticket }),
+        }),
+      ]);
+      const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 409]);
+      expect(exchangeCount).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('testConnection probes chatgpt browser-session with cookie rather than sending JWT as Cookie header', async () => {
+    const seenCookieHeaders: string[] = [];
+    const h = await startConnectionsHarness({
+      fetchImpl: async (url, init) => {
+        const hdrs = new Headers(init?.headers);
+        if (url.includes('/api/auth/session')) {
+          seenCookieHeaders.push(hdrs.get('cookie') ?? '');
+          return new Response(JSON.stringify({ accessToken: ['minted', 'jwt', 'value'].join('.') }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ items: [], total: 0 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    try {
+      saveCredential(
+        {
+          provider: 'chatgpt',
+          strategy: 'browser-session',
+          cookie: ['__Secure-next-auth.session-token', 'real-session-cookie'].join('='),
+          accessToken: ['eyJhbGciOiJSUzI1NiJ9', 'payload', 'sig'].join('.'),
+          savedAt: '2026-12-19T00:00:00.000Z',
+          grantGeneration: 1,
+        },
+        h.home,
+      );
+      const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/chatgpt:default/test`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(res.status).toBe(200);
+      expect(seenCookieHeaders.length).toBe(1);
+      expect(seenCookieHeaders[0]).toContain('real-session-cookie');
+      expect(seenCookieHeaders[0]).not.toContain('eyJhbGciOiJSUzI1NiJ9');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('enforces 64 KiB PAYLOAD_TOO_LARGE (413) and adminLimits.connections rate limit (429 RATE_LIMITED)', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      const big = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: 'a'.repeat(70_000), save_mode: 'save_unverified' }),
+      });
+      expect(big.status).toBe(413);
+      expect((await big.json() as { code: string }).code).toBe('PAYLOAD_TOO_LARGE');
+
+      let lastRes: Response | null = null;
+      for (let i = 0; i < 61; i++) {
+        lastRes = await fetch(`${h.baseUrl}/admin/api/v1/capabilities`, {
+          headers: { Cookie: h.cookie },
+        });
+      }
+      expect(lastRes!.status).toBe(429);
+      expect(lastRes!.headers.get('retry-after')).toBe('60');
+      expect((await lastRes!.json() as { code: string }).code).toBe('RATE_LIMITED');
+    } finally {
+      await h.close();
+    }
   });
 });

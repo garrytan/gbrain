@@ -14,6 +14,7 @@ import {
   PROBLEM_CONTENT_TYPE,
   buildProblemDetails,
   formatSafeConnectionLog,
+  isConnectionProblemError,
   normalizeConnectionError,
   type ProblemDetails,
 } from '../core/creds/problem-details.ts';
@@ -177,6 +178,8 @@ function verifyMutationCsrf(
   issuerUrl: URL,
   csrfForSession: (sessionId: string) => string,
 ): { ok: true } | { ok: false; detail: string } {
+  let hasProof = false;
+
   const secFetchSite = req.headers['sec-fetch-site'];
   if (Array.isArray(secFetchSite)) return { ok: false, detail: 'Duplicate Sec-Fetch-Site header.' };
   if (typeof secFetchSite === 'string' && secFetchSite.trim().length > 0) {
@@ -184,6 +187,7 @@ function verifyMutationCsrf(
     if (norm !== 'same-origin' && norm !== 'none') {
       return { ok: false, detail: `Cross-site request blocked (Sec-Fetch-Site: ${norm}).` };
     }
+    if (norm === 'same-origin') hasProof = true;
   }
 
   const originHeader = req.headers.origin;
@@ -193,6 +197,7 @@ function verifyMutationCsrf(
     if (!parsed || !expectedOrigins(req, issuerUrl).has(parsed)) {
       return { ok: false, detail: 'Origin header does not match this server origin.' };
     }
+    hasProof = true;
   }
 
   const csrfHeader = req.headers['x-gbrain-csrf'];
@@ -203,6 +208,11 @@ function verifyMutationCsrf(
     if (!CSRF_HEX_RE.test(candidate) || !safeHexEqual(candidate, csrfForSession(sessionId))) {
       return { ok: false, detail: 'Invalid X-GBrain-CSRF token.' };
     }
+    hasProof = true;
+  }
+
+  if (!hasProof) {
+    return { ok: false, detail: 'Missing CSRF proof: send X-GBrain-CSRF, same-origin Origin, or Sec-Fetch-Site: same-origin.' };
   }
 
   return { ok: true };
@@ -503,6 +513,10 @@ export function mountAdminConnections(
       if (cacheKey) idempotency.settle(cacheKey, 200, bodyJson);
     } catch (err) {
       if (cacheKey) idempotency.abort(cacheKey);
+      if (!isConnectionProblemError(err)) {
+        const logFn = depsOverride.log ?? ((line: string) => { console.error(line); });
+        logFn(formatSafeConnectionLog(`unhandled_${opts.action}`, correlationId, err, secrets));
+      }
       sendProblem(res, normalizeConnectionError(err, { correlationId, secrets }));
     }
   };

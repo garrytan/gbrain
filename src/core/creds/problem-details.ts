@@ -11,8 +11,14 @@ import { randomUUID } from 'node:crypto';
 import {
   ConnectorAccessDeniedError,
   ConnectorAuthError,
+  ConnectorCredentialFormatError,
+  ConnectorForbiddenError,
+  ConnectorHttpError,
+  ConnectorNetworkError,
   ConnectorRateLimitedError,
 } from '../connectors/client.ts';
+import { MeetingProviderError } from '../meetings/types.ts';
+import { SlackApiError } from '../slack/client.ts';
 import { isCredentialError, type CredentialError } from './errors.ts';
 import { formatRedactedErrorTrace, redactCredentialText } from './redact.ts';
 
@@ -600,7 +606,22 @@ export function normalizeConnectionError(err: unknown, opts: NormalizeErrorOptio
     });
   }
 
-  if (err instanceof ConnectorAuthError || err instanceof ConnectorAccessDeniedError) {
+  if (err instanceof ConnectorCredentialFormatError) {
+    return buildProblemDetails({
+      code: 'INVALID_REQUEST',
+      detail: err.message,
+      upstream: opts.upstream ?? null,
+      correlationId,
+      sideEffects: opts.sideEffects ?? 'prior_secret_retained',
+      secrets,
+    });
+  }
+
+  if (
+    err instanceof ConnectorAuthError
+    || err instanceof ConnectorAccessDeniedError
+    || err instanceof ConnectorForbiddenError
+  ) {
     return buildProblemDetails({
       code: 'PROBE_FAILED',
       detail: err.message,
@@ -611,8 +632,41 @@ export function normalizeConnectionError(err: unknown, opts: NormalizeErrorOptio
     });
   }
 
+  if (err instanceof ConnectorHttpError) {
+    const code: ConnectionErrorCode = err.status === 429
+      ? 'UPSTREAM_RATE_LIMITED'
+      : err.status === 401 || err.status === 403
+        ? 'PROBE_FAILED'
+        : 'UPSTREAM_ERROR';
+    return buildProblemDetails({
+      code,
+      detail: err.message,
+      upstream: opts.upstream ?? null,
+      correlationId,
+      sideEffects: opts.sideEffects ?? 'prior_secret_retained',
+      retryAfter: code === 'UPSTREAM_RATE_LIMITED' ? 30 : null,
+      secrets,
+    });
+  }
+
+  if (
+    err instanceof ConnectorNetworkError
+    || err instanceof SlackApiError
+    || err instanceof MeetingProviderError
+  ) {
+    return buildProblemDetails({
+      code: 'UPSTREAM_ERROR',
+      detail: err.message,
+      upstream: opts.upstream ?? null,
+      correlationId,
+      sideEffects: opts.sideEffects ?? 'prior_secret_retained',
+      secrets,
+    });
+  }
+
   const rawMsg = err instanceof Error ? err.message : String(err);
-  const firstLine = rawMsg.split('\n')[0]?.slice(0, 240) ?? 'Unexpected error';
+  const scrubbed = redactCredentialText(rawMsg, secrets);
+  const firstLine = scrubbed.split('\n')[0]?.slice(0, 240) ?? 'Unexpected error';
   return buildProblemDetails({
     code: 'INTERNAL_ERROR',
     detail: firstLine,

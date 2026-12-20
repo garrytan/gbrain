@@ -91,7 +91,7 @@ export async function saveCredentialAsync(
  */
 export async function commitConnectorCredentialAsync(
   cred: ConnectorCredential,
-  opts?: { gbrainHome?: string; expectedGeneration?: number | null; waitMs?: number },
+  opts?: { gbrainHome?: string; expectedGeneration?: number | null; preserveGeneration?: boolean; waitMs?: number },
 ): Promise<ConnectorCredential> {
   ensureDir(opts?.gbrainHome);
   const target = credentialPath(cred.provider, opts?.gbrainHome);
@@ -106,7 +106,7 @@ export async function commitConnectorCredentialAsync(
           ` for ${cred.provider}:default (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`,
         );
       }
-      const nextGen = (currentGen ?? 0) + 1;
+      const nextGen = opts?.preserveGeneration && currentGen !== null ? currentGen : (currentGen ?? 0) + 1;
       const saved: ConnectorCredential = { ...cred, grantGeneration: nextGen };
       writeCredentialAtomic(target, saved, opts?.gbrainHome);
       return saved;

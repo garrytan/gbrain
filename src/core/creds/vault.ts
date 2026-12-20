@@ -528,7 +528,18 @@ export async function withVaultLockAsync<T>(
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST') throw new CredentialError('vault_lock_busy', ` (${lockPath}: ${code ?? 'unknown error'})`, e);
       let mtimeMs: number | null = null;
-      try { mtimeMs = (await fsPromises.stat(lockPath)).mtimeMs; } catch { continue; }
+      try {
+        mtimeMs = (await fsPromises.lstat(lockPath)).mtimeMs;
+      } catch (statErr) {
+        const statCode = (statErr as NodeJS.ErrnoException).code;
+        if (statCode === 'ENOENT') continue;
+        if (Date.now() > deadline) {
+          throw new CredentialError('vault_lock_busy', ` (${lockPath}: ${statCode ?? 'lstat failed'})`, statErr);
+        }
+        const jitterMs = 5 + (randomBytes(1)[0]! % 16);
+        await new Promise((r) => setTimeout(r, Math.min(jitterMs, Math.max(1, deadline - Date.now()))));
+        continue;
+      }
       const owner = await readLockOwnerAsync(lockPath);
       const ownerHere = owner !== null && owner.pid !== process.pid;
       if ((ownerHere && !pidAlive(owner.pid)) || Date.now() - mtimeMs > LOCK_STALE_MS) {
@@ -544,9 +555,12 @@ export async function withVaultLockAsync<T>(
     }
     try {
       await handle.writeFile(JSON.stringify(me), 'utf-8');
-    } finally {
-      await handle.close();
+    } catch (writeErr) {
+      await handle.close().catch(() => {});
+      await fsPromises.rm(lockPath, { force: true }).catch(() => {});
+      throw writeErr;
     }
+    await handle.close();
     break;
   }
   try {
