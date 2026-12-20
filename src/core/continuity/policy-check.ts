@@ -422,7 +422,16 @@ export async function evaluateContinuityPolicyInTx(
           [...dedupedById.values()].find((r) => item.id.startsWith(`mm:pre-action:${r.id}:`));
         if (matchedRule) {
           const disp = (matchedRule.effective_disposition || matchedRule.disposition || '').trim().toLowerCase();
-          if (Boolean(matchedRule.matched_exception) && !BLOCKING_RULE_DISPOSITIONS.has(disp)) {
+          const baseDisp = (matchedRule.disposition || '').trim().toLowerCase();
+          const hasBlockingException = (matchedRule.exceptions ?? []).some((e) =>
+            BLOCKING_RULE_DISPOSITIONS.has((e.disposition || '').trim().toLowerCase()),
+          );
+          if (
+            Boolean(matchedRule.matched_exception) &&
+            BLOCKING_RULE_DISPOSITIONS.has(baseDisp) &&
+            !hasBlockingException &&
+            !BLOCKING_RULE_DISPOSITIONS.has(disp)
+          ) {
             return true;
           }
           return matchedRule.authority.rank < maxAllowRank;

@@ -2816,6 +2816,40 @@ for (const kind of testBackends()) {
         payload: { body: 'Permitted signal' },
       });
       expect(draftM.intent.state).toBe('proposed');
+
+      // Case N: preActionCheckAdapter blocking signal exception is never suppressed by channel-level non-blocking exception on same rule
+      const n = nextIds();
+      await seedSource(n.sourceId);
+      const nOwner: ContinuityCallerContext = { remote: false, ownerId: n.ownerId, sourceId: n.sourceId };
+      const nWorker: ContinuityCallerContext = { remote: true, ownerId: n.ownerId, sourceId: n.sourceId, allowedSources: [n.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: n.sourceId,
+        claim: 'Allow proactive status updates except passing retries',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+        exceptions: [
+          { id: 'deny-passing-retry', signal_categories: ['passing_retry'], disposition: 'deny' },
+          { id: 'allow-status', action_classes: ['proactive_status_update'], disposition: 'allow' },
+        ],
+        provenance: 'test:preaction-exc-fail-closed',
+      });
+      const taskN = await createTask(engine, nOwner, {
+        source_id: n.sourceId,
+        title: 'Pre-action signal exception fail-closed task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, nWorker, {
+          task_id: taskN.task.task_id,
+          op_id: `op_pre_exc_${n.ownerId}`,
+          channel: 'proactive_status_update',
+          intent_kind: 'routine_ci_pass',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'CI passed on retry' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
     });
   });
 }
