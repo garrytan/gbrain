@@ -808,7 +808,7 @@ export async function extractFactsFromTurnWithOutcome(
       });
     } catch (err) {
       rethrowIfAborted(input.abortSignal, 'facts extract aborted');
-      if (isAbort(err)) throw err;
+      if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       return { ok: false, reason: 'provider_error', model, error: err };
     }
 

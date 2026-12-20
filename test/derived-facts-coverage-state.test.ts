@@ -674,6 +674,18 @@ for (const backend of testBackends()) {
       });
       expect(badProbe.landed).toBe(false);
 
+      // Clean post-dispatch completed job with empty refused and zero fence_refused lands cleanly.
+      await engine.executeRaw(
+        `INSERT INTO minion_jobs (name, queue, status, data, result, finished_at, submission_authority)
+         VALUES ('facts-absorb', 'default', 'completed', $1::text::jsonb, $2::text::jsonb, now() + interval '5 seconds', '{"kind":"local_cli"}'::jsonb)`,
+        [JSON.stringify({ page_id: cutCPage.id, revision: cutCPage.revision }), JSON.stringify({ mode: 'inline', inserted: 1, refused: [], fence_refused: 0 })],
+      );
+      const goodProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: cutCPage.id, sourceId: cutCPage.sourceId, slug: cutCPage.slug,
+        readRevision: cutCPage.revision, dispatchedAt: dispatchIso,
+      });
+      expect(goodProbe).toMatchObject({ landed: true, source: 'completed_job' });
+
       // 3. discoverDueDerivedPagesSql: default includeRevisionDrift=false skips unmarked pages; missing cutoff fails closed.
       await seedPage(engine, { slug: 'unmarked-bulk-page' });
       await engine.executeRaw(`DELETE FROM config WHERE key = $1`, [FACTS_DURABLE_SINCE_KEY]);

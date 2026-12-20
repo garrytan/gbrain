@@ -43,6 +43,7 @@ import { isFactsExtractionEnabled } from './extract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
+import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FactsBackstopResult } from './backstop.ts';
@@ -75,7 +76,7 @@ export function normalizeFactsOriginKind(raw?: string | null): CanonicalFactsOri
     if ((CANONICAL_FACTS_ORIGINS as readonly string[]).includes(raw)) {
       return raw as CanonicalFactsOrigin;
     }
-    if (raw.startsWith('connector')) return 'sync:import';
+    if (isConnectorIntentKind(raw) || raw.startsWith('connector')) return 'sync:import';
   }
   return 'mcp:put_page';
 }
@@ -405,12 +406,8 @@ export function classifyFactsExtractionOutcome(
   if (result.skipped) {
     return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped };
   }
-  if (
-    result.segmented_stop === 'purge_sweep_pending'
-    || result.segmented_stop === 'interrupted'
-    || result.segmented_stop === 'skipped'
-  ) {
-    return { action: 'defer', errorCode: `segmented_${result.segmented_stop}`, retryDelayMs: 30_000 };
+  if (result.segmented_stop === 'purge_sweep_pending') {
+    return { action: 'defer', errorCode: 'segmented_purge_sweep_pending', retryDelayMs: 30_000 };
   }
   if (result.refused?.length || (result.fence_refused ?? 0) > 0) {
     return { action: 'record', outcome: 'failed', errorCode: 'facts_write_refused', budgetDelta: 1, retryDelayMs: 60_000 };
@@ -420,6 +417,9 @@ export function classifyFactsExtractionOutcome(
       return { action: 'record', outcome: 'skipped_policy', errorCode: result.skipped_reason };
     }
     return { action: 'record', outcome: 'failed', errorCode: result.skipped_reason, budgetDelta: 1, retryDelayMs: 60_000 };
+  }
+  if (result.segmented_stop === 'interrupted' || result.segmented_stop === 'skipped') {
+    return { action: 'record', outcome: 'failed', errorCode: `segmented_${result.segmented_stop}`, budgetDelta: 1, retryDelayMs: 60_000 };
   }
   if (result.input_truncated || result.segmented_stop === 'cap_reached') {
     return { action: 'record', outcome: 'partial_truncated' };

@@ -341,11 +341,10 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       }
     };
 
-    const legacyLocalPath = await readManagedMode(engine)
-      ? null
-      : (await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]))[0]?.local_path ?? null;
-
     try {
+      const legacyLocalPath = await readManagedMode(engine)
+        ? null
+        : (await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]))[0]?.local_path ?? null;
       if (legacyLocalPath) {
         const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
         await assertLegacyFilesystemWriter(engine, legacyLocalPath).catch(refuse);

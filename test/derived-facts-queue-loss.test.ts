@@ -567,8 +567,12 @@ for (const backend of testBackends()) {
         .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'extraction_disabled' });
       expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'eligibility_failed:excluded_type' }))
         .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'eligibility_failed:excluded_type' });
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], segmented_stop: 'purge_sweep_pending' }))
+        .toEqual({ action: 'defer', errorCode: 'segmented_purge_sweep_pending', retryDelayMs: 30_000 });
       expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], segmented_stop: 'skipped' }))
-        .toEqual({ action: 'defer', errorCode: 'segmented_skipped', retryDelayMs: 30_000 });
+        .toEqual({ action: 'record', outcome: 'failed', errorCode: 'segmented_skipped', budgetDelta: 1, retryDelayMs: 60_000 });
+      expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped_reason: 'content_filter', segmented_stop: 'skipped' }))
+        .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'content_filter' });
       expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped_reason: 'refusal' }))
         .toEqual({ action: 'record', outcome: 'skipped_policy', errorCode: 'refusal' });
       expect(classifyFactsExtractionOutcome({ mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped_reason: 'chat_unavailable' }))
@@ -601,6 +605,7 @@ for (const backend of testBackends()) {
       // 3. Policy hash normalization parity between put_page / connector intents and facts-absorb.
       expect(normalizeFactsOriginKind('put_page')).toBe('mcp:put_page');
       expect(normalizeFactsOriginKind('connector_v2_slack')).toBe('sync:import');
+      expect(normalizeFactsOriginKind('managed_connector_google')).toBe('sync:import');
       expect(computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'put_page' }))
         .toBe(computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' }));
       expect(computeFactsPolicyHash({ notabilityFilter: 'high-only', visibility: 'private', originKind: 'connector_v2_slack' }))
