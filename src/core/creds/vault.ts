@@ -483,7 +483,7 @@ async function stealStaleLockAsync(lockPath: string, judged: LockOwner | null, m
     guardHandle = null;
   } catch {
     try {
-      const st = await fsPromises.stat(guard);
+      const st = await fsPromises.lstat(guard);
       if (Date.now() - st.mtimeMs > STEAL_GUARD_STALE_MS) await fsPromises.rm(guard, { force: true });
     } catch { /* silent-read-ok: the guard was released while we looked; the caller retries */ }
     return false;
@@ -494,12 +494,12 @@ async function stealStaleLockAsync(lockPath: string, judged: LockOwner | null, m
     if (judged) same = got?.nonce === judged.nonce;
     else {
       try {
-        const st = await fsPromises.stat(lockPath);
+        const st = await fsPromises.lstat(lockPath);
         same = got === null && Math.abs(st.mtimeMs - mtimeMs) < 1;
       } catch { /* silent-read-ok: the lock is already gone; nothing to remove */ }
     }
     if (same) await fsPromises.rm(lockPath, { force: true });
-    return true;
+    return same;
   } finally {
     await fsPromises.rm(guard, { force: true }).catch(() => {});
   }
@@ -543,7 +543,9 @@ export async function withVaultLockAsync<T>(
       const owner = await readLockOwnerAsync(lockPath);
       const ownerHere = owner !== null && owner.pid !== process.pid;
       if ((ownerHere && !pidAlive(owner.pid)) || Date.now() - mtimeMs > LOCK_STALE_MS) {
-        if (await stealStaleLockAsync(lockPath, owner, mtimeMs)) continue;
+        if (await stealStaleLockAsync(lockPath, owner, mtimeMs)) {
+          if (Date.now() <= deadline) continue;
+        }
       }
       if (Date.now() > deadline) {
         throw new CredentialError('vault_lock_busy', ` (${lockPath} held${owner ? ` by pid ${owner.pid}` : ''})`);
@@ -555,12 +557,12 @@ export async function withVaultLockAsync<T>(
     }
     try {
       await handle.writeFile(JSON.stringify(me), 'utf-8');
+      await handle.close();
     } catch (writeErr) {
       await handle.close().catch(() => {});
       await fsPromises.rm(lockPath, { force: true }).catch(() => {});
       throw writeErr;
     }
-    await handle.close();
     break;
   }
   try {
@@ -752,11 +754,18 @@ export class FileVaultBackend implements GrantVault {
     provider: string,
     account: string,
     purgeClient: boolean,
+    expectedGeneration?: number | null,
   ): Promise<{ disconnected: boolean; purgedClient: boolean }> {
     const acct = account.trim().toLowerCase();
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const removed = shape.credentials[id];
+      if (expectedGeneration !== undefined) {
+        const currentGen = grantGeneration(removed ?? null);
+        if (currentGen !== expectedGeneration) {
+          throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
+        }
+      }
       if (!removed && !purgeClient) return { disconnected: false, purgedClient: false };
       if (removed) {
         shape.grant_generations = {

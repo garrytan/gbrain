@@ -60,11 +60,18 @@ function writeCredentialAtomic(target: string, cred: ConnectorCredential, gbrain
 }
 
 /** Cross-process locked atomic 0600 write with unique random staging suffix. */
+function withNextGeneration(cred: ConnectorCredential, gbrainHome?: string): ConnectorCredential {
+  if (cred.grantGeneration !== undefined) return cred;
+  const existing = loadCredential(cred.provider, gbrainHome);
+  const nextGen = (existing?.grantGeneration ?? 0) + 1;
+  return { ...cred, grantGeneration: nextGen };
+}
+
 export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): void {
   ensureDir(gbrainHome);
   const target = credentialPath(cred.provider, gbrainHome);
   withVaultLock(target, () => {
-    writeCredentialAtomic(target, cred, gbrainHome);
+    writeCredentialAtomic(target, withNextGeneration(cred, gbrainHome), gbrainHome);
   });
 }
 
@@ -78,7 +85,7 @@ export async function saveCredentialAsync(
   await withVaultLockAsync(
     target,
     () => {
-      writeCredentialAtomic(target, cred, opts?.gbrainHome);
+      writeCredentialAtomic(target, withNextGeneration(cred, opts?.gbrainHome), opts?.gbrainHome);
     },
     opts?.waitMs,
   );
@@ -107,7 +114,16 @@ export async function commitConnectorCredentialAsync(
         );
       }
       const nextGen = opts?.preserveGeneration && currentGen !== null ? currentGen : (currentGen ?? 0) + 1;
-      const saved: ConnectorCredential = { ...cred, grantGeneration: nextGen };
+      const saved: ConnectorCredential = opts?.preserveGeneration && existing
+        ? {
+            ...existing,
+            verificationStatus: cred.verificationStatus ?? existing.verificationStatus,
+            lastVerifiedAt: cred.lastVerifiedAt ?? existing.lastVerifiedAt,
+            lastUsedAt: cred.lastUsedAt ?? existing.lastUsedAt,
+            label: cred.label ?? existing.label,
+            grantGeneration: nextGen,
+          }
+        : { ...cred, grantGeneration: nextGen };
       writeCredentialAtomic(target, saved, opts?.gbrainHome);
       return saved;
     },

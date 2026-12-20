@@ -406,7 +406,14 @@ export function parseOptionalSameOriginReturnUrl(
         buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must be a safe same-origin path.', correlationId }),
       );
     }
-    const resolved = new URL(trimmed, issuerUrl.origin);
+    let resolved: URL;
+    try {
+      resolved = new URL(trimmed, issuerUrl.origin);
+    } catch {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must be a valid same-origin path.', correlationId }),
+      );
+    }
     if (resolved.origin !== issuerUrl.origin) {
       throw new ConnectionProblemError(
         buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must match the server origin.', correlationId }),

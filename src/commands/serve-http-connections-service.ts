@@ -193,6 +193,7 @@ export class ConnectionsService {
         token: secret,
         userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`,
         maxRequests: 3,
+        deadlineAt: Date.now() + 20_000,
         fetchImpl: this.fetchImpl as unknown as ConnectorFetch,
       };
       if (provider === 'fireflies') {
@@ -216,6 +217,10 @@ export class ConnectionsService {
         fetchImpl: this.fetchImpl as unknown as ConnectorFetch,
         headers: () => chatProv.authHeaders(cred),
         refresh: chatProv.refreshAccessToken ? (c) => chatProv.refreshAccessToken!(cred, c) : undefined,
+        requestTimeoutMs: 15_000,
+        maxResponseBytes: 1_048_576,
+        maxRequests: 3,
+        deadlineAt: Date.now() + 20_000,
       });
       if (cred.cookie && chatProv.refreshAccessToken) {
         try {
@@ -1242,28 +1247,25 @@ export class ConnectionsService {
         }
       }
 
-      const deleteSideEffects = providerRevocation.outcome === 'revoked' ? 'partial' as const : 'none' as const;
       try {
         if (this.vault instanceof FileVaultBackend) {
-          if (body.purge_client === true && parsed.provider === GOOGLE_PROVIDER && expectedGen === undefined) {
-            const disc = await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true);
+          if (body.purge_client === true && parsed.provider === GOOGLE_PROVIDER) {
+            const disc = await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true, expectedGen);
             fileDeleted = disc.disconnected;
           } else {
             fileDeleted = await this.vault.deleteCas(parsed.credentialId, expectedGen);
-            if (fileDeleted && body.purge_client === true && parsed.provider === GOOGLE_PROVIDER) {
-              await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true);
-            }
           }
         } else {
           fileDeleted = await this.vault.delete(parsed.credentialId);
         }
       } catch (deleteErr) {
         this.log(formatSafeConnectionLog('revoke_delete_failed', correlationId, deleteErr, secretsOut, new Date(nowMs).toISOString()));
+        const sideEffects = (providerRevocation.outcome === 'revoked' || fileDeleted) ? 'partial' as const : 'none' as const;
         throw new ConnectionProblemError(
           normalizeConnectionError(deleteErr, {
             correlationId,
             upstream: parsed.provider,
-            sideEffects: deleteSideEffects,
+            sideEffects,
             secrets: secretsOut,
           }),
           deleteErr,

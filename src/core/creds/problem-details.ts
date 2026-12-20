@@ -16,9 +16,11 @@ import {
   ConnectorHttpError,
   ConnectorNetworkError,
   ConnectorRateLimitedError,
+  ConnectorResponseTooLargeError,
+  ConnectorRunLimitError,
 } from '../connectors/client.ts';
-import { MeetingProviderError } from '../meetings/types.ts';
-import { SlackApiError } from '../slack/client.ts';
+import { MeetingProviderError, MeetingShapeDriftError } from '../meetings/types.ts';
+import { SlackApiError, SlackShapeDriftError } from '../slack/client.ts';
 import { isCredentialError, type CredentialError } from './errors.ts';
 import { formatRedactedErrorTrace, redactCredentialText } from './redact.ts';
 
@@ -651,8 +653,12 @@ export function normalizeConnectionError(err: unknown, opts: NormalizeErrorOptio
 
   if (
     err instanceof ConnectorNetworkError
+    || err instanceof ConnectorResponseTooLargeError
+    || err instanceof ConnectorRunLimitError
     || err instanceof SlackApiError
+    || err instanceof SlackShapeDriftError
     || err instanceof MeetingProviderError
+    || err instanceof MeetingShapeDriftError
   ) {
     return buildProblemDetails({
       code: 'UPSTREAM_ERROR',

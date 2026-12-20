@@ -1054,4 +1054,91 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
       await h.close();
     }
   });
+
+  test('atomic CAS revoke with purge_client removes unreferenced provider-wide client while keeping sibling accounts intact', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      await h.vault.putClient({
+        provider: 'google',
+        client_id: 'wide-a.apps.googleusercontent.com',
+        client_secret: joinDash('GOCSPX', 'wideASecret001'),
+        created_at: '2026-12-19T00:00:00.000Z',
+      });
+      await h.vault.putClient({
+        provider: 'google',
+        client_id: 'wide-b.apps.googleusercontent.com',
+        client_secret: joinDash('GOCSPX', 'wideBSecret002'),
+        created_at: '2026-12-19T00:01:00.000Z',
+      });
+      await h.vault.putClient({
+        provider: 'google',
+        account: 'bob@example.com',
+        client_id: 'bob-only.apps.googleusercontent.com',
+        client_secret: joinDash('GOCSPX', 'bobOnlySecret003'),
+        created_at: '2026-12-19T00:02:00.000Z',
+      });
+
+      const aliceGrant = await h.vault.commitGrant({
+        expectedGeneration: null,
+        entry: {
+          id: 'google:alice@example.com',
+          provider: 'google',
+          kind: 'oauth2',
+          client_ref: 'byo',
+          secret: { access_token: ['ya29', 'alice-tok'].join('.'), refresh_token: ['1//', 'alice-ref'].join('') },
+          meta: { account: 'alice@example.com', client_id: 'wide-a.apps.googleusercontent.com', scopes: ['openid', 'email'], connected_at: '2026-12-19T00:00:00.000Z' },
+        },
+      });
+      await h.vault.commitGrant({
+        expectedGeneration: null,
+        entry: {
+          id: 'google:bob@example.com',
+          provider: 'google',
+          kind: 'oauth2',
+          client_ref: 'byo',
+          secret: { access_token: ['ya29', 'bob-tok'].join('.'), refresh_token: ['1//', 'bob-ref'].join('') },
+          meta: { account: 'bob@example.com', client_id: 'wide-b.apps.googleusercontent.com', scopes: ['openid', 'email'], connected_at: '2026-12-19T00:01:00.000Z' },
+        },
+      });
+
+      // Cross-account per-account client_id is rejected for alice
+      const crossClient = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: 'bob-only.apps.googleusercontent.com' }),
+      });
+      expect(crossClient.status).toBe(400);
+      expect((await crossClient.json() as { code: string }).code).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
+
+      // Malformed relative return_url returns 400 INVALID_REQUEST (never 500)
+      const malformedRel = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ return_url: '/\t/[' }),
+      });
+      expect(malformedRel.status).toBe(400);
+      expect((await malformedRel.json() as { code: string }).code).toBe('INVALID_REQUEST');
+
+      // Stale CAS fails closed without purging client
+      const staleRev = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revoke_at_provider: false, purge_client: true, expected_generation: 99 }),
+      });
+      expect(staleRev.status).toBe(409);
+
+      // Exact CAS atomically deletes alice grant and purges wide-a while keeping wide-b
+      const okRev = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revoke_at_provider: false, purge_client: true, expected_generation: aliceGrant.meta.grant_generation }),
+      });
+      expect(okRev.status).toBe(200);
+      const remainingClients = (await h.vault.listClients('google')).map((c) => c.client_id);
+      expect(remainingClients).not.toContain('wide-a.apps.googleusercontent.com');
+      expect(remainingClients).toContain('wide-b.apps.googleusercontent.com');
+    } finally {
+      await h.close();
+    }
+  });
 });

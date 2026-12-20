@@ -5,7 +5,7 @@
  *    with random staging suffixes and CAS grant generations)
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lutimesSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -170,6 +170,18 @@ for (let i = 0; i < count; i++) {
     const res2 = await withVaultLockAsync(vaultPath, async () => 'stolen-stale', 500);
     expect(res2).toBe('stolen-stale');
     expect(existsSync(`${vaultPath}.lock`)).toBe(false);
+  });
+
+  test('withVaultLockAsync recovers cleanly from a stale dangling symlink lock without tight-looping', async () => {
+    const vaultPath = join(dir, 'dangling-symlink-vault.json');
+    const lockPath = `${vaultPath}.lock`;
+    symlinkSync(join(dir, 'nonexistent-target'), lockPath);
+    const past = new Date(Date.now() - 120_000);
+    lutimesSync(lockPath, past, past);
+
+    const result = await withVaultLockAsync(vaultPath, async () => 'recovered-dangling', 500);
+    expect(result).toBe('recovered-dangling');
+    expect(existsSync(lockPath)).toBe(false);
   });
 });
 
