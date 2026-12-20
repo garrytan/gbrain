@@ -28,6 +28,11 @@ import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { runSearch } from '../../src/commands/search.ts';
 import { buildValueCard } from '../../src/core/value/card.ts';
 import { searchIndexWalk, searchVectorPool } from '../../src/core/search/vector-pool.ts';
+import { searchAliasRequired } from '../../src/core/search/alias-fanout.ts';
+import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
+import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { HybridRequest } from '../../src/core/search/hybrid/request.ts';
 import {
   SEARCH_OUTCOME_TELEMETRY_MODE,
   SEARCH_STATS_METRIC_GLOSSARY,
@@ -45,6 +50,7 @@ import {
   recordSearchArmStatus,
   recordSearchOutcomeRetrievalMeta,
   registerKeywordExecutionAttempt,
+  runIsolatedSearchOutcome,
   trackPostgresKeywordExecution,
   trackSearchArm,
   withoutSearchOutcomeTracking,
@@ -957,5 +963,159 @@ describe('PGLite end-to-end: paired swap, 10-search acceptance, read-only skip, 
     expect(cliHuman).toContain('keyword paths:');
     expect(cliHuman).toContain('outcome causes:');
     expect(cliHuman).toContain('partial_degraded/keyword_only/legacy/none/57014=5');
+  });
+
+  test('auxiliary searchKeyword probes (alias-fanout, temporal-date-boost, exact-lookup) never pollute parent keyword_path, keyword_outcome, or outcome_cause', async () => {
+    const records: SearchOutcomeRecord[] = [];
+    const fakeAuxEngine = {
+      kind: 'postgres',
+      resolveAliases: async () => [],
+      getPage: async () => null,
+      searchTitles: async () => [],
+      searchKeyword: async () =>
+        trackPostgresKeywordExecution(
+          () => ({ active: false, reason: 'state_pending' }),
+          async () => {
+            registerKeywordExecutionAttempt('legacy', 'state_pending');
+            throw pg57014('auxiliary probe timeout');
+          },
+        ),
+    } as unknown as BrainEngine;
+
+    await withSearchOutcomeObserver(r => records.push(r), async () => {
+      // 1. Alias fan-out on a cache-hit search (zero primary SQL): must NOT emit keyword_path/keyword_outcome
+      await withSearchOutcome('search', makeCtx(engine), { query: 'acme-example' }, async () => {
+        await searchAliasRequired(fakeAuxEngine, 'Acme Corp', ['roadmap'], { limit: 5 }).catch(() => []);
+        return { results: [{ page_id: 1 }] };
+      });
+
+      // 2. Alias fan-out timeout after a primary chunk_fts 'ok' arm: must NOT overwrite primary outcome
+      await withSearchOutcome('search', makeCtx(engine), { query: 'acme-example roadmap' }, async () => {
+        await trackSearchArm('keyword', () =>
+          trackPostgresKeywordExecution(
+            () => ({ active: true, reason: 'ready' }),
+            async () => {
+              registerKeywordExecutionAttempt('chunk_fts', 'ready');
+              return [{ page_id: 1 }];
+            },
+          ),
+        );
+        await searchAliasRequired(fakeAuxEngine, 'Acme Corp', ['roadmap'], { limit: 5 }).catch(() => []);
+        return { results: [{ page_id: 1 }] };
+      });
+
+      // 3. Temporal date-rescue keyword timeout during a vector_only degraded search: must NOT flip contributor or overwrite keyword_outcome
+      const parsedDate = parseQueryCalendarDate('roadmap May 2023');
+      expect(parsedDate).not.toBeNull();
+      await withSearchOutcome('search', makeCtx(engine), { query: 'roadmap May 2023' }, async () => {
+        await trackSearchArm('keyword', () =>
+          trackPostgresKeywordExecution(
+            () => ({ active: true, reason: 'ready' }),
+            async () => {
+              registerKeywordExecutionAttempt('chunk_fts', 'ready');
+              return [{ page_id: 1 }];
+            },
+          ),
+        );
+        await trackSearchArm('vector', async () => { throw pg57014(); }).catch(() => []);
+        const fakeReq = {
+          engine: fakeAuxEngine,
+          searchOpts: { limit: 10 },
+          operators: null,
+          limit: 10,
+        } as unknown as HybridRequest;
+        await fetchTemporalDateRescue(fakeReq, parsedDate);
+        return { results: [{ page_id: 1 }] };
+      });
+
+      // 4. Exact-lookup identifier probe inside withSearchOutcome: must NOT leak keyword_path or keyword_outcome
+      await withSearchOutcome('search', makeCtx(engine), { query: 'alice@acme-example.test' }, async () => {
+        await structuralExactLookup(fakeAuxEngine, 'alice@acme-example.test', { sourceId: 'default' });
+        return { results: [{ page_id: 1 }] };
+      });
+    });
+
+    expect(records).toHaveLength(4);
+    expect(records[0]!.outcome).toBe('normal');
+    expect(records[0]!.keyword_path).toBeUndefined();
+    expect(records[0]!.keyword_outcome).toBeUndefined();
+
+    expect(records[1]!.outcome).toBe('normal');
+    expect(records[1]!.keyword_path).toBe('chunk_fts');
+    expect(records[1]!.keyword_routing_reason).toBe('ready');
+    expect(records[1]!.keyword_outcome).toBe('ok');
+
+    expect(records[2]!.outcome).toBe('partial_degraded');
+    expect(records[2]!.keyword_path).toBe('chunk_fts');
+    expect(records[2]!.keyword_outcome).toBe('ok');
+    expect(records[2]!.outcome_cause).toEqual({
+      contributor: 'vector_only',
+      kw_path: 'not_attempted',
+      vector_fb: 'none',
+      error_class: '57014',
+    });
+
+    expect(records[3]!.outcome).toBe('normal');
+    expect(records[3]!.keyword_path).toBeUndefined();
+    expect(records[3]!.keyword_outcome).toBeUndefined();
+  });
+
+  test('runIsolatedSearchOutcome isolates unadopted children and adopts keyword_path, keyword_outcome, vector_fb, and error_class when adopted', async () => {
+    const records: SearchOutcomeRecord[] = [];
+    await withSearchOutcomeObserver(r => records.push(r), async () => {
+      // Unadopted child must not leak attribution fields to parent
+      await withSearchOutcome('search', makeCtx(engine), { query: 'parent-unadopted' }, async () => {
+        await runIsolatedSearchOutcome(async () => {
+          registerKeywordExecutionAttempt('legacy', 'state_pending');
+          recordKeywordExecutionOutcome('timeout', { errorClass: '57014' });
+          recordSearchArmStatus('keyword', 'timeout');
+          return 'discarded';
+        });
+        return { results: [{ page_id: 1 }] };
+      });
+
+      // Adopted child must merge keyword_path, keyword_routing_reason, keyword_outcome, vector_fb, and error_class into parent
+      await withSearchOutcome('search', makeCtx(engine), { query: 'parent-adopted' }, async () => {
+        const iso = await runIsolatedSearchOutcome(async () => {
+          registerKeywordExecutionAttempt('chunk_fts', 'ready');
+          recordKeywordExecutionOutcome('timeout', { errorClass: '57014' });
+          recordSearchArmStatus('keyword', 'timeout');
+          await trackSearchArm('vector', async () => {
+            await searchIndexWalk(
+              { indexWalkSql: 'SELECT 1', innerLimit: 100, indexWalkOverfetch: 4 },
+              5,
+              async () => { throw pg57014(); },
+            );
+            return searchVectorPool(
+              5, 100, true, true, 'postgres',
+              async () => { throw pg57014(); },
+              async () => false,
+              undefined,
+              false,
+            );
+          }).catch(() => []);
+          return 'adopted';
+        });
+        iso.adopt();
+        return { results: [{ page_id: 1 }] };
+      });
+    });
+
+    expect(records).toHaveLength(2);
+    expect(records[0]!.outcome).toBe('normal');
+    expect(records[0]!.keyword_path).toBeUndefined();
+    expect(records[0]!.keyword_outcome).toBeUndefined();
+    expect(records[0]!.outcome_cause).toBeUndefined();
+
+    expect(records[1]!.outcome).toBe('partial_degraded');
+    expect(records[1]!.keyword_path).toBe('chunk_fts');
+    expect(records[1]!.keyword_routing_reason).toBe('ready');
+    expect(records[1]!.keyword_outcome).toBe('timeout');
+    expect(records[1]!.outcome_cause).toEqual({
+      contributor: 'both_arms',
+      kw_path: 'chunk_fts',
+      vector_fb: 'index_walk_to_pool',
+      error_class: '57014',
+    });
   });
 });

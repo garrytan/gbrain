@@ -684,7 +684,7 @@ export async function fetchTemporalDateRescue(
         beforeDate: bw.beforeDate,
         beforeDateInclusive: bw.beforeDateInclusive,
       };
-      tasks.push(runSafe(engine.searchKeyword(parsed.residualQuery, kwOpts), true));
+      tasks.push(runSafe(withoutSearchOutcomeTracking(() => engine.searchKeyword(parsed.residualQuery, kwOpts)), true));
     }
   }
 

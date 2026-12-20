@@ -32,6 +32,7 @@ import { normalizeAlias } from './alias-normalize.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
 import { readIdentitySiblings } from '../mentions/siblings.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from '../mentions/policy.ts';
+import { withoutSearchOutcomeTracking } from './outcome-telemetry.ts';
 
 export const DEFAULT_ALIAS_FANOUT_MAX = 4;
 export const FANOUT_ROWS_PER_ALIAS = 5;
@@ -75,7 +76,7 @@ export function aliasRankQuery(phrase: string, terms: string[]): string {
 export async function searchAliasRequired(engine: BrainEngine, alias: string, terms: string[], opts: SearchOpts): Promise<SearchResult[]> {
   const phrase = aliasPhrase(alias);
   if (!phrase) return [];
-  return engine.searchKeyword(phrase, { ...opts, orFallback: false, offset: 0, rankQuery: aliasRankQuery(phrase, terms) });
+  return withoutSearchOutcomeTracking(() => engine.searchKeyword(phrase, { ...opts, orFallback: false, offset: 0, rankQuery: aliasRankQuery(phrase, terms) }));
 }
 
 interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }
