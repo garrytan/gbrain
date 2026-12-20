@@ -9,7 +9,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { normalizeScopeIdentifier } from '../facts/rule-resolution-pure.ts';
 import { resolveCurrentRules } from '../facts/rule-resolution.ts';
-import { preActionCheckAdapter } from '../memory-moment/pre-action-check.ts';
+import { classifyProposedBehavior, preActionCheckAdapter } from '../memory-moment/pre-action-check.ts';
 import { ContinuityError, canonicalizeAudience, type TaskConstraints } from './types.ts';
 
 const CONSTRAINT_LIST_KEYS = [
@@ -168,51 +168,92 @@ export interface LivePolicyEvaluation {
   activeRuleCount: number;
 }
 
+function matchesAnyIdentifier(value: string, normSet: ReadonlySet<string>, rawSet: ReadonlySet<string>): boolean {
+  const raw = value.trim().toLowerCase();
+  if (!raw) return false;
+  if (raw === '*') return true;
+  const norm = normalizeScopeIdentifier(value);
+  return (norm !== null && normSet.has(norm)) || rawSet.has(raw);
+}
+
 function ruleMatchesScope(
   scope: { action_class?: string | null; signal_category?: string | null; applies_to_signals?: readonly string[] | null } | null | undefined,
-  channel: string | undefined,
-  intentKind: string | undefined,
+  actionNorms: ReadonlySet<string>,
+  actionRaws: ReadonlySet<string>,
+  signalNorms: ReadonlySet<string>,
+  signalRaws: ReadonlySet<string>,
 ): boolean {
   const actionClass = scope?.action_class;
   if (actionClass && actionClass.trim()) {
-    if (!channel || !intentKind) return false;
-    const rawAc = actionClass.trim().toLowerCase();
-    if (rawAc !== '*') {
-      const normAc = normalizeScopeIdentifier(actionClass);
-      const normChannel = normalizeScopeIdentifier(channel);
-      const normIntent = normalizeScopeIdentifier(intentKind);
-      const normCombined = normalizeScopeIdentifier(`${channel}.${intentKind}`);
-      const acMatched =
-        (normAc !== null && (normAc === normChannel || normAc === normIntent || normAc === normCombined)) ||
-        rawAc === channel.trim().toLowerCase() ||
-        rawAc === intentKind.trim().toLowerCase() ||
-        rawAc === `${channel}.${intentKind}`.toLowerCase();
-      if (!acMatched) return false;
-    }
+    if (actionNorms.size === 0 && actionRaws.size === 0) return false;
+    if (!matchesAnyIdentifier(actionClass, actionNorms, actionRaws)) return false;
   }
-  const signalCategory = scope?.signal_category;
-  if (signalCategory && signalCategory.trim() && signalCategory.trim() !== '*') {
-    if (!intentKind) return false;
-    const normSig = normalizeScopeIdentifier(signalCategory);
-    const normIntent = normalizeScopeIdentifier(intentKind);
-    if (normSig !== normIntent && signalCategory.trim().toLowerCase() !== intentKind.trim().toLowerCase()) {
-      return false;
-    }
-  }
+  const signalCategory = scope?.signal_category?.trim();
+  const hasSignalCategory = Boolean(signalCategory);
   const signals = scope?.applies_to_signals;
-  if (signals && signals.length > 0) {
-    if (!intentKind) return false;
-    const normIntent = normalizeScopeIdentifier(intentKind);
-    const rawIntent = intentKind.trim().toLowerCase();
-    const matched = signals.some((s) => {
-      const t = s.trim().toLowerCase();
-      if (t === '*') return true;
-      const ns = normalizeScopeIdentifier(s);
-      return (ns !== null && ns === normIntent) || t === rawIntent;
-    });
-    if (!matched) return false;
+  const hasAppliesToSignals = Boolean(signals && signals.length > 0);
+  if (hasSignalCategory || hasAppliesToSignals) {
+    if (signalNorms.size === 0 && signalRaws.size === 0) return false;
+    const sigCatMatched = hasSignalCategory
+      ? matchesAnyIdentifier(signalCategory!, signalNorms, signalRaws)
+      : false;
+    const appliesMatched = hasAppliesToSignals
+      ? signals!.some((s) => matchesAnyIdentifier(s, signalNorms, signalRaws))
+      : false;
+    if (!sigCatMatched && !appliesMatched) return false;
   }
   return true;
+}
+
+function resolveRuleEffectiveDisposition(
+  rule: {
+    disposition?: string | null;
+    effective_disposition?: string | null;
+    matched_exception?: unknown;
+    scope?: { action_class?: string | null } | null;
+    exceptions?: ReadonlyArray<{
+      action_classes?: readonly string[] | null;
+      signal_categories?: readonly string[] | null;
+      disposition?: string | null;
+    }> | null;
+  },
+  actionNorms: ReadonlySet<string>,
+  actionRaws: ReadonlySet<string>,
+  signalNorms: ReadonlySet<string>,
+  signalRaws: ReadonlySet<string>,
+): { disp: string; matchedException: boolean } {
+  const exceptions = rule.exceptions ?? [];
+  if (exceptions.length > 0) {
+    const parentAction = rule.scope?.action_class?.trim() ?? null;
+    let nonBlockingMatch: string | null = null;
+    for (const exc of exceptions) {
+      const hasActionConstraint = Boolean(exc.action_classes && exc.action_classes.length > 0);
+      const hasSignalConstraint = Boolean(exc.signal_categories && exc.signal_categories.length > 0);
+      if (!hasActionConstraint && !hasSignalConstraint) continue;
+      if (hasActionConstraint) {
+        if (!exc.action_classes!.some((a) => matchesAnyIdentifier(a, actionNorms, actionRaws))) continue;
+      } else if (parentAction && parentAction !== '*') {
+        if (!matchesAnyIdentifier(parentAction, actionNorms, actionRaws)) continue;
+      }
+      if (hasSignalConstraint) {
+        if (!exc.signal_categories!.some((s) => matchesAnyIdentifier(s, signalNorms, signalRaws))) continue;
+      }
+      const excDisp = (exc.disposition || '').trim().toLowerCase();
+      if (BLOCKING_RULE_DISPOSITIONS.has(excDisp)) {
+        return { disp: excDisp, matchedException: true };
+      }
+      if (nonBlockingMatch === null) {
+        nonBlockingMatch = excDisp;
+      }
+    }
+    if (nonBlockingMatch !== null) {
+      return { disp: nonBlockingMatch, matchedException: true };
+    }
+  }
+  return {
+    disp: (rule.effective_disposition || rule.disposition || '').trim().toLowerCase(),
+    matchedException: Boolean(rule.matched_exception),
+  };
 }
 
 export async function evaluateContinuityPolicyInTx(
@@ -260,12 +301,43 @@ export async function evaluateContinuityPolicyInTx(
     );
   }
 
+  const proposedAction =
+    input.channel && input.intentKind
+      ? {
+          kind: 'tool_call' as const,
+          tool_name: `${input.channel}.${input.intentKind}`,
+          summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
+          scope_tags: [input.channel, input.intentKind],
+        }
+      : null;
+  const classified = proposedAction ? classifyProposedBehavior(proposedAction) : null;
+  const actionNorms = new Set<string>();
+  const actionRaws = new Set<string>();
+  const signalNorms = new Set<string>();
+  const signalRaws = new Set<string>();
+  const addId = (value: string | null | undefined, norms: Set<string>, raws: Set<string>) => {
+    if (!value) return;
+    const raw = value.trim().toLowerCase();
+    if (!raw) return;
+    raws.add(raw);
+    const norm = normalizeScopeIdentifier(value);
+    if (norm !== null) norms.add(norm);
+  };
+  if (input.channel && input.intentKind) {
+    addId(`${input.channel}.${input.intentKind}`, actionNorms, actionRaws);
+    addId(input.channel, actionNorms, actionRaws);
+    addId(input.intentKind, actionNorms, actionRaws);
+    addId(classified?.action_class, actionNorms, actionRaws);
+    addId(input.intentKind, signalNorms, signalRaws);
+    addId(classified?.signal_category, signalNorms, signalRaws);
+  }
+
   let maxAllowRank = Number.NEGATIVE_INFINITY;
   const dedupedById = new Map<string, (typeof ruleRes.active_rules)[number]>();
   if (input.channel && input.intentKind) {
-    // Evaluate action-scoped rules across combined channel.intentKind, channel+signal, intentKind, and channel
-    // so unrelated rank-60 rules cannot evict rank-50 deny rules while preserving action_classes exceptions
-    // and top-rank owner overrides across applicable rules.
+    // Evaluate action-scoped rules across combined channel.intentKind, channel+signal, intentKind, channel,
+    // and classified pre-action behavior so unrelated rank-60 rules cannot evict rank-50 deny rules while
+    // preserving action_classes/signal_categories exceptions and top-rank owner overrides.
     const scopedQueries: Array<{ action_class: string; signal_category?: string }> = [];
     const seenActionScopes = new Set<string>();
     const rawQueries: Array<{ action_class: string; signal_category?: string }> = [
@@ -273,6 +345,13 @@ export async function evaluateContinuityPolicyInTx(
       { action_class: input.channel, signal_category: input.intentKind },
       { action_class: input.intentKind },
       { action_class: input.channel },
+      ...(classified?.action_class
+        ? [
+            classified.signal_category
+              ? { action_class: classified.action_class, signal_category: classified.signal_category }
+              : { action_class: classified.action_class },
+          ]
+        : []),
     ];
     for (const q of rawQueries) {
       const ac = q.action_class.trim();
@@ -346,16 +425,21 @@ export async function evaluateContinuityPolicyInTx(
         }
       }
     }
-    const applicableOwnerRules = [...dedupedById.values()].filter(
-      (rule) =>
-        rule.authority.is_owner_authority &&
-        (Boolean(rule.matched_exception) || ruleMatchesScope(rule.scope, input.channel, input.intentKind)),
-    );
+    const applicableOwnerRules = [...dedupedById.values()]
+      .map((rule) => ({
+        rule,
+        resolved: resolveRuleEffectiveDisposition(rule, actionNorms, actionRaws, signalNorms, signalRaws),
+      }))
+      .filter(
+        ({ rule, resolved }) =>
+          rule.authority.is_owner_authority &&
+          (resolved.matchedException || ruleMatchesScope(rule.scope, actionNorms, actionRaws, signalNorms, signalRaws)),
+      );
     let maxBlockingRank = Number.NEGATIVE_INFINITY;
-    let topBlockingRule: (typeof applicableOwnerRules)[number] | null = null;
+    let topBlockingRule: (typeof applicableOwnerRules)[number]['rule'] | null = null;
     let topBlockingDisp = '';
-    for (const rule of applicableOwnerRules) {
-      const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
+    for (const { rule, resolved } of applicableOwnerRules) {
+      const disp = resolved.disp;
       if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
         if (rule.authority.rank > maxBlockingRank) {
           maxBlockingRank = rule.authority.rank;
@@ -389,12 +473,7 @@ export async function evaluateContinuityPolicyInTx(
         visibility_ceiling: 'private',
         remote: false,
         deadline_at_ms: Date.now() + 5000,
-        proposed_action: {
-          kind: 'tool_call',
-          tool_name: `${input.channel}.${input.intentKind}`,
-          summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
-          scope_tags: [input.channel, input.intentKind],
-        },
+        proposed_action: proposedAction!,
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },
     );
@@ -421,16 +500,22 @@ export async function evaluateContinuityPolicyInTx(
           dedupedById.get(item.source.record_id) ??
           [...dedupedById.values()].find((r) => item.id.startsWith(`mm:pre-action:${r.id}:`));
         if (matchedRule) {
-          const disp = (matchedRule.effective_disposition || matchedRule.disposition || '').trim().toLowerCase();
+          const resolved = resolveRuleEffectiveDisposition(
+            matchedRule,
+            actionNorms,
+            actionRaws,
+            signalNorms,
+            signalRaws,
+          );
           const baseDisp = (matchedRule.disposition || '').trim().toLowerCase();
           const hasBlockingException = (matchedRule.exceptions ?? []).some((e) =>
             BLOCKING_RULE_DISPOSITIONS.has((e.disposition || '').trim().toLowerCase()),
           );
           if (
-            Boolean(matchedRule.matched_exception) &&
+            resolved.matchedException &&
             BLOCKING_RULE_DISPOSITIONS.has(baseDisp) &&
             !hasBlockingException &&
-            !BLOCKING_RULE_DISPOSITIONS.has(disp)
+            !BLOCKING_RULE_DISPOSITIONS.has(resolved.disp)
           ) {
             return true;
           }

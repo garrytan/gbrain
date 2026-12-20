@@ -2850,6 +2850,76 @@ for (const kind of testBackends()) {
         }),
         { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
       );
+
+      // Case O (Capy R1 #1): mixed signal_category + applies_to_signals uses OR semantics matching matchAndScoreScope
+      const o = nextIds();
+      await seedSource(o.sourceId);
+      const oOwner: ContinuityCallerContext = { remote: false, ownerId: o.ownerId, sourceId: o.sourceId };
+      const oWorker: ContinuityCallerContext = { remote: true, ownerId: o.ownerId, sourceId: o.sourceId, allowedSources: [o.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: o.sourceId,
+        claim: 'Block email.send_email when signal matches either signal_category or applies_to_signals',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: {
+          level: 'global',
+          action_class: 'email.send_email',
+          signal_category: 'draft_reply',
+          applies_to_signals: ['send_email'],
+          audience_scope: 'owner_direct',
+        },
+        provenance: 'test:mixed-signal-or-semantics',
+      });
+      const taskO = await createTask(engine, oOwner, {
+        source_id: o.sourceId,
+        title: 'Mixed signal OR semantics task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, oWorker, {
+          task_id: taskO.task.task_id,
+          op_id: `op_mixed_sig_${o.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Send email blocked by applies_to_signals alternative' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // Case P (Capy R1 #2): earlier allow exception never hides an overlapping blocking signal exception
+      const p = nextIds();
+      await seedSource(p.sourceId);
+      const pOwner: ContinuityCallerContext = { remote: false, ownerId: p.ownerId, sourceId: p.sourceId };
+      const pWorker: ContinuityCallerContext = { remote: true, ownerId: p.ownerId, sourceId: p.sourceId, allowedSources: [p.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: p.sourceId,
+        claim: 'Allow proactive status updates except passing retries (allow listed before deny)',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+        exceptions: [
+          { id: 'allow-status', action_classes: ['proactive_status_update'], disposition: 'allow' },
+          { id: 'deny-passing-retry', signal_categories: ['passing_retry'], disposition: 'deny' },
+        ],
+        provenance: 'test:allow-before-deny-exc-order',
+      });
+      const taskP = await createTask(engine, pOwner, {
+        source_id: p.sourceId,
+        title: 'Reversed exception order blocking precedence task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, pWorker, {
+          task_id: taskP.task.task_id,
+          op_id: `op_rev_exc_${p.ownerId}`,
+          channel: 'proactive_status_update',
+          intent_kind: 'routine_ci_pass',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'CI passed on retry' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
     });
   });
 }
