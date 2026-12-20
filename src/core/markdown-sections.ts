@@ -98,6 +98,8 @@ export interface ScanSectionsResult {
   truthEndByte: number;
   /** Last up to 2 raw bytes immediately preceding truthEndByte (for create_if_missing spacing). */
   truthTailBytes: number[];
+  /** A heading appended at truthEndByte would still be code. */
+  truthEndsInCodeFence: boolean;
   /** True when the last non-blank line before truthEndByte was a bare `---` rule. */
   truthEndsWithDash: boolean;
   /** True when the scan encountered `<!-- timeline -->`. */
@@ -211,6 +213,7 @@ export class SectionScanner {
       totalHeadings: this.totalHeadings,
       truthEndByte: this.truthEndByte ?? this.byteOffset,
       truthTailBytes: this.truthTailBytes,
+      truthEndsInCodeFence: !this.sawTimeline && this.codeFence !== null,
       truthEndsWithDash: this.truthEndsWithDash,
       sawTimeline: this.sawTimeline,
       scannedBytes: this.byteOffset,

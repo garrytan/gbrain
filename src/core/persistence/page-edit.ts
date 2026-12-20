@@ -521,6 +521,10 @@ function resolveSectionReplacement(
         'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
         JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
     }
+    if (scan.truthEndsInCodeFence) {
+      throw editError('edit_invalid', 'Cannot append a section inside an unclosed code block.',
+        'Close the Markdown code fence before creating a section.');
+    }
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
     if (scan.truthEndsWithDash && isTimelineHeadingAfterDash(headingLine)) {
