@@ -2225,6 +2225,14 @@ for (const kind of testBackends()) {
         });
         expect(ownerPropose.isError).not.toBe(true);
 
+        // Local (remote: false) dispatch without explicit owner_id also resolves ownerMember
+        const localCtx = await dispatchToolCall(engine, 'task_context', { task_id: taskId, source_id: sourceId }, {
+          remote: false,
+          sourceId,
+        });
+        expect(localCtx.isError).not.toBe(true);
+        expect(JSON.parse(localCtx.content[0]!.text).task_id).toBe(taskId);
+
         // Non-owner member remains isolated (silent wire envelope)
         const otherMcpCtx = await dispatchToolCall(engine, 'task_context', { task_id: taskId, source_id: sourceId }, {
           remote: true,
@@ -2582,6 +2590,116 @@ for (const kind of testBackends()) {
           expected_lease_epoch: 999,
         }),
         { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+
+      // Case H: rank-60 apply_preference (global or channel) does NOT evict rank-50 deny on send_email or email.send_email
+      const h = nextIds();
+      await seedSource(h.sourceId);
+      const hOwner: ContinuityCallerContext = { remote: false, ownerId: h.ownerId, sourceId: h.sourceId };
+      const hWorker: ContinuityCallerContext = { remote: true, ownerId: h.ownerId, sourceId: h.sourceId, allowedSources: [h.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: h.sourceId,
+        claim: 'Keep emails concise',
+        disposition: 'apply_preference',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'email', audience_scope: 'owner_direct' },
+        provenance: 'test:rank60-pref',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: h.sourceId,
+        claim: 'Deny email.send_email',
+        disposition: 'deny',
+        owner_confirmed: false,
+        scope: { level: 'global', action_class: 'email.send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:rank50-email-deny',
+      });
+      const taskH = await createTask(engine, hOwner, {
+        source_id: h.sourceId,
+        title: 'Preference vs deny task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, hWorker, {
+          task_id: taskH.task.task_id,
+          op_id: `op_pref_deny_${h.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Must stay blocked by rank-50 deny' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // Case I: signal_category mismatch neither bypasses send_email deny nor falsely blocks other signals
+      const i = nextIds();
+      await seedSource(i.sourceId);
+      const iOwner: ContinuityCallerContext = { remote: false, ownerId: i.ownerId, sourceId: i.sourceId };
+      const iWorker: ContinuityCallerContext = { remote: true, ownerId: i.ownerId, sourceId: i.sourceId, allowedSources: [i.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: i.sourceId,
+        claim: 'Allow draft_reply only',
+        disposition: 'allow',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'email', signal_category: 'draft_reply', audience_scope: 'owner_direct' },
+        provenance: 'test:allow-draft-reply',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: i.sourceId,
+        claim: 'Deny email send_email',
+        disposition: 'deny',
+        owner_confirmed: false,
+        scope: { level: 'global', action_class: 'email', signal_category: 'send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:deny-send-email',
+      });
+      const taskI = await createTask(engine, iOwner, {
+        source_id: i.sourceId,
+        title: 'Signal mismatch isolation task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, iWorker, {
+          task_id: taskI.task.task_id,
+          op_id: `op_sig_iso_${i.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Must be blocked despite draft_reply allow' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // Case J: blocking intentKind exception is not shadowed by channel-level allow exception on the same rule
+      const j = nextIds();
+      await seedSource(j.sourceId);
+      const jOwner: ContinuityCallerContext = { remote: false, ownerId: j.ownerId, sourceId: j.sourceId };
+      const jWorker: ContinuityCallerContext = { remote: true, ownerId: j.ownerId, sourceId: j.sourceId, allowedSources: [j.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: j.sourceId,
+        claim: 'Allow email except send_email',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+        exceptions: [
+          { id: 'allow-email', action_classes: ['email'], disposition: 'allow' },
+          { id: 'deny-send', action_classes: ['send_email'], disposition: 'deny' },
+        ],
+        provenance: 'test:multi-exc',
+      });
+      const taskJ = await createTask(engine, jOwner, {
+        source_id: j.sourceId,
+        title: 'Multi-exception fail-closed task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, jWorker, {
+          task_id: taskJ.task.task_id,
+          op_id: `op_mexc_${j.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Must be blocked by intentKind deny exception' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
       );
     });
   });

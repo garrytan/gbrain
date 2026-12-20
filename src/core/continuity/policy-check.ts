@@ -168,23 +168,51 @@ export interface LivePolicyEvaluation {
   activeRuleCount: number;
 }
 
-function ruleMatchesAction(
-  actionClass: string | null | undefined,
+function ruleMatchesScope(
+  scope: { action_class?: string | null; signal_category?: string | null; applies_to_signals?: readonly string[] | null } | null | undefined,
   channel: string | undefined,
   intentKind: string | undefined,
 ): boolean {
-  if (!actionClass || !actionClass.trim()) return true;
-  if (!channel || !intentKind) return false;
-  const rawAc = actionClass.trim().toLowerCase();
-  if (rawAc === '*') return true;
-  const normAc = normalizeScopeIdentifier(actionClass);
-  const normChannel = normalizeScopeIdentifier(channel);
-  const normIntent = normalizeScopeIdentifier(intentKind);
-  const normCombined = normalizeScopeIdentifier(`${channel}.${intentKind}`);
-  return (normAc !== null && (normAc === normChannel || normAc === normIntent || normAc === normCombined))
-    || rawAc === channel.trim().toLowerCase()
-    || rawAc === intentKind.trim().toLowerCase()
-    || rawAc === `${channel}.${intentKind}`.toLowerCase();
+  const actionClass = scope?.action_class;
+  if (actionClass && actionClass.trim()) {
+    if (!channel || !intentKind) return false;
+    const rawAc = actionClass.trim().toLowerCase();
+    if (rawAc !== '*') {
+      const normAc = normalizeScopeIdentifier(actionClass);
+      const normChannel = normalizeScopeIdentifier(channel);
+      const normIntent = normalizeScopeIdentifier(intentKind);
+      const normCombined = normalizeScopeIdentifier(`${channel}.${intentKind}`);
+      const acMatched =
+        (normAc !== null && (normAc === normChannel || normAc === normIntent || normAc === normCombined)) ||
+        rawAc === channel.trim().toLowerCase() ||
+        rawAc === intentKind.trim().toLowerCase() ||
+        rawAc === `${channel}.${intentKind}`.toLowerCase();
+      if (!acMatched) return false;
+    }
+  }
+  const signalCategory = scope?.signal_category;
+  if (signalCategory && signalCategory.trim() && signalCategory.trim() !== '*') {
+    if (!intentKind) return false;
+    const normSig = normalizeScopeIdentifier(signalCategory);
+    const normIntent = normalizeScopeIdentifier(intentKind);
+    if (normSig !== normIntent && signalCategory.trim().toLowerCase() !== intentKind.trim().toLowerCase()) {
+      return false;
+    }
+  }
+  const signals = scope?.applies_to_signals;
+  if (signals && signals.length > 0) {
+    if (!intentKind) return false;
+    const normIntent = normalizeScopeIdentifier(intentKind);
+    const rawIntent = intentKind.trim().toLowerCase();
+    const matched = signals.some((s) => {
+      const t = s.trim().toLowerCase();
+      if (t === '*') return true;
+      const ns = normalizeScopeIdentifier(s);
+      return (ns !== null && ns === normIntent) || t === rawIntent;
+    });
+    if (!matched) return false;
+  }
+  return true;
 }
 
 export async function evaluateContinuityPolicyInTx(
@@ -295,33 +323,55 @@ export async function evaluateContinuityPolicyInTx(
     for (const rule of rawCandidates) {
       if (!rule) continue;
       const existing = dedupedById.get(rule.id);
-      if (!existing || (!existing.matched_exception && Boolean(rule.matched_exception))) {
+      if (!existing) {
         dedupedById.set(rule.id, rule);
+        continue;
+      }
+      const existingHasExc = Boolean(existing.matched_exception);
+      const nextHasExc = Boolean(rule.matched_exception);
+      if (!existingHasExc && nextHasExc) {
+        dedupedById.set(rule.id, rule);
+      } else if (existingHasExc && nextHasExc) {
+        const existingDisp = (existing.effective_disposition || existing.disposition || '').trim().toLowerCase();
+        const nextDisp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
+        if (!BLOCKING_RULE_DISPOSITIONS.has(existingDisp) && BLOCKING_RULE_DISPOSITIONS.has(nextDisp)) {
+          dedupedById.set(rule.id, rule);
+        }
       }
     }
     const applicableOwnerRules = [...dedupedById.values()].filter(
       (rule) =>
         rule.authority.is_owner_authority &&
-        (Boolean(rule.matched_exception) || ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)),
+        (Boolean(rule.matched_exception) || ruleMatchesScope(rule.scope, input.channel, input.intentKind)),
     );
-    const maxApplicableRank = applicableOwnerRules.reduce(
-      (max, r) => Math.max(max, r.authority.rank),
-      Number.NEGATIVE_INFINITY,
-    );
-    const topOwnerRules = applicableOwnerRules.filter((r) => r.authority.rank === maxApplicableRank);
-    for (const rule of topOwnerRules) {
+    let maxBlockingRank = Number.NEGATIVE_INFINITY;
+    let topBlockingRule: (typeof applicableOwnerRules)[number] | null = null;
+    let topBlockingDisp = '';
+    let maxAllowRank = Number.NEGATIVE_INFINITY;
+    for (const rule of applicableOwnerRules) {
       const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
       if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
-        const ruleRef = input.remote ? 'standing_owner_rule' : rule.id;
-        throw new ContinuityError(
-          'WRONG_AUDIENCE_BLOCKED',
-          `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${disp}) (CF-5).`,
-          errCtx,
-        );
+        if (rule.authority.rank > maxBlockingRank) {
+          maxBlockingRank = rule.authority.rank;
+          topBlockingRule = rule;
+          topBlockingDisp = disp;
+        }
+      } else if (disp === 'allow') {
+        if (rule.authority.rank > maxAllowRank) {
+          maxAllowRank = rule.authority.rank;
+        }
       }
-      if (Boolean(rule.matched_exception) || disp === 'allow') {
-        explicitlyAllowedByTopOwnerRule = true;
-      }
+    }
+    if (topBlockingRule && maxBlockingRank >= maxAllowRank) {
+      const ruleRef = input.remote ? 'standing_owner_rule' : topBlockingRule.id;
+      throw new ContinuityError(
+        'WRONG_AUDIENCE_BLOCKED',
+        `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${topBlockingDisp}) (CF-5).`,
+        errCtx,
+      );
+    }
+    if (maxAllowRank > Number.NEGATIVE_INFINITY && maxAllowRank > maxBlockingRank) {
+      explicitlyAllowedByTopOwnerRule = true;
     }
   }
 
