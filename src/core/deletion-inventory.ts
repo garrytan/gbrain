@@ -156,7 +156,7 @@ const ROWS: readonly Row[] = [
   ['page_body_staging_texts', 'swept', 'body_stagings', 'source_id sha256'],
   ['page_derivation_spend', 'out_of_scope', 'no_memory_text', 'family'],
   ['page_embedding_budget', 'out_of_scope', 'no_memory_text', 'state reason embedding_signature'],
-  ['page_extraction_state', 'out_of_scope', 'no_memory_text', 'pipeline watermark_sha256 input_truncated'],
+  ['page_extraction_state', 'out_of_scope', 'no_memory_text', 'pipeline watermark_sha256 input_truncated covered_revision covered_extractable_hash policy_hash lineage_hash outcome last_attempted_revision last_error_code write_policy in_flight_owner in_flight_idempotency_key provider_batch_ref'],
   ['page_facts_reconcile', 'out_of_scope', 'no_memory_text', 'outcome'],
   ['page_label_guards', 'out_of_scope', 'no_memory_text', 'tier'],
   ['page_mention_state', 'out_of_scope', 'no_memory_text', 'source_id'],
