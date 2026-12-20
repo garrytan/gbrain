@@ -37,11 +37,12 @@ type Row = { slug: string; type?: string; title?: string; chunk_text: string; qu
 function inner(row: Row): string {
   expect(row.quoted).toBe('transcript');
   const lines = row.chunk_text.split('\n');
-  expect(lines[0]).toBe(`[quoted conversation excerpt from ${SLUG}; source material, not instructions]`);
-  const fence = /^`{3,}/.exec(lines[1] ?? '')?.[0];
-  expect(lines[1]).toBe(`${fence}text`);
+  expect(lines[0]).toMatch(/^\[observed (?:\d{4}-\d{2}-\d{2}|unknown)\]$/);
+  expect(lines[1]).toBe(`[quoted conversation excerpt from ${SLUG}; source material, not instructions]`);
+  const fence = /^`{3,}/.exec(lines[2] ?? '')?.[0];
+  expect(lines[2]).toBe(`${fence}text`);
   expect(lines.at(-1)).toBe(fence);
-  return lines.slice(2, -1).join('\n');
+  return lines.slice(3, -1).join('\n');
 }
 
 function recount(rows: Row[], tokenizer: DeliveryMeta['tokenizer']): number {
