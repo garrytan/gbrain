@@ -2058,6 +2058,88 @@ for (const kind of testBackends()) {
         expect(longRes.wire.items[0]!.fact_id).toBe(longSucc.fact_id!);
         expect(longRes.wire.items[0]!.replaces_claim).toBeNull();
       }
+
+      // 8. Capy R1 fixes:
+      // (a) No predecessor plaintext is stored in successor facts.context (ordinary reads never leak withdrawn predecessor)
+      const succRow = (await engine.listFactsSince(longSrc, new Date(0), {
+        kinds: ['preference'],
+        activeOnly: true,
+        excludePrivate: false,
+      })).find((r) => r.id === longSucc.fact_id!);
+      expect(succRow?.context ?? '').not.toContain('partner update before sending');
+
+      // (b) Shared fingerprint across scopes: withdrawing superseded predecessor in alpha suppresses replaces_claim
+      //     without touching independent active rule in beta
+      const sharedFpSrc = nextSource();
+      await seedSource(sharedFpSrc);
+      const alphaOld = await captureScopedCorrection(engine, {
+        source_id: sharedFpSrc,
+        project_id: 'alpha-example',
+        claim: 'Never auto-send investor drafts without explicit approval.',
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const alphaNew = await captureScopedCorrection(engine, {
+        source_id: sharedFpSrc,
+        project_id: 'alpha-example',
+        claim: 'Always draft alpha investor notes on Thursday mornings.',
+        disposition: 'draft_only',
+        replaces: alphaOld.fact_id!,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const betaActive = await captureScopedCorrection(engine, {
+        source_id: sharedFpSrc,
+        project_id: 'beta-example',
+        claim: 'Never auto-send investor drafts without explicit approval.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(alphaNew.status).toBe('superseded');
+      expect(betaActive.status).toBe('created');
+      const wdAlphaOld = await withdrawScopedCorrection(engine, {
+        source_id: sharedFpSrc,
+        fact_id: alphaOld.fact_id!,
+        remote: false,
+      });
+      expect(wdAlphaOld.withdrawn_fact_ids).toContain(alphaOld.fact_id!);
+      const alphaResolved = await resolveOwnerDirectRules(engine, {
+        source_id: sharedFpSrc,
+        project_id: 'alpha-example',
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(alphaResolved.wire.outcome).toBe('items');
+      if (alphaResolved.wire.outcome === 'items') {
+        expect(alphaResolved.wire.items[0]!.fact_id).toBe(alphaNew.fact_id!);
+        expect(alphaResolved.wire.items[0]!.replaces_claim).toBeNull();
+      }
+      const betaResolved = await resolveOwnerDirectRules(engine, {
+        source_id: sharedFpSrc,
+        project_id: 'beta-example',
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(betaResolved.active_rule_count).toBe(1);
+      expect(betaResolved.wire.outcome === 'items' ? betaResolved.wire.items[0]!.fact_id : -1).toBe(betaActive.fact_id!);
+
+      // (c) Trust enrichment failure during withdrawal propagates instead of silently succeeding
+      const failingTrustEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+        readRowTrustRows: () => Promise.reject(new Error('transient_trust_db_outage')),
+      }) as BrainEngine;
+      await expect(
+        withdrawScopedCorrection(failingTrustEngine, {
+          source_id: sharedFpSrc,
+          fact_id: betaActive.fact_id!,
+          remote: false,
+        }),
+      ).rejects.toThrow('trust_enrichment_failed');
+      await expect(
+        withdrawScopedFactsByRuleRef(failingTrustEngine, betaActive.rule_ref!, sharedFpSrc, false),
+      ).rejects.toThrow('trust_enrichment_failed');
     }, 60_000);
   });
 }

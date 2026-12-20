@@ -30,6 +30,7 @@ import { recordFactWithdrawal } from './withdrawal.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 
 export const MAX_INJECTED_RULES = 12;
+const SCOPED_WITHDRAWN_IDS_CONFIG_KEY = 'facts.scoped_withdrawn_ids';
 const SCAN_PAGE_SIZE = 100;
 const MAX_SCAN_PAGES = 100;
 const WITHDRAW_BATCH_SIZE = 8;
@@ -708,9 +709,6 @@ async function executeCaptureLocked(
   };
 
   try {
-    const safeReplacesClaim = targetRow
-      ? redactFindings(normalizeForGate(targetRow.fact), { highEntropy: true }).text
-      : undefined;
     const saved = await saveScopedCorrection(engine, {
       source_id: sourceId,
       claim: normalizedInput.claim,
@@ -725,7 +723,6 @@ async function executeCaptureLocked(
       attributed_to: 'user',
       replaces: targetRow ? targetRow.id : undefined,
       rule_ref: ruleRef,
-      ...(safeReplacesClaim ? { replaces_claim: safeReplacesClaim } : {}),
     });
     return {
       status: targetRow ? 'superseded' : 'created',
@@ -897,6 +894,52 @@ async function scanActiveFactsAllKinds(engine: BrainEngine, sourceId: string): P
   }
 }
 
+async function readScopedWithdrawnIds(
+  engine: BrainEngine,
+  sourceId: string,
+): Promise<{ ids: Set<number>; failed: boolean }> {
+  try {
+    const raw = await engine.getConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY);
+    if (!raw) return { ids: new Set<number>(), failed: false };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const list = parsed && typeof parsed === 'object' ? parsed[sourceId] : undefined;
+    const ids = new Set<number>();
+    if (Array.isArray(list)) {
+      for (const v of list) {
+        if (typeof v === 'number' && Number.isInteger(v) && v > 0) ids.add(v);
+      }
+    }
+    return { ids, failed: false };
+  } catch (err) { // silent-read-ok: fail closed on scoped-withdrawn-id config lookup error while propagating capability refusals
+    rethrowCapabilityRefusal(err);
+    return { ids: new Set<number>(), failed: true };
+  }
+}
+
+async function recordScopedWithdrawnIdUnlocked(
+  engine: BrainEngine,
+  sourceId: string,
+  factId: number,
+): Promise<boolean> {
+  const raw = await engine.getConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY);
+  let map: Record<string, number[]> = {};
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        map = parsed as Record<string, number[]>;
+      }
+    } catch {
+      map = {};
+    }
+  }
+  const existing = Array.isArray(map[sourceId]) ? map[sourceId]! : [];
+  if (existing.includes(factId)) return false;
+  map[sourceId] = [...existing, factId];
+  await engine.setConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY, JSON.stringify(map));
+  return true;
+}
+
 async function withdrawSingleScopedRowUnlocked(
   engine: BrainEngine,
   sourceId: string,
@@ -914,9 +957,9 @@ async function withdrawSingleScopedRowUnlocked(
       claimFingerprintKey(other.fact) === rowFp,
   );
   if (hasOtherActiveSameClaim) {
-    if (row.expired_at) return false;
-    const expired = await engine.expireFactsByIds(sourceId, [row.id]);
-    return expired.length > 0;
+    const expired = row.expired_at ? [] : await engine.expireFactsByIds(sourceId, [row.id]);
+    const marked = await recordScopedWithdrawnIdUnlocked(engine, sourceId, row.id);
+    return expired.length > 0 || marked;
   }
   const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
   return res.withdrawn;
@@ -979,10 +1022,12 @@ export async function withdrawScopedCorrection(
 
     if (rowsToWithdraw.length > 0) {
       const { trusted: trustedWithdrawRows, enrichmentFailed } = await filterTrustedOwnerRows(engine, rowsToWithdraw);
-      const effectiveRows = enrichmentFailed ? [] : trustedWithdrawRows;
-      const effectiveIds = new Set(effectiveRows.map((r) => r.id));
-      const allActiveAnyKind = effectiveRows.length > 0 ? await scanActiveFactsAllKinds(engine, sourceId) : [];
-      for (const row of effectiveRows) {
+      if (enrichmentFailed) {
+        throw new Error('trust_enrichment_failed: unable to verify row trust before withdrawing scoped rules.');
+      }
+      const effectiveIds = new Set(trustedWithdrawRows.map((r) => r.id));
+      const allActiveAnyKind = trustedWithdrawRows.length > 0 ? await scanActiveFactsAllKinds(engine, sourceId) : [];
+      for (const row of trustedWithdrawRows) {
         const withdrew = await withdrawSingleScopedRowUnlocked(engine, sourceId, row, allActiveAnyKind, effectiveIds);
         if (withdrew && !withdrawnIds.includes(row.id)) {
           withdrawnIds.push(row.id);
@@ -1050,7 +1095,10 @@ async function withdrawScopedFactsByRuleRefUnlocked(
   }
   if (matching.length === 0) return [];
   const { trusted: trustedMatching, enrichmentFailed } = await filterTrustedOwnerRows(engine, matching);
-  if (enrichmentFailed || trustedMatching.length === 0) return [];
+  if (enrichmentFailed) {
+    throw new Error('trust_enrichment_failed: unable to verify row trust before withdrawing scoped rules.');
+  }
+  if (trustedMatching.length === 0) return [];
   const trustedBatchIds = new Set(trustedMatching.map((r) => r.id));
   const allActiveAnyKind = await scanActiveFactsAllKinds(engine, sourceId);
   const withdrawnIds: number[] = [];
@@ -1146,7 +1194,7 @@ export async function resolveOwnerDirectRules(
   let rawRows: FactRow[];
   let scanTruncated: boolean;
   try {
-    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: input.now === undefined });
+    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false });
     rawRows = scan.rows;
     scanTruncated = scan.truncated;
   } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
@@ -1157,9 +1205,17 @@ export async function resolveOwnerDirectRules(
       active_rule_count: 0,
     };
   }
+  const { ids: scopedWithdrawnIds, failed: scopedWithdrawnFailed } = await readScopedWithdrawnIds(engine, sourceId);
+  if (scopedWithdrawnFailed) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'withdrawal_check_failed',
+      active_rule_count: 0,
+    };
+  }
 
   const candidateRows = rawRows.filter((r) => {
-    if (r.expired_at) return false;
+    if (r.expired_at || scopedWithdrawnIds.has(r.id)) return false;
     if (r.valid_from && r.valid_from.getTime() > nowMs) return false;
     if (r.valid_until && r.valid_until.getTime() <= nowMs) return false;
     const parsed = parseRuleContext(r.context);
@@ -1214,40 +1270,24 @@ export async function resolveOwnerDirectRules(
   });
   const rulesTruncated = activeRows.length > MAX_INJECTED_RULES;
   const bounded = activeRows.slice(0, MAX_INJECTED_RULES);
-  const needsPredecessorLookup = bounded.some((r) => Boolean(parseRuleContext(r.context)?.replaces_claim));
-  let predBySuccessor = new Map<number, FactRow>();
-  let predecessorLookupFailed = false;
-  if (needsPredecessorLookup) {
-    try {
-      const histRows = input.now === undefined
-        ? (await scanPreferenceFacts(engine, sourceId, { activeOnly: false })).rows
-        : rawRows;
-      for (const hr of histRows) {
-        if (hr.superseded_by != null && !predBySuccessor.has(hr.superseded_by)) {
-          predBySuccessor.set(hr.superseded_by, hr);
-        }
-      }
-    } catch (err) { // silent-read-ok: fail closed by suppressing replaces_claim when predecessor history lookup errors
-      rethrowCapabilityRefusal(err);
-      predecessorLookupFailed = true;
+  const predBySuccessor = new Map<number, FactRow>();
+  for (const hr of rawRows) {
+    if (hr.superseded_by != null && !predBySuccessor.has(hr.superseded_by)) {
+      predBySuccessor.set(hr.superseded_by, hr);
     }
   }
-  const replacesWithdrawnFlags = await Promise.all(
+  const resolvedReplacesClaims = await Promise.all(
     bounded.map(async (r) => {
-      const parsed = parseRuleContext(r.context);
-      if (!parsed?.replaces_claim) return false;
-      if (predecessorLookupFailed) return true;
       const predRow = predBySuccessor.get(r.id);
-      if (!predRow) return true;
+      if (!predRow) return null;
+      if (scopedWithdrawnIds.has(predRow.id)) return null;
       try {
-        const [predWd, claimWd] = await Promise.all([
-          engine.isFactWithdrawn(sourceId, predRow.visibility, predRow.fact, predRow.entity_slug ?? null, null),
-          engine.isFactWithdrawn(sourceId, r.visibility, parsed.replaces_claim, r.entity_slug ?? null, null),
-        ]);
-        return predWd || claimWd;
+        const predWd = await engine.isFactWithdrawn(sourceId, predRow.visibility, predRow.fact, predRow.entity_slug ?? null, null);
+        if (predWd) return null;
+        return sanitizeRuleText(predRow.fact);
       } catch (err) { // silent-read-ok: fail closed by suppressing replaces_claim if withdrawal check errors
         rethrowCapabilityRefusal(err);
-        return true;
+        return null;
       }
     }),
   );
@@ -1255,7 +1295,7 @@ export async function resolveOwnerDirectRules(
     const parsed = parseRuleContext(r.context)!;
     const validFrom = r.valid_from ? r.valid_from.toISOString() : r.created_at.toISOString();
     const safeClaim = sanitizeRuleText(r.fact);
-    const safeRep = parsed.replaces_claim && !replacesWithdrawnFlags[idx] ? sanitizeRuleText(parsed.replaces_claim) : null;
+    const safeRep = resolvedReplacesClaims[idx] ?? null;
     const safeRawProv = sanitizeRuleText(r.source || 'owner');
     const safeDisplay = sanitizeRuleText(formatCitationDisplay(validFrom, safeRawProv, r.id, safeClaim));
     const safeDisposition = sanitizeRuleText(parsed.disposition);
