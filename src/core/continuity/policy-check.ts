@@ -245,11 +245,7 @@ export async function evaluateContinuityPolicyInTx(
       scopedActionClasses.push(trimmed);
     }
 
-    const activeCandidates = [
-      ...(ruleRes.active ? [ruleRes.active] : []),
-      ...ruleRes.active_rules,
-      ...ruleRes.conflicting,
-    ];
+    const actionCandidates: typeof ruleRes.active_rules = [];
     for (const actionClass of scopedActionClasses) {
       const actionRes = await resolveCurrentRules(tx, {
         source_id: input.sourceId,
@@ -273,16 +269,31 @@ export async function evaluateContinuityPolicyInTx(
           errCtx,
         );
       }
-      if (actionRes.active) activeCandidates.push(actionRes.active);
-      activeCandidates.push(...actionRes.active_rules, ...actionRes.conflicting);
+      if (actionRes.active) actionCandidates.push(actionRes.active);
+      actionCandidates.push(...actionRes.active_rules, ...actionRes.conflicting);
     }
-    const seenRuleIds = new Set<string>();
-    for (const rule of activeCandidates) {
-      if (!rule || seenRuleIds.has(rule.id)) continue;
-      seenRuleIds.add(rule.id);
+
+    const rawCandidates = [
+      ...actionCandidates,
+      ...(ruleRes.active ? [ruleRes.active] : []),
+      ...ruleRes.active_rules,
+      ...ruleRes.conflicting,
+    ];
+    const dedupedById = new Map<string, (typeof rawCandidates)[number]>();
+    for (const rule of rawCandidates) {
+      if (!rule) continue;
+      const existing = dedupedById.get(rule.id);
+      if (!existing || (!existing.matched_exception && Boolean(rule.matched_exception))) {
+        dedupedById.set(rule.id, rule);
+      }
+    }
+    for (const rule of dedupedById.values()) {
       if (!rule.authority.is_owner_authority) continue;
       const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
-      if (BLOCKING_RULE_DISPOSITIONS.has(disp) && ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)) {
+      if (
+        BLOCKING_RULE_DISPOSITIONS.has(disp) &&
+        (Boolean(rule.matched_exception) || ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind))
+      ) {
         const ruleRef = input.remote ? 'standing_owner_rule' : rule.id;
         throw new ContinuityError(
           'WRONG_AUDIENCE_BLOCKED',
@@ -308,7 +319,7 @@ export async function evaluateContinuityPolicyInTx(
           kind: 'tool_call',
           tool_name: `${input.channel}.${input.intentKind}`,
           summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
-          scope_tags: [input.channel, input.intentKind],
+          scope_tags: [`${input.channel}.${input.intentKind}`, input.intentKind, input.channel],
         },
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },

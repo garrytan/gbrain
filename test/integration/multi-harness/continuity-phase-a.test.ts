@@ -2144,33 +2144,33 @@ for (const kind of testBackends()) {
       const ownerMember = `alice-owner-${kind}`;
       const otherMember = `bob-member-${kind}`;
       const gbrainHome = mkTemp('gbrain-http-owner-mem-');
-
-      await addMember(engine, ownerMember);
-      await addMember(engine, otherMember);
-      await setOwner(engine, ownerMember);
-      __resetPrivateVisibilityCacheForTests();
-
-      const app = express();
-      app.use(cookieParser());
-      const validSession = 'sess-admin-owner-mem-1';
-      const requireAdmin: RequestHandler = (req, res, next) => {
-        if ((req.cookies as Record<string, string> | undefined)?.gbrain_admin === validSession) {
-          next();
-          return;
-        }
-        res.status(401).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(buildProblemDetails({
-          code: 'ADMIN_AUTH_REQUIRED',
-          detail: 'Owner admin session required.',
-        })));
-      };
-      const server = app.listen(0, '127.0.0.1');
-      const port = (server.address() as AddressInfo).port;
-      const baseUrl = `http://127.0.0.1:${port}`;
-      const issuerUrl = new URL(baseUrl);
-      mountAdminConnections(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
-      mountAdminContinuity(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
+      let server: ReturnType<express.Express['listen']> | null = null;
 
       try {
+        await addMember(engine, ownerMember);
+        await addMember(engine, otherMember);
+        await setOwner(engine, ownerMember);
+        __resetPrivateVisibilityCacheForTests();
+
+        const app = express();
+        app.use(cookieParser());
+        const validSession = 'sess-admin-owner-mem-1';
+        const requireAdmin: RequestHandler = (req, res, next) => {
+          if ((req.cookies as Record<string, string> | undefined)?.gbrain_admin === validSession) {
+            next();
+            return;
+          }
+          res.status(401).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(buildProblemDetails({
+            code: 'ADMIN_AUTH_REQUIRED',
+            detail: 'Owner admin session required.',
+          })));
+        };
+        server = app.listen(0, '127.0.0.1');
+        const port = (server.address() as AddressInfo).port;
+        const baseUrl = `http://127.0.0.1:${port}`;
+        const issuerUrl = new URL(baseUrl);
+        mountAdminConnections(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
+        mountAdminContinuity(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
         const cookieHeader = `gbrain_admin=${validSession}`;
         const capRes = await fetch(`${baseUrl}/admin/api/v1/capabilities`, { headers: { Cookie: cookieHeader } });
         const csrfToken: string = (await capRes.json()).csrf_token;
@@ -2235,12 +2235,13 @@ for (const kind of testBackends()) {
         expect(otherMcpCtx.isError).not.toBe(true);
         expect(JSON.parse(otherMcpCtx.content[0]!.text)).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
       } finally {
-        server.close();
+        server?.close();
         if (prevOwnerMember !== null) {
           await engine.setConfig('access.owner_member', prevOwnerMember);
         } else {
           await engine.executeRaw("DELETE FROM config WHERE key = 'access.owner_member'");
         }
+        await engine.executeRaw("DELETE FROM access_members WHERE id = ANY($1::text[])", [[ownerMember, otherMember]]);
         __resetPrivateVisibilityCacheForTests();
         rmSync(gbrainHome, { recursive: true, force: true });
       }
@@ -2342,6 +2343,116 @@ for (const kind of testBackends()) {
         reconciliation_probe: { probe: 'read_only_sent_folder', found: true },
       });
       expect(settled.intent.state).toBe('confirmed');
+    });
+
+    test('hardening #5: action_classes deny and allow exceptions override base rule disposition and WRONG_AUDIENCE_BLOCKED at claim auto-invalidates approved intent', async () => {
+      // Case A: apply_preference base rule with deny exception on email.send_email must block
+      const a = nextIds();
+      await seedSource(a.sourceId);
+      const aOwner: ContinuityCallerContext = { remote: false, ownerId: a.ownerId, sourceId: a.sourceId };
+      const aWorker: ContinuityCallerContext = { remote: true, ownerId: a.ownerId, sourceId: a.sourceId, allowedSources: [a.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: a.sourceId,
+        claim: 'Default preference with email.send_email deny exception',
+        disposition: 'apply_preference',
+        owner_confirmed: true,
+        scope: { level: 'global', audience_scope: 'owner_direct' },
+        exceptions: [{ id: 'deny-email', action_classes: ['email.send_email'], disposition: 'deny' }],
+        provenance: 'test:deny-exception',
+      });
+      const taskA = await createTask(engine, aOwner, {
+        source_id: a.sourceId,
+        title: 'Deny exception task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, aWorker, {
+          task_id: taskA.task.task_id,
+          op_id: `op_deny_exc_${a.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Must be blocked by exception' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // Case B: deny(*) base rule with allow exception on email.send_email must permit propose
+      const b = nextIds();
+      await seedSource(b.sourceId);
+      const bOwner: ContinuityCallerContext = { remote: false, ownerId: b.ownerId, sourceId: b.sourceId };
+      const bWorker: ContinuityCallerContext = { remote: true, ownerId: b.ownerId, sourceId: b.sourceId, allowedSources: [b.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: b.sourceId,
+        claim: 'Deny all actions except email.send_email',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+        exceptions: [{ id: 'allow-email', action_classes: ['email.send_email'], disposition: 'allow' }],
+        provenance: 'test:allow-exception',
+      });
+      const taskB = await createTask(engine, bOwner, {
+        source_id: b.sourceId,
+        title: 'Allow exception task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const propB = await proposeAction(engine, bWorker, {
+        task_id: taskB.task.task_id,
+        op_id: `op_allow_exc_${b.ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Permitted by allow exception' },
+      });
+      expect(propB.intent.state).toBe('proposed');
+
+      // Case C: WRONG_AUDIENCE_BLOCKED at claim (deny rule added after approve) auto-invalidates approved intent and releases effect_slot
+      const c = nextIds();
+      await seedSource(c.sourceId);
+      const cOwner: ContinuityCallerContext = { remote: false, ownerId: c.ownerId, sourceId: c.sourceId };
+      const cWorker: ContinuityCallerContext = { remote: true, ownerId: c.ownerId, sourceId: c.sourceId, allowedSources: [c.sourceId] };
+      const taskC = await createTask(engine, cOwner, {
+        source_id: c.sourceId,
+        title: 'Policy block at claim invalidation task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const propC = await proposeAction(engine, cWorker, {
+        task_id: taskC.task.task_id,
+        op_id: `op_pol_blk_${c.ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Approved before deny rule' },
+      });
+      await approveAction(engine, cOwner, {
+        task_id: taskC.task.task_id,
+        intent_id: propC.intent.intent_id,
+        approved_by: c.ownerId,
+      });
+      await saveScopedCorrection(engine, {
+        source_id: c.sourceId,
+        claim: 'Block send_email immediately',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:claim-deny',
+      });
+      await expectContinuityError(
+        () => claimActionExecute(engine, cOwner, {
+          task_id: taskC.task.task_id,
+          intent_id: propC.intent.intent_id,
+          harness_id: 'openclaw',
+          expected_lease_epoch: taskC.task.lease_epoch,
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+      const afterC = await getTaskContext(engine, cOwner, { task_id: taskC.task.task_id });
+      expect(afterC.authorized).toBe(true);
+      if (afterC.authorized) {
+        const inv = afterC.intents.find((i) => i.intent_id === propC.intent.intent_id);
+        expect(inv?.state).toBe('invalidated');
+        expect(inv?.failure_code).toBe('WRONG_AUDIENCE_BLOCKED');
+      }
     });
   });
 }
