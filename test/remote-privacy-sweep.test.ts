@@ -193,6 +193,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   policy_check: { verb: 'send' },
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
+  task_context: { task_id: '00000000-0000-0000-0000-000000000000' },
+  action_propose: { task_id: '00000000-0000-0000-0000-000000000000', op_id: 'sweep-intent-1', intent_kind: 'calendar.event.create', channel: 'calendar', audience: ['a@example.com'], payload: { title: 'sweep' } },
   get_action: { action_id: 'actions/2026/01/01kdz00000aaaaaaaaaaaaaaaa' },
   episode_query: { source_id: 'default', project: 'demo', view: 'timeline' },
   volunteer_context: { window: 'Recent discussion about WORLDSWEEP topics and pages.' },
@@ -332,6 +334,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   ledger_entries: 'ok',
   log_action: 'ok',
   policy_reserve: 'ok',
+  task_context: 'ok',
+  action_propose: 'error', // continuity_task_not_found: sweep passes a synthetic non-existent task_id
   sources_list: 'ok',
   sources_status: 'ok',
   sources_resolve_path: 'error',

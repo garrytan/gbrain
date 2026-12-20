@@ -167,6 +167,7 @@ export const NO_PAGE_TARGET: Record<string, string> = {
   household_replace: 'local only; rewrites type household records, and a segmented one refuses page_body_segmented (assertInlineBody)',
   log_action: 'writes and moves type agent_action records by their frontmatter alone; an evidence page is checked by existence and frontmatter, never its body',
   policy_reserve: 'holds a spend as a type agent_action record by its frontmatter alone; a segmented policy page reads as an empty policy (readPolicyPage)',
+  action_propose: 'proposes a continuity_action_intents row against continuity task and policy state; never loads a Page object',
   learned_keep: 'learning ledger rows', learned_undo: 'learning ledger rows; a filled-in page is put back through revert_version, which refuses every segmented page',
   questions_pin: 'pinned questions', questions_refresh: 'pinned questions', questions_unpin: 'pinned questions',
   storage_register: 'storage cards on the storage shelf, keyed by card id; a card (details capped at 64 KiB) is never segmented',

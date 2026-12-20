@@ -150,6 +150,7 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     correct: { rule: 'Never abbreviate Acme example.', scope: 'me' },
     policy_reserve: { verb: 'send', amount: 1, currency: 'USD', summary: 'test' },
     log_action: { verb: 'send', summary: 'test' },
+    action_propose: { task_id: 'tsk_dry_run_probe', op_id: 'op_dry_run_probe', channel: 'email', intent_kind: 'send_email', audience: ['internal-review@acme-example.com'], payload: { subject: 'Probe', body: 'Dry run' } },
     submit_job: { name: 'sync' },
     cancel_job: { id: 1 },
     retry_job: { id: 1 },

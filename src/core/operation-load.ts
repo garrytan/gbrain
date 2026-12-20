@@ -75,6 +75,8 @@ const OP_AREAS: Record<string, string> = {
   // ontology
   ontology_get: 'ontology', ontology_propose: 'ontology',
   ontology_dimensions: 'ontology', ontology_conflicts: 'ontology',
+  // continuity (proposal-only worker MCP)
+  task_context: 'continuity', action_propose: 'continuity',
   // admin + operations
   get_stats: 'admin', get_health: 'admin', run_doctor: 'admin', get_brain_health: 'admin', mute_notice: 'admin',
   get_status_snapshot: 'admin', run_onboard: 'admin', run_skillopt: 'admin',

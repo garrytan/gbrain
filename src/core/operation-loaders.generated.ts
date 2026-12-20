@@ -16,6 +16,7 @@ const load_chunks = () => import('./ops/chunks.ts') as Promise<Record<string, un
 const load_claims = () => import('./ops/claims.ts') as Promise<Record<string, unknown>>;
 const load_code_intel = () => import('./ops/code-intel.ts') as Promise<Record<string, unknown>>;
 const load_connectors = () => import('./ops/connectors.ts') as Promise<Record<string, unknown>>;
+const load_continuity = () => import('./ops/continuity.ts') as Promise<Record<string, unknown>>;
 const load_correct = () => import('./ops/correct.ts') as Promise<Record<string, unknown>>;
 const load_embedding_migration = () => import('./ops/embedding-migration.ts') as Promise<Record<string, unknown>>;
 const load_entity_identity = () => import('./ops/entity-identity.ts') as Promise<Record<string, unknown>>;
@@ -308,4 +309,6 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "onboarding_off": [load_onboarding, "onboardingOperations"],
   "propose_jobs": [load_propose, "proposeOperations"],
   "propose_decide": [load_propose, "proposeOperations"],
+  "task_context": [load_continuity, "continuityOperations"],
+  "action_propose": [load_continuity, "continuityOperations"],
 };

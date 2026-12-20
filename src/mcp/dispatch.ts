@@ -6,7 +6,7 @@
  * + missing-context bugs; this module exists to prevent that recurring.
  */
 
-import { remoteAccessRefusal } from './engine-access-refusal.ts';
+import { remoteAccessRefusal } from './engine-access-refusal.ts'; import { continuityWorkerRefusal } from './continuity-guard.ts';
 import { savedFactsNoticeBlock, wholeItemsWithin, type SavedFactNotice } from './saved-facts-notice.ts';
 import { writeReceiptCapacityNotices } from '../core/persistence/capacity-snapshot.ts';
 import { fileSharedCapacityCache } from '../cli/capacity-shared-cache.ts';
@@ -1243,9 +1243,9 @@ async function dispatchResolvedCall(
     });
   };
 
-  // [c2] surface enforcement at the SHARED layer: a hidden op is uncallable
-  // on every transport, not just unlisted. Same envelope as unknown ops so
-  // the surface doesn't leak which names exist.
+  const continuityBlocked = continuityWorkerRefusal(name, opts.remote, params);
+  if (continuityBlocked) return continuityBlocked;
+  // [c2] surface enforcement at the SHARED layer: hidden ops are uncallable on every transport.
   if (opts.allowedOps && !opts.allowedOps.has(name)) {
     return unknownToolEnvelope(name, opts, undefined, await grantBlockedNotices(engine, opts, true));
   }
