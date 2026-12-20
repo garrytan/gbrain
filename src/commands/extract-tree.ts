@@ -3,12 +3,12 @@
  * yielding tree index the sync hooks share per run, and the endpoint page-type lookup they extract links through.
  * Full `gbrain extract` keeps its whole-tree page-type parse in extract.ts.
  */
-import { readFileSync, readdirSync, lstatSync } from 'fs';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'fs';
 import { join, relative, sep } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
-import { pathToSlug, pruneDir, isSyncable, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
+import { pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
+import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 
 /**
@@ -36,6 +36,41 @@ export class UnreadableMarkdownTreeError extends Error {
     this.rootDir = rootDir;
     this.unreadable = unreadable;
   }
+}
+
+export interface MarkdownWalkFilter {
+  /** Return true to ignore an unreadable entry (e.g. excluded via `--exclude` or outside a subpath scope). */
+  shouldIgnoreUnreadable?: (entry: UncheckablePath) => boolean;
+}
+
+/**
+ * Fail-closed metafile head reader for `markdownWalk`: behaves like `diskMetafileHeads`
+ * on readable files and mid-walk removals (ENOENT/ENOTDIR), and reports permission/IO
+ * read errors on nested metafiles (e.g. chmod 000 `companies/index.md`) to `onUnreadable`
+ * so typed metafile pages are never silently dropped from `allSlugs`.
+ */
+function strictDiskMetafileHeads(root: string, onUnreadable: (entry: UncheckablePath) => void): MetafileHeadReader {
+  return relPath => {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath comes from relative(dir, full) inside markdownWalkDir under root, never caller input
+    const absolute = join(root, relPath);
+    try {
+      if (!lstatSync(absolute).isFile()) return undefined;
+      const fd = openSync(absolute, 'r');
+      try {
+        const buffer = Buffer.alloc(METAFILE_HEAD_BYTES);
+        return buffer.subarray(0, readSync(fd, buffer, 0, METAFILE_HEAD_BYTES, 0)).toString('utf8');
+      } finally { closeSync(fd); }
+    } catch (err) {
+      if (!isConfirmedMissingError(err)) {
+        onUnreadable({
+          path: relPath.split(sep).join('/'),
+          code: errnoCodeOf(err),
+          message: errorMessageOf(err),
+        });
+      }
+      return undefined;
+    }
+  };
 }
 
 function* markdownWalkDir(
@@ -82,6 +117,7 @@ function* markdownWalkDir(
       // v0.37.7.0 #1169: pass parentDir so pruneDir can detect git
       // submodule pointers (`.git` as a file inside the candidate).
       if (!pruneDir(entry, d)) continue;
+      if (isRetiredAtomPath(relative(dir, full).split(sep).join('/'))) continue;
       yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable);
     } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
       const rel = relative(dir, full);
@@ -100,11 +136,17 @@ function* markdownWalkDir(
  */
 export function* markdownWalk(dir: string, d: string, emit: (file: { path: string; relPath: string }) => void,
   metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE,
-  metafilePage: (path: string) => boolean = metafilePagePredicate(metafilePages, diskMetafileHeads(dir)),
-  onUnreadable?: (entry: UncheckablePath) => void): Generator<void> {
+  metafilePage?: (path: string) => boolean,
+  onUnreadable?: (entry: UncheckablePath) => void,
+  filter?: MarkdownWalkFilter): Generator<void> {
   const collected: UncheckablePath[] | null = onUnreadable ? null : [];
-  const report = onUnreadable ?? ((entry: UncheckablePath) => { collected!.push(entry); });
-  yield* markdownWalkDir(dir, d, emit, metafilePages, metafilePage, report);
+  const report = (entry: UncheckablePath) => {
+    if (filter?.shouldIgnoreUnreadable?.(entry)) return;
+    if (onUnreadable) onUnreadable(entry);
+    else collected!.push(entry);
+  };
+  const resolvedMetafilePage = metafilePage ?? metafilePagePredicate(metafilePages, strictDiskMetafileHeads(dir, report));
+  yield* markdownWalkDir(dir, d, emit, metafilePages, resolvedMetafilePage, report);
   if (collected && collected.length > 0) {
     throw new UnreadableMarkdownTreeError(dir, collected);
   }
@@ -118,14 +160,18 @@ export interface MarkdownTree { files: Array<{ path: string; relPath: string; sl
  * yielding to the event loop after each directory, so a resident's commit-triggered sync never holds its event loop
  * for the whole walk (about 0.75 s at 100k files). The sync hooks share one tree per run.
  */
-export async function indexMarkdownTree(dir: string, metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE): Promise<MarkdownTree> {
+export async function indexMarkdownTree(
+  dir: string,
+  metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE,
+  filter?: MarkdownWalkFilter,
+): Promise<MarkdownTree> {
   const tree: MarkdownTree = { files: [], slugToPath: new Map() };
   const emit = (file: { path: string; relPath: string }) => {
     const slug = pathToSlug(file.relPath);
     tree.files.push({ ...file, slug });
     indexSlugPath(tree.slugToPath, slug, file.relPath);
   };
-  for (const _ of markdownWalk(dir, dir, emit, metafilePages)) await new Promise<void>(resolve => setImmediate(resolve));
+  for (const _ of markdownWalk(dir, dir, emit, metafilePages, undefined, undefined, filter)) await new Promise<void>(resolve => setImmediate(resolve));
   return tree;
 }
 

@@ -69,6 +69,9 @@ export interface SyncPlan {
   readonly totalChanges: number;
   readonly uncommittedDrift: { added: number; modified: number; deleted: number } | undefined;
   readonly inScope: (p: string) => boolean;
+  readonly scopeRel: (p: string) => string;
+  readonly excluded: (p: string) => boolean;
+  readonly syncScopeRelPath: string;
   readonly isSelectedForRun: (path: string, options?: SyncOptionsForFilter) => boolean;
   readonly syncOpts: { strategy: SyncOpts['strategy']; includeHidden: SyncOpts['includeHidden']; metafilePage: (path: string) => boolean };
   /** GBRA-150: the run's `sync.metafile_pages`, recorded with the bookmark so a mode the source has not applied backfills once. */

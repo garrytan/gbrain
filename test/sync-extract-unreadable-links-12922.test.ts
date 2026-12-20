@@ -336,6 +336,18 @@ describe('#12922: unreadable folders preserve links in incremental sync and extr
       chmodSync(join(treeRoot, 'notes.raw'), 0o755);
     }
 
+    // Retired atom archive directories (atoms/_culled, atoms/_merged, atoms/_review)
+    // are skipped by import/sync and must not falsely abort walkMarkdownFiles.
+    mkdirSync(join(treeRoot, 'atoms', '_culled'), { recursive: true });
+    writeFileSync(join(treeRoot, 'atoms', '_culled', 'old.md'), 'Retired atom.\n');
+    chmodSync(join(treeRoot, 'atoms', '_culled'), 0o000);
+    try {
+      const files = walkMarkdownFiles(treeRoot);
+      expect(files.map(f => f.relPath)).toEqual(['people/alice-example.md']);
+    } finally {
+      chmodSync(join(treeRoot, 'atoms', '_culled'), 0o755);
+    }
+
     // Unreadable root directory fails closed with UnreadableMarkdownTreeError.
     chmodSync(treeRoot, 0o000);
     try {
@@ -344,6 +356,160 @@ describe('#12922: unreadable folders preserve links in incremental sync and extr
       chmodSync(treeRoot, 0o755);
     }
   }, 30_000);
+
+  testChmod('excluded unreadable dirs and out-of-scope siblings do not wedge incremental sync, while partial-subtree globs stay fail-closed', async () => {
+    // Case A: excluded unreadable dir (chmod 000 and chmod 444) under exclude: ['ignored-dir/**']
+    const f = await createLinkedFixture();
+    const ignoredDir = join(f.repoPath, 'ignored-dir');
+    mkdirSync(ignoredDir, { recursive: true });
+    writeFileSync(join(ignoredDir, 'secret.md'), '---\ntitle: Secret\ntype: note\n---\nIgnored.\n');
+    appendFileSync(f.alicePath, 'Edit with ignored-dir locked.\n');
+    commitAll(f.repoPath, 'edit with ignored-dir');
+
+    chmodSync(ignoredDir, 0o000);
+    try {
+      const res000 = await performSync(engine, { repoPath: f.repoPath,
+        sourceId: f.sourceId,
+        noPull: true,
+        noEmbed: true,
+        exclude: ['ignored-dir/**'],
+      });
+      expect(res000.status).toBe('synced');
+      expect(res000.extract_error).toBeUndefined();
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    } finally {
+      chmodSync(ignoredDir, 0o755);
+    }
+
+    appendFileSync(f.alicePath, 'Edit with ignored-dir chmod 444.\n');
+    commitAll(f.repoPath, 'edit with ignored-dir 444');
+    chmodSync(ignoredDir, 0o444);
+    try {
+      const res444 = await performSync(engine, { repoPath: f.repoPath,
+        sourceId: f.sourceId,
+        noPull: true,
+        noEmbed: true,
+        exclude: ['ignored-dir/**'],
+      });
+      expect(res444.status).toBe('synced');
+      expect(res444.extract_error).toBeUndefined();
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    } finally {
+      chmodSync(ignoredDir, 0o755);
+    }
+
+    // Partial-subtree glob ('companies/*') does not exclude nested descendants, so chmod 000
+    // on companies/ must still fail closed.
+    appendFileSync(f.alicePath, 'Edit under partial-glob lock.\n');
+    commitAll(f.repoPath, 'edit under partial-glob lock');
+    chmodSync(f.companiesDir, 0o000);
+    try {
+      const partialRes = await performSync(engine, { repoPath: f.repoPath,
+        sourceId: f.sourceId,
+        noPull: true,
+        noEmbed: true,
+        exclude: ['companies/*'],
+      });
+      expect(partialRes.status).toBe('partial');
+      expect(isFailedPartial(partialRes)).toBe(true);
+      expect(partialRes.extract_error ?? '').toContain('EACCES');
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    } finally {
+      chmodSync(f.companiesDir, 0o755);
+    }
+
+    // Case B: subpath-scoped source (<gitRoot>/docs) with unreadable sibling (<gitRoot>/other-app).
+    const monorepo = mkdtempSync(join(homeDir, 'monorepo-12922-'));
+    const docsDir = join(monorepo, 'docs');
+    const otherAppDir = join(monorepo, 'other-app');
+    mkdirSync(join(docsDir, 'people'), { recursive: true });
+    mkdirSync(join(docsDir, 'companies'), { recursive: true });
+    mkdirSync(otherAppDir, { recursive: true });
+    git(monorepo, 'init', '-q');
+    const subAlice = join(docsDir, 'people', 'alice-example.md');
+    writeFileSync(subAlice, '---\ntitle: Alice\ntype: person\n---\nLinks [[companies/acme-example]].\n');
+    writeFileSync(join(docsDir, 'companies', 'acme-example.md'), '---\ntitle: Acme\ntype: company\n---\nAcme.\n');
+    writeFileSync(join(otherAppDir, 'readme.md'), '# Other app\n');
+    commitAll(monorepo, 'init monorepo');
+
+    const subSource = 'subpath-source';
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [subSource, docsDir]);
+    const subInit = await performSync(engine, { repoPath: docsDir, sourceId: subSource, noPull: true, noEmbed: true });
+    expect(subInit.status).toBe('first_sync');
+    appendFileSync(subAlice, 'Seed subpath extract.\n');
+    commitAll(monorepo, 'seed subpath');
+    const subSeed = await performSync(engine, { repoPath: docsDir, sourceId: subSource, noPull: true, noEmbed: true });
+    expect(subSeed.status).toBe('synced');
+
+    // Out-of-scope unreadable sibling does NOT block in-scope incremental sync.
+    appendFileSync(subAlice, 'Edit while out-of-scope sibling locked.\n');
+    commitAll(monorepo, 'edit with sibling locked');
+    chmodSync(otherAppDir, 0o000);
+    try {
+      const subOk = await performSync(engine, { repoPath: docsDir, sourceId: subSource, noPull: true, noEmbed: true });
+      expect(subOk.status).toBe('synced');
+      expect(subOk.extract_error).toBeUndefined();
+    } finally {
+      chmodSync(otherAppDir, 0o755);
+    }
+
+    // In-scope unreadable directory DOES fail closed.
+    appendFileSync(subAlice, 'Edit while in-scope companies locked.\n');
+    commitAll(monorepo, 'edit with in-scope locked');
+    chmodSync(join(docsDir, 'companies'), 0o000);
+    try {
+      const subFail = await performSync(engine, { repoPath: docsDir, sourceId: subSource, noPull: true, noEmbed: true });
+      expect(subFail.status).toBe('partial');
+      expect(isFailedPartial(subFail)).toBe(true);
+      expect(subFail.extract_error ?? '').toContain('EACCES');
+    } finally {
+      chmodSync(join(docsDir, 'companies'), 0o755);
+    }
+  }, 60_000);
+
+  testChmod('unreadable nested typed metafile (companies/index.md) fails closed in walk, extract --source fs, and incremental sync', async () => {
+    const f = await createLinkedFixture();
+    const indexPath = join(f.companiesDir, 'index.md');
+    writeFileSync(indexPath, '---\ntitle: Companies Index\ntype: directory\n---\nAll companies.\n');
+    writeFileSync(
+      f.alicePath,
+      '---\ntitle: Alice Example\ntype: person\n---\n\nLinks: [[people/bob-example]], [[companies/acme-example]], and [[companies/index]].\n',
+    );
+    commitAll(f.repoPath, 'add typed companies/index.md');
+
+    const seed = await performSync(engine, { repoPath: f.repoPath, sourceId: f.sourceId, noPull: true, noEmbed: true });
+    expect(seed.status).toBe('synced');
+    expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'companies/index', 'people/bob-example']);
+
+    appendFileSync(f.alicePath, 'Edit while companies/index.md is chmod 000.\n');
+    commitAll(f.repoPath, 'edit while metafile locked');
+
+    chmodSync(indexPath, 0o000);
+    try {
+      expect(() => walkMarkdownFiles(f.repoPath)).toThrow(/EACCES/);
+
+      await expect(
+        runExtractCore(engine, { dir: f.repoPath, mode: 'all', sourceId: f.sourceId, quiet: true }),
+      ).rejects.toThrow(/EACCES/);
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'companies/index', 'people/bob-example']);
+
+      const syncFail = await performSync(engine, { repoPath: f.repoPath, sourceId: f.sourceId, noPull: true, noEmbed: true });
+      expect(syncFail.status).toBe('partial');
+      expect(isFailedPartial(syncFail)).toBe(true);
+      expect(syncFail.extract_error ?? '').toContain('EACCES');
+      expect(syncFail.extract_error ?? '').toContain('companies/index.md');
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'companies/index', 'people/bob-example']);
+    } finally {
+      chmodSync(indexPath, 0o644);
+    }
+
+    // Recovery after restoring read permission on companies/index.md.
+    const recover = await performSync(engine, { repoPath: f.repoPath, sourceId: f.sourceId, noPull: true, noEmbed: true });
+    expect(recover.status).toBe('synced');
+    expect(recover.extract_error).toBeUndefined();
+    expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'companies/index', 'people/bob-example']);
+    expect(await f.isAliceStale()).toBe(false);
+  }, 60_000);
 
   testChmod('CLI gbrain sync and gbrain extract --source fs exit non-zero on chmod 000 and exit 0 on recovery', async () => {
     const cliRoot = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-12922-cli-')));

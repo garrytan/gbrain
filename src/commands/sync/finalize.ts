@@ -29,7 +29,8 @@ import {
   readMetafilePagesMode,
 } from '../../core/sync.ts';
 import { shouldLogIngest } from '../import.ts';
-import { indexMarkdownTree, UnreadableMarkdownTreeError, type MarkdownTree } from '../extract-tree.ts';
+import { indexMarkdownTree, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
+import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
 import type { SyncResult } from '../sync.ts';
 import { settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
@@ -341,9 +342,40 @@ async function collectExtractSlugs(run: SyncRun, sourceId: string): Promise<stri
   return [...run.pagesAffected, ...candidates];
 }
 
+function buildExtractTreeFilter(
+  plan: Pick<SyncPlan, 'company' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+): MarkdownWalkFilter {
+  const scoped = plan.syncScopeRelPath.length > 0;
+  const companyIncluded = plan.company
+    ? plan.company.plan.manifest.filter(e => e.disposition === 'included').map(e => e.path)
+    : null;
+  const isScopeAncestor = (p: string): boolean =>
+    p === '.' || p === '' || (scoped && (p === plan.syncScopeRelPath || plan.syncScopeRelPath.startsWith(`${p}/`)));
+  return {
+    shouldIgnoreUnreadable: (entry) => {
+      const p = entry.path;
+      if (entry.isDir) {
+        if (isScopeAncestor(p)) return false;
+        if (!plan.inScope(p)) return true;
+        const rel = plan.scopeRel(p);
+        if (companyIncluded) {
+          return !companyIncluded.some(inc => inc === rel || inc.startsWith(`${rel}/`));
+        }
+        if (isSubtreeExcludedDir(p, plan.excluded)) return true;
+        if (isPrunedUnreadableDir(rel, plan.syncOpts.includeHidden)) return true;
+        return false;
+      }
+      if (!plan.inScope(p)) return true;
+      const rel = plan.scopeRel(p);
+      if (companyIncluded) return !companyIncluded.includes(rel);
+      return plan.excluded(p);
+    },
+  };
+}
+
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
@@ -367,7 +399,7 @@ async function applyBookmarkGate(
     // last_commit stays unchanged, and the next ordinary sync recovers once
     // permissions return.
     if (extractSlugs.length > 0) {
-      prefetchedTree = await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine));
+      prefetchedTree = await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan));
     }
     // v0.42.x (#1794): advance to the PINNED target (not live HEAD) — commits
     // past the pin are the next sync's pin..HEAD diff. `commitTimeMs(pin)` stamps
@@ -577,7 +609,7 @@ async function applyBookmarkGate(
 
 async function extractAffectedPages(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'gitContextRoot' | 'pin' | 'totalChanges'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'pin' | 'totalChanges' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
   prefetched?: { tree?: MarkdownTree; slugs?: string[] },
 ): Promise<string | undefined> {
   const { engine, pagesAffected } = run;
@@ -671,7 +703,7 @@ async function extractAffectedPages(
       // #774: pages' source_path is git-root-relative, so extract resolves
       // files from gitContextRoot (== repoPath realpath when unscoped).
       // GBRA-133 2b.1: one tree walk per run, shared by both hooks.
-      const tree = prefetched?.tree ?? await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine));
+      const tree = prefetched?.tree ?? await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan));
       const linksResult = await extractLinksForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });
       const timelineResult = await extractTimelineForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });
       if (linksResult.created > 0 || timelineResult.created > 0) {
