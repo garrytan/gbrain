@@ -616,6 +616,10 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
         '.github/workflows/readme-quickstart.yml',
         'src/cli.ts',
         'src/commands/setup*.ts',
+        'src/core/company-brain/sample.ts',
+        'src/core/import-file.ts',
+        'src/core/link-extraction.ts',
+        'src/core/link-reconciliation.ts',
       ]),
     );
     expect(pushTrigger.paths).toBeUndefined();

@@ -29,6 +29,11 @@ on:
       - 'src/commands/search*.ts'
       - 'src/commands/backlinks.ts'
       - 'src/core/company-brain/demo.ts'
+      - 'src/core/company-brain/sample.ts'
+      - 'src/core/company-brain/sample/**'
+      - 'src/core/import-file.ts'
+      - 'src/core/link-extraction.ts'
+      - 'src/core/link-reconciliation.ts'
       - 'src/core/schema-pack/**'
       - 'src/core/pglite-engine.ts'
   push:
