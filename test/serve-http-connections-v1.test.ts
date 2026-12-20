@@ -1064,20 +1064,20 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
       await h.vault.putClient({
         provider: 'google',
         client_id: 'wide-a.apps.googleusercontent.com',
-        client_secret: joinDash('GOCSPX', 'wideASecret001'),
+        client_secret: joinDash('GOCSPX', 'fixture', 'wide', 'a'),
         created_at: '2026-12-19T00:00:00.000Z',
       });
       await h.vault.putClient({
         provider: 'google',
         client_id: 'wide-b.apps.googleusercontent.com',
-        client_secret: joinDash('GOCSPX', 'wideBSecret002'),
+        client_secret: joinDash('GOCSPX', 'fixture', 'wide', 'b'),
         created_at: '2026-12-19T00:01:00.000Z',
       });
       await h.vault.putClient({
         provider: 'google',
         account: 'bob@example.com',
         client_id: 'bob-only.apps.googleusercontent.com',
-        client_secret: joinDash('GOCSPX', 'bobOnlySecret003'),
+        client_secret: joinDash('GOCSPX', 'fixture', 'bob', 'only'),
         created_at: '2026-12-19T00:02:00.000Z',
       });
 
