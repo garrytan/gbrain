@@ -40,6 +40,14 @@ regexTarget = "secret"
 regexes = ['''^(s3cr3t-pw-99182|pg-secret-44109|synthetic_unquoted_mount_secret_98765|SYNTHETIC_EQ_SECRET_8899)$''']
 
 [[allowlists]]
+description = "Exact synthetic nonfunctional credentials used by Hermes compression redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/hermes-compression-dedup-12878\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(widget-secret-9911-xyz|clarify-secret-7744-abc|dangling-next-5522-qrs)$''']
+
+[[allowlists]]
 description = "SQL column and prose identifiers misclassified as API keys"
 targetRules = ["generic-api-key"]
 condition = "AND"
