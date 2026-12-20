@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalFilesystemPath, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
+import { pathOverlapsSubtree } from '../src/core/git/remote-origin.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -450,5 +451,131 @@ test('canonical checkout at repo root with gbrain.sourceRoot admits disjoint sib
   const secondSubRefused = await commitPush(dir, home, '--path', sibling, '--', 'second-brain/page.md');
   expect(secondSubRefused.exitCode).toBe(1);
   expect(JSON.parse(secondSubRefused.stdout).code).toBe('checkout_not_a_source');
-}, 60_000);
+
+  // Mixed canonical registrations sharing origin (one subdir + one whole-repo without local gbrain.sourceRoot) fail closed.
+  const wholeRepoCanon = join(dir, 'root-scoper-whole-canon');
+  execFileSync('git', ['clone', '-q', remote, wholeRepoCanon], { stdio: 'ignore' });
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008682', [
+      { local_path: secondBrain, source_id: 'second-sub' },
+      { local_path: wholeRepoCanon, source_id: 'whole-repo' },
+    ]);
+  });
+  writeFileSync(join(sibling, 'scripts', 'run.ts'), 'export const r = 3;\n');
+  const mixedRefused = await commitPush(dir, home, '--path', sibling, '--', 'scripts/run.ts');
+  expect(mixedRefused.exitCode).toBe(1);
+  expect(JSON.parse(mixedRefused.stdout).code).toBe('checkout_not_a_source');
+
+  // Global GIT_CONFIG_GLOBAL gbrain.sourceRoot must NOT narrow a whole-repo canonical checkout (--local only).
+  const globalCfg = join(dir, 'global-sourceroot.gitconfig');
+  writeFileSync(globalCfg, '[gbrain]\n\tsourceRoot = nested/brain\n');
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008682', [{ local_path: wholeRepoCanon, source_id: 'whole-repo' }]);
+  });
+  const globalCfgRefused = await runCli(['git', 'commit-push', '--json', '--path', sibling, '-m', 'bypass', '--', 'scripts/run.ts'], {
+    cwd: dir, home, env: { ...identity, GIT_CONFIG_GLOBAL: globalCfg },
+  });
+  expect(globalCfgRefused.exitCode).toBe(1);
+  expect(JSON.parse(globalCfgRefused.stdout).code).toBe('checkout_not_a_source');
+}, 90_000);
+
+test('sibling commit-push refuses merge -s ours, missing/rewound remote bases, enclosing siblings, and unnormalized/case-aliased subtrees', async () => {
+  // 1. pathOverlapsSubtree collapses //, /./, and .. segments and fails closed on root/escape.
+  expect(pathOverlapsSubtree('nested/brain/a.md', 'nested//brain')).toBe(true);
+  expect(pathOverlapsSubtree('nested/brain/a.md', 'nested/./brain/')).toBe(true);
+  expect(pathOverlapsSubtree('scripts/../brain/a.md', 'brain')).toBe(true);
+  expect(pathOverlapsSubtree('scripts/a.md', 'brain/..')).toBe(true);
+  expect(pathOverlapsSubtree('scripts/a.md', 'a/../../b')).toBe(true);
+  expect(pathOverlapsSubtree('BRAIN/people/alice.md', 'brain', true)).toBe(true);
+  expect(pathOverlapsSubtree('brain-tools/a.ts', 'brain', true)).toBe(false);
+
+  const remote = join(dir, 'security-edge.git');
+  const canonRepo = join(dir, 'security-edge-canon');
+  const canonBrain = join(canonRepo, 'brain');
+  const sibling = join(dir, 'security-edge-sibling');
+  const home = join(dir, 'security-edge-home');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  execFileSync('git', ['clone', '-q', remote, canonRepo], { stdio: 'ignore' });
+  git(canonRepo, 'checkout', '-q', '-b', 'main');
+  mkdirSync(join(canonBrain, 'people'), { recursive: true });
+  mkdirSync(join(canonRepo, 'scripts'), { recursive: true });
+  writeFileSync(join(canonBrain, 'people', 'alice-example.md'), 'v1\n');
+  writeFileSync(join(canonRepo, 'scripts', 'app.ts'), 'export const a = 1;\n');
+  git(canonRepo, 'add', '.');
+  git(canonRepo, 'commit', '-qm', 'seed');
+  git(canonRepo, 'push', '-q', '-u', 'origin', 'main');
+  const c1 = git(canonRepo, 'rev-parse', 'HEAD');
+
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008683', [{ local_path: canonBrain, source_id: 'sec-brain' }]);
+  });
+
+  // 2. merge -s ours reverting a canonical brain commit on origin/main must refuse checkout_not_a_source.
+  execFileSync('git', ['clone', '-q', '--sparse', remote, sibling], { stdio: 'ignore' });
+  git(sibling, 'sparse-checkout', 'set', '--cone', 'scripts');
+  writeFileSync(join(canonBrain, 'people', 'alice-example.md'), 'v2-canon\n');
+  git(canonRepo, 'add', 'brain/people/alice-example.md');
+  git(canonRepo, 'commit', '-qm', 'canon v2');
+  git(canonRepo, 'push', '-q', 'origin', 'main');
+  const c2 = git(remote, 'rev-parse', 'refs/heads/main');
+
+  git(sibling, 'fetch', '-q', 'origin', 'main');
+  git(sibling, 'merge', '-q', '-s', 'ours', '-m', 'discard canon brain edit', 'origin/main');
+  const mergeOursRes = await runCli(['git', 'commit-push', '--json', '--push-only', '--path', sibling], { cwd: dir, home, env: identity });
+  expect(mergeOursRes.exitCode).toBe(1);
+  expect(JSON.parse(mergeOursRes.stdout).code).toBe('checkout_not_a_source');
+  expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(c2);
+
+  // 3. Single-branch clone of a feature branch holding a brain edit pushing --push-only --branch main must refuse inside publish().
+  git(canonRepo, 'checkout', '-q', '-b', 'feature-brain');
+  writeFileSync(join(canonBrain, 'people', 'alice-example.md'), 'v3-feature-brain\n');
+  git(canonRepo, 'add', 'brain/people/alice-example.md');
+  git(canonRepo, 'commit', '-qm', 'feature brain edit');
+  git(canonRepo, 'push', '-q', 'origin', 'feature-brain');
+  git(canonRepo, 'checkout', '-q', 'main');
+
+  const singleBranchSibling = join(dir, 'security-edge-single-branch');
+  execFileSync('git', ['clone', '-q', '--single-branch', '--branch', 'feature-brain', remote, singleBranchSibling], { stdio: 'ignore' });
+  const branchPushRes = await runCli(['git', 'commit-push', '--json', '--push-only', '--branch', 'main', '--path', singleBranchSibling], { cwd: dir, home, env: identity });
+  expect(branchPushRes.exitCode).toBe(1);
+  expect(JSON.parse(branchPushRes.stdout).code).toBe('checkout_not_a_source');
+  expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(c2);
+
+  // 4. Rewound origin/main (C2 -> C1) must refuse inside publish() before re-pushing dropped brain commit C2.
+  const rewoundSibling = join(dir, 'security-edge-rewound');
+  execFileSync('git', ['clone', '-q', '--sparse', remote, rewoundSibling], { stdio: 'ignore' });
+  git(rewoundSibling, 'sparse-checkout', 'set', '--cone', 'scripts');
+  // Rewind bare remote refs/heads/main back to C1 (before canon v2).
+  execFileSync('git', ['--git-dir', remote, 'update-ref', 'refs/heads/main', c1]);
+  writeFileSync(join(rewoundSibling, 'scripts', 'app.ts'), 'export const a = 2;\n');
+  const rewoundRes = await commitPush(dir, home, '--path', rewoundSibling, '--', 'scripts/app.ts');
+  expect(rewoundRes.exitCode).toBe(1);
+  expect(JSON.parse(rewoundRes.stdout).code).toBe('checkout_not_a_source');
+  expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(c1);
+
+  // 5. core.ignorecase=true rejects uppercase BRAIN/... path against lowercase 'brain' protected subtree.
+  execFileSync('git', ['--git-dir', remote, 'update-ref', 'refs/heads/main', c2]);
+  const icSibling = join(dir, 'security-edge-ignorecase');
+  execFileSync('git', ['clone', '-q', remote, icSibling], { stdio: 'ignore' });
+  git(icSibling, 'config', '--local', 'core.ignorecase', 'true');
+  mkdirSync(join(icSibling, 'BRAIN', 'people'), { recursive: true });
+  writeFileSync(join(icSibling, 'BRAIN', 'people', 'bob-example.md'), 'uppercase\n');
+  const icRes = await commitPush(dir, home, '--path', icSibling, '--', 'BRAIN/people/bob-example.md');
+  expect(icRes.exitCode).toBe(1);
+  expect(JSON.parse(icRes.stdout).code).toBe('checkout_not_a_source');
+
+  // 6. Sibling checkout enclosing a separately cloned canonical checkout fails closed (subtrees: null).
+  const enclosingSibling = join(dir, 'security-edge-enclosing');
+  execFileSync('git', ['clone', '-q', remote, enclosingSibling], { stdio: 'ignore' });
+  const nestedCanon = join(enclosingSibling, 'nested-canon');
+  execFileSync('git', ['clone', '-q', remote, nestedCanon], { stdio: 'ignore' });
+  const enclosingHome = join(dir, 'security-edge-enclosing-home');
+  withEnv({ GBRAIN_HOME: enclosingHome }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000008684', [{ local_path: join(nestedCanon, 'brain'), source_id: 'nested-sub' }]);
+  });
+  writeFileSync(join(enclosingSibling, 'scripts', 'app.ts'), 'export const a = 3;\n');
+  const enclosingRes = await commitPush(dir, enclosingHome, '--path', enclosingSibling, '--', 'scripts/app.ts');
+  expect(enclosingRes.exitCode).toBe(1);
+  expect(JSON.parse(enclosingRes.stdout).code).toBe('checkout_not_a_source');
+}, 120_000);
 

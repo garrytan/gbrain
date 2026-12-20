@@ -168,6 +168,7 @@ interface Ctx {
   /** One wall-clock bound for a publish: its scans, the redaction and the scans after it share scanTimeoutMs. */
   deadline?: number;
   scanProgress?: (line: string) => void;
+  assertAllowedCommits?: (target: string, trackingRef: string, remote: string) => void;
 }
 
 /** Remote operations: transport hardening on every call, credentials allowed, no prompt. */
@@ -1208,6 +1209,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
     if (!remoteTip) {
       const lease = bound ?? scannedBase;
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
+      ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
       const push = lease && !isAncestor(ctx.root, lease, candidate) ? null
         : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', ...(ctx.keepCheckout ? ['--no-verify'] : []), `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
       if (push?.code === 0) return { sha: candidate, integrated, confirmed: 'push', ...notes() };
@@ -1228,6 +1230,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       }
     }
     assertNoSecretsInRange({ ...ctx, trackingRef: remoteTip }, candidate, cleanUnderAllowlist());
+    ctx.assertAllowedCommits?.(candidate, remoteTip, ctx.remote);
     const raw = integrate(ctx.root, candidate, remoteTip);
     const kept = supersededPaths(ctx.root, candidate, remoteTip, raw, resolutions);
     const merged = kept.length
@@ -1455,7 +1458,7 @@ function commitPathsOnly(root: string, opts: CommitPushOptions, where: string, r
   try {
     assertNoOperationInProgress(root);
     commit = commitPaths(root, rel, opts.message.trim(), { roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel),
-      ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) });
+      ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) });
   } finally {
     lock.release();
   }
@@ -1482,7 +1485,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   }
   const upstream = resolveCtx(root);
   const ctx: Ctx = { ...withBranch(upstream, opts.branch), ...(opts.keepCheckout ? { keepCheckout: true } : {}),
-    ...(opts.scanTimeoutMs ? { scanTimeoutMs: opts.scanTimeoutMs } : {}), ...(opts.scanProgress ? { scanProgress: opts.scanProgress } : {}) };
+    ...(opts.scanTimeoutMs ? { scanTimeoutMs: opts.scanTimeoutMs } : {}), ...(opts.scanProgress ? { scanProgress: opts.scanProgress } : {}), ...(opts.assertAllowedCommits ? { assertAllowedCommits: opts.assertAllowedCommits } : {}) };
   const elsewhere = ctx.mergeRef !== upstream.mergeRef;
   assertNoOperationInProgress(root);
 

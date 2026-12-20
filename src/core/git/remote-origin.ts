@@ -2,7 +2,7 @@
  * GST-7048: normalized Git origin matching and sparse-checkout flag queries
  * shared across commit-push, source-resolver write preflight, checkout-state, and doctor.
  */
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalFilesystemPath, checkoutGitMetadata, hasSymlinkedDotGit, isLinkedGitWorktree } from '../persistence/root-registry.ts';
 import { git, gitAsync } from './git-run.ts';
 
@@ -233,10 +233,13 @@ export interface ProtectedSubtreesResult {
 }
 
 function normalizeSubtreeRel(raw: string): string | null {
-  const clean = raw.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
-  if (clean === '.') return '';
-  if (clean === '..' || clean.startsWith('../') || isAbsolute(clean)) return null;
-  return clean;
+  const slashed = raw.replace(/\\/g, '/').trim();
+  if (!slashed) return '';
+  if (slashed.startsWith('/') || isAbsolute(raw)) return null;
+  const norm = posix.normalize(slashed).replace(/\/+$/, '');
+  if (norm === '.' || norm === '') return '';
+  if (norm === '..' || norm.startsWith('../') || norm.startsWith('/')) return null;
+  return norm;
 }
 
 /**
@@ -300,7 +303,7 @@ export function protectedBrainSubtreesForDuplicates(
   const primary = matches[0]!;
   const all = [...matches];
   const top = canonicalPathOrResolve(candidateRoot);
-  if (all.some(m => within(canonicalPathOrResolve(m.root), top))) return { subtrees: null, primary, matches: all };
+  if (all.some(m => { const canonRoot = canonicalPathOrResolve(m.root); return within(canonRoot, top) || within(top, canonRoot); })) return { subtrees: null, primary, matches: all };
   const subtrees: string[] = [];
   // diff-guard-ok: bounded loop over registered canonical checkouts sharing the same normalized origin
   for (const m of all) {
@@ -314,7 +317,7 @@ export function protectedBrainSubtreesForDuplicates(
       subtrees.push(rel);
       continue;
     }
-    const rawCfg = safeGit(canonTop, ['config', '--get-all', 'gbrain.sourceRoot']);
+    const rawCfg = safeGit(canonTop, ['config', '--local', '--get-all', 'gbrain.sourceRoot']);
     if (!rawCfg) return { subtrees: null, primary, matches: all };
     const entries = rawCfg.split('\n').map(v => v.trim()).filter(Boolean);
     if (!entries.length) return { subtrees: null, primary, matches: all };
@@ -363,16 +366,27 @@ export function unpushedCommitsTouchingSubtrees(
   subtrees: ReadonlyArray<string>,
 ): { ok: true; offending: string[] } | { ok: false; reason: string } {
   const excludes: string[] = [];
-  const hasTracking = git(root, ['rev-parse', '--verify', '--quiet', `${trackingRef}^{commit}`], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
-  if (hasTracking.code === 0) {
-    excludes.push(trackingRef);
-  } else {
+  let resolvedBase: string | null = null;
+  if (trackingRef) {
+    const hasTracking = git(root, ['rev-parse', '--verify', '--quiet', `${trackingRef}^{commit}`], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
+    if (hasTracking.code === 0 && hasTracking.stdout.trim()) {
+      resolvedBase = hasTracking.stdout.trim();
+      excludes.push(resolvedBase);
+    }
+  }
+  if (!resolvedBase) {
     const anyRemote = git(root, ['for-each-ref', '--format', '%(refname)', `refs/remotes/${remote}`], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
     if (anyRemote.code !== 0) return { ok: false, reason: anyRemote.stderr.trim() || 'git for-each-ref failed' };
     for (const ref of anyRemote.stdout.split('\n').map(s => s.trim()).filter(Boolean)) excludes.push(ref);
   }
   const revInput = `${[target, ...excludes.map(r => `^${r}`)].join('\n')}\n`;
   const touched: string[] = [];
+  // Net merge-base diff against resolvedBase catches merges that discard/revert remote brain edits (e.g. git merge -s ours).
+  if (resolvedBase) {
+    const netDiff = git(root, ['diff', '--name-only', '--no-renames', '-z', `${resolvedBase}...${target}`], { timeoutMs: 30_000, returnStopped: true });
+    if (netDiff.code !== 0) return { ok: false, reason: netDiff.stderr.trim() || 'git diff failed' };
+    for (const p of netDiff.stdout.split('\0')) if (p) touched.push(p);
+  }
   const commitsRes = git(root, ['rev-list', '--no-merges', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
   if (commitsRes.code !== 0) return { ok: false, reason: commitsRes.stderr.trim() || 'git rev-list failed' };
   if (commitsRes.stdout.trim()) {
@@ -380,12 +394,32 @@ export function unpushedCommitsTouchingSubtrees(
     if (dt.code !== 0) return { ok: false, reason: dt.stderr.trim() || 'git diff-tree failed' };
     for (const p of dt.stdout.split('\0')) if (p) touched.push(p);
   }
-  const mergesRes = git(root, ['rev-list', '--merges', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
+  const mergesRes = git(root, ['rev-list', '--merges', '--parents', '--stdin'], { timeoutMs: 30_000, returnStopped: true, input: revInput });
   if (mergesRes.code !== 0) return { ok: false, reason: mergesRes.stderr.trim() || 'git rev-list --merges failed' };
-  if (mergesRes.stdout.trim()) {
-    const dt = git(root, ['diff-tree', '--stdin', '-c', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z'], { timeoutMs: 30_000, returnStopped: true, input: mergesRes.stdout });
+  const mergeLines = mergesRes.stdout.split('\n').map(s => s.trim()).filter(Boolean);
+  if (mergeLines.length) {
+    const mergeShas = mergeLines.map(line => line.split(' ')[0]!);
+    const dt = git(root, ['diff-tree', '--stdin', '-c', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z'], { timeoutMs: 30_000, returnStopped: true, input: `${mergeShas.join('\n')}\n` });
     if (dt.code !== 0) return { ok: false, reason: dt.stderr.trim() || 'git diff-tree -c failed' };
     for (const p of dt.stdout.split('\0')) if (p) touched.push(p);
+    // Also diff each unpushed merge against any parent already reachable from an excluded remote ref (catches merge -s ours even when base later advanced).
+    // diff-guard-ok: bounded by unpushed local merge commits on the current branch
+    for (const line of mergeLines) {
+      const [sha, ...parents] = line.split(' ');
+      if (!sha) continue;
+      for (const parent of parents) {
+        let onRemote = false;
+        for (const ref of excludes) {
+          const anc = git(root, ['merge-base', '--is-ancestor', parent, ref], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
+          if (anc.code === 0) { onRemote = true; break; }
+          if (anc.code !== 1) return { ok: false, reason: anc.stderr.trim() || 'git merge-base failed' };
+        }
+        if (!onRemote) continue;
+        const pDiff = git(root, ['diff', '--name-only', '--no-renames', '-z', parent, sha], { timeoutMs: 30_000, returnStopped: true });
+        if (pDiff.code !== 0) return { ok: false, reason: pDiff.stderr.trim() || 'git diff merge parent failed' };
+        for (const p of pDiff.stdout.split('\0')) if (p) touched.push(p);
+      }
+    }
   }
   return { ok: true, offending: overlappingProtectedPaths(root, touched, subtrees) };
 }
