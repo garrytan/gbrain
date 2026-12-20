@@ -35,7 +35,7 @@ regexes = [
 description = "Exact synthetic nonfunctional credentials used by mount/init redaction tests"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = ['''^test/mount-init-safety-wave\.serial\.test\.ts$''']
+paths = ['''^test/mount-init-safety-wave(-part[23])?\.serial\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^(s3cr3t-pw-99182|pg-secret-44109|synthetic_unquoted_mount_secret_98765|SYNTHETIC_EQ_SECRET_8899)$''']
 
