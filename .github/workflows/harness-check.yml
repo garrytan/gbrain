@@ -82,9 +82,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           # Non-runtime paths formerly under workflow-level paths-ignore (removed because keyless
@@ -92,29 +90,32 @@ jobs:
           # `skills/` or `templates/` still runs the full keyless harness check.
           ignore_re='^(docs/|rust/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
           run=true
+          skip_count=0
           reason="non-pull_request event (${EVENT:-unset}); failing open"
           if [ "$EVENT" = pull_request ]; then
             reason="changed-file list unavailable or incomplete; failing open"
-            pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha)"'; }
-            if [[ "$PR" =~ ^[0-9]+$ ]] \
-              && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] \
-              && [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] \
-              && [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] \
-              && [ "$CHANGED_FILES" -gt 0 ] \
-              && [ "$CHANGED_FILES" -lt 3000 ]; then
+            pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref) \(.changed_files)"'; }
+            if [[ "$PR" =~ ^[0-9]+$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
               before=$(pr_state) || before=unread
-              if [ "$before" = "$HEAD_SHA $BASE_SHA" ] \
+              read -r pr_head pr_base pr_base_ref pr_changed <<< "$before"
+              if [ "$pr_head" = "$HEAD_SHA" ] \
+                && [[ "$pr_base" =~ ^[0-9a-f]{40}$ ]] \
+                && [ "$pr_base_ref" = master ] \
+                && [[ "$pr_changed" =~ ^[0-9]{1,4}$ ]] \
+                && [ "$pr_changed" -gt 0 ] \
+                && [ "$pr_changed" -lt 3000 ] \
                 && records=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
                   --jq '.[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")') \
                 && after=$(pr_state) \
                 && [ "$after" = "$before" ] \
-                && [ "$(grep -c '^F ' <<< "$records" || true)" -eq "$CHANGED_FILES" ]; then
+                && [ "$(grep -c '^F ' <<< "$records" || true)" -eq "$pr_changed" ]; then
                 names=$(cut -c3- <<< "$records")
                 status=0
                 non_ignored=$(grep -Ev "$ignore_re" <<< "$names") || status=$?
                 if [ "$status" -eq 1 ]; then
                   run=false
-                  reason="all $CHANGED_FILES changed file(s) match non-runtime paths"
+                  skip_count="$pr_changed"
+                  reason="all $pr_changed changed file(s) match non-runtime paths"
                 elif [ "$status" -eq 0 ]; then
                   first_runtime="${non_ignored%%$'\n'*}"
                   reason="touches runtime/workflow path ($first_runtime)"
@@ -131,7 +132,7 @@ jobs:
             {
               echo "## harness-check: skipped (non-runtime paths only)"
               echo
-              echo "All $CHANGED_FILES changed file(s) match non-runtime paths; heavy Docker/harness build skipped and required `keyless` check satisfied."
+              printf 'All %s changed file(s) match non-runtime paths; heavy Docker/harness build skipped and required `keyless` check satisfied.\n' "$skip_count"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - id: checkout
