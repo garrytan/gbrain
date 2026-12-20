@@ -8,7 +8,7 @@ import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/priv
 import { ruleSlugOf } from '../rules/record.ts';
 import { classifyBrainAudience } from './writeback-audience.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { classifySessionOwnerScope } from '../context/session-scope.ts';
+import { classifySessionOwnerScope, type SessionScopePolicy } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
 import { BOUNDED_MEMORY_SCHEMA_VERSION } from '../memory-moment/contract-envelope.ts';
 import {
@@ -70,6 +70,7 @@ export interface ScopedSessionContext {
   room_type: 'owner_direct' | 'openclaw_group' | 'openclaw_channel' | 'different_room' | 'remote_non_owner';
   room_key?: string;
   session_key?: string;
+  session_scope_policy?: SessionScopePolicy;
   /** Fail-closed: MUST be explicitly false (trusted local caller) to allow owner-direct reads. */
   remote?: boolean;
   unauthorized?: boolean;
@@ -151,7 +152,10 @@ export interface ResolveOwnerDirectRulesInput {
   project_id?: string | null;
   entity_slug?: string | null;
   action_class?: string | null;
+  /** Local-only diagnostic enumeration: omitted scope filters stay unrestricted instead of fail-closed null. Never set on turn-time paths. */
+  diagnostic_wildcard_omitted_filters?: boolean;
   now?: string | Date;
+  signal?: AbortSignal;
 }
 
 export interface ResolveOwnerDirectRulesResult {
@@ -238,14 +242,17 @@ function hasCommDomainSignal(stems: Set<string>): boolean {
 async function scanPreferenceFacts(
   engine: BrainEngine,
   sourceId: string,
-  opts: { unbounded?: boolean; activeOnly?: boolean } = {},
-): Promise<{ rows: FactRow[]; truncated: boolean }> {
+  opts: { unbounded?: boolean; activeOnly?: boolean; signal?: AbortSignal } = {},
+): Promise<{ rows: FactRow[]; truncated: boolean; aborted?: boolean }> {
   const rows: FactRow[] = [];
   const seen = new Set<number>();
   const activeOnly = opts.activeOnly ?? true;
   let offset = 0;
   let pages = 0;
   while (opts.unbounded || pages < MAX_SCAN_PAGES) {
+    if (opts.signal?.aborted) {
+      return { rows: [], truncated: false, aborted: true };
+    }
     const batch = await engine.listFactsSince(sourceId, new Date(0), {
       kinds: ['preference'],
       activeOnly,
@@ -254,6 +261,9 @@ async function scanPreferenceFacts(
       excludePrivate: false,
       excludeAuditRows: true,
     });
+    if (opts.signal?.aborted) {
+      return { rows: [], truncated: false, aborted: true };
+    }
     for (const r of batch) {
       if (seen.has(r.id)) continue;
       seen.add(r.id);
@@ -272,14 +282,17 @@ async function filterOutWithdrawnRows(
   engine: BrainEngine,
   sourceId: string,
   rows: FactRow[],
-): Promise<{ rows: FactRow[]; checkFailed: boolean }> {
+  signal?: AbortSignal,
+): Promise<{ rows: FactRow[]; checkFailed: boolean; aborted?: boolean }> {
   const out: FactRow[] = [];
   try {
     for (let i = 0; i < rows.length; i += WITHDRAW_BATCH_SIZE) {
+      if (signal?.aborted) return { rows: [], checkFailed: false, aborted: true };
       const slice = rows.slice(i, i + WITHDRAW_BATCH_SIZE);
       const flags = await Promise.all(
         slice.map((r) => engine.isFactWithdrawn(sourceId, r.visibility, r.fact, r.entity_slug ?? null, null)),
       );
+      if (signal?.aborted) return { rows: [], checkFailed: false, aborted: true };
       for (let j = 0; j < slice.length; j += 1) {
         if (!flags[j]) out.push(slice[j]!);
       }
@@ -297,8 +310,12 @@ export function isOwnerDirectSession(session: ScopedSessionContext | null | unde
   if (session.remote !== false) return false;
   if (session.brain_audience !== 'personal') return false;
   if (session.room_type !== 'owner_direct') return false;
-  if (session.session_key) {
-    const classified = classifySessionOwnerScope({ sessionKey: session.session_key });
+  if (session.session_key || session.session_scope_policy) {
+    const normalizedKey = session.session_key?.trim() || undefined;
+    const classified = classifySessionOwnerScope({
+      sessionKey: normalizedKey,
+      policy: session.session_scope_policy,
+    });
     if (!classified.ownerBrainAllowed) return false;
   }
   return true;
@@ -1130,6 +1147,13 @@ export async function resolveOwnerDirectRules(
   engine: BrainEngine,
   input: ResolveOwnerDirectRulesInput,
 ): Promise<ResolveOwnerDirectRulesResult> {
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   if (!isOwnerDirectSession(input.session)) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1191,10 +1215,24 @@ export async function resolveOwnerDirectRules(
       active_rule_count: 0,
     };
   }
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   let rawRows: FactRow[];
   let scanTruncated: boolean;
   try {
-    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false });
+    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, signal: input.signal });
+    if (scan.aborted || input.signal?.aborted) {
+      return {
+        wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+        internal_diagnostic: 'aborted',
+        active_rule_count: 0,
+      };
+    }
     rawRows = scan.rows;
     scanTruncated = scan.truncated;
   } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
@@ -1205,7 +1243,21 @@ export async function resolveOwnerDirectRules(
       active_rule_count: 0,
     };
   }
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   const { ids: scopedWithdrawnIds, failed: scopedWithdrawnFailed } = await readScopedWithdrawnIds(engine, sourceId);
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   if (scopedWithdrawnFailed) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1224,18 +1276,33 @@ export async function resolveOwnerDirectRules(
     if (rowAudience !== 'owner_direct' && rowAudience !== 'project_shared' && rowAudience !== 'world') {
       return false;
     }
+    const wildcardOmitted = input.diagnostic_wildcard_omitted_filters === true;
     const rowRoom = normalizeRoomKey(parsed.scope.room_key);
-    if (rowRoom !== null && rowRoom !== targetRoom) return false;
+    if (rowRoom !== null && (!wildcardOmitted || targetRoom !== null) && rowRoom !== targetRoom) return false;
     const rowProject = normalizeOptionalToken(parsed.scope.project_id);
-    if (rowProject !== null && rowProject !== queryProject) return false;
+    if (rowProject !== null && (!wildcardOmitted || queryProject !== null) && rowProject !== queryProject) return false;
     const rowEntity = normalizeOptionalToken(parsed.scope.entity_slug);
-    if (rowEntity !== null && rowEntity !== queryEntity) return false;
+    if (rowEntity !== null && (!wildcardOmitted || queryEntity !== null) && rowEntity !== queryEntity) return false;
     const rowAction = normalizeScopeIdentifier(parsed.scope.action_class) ?? '*';
     if (rowAction !== '*' && queryAction !== null && rowAction !== queryAction) return false;
     return true;
   });
 
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   const { trusted: trustedRows, enrichmentFailed } = await filterTrustedOwnerRows(engine, candidateRows, nowMs);
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   if (enrichmentFailed) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1244,7 +1311,14 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  const { rows: activeRows, checkFailed } = await filterOutWithdrawnRows(engine, sourceId, trustedRows);
+  const { rows: activeRows, checkFailed, aborted: withdrawAborted } = await filterOutWithdrawnRows(engine, sourceId, trustedRows, input.signal);
+  if (withdrawAborted || input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   if (checkFailed) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1276,8 +1350,16 @@ export async function resolveOwnerDirectRules(
       predBySuccessor.set(hr.superseded_by, hr);
     }
   }
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   const resolvedReplacesClaims = await Promise.all(
     bounded.map(async (r) => {
+      if (input.signal?.aborted) return null;
       const predRow = predBySuccessor.get(r.id);
       if (!predRow) return null;
       if (scopedWithdrawnIds.has(predRow.id)) return null;

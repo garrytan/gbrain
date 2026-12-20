@@ -29,6 +29,7 @@ export interface EpisodeState {
   manifest?: string;
   asOf?: string;
   finished?: boolean;
+  personal_default?: boolean;
   historical?: { fingerprint: string; next: number; cursor: Record<string, unknown>; done: boolean; page: number };
 }
 
@@ -74,22 +75,82 @@ export class EpisodeStore {
     return row ? { ...row, revision: Number(row.revision), removal_epoch: Number(row.removal_epoch), clock: new Date(row.clock).toISOString() } : null;
   }
 
+  async sourceHasAnyPages(sourceId: string): Promise<boolean> {
+    const occupied = await this.db.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 LIMIT 1', [sourceId]);
+    return occupied.length > 0;
+  }
+
+  async setConfig(key: string, value: string): Promise<void> {
+    await this.db.setConfig(key, value);
+  }
+
   async enroll(scope: EpisodeScope, incarnation: string, epoch: string, hash: string, state: EpisodeState) {
-    const occupied = await this.db.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 LIMIT 1', [scope.source_id]);
-    if (occupied.length) throw failure('episodes_invalid');
+    if (!(state.personal_default === true && scope.source_id === 'default') && await this.sourceHasAnyPages(scope.source_id)) {
+      throw failure('episodes_invalid');
+    }
     await this.db.executeRaw(
       `INSERT INTO episode_enrollments (source_incarnation,epoch,project,tenant,room,policy_hash,state)
        VALUES ($1,$2,$3,$4,$5,$6,$7::text::jsonb)`,
       [incarnation, epoch, scope.project, scope.tenant, scope.room, hash, JSON.stringify(state)]);
   }
 
-  async save(e: EpisodeEnrollment) {
-    const updated = await this.db.executeRaw(
-      `UPDATE episode_enrollments SET state=$1::text::jsonb, mode=$2, revision=revision+1, removal_epoch=$3
-       WHERE epoch=$4 AND revision=$5 RETURNING revision`,
-      [JSON.stringify(e.state), e.mode, e.removal_epoch, e.epoch, e.revision]);
+  async save(e: EpisodeEnrollment, opts?: { policyHash?: string }) {
+    const updated = opts?.policyHash !== undefined
+      ? await this.db.executeRaw(
+          `UPDATE episode_enrollments SET state=$1::text::jsonb, mode=$2, revision=revision+1, removal_epoch=$3, policy_hash=$4
+           WHERE epoch=$5 AND revision=$6 RETURNING revision`,
+          [JSON.stringify(e.state), e.mode, e.removal_epoch, opts.policyHash, e.epoch, e.revision])
+      : await this.db.executeRaw(
+          `UPDATE episode_enrollments SET state=$1::text::jsonb, mode=$2, revision=revision+1, removal_epoch=$3
+           WHERE epoch=$4 AND revision=$5 RETURNING revision`,
+          [JSON.stringify(e.state), e.mode, e.removal_epoch, e.epoch, e.revision]);
     if (!updated.length) throw failure('episodes_generation_changed');
+    if (opts?.policyHash !== undefined) e.policy_hash = opts.policyHash;
     e.revision++;
+  }
+
+  async clampRetention(e: EpisodeEnrollment, retentionDays: number): Promise<number> {
+    const updated = await this.db.executeRaw<{ c: number }>(
+      `WITH clamped AS (
+         UPDATE episode_evidence
+         SET expires_at = LEAST(
+           expires_at,
+           COALESCE(NULLIF(data->>'first_available_at', '')::timestamptz, $2::timestamptz) + $3::int * interval '1 day',
+           $2::timestamptz + $3::int * interval '1 day'
+         )
+         WHERE epoch = $1
+           AND expires_at > LEAST(
+             COALESCE(NULLIF(data->>'first_available_at', '')::timestamptz, $2::timestamptz) + $3::int * interval '1 day',
+             $2::timestamptz + $3::int * interval '1 day'
+           )
+         RETURNING 1
+       ) SELECT count(*)::int AS c FROM clamped`,
+      [e.epoch, e.clock, retentionDays]);
+    return Number(updated[0]?.c ?? 0);
+  }
+
+  async trimToRetainedLimit(e: EpisodeEnrollment, maxRetained: number): Promise<number> {
+    const [result] = await this.db.executeRaw<{ removed: number; sealed: number }>(
+      `WITH excess AS (
+         DELETE FROM episode_evidence
+         WHERE epoch = $1 AND ctid IN (
+           SELECT ctid FROM episode_evidence
+           WHERE epoch = $1 AND expires_at > $2::timestamptz
+           ORDER BY revision DESC, event_id DESC, variant_hash DESC
+           OFFSET $3
+         )
+         RETURNING event_id
+       ), seals AS (
+         INSERT INTO episode_replay_seals(epoch, locator)
+         SELECT $1, sha256(convert_to($1::text || ':' || event_id, 'UTF8')) FROM excess
+         ON CONFLICT DO NOTHING RETURNING 1
+       ) SELECT (SELECT count(*)::int FROM excess) AS removed, (SELECT count(*)::int FROM seals) AS sealed`,
+      [e.epoch, e.clock, maxRetained]);
+    if (result.removed) {
+      e.removal_epoch++;
+      e.state.sealed = (e.state.sealed ?? 0) + result.sealed;
+    }
+    return result.removed;
   }
 
   async append(e: EpisodeEnrollment, rows: EpisodeObservation[]) {
