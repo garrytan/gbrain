@@ -81,6 +81,7 @@ import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
+import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
 import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
@@ -181,7 +182,12 @@ export function authToHeaders(auth: { apiKey?: string; headers?: Record<string, 
  */
 export function configureGatewayIfUninitialized(): void {
   if (processState.config || gw() !== processState) return;
-  const config = loadConfig();
+  let config: ReturnType<typeof loadConfig> = null;
+  try {
+    config = loadConfig();
+  } catch { // silent-read-ok: mounted-brain commands run when host config.json is unreadable
+    return;
+  }
   if (config) configureGateway(buildGatewayConfig(config));
 }
 
@@ -1492,7 +1498,7 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
         `OpenAI embedding requires OPENAI_API_KEY.`,
         recipe.setup_hint,
       );
-      const client = createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
+      const client = createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), fetch: wrapEmbeddingResponseOrderFetch() });
       // AI SDK v6: use .textEmbeddingModel() for embeddings
       return (client as any).textEmbeddingModel
         ? (client as any).textEmbeddingModel(modelId)
@@ -1533,22 +1539,8 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
       // asymmetric models there too (#1400) — a strict pass-through when no
       // input_type was threaded, so symmetric deployments see zero wire
       // change.
-      const fetchWrapper =
-        compat.fetch ??
-        (recipe.id === 'voyage'
-          ? voyageCompatFetch
-
-          : recipe.id === 'nvidia'
-          ? nvidiaCompatFetch
-          : recipe.id === 'perplexity'
-          ? perplexityCompatFetch
-          : openAICompatAsymmetricFetch);
-      const client = createOpenAICompatible({
-        name: recipe.id,
-        baseURL: compat.baseURL,
-        ...(fetchWrapper ? { fetch: fetchWrapper } : {}),
-        ...auth,
-      });
+      const fetchWrapper = wrapEmbeddingResponseOrderFetch(compat.fetch ?? (recipe.id === 'voyage' ? voyageCompatFetch : recipe.id === 'nvidia' ? nvidiaCompatFetch : recipe.id === 'perplexity' ? perplexityCompatFetch : openAICompatAsymmetricFetch));
+      const client = createOpenAICompatible({ name: recipe.id, baseURL: compat.baseURL, fetch: fetchWrapper, ...auth });
       return client.textEmbeddingModel(modelId);
     }
     default:
@@ -1787,6 +1779,7 @@ async function embedSubBatch(
     // A guard or a cap admits one attempt per hold, so the SDK's hidden retries are off; an uncapped metered page step makes only the attempts it reserved for.
     const maxRetries = hasAIInvocationGuard() || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
     let sent = false;
+    const embedUsage = (r: unknown) => { const u = sdkInvocationUsage(r); return u && u.inputTokens > 0 ? u : null; };
     const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: servedModel,
       maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => (sent = true, _embedTransport({
       model,
@@ -1798,7 +1791,7 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    })), sdkInvocationUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : null);
+    })), embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
@@ -1815,8 +1808,7 @@ async function embedSubBatch(
       else recordOnTracker(tracker, { ...record, label: 'gateway.embed.failed', ...failedCallUsage(err, { inputTokens: unbilledEmbedAttempt(recipe.id, err) ? 0 : charge, outputTokens: 0 }) });
       throw err;
     }
-    const usageTokens = (result as { usage?: { tokens?: unknown } }).usage?.tokens;
-    const measured = typeof usageTokens === 'number' && Number.isFinite(usageTokens) && usageTokens > 0 ? usageTokens : null;
+    const measured = embedUsage(result)?.inputTokens ?? null;
     recordOnTracker(tracker, { ...record, label: 'gateway.embed', inputTokens: measured ?? charge, outputTokens: 0, estimated: measured === null });
 
     if (!Array.isArray(result.embeddings) || result.embeddings.length !== texts.length) {
@@ -1925,16 +1917,17 @@ export async function embedMultimodal(
   const charsPerToken = Math.max(recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN, 1);
   const estimatedInputTokens = inputs.reduce((n, input) => n + (input.kind === 'text' ? Math.ceil(input.text.length / charsPerToken) : MULTIMODAL_IMAGE_TOKEN_CEILING), 0);
   const reservation = await admitSingleEmbedReservation(tracker, { modelId: mmModelId, estimatedInputTokens, maxOutputTokens: 0, kind: 'embed', label: 'gateway.multimodal' }, opts.abortSignal);
-  const usage: { tokens: number | null } = { tokens: 0 };
+  const usage: { reportedTokens: number; allReported: boolean; sent: boolean } = { reportedTokens: 0, allReported: true, sent: false };
   try {
     const out = await embedMultimodalUnmetered(inputs, opts, usage);
+    const exact = usage.allReported && usage.reportedTokens > 0;
     recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal',
-      inputTokens: usage.tokens || estimatedInputTokens, outputTokens: 0, estimated: !usage.tokens });
+      inputTokens: exact ? usage.reportedTokens : Math.max(usage.reportedTokens, estimatedInputTokens), outputTokens: 0, estimated: !exact });
     return out;
   } catch (err) {
-    if (err instanceof AIConfigError) tracker.release(reservation);
+    if (!usage.sent) tracker.release(reservation);
     else recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal.failed',
-      inputTokens: estimatedInputTokens, outputTokens: 0, failed: true, estimated: true });
+      inputTokens: Math.max(usage.reportedTokens, estimatedInputTokens), outputTokens: 0, failed: true, estimated: true });
     throw err;
   }
 }
@@ -1942,7 +1935,7 @@ export async function embedMultimodal(
 async function embedMultimodalUnmetered(
   inputs: MultimodalInput[],
   opts: EmbedMultimodalOpts,
-  usage: { tokens: number | null } = { tokens: null },
+  usage: { reportedTokens: number; allReported: boolean; sent?: boolean } = { reportedTokens: 0, allReported: false },
 ): Promise<Float32Array[]> {
 
   const cfg = requireConfig();
@@ -1978,8 +1971,7 @@ async function embedMultimodalUnmetered(
   // recipe is `openai-compat` per tier but uses its own /multimodalembeddings
   // path, so we still branch on recipe.id for that one.
   if (recipe.id !== 'voyage' && recipe.implementation === 'openai-compatible') {
-    usage.tokens = null;
-    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts);
+    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts, usage);
   }
   if (recipe.id !== 'voyage') {
     throw new AIConfigError(
@@ -2040,7 +2032,7 @@ async function embedMultimodalUnmetered(
 
     let res: Response;
     try {
-      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${parsed.modelId}` }, () => fetch(`${baseUrl}/multimodalembeddings`, {
+      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${parsed.modelId}` }, () => (usage.sent = true, fetch(`${baseUrl}/multimodalembeddings`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2050,7 +2042,7 @@ async function embedMultimodalUnmetered(
         // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch
         // bypasses the SDK abortSignal).
         signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
-      }), responseInvocationUsage);
+      })), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${parsed.modelId})`, redactKeys);
@@ -2071,32 +2063,33 @@ async function embedMultimodalUnmetered(
       );
     }
 
-    let parsedBody: { data?: Array<{ embedding: number[] }>; usage?: { total_tokens?: unknown } };
+    let parsedBody: { data?: Array<{ embedding: number[]; index?: unknown }>; usage?: { total_tokens?: unknown } };
     try {
-      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[] }>; usage?: { total_tokens?: unknown } };
+      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[]; index?: unknown }>; usage?: { total_tokens?: unknown } };
     } catch (err) {
       throw new AITransientError(
         `Voyage multimodal returned malformed JSON: ${err instanceof Error ? err.message : String(err)}.`,
       );
     }
+    const reported = parsedBody.usage?.total_tokens;
+    if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0) usage.reportedTokens += reported;
+    else usage.allReported = false;
     if (!parsedBody.data || !Array.isArray(parsedBody.data) || parsedBody.data.length !== batch.length) {
       throw new AITransientError(
         `Voyage multimodal returned unexpected payload shape (expected ${batch.length} embeddings).`,
       );
     }
 
-    for (const row of parsedBody.data) {
-      if (!Array.isArray(row.embedding) || row.embedding.length !== targetDims) {
+    for (const row of orderEmbeddingRowsByIndex(parsedBody.data, batch.length, 'Voyage multimodal').rows) {
+      if (!row || !Array.isArray(row.embedding) || row.embedding.length !== targetDims) {
         throw new AIConfigError(
-          `Voyage multimodal returned ${row.embedding?.length ?? 0}-dim vector; expected ${targetDims}.`,
+          `Voyage multimodal returned ${row?.embedding?.length ?? 0}-dim vector; expected ${targetDims}.`,
           `Voyage multimodal-3 is fixed at 1024 dims. Brain primary embedding dim is ${expected} ` +
           `(used by the text path). Image vectors land in content_chunks.embedding_image (1024).`,
         );
       }
       allEmbeddings.push(new Float32Array(row.embedding));
     }
-    const reported = parsedBody.usage?.total_tokens;
-    usage.tokens = usage.tokens !== null && typeof reported === 'number' && reported > 0 ? usage.tokens + reported : null;
   }
 
   return screenAlignedEmbeddings(allEmbeddings, `${recipe.id}:${parsed.modelId}`);
@@ -2131,6 +2124,7 @@ async function embedMultimodalOpenAICompat(
   modelId: string,
   cfg: AIGatewayConfig,
   opts: EmbedMultimodalOpts = {},
+  usage?: { reportedTokens: number; allReported: boolean; sent?: boolean },
 ): Promise<Float32Array[]> {
   // Auth resolution via the gateway's canonical helper so LiteLLM-style
   // optional-auth recipes (Authorization: Bearer LITELLM_API_KEY) and
@@ -2190,7 +2184,7 @@ async function embedMultimodalOpenAICompat(
 
     let res: Response;
     try {
-      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${modelId}` }, () => fetch(`${baseUrl}/embeddings`, {
+      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${modelId}` }, () => ((usage && (usage.sent = true)), fetch(`${baseUrl}/embeddings`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2199,7 +2193,7 @@ async function embedMultimodalOpenAICompat(
         body: JSON.stringify(body),
         // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch).
         signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
-      }), responseInvocationUsage);
+      })), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${modelId})`, redactKeys);
@@ -2225,22 +2219,26 @@ async function embedMultimodalOpenAICompat(
       );
     }
 
-    let parsedBody: { data?: Array<{ embedding: number[] }> };
+    let parsedBody: { data?: Array<{ embedding: number[]; index?: unknown }>; usage?: { total_tokens?: unknown; prompt_tokens?: unknown } };
     try {
-      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[] }> };
+      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[]; index?: unknown }>; usage?: { total_tokens?: unknown; prompt_tokens?: unknown } };
     } catch (err) {
       throw new AITransientError(
         `${recipe.name} multimodal returned malformed JSON: ${err instanceof Error ? err.message : String(err)}.`,
       );
     }
-    if (!parsedBody.data || !Array.isArray(parsedBody.data) || parsedBody.data.length < 1) {
-      throw new AITransientError(
-        `${recipe.name} multimodal returned no embeddings (expected 1).`,
-      );
+    if (usage) {
+      const reported = parsedBody.usage?.total_tokens ?? parsedBody.usage?.prompt_tokens;
+      if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0) usage.reportedTokens += reported;
+      else usage.allReported = false;
+    }
+    if (!parsedBody.data || !Array.isArray(parsedBody.data) || parsedBody.data.length !== 1) {
+      const msg = Array.isArray(parsedBody.data) && parsedBody.data.length > 1 ? `returned ${parsedBody.data.length} embeddings (expected 1).` : 'returned no embeddings (expected 1).';
+      throw new AITransientError(`${recipe.name} multimodal ${msg}`);
     }
 
-    const row = parsedBody.data[0];
-    if (!Array.isArray(row.embedding)) {
+    const [row] = orderEmbeddingRowsByIndex(parsedBody.data, 1, `${recipe.name} multimodal`).rows;
+    if (!row || !Array.isArray(row.embedding)) {
       throw new AITransientError(
         `${recipe.name} multimodal returned non-array embedding payload.`,
       );
@@ -3043,6 +3041,7 @@ export interface ChatResult {
     cache_creation_tokens: number;
     /** A1: the reasoning subset of output_tokens, when the provider reported one. */
     reasoning_tokens?: number;
+    unknown_usage?: boolean; cache_write_5m_tokens?: number; cache_write_1h_tokens?: number; cache_write_ttl?: '5m' | '1h';
   };
   /** "provider:modelId" string of the model that actually answered. */
   model: string;
@@ -3070,6 +3069,7 @@ export interface ChatOpts {
   messages: ChatMessage[];
   tools?: ChatToolDef[];
   maxTokens?: number;
+  maxRetries?: number;
   /**
    * Sampling temperature, threaded verbatim to the AI SDK call. Left unset
    * the provider's default applies; eval judges pin `0` (the official
@@ -3696,11 +3696,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   // would reject the schema is never sent one; a declared backend that
   // ignores it just returns unconstrained text, which the caller's parse
   // lane already handles. Native + claude-cli lanes never see the field.
-  // A declared backend that REJECTS it at call time (older Ollama build,
-  // strict proxy) gets one schemaless retry below and is remembered in
-  // `structuredOutputRejected` on the gateway state — the same memory
-  // expand() keeps — so the caller's own retry lanes don't re-pay the
-  // rejection and turn every call into a permanent provider_error.
+  // Remember schema rejection even when the caller must reserve its own retry.
   const output = opts.responseSchema
     && recipe.implementation === 'openai-compatible'
     && recipeSupportsStructuredOutputs(recipe)
@@ -3708,6 +3704,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     ? jsonSchemaOutput(opts.responseSchema)
     : undefined;
 
+  const effectiveMaxRetries = hasAIInvocationGuard() || tracker?.cap !== undefined ? 0 : opts.maxRetries ?? tracker?.providerRetries;
   const generate = (out: typeof output) => (lane
     ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
     : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args, cacheWriteTtl))({
@@ -3725,8 +3722,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     abortSignal: withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
-    // PR 4 (Wave B incremental derivation, transcripts): a metered page step sees every attempt it pays for.
-    ...(tracker?.providerRetries !== undefined ? { maxRetries: tracker.providerRetries } : {}),
+    ...(effectiveMaxRetries !== undefined ? { maxRetries: effectiveMaxRetries } : {}),
   });
 
   try {
@@ -3736,6 +3732,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     } catch (err) {
       if (!output || isAIInvocationPolicyError(err) || !isStructuredOutputRejection(err)) throw err;
       gw().structuredOutputRejected.add(recipe.id);
+      if (effectiveMaxRetries === 0) throw err;
       // Failure class only: a provider's error text can echo the request URL or a key.
       console.warn(
         `[ai.gateway] ${recipe.id} rejected response_format json_schema; retrying without a schema ` +
@@ -3796,6 +3793,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
       cache_read_tokens: normalized.cacheReadTokens,
       cache_creation_tokens: normalized.cacheWriteTokens,
       ...(typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens) ? { reasoning_tokens: reasoningTokens } : {}),
+      ...(normalized.unknownUsage ? { unknown_usage: true } : {}), ...(normalized.hasExplicitCacheWriteSplit ? { cache_write_5m_tokens: normalized.cacheWrite5mTokens, cache_write_1h_tokens: normalized.cacheWrite1hTokens } : {}), ...(cacheWriteTtl && normalized.cacheWriteTokens > 0 ? { cache_write_ttl: cacheWriteTtl } : {}),
     };
     // #4218 success boundary: durable usage ledger (fire-and-forget, fail-open).
     // A batch-lane answer is paid and recorded once, at its batch's settlement.
@@ -3907,7 +3905,7 @@ export interface ToolLoopOpts {
     providerToolCallId: string,
   ) => Promise<{ gbrainToolUseId: string }>;
   onToolCallComplete?: (gbrainToolUseId: string, output: unknown) => Promise<void>;
-  onToolCallFailed?: (gbrainToolUseId: string, error: string) => Promise<void>;
+  onToolCallFailed?: (gbrainToolUseId: string, error: string) => Promise<void | { applied: boolean; status?: 'pending' | 'complete' | 'failed'; output?: unknown; error?: string | null }>;
   /**
    * Persist the tool-result user turn that closes each tool round, BEFORE it is
    * appended to the in-memory history. Without this the loop only kept the
@@ -4173,8 +4171,9 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
         if (isAIInvocationPolicyError(err)) throw err;
         settledOutput = err instanceof Error ? err.message : String(err);
         settledIsError = true;
-        await opts.onToolCallFailed?.(gbrainToolUseId, settledOutput as string);
-        opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: settledOutput });
+        const failRes = await opts.onToolCallFailed?.(gbrainToolUseId, settledOutput as string);
+        if (failRes && !failRes.applied && failRes.status === 'complete') { settledOutput = failRes.output ?? null; settledIsError = false; }
+        opts.onHeartbeat?.(settledIsError ? 'tool_failed' : 'tool_replay_complete', { turn_idx: turnIdx, tool_name: call.toolName, ...(settledIsError ? { error: settledOutput } : {}) });
       }
       // Step 5: observe outside settlement error handling so tracker throws never overwrite status='complete'.
       roundDoomStop = recordToolLoopResult(toolResultBlocks, call, settledOutput, settledIsError, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);

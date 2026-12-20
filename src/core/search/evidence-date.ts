@@ -99,19 +99,51 @@ export function factDateHeader(
  * import filename (only the derived day leaves this function) plus
  * `brain.timezone`. Ids missing from the result render `unknown`.
  */
+export interface PageDateRow {
+  id: number;
+  slug: string;
+  frontmatter: unknown;
+  import_filename: string | null;
+}
+
+const PREFETCHED_PAGE_DATE_ROWS = Symbol('gbrain.prefetchedPageDateRows');
+
+type PrefetchCarrier = { [PREFETCHED_PAGE_DATE_ROWS]?: Map<number, PageDateRow> };
+
+export function recordPrefetchedPageDateRows(token: object, rows: Map<number, PageDateRow>): void {
+  const carrier = token as PrefetchCarrier;
+  if (rows.size > 0) carrier[PREFETCHED_PAGE_DATE_ROWS] = rows;
+  else delete carrier[PREFETCHED_PAGE_DATE_ROWS];
+}
+
+export function readPrefetchedPageDateRows(token: object | null | undefined): Map<number, PageDateRow> | undefined {
+  return token ? (token as PrefetchCarrier)[PREFETCHED_PAGE_DATE_ROWS] : undefined;
+}
+
 export async function loadPageDateHeaders(
   engine: { executeRaw<T>(sql: string, params?: unknown[]): Promise<T[]>; getConfig(key: string): Promise<string | null> },
   pageIds: number[],
+  prefetched?: ReadonlyMap<number, PageDateRow>,
 ): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return out;
   const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
-  const rows = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown; import_filename: string | null }>(
-    'SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [ids]);
+  const missingIds = prefetched ? ids.filter(id => !prefetched.has(id)) : ids;
+  const queried = missingIds.length > 0
+    ? await engine.executeRaw<PageDateRow>('SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [missingIds])
+    : [];
+  const rows: PageDateRow[] = [];
+  if (prefetched) {
+    for (const id of ids) {
+      const hit = prefetched.get(id);
+      if (hit) rows.push(hit);
+    }
+  }
+  rows.push(...queried);
   for (const r of rows) {
-    const fm = typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter;
-    const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: r.import_filename, timeZone });
+    const fm = parseFrontmatterObject(r.frontmatter);
+    const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm, filename: r.import_filename, timeZone });
     out.set(Number(r.id), pageDateHeader(formatBrainDay(observed, timeZone)));
   }
   return out;
@@ -166,8 +198,8 @@ export async function factObservationDates(
     `SELECT p.source_id, p.slug, p.frontmatter, p.import_filename FROM pages p
      JOIN unnest($1::text[], $2::text[]) AS w(source_id, slug) ON p.source_id = w.source_id AND p.slug = w.slug WHERE ${policy}`, params);
   const byKey = new Map(pages.map(p => {
-    const fm = typeof p.frontmatter === 'string' ? JSON.parse(p.frontmatter) : p.frontmatter;
-    const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: p.import_filename, timeZone }), timeZone);
+    const fm = parseFrontmatterObject(p.frontmatter);
+    const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm, filename: p.import_filename, timeZone }), timeZone);
     return [`${p.source_id}\u0000${p.slug}`, day] as const;
   }));
   for (const r of wanted) {
@@ -203,9 +235,9 @@ type HeaderHit = { page_id: number; title?: string | null; chunk_text?: string |
  * with its title (`search.evidence_titles`); fact headers never change.
  */
 export async function blockDateHeaders(engine: Parameters<typeof loadPageDateHeaders>[0],
-  hits: HeaderHit[], onUnavailable: () => void, opts: { titles?: boolean } = {}): Promise<(hit: HeaderHit) => string> {
+  hits: HeaderHit[], onUnavailable: () => void, opts: { titles?: boolean; prefetched?: ReadonlyMap<number, PageDateRow> } = {}): Promise<(hit: HeaderHit) => string> {
   let headers: Map<number, string>;
-  try { headers = await loadPageDateHeaders(engine, hits.map(h => h.page_id)); } catch { headers = new Map(); onUnavailable(); }
+  try { headers = await loadPageDateHeaders(engine, hits.map(h => h.page_id), opts.prefetched); } catch { headers = new Map(); onUnavailable(); }
   return hit => {
     if (hit.fact_row) return hit.chunk_text?.startsWith('[observed ') ? '' : `${factDateHeader(hit.fact_row, undefined, hit.fact_row.observed)}\n`;
     const header = headers.get(hit.page_id) ?? pageDateHeader(null);
@@ -219,13 +251,77 @@ export function configFlagOn(raw: string | null | undefined): boolean {
   return v === 'true' || v === 'on' || v === '1' || v === 'yes';
 }
 
-/** `search.evidence_date_header` is on ('true' | 'on' | '1' | 'yes'); off by default and on any read error. */
+/** A config flag value is explicitly off: 'false' | 'off' | '0' | 'no', case-insensitive. */
+export function configFlagOff(raw: string | null | undefined): boolean {
+  const v = raw?.trim().toLowerCase();
+  return v === 'false' || v === 'off' || v === '0' || v === 'no';
+}
+
+/**
+ * `search.evidence_date_header` defaults on for fresh and upgraded installs;
+ * explicit 'false' | 'off' | '0' | 'no' opts out, and a config read error fails closed to false.
+ */
 export async function evidenceDateHeaderEnabled(engine: { getConfig(key: string): Promise<string | null> }): Promise<boolean> {
   try {
-    return configFlagOn(await engine.getConfig(EVIDENCE_DATE_HEADER_KEY));
+    return !configFlagOff(await engine.getConfig(EVIDENCE_DATE_HEADER_KEY));
   } catch {
     return false;
   }
+}
+
+/** Leading GBrain date header line (with trailing newline) on delivered or chunk rows. */
+export const LEADING_DATE_HEADER_RE = /^\[observed [^\]\n]*\][^\n]*\n/;
+/** Single-line matcher for a leading GBrain date header line (without newline). */
+export const LEADING_DATE_HEADER_LINE_RE = /^\[observed [^\]\n]*\][^\n]*$/;
+
+/**
+ * Attach one-line `[observed YYYY-MM-DD]` / `[observed unknown]` (or fact header)
+ * prefixes on chunk-path rows when `deliverEvidence` did not run and
+ * `search.evidence_date_header` is enabled. Never mutates input rows.
+ */
+export async function attachChunkDateHeaders<T extends HeaderHit & { chunk_text?: string }>(
+  engine: Parameters<typeof loadPageDateHeaders>[0],
+  rows: T[],
+  prefetched?: ReadonlyMap<number, PageDateRow>,
+): Promise<{ rows: T[]; dateHeader: boolean; unavailable: boolean }> {
+  if (!rows.length || !await evidenceDateHeaderEnabled(engine)) {
+    return { rows, dateHeader: false, unavailable: false };
+  }
+  const titles = await evidenceTitlesEnabled(engine);
+  let unavailable = false;
+  const headerFor = await blockDateHeaders(engine, rows, () => { unavailable = true; }, { titles, prefetched });
+  const out = rows.map(r => {
+    const prefix = headerFor(r);
+    if (!prefix) return { ...r };
+    return { ...r, chunk_text: `${prefix}${r.chunk_text ?? ''}` };
+  });
+  return { rows: out, dateHeader: true, unavailable };
+}
+
+function parseFrontmatterObject(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+const ASSEMBLE_DATE_META = Symbol('gbrain.assembleDateMeta');
+
+export function recordAssembleDateMeta(out: object, meta: { dateHeader: boolean; unavailable: boolean }): void {
+  Object.defineProperty(out, ASSEMBLE_DATE_META, { value: meta, enumerable: false, configurable: true });
+}
+
+export function readAssembleDateMeta(out: object): { dateHeader: boolean; unavailable: boolean } | undefined {
+  return (out as Record<symbol, { dateHeader: boolean; unavailable: boolean } | undefined>)[ASSEMBLE_DATE_META];
+}
+
+/** Optional metadata keys for chunk-path date headers when deliverEvidence did not run. */
+export function chunkDateHeaderMeta(chunkDateHeader?: { unavailable: boolean }): Record<string, unknown> {
+  return chunkDateHeader ? { date_header: true, ...(chunkDateHeader.unavailable ? { date_header_unavailable: true } : {}) } : {};
 }
 
 /** `search.evidence_titles` is on ('true' | 'on' | '1' | 'yes'); off by default and on any read error. */

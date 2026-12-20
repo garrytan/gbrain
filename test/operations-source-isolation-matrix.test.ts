@@ -101,6 +101,7 @@ const ON_THIS_DAY_ANCHOR = SAME_MMDD_THIS_YEAR > ANNIVERSARY
 
 // ─── The matrix ────────────────────────────────────────────────────────────
 const MATRIX: Row[] = [
+  { name: 'episode_query', mode: 'skip', reason: 'Separate enrollment and explicit private grant, not page data. test/episodes-scope.test.ts runs real remote dispatch with two dedicated sources and all five views on the shared PostgreSQL/PGLite contract.' },
   // LLM/eval/pipeline-dependent — owned by dedicated suites.
   { name: 'entity', mode: 'skip', reason: 'MEMORY_VERBS conformance suite owns it; LLM-shaped output' },
   { name: 'synthesize', mode: 'skip', reason: 'LLM-dependent; keyless envs cannot run it — verbs conformance owns the error path' },
@@ -142,6 +143,7 @@ const MATRIX: Row[] = [
   { name: 'ledger_entries', mode: 'brainwide', args: {}, rationale: 'derived fields of the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page body' },
   { name: 'get_action', mode: 'skip', reason: 'reads one agent_action page by id in the default source only; test/ledger-minutes-readback.test.ts pins member, guest and source-scoped refusals' },
   { name: 'get_memory_settings', mode: 'brainwide', args: {}, rationale: 'brain-wide memory writeback config and its rule text; no page data' },
+  { name: 'task_context', mode: 'skip', reason: 'reads owner-scoped continuity tasks and corrections from continuity side tables (not page sources); test/integration/multi-harness/continuity-phase-a.test.ts pins owner isolation and fail-closed NC-7 worker boundaries' },
   { name: 'sources_list', mode: 'brainwide', args: {}, rationale: 'listing sources is its purpose; exposes ids/names only' },
   { name: 'request_tools', mode: 'brainwide', args: { tools: ['get_page'] }, rationale: 'tool registry surface, no page data' },
   { name: 'list_link_sources', mode: 'brainwide', args: {}, rationale: 'distinct link-origin kinds; enumerates kinds not content' },

@@ -20,8 +20,12 @@ export type { LocalGrant, LocalWriterRow };
 /** What the local writer registration checks need from the engine: typed reads of the identity and the registration row, and the insert. */
 export type LocalWriterEngine = Pick<BrainEngine, 'readPersistenceBrainId' | 'readLocalWriterRow' | 'insertLocalWriterRow'>;
 export interface VerifiedLocalWriter { principal: Principal; grant: LocalGrant; remote: boolean; }
-const verifiedLocalWriter = new AsyncLocalStorage<VerifiedLocalWriter>();
+const verifiedLocalWriter = new AsyncLocalStorage<VerifiedLocalWriter | undefined>();
 export function currentVerifiedLocalWriter(): VerifiedLocalWriter | undefined { return verifiedLocalWriter.getStore(); }
+/** Runs `fn` outside any caller's verified local writer registration, cached writer row, and request identity memo. */
+export function withoutVerifiedLocalRegistration<T>(fn: () => T): T {
+  return verifiedLocalWriter.run(undefined, () => registeredRow.run(undefined, () => requestIdentity.run(undefined, fn)));
+}
 /** Only the server's credential verifier enters this context; wire data cannot set trust. */
 export async function withVerifiedLocalRegistration<T>(engine: LocalWriterEngine, registration: LocalRegistration,
   run: (writer: VerifiedLocalWriter) => Promise<T>): Promise<T> {
@@ -179,7 +183,7 @@ export function hostIdentityPathsFor(engine: object): { host_json_path: string; 
  * invocation, so the next request reads both again and a credential revoked in between is refused there. A locking
  * verification (`verifyLocalWriter(..., true)`) is never memoized, and the admission transaction keeps its own fence.
  */
-const requestIdentity = new AsyncLocalStorage<{ reads: WeakMap<object, Map<string, Promise<unknown>>> }>();
+const requestIdentity = new AsyncLocalStorage<{ reads: WeakMap<object, Map<string, Promise<unknown>>> } | undefined>();
 export function withRequestIdentityMemo<T>(run: () => Promise<T>): Promise<T> {
   return requestIdentity.getStore() ? run() : requestIdentity.run({ reads: new WeakMap() }, run);
 }
@@ -309,7 +313,7 @@ export async function withRegisteredLocalWriter<T>(engine: BrainEngine, lane: 'c
   return verifiedLocalWriter.run(writer, () => registeredRow.run({ id: local.id, row: existing }, () => run(writer)));
 }
 /** The row `withRegisteredLocalWriter` read: it answers the next plain read of that writer's row inside `run`, once. */
-const registeredRow = new AsyncLocalStorage<{ id: string; row?: LocalWriterRow }>();
+const registeredRow = new AsyncLocalStorage<{ id: string; row?: LocalWriterRow } | undefined>();
 export function takeRegisteredWriterRow(id: string): LocalWriterRow | undefined {
   const seed = registeredRow.getStore();
   if (seed?.id !== id || !seed.row) return undefined;

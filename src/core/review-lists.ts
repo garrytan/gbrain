@@ -12,8 +12,8 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
-import { privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
-import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from './eligibility/sql.ts';
+import { appliesRemoteReadPolicy, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
+import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, withdrawnFactHiddenSql } from './eligibility/sql.ts';
 import { resolveReadEligibility } from './eligibility/policy.ts';
 import { buildNearNameIndex, loadEntityNames, normalizeEntityName, queryNearNames, shardCountFor, type NearNameKind } from './entities/near-name.ts';
 import { quoteFacts } from './search/transcript-quote.ts';
@@ -27,14 +27,14 @@ export const REVIEW_LIST_MAX_LIMIT = 500;
 
 export async function listUnattributedFacts(engine: BrainEngine, ctx: OperationContext, sourceIds: string[], opts: { limit: number; offset: number }):
   Promise<{ count: number; rows: UnattributedRow[]; next_offset: number | null; complete: boolean }> {
-  const untrusted = ctx.remote !== false;
+  const untrusted = appliesRemoteReadPolicy(ctx.remote);
   const provenance = await resolveExcludePrivatePages(engine, ctx.remote) ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : '';
   const rows = await engine.executeRaw<{ id: number | string; fact: string; kind: string | null; visibility: string; source_id: string; created_at: string; source: string | null }>(
     `SELECT id, fact, kind, visibility, source_id, created_at::text AS created_at, source FROM facts
       WHERE source_id = ANY($1::text[]) AND entity_slug IS NULL AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND ($2::boolean = false OR visibility = 'world')${provenance}
-        AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')}
+        AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${quarantinedProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')} AND ${withdrawnFactHiddenSql('facts')}
       ORDER BY id DESC LIMIT $3 OFFSET $4`,
     [sourceIds, worldOnlyFacts(ctx.remote), opts.limit + 1, opts.offset],
   );
@@ -99,7 +99,7 @@ export async function listPossibleDuplicates(engine: BrainEngine, ctx: Operation
       .sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]) || a[0].localeCompare(b[0]));
     const index = buildNearNameIndex(loaded.names, shard, shards);
     const window = recent.slice(cursor.offset, cursor.offset + opts.limit);
-    const local = ctx.remote === false;
+    const local = !appliesRemoteReadPolicy(ctx.remote);
     const rows: DuplicateRow[] = [];
     for (const [slug, createdAt] of window) {
       const own = loaded.names.filter(n => n.slug === slug);

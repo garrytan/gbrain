@@ -636,12 +636,13 @@ export const HYBRID_BAG_KEYS = [
   'onQueryEmbedding', '_telemetryCacheStatus', '_searchModeInput', 'limit', 'offset', 'onVectorPoolMeta', 'vectorLegacyGuard',
   'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn', 'autocut', 'type', 'types', 'where',
   'exclude_slugs', 'exclude_slug_prefixes', 'source_boosts', 'include_slug_prefixes', 'detail', 'language', 'symbolKind',
-  'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'recallProbes', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase', 'embeddingColumn',
-  'afterDate', 'afterDateInclusive', 'beforeDate', 'beforeDateInclusive', 'recencyBoost', 'salience', 'recency', 'since',
+  'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'recallProbes', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase', 'titlePrefix', 'embeddingColumn',
+  'afterDate', 'afterDateInclusive', 'recencyBoost', 'salience', 'recency', 'since',
   'until', 'tokenBudget', 'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals',
   'relationalRetrieval', 'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
   'relationalChainSlots', 'takesHoldersAllowList', 'applyBacklinks', 'decayMap', 'fallback', 'graphSignalsEnabled',
   'onGraphMeta', 'onScoreDistribution', 'query', 'titleBoost', 'skipMetadataBoosts',
+  'supersessionPromote', 'supersessionOffset', 'supersessionHeldCount', 'supersessionSearchOpts', 'supersessionOperators', 'supersessionTrace',
 ] as const;
 type BagKey = Exclude<keyof HybridSearchOpts | keyof PostFusionOpts, keyof PageReadScope>;
 // Both directions: every listed key is a key of the bag, and every key of the bag that is not a page policy key is listed.

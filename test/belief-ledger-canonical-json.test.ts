@@ -97,6 +97,7 @@ describe('belief ledger canonical JSON', () => {
     for (let i = 0; i < 500; i++) {
       const f: RawFact = { id: i, entity_slug: maybe('people/alice-example'), sms: maybe('companies/acme-example'), entity_page_id: null, fact: text(), fp: 'fp',
         kind: pick(['fact', 'event', 'preference']), visibility: pick(['world', 'private']), notability: pick(['low', 'medium', 'high']), context: maybe(text()),
+        // expiry-clock-ok: pure canonical JSON serialization fixture, never compared to wall clock
         confidence: pick([1, 0.5, 0.25, 0.1]), valid_from: maybe(new Date(Math.floor(next() * 2e12)).toISOString()), valid_until: maybe('2027-01-01T00:00:00.000Z'),
         claim_metric: maybe('mrr'), claim_value: maybe(pick(NUMBERS)), claim_unit: maybe('USD'), claim_period: maybe('monthly'), event_type: maybe('meeting'),
         dimension: null, value: maybe(text()), value_hash: null, row_num: i, tier: 'unknown' };

@@ -2,7 +2,7 @@ import { ROW_ATTRIBUTION_COLUMNS } from './attribution-schema.ts';
 const ROW_ATTRIBUTION_KEYS = `ARRAY[${ROW_ATTRIBUTION_COLUMNS.map(column => `'${column}'`).join(',')}]`;
 /** Guarded tables with no canonical source_id: their source is always their page's (#5983). */
 export const PAGE_CHILD_TABLES = ['tags', 'timeline_entries', 'takes'];
-export const GUARDED_TABLES = ['pages', 'tags', 'slug_aliases', 'page_aliases', 'facts', 'takes', 'timeline_entries', 'sources', 'page_segment_texts', 'page_body_manifest'];
+export const GUARDED_TABLES = ['sources', 'pages', 'tags', 'slug_aliases', 'page_aliases', 'facts', 'takes', 'timeline_entries', 'page_segment_texts', 'page_body_manifest'];
 const sqlList = (names: string[]) => names.map(name => `'${name}'`).join(',');
 /** The guard function alone: replacing it takes no table lock (v197). */
 export const MANAGED_WRITER_GUARD_FUNCTION_SQL = `
@@ -120,8 +120,7 @@ DECLARE target text;
 BEGIN
   FOREACH target IN ARRAY ARRAY[${sqlList(GUARDED_TABLES)}] LOOP
     IF to_regclass(target) IS NOT NULL THEN
-      EXECUTE format('DROP TRIGGER IF EXISTS managed_writer_guard ON %I',target);
-      EXECUTE format('CREATE TRIGGER managed_writer_guard BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()',target);
+      EXECUTE format('CREATE OR REPLACE TRIGGER managed_writer_guard BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()',target);
     END IF;
   END LOOP;
 END $body$;

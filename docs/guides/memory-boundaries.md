@@ -619,14 +619,23 @@ claim said.
 `gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
 write intents, attached file records and blobs, and the page row with its
-chunks, versions, timeline, links and raw data. It records the page's content
-hash and the hash of every saved version, so the same content or an older version of it is refused under any slug until
-`gbrain pages unpurge <slug>`; `gbrain pages purges list` shows the tombstones.
-An edited file imports normally. Its response carries the same store-by-store
-`receipt` as a fact purge, naming other pages whose prose still states one of
-the purged page's facts. A write refused because it carries purged content,
-or accepted as a no-op after its purged rows were dropped, keeps no copy of
-that content in its stored write request.
+chunks, versions, timeline, links and raw data. It also strips derived fact rows
+from target entity pages' `## Facts` fences, writes scoped `fact_purges`
+tombstones for derived claims with no surviving live input or independent
+duplicate claim (leaving unrelated facts, multi-input derivations with live
+inputs, and non-purged duplicates intact), and prevents `extract_facts`
+reconciliation from resurrecting purged or purge-hidden `needs_rederive` rows;
+retention purges and restore-time page-purge replays scrub derived facts the
+same way. It records the page's content hash and the hash of every saved
+version, so the same content or an older version of it is refused under any slug
+until `gbrain pages unpurge <slug>` (which also clears the purge request's
+`needs_rederive` marks on facts); `gbrain pages purges list` shows the
+tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
+a page-purge request id. An edited file imports normally. Its response carries
+the same store-by-store `receipt` as a fact purge, naming other pages whose
+prose still states one of the purged page's facts. A write refused because it
+carries purged content, or accepted as a no-op after its purged rows were
+dropped, keeps no copy of that content in its stored write request.
 
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 

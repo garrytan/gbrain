@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { open } from 'fs/promises';
 import {
   abortStreamBody,
@@ -10,6 +11,7 @@ import {
   type StorageBackend,
   type StorageConfig,
   type StorageObjectMeta,
+  type UploadFileOptions,
 } from '../storage.ts';
 
 /** Size thresholds for upload method selection */
@@ -77,7 +79,7 @@ export class SupabaseStorage implements StorageBackend {
   private fetchImpl: FetchImpl;
 
   constructor(config: StorageConfig, fetchImpl: FetchImpl = fetch) {
-    this.projectUrl = config.projectUrl || '';
+    this.projectUrl = (config.projectUrl || '').replace(/\/+$/, '');
     this.serviceRoleKey = config.serviceRoleKey || '';
     this.bucket = config.bucket;
     this.fetchImpl = fetchImpl;
@@ -88,6 +90,37 @@ export class SupabaseStorage implements StorageBackend {
 
   private url(path: string): string {
     return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
+  }
+
+  private buildSafeObjectUrl(kind: 'object' | 'object/sign' | 'object/public', path: string): string {
+    if (!path || path.startsWith('/') || path.endsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
+      throw new Error(`Invalid Supabase storage object path: ${path}`);
+    }
+    const segments = path.split('/');
+    for (const seg of segments) {
+      if (!seg || seg === '.' || seg === '..') {
+        throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+      }
+    }
+    const encodedPath = segments.map(encodeURIComponent).join('/');
+    const base = new URL(this.projectUrl);
+    const basePath = base.pathname.replace(/\/+$/, '');
+    const objectUrl = `${this.projectUrl}/storage/v1/${kind}/${encodeURIComponent(this.bucket)}/${encodedPath}`;
+    const parsed = new URL(objectUrl);
+    const expectedPathname = `${basePath}/storage/v1/${kind}/${encodeURIComponent(this.bucket)}/${encodedPath}`;
+    if (
+      parsed.origin !== base.origin
+      || parsed.pathname !== expectedPathname
+      || parsed.search !== ''
+      || parsed.hash !== ''
+    ) {
+      throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+    }
+    return objectUrl;
+  }
+
+  private assertSafeObjectPath(path: string): string {
+    return this.buildSafeObjectUrl('object', path);
   }
 
   private assertSafePrimitivePath(path: string): void {
@@ -146,7 +179,9 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   /** Upload from disk: TUS reads each chunk from the file, so memory is bounded by the chunk size (#7427). */
-  async uploadFile(path: string, filePath: string, mime?: string, sha256?: string): Promise<void> {
+  async uploadFile(path: string, filePath: string, mime?: string, sha256?: string, opts?: UploadFileOptions): Promise<void> {
+    const upsert = opts?.exclusive !== true;
+    this.assertSafeObjectPath(path);
     const file = await open(filePath, 'r');
     const digest = new FileDigest(filePath, sha256);
     try {
@@ -154,7 +189,7 @@ export class SupabaseStorage implements StorageBackend {
       if (size < TUS_THRESHOLD) {
         const data = await digest.read(file, Buffer.allocUnsafe(size), size, 0);
         digest.assertMatches(size);
-        await this.uploadStandard(path, data, mime);
+        await this.uploadStandard(path, data, mime, upsert);
         return;
       }
       const chunk = Buffer.allocUnsafe(TUS_CHUNK_SIZE);
@@ -162,7 +197,7 @@ export class SupabaseStorage implements StorageBackend {
         const bytes = await digest.read(file, chunk, length, offset);
         if (offset + length === size) digest.assertMatches(size);
         return bytes;
-      }, mime);
+      }, mime, upsert);
     } finally {
       await file.close();
     }
@@ -180,7 +215,8 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Standard single-request upload for files < 100 MB */
   private async uploadStandard(path: string, data: Buffer, mime?: string, upsert = true): Promise<void> {
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       method: 'POST',
       headers: {
         ...this.headers(),
@@ -311,11 +347,41 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async download(path: string): Promise<Buffer> {
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       headers: this.headers(),
     });
     if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  async hashObject(path: string): Promise<{ size: number; sha256: string }> {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
+      headers: this.headers(),
+    });
+    if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
+    const hash = createHash('sha256');
+    let size = 0;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            hash.update(value);
+            size += value.byteLength;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return { size, sha256: hash.digest('hex') };
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    hash.update(bytes);
+    return { size: bytes.length, sha256: hash.digest('hex') };
   }
 
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
@@ -351,11 +417,14 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async exists(path: string): Promise<boolean> {
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       method: 'HEAD',
       headers: this.headers(),
     });
-    return res.ok;
+    if (res.ok) return true;
+    if (res.status === 404 || res.status === 400) return false;
+    throw new Error(`Supabase exists check failed: ${res.status}`);
   }
 
   async list(prefix: string): Promise<string[]> {
@@ -439,7 +508,8 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Generate a signed URL with 1-hour expiry for private bucket access */
   async getSignedUrl(path: string, expiresIn: number = SIGNED_URL_EXPIRY): Promise<string> {
-    const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/sign/${this.bucket}/${path}`, {
+    const signUrl = this.buildSafeObjectUrl('object/sign', path);
+    const res = await this.fetchImpl(signUrl, {
       method: 'POST',
       headers: { ...this.headers(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ expiresIn }),
@@ -465,7 +535,7 @@ export class SupabaseStorage implements StorageBackend {
       return await this.getSignedUrl(path);
     } catch {
       // Fall back to public URL
-      return `${this.projectUrl}/storage/v1/object/public/${this.bucket}/${path}`;
+      return this.buildSafeObjectUrl('object/public', path);
     }
   }
 }

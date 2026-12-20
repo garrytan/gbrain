@@ -18,6 +18,7 @@
 
 import { chmodSync, existsSync, mkdirSync } from 'fs';
 import { configDir } from './config.ts';
+import { assertValidGbrainHomeForWrite } from './gbrain-home-guard.ts';
 
 /**
  * Resolve the gbrain home directory WITHOUT touching the filesystem.
@@ -37,6 +38,7 @@ export function resolveGbrainHome(): string {
  * about to write under the path).
  */
 export function ensureGbrainHome(): string {
+  assertValidGbrainHomeForWrite();
   const home = resolveGbrainHome();
   if (!existsSync(home)) {
     mkdirSync(home, { recursive: true, mode: 0o700 });

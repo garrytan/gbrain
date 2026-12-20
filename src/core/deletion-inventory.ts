@@ -31,9 +31,11 @@ export interface InventoryEntry {
   columns: readonly string[];
   /** For `probed_reported`: the columns the verification probes for the claim. */
   probe?: readonly string[];
+  /** True for Postgres-only tables absent from PGLite (e.g. chunk_fts). */
+  postgresOnly?: true;
 }
 
-type Row = [table: string, cls: InventoryClass, reason: string, columns: string, probe?: string];
+type Row = [table: string, cls: InventoryClass, reason: string, columns: string, probe?: string, postgresOnly?: true];
 const ROWS: readonly Row[] = [
   ['access_group_members', 'out_of_scope', 'no_memory_text', 'group_id member_id'],
   ['access_groups', 'out_of_scope', 'no_memory_text', 'id'],
@@ -48,6 +50,7 @@ const ROWS: readonly Row[] = [
   ['access_read_log', 'out_of_scope', 'no_memory_text', 'member audience operation transport result_code'],
   ['access_rules', 'out_of_scope', 'no_memory_text', 'source_id rule_id prefix readable_by created_by'],
   ['access_tokens', 'out_of_scope', 'secret_material', 'name token_hash scopes permissions source_grant source_id federated_read allowed_operations takes_holders min_trust private_pages private_facts member_id may_act_for attest_actor attest_ops attest_read attest_sources'],
+  ['action_intents', 'out_of_scope', 'probed_reported', 'intent_id task_id owner_id intent_kind channel audience_json audience_sha256 payload_json payload_sha256 effect_slot state proposed_by_harness proposed_rule_revision_digest approved_by approval_signature_ref approved_rule_revision_digest claimed_by_harness provider_idempotency_key provider_receipt_json op_id failure_code failure_detail', 'payload_json audience_json failure_detail'],
   ['belief_events', 'swept', 'belief_ledger', 'event_key source_id slug subject_kind subject_key event_type origin trust_tier writer_tier tier_basis visibility value value_hash prior_hash state_hash cause claim_fp redacted_fields'],
   ['belief_page_lifetimes', 'out_of_scope', 'text_free_ledger', 'source_id slug'],
   ['belief_redactions', 'out_of_scope', 'text_free_ledger', 'source_id subject_key field field_hash released_hash'],
@@ -58,6 +61,7 @@ const ROWS: readonly Row[] = [
   ['chat_usage_log', 'out_of_scope', 'no_memory_text', 'model provider phase'],
   ['chronicle_judge_reservations', 'out_of_scope', 'no_memory_text', 'source_id content_hash'],
   ['chronicle_page_state', 'out_of_scope', 'no_memory_text', 'source_id content_hash slug state reason trigger principal_kind principal_id event_slugs event_hashes campaign_id pricing_policy judge_input_hash judge_window_hash'],
+  ['chunk_fts', 'swept', 'chunks', 'source_id page_type slug chunk_source modality search_vector', undefined, true],
   ['code_edges_chunk', 'out_of_scope', 'no_memory_text', 'from_symbol_qualified to_symbol_qualified edge_type edge_metadata source_id'],
   ['code_edges_symbol', 'out_of_scope', 'no_memory_text', 'from_symbol_qualified to_symbol_qualified edge_type edge_metadata source_id'],
   ['code_traversal_cache', 'out_of_scope', 'no_memory_text', 'symbol_qualified source_id response_json'],
@@ -75,6 +79,10 @@ const ROWS: readonly Row[] = [
   ['decide_sweep_deferred', 'out_of_scope', 'no_memory_text', 'source_id slot reason'],
   ['decision_receipts', 'out_of_scope', 'probed_reported', 'decision_id source_id slot mode provider model_alias model_resolved question_kind state_hash question_hash answer_choice outcome subject_ref call_site lane policy_fingerprint calibration_ref error_reason run_meta', 'run_meta'],
   ['derivation_inputs', 'out_of_scope', 'text_free_ledger', 'derived_table derived_id input_table input_id source_id'],
+  ['episode_enrollments', 'out_of_scope', 'no_memory_text', 'epoch mode policy_hash project room state tenant'],
+  ['episode_evidence', 'out_of_scope', 'no_memory_text', 'data epoch event_id variant_hash'],
+  ['episode_replay_seals', 'out_of_scope', 'text_free_ledger', 'epoch locator'],
+  ['episode_source_cleanup_claims', 'out_of_scope', 'no_memory_text', 'holder operation source_id'],
   ['derived_generation_activations', 'out_of_scope', 'no_memory_text', 'id source_id kind owner_key input_pin item_set_hash state members'],
   ['derived_generation_attempts', 'out_of_scope', 'no_memory_text', 'hold_id source_id kind owner_key codes'],
   ['derived_generation_items', 'swept', 'generation_ledger', 'item_key identity_hash action preimage', 'preimage'],
@@ -148,7 +156,7 @@ const ROWS: readonly Row[] = [
   ['page_body_staging_texts', 'swept', 'body_stagings', 'source_id sha256'],
   ['page_derivation_spend', 'out_of_scope', 'no_memory_text', 'family'],
   ['page_embedding_budget', 'out_of_scope', 'no_memory_text', 'state reason embedding_signature'],
-  ['page_extraction_state', 'out_of_scope', 'no_memory_text', 'pipeline watermark_sha256 input_truncated'],
+  ['page_extraction_state', 'out_of_scope', 'no_memory_text', 'pipeline watermark_sha256 input_truncated covered_revision covered_extractable_hash policy_hash lineage_hash outcome last_attempted_revision last_error_code write_policy in_flight_owner in_flight_idempotency_key provider_batch_ref'],
   ['page_facts_reconcile', 'out_of_scope', 'no_memory_text', 'outcome'],
   ['page_label_guards', 'out_of_scope', 'no_memory_text', 'tier'],
   ['page_mention_state', 'out_of_scope', 'no_memory_text', 'source_id'],
@@ -217,6 +225,8 @@ const ROWS: readonly Row[] = [
   ['take_proposals', 'swept', 'take_proposals', 'source_id page_slug content_hash prompt_version wave_version proposal_run_id status claim_text kind holder domain dedup_against_fence_rows model_id acted_by'],
   ['take_purges', 'out_of_scope', 'text_free_ledger', 'source_id subject claim_hash'],
   ['takes', 'swept', 'take', 'claim kind holder since_date until_date source resolved_unit resolved_source resolved_by embedding resolved_quality embedding_model embedded_text_hash write_principal_kind write_principal_id last_write_principal_kind last_write_principal_id trust_tier write_origin'],
+  ['task_corrections', 'out_of_scope', 'probed_reported', 'task_id owner_id actor_id actor_device_id summary patch_json rule_revision_digest', 'summary patch_json'],
+  ['tasks', 'out_of_scope', 'probed_reported', 'task_id owner_id source_id title summary status constraints_json active_harness rule_revision_digest', 'title summary constraints_json'],
   ['think_ab_results', 'out_of_scope', 'probed_reported', 'source_id wave_version question baseline_answer with_calibration_answer preferred model_id notes', 'question baseline_answer with_calibration_answer'],
   ['timeline_entries', 'out_of_scope', 'probed_reported', 'source summary detail write_principal_kind write_principal_id last_write_principal_kind last_write_principal_id trust_tier write_origin', 'summary detail'],
   ['trust_allow_rules', 'out_of_scope', 'no_memory_text', 'source_id uri_prefix reason_family created_by removed_by reason'],
@@ -229,11 +239,11 @@ const ROWS: readonly Row[] = [
   ['wanted_links', 'out_of_scope', 'probed_reported', 'source_id producer ref_kind target_source_id target_ref link_type context', 'context'],
   ['write_gate_hold_rechecks', 'out_of_scope', 'text_free_ledger', 'source_id observed_version'],
   ['write_gate_holds', 'swept', 'review_rows', 'kind source_id slug page_id page_candidates fingerprint payload write_origin tier reason_families reasons request_id status decided_by'],
-  ['write_gate_receipts', 'out_of_scope', 'text_free_ledger', 'target_table target_id source_id content_hash tier verdict reason_families reasons request_id'],
+  ['write_gate_receipts', 'out_of_scope', 'text_free_ledger', 'target_table target_id source_id content_hash tier verdict reason_families reasons request_id acknowledged_by acknowledged_revision'],
 ];
 
-export const DELETION_INVENTORY: readonly InventoryEntry[] = ROWS.map(([table, cls, reason, columns, probe]) => ({
-  table, class: cls, reason, columns: columns.split(' '), ...(probe ? { probe: probe.split(' ') } : {}),
+export const DELETION_INVENTORY: readonly InventoryEntry[] = ROWS.map(([table, cls, reason, columns, probe, postgresOnly]) => ({
+  table, class: cls, reason, columns: columns.split(' '), ...(probe ? { probe: probe.split(' ') } : {}), ...(postgresOnly ? { postgresOnly: true as const } : {}),
 }));
 
 export const DELETION_INVENTORY_BY_TABLE: ReadonlyMap<string, InventoryEntry> = new Map(DELETION_INVENTORY.map(e => [e.table, e]));

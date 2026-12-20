@@ -27,6 +27,13 @@ import { deleteSourceRow, EXPIRED_ARCHIVE_SQL, UNVERIFIED_ARCHIVE_SQL, unverifie
 import { ItemRun } from './item-failure.ts';
 import { OperationError } from './ops/contract.ts';
 import { cliRenderContext, renderAction, type RenderedAction } from './agent-output.ts';
+import { inspectSourceEpisodeEnrollments, type SourceEpisodeEnrollment } from './engine-sql/episode-removal.ts';
+import {
+  episodeEnrolledError,
+  formatEpisodeImpactLines,
+  isEpisodeEnrollmentFkViolation,
+  withSourceCleanupClaim,
+} from './episodes/removal-guard.ts';
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -54,6 +61,8 @@ export interface DestructiveImpact {
    * read it as `?? 0`.
    */
   factCount?: number;
+  episodeEnrollmentCount?: number;
+  episodeEnrollments?: SourceEpisodeEnrollment[];
   /** Human-readable summary line */
   summary: string;
 }
@@ -249,6 +258,8 @@ export async function assessDestructiveImpact(
   // PR6 D5b: fold the FK-RESTRICT referent count into the preview so the
   // operator sees the block BEFORE pulling the trigger.
   const oauthClientCount = (await clientsReferencingSource(engine, sourceId)).length;
+  const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, sourceId);
+  const episodeEnrollmentCount = episodeEnrollments.length;
 
   const parts: string[] = [];
   if (pageCount > 0) parts.push(`${pageCount.toLocaleString()} pages`);
@@ -256,6 +267,7 @@ export async function assessDestructiveImpact(
   if (embeddingCount > 0) parts.push(`${embeddingCount.toLocaleString()} embeddings`);
   if (fileCount > 0) parts.push(`${fileCount.toLocaleString()} files`);
   if (factCount > 0) parts.push(`${factCount.toLocaleString()} facts`);
+  if (episodeEnrollmentCount > 0) parts.push(`${episodeEnrollmentCount.toLocaleString()} episode enrollment(s)`);
 
   const summary = parts.length > 0
     ? `⚠️  This will permanently delete: ${parts.join(', ')}`
@@ -270,6 +282,8 @@ export async function assessDestructiveImpact(
     fileCount,
     factCount,
     oauthClientCount,
+    episodeEnrollmentCount,
+    episodeEnrollments,
     summary,
   };
 }
@@ -294,18 +308,13 @@ export function checkDestructiveConfirmation(
   // No data = no risk. Facts gate exactly like pages (cathedral-6): a
   // fact-only source (revoked agent workspace) is data at stake, not empty.
   if (impact.pageCount === 0 && impact.chunkCount === 0 && impact.fileCount === 0
-    && (impact.factCount ?? 0) === 0) {
+    && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) {
     return null;
   }
 
-  // --confirm-destructive is the explicit "I know what I'm doing" flag
   if (opts.confirmDestructive) return null;
 
-  // --yes alone is NOT sufficient for destructive operations with data.
-  // This is the key behavior change: --yes used to be enough, now you
-  // need --confirm-destructive when there's actual data at stake. Facts
-  // mirror pages here too — --yes never bypasses a fact-holding source.
-  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0) return null;
+  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
 
   return (
     `\n${impact.summary}\n\n` +
@@ -488,8 +497,12 @@ export async function purgeExpiredSources(
     for(const source of candidates){
       try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true});if(!receipt.noop)result.purged.push(source.id);}
       catch(error){
-        const code=error instanceof OperationError&&error.code==='source_pages_remain'?error.code:undefined;
-        result.blocked.push({id:source.id,reason:error instanceof Error?error.message:'Source lifecycle could not finish.',...(code?{code,fix:renderAction((error as OperationError).fix!,cliRenderContext())}:{})});
+        const opErr = error instanceof OperationError && ['source_pages_remain', 'source_referenced', 'episodes_busy', 'migrations_pending'].includes(error.code) ? error : null;
+        result.blocked.push({
+          id: source.id,
+          reason: opErr ? `${opErr.message} ${opErr.suggestion}`.trim() : (error instanceof Error ? error.message : 'Source lifecycle could not finish.'),
+          ...(opErr ? { code: opErr.code, ...(opErr.fix ? { fix: renderAction(opErr.fix, cliRenderContext()) } : {}) } : {}),
+        });
       }
     }
     return result;
@@ -506,8 +519,17 @@ export async function purgeExpiredSources(
   for (const candidate of candidates) {
     const { id } = candidate;
     try {
-      if (await (await import('./owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, {}, () => deleteSourceRow(engine, id, { expiredArchiveOnly: true }))) {
+      const deleted = await withSourceCleanupClaim(
+        engine,
+        { sourceId: id, operation: 'expired_purge', holder: 'unmanaged:expired-purge', expiredArchiveOnly: true },
+        (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
+          removeOwnedFolderThen(engine, id, { existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, id, { expiredArchiveOnly: true, claim: activeClaim }))),
+        () => false,
+      );
+      if (deleted) {
         purged.push(id);
+        const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+        await teardownDeletedSourceDurability(id, candidate.local_path);
         // github-kind mirrors are gbrain-owned only when created at the
         // default clone location. Never recursively delete an altered or
         // symlinked path outside the managed clone root.
@@ -543,11 +565,17 @@ export async function purgeExpiredSources(
     } catch (err) {
       // SQLSTATE 23503 foreign_key_violation — same detection idiom as
       // oauth-provider.ts's delete path for this exact FK.
-      if (err instanceof OperationError && err.code === 'source_pages_remain') {
-        blocked.push({ id, code: err.code, reason: `${err.message} ${err.suggestion}`, fix: renderAction(err.fix!, cliRenderContext()) });
+      if (err instanceof OperationError && (err.code === 'source_pages_remain' || (err.code === 'source_referenced' && err.reason === 'episode_enrollment_active') || err.code === 'episodes_busy' || err.code === 'migrations_pending')) {
+        blocked.push({ id, code: err.code, reason: `${err.message} ${err.suggestion}`.trim(), ...(err.fix ? { fix: renderAction(err.fix, cliRenderContext()) } : {}) });
         continue;
       }
       if ((err as { code?: string })?.code === '23503') {
+        const epEnrollments = isEpisodeEnrollmentFkViolation(err) ? await inspectSourceEpisodeEnrollments(engine, id).catch(() => []) : [];
+        if (isEpisodeEnrollmentFkViolation(err) || epEnrollments.length > 0) {
+          const epErr = episodeEnrolledError(id, epEnrollments, { operation: 'purge' });
+          blocked.push({ id, code: epErr.code, reason: `${epErr.message} ${epErr.suggestion}`.trim(), ...(epErr.fix ? { fix: renderAction(epErr.fix, cliRenderContext()) } : {}) });
+          continue;
+        }
         blocked.push({
           id,
           reason:
@@ -598,6 +626,15 @@ export function formatImpact(impact: DestructiveImpact): string {
     lines.push(`⚠️  ${impact.oauthClientCount} OAuth client(s) reference this source — a hard delete is`);
     lines.push(`   blocked (FK RESTRICT) until they are revoked: gbrain auth revoke-client "<client-id>"`);
     lines.push(``);
+  }
+  if ((impact.episodeEnrollmentCount ?? 0) > 0) {
+    const epLines = formatEpisodeImpactLines(impact.sourceId, impact.episodeEnrollments ?? []);
+    if (epLines.length > 0) {
+      lines.push(...epLines);
+    } else {
+      lines.push(`⚠️  ${impact.episodeEnrollmentCount} episode enrollment(s) reference this source — blocked (FK RESTRICT) until purged: gbrain episodes status --json`);
+      lines.push('');
+    }
   }
   return lines.join('\n');
 }

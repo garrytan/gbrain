@@ -13,6 +13,7 @@ import type { CatalogProvenance } from '../grants/profiles.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { EXECUTION_PREREQUISITES, addedOnlyByName, requiresExplicitApproval } from '../ops/execution-prerequisites.ts';
 import { NO_SOURCES } from '../source-id.ts';
+import { EPISODE_QUERY_OP_NAME, episodesCallerEligible } from '../episodes/caller-policy.ts';
 
 type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 
@@ -398,6 +399,7 @@ export function filterCallableOperations<T extends OperationMeta & Pick<Operatio
     })
     && (!opts.auth || opAllowedForBoundClient(opts.auth, op))
     && (!requiresExplicitApproval(op.name) || (opts.auth ? Boolean(opts.auth.allowedOperations?.includes(op.name)) : Boolean(opts.allowedOps?.has(op.name))))
+    && (op.name !== EPISODE_QUERY_OP_NAME || episodesCallerEligible(opts.auth, { transport, attest }))
     && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
   );
 }
@@ -417,7 +419,7 @@ export async function resolveAuthCapabilities(
   const selected = auth.effectiveSurface ?? auth.surface;
   const rawSurface = isMcpSurface(selected) ? selected : (ceiling ?? 'full');
   const surface = ceiling && surfaceWiderThan(rawSurface, ceiling) ? ceiling : rawSurface;
-  const disabled = await disabledOpsForPublishGates(engine, config);
+  const disabled = await disabledOpsForPublishGates(engine, config, { transport: 'http', auth });
   const publishGates = publishGatesFromDisabled(operations, disabled);
   const attest = opts.attest !== undefined ? opts.attest : (currentCallerAccess().actor ? (auth.attest ?? null) : null);
   const visibleOperations = filterCallableOperations(operations, {

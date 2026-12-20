@@ -166,7 +166,7 @@ impl OwnerOnlySources {
         })
     }
 
-    fn holds(&self, source_id: &str) -> bool {
+    pub(crate) fn holds(&self, source_id: &str) -> bool {
         self.ids.contains(source_id)
     }
 
@@ -271,6 +271,24 @@ impl OwnerOnlySources {
                         || self.lineage_strict(read, page)?))
             }
         }
+    }
+
+    /// Positive proof that `page` is genuinely owner-only (never derived from fail-closed `Closed`,
+    /// `closure`, or `closed` global marks): mirrors SQL `ownerOnlyWithinSql`'s target side.
+    pub(crate) fn page_strict_owner_only(
+        &self,
+        read: &dyn KvRead,
+        page: &PageRecord,
+        form: OwnerOnlyForm,
+    ) -> Result<bool> {
+        if form != OwnerOnlyForm::Fn {
+            return Ok(false);
+        }
+        self.refuse_unmirrored("page")?;
+        if self.holds(&page.source_id) {
+            return Ok(true);
+        }
+        Ok(self.guarded() && !self.closure && !self.closed && self.lineage_strict(read, page)?)
     }
 
     /// The refusal of a function-form read on a store whose seed did not copy the owner-only marks.

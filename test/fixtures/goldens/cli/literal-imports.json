@@ -84,6 +84,9 @@
       "enrich": [
         "./commands/enrich.ts"
       ],
+      "episodes": [
+        "./commands/episodes.ts"
+      ],
       "eval": [
         "./commands/eval-takes-quality.ts",
         "./commands/eval.ts"

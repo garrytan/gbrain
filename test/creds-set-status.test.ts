@@ -20,6 +20,10 @@ import { FileVaultBackend, type CredentialVault, type GrantVault } from '../src/
 import { executeCreds, type CredsRuntimeDeps } from '../src/commands/creds.ts';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+const FIXED_NOW_MS = Date.parse('2026-12-07T20:00:00.000Z');
+const FIXED_NOW_ISO = new Date(FIXED_NOW_MS).toISOString();
+const fixedOffsetIso = (deltaMs: number): string => new Date(FIXED_NOW_MS + deltaMs).toISOString();
+const HOUR_MS = 3_600_000;
 
 let home = '';
 let vaultPath = '';
@@ -52,7 +56,7 @@ async function runInProcess(args: string[], overrides: Partial<CredsRuntimeDeps>
     env: {},
     stdinIsTTY: false,
     readStdin: async () => ({ ok: true, text: '', raw: Buffer.alloc(0) }),
-    now: () => new Date('2026-12-07T20:00:00.000Z'),
+    now: () => new Date(FIXED_NOW_MS),
     logDir: join(home, '.gbrain', 'creds', 'logs'),
     stdout: (chunk: string) => { stdout += chunk; },
     stderr: (chunk: string) => { stderr += chunk; },
@@ -244,7 +248,7 @@ describe('gbrain creds set — fail-closed input rules', () => {
         provider: 'acme-oauth',
         kind: 'oauth2',
         client_ref: 'hosted-relay',
-        secret: { access_token: oauthAccess, refresh_token: oauthRefresh, expiry: '2026-12-09T00:00:00.000Z' },
+        secret: { access_token: oauthAccess, refresh_token: oauthRefresh, expiry: fixedOffsetIso(28 * HOUR_MS) },
         meta: { account: 'default', scopes: ['read'], connected_at: '2026-12-01T00:00:00.000Z' },
       },
       expectedGeneration: null,
@@ -500,7 +504,7 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
         provider: 'acme',
         kind: 'bearer',
         client_ref: 'byo',
-        secret: { token: bearerExpiredVal, expiry: '2026-12-07T19:00:00.000Z' },
+        secret: { token: bearerExpiredVal, expiry: fixedOffsetIso(-1 * HOUR_MS) },
         meta: { account: 'expired', connected_at: '2026-12-01T00:00:00.000Z', mutating: true, offline_capable: false },
       },
       expectedGeneration: null,
@@ -511,7 +515,7 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
         provider: 'acme',
         kind: 'bearer',
         client_ref: 'byo',
-        secret: { token: bearerLiveVal, expiry: '2026-12-08T00:00:00.000Z' },
+        secret: { token: bearerLiveVal, expiry: fixedOffsetIso(4 * HOUR_MS) },
         meta: { account: 'live', connected_at: '2026-12-01T00:00:00.000Z', mutating: false, offline_capable: false },
       },
       expectedGeneration: null,
@@ -528,7 +532,7 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
         provider: 'google',
         kind: 'oauth2',
         client_ref: 'byo',
-        secret: { access_token: oauthAccess, refresh_token: oauthRefresh, expiry: '2026-12-07T18:00:00.000Z' },
+        secret: { access_token: oauthAccess, refresh_token: oauthRefresh, expiry: fixedOffsetIso(-2 * HOUR_MS) },
         meta: { account: 'alice@example.com', scopes: ['openid', 'email'], connected_at: '2026-12-01T00:00:00.000Z' },
       },
       expectedGeneration: null,
@@ -539,7 +543,7 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
         provider: 'google',
         kind: 'oauth2',
         client_ref: 'byo',
-        secret: { access_token: oauthDeadAccess, expiry: '2026-12-07T18:00:00.000Z' },
+        secret: { access_token: oauthDeadAccess, expiry: fixedOffsetIso(-2 * HOUR_MS) },
         meta: { account: 'norefresh@example.com', scopes: ['openid'], connected_at: '2026-12-01T00:00:00.000Z' },
       },
       expectedGeneration: null,
@@ -550,7 +554,7 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
     const body = JSON.parse(allRes.stdout);
     expect(body.ok).toBe(true);
     expect(body.authoritative).toBe(true);
-    expect(body.checked_at).toBe('2026-12-07T20:00:00.000Z');
+    expect(body.checked_at).toBe(FIXED_NOW_ISO);
     expect('tier3_allowlist' in body).toBe(false);
 
     expect(body.credentials['exa:default']).toEqual({
@@ -567,21 +571,21 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
     expect('status' in body.credentials['exa:default']).toBe(false);
     expect(body.credentials['acme:expired']).toMatchObject({
       readiness: 'expired',
-      expiry: '2026-12-07T19:00:00.000Z',
+      expiry: fixedOffsetIso(-1 * HOUR_MS),
       mutating: true,
       offline_capable: false,
     });
     expect(body.credentials['acme:live']).toMatchObject({
       readiness: 'ready',
-      expiry: '2026-12-08T00:00:00.000Z',
+      expiry: fixedOffsetIso(4 * HOUR_MS),
     });
     expect(body.credentials['google:alice@example.com']).toMatchObject({
       readiness: 'ready',
-      expiry: '2026-12-07T18:00:00.000Z',
+      expiry: fixedOffsetIso(-2 * HOUR_MS),
     });
     expect(body.credentials['google:norefresh@example.com']).toMatchObject({
       readiness: 'expired',
-      expiry: '2026-12-07T18:00:00.000Z',
+      expiry: fixedOffsetIso(-2 * HOUR_MS),
     });
 
     const provRes = await runInProcess(['status', '--provider', 'acme', '--json']);
@@ -925,7 +929,7 @@ describe('gbrain creds CLI subprocess end-to-end', () => {
         secret: {
           access_token: ['ya29', 'exp', 'byo'].join('.'),
           refresh_token: ['1//', 'ref', 'byo'].join(''),
-          expiry: '2026-12-07T18:00:00.000Z',
+          expiry: fixedOffsetIso(-2 * HOUR_MS),
         },
         meta: {
           account: 'byo@example.com',

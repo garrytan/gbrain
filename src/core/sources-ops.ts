@@ -61,6 +61,8 @@ import { isSyncStrategy, type SyncStrategy } from './sync.ts';
 import { DEFAULT_CALENDAR_ID } from './google/types.ts';
 import { resolveSourceWithTier, type SourceTier } from './source-resolver.ts';
 import { deleteSourceRow } from './source-delete.ts';
+import { inspectSourceEpisodeEnrollments, type SourceEpisodeEnrollment } from './engine-sql/episode-removal.ts';
+import { episodeEnrolledError, episodeRemedyCommand, withSourceCleanupClaim } from './episodes/removal-guard.ts';
 import { ensureOwnerOnlyMarkTriggersAtRun } from './access/owner-only-marks.ts';
 import { defaultCloneDir, isOwnedClone } from './url-clone.ts';
 import { hookSessionCwd } from './session-cwd.ts';
@@ -252,6 +254,8 @@ export interface RemoveSourceOpts {
   keepStorage?: boolean;
   requestId?: string;
   expectedIncarnation?: string;
+  /** Trust boundary (fail-closed when unset): host durability teardown runs only when strictly false. */
+  remote?: boolean;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -983,6 +987,9 @@ export interface RemoveResult {
   clone_skipped_reason?: 'relative_path';
   /** GST-3022: chat-day files under .gbrain-owned/<id>/ the removal takes out in one commit (or keeps, with keepStorage). */
   owned_files?: number;
+  episode_blocked?: boolean;
+  episode_enrollments?: SourceEpisodeEnrollment[];
+  episode_remedy?: string;
   dryRun: boolean;
 }
 
@@ -1026,6 +1033,7 @@ export async function removeSource(
 
   const pageCount = await countAllPages(engine, opts.id);
   const ownedFiles = await (await import('./owned-folder/remove.ts')).previewOwnedRemoval(engine, opts.id);
+  const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, opts.id);
 
   if (opts.dryRun) {
     return {
@@ -1034,6 +1042,11 @@ export async function removeSource(
       clone_removed: false,
       clone_path: src.local_path,
       ...(ownedFiles ? { owned_files: ownedFiles } : {}),
+      ...(episodeEnrollments.length > 0 ? {
+        episode_blocked: true,
+        episode_enrollments: episodeEnrollments,
+        episode_remedy: episodeRemedyCommand(opts.id, episodeEnrollments),
+      } : {}),
       dryRun: true,
     };
   }
@@ -1041,43 +1054,70 @@ export async function removeSource(
 
   await assertUnmanagedCanonicalWriter(engine, 'sources remove');
 
-  // Confirmation gate (caller should usually have already shown the impact
-  // preview from destructive-guard.ts).
+  if (episodeEnrollments.length > 0) {
+    throw episodeEnrolledError(opts.id, episodeEnrollments, { operation: 'remove' });
+  }
+
   if (pageCount > 0 && !opts.confirmDestructive && !opts.yes) {
     throw new SourceOpError(
-      'protected_id', // closest existing code; caller can frame as "needs confirm"
+      'protected_id',
       `Refusing to remove source "${opts.id}" with ${pageCount} pages without --confirm-destructive or --yes.`,
     );
   }
 
-  // Decide whether we own the clone dir before removing the row.
   const remoteUrl = getRemoteUrl(src.config);
   const ghCfg = (typeof src.config === 'string' ? JSON.parse(src.config) : (src.config ?? {})) as Record<string, unknown>;
-  // v0.46: github-kind mirrors at the default clone location are owned by
-  // gbrain (gh_managed marker) and get the same cleanup as --url clones.
   const ghManaged = ghCfg.kind === 'github' && ghCfg.gh_managed === true;
-  // v0.47: google-kind mirrors mark g_managed the same way.
   const gManaged = ghCfg.kind === 'google' && ghCfg.g_managed === true;
   const cloneRoot = gbrainPath('clones');
   let cloneRemoved = false;
   let cloneSkippedReason: RemoveResult['clone_skipped_reason'];
+  let cleanManagedClone = false;
   if (!opts.keepStorage && src.local_path && (remoteUrl || ghManaged || gManaged) && !isHostAbsolutePath(src.local_path)) {
     cloneSkippedReason = 'relative_path';
+  } else if (
+    !opts.keepStorage &&
+    src.local_path &&
+    (remoteUrl || ghManaged || gManaged) &&
+    isPathContained(src.local_path, cloneRoot)
+  ) {
+    try {
+      const lst = lstatSync(src.local_path);
+      if (lst.isSymbolicLink()) {
+        throw new SourceOpError(
+          'symlink_escape',
+          `Refusing to delete clone at ${src.local_path}: path is a symlink.`,
+        );
+      }
+      cleanManagedClone = true;
+    } catch (e) {
+      if (e instanceof SourceOpError) throw e;
+      console.error(
+        `[gbrain] WARN: clone cleanup at ${src.local_path} failed: ${(e as Error).message}`,
+      );
+    }
+  }
+
+  const deleted = await withSourceCleanupClaim(
+    engine,
+    { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
+    (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
+      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
+  );
+
+  if (deleted && opts.remote === false) {
+    const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+    await teardownDeletedSourceDurability(opts.id, src.local_path);
+  }
+
+  if (cloneSkippedReason === 'relative_path' && src.local_path) {
     const cloneDir = defaultCloneDir(opts.id);
     console.error(
       `[gbrain] WARN: clone cleanup skipped for "${opts.id}": its stored local_path "${src.local_path}" is not absolute on this host, so it would name the current directory. ` +
       (existsSync(cloneDir) ? `gbrain's clone directory for this source is ${cloneDir}; delete it by hand if you still want it gone (a later sources add ${opts.id} --url refuses while it holds files).` : 'Delete the clone by hand if you still want it gone.'),
     );
-  } else if (
-    !opts.keepStorage &&
-    src.local_path &&
-    (remoteUrl || ghManaged || gManaged) && // only auto-clean when gbrain managed the dir
-    isPathContained(src.local_path, cloneRoot)
-  ) {
+  } else if (deleted && cleanManagedClone && src.local_path) {
     try {
-      // Extra symlink-escape paranoia: lstat the resolved final path; if
-      // it's a symlink itself (not just contained under the parent), bail
-      // out rather than rm -rf following the link.
       const lst = lstatSync(src.local_path);
       if (lst.isSymbolicLink()) {
         throw new SourceOpError(
@@ -1089,15 +1129,11 @@ export async function removeSource(
       cloneRemoved = true;
     } catch (e) {
       if (e instanceof SourceOpError) throw e;
-      // Don't fail the whole remove if rmSync had a permission hiccup — log
-      // and continue. The DB row deletion is the user-facing operation.
       console.error(
         `[gbrain] WARN: clone cleanup at ${src.local_path} failed: ${(e as Error).message}`,
       );
     }
   }
-
-  await (await import('./owned-folder/remove.ts')).removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage }, () => deleteSourceRow(engine, opts.id));
 
   return {
     id: opts.id,

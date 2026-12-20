@@ -14,6 +14,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rm
 import { dirname, resolve } from 'node:path';
 import { gbrainPath } from '../core/config.ts';
 import { engineKey } from '../core/engine-key.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { managedFilesystemDatastorePath } from '../core/persistence/filesystem-guard.ts';
 import {
   invalidateCapacitySnapshot,
@@ -216,6 +217,7 @@ export function createFileSharedCapacityCache(opts: {
     },
 
     write(engine: object, at: number, snapshot: CapacitySnapshot): void {
+      if (isReadOnlyEngine(engine)) return;
       if (snapshot.status !== 'ok') return;
       const ttlMs = resolveTtl();
       if (ttlMs <= 0) return;
@@ -237,6 +239,7 @@ export function createFileSharedCapacityCache(opts: {
     },
 
     invalidate(engine: object, now: number = Date.now()): void {
+      if (isReadOnlyEngine(engine)) return;
       const key = capacitySharedBrainKey(engine);
       if (!key) return;
       const filePath = resolvePath();

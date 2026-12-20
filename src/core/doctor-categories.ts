@@ -132,6 +132,7 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   // GBRA-504: guest sources, their writers and the owner credentials that read them (doctor/checks/guest-source.ts).
   'guest_source',
   'extractor_facts_expired',
+  'legacy_facts_read_guard',
   'unwithdrawn_facts',
   'purged_page_facts',
   'loop_facts_drift',
@@ -441,6 +442,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_api_access',
   'google_oauth',
   'home_dir_in_worktree',
+  'mount_path_boundary',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
   'index_audit',

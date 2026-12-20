@@ -9,6 +9,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { EMBEDDING_CANDIDATE_WHERE } from '../../../core/persistence/embedding-settlement.ts';
 import { loadConfigWithEngine } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 
 const SAMPLE = 10;
 
@@ -31,7 +32,7 @@ export async function staleEmbeddingEffectsCheck(engine: BrainEngine, sourceIds?
       docs: 'docs/guides/repair.md#stale-queued-embedding-effects' };
     if (!Number(count)) return { name, status: 'ok', details, message: 'No committed write has a stale queued or failed embedding effect.' };
     // Settlement needs a configured, enabled embedding model; without one the repair can only report blocked.
-    const config = await loadConfigWithEngine(engine).catch(() => null);
+    const config = await loadConfigWithEngine(engine, tryLoadConfig()).catch(() => tryLoadConfig());
     if (!config?.embedding_model || !config.embedding_dimensions || config.embedding_disabled) {
       details.operator_instruction = `Configure and enable an embedding model on the brain host, then run ${repair} and apply it with --apply.`;
     }

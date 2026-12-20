@@ -135,6 +135,15 @@ describe('keyword_plan on a fake probe', () => {
     expect(check.message).toContain('permission denied for table pg_stats');
   });
 
+  test('chunk_fts inspection error surfaces as warn instead of silently returning ok', async () => {
+    const probe = fakeProbe({ outcome: 'counted', pages: 10, ms: 50 }, { chunks: KEYWORD_PLAN_MIN_CHUNKS - 1 });
+    probe.chunkFts = async () => { throw new Error('chunk_fts status timed out'); };
+    const check = await keywordPlanCheck(postgresEngine, probe);
+    expect(check.status).toBe('warn');
+    expect(check.details?.chunk_fts_error).toBe('chunk_fts status timed out');
+    expect(check.message).toContain('chunk_fts status inspection failed');
+  });
+
   test('PGLite is skipped before any probe read', async () => {
     const probe = fakeProbe({ outcome: 'timed_out', ms: 2000 });
     const check = await keywordPlanCheck({ kind: 'pglite' } as unknown as BrainEngine, probe);
@@ -188,7 +197,7 @@ if (testBackends().includes('postgres')) {
       let locked!: () => void;
       const lockedUp = new Promise<void>(resolve => { locked = resolve; });
       const held = locker.begin(async tx => {
-        await tx.unsafe('LOCK TABLE content_chunks IN ACCESS EXCLUSIVE MODE');
+        await tx.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
         locked();
         await released;
       }).catch(() => {});

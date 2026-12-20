@@ -24,13 +24,14 @@
  *     historical backfill is never extracted unless opted in
  */
 
+import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
 import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
-import { bareAddress, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
@@ -120,16 +121,19 @@ export function loopExtractionEligibility(
   myAddresses: Set<string> = new Set(),
   exclusion: LoopsExclusionPolicy = NO_EXCLUSION,
 ): ExtractEligibility {
-  const messages = thread.messages;
+  const nonDraft = thread.messages.filter((m) => !isUnsentGmailDraft(m.labelIds));
+  if (nonDraft.length === 0) return { eligible: false, reason: 'no_substantive_messages' };
+
+  // Deleted or spam mail is never an obligation, whoever wrote it.
+  if (nonDraft.every((m) => m.labelIds.includes('SPAM') || m.labelIds.includes('TRASH'))) {
+    return { eligible: false, reason: 'spam_or_trash' };
+  }
+
+  const messages = nonDraft.filter((m) => !isExcludedGmailMessage(m.labelIds));
   if (messages.length === 0) return { eligible: false, reason: 'no_substantive_messages' };
 
   const labels = new Set<string>();
   for (const m of messages) for (const l of m.labelIds) labels.add(l);
-
-  // Deleted or spam mail is never an obligation, whoever wrote it.
-  if (labels.has('SPAM') || labels.has('TRASH')) {
-    return { eligible: false, reason: 'spam_or_trash' };
-  }
 
   // The user's own exclusion, before the owner override (see above).
   if (isExcludedByLabels(exclusion, labels)) return { eligible: false, reason: 'excluded_label' };
@@ -539,7 +543,10 @@ async function commitThreadLoopRevision(
 export async function runLoopsExtract(
   engine: BrainEngine,
   payload: LoopsExtractPayload,
+  opts?: { signal?: AbortSignal },
 ): Promise<LoopsExtractResult> {
+  const signal = opts?.signal;
+  rethrowIfAborted(signal, 'loops_extract aborted');
   const empty: LoopsExtractResult = { status: 'skipped', commitments: 0, decisions: 0, loop_ids: [] };
   if (!(await isLoopsExtractionEnabled(engine))) {
     return { ...empty, reason: 'extraction_disabled' };
@@ -585,8 +592,10 @@ export async function runLoopsExtract(
   // added after this job was queued still stops it before the model call.
   // An unresolved policy is retryable (the next sweep re-reads the labels),
   // never a paid run.
+  const fmLabels = pageLabelIds(fm);
+  if (hasExcludedGmailPageLabel(fmLabels)) return { ...empty, reason: 'excluded_gmail_label' };
   const exclusion = await loadLoopsExclusionPolicy(engine, payload.sourceId);
-  if (isExcludedByLabels(exclusion, pageLabelIds(fm))) return { ...empty, reason: 'excluded_label' };
+  if (isExcludedByLabels(exclusion, fmLabels)) return { ...empty, reason: 'excluded_label' };
   if (exclusion.unresolved.length > 0) {
     throw new LoopsExtractRetryableError(
       'excluded_label_unresolved',
@@ -624,6 +633,7 @@ export async function runLoopsExtract(
   let content = rawContent;
   for (const p of INJECTION_PATTERNS) content = content.replace(p.rx, p.replacement);
 
+  rethrowIfAborted(signal, 'loops_extract aborted');
   let text: string;
   try {
     const call = (maxTokens: number) =>
@@ -636,9 +646,14 @@ export async function runLoopsExtract(
           },
         ],
         maxTokens,
+        ...(signal ? { abortSignal: signal } : {}),
       });
     let res = await call(LOOPS_EXTRACT_MAX_TOKENS);
-    if (res.stopReason === 'length') res = await call(LOOPS_EXTRACT_RETRY_MAX_TOKENS);
+    rethrowIfAborted(signal, 'loops_extract aborted');
+    if (res.stopReason === 'length') {
+      res = await call(LOOPS_EXTRACT_RETRY_MAX_TOKENS);
+      rethrowIfAborted(signal, 'loops_extract aborted');
+    }
     if (res.stopReason === 'refusal' || res.stopReason === 'content_filter') {
       return { ...empty, reason: 'refused' };
     }
@@ -657,8 +672,10 @@ export async function runLoopsExtract(
     }
     text = res.text;
   } catch (err) {
+    rethrowIfAborted(signal, 'loops_extract aborted');
     throw err instanceof Error ? err : new Error(String(err));
   }
+  rethrowIfAborted(signal, 'loops_extract aborted');
 
   const extraction = parseLoopsJson(text);
   if (extraction === null) {
@@ -702,6 +719,7 @@ export async function runLoopsExtract(
   const pendingLinks: PendingLoopLink[] = [];
 
   for (const c of extraction.commitments) {
+    rethrowIfAborted(signal, 'loops_extract aborted');
     const loopType: LoopType =
       c.direction === 'owed_by_me' ? 'commitment_owed_by_me' : 'commitment_owed_to_me';
     const counterpartyRef = c.counterparty_name || c.counterparty_email || null;
@@ -785,6 +803,7 @@ export async function runLoopsExtract(
   // Projection 2 — commit all loop upserts and superseded-loop retirements in
   // one revision-locked transaction (FOR SHARE on pages.knowledge_revision +
   // FOR UPDATE on thread open_loops).
+  rethrowIfAborted(signal, 'loops_extract aborted');
   const { staleRevision, loopIds } = await commitThreadLoopRevision(engine, {
     sourceId: payload.sourceId,
     slug: payload.slug,
@@ -798,6 +817,7 @@ export async function runLoopsExtract(
   if (staleRevision) return { ...empty, reason: 'stale_revision' };
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
+  rethrowIfAborted(signal, 'loops_extract aborted');
   await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
 
   return {

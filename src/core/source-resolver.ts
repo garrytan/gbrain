@@ -13,13 +13,13 @@
  * commands (Steps 4/5), and the operation layer (Step 2+).
  */
 
-import { readFileSync, lstatSync, type Stats } from 'fs';
+import { existsSync, readFileSync, lstatSync, type Stats } from 'fs';
 import { syncDispatchRow } from './sync-dispatch-read.ts';
 import { join, dirname, isAbsolute, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
 import { requestSnapshotRead } from './config-snapshot.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
-import type { ExplicitReadBinding } from './ops/contract.ts';
+import { opError, type ExplicitReadBinding, type OperationError } from './ops/contract.ts';
 import { isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { SOURCE_ID_RE, isValidSourceId, ALL_SOURCES } from './source-id.ts';
 import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync } from './path-confine.ts';
@@ -305,7 +305,7 @@ export function resolveSourceIdEngineFree(
  *   - 2+ non-default sources are registered (ambiguous — user must pick)
  *   - the only non-default source has a NULL local_path (no on-disk shape)
  *   - the only registered source IS 'default'
- *   - 'default' holds an established corpus (#3070 — any active page): the
+ *   - 'default' holds any page, live or soft-deleted (#3070 / #11856): the
  *     tier's charter is rescuing brains whose 'default' is EMPTY (#1434's
  *     "532 silent edit failures"); when 'default' is actively used,
  *     auto-routing would hijack every bare `put`/`capture`/`sync` into the
@@ -363,12 +363,29 @@ async function legacySourceRows(engine: BrainEngine): Promise<Array<{ id: string
  * Undefined without an open snapshot (no await, so a live read keeps its timing) and null on a brain older than
  * the `archived` column; the callers then read live.
  */
+function isAbortOrDeadlineError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as { name?: unknown };
+  return e.name === 'AbortError' || e.name === 'StatementDeadlineError' || e.name === 'ReadDeadlineError';
+}
+
+function isLegacyPagesProbeFailure(err: unknown): boolean {
+  if (isMissingSchemaObject(err, 'table', 'pages')) return true;
+  if (isMissingSchemaObject(err, 'column', ['source_id', 'deleted_at'])) return true;
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as { code?: unknown; message?: unknown };
+  if (e.code !== undefined && e.code !== null && String(e.code) !== '') return false;
+  const message = typeof e.message === 'string' ? e.message : '';
+  return /\b(?:relation\s+"?pages"?|no such table:\s*pages|no such column:\s*(?:source_id|deleted_at))\b/i.test(message);
+}
+
 function requestSourceRows(
   engine: BrainEngine,
 ): Promise<Array<{ id: string; local_path: string | null; archived: boolean; config: unknown; default_has_pages: boolean }> | null> | undefined {
-  // A capability refusal is not an old brain: it propagates instead of turning into a silent live-read fallback.
+  // A capability refusal or cancelled/expired deadline is not an old brain: it propagates instead of turning into a silent live-read fallback.
   return requestSnapshotRead(engine, 'sources', () => engine.listSourceRoutingRows().catch((err: unknown) => {
     rethrowCapabilityRefusal(err);
+    if (isAbortOrDeadlineError(err)) throw err;
     return null;
   }));
 }
@@ -385,11 +402,12 @@ async function pickSoleNonDefaultSource(
   // The snapshot rows were filtered on the parsed config; the live read filtered on `config->>'role'`, which is
   // null for a config stored as a JSON string. Each path keeps its own filter.
   const fromSnapshot = !!routing;
-  if (!routing) {
+  if (!pending) {
     try {
       routing = await engine.listSourceRoutingRows();
     } catch (err) {
       rethrowCapabilityRefusal(err);
+      if (isAbortOrDeadlineError(err)) throw err;
     }
   }
   const rows: Array<{ id: string; config?: unknown }> = routing
@@ -400,9 +418,11 @@ async function pickSoleNonDefaultSource(
   const listed = routing;
   const defaultHasPages = (): Promise<boolean> => listed
     ? Promise.resolve(listed.some(row => row.default_has_pages))
-    : engine.countDefaultSourceSplit().then(split => split.defaultPages > 0);
+    : typeof engine.countSourcePages === 'function'
+      ? engine.countSourcePages('default', { includeDeleted: true }).then(count => count > 0)
+      : engine.countDefaultSourceSplit().then(split => split.defaultPages > 0);
   if (rows.length !== 1) return null;
-  // #3070 emptiness guard: fire only when 'default' holds no active pages.
+  // #3070 / #11856 emptiness guard: fire only when 'default' holds no pages (live or soft-deleted).
   try {
     if (await defaultHasPages()) {
       // The flip must not be silent: one stray page in 'default' reroutes
@@ -415,10 +435,11 @@ async function pickSoleNonDefaultSource(
       if (!opts.quiet && !federated && flip !== null) console.error(flip);
       return null;
     }
-  } catch {
-    // pages.deleted_at exists on every supported schema; a failure here means
-    // an exotic/legacy brain — keep the pre-guard routing rather than breaking
-    // resolution outright.
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isAbortOrDeadlineError(err) || !isLegacyPagesProbeFailure(err)) throw err;
+    // An exotic/legacy brain missing `pages` or its columns — keep the
+    // pre-guard routing rather than breaking resolution outright.
   }
   return rows[0].id;
 }
@@ -1190,6 +1211,223 @@ export async function sourceGuardBlocksWrite(
 /** Test seam: reset the cached sources-query shape (module-level memo). */
 export function __resetSourceGuardQueryShape(): void {
   sourcesQueryShape = null;
+}
+
+export interface NonCanonicalCheckoutConflict {
+  cwdRoot: string;
+  canonicalSourceId: string;
+  canonicalRoot: string;
+  origin: string;
+  sparse: boolean;
+}
+
+function hasGitAncestor(startDir: string): boolean {
+  let cur = realpathOrResolve(startDir);
+  for (;;) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cursor only walks UP (dirname) from cwd joined with the literal '.git' segment; existsSync boolean probe, no file content read or served
+    if (existsSync(join(cur, '.git'))) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function isNonWritableCodeOrMirrorSource(config: unknown): boolean {
+  if (!config) return false;
+  const cfg = parseSourceConfig(config);
+  return cfg.mirror_read_only === true
+    || cfg.mirror_read_only === 'true'
+    || cfg.role === 'storage_manifest'
+    || cfg.strategy === 'code';
+}
+
+async function listLocalPathSourcesWithConfig(
+  engine: BrainEngine,
+): Promise<Array<RegisteredSource & { config?: unknown }>> {
+  const pending = requestSourceRows(engine);
+  const request = pending && await pending;
+  if (request) {
+    return request
+      .filter(row => row.local_path !== null)
+      .map(({ id, local_path, archived, config }) => ({ id, local_path: local_path!, archived, config }));
+  }
+  if (typeof engine.listAllSources === 'function') {
+    try {
+      const rows = await engine.listAllSources({ localPathOnly: true });
+      return rows
+        .filter(row => row.local_path !== null)
+        .map(row => ({ id: row.id, local_path: row.local_path!, archived: false, config: row.config }));
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if (isAbortOrDeadlineError(err)) throw err;
+    }
+  }
+  return listRegisteredLocalPathSources(engine);
+}
+
+/**
+ * GST-7048: detects when a local CLI write runs from a non-canonical Git clone
+ * (often a sparse checkout) that shares its normalized `origin` URL with an active
+ * registered source's canonical `local_path` (or legacy `sync.repo_path`).
+ * In `ambient_cwd` mode (default), ordinary non-sparse linked Git worktrees,
+ * non-brain code-repo clones, and read-only/code/manifest mirror sources stay
+ * unblocked so working in a code-repo worktree never blocks ambient brain writes.
+ * Fast-exits with zero git spawns when `cwd` is not inside any Git checkout.
+ */
+export async function detectNonCanonicalDuplicateCheckout(
+  engine: BrainEngine,
+  cwd: string = hookSessionCwd(),
+  opts: { allowedSourceIds?: ReadonlySet<string> | null; async?: boolean; mode?: 'ambient_cwd' | 'explicit_checkout' } = {},
+): Promise<NonCanonicalCheckoutConflict | null> {
+  if (!hasGitAncestor(cwd)) return null;
+  const mode = opts.mode ?? 'ambient_cwd';
+  let registered: Array<RegisteredSource & { config?: unknown }>;
+  try {
+    registered = (await listLocalPathSourcesWithConfig(engine)).filter(r => r.archived !== true && isAbsolute(r.local_path));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isAbortOrDeadlineError(err)) throw err;
+    return null;
+  }
+  const allowed = opts.allowedSourceIds ?? null;
+  const allowSource = (id: string) => allowed === null || allowed.has('*') || allowed.has(id);
+  const candidates: Array<{ root: string; source_id: string; isLegacySyncRepo?: boolean; isManagedClone?: boolean }> = registered
+    .filter(r => allowSource(r.id) && existsSync(r.local_path) && (mode === 'explicit_checkout' || !isNonWritableCodeOrMirrorSource(r.config)))
+    .map(r => ({ root: r.local_path, source_id: r.id, isManagedClone: Boolean(r.config && parseSourceConfig(r.config).managed_clone === true) }));
+  try {
+    const legacyRoot = await engine.getConfig('sync.repo_path');
+    if (legacyRoot && isAbsolute(legacyRoot) && allowSource('default') && existsSync(legacyRoot)) {
+      const canonicalLegacy = realpathOrResolve(legacyRoot);
+      const existing = candidates.find(c => realpathOrResolve(c.root) === canonicalLegacy);
+      if (existing) existing.isLegacySyncRepo = true;
+      else candidates.push({ root: legacyRoot, source_id: 'default', isLegacySyncRepo: true });
+    }
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isAbortOrDeadlineError(err)) throw err;
+  }
+  if (!candidates.length) return null;
+  try {
+    const remoteOrigin = await import('./git/remote-origin.ts');
+    const top = opts.async ? await remoteOrigin.gitWorktreeTopLevelAsync(cwd) : remoteOrigin.gitWorktreeTopLevel(cwd);
+    if (!top) return null;
+    const match = opts.async
+      ? await remoteOrigin.findCanonicalDuplicateOriginAsync(top, candidates)
+      : remoteOrigin.findCanonicalDuplicateOrigin(top, candidates);
+    if (!match) return null;
+    if (mode === 'ambient_cwd' && !match.sparse) {
+      if (match.linkedWorktree) return null;
+      const matchedCandidate = candidates.find(c => realpathOrResolve(c.root) === match.root);
+      if (matchedCandidate?.isManagedClone) {
+        let managed = true;
+        if (typeof engine.readManagedModeRows === 'function') {
+          try {
+            const { readManagedModeTyped } = await import('./persistence/managed-mode.ts');
+            managed = await readManagedModeTyped(engine);
+          } catch (err) {
+            rethrowCapabilityRefusal(err);
+            managed = true;
+          }
+        }
+        if (!managed) return null;
+      }
+      const isLegacySyncRepo = candidates.some(c => c.isLegacySyncRepo && realpathOrResolve(c.root) === match.root);
+      const hasFsMarker = (dir: string) => (
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a canonicalized Git toplevel joined with fixed constant marker filenames; existsSync boolean probe only
+        existsSync(join(dir, 'scripts', 'brain-commit-push.sh'))
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a canonicalized Git toplevel joined with fixed constant marker filename; existsSync boolean probe only
+        || existsSync(join(dir, '.gbrain-source'))
+      );
+      let isBrain = isLegacySyncRepo || hasFsMarker(match.root) || hasFsMarker(top);
+      if (!isBrain) {
+        const { canonicalFilesystemPath, managedRootMarkerFor, registeredManagedRootRecords } = await import('./persistence/root-registry.ts');
+        try {
+          isBrain = managedRootMarkerFor(match.root) !== null || managedRootMarkerFor(top) !== null
+            // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- string equality comparison against registered managed root records only; no fs read or write
+            || registeredManagedRootRecords().some(r => { try { return canonicalFilesystemPath(r.root) === match.root; } catch { return resolve(r.root) === match.root; } });
+        } catch (err) { // silent-read-ok: unreadable managed-root registry falls back to git config markers
+          rethrowCapabilityRefusal(err);
+        }
+      }
+      if (!isBrain) {
+        isBrain = opts.async
+          ? await remoteOrigin.hasBrainGitConfigAsync(match.root, top)
+          : remoteOrigin.hasBrainGitConfig(match.root, top);
+      }
+      if (!isBrain) return null;
+    }
+    return {
+      cwdRoot: realpathOrResolve(top),
+      canonicalSourceId: match.source_id ?? 'default',
+      canonicalRoot: match.root,
+      origin: match.origin,
+      sparse: match.sparse,
+    };
+  } catch (err) { // silent-read-ok: fail-open if git probe times out or is unavailable (#4091)
+    rethrowCapabilityRefusal(err);
+    return null;
+  }
+}
+
+/**
+ * GST-7048: structured preflight refusal when a local mutating CLI command runs
+ * from a non-canonical duplicate-origin checkout. Callers with a command-specific
+ * override flag pass it in as `overrideFlag` (never spell non-universal flags in
+ * this module: scripts/generate-flag-registry.ts scans it one level deep).
+ */
+export function nonCanonicalCheckoutError(
+  command: string,
+  conflict: NonCanonicalCheckoutConflict,
+  overrideFlag?: string,
+  opts: { suggestSourceFlag?: boolean; sourceScopeViaEnv?: boolean } = {},
+): OperationError {
+  const suggestSource = opts.suggestSourceFlag !== false;
+  const sourceSelector = opts.sourceScopeViaEnv ? `GBRAIN_SOURCE=${conflict.canonicalSourceId}` : `--source ${conflict.canonicalSourceId}`;
+  const fixText = suggestSource
+    ? `Run from the canonical checkout ${conflict.canonicalRoot}, or target the source explicitly with ${sourceSelector}${overrideFlag ? ` (or pass ${overrideFlag} to override deliberately)` : ''}.`
+    : `Run from the canonical checkout ${conflict.canonicalRoot}${overrideFlag ? `, or pass ${overrideFlag} to override deliberately` : ''}.`;
+  return opError(
+    'invalid_params',
+    `Refusing ${command} from non-canonical checkout ${conflict.cwdRoot}${conflict.sparse ? ' (sparse checkout)' : ''}: it shares Git origin ${conflict.origin} with registered canonical source '${conflict.canonicalSourceId}' at ${conflict.canonicalRoot}.`,
+    fixText,
+    {
+      detail: JSON.stringify({
+        reason: conflict.sparse ? 'noncanonical_sparse_checkout' : 'noncanonical_duplicate_checkout',
+        cwd_root: conflict.cwdRoot,
+        canonical_source_id: conflict.canonicalSourceId,
+        canonical_root: conflict.canonicalRoot,
+        origin: conflict.origin,
+        sparse: conflict.sparse,
+      }),
+      why: `This checkout is a separate clone of ${conflict.origin}, not the registered canonical checkout ${conflict.canonicalRoot}${conflict.sparse ? ', and Git sparse-checkout is enabled here' : ''}; writing from here risks misrouted source selection or uncommitted out-of-cone files.`,
+      fix: {
+        argv: ['gbrain', 'sources', 'status', conflict.canonicalSourceId, '--json'],
+        consent: [],
+        actor: 'agent',
+        requires_exclusive: false,
+        why: 'Read-only: inspects the canonical source checkout and sync state.',
+        verify: { argv: ['gbrain', 'sources', 'status', conflict.canonicalSourceId, '--json'] },
+      },
+    },
+  );
+}
+
+/** GST-7048: preflight guard for CLI mutating ops when source resolution fell through to an ambient tier. */
+export async function assertCanonicalCheckoutForWrite(
+  engine: BrainEngine,
+  op: { name?: string; mutating?: boolean; cliHints?: { name?: string }; params?: Record<string, unknown> } | undefined,
+  params: Record<string, unknown>,
+  sourceImplicit: boolean,
+  sourceFromCheckout: boolean,
+  enforced = false,
+  allowedSourceIds: ReadonlySet<string> | null = null,
+): Promise<void> {
+  if (enforced || op?.mutating !== true || !sourceImplicit || sourceFromCheckout || params.source_id !== undefined) return;
+  const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds });
+  if (conflict) {
+    const sourceScopeViaEnv = Boolean(op.params && 'source' in op.params);
+    throw nonCanonicalCheckoutError(op.cliHints?.name ?? op.name ?? 'write', conflict, undefined, { sourceScopeViaEnv });
+  }
 }
 
 /** Exposed for tests. */

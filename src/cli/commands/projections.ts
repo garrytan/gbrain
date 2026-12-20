@@ -45,16 +45,17 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     return;
   }
 
-  const { loadConfig } = await import('../../core/config.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   const { resolveBrainId } = await import('../../core/brain-resolver.ts');
   const { loadMounts } = await import('../../core/brain-registry.ts');
+  const { loadConfig } = await import('../../core/config.ts');
   const { persistenceConfigForBrain } = await import('../../core/persistence/local-client.ts');
   const { inspectLockHolder } = await import('../../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
-  const config = persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts());
-  if (config?.engine === 'pglite' && config.database_path && !config.database_url) {
-    const holder = inspectLockHolder(config.database_path);
+  const config = persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts());
+  const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-inspect.ts');
+  if (config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null) {
+    const holder = inspectLockHolder(config.database_path.trim());
     if (holder.held) {
       // #6803: the preview counts come from the resident's own projection_status (null: an older resident, or none listening).
       const { persistenceSocketPathForConfig, requestPersistenceProjectionStatus } = await import('../../core/persistence/ipc.ts');
@@ -80,7 +81,8 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   }
   try {
     const { drainConcurrency } = await import('../../core/page-state/rebuild-estimate.ts');
-    const width = drainConcurrency(engine);
+    const { unwrapReadOnlyEngine } = await import('../../core/read-only-state.ts');
+    const width = drainConcurrency(unwrapReadOnlyEngine(engine));
     if (concurrency !== undefined && concurrency > width.max) {
       await refuse(new OperationError('invalid_params', `--concurrency ${concurrency} is more than this database connection pool allows (${width.max}: the pool size less 2 kept free).`,
         width.max > 1 ? `Run \`gbrain projections drain --concurrency ${width.max}\`, or raise the pool size.` : 'PGLite rebuilds one page at a time: omit --concurrency.', projections.PROJECTION_DRAIN_DOCS));

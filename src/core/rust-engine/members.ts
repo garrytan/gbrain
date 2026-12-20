@@ -218,6 +218,7 @@ export const RUST_ENGINE_MEMBERS = {
   // links
   hasSupersedeEdges: 'links',
   supersedingPageSlugs: 'links',
+  supersedingPageEdges: 'links',
   pagesLinkingTo: 'links',
   addLink: 'links',
   addLinksBatch: 'links',

@@ -212,9 +212,12 @@ export function buildWorkerArgs(
   opts: Pick<SupervisorOpts, 'concurrency' | 'queue' | 'maxRssMb' | 'nice_requested' | 'jobIsolation'> &
     Partial<Pick<SupervisorOpts, 'allowShellJobs'>>,
 ): string[] {
+  const safeConcurrency = Number.isSafeInteger(opts.concurrency) && opts.concurrency >= 1
+    ? opts.concurrency
+    : 1;
   const args = [
     'jobs', 'work',
-    '--concurrency', String(opts.concurrency),
+    '--concurrency', String(safeConcurrency),
     '--queue', opts.queue,
   ];
   if (opts.maxRssMb > 0) {
@@ -257,12 +260,15 @@ const SIGNAL_REASONS: ReadonlySet<string> = new Set(['SIGTERM', 'SIGINT', 'SIGHU
  * non-integer override is ignored (falls back to the default).
  */
 export function resolveHardStopMaxCrashes(maxCrashes: number): number {
-  const raw = process.env.GBRAIN_SUPERVISOR_HARD_STOP_CRASHES;
-  if (raw !== undefined && raw !== '') {
-    const n = Number(raw);
-    if (Number.isInteger(n) && n >= 0) return n;
+  const trimmed = process.env.GBRAIN_SUPERVISOR_HARD_STOP_CRASHES?.trim();
+  if (trimmed !== undefined && /^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (Number.isSafeInteger(n)) return n;
   }
-  return maxCrashes * HARD_STOP_CRASH_MULTIPLIER;
+  const safeMaxCrashes = Number.isSafeInteger(maxCrashes) && maxCrashes >= 1
+    ? maxCrashes
+    : DEFAULTS.maxCrashes;
+  return safeMaxCrashes * HARD_STOP_CRASH_MULTIPLIER;
 }
 
 /** Calculate backoff: 1s, 2s, 4s, 8s, 16s, 32s, 60s cap. */

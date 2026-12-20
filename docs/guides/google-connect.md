@@ -493,6 +493,12 @@ until you run `gbrain sync --source <id>` once.
 and linked to the people in them"* or *"Also extract atoms from my email and
 calendar pages."*
 
+- **Unsent drafts, trash, and spam excluded.** Gmail thread ingestion drops
+  unsent `DRAFT` messages (including drafts moved to `TRASH` or `SPAM`) as well
+  as `TRASH` and `SPAM` messages inside active threads across both OAuth and
+  `gbrainio` readers. Unsent drafts never appear as replies, shift thread dates
+  or labels, or count as sent turns in open-loop detection, and draft-only
+  threads are skipped without creating pages.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute

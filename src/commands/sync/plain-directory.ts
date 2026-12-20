@@ -7,7 +7,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
-import { loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
 import { isAnchorOwnedSyncPath } from '../../core/sync-anchor.ts';
@@ -21,6 +21,9 @@ import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../../core/persistence/root-registry.ts';
+import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
+import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
 
 
 /**
@@ -42,7 +45,12 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
     root = realpathSync(registered);
     if (!statSync(root).isDirectory()) return null;
     if (opts.repoPath && realpathSync(opts.repoPath) !== root) return null;
-  } catch { return null; }
+  } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(registered, err, hostMacOsVolumeProbe());
+    if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'sync' });
+    return null;
+  }
+  assertHostRemovableVolumeReadable(root, { sourceId, operation: 'sync' });
   if (belongsToGitCheckout(root) || hasOwnGitFile(root)) return null;
   if (!managed && await isAnchorOwnedSyncPath(engine, opts, root)) return null;
   if (source.last_commit) {
@@ -76,7 +84,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     return { ...empty, status: 'dry_run', added: files.length };
   }
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
-  const keyless = loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],

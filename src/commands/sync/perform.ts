@@ -138,7 +138,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   const managed = await resolveSyncPersistenceMode(engine, opts);
   const finish = async (result: SyncResult, refresh = false): Promise<SyncResult> => {
     assertSyncDispatchActive();
-    if (refresh && (result.pagesAffected.length > 0 || result.deleted > 0)) {
+    if (refresh && !opts.dryRun && (result.pagesAffected.length > 0 || result.deleted > 0)) {
       await refreshProjectionStatistics(engine, result.pagesAffected.length + result.deleted);
     }
     if (refresh && !opts.dryRun) await recordUpstreamObservation(engine, opts.sourceId ?? 'default', opts.repoPath);
@@ -181,7 +181,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   if (managed) return performManagedBranch(engine, opts);
   const filesystemRoot = plainRoot || opts.repoPath || await readSyncAnchor(engine, opts.sourceId, 'repo_path');
   if (filesystemRoot) assertNotOwnedRoot(filesystemRoot, 'gbrain sync refuses the root');
-  if (filesystemRoot && !hasSourceFilesystemLock(filesystemRoot)) {
+  if (!opts.dryRun && filesystemRoot && !hasSourceFilesystemLock(filesystemRoot)) {
     let entered = false;
     let result: SyncResult | undefined;
     try {
@@ -203,7 +203,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   // Per-source leases protect the commit/bookmark window. A caller may
   // skip this lease only when its broader scope already serializes the work.
   const work = (options: SyncOpts) => plainRoot ? performPlainDirectorySync(engine, options, plainRoot, false) : performSyncInner(engine, options);
-  if (opts.skipLock) {
+  if (opts.skipLock || opts.dryRun) {
     return finish(await work(opts), true);
   }
 
@@ -367,10 +367,10 @@ function printInheritedOptions(result: SyncResult): void {
  */
 async function replayImportedRemembers(engine: BrainEngine, sourceId: string): Promise<SyncResult['replayedRemembers'] | null> {
   try {
-    const { loadConfig } = await import('../../core/config.ts');
+    const { tryLoadConfig } = await import('../../cli/safe-config.ts');
     const { replayImportedRemembers: replay } = await import('../../core/repair/failed-writes.ts');
     const logger = { info: () => {}, warn: (m: string) => serr(m), error: (m: string) => serr(m) };
-    const report = await replay({ engine, config: loadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
+    const report = await replay({ engine, config: tryLoadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
     if (!report.examined) return null;
     serr(`[sync] replayed ${report.replayed} of ${report.examined} remember(s) refused while their page's file awaited import`
       + `${report.waiting ? `; ${report.waiting} still waiting` : ''}${report.skipped ? `; ${report.skipped} not replayable (gbrain repair failed-writes --source ${sourceId} lists them)` : ''}`

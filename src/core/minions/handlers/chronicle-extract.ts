@@ -1,6 +1,7 @@
 /**
  * `chronicle_extract` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { UnrecoverableError } from '../errors.ts';
@@ -21,6 +22,7 @@ import { UnrecoverableError } from '../errors.ts';
  */
 export function makeChronicleExtractHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted((job as { signal?: AbortSignal }).signal, 'chronicle_extract aborted');
     const slug = typeof job.data.slug === 'string' ? job.data.slug : undefined;
     if (!slug) throw new Error('chronicle_extract job requires data.slug');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : 'default';
@@ -31,6 +33,7 @@ export function makeChronicleExtractHandler(engine: BrainEngine): MinionHandler 
       trigger: job.data.trigger === 'auto' ? 'auto' : job.data.trigger === 'backfill' ? 'backfill' : 'legacy',
       signal: (job as { signal?: AbortSignal }).signal,
     });
+    rethrowIfAborted((job as { signal?: AbortSignal }).signal, 'chronicle_extract aborted');
     if (result.status === 'failed') {
       if (result.retry) throw new Error(`chronicle_extract ${slug}: ${result.reason}`);
       throw new UnrecoverableError(`chronicle_extract ${slug}: ${result.reason}`);

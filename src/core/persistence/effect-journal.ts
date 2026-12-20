@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { readFreshGitHeadPins } from '../facts/derived-page-purge.ts';
 import { ENGINE_ROOT } from '../engine-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError } from '../ops/contract.ts';
@@ -171,7 +172,9 @@ export async function queueLinksReconcile(tx: Pick<BrainEngine, 'rearmLinksEffec
  * never arrive.
  */
 async function embeddingDisabled(tx: BrainEngine): Promise<boolean> {
-  if (loadConfig()?.embedding_disabled === true) return true;
+  let fileDisabled = false;
+  try { fileDisabled = loadConfig()?.embedding_disabled === true; } catch { /* silent-read-ok: mounted brain checks DB embedding_disabled when host config.json is unreadable */ }
+  if (fileDisabled) return true;
   return (await tx.getConfig('embedding_disabled')) === 'true';
 }
 
@@ -415,12 +418,34 @@ export async function retryBusyEffect(engine: Pick<BrainEngine, 'retryBusyEffect
   const busy = { busy_retries: streak, busy_since: streak > 1 && effect.data.busy_since ? effect.data.busy_since : new Date(now).toISOString(), busy_at: new Date(now).toISOString() };
   await engine.retryBusyEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(busy), delayMs: Math.min(BUSY_RETRY_MAX_MS, 250 * 2 ** Math.min(streak - 1, 8)) });
 }
-/** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
-export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
-  await engine.requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data), reason, delayMs });
+/** Merge any DB-side `head_pins` stamped concurrently by `withdrawal-mirror` under a row lock so full-data requeue/park never clobbers them. */
+async function withFreshGitHeadPins(
+  engine: Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>,
+  effect: PersistenceEffect,
+  data: PersistenceEffect['data'],
+  write: (target: Partial<BrainEngine>, mergedData: PersistenceEffect['data']) => Promise<void>,
+): Promise<void> {
+  if (effect.kind === 'git' && effect.data.targets?.length && typeof engine.transaction === 'function' && typeof engine.executeRaw === 'function') {
+    await engine.transaction(async tx => {
+      const dbPins = await readFreshGitHeadPins(tx, effect.id, true);
+      const merged = dbPins ? { ...data, head_pins: { ...(data.head_pins ?? {}), ...dbPins } } : data;
+      await write(tx, merged);
+    });
+    return;
+  }
+  await write(engine, data);
 }
-export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
-  await engine.parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data) });
+
+/** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
+export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'> & Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
+  await withFreshGitHeadPins(engine, effect, data, async (target, merged) => {
+    await (target as Pick<BrainEngine, 'requeueEffectRow'>).requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(merged), reason, delayMs });
+  });
+}
+export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'> & Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
+  await withFreshGitHeadPins(engine, effect, data, async (target, merged) => {
+    await (target as Pick<BrainEngine, 'parkEffectRow'>).parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(merged) });
+  });
 }
 export async function failEffect(engine: Pick<BrainEngine, 'failEffectRow'>, effect: PersistenceEffect, reason: string): Promise<void> {
   await engine.failEffectRow({ id: effect.id, token: effect.execution_token, reason });
@@ -441,6 +466,19 @@ export async function findOldestUnresolvedGitEffectPin(
   slug: string,
   pageId: number | null,
 ): Promise<{ status: 'none' } | { status: 'pinned'; pin: GitHeadPin } | { status: 'unproven' }> {
+  const deletedTargetLiveSql = `(
+    e.data ? 'deleted_target'
+    AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
+    AND (
+      COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
+      OR (e.data ? 'retry_slugs' AND jsonb_typeof(e.data->'retry_slugs') = 'array'
+          AND e.data->'retry_slugs' @> to_jsonb(COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')))
+      OR (e.data ? 'parked' AND jsonb_typeof(e.data->'parked') = 'array' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(e.data->'parked') p
+          WHERE COALESCE(p->>'slug', '') = '' OR p->>'slug' = COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')
+      ))
+    )
+  )`;
   const rows = await engine.executeRaw<{ data: PersistenceEffect['data'] }>(
     `SELECT e.data FROM persistence_effects e
      JOIN persistence_requests r ON r.id = e.request_id
@@ -450,9 +488,27 @@ export async function findOldestUnresolvedGitEffectPin(
        AND COALESCE(e.data->>'push_only', 'false') <> 'true'
        AND (
          e.data->>'relative_path' = $4
-         OR (e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4))
-         OR r.slug = $5
-         OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+         OR (
+           NOT (e.data ? 'deleted_target')
+           AND COALESCE(e.data->>'version', '') <> '2'
+           AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
+         )
+         OR (
+           ${deletedTargetLiveSql}
+           AND (
+             e.data->'deleted_target'->>'relative_path' = $4
+             OR r.slug = $5
+             OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+           )
+         )
+         OR (
+           e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4)
+           AND NOT (
+             e.data ? 'deleted_target'
+             AND e.data->'deleted_target'->>'relative_path' = $4
+             AND NOT ${deletedTargetLiveSql}
+           )
+         )
          OR (e.data->>'version' = '2' AND (
            NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
            OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
@@ -465,7 +521,18 @@ export async function findOldestUnresolvedGitEffectPin(
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
   if (data.version === 2) {
-    const pin = data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined;
+    const dt = data.deleted_target;
+    const dtKey = dt ? (dt.slug ?? dt.relative_path) : undefined;
+    const dtRetrying = dtKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(dtKey);
+    const dtParked = dtKey !== undefined && Array.isArray(data.parked)
+      && data.parked.some(entry => !entry?.slug || entry.slug === dtKey);
+    const deletedLive = Boolean(dt) && dt?.push_only !== true
+      && (data.deleted_target_done !== true || dtRetrying || dtParked);
+    const headPin = data.head_pins && typeof data.head_pins === 'object'
+      && !(dt?.relative_path === relPath && !deletedLive)
+      ? data.head_pins[relPath]
+      : undefined;
+    const pin = headPin ?? (deletedLive && dt?.relative_path === relPath ? dt.head_pin : undefined);
     return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
   }
   return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };

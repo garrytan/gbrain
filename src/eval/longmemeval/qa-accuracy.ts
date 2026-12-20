@@ -39,6 +39,8 @@ export interface QaRowLike {
   judge_error?: unknown;
   judge_skipped?: unknown;
   judge_cost_usd?: unknown;
+  judge_unknown_attempts?: unknown;
+  judge_unknown_hold_usd?: unknown;
   [k: string]: unknown;
 }
 
@@ -95,6 +97,11 @@ export type QaAccuracyBlock = {
   actual_cost_usd: number;
   /** THIS run's judge spend from the ledger (null when the lane did not run). */
   run_cost_usd: number | null;
+  unknown_attempts?: number;
+  unknown_hold_usd?: number;
+  run_unknown_attempts?: number;
+  run_unknown_hold_usd?: number;
+  cost_incomplete?: true;
   methodology_note: string;
 };
 
@@ -107,6 +114,8 @@ export interface QaAccuracyOpts {
   /** Summed over the rows' own `judge_cost_usd` when omitted. */
   actualCostUsd?: number;
   runCostUsd?: number | null;
+  runUnknownAttempts?: number;
+  runUnknownHoldUsd?: number;
   methodologyNote: string;
   seed?: number;
   resamples?: number;
@@ -146,6 +155,9 @@ export function buildQaAccuracy(rows: ReadonlyArray<QaRowLike>, opts: QaAccuracy
   let nonAbsTotal = 0;
   let nonAbsCorrect = 0;
   let actual = 0;
+  let unknownAttempts = 0;
+  let unknownHoldUsd = 0;
+  const { runUnknownAttempts = 0, runUnknownHoldUsd = 0 } = opts;
   const hashes = new Set<string>();
 
   for (const row of deduped) {
@@ -158,6 +170,12 @@ export function buildQaAccuracy(rows: ReadonlyArray<QaRowLike>, opts: QaAccuracy
     const judgeError = typeof row.judge_error === 'string';
     const skipped = row.judge_skipped === 'budget';
     if (typeof row.judge_cost_usd === 'number' && Number.isFinite(row.judge_cost_usd)) actual += row.judge_cost_usd;
+    if (typeof row.judge_unknown_attempts === 'number' && Number.isSafeInteger(row.judge_unknown_attempts) && row.judge_unknown_attempts > 0) {
+      unknownAttempts += row.judge_unknown_attempts;
+    }
+    if (typeof row.judge_unknown_hold_usd === 'number' && Number.isFinite(row.judge_unknown_hold_usd) && row.judge_unknown_hold_usd > 0) {
+      unknownHoldUsd += row.judge_unknown_hold_usd;
+    }
     if (typeof row.judge_config_hash === 'string') hashes.add(row.judge_config_hash);
 
     for (const s of [t, agg]) {
@@ -210,6 +228,11 @@ export function buildQaAccuracy(rows: ReadonlyArray<QaRowLike>, opts: QaAccuracy
     est_cost_usd: opts.estCostUsd,
     actual_cost_usd: opts.actualCostUsd ?? actual,
     run_cost_usd: opts.runCostUsd ?? null,
+    ...(unknownAttempts > 0 ? { unknown_attempts: unknownAttempts } : {}),
+    ...(unknownHoldUsd > 0 ? { unknown_hold_usd: unknownHoldUsd } : {}),
+    ...(runUnknownAttempts > 0 ? { run_unknown_attempts: runUnknownAttempts } : {}),
+    ...(runUnknownHoldUsd > 0 ? { run_unknown_hold_usd: runUnknownHoldUsd } : {}),
+    ...(unknownAttempts > 0 || unknownHoldUsd > 0 || runUnknownAttempts > 0 || runUnknownHoldUsd > 0 ? { cost_incomplete: true } : {}),
     methodology_note: opts.methodologyNote,
   };
 }

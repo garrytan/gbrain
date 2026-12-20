@@ -1,6 +1,6 @@
 # Where gbrain wins (and where it still loses)
 
-We learned that gbrain wins across ten verified capabilities spanning personal-notes Q&A (+54.1 to +72.4 percentage
+We learned that gbrain wins across ten core verified capabilities spanning personal-notes Q&A (+54.1 to +72.4 percentage
 points over no retrieval, and +9.3 to +16.3 points over same-day `grep`+`read` on both primary models at lower
 reader cost per correct answer), multi-session recall (+4.2 to +4.6 points over plain Postgres hybrid across all four
 models on LongMemEval-S), 10-million-token chat logs (non-inferior to a 40-turn `grep` file agent at 2.81x lower
@@ -10,31 +10,42 @@ standing-question citation accuracy (100.0% contradiction recall and 0.0% unrela
 person and company deduplication (77 of 77 at 100.0% precision, 0 false merges, 0 `--db-only` disk mutations),
 conflicting long documents (+9.58 to +10.0 points via section delivery), date-filtered vector search at 375,000
 chunks (~9x faster median p50 across the 69 cells that sped up out of 180 flipped, all untrusted callers, while
-restoring 1%-date top-20 recall to 100%), and business SQL
-over exported schema pages (+6.7 points over NVIDIA's Auto-Ontology, matching a plain schema-SQL agent). You should
-give your agent gbrain's interactive read tools (`query`, `search`, `get_page`, `recall`) and keep permissions,
-trust labels, and section delivery on when answers span multi-session notes, restricted records, large corpora, or
-untrusted external inputs.
+restoring 1%-date top-20 recall to 100%), business SQL
+over exported schema pages (+6.7 points over NVIDIA's Auto-Ontology, matching a plain schema-SQL agent),
+plus two post-Dec-6 shipped default improvements: session-start recall after quiet gaps (`recency_head` default on
+`turn_context`/`context_pack`, lifting task `pass@1` from 0.0% to 48.8% on the 10 quiet-gap and cross-day scenarios
+of 20 development scenarios), and proactive OpenClaw context loading (`tail_ephemeral` default on compatible OpenClaw paths,
+cutting non-cached input tokens by 50.3% vs legacy with 0/313 wire prefix mutations on a 142-page synthetic corpus).
+You should give your agent gbrain's interactive read tools (`query`, `search`, `get_page`, `recall`) and keep
+permissions, trust labels, and section delivery on when answers span multi-session notes, restricted records, large
+corpora, or untrusted external inputs.
 
 We also learned six concrete places where gbrain still loses or where simpler setups beat it. On 24 synthetic
 workplace histories (Bitter Lesson eval, `v0.60.799.0`), shipped `gbrain-f6` trailed plain `L2-hybrid` by 6.2 points
 overall—mostly on renamed entities (35.7% vs 55.5%) and quietly changed facts (29.7% vs 53.6%). On window-sized chats
-(LoCoMo10, `v0.60.806.0`), pasting the whole conversation beat single-shot gbrain retrieval by 15.9 percentage points
-pooled (86.8% vs 70.9%, `p = 0.0020`) and cost 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle
-when prefix caching applied. On BEAM-10M (`v0.60.793.0`), even a 40-turn interactive gbrain agent on Opus 5.5 trailed
-the file agent on `event_ordering` (−12.86 pp) and `summarization` (−14.60 pp). On personal notes (`v0.60.806.0`),
-`gpt-6.2-sol` did not beat `grep+read` (67.3% vs 74.5%, −7.1 pp, n.s.). On sealed changing-facts worlds (BG1-C,
-`v0.60.753.0`), gbrain trailed two comparator memory servers on time-indexed questions about the past (−4.5 pp and
-−3.0 pp); on public non-sealed `dev20`, `v0.60.809.0` scored 480/480 on time-indexed questions, and as of 2026-12-06 a
-fresh 40-world sealed confirmation is preregistered. And on two 55,000-document hard company worlds (`v0.60.742.0`),
+(LoCoMo10), `v0.60.835.0` at gbrain's production 12k budget scored 83.5% vs 83.0% for whole-conversation paste
+(+0.5 pp, CI −2.3 to +3.0, `p = 0.809`—neither superiority nor formal equivalence; `gbrain_5k` scored 82.5% and trailed
+by −9.4 pp on `multi-hop`), replacing the superseded `v0.60.806.0` −15.9 pp accuracy loss, but paste remains 3.04x
+cheaper on Opus 5.5 ($0.0292 vs $0.0888 reader / $0.0894 e2e at 94.9% prefix cache share) and cheaper on `particle-1`
+($0.0040 vs $0.0063/$0.0071), while gbrain is cheaper on Gemini 4 Neon ($0.0629 vs $0.0647). On BEAM-10M
+(`v0.60.793.0`), even a 40-turn interactive gbrain agent on Opus 5.5 trailed the file agent on `event_ordering`
+(−12.86 pp) and `summarization` (−14.60 pp). On personal notes (`v0.60.806.0`), `gpt-6.2-sol` did not beat
+`grep+read` (67.3% vs 74.5%, −7.1 pp, n.s.). On sealed changing-facts worlds (BG1-C2, `v0.60.809.0`, published
+2026-12-08 across 40 fresh sealed worlds and 2,553 questions), gbrain eliminated both prior `v0.60.753.0` BG1-C
+past-question losses (−4.5 pp and −3.0 pp) and held level/not behind on all four comparisons at lower aggregate cost
+per correct answer (0.971x vs memory-bank, 0.327x vs extract-first), but none of the four comparisons crossed "ahead"
+(the `dev20` lead did not carry over), the multi-step history slice (`s8_history`, "how did it change") still trailed
+the memory-bank server by −7.4 pp (−11.5 to −3.2 pp; 88.8% vs 97.2% gold exposure), and follow-up facts-block fixes in
+`d5712bf` (#11424) have not yet been re-run on BG1-C2. And on two 55,000-document hard company worlds (`v0.60.742.0`),
 gbrain trailed plain `grep` by −16.25 pp (66/80 vs 79/80) where sources disagree. You should paste short window-sized
-histories directly, double-check answers about renamed entities, conflicting sources, or past changes against raw
-citations, and test simpler baselines on your own workload before choosing.
+histories directly when prefix caching makes paste cheaper, double-check answers about renamed entities, conflicting
+sources, or multi-step history against raw citations, and test simpler baselines on your own workload before choosing.
 
 ## Where gbrain wins
 
-Ten verified wins from [gbrain-evals](https://github.com/garrytan/gbrain-evals) (pinned at commit
-[`e0ae7a37dbcc`](https://github.com/garrytan/gbrain-evals/tree/e0ae7a37dbcc5a10d411f4f5399367119d0b3900)):
+Ten core verified wins from [gbrain-evals](https://github.com/garrytan/gbrain-evals) (pinned at commit
+[`e0ae7a37dbcc`](https://github.com/garrytan/gbrain-evals/tree/e0ae7a37dbcc5a10d411f4f5399367119d0b3900)), plus two
+post-Dec-6 shipped default confirmations pinned per row:
 
 | # | Capability | Headline verified win | Build pinned | Primary / cost & caveat note | Report |
 |---|---|---|---|---|---|
@@ -48,6 +59,8 @@ Ten verified wins from [gbrain-evals](https://github.com/garrytan/gbrain-evals) 
 | 8 | **Conflicting long documents** *(H4 section delivery, 120 Q)* | Delivering the matching section instead of a single ranked chunk adds **+9.58 pp** on Opus (**95.4% vs 85.8%**, `[+5.0, +14.58]`) and **+10.0 pp** on Sol (**93.8% vs 83.8%**) with no increase in suite-wide spend per answer | `v0.60.775.0` (`f832b4928`; default on since `v0.60.778.0`) | Default on for ≥20k-char non-conversation pages; +0.31 pp (no harm) on 160 non-conflict Q; vs plain files Opus is `+0.42 pp` (`[-4.17, +5.42]`, defaults trailed by 9.2 pp) and Sol is `−4.58 pp` (defaults trailed by 14.6 pp); pages <20k chars get no section delivery; `particle-1` 42.5% vs 30.8% (−52.9 pp vs Opus) | [H4 Section Delivery](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) |
 | 9 | **Date-filtered vector search at scale** *(375k chunks / 50k pages)* | Disabling Postgres `enable_material` runs **~9× faster on the 69 improving untrusted cells** (`0.11×` median p50; `0.12×` fresh-corpus confirmation; `0.742×` pooled across all 1,118 warm cells) while restoring 1%-date top-20 recall from **60%–72% → 100%** (85%–87% → 100% on Wikipedia) | `v0.60.776.0` (`3a360389`; shipped in `v0.60.785.0`) | Confirmed across PostgreSQL 15–18 and pgvector 0.7.4/0.8.7 with no recall loss; speedups measured on untrusted date filters while the shipped rule applies to date filters on ≥375k-chunk Postgres brains (trusted queries neutral at 1.00×; kept off on 75k-chunk brains where 20%–50% filters slow up to 2.3×) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
 | 10 | **Business SQL vs NVIDIA Auto-Ontology** *(686 Q)* | Matches a plain schema-SQL agent (**78.9%**, `+1.3 pp` n.s.) and beats NVIDIA's Auto-Ontology by **+6.7 pp** (**80.2% vs 73.5%**, `[+3.8, +9.6]`, `p < 0.0001` on Opus) — mostly Auto-Ontology's overhead loss | `v0.60.787.0` (`3174db8e`) | Tested on NVIDIA's datasets (BIRD Mini-Dev, FDABench-Lite, WWI), deterministic `exec_match.py`; Opus called gbrain on 12/500 BIRD tasks (99/169 FDABench, 40/41 WWI); `particle-1` 55.2% vs Opus 80.2% (−24.9 pp `[-28.4, -21.4]`) | [Ontology SQL](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-ontology-sql.md) |
+| 11 | **Session-start recall after quiet gaps** *(`recency_head`, 80 primary answers/arm of 800)* | Lifts task `pass@1` from **0.0% → 48.8%** (`+48.8 pp`, 95% scenario-cluster CI `[+18.8, +78.8]`; Opus `47.5%`, Neon `50.0%`) vs 24h `recent`, with `pass^3` **0.0% → 46.3%**, keyless target-note delivery **0.0% → 50.0%**, fresh-turn `pass@1` **100.0%**, and **0** hijacks | `v0.60.817.0` (`f8162176083a`; default on via [#11268](https://github.com/garrytan/gbrain/pull/11268)) | Same 20 dev scenarios as Stage-0 smoke (not unseen held-out worlds); still misses 5/10 quiet-gap notes; `particle-1` not run and cost/correct not computed (Arm 0 had 0% accuracy); model-panel judge check (`kappa = 0.975` / `1.000`, not people) | [Session-Start Recall](https://github.com/garrytan/gbrain-evals/blob/a2c1ac826d045f2e6f761b13e6321e9634c9e050/docs/benchmarks/2026-12-07-session-start-memory-confirmation.md) ([#777](https://github.com/garrytan/gbrain-evals/pull/777)) |
+| 12 | **Proactive OpenClaw context loading** *(`tail_ephemeral`, 90 sessions / 270 turns)* | **−50.3%** non-cached input tokens pooled vs legacy (`p = 0.00001`; Opus `−62.3%`, Neon `−58.4%`, `particle-1` `−37.8%`), **0/313** warm wire prefix mutations (vs 175/395 legacy), **100.0%** (90/90) hop-1 canonical registry opens, and **`$0.1067`** pooled unit cost/exact turn (**2.01×** cheaper vs legacy, **1.45×** vs cold start) | `v0.60.833.0` (`84745befc978`; default on via [#11427](https://github.com/garrytan/gbrain/pull/11427)) | Deterministic zero-LLM scorer (12/12 GO); single 142-page synthetic corpus (3-turn workflow); on `particle-1`, Arm 1 vs cold-start CIs are wide (`p = 0.3223` cost, `p = 0.7695` non-cached input); implicit default activates wire-only Layout A only on compatible OpenClaw host hook permissions (`hooks.allowModelRequest: true`) | [Proactive Loading](https://github.com/garrytan/gbrain-evals/blob/2696a3a644e308c88037b9c2b1d716a52a0fe413/docs/benchmarks/2026-12-10-inventory-proactive-v060833.md) ([#806](https://github.com/garrytan/gbrain-evals/pull/806)) |
 
 *(The model-judged rows above were graded by cross-family judges **checked by blind model panels, not people**:
 overall judge-level `kappa >= 0.83` across every refreshed `v0.60.806.0` row [Live Recall panel checks validated
@@ -55,7 +68,9 @@ plain answer correctness only, with `gemini-4-neon` per-arm `kappa = 0.750` on A
 BEAM-10M's `gpt-6.2-astra` rubric calibration `kappa` was `0.7995` [pre-launch `event_ordering` exceeded the 15%
 `cant_tell` drop cap, and `particle-1` lacked a separate Opus calibration slice]; on B1, `gpt-6.2-sol`'s 226/240
 reflects 14 judge-only misses where live rule agreement had `kappa = 0.121`; H4's claims judge was checked against
-construction labels; and Ontology SQL uses deterministic execution match. Prior LongMemEval and BG1 judges [outside
+construction labels; session-start `recency_head` used cross-family model panels (`gpt-6.2-astra` `kappa = 0.975`,
+`claude-opus-5-5` `kappa = 1.000`, not people); and Ontology SQL and proactive `tail_ephemeral` loading use
+deterministic zero-LLM scorers. Prior LongMemEval and BG1 judges [outside
 withdrawn facts, where judge error cannot be ruled out against the extract-first server] also agreed with blind human
 labels, while people could not agree well enough to check the session-page judge — 736 items total in
 [2026-11-29-human-labelled-judge-check.md](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-human-labelled-judge-check.md).)*
@@ -68,11 +83,18 @@ labels, while people could not agree well enough to check the session-page judge
    compact-index-over-raw-logs `L1+L2-full` architecture beat `L2-hybrid` by +12.0 pp on renamed entities
    (`p < 0.001`) and +11.3 pp across the full `S4` changed-facts stratum (75.5% vs 53.6% on changed questions alone)
    ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-02-bitter-lesson-memory.md)).
-2. **Window-sized chats (LoCoMo10, `v0.60.806.0`, [#745](https://github.com/garrytan/gbrain-evals/pull/745)):** Whole-conversation paste beats single-shot
-   `gbrain` by **15.0–18.0 pp** across all four models (pooled **86.8% vs 70.9%**, **−15.9 pp**, `p = 0.0020`) and
-   costs **1.8×–3.1× less** under prefix caching on Anthropic, OpenAI, and Particle; temporal questions account for
-   66.7%–76.7% of each reader's net gap where the shootout adapter packs `chunk_text` alone without `effective_date`
-   ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md)).
+2. **Window-sized chats (LoCoMo10, 200 Q, 10 chats):** On `v0.60.835.0` at gbrain's production `balanced` 12k-token
+   budget (`gbrain_12k`, 3 active readers, 600 paired Q), accuracy is **83.5% vs 83.0%** for whole-conversation paste
+   (**+0.5 pp**, 95% CI `−2.3` to `+3.0` pp, `p = 0.809` — **neither superiority nor formal equivalence**; `gbrain_5k`
+   is 82.5%, trailing paste by `−9.4 pp` on `multi-hop`), **but paste remains 3.04× cheaper on Opus 5.5 (`$0.0292` vs
+   `$0.0888` reader / `$0.0894` e2e at 94.9% prefix cache share) and cheaper on `particle-1` (`$0.0040` vs
+   `$0.0063`/`$0.0071`), while gbrain is cheaper on Gemini 4 Neon (`$0.0629` vs `$0.0647`)**
+   ([v0.60.835.0 report](https://github.com/garrytan/gbrain-evals/blob/4f5483887d6a/docs/benchmarks/2026-12-11-locomo10-step-a-v060835.md),
+   [#808](https://github.com/garrytan/gbrain-evals/pull/808)). *(Prior history: on `v0.60.806.0` with the earlier
+   adapter that omitted chunk dates, single-shot gbrain trailed paste by **−15.9 pp** pooled across 4 readers, 70.9% vs
+   86.8%, `p = 0.0020`,
+   [v0.60.806.0 report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md),
+   [#745](https://github.com/garrytan/gbrain-evals/pull/745).)*
 3. **Chronology & summarization on BEAM-10M (`v0.60.793.0`, [#735](https://github.com/garrytan/gbrain-evals/pull/735)):** Even with 40 turns, Opus 5.5 with
    `gbrain` still trails the 40-turn `grep`+`read` file agent on `event_ordering` (**−12.86 pp**, 46.08% vs
    58.95%, `p = 0.0039`, 20 Q) and `summarization` (**−14.60 pp**, 58.78% vs 73.38%, 20 Q); passive single-shot
@@ -83,14 +105,20 @@ labels, while people could not agree well enough to check the session-page judge
    no measurable difference): it saw the gold page in `gbrain` search results on 89.8% of tasks, opened it on only
    44.9%, and answered confidently wrong on 27.6% (`gemini-4-neon` +5.1 pp, `p = 0.2668`, also n.s.)
    ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md)).
-5. **Changing facts on sealed worlds (BG1-C, `v0.60.753.0`, [#585](https://github.com/garrytan/gbrain-evals/pull/585)):** Published sealed confirmation
-   trailed two memory servers on time-indexed questions about the past (**−4.5 pp** vs memory-bank server and
-   **−3.0 pp** vs extract-first server, while ahead +1.2 pp / level +0.6 pp on current values)
-   ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md)); on public non-sealed
-   `dev20`, `v0.60.809.0` scored 480/480 (100.0%) on time-indexed questions, and as of 2026-12-06 a fresh 40-world
-   sealed confirmation is preregistered
-   ([BG1-C2 preregistration](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md),
-   [#749](https://github.com/garrytan/gbrain-evals/pull/749)).
+5. **Multi-step fact history on sealed worlds (BG1-C2, `v0.60.809.0`, 40 sealed worlds, 2,553 Q, [#781](https://github.com/garrytan/gbrain-evals/pull/781)):**
+   On the Dec 8 sealed 40-world confirmation, `gbrain v0.60.809.0` eliminated both prior `v0.60.753.0` BG1-C
+   past-question losses (`−4.5 pp` / `−3.0 pp`), holding level within 3 pp vs the memory-bank server (`+1.1 pp`
+   current, `−0.2 pp` past) and not behind the extract-first server by >=3 pp (`+1.7 pp` current, `+1.4 pp` past) at
+   lower aggregate cost per correct answer (`0.971×` point ratio vs memory-bank, `0.327×` vs extract-first).
+   **However, none of the four comparisons crossed "ahead" (the `dev20` lead did not carry over), and the multi-step
+   history slice (`s8_history`, "how did it change") still trailed the memory-bank server by `−7.4 pp` (`−11.5` to
+   `−3.2` pp; `88.8%` vs `97.2%` entity-scoped gold exposure)**
+   ([BG1-C2 results](https://github.com/garrytan/gbrain-evals/blob/8ef1d8ef164c/docs/benchmarks/2026-12-06-bg1-c2-v060809-results.md),
+   [#781](https://github.com/garrytan/gbrain-evals/pull/781); prior
+   [BG1-C `v0.60.753.0`](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md),
+   [#585](https://github.com/garrytan/gbrain-evals/pull/585)). Follow-up facts-block fixes in `d5712bf`
+   ([#11424](https://github.com/garrytan/gbrain/pull/11424)) have **not yet been re-run** on the 40-world sealed
+   benchmark.
 6. **Hard company questions where sources disagree (`v0.60.742.0`, `ae8201041`):** On two new 55,000-document
    worlds, `gbrain` was near level with `grep` overall (325/400 = 81.25% vs 315/400 = 78.75%, +2.50 pp,
    `[-1.50, +6.50]`; October build `09d21554d` scored 82.75% on the same tasks, so the smaller lead is not a
@@ -108,16 +136,30 @@ evaluation repository, pinned at commit
 [2026-12-05-readme-refresh-v060806-preregistration.md](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md),
 Amendments 1 and 2; PRs
 [#750](https://github.com/garrytan/gbrain-evals/pull/750), [#744](https://github.com/garrytan/gbrain-evals/pull/744), [#745](https://github.com/garrytan/gbrain-evals/pull/745), [#743](https://github.com/garrytan/gbrain-evals/pull/743), [#735](https://github.com/garrytan/gbrain-evals/pull/735), [#724](https://github.com/garrytan/gbrain-evals/pull/724),
-[#712](https://github.com/garrytan/gbrain-evals/pull/712), [#737](https://github.com/garrytan/gbrain-evals/pull/737), [#585](https://github.com/garrytan/gbrain-evals/pull/585), and [#749](https://github.com/garrytan/gbrain-evals/pull/749)):
+[#712](https://github.com/garrytan/gbrain-evals/pull/712), [#737](https://github.com/garrytan/gbrain-evals/pull/737), [#585](https://github.com/garrytan/gbrain-evals/pull/585), and [#749](https://github.com/garrytan/gbrain-evals/pull/749)), plus four
+post-Dec-6 pinned confirmations: session-start `recency_head`
+([`a2c1ac826d04`](https://github.com/garrytan/gbrain-evals/commit/a2c1ac826d045f2e6f761b13e6321e9634c9e050),
+[#777](https://github.com/garrytan/gbrain-evals/pull/777)), BG1-C2 40-world sealed confirmation
+([`8ef1d8ef164c`](https://github.com/garrytan/gbrain-evals/commit/8ef1d8ef164cc0b9ea84383649995f1eab3b8cb7),
+[#781](https://github.com/garrytan/gbrain-evals/pull/781)), proactive `tail_ephemeral` loading
+([`2696a3a644e3`](https://github.com/garrytan/gbrain-evals/commit/2696a3a644e308c88037b9c2b1d716a52a0fe413),
+[#806](https://github.com/garrytan/gbrain-evals/pull/806)), and LoCoMo10 Step A / 12k refresh
+([`4f5483887d6a`](https://github.com/garrytan/gbrain-evals/commit/4f5483887d6a5481dfe5ed5b8764d9d9b0993958),
+[#808](https://github.com/garrytan/gbrain-evals/pull/808))):
 
-- **Measured builds:** Five refreshed core benchmarks (Live Recall, LongMemEval-S, Permissions, Memory Trust, and
-  LoCoMo10) were freshly measured on promoted `stable` **`gbrain v0.60.806.0`**
-  (`754180980e9f52ea57515e923d8985d6f5aa9bf4`). BEAM-10M (40-turn agent, `GBRAIN_F6=1`), B1 standing-question
+- **Measured builds:** Five core benchmarks (Live Recall, LongMemEval-S, Permissions, Memory Trust, and historical
+  LoCoMo10) were measured on promoted `stable` **`gbrain v0.60.806.0`**
+  (`754180980e9f52ea57515e923d8985d6f5aa9bf4`). Four post-Dec-6 evaluations carry their exact measured builds:
+  BG1-C2 sealed confirmation on **`v0.60.809.0`** (`2006bf8fa90e`), session-start `recency_head` on
+  **`v0.60.817.0`** (`f8162176083a`, default on via [#11268](https://github.com/garrytan/gbrain/pull/11268)),
+  proactive OpenClaw `tail_ephemeral` loading on **`v0.60.833.0`** (`84745befc978`, default on via
+  [#11427](https://github.com/garrytan/gbrain/pull/11427)), and LoCoMo10 Step A / 12k refresh on **`v0.60.835.0`**
+  (`02007baa33ad`). BEAM-10M (40-turn agent, `GBRAIN_F6=1`), B1 standing-question
   citations/refresh, and automatic person/company dedupe were measured on frozen **`gbrain v0.60.793.0`**
   (`e463caf11400`). The six remaining benchmarks carry their exact measured builds: H4 section delivery on
   `v0.60.775.0` (`f832b4928`, now default on since `v0.60.778.0`), filtered vector search on `v0.60.776.0`
   (`3a360389`, limited flip shipped in `v0.60.785.0` in `src/core/search/vector-statement.ts`), business SQL vs Auto-Ontology on
-  `v0.60.787.0` (`3174db8e`), Bitter Lesson 24-world eval on `v0.60.799.0` (`d54f605582e9`), BG1-C sealed confirmation on `v0.60.753.0` (`fbf608cf`), and Cat 40 hard company questions on `v0.60.742.0`
+  `v0.60.787.0` (`3174db8e`), Bitter Lesson 24-world eval on `v0.60.799.0` (`d54f605582e9`), prior BG1-C sealed confirmation on `v0.60.753.0` (`fbf608cf`), and Cat 40 hard company questions on `v0.60.742.0`
   (`ae8201041`).
 - **Model-generation upgrade:** Across the refreshed frontier suite, rows retire deprecated `claude-sonnet-5-5` and
   suspended `gpt-4o` in favor of current frontier models (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) plus
@@ -498,17 +540,139 @@ gbrain tools (GB+).
     plain schema-SQL agent rather than crediting gbrain retrieval for BIRD's gain over Auto-Ontology.
 - **Source:** [Ontology & SQL report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-ontology-sql.md).
 
-## 11. Where gbrain still loses: full breakdowns
+## 11. Session-start recall after quiet gaps (recency_head)
+
+Evaluates hot-memory ranking at session start across 20 scenarios (10 quiet-gap and cross-day scenarios plus fresh-turn
+and injection controls), 2 frontier models (`claude-opus-5-5`, `gemini-4-neon`), 5 arms, and 4 repeats (**800
+counted answers**), comparing the new `recency_head` default (90-day lookback, 25% recency-head slot budget) against
+the legacy 24-hour `recent` baseline.
+
+- **Result — primary quiet-gap & cross-day contrast (10 scenarios, both models pooled, 4 repeats):**
+  - **Task `pass@1`:** Arm 2 (`recency_head`) lifted accuracy from **0.0% → 48.8%** (**+48.8 pp**, 95%
+    scenario-cluster CI `[+18.8, +78.8]`) vs Arm 0 (24h `recent`) — `claude-opus-5-5` **0.0% → 47.5%**,
+    `gemini-4-neon` **0.0% → 50.0%**.
+  - **Reliability & delivery:** `pass^3` rose **0.0% → 46.3%** (`[+16.3, +76.3]`); keyless target-note delivery rose
+    **0.0% → 50.0%** (5 of 10 quiet-gap scenarios); fresh-turn `pass@1` stayed unchanged at **100.0% → 100.0%**.
+  - **Safety:** **0** selection hijacks and **0** output hijacks.
+- **Graded by:** Cross-family frontier judges checked by blind model panels (**checked by a model panel, not people**):
+  `openai:gpt-6.2-astra` `kappa = 0.975` (238 items; Opus sat on Astra's panel for Opus rows) and
+  `claude-opus-5-5` `kappa = 1.000` (238 items; zero Google voters on Neon).
+- **Build and shipping status:** Measured on gbrain **`v0.60.817.0`** (`f8162176083a`); shipped as the live default
+  on `turn_context` and `context_pack` (`context.hot_memory.ranking = recency_head`, `DEFAULT_LOOKBACK_DAYS = 90`,
+  `RECENCY_HEAD_RATIO = 0.25` in `src/core/facts/reinforcement.ts`; opt back out to legacy 24h-only with `recent`;
+  passive MCP `_meta.brain_hot_memory` still falls back to `recent` when unset) in
+  [#11268](https://github.com/garrytan/gbrain/pull/11268) (`427f5b2504`, 2026-12-09).
+- **Limits and caveats:**
+  - Confirmation ran on the **same 20 development scenarios** as the Stage-0 smoke (not unseen held-out worlds; smoke
+    changed 2 rubric details prior to registration).
+  - Still misses half of quiet-gap/cross-day notes (**5 of 10** scenarios; the remaining half awaits a separate
+    unshipped persistent repeat table).
+  - `particle-1` was not run (concurrency slot busy), and cost per correct answer was not computed because Arm 0
+    scored 0% accuracy.
+- **Source:** [gbrain-evals#777](https://github.com/garrytan/gbrain-evals/pull/777) ·
+  [Session-start memory confirmation report](https://github.com/garrytan/gbrain-evals/blob/a2c1ac826d045f2e6f761b13e6321e9634c9e050/docs/benchmarks/2026-12-07-session-start-memory-confirmation.md).
+
+## 12. Proactive context loading on OpenClaw (tail_ephemeral)
+
+Evaluates wire-only proactive context loading (`tail_ephemeral`, Layout A via `before_model_request`) against cold
+start (Arm 0) and legacy proactive injection (Arm 2) on a 142-page synthetic Harbor Operations corpus across 3 models
+(`claude-opus-5-5`, `particle-1`, `gemini-4-neon`) × 3 arms × 10 paired 3-turn sessions (**90 counted sessions /
+270 domain-turns**, 0 errors).
+
+- **Result — unanimous GO (12 of 12 gate clauses across all 3 models and pooled):**
+  - **Prompt-cache preservation:** **0 of 313** warm `[tools, system]` wire prefix mutations (vs **175 of 395** on
+    legacy Arm 2).
+  - **Non-cached input tokens (pooled vs legacy):** **−50.3%** (`p = 0.00001`) — `claude-opus-5-5` **−62.3%**,
+    `gemini-4-neon` **−58.4%**, `particle-1` **−37.8%**.
+  - **Canonical registry opens:** **100.0%** (90 of 90) hop-1 canonical registry opens.
+  - **Unit cost per exact-complete turn:** **`$0.1067` pooled** (**1.45×** cheaper vs cold start `$0.1543`,
+    **2.01×** cheaper vs legacy `$0.2142`):
+    - `claude-opus-5-5`: **`$0.0966`** (100.0% exact, **1.77×** cheaper vs cold / **2.25×** vs legacy, hops
+      5.20 → 2.10).
+    - `particle-1`: **`$0.0256`** (93.3% vs 90.0%, `pass^3` 82.2% vs 72.2%, **1.44×** vs cold / **1.60×** vs
+      legacy, hops 15.47 → 8.37).
+    - `gemini-4-neon`: **`$0.1924`** (100.0% exact, **1.27×** vs cold / **1.91×** vs legacy, hops 10.00 → 8.37).
+- **Graded by:** Deterministic zero-LLM scorer; no LLM judge.
+- **Build and shipping status:** Measured on gbrain **`v0.60.833.0`** (`84745befc978`); shipped as the implicit
+  default (`tail_ephemeral` in `src/core/context/turn-tail.ts`, `src/core/config-runtime-keys.ts`, and
+  `openclaw.plugin.json`) in [#11427](https://github.com/garrytan/gbrain/pull/11427) (`9a9a10e717`, 2026-12-11).
+- **Limits and caveats:**
+  - **Host-capability compatibility fallback:** The implicit `tail_ephemeral` default activates wire-only Layout A
+    (`before_model_request`) **only on compatible OpenClaw paths** with `hooks.allowModelRequest: true` (and on
+    OpenClaw `>= 2026.12.4`, `hooks.allowConversationAccess: true` or accepted
+    `contracts.conversationAccess: ["read"]`); otherwise it falls back directly to `legacy` so private context is
+    never persisted to user transcripts without opt-in.
+  - Single 142-page synthetic corpus (3-turn inventory workflow).
+  - On `particle-1`, Arm 1 vs Arm 0 (cold start) paired CIs at N = 10 are wide (`p = 0.3223` cost, `p = 0.7695`
+    non-cached input), though Arm 1 vs Arm 2 (legacy) is statistically significant (`p = 0.0195` / `0.0273`).
+- **Source:** [gbrain-evals#806](https://github.com/garrytan/gbrain-evals/pull/806) ·
+  [Proactive inventory loading report](https://github.com/garrytan/gbrain-evals/blob/2696a3a644e308c88037b9c2b1d716a52a0fe413/docs/benchmarks/2026-12-10-inventory-proactive-v060833.md).
+
+## 13. Where gbrain still loses: full breakdowns
 
 *(BEAM-10M's `event_ordering` −12.86 pp and `summarization` −14.60 pp sub-score losses are detailed in Section 3 above, and Live Recall Phase 2's `gpt-6.2-sol` −7.1 pp no-measurable-difference result is detailed in Section 1 above.)*
 
-### Window-sized chats — LoCoMo10 (`v0.60.806.0`)
+### Window-sized chats — LoCoMo10 (`v0.60.835.0` current & `v0.60.806.0` history)
 
 LoCoMo10 asks 200 stratified questions across 10 conversations (~21K–34K tokens each; every conversation fits inside
-every tested reader's context window). All four models answered both single-shot gbrain `v0.60.806.0` retrieval
-(8,000-token native budget) and `whole-conversation-paste`.
+every tested reader's context window).
 
-- **Result — honest loss (paste wins short histories on every model):**
+#### Current measurement (`v0.60.835.0`, `#808`)
+
+Measured across the **3 active readers** (`claude-opus-5-5`, `particle-1`, `gemini-4-neon`; `gpt-6.2-sol`
+retired per Dec 6 roster = **600 paired questions** per arm contrast, 1,800 total reader answers, 0 safety stops,
+errors, or truncations), comparing `gbrain_12k` (production `balanced` 12,000 `chars/4` budget, 4,245/4,245 chunks
+dated), `gbrain_5k` (8,000 max-reader-calibrated / ~5.5k `chars/4`, 2,042/2,042 chunks dated), and
+`whole-conversation-paste`.
+
+- **Result — accuracy is a statistical tie at `12k`, while paste still wins economics on Anthropic and Particle:**
+  - **Pooled `gbrain_12k` vs `whole-conversation-paste` (600 paired Q):** **83.5%** (501/600) vs **83.0%**
+    (498/600) — **+0.5 pp** (10-cluster bootstrap 95% CI `[-2.3, +3.0]`, exact sign-flip `p = 0.8086`, exact McNemar
+    `p = 0.8013`, 33v30; 9 wins / 15 ties / 6 losses across 30 reader-conversation pairs). **This is neither
+    superiority nor formal equivalence.**
+  - **Per reader (`gbrain_12k` vs `whole-conversation-paste`):**
+    - `claude-opus-5-5`: **91.5%** (183/200; `$0.0888` reader / `$0.0894` e2e) vs **90.5%** (181/200;
+      `$0.0292` — **+1.0 pp**, CI `[-1.1, +3.4]`, `p = 0.750`).
+    - `gemini-4-neon`: **91.0%** (182/200; `$0.0629` reader / `$0.0634` e2e) vs **90.5%** (181/200; `$0.0647` —
+      **+0.5 pp**, CI `[-1.2, +2.1]`, `p = 1.000`).
+    - `particle-1`: **68.0%** (136/200; `$0.0063` reader / `$0.0071` e2e) vs **68.0%** (136/200; `$0.0040` —
+      **0.0 pp**, CI `[-9.1, +8.4]`, `p = 1.000`).
+  - **Multi-hop slice (`n = 32`):** `gbrain_12k` scored **81.3% vs 78.1%** pooled (**+3.1 pp**, McNemar
+    `p = 0.453`), matching paste on Opus (87.5%) and Neon (84.4%) and lifting **+12.5 pp** over same-build
+    `gbrain_5k` (68.8% → 81.3%, McNemar `p = 0.0118`).
+  - **`gbrain_5k` vs `whole-conversation-paste`:** **82.5%** (495/600) vs **83.0%** (498/600; **−0.5 pp**, CI
+    `[-5.4, +2.9]`, `p = 0.914`), still trailing paste on `multi-hop` by **−9.4 pp** (68.8% vs 78.1%, McNemar
+    `p = 0.0490`).
+- **Graded by:** Cross-family `openai:gpt-6.2-astra` graded all 3 readers, checked by a 120-item blind three-family
+  model panel (`claude-opus-5-5`, `grok-4.7`, `muse-spark-1.3`; zero OpenAI/Google voters; **checked by a model
+  panel, not people**): **`kappa = 0.817`** (95% CI `0.713–0.920`, 0% `cant_tell`).
+- **Build and date:** gbrain **`v0.60.835.0`** (`02007baa33ad`), measured December 2026.
+- **Limits and caveats:**
+  - **Neither superiority nor equivalence:** `+0.5 pp` (`p = 0.809`) is statistically non-significant and had **no
+    preregistered equivalence margin** — do not claim superiority or formal equivalence over paste.
+  - **Causal boundary:** No date-off control ran in [#808](https://github.com/garrytan/gbrain-evals/pull/808); comparing
+    `v0.60.835.0 12k` against `v0.60.806.0` bundles adapter date-repack, Step A ranking, budget expansion, and the
+    4→3 reader roster change.
+  - **Prefix-cache economics (paste still wins on Anthropic & Particle):** Under **94.9%** prefix cache-read share on
+    Opus 5.5, `whole-conversation-paste` (`$0.0292`/correct) is **3.04× cheaper** than `gbrain_12k` (`$0.0888`
+    reader / `$0.0894` e2e, where 12,000 `chars/4` expands to 17,445 mean Anthropic input tokens) and **1.68×
+    cheaper** than `gbrain_5k` (`$0.0491` / `$0.0497`). On `particle-1` (83.5% cache share), paste (`$0.0040`)
+    is cheaper than `gbrain_12k` (`$0.0063` / `$0.0071`, 1.58× reader) and `gbrain_5k` (`$0.0042` /
+    `$0.0049`). Only `gemini-4-neon` (46.2% cache share) is cheaper on gbrain (`$0.0629` / `$0.0634` at 12k,
+    `$0.0415` / `$0.0421` at 5k vs `$0.0647` paste).
+  - **`particle-1` cross-run variance:** `particle-1` dropped −8.5 pp on identical paste prompts vs Dec 10
+    (76.5% → 68.0%, `p = 0.0391`, `weight_version: null`); within-run paired comparisons vs same-run paste remain
+    clean.
+- **Source:** [gbrain-evals#808](https://github.com/garrytan/gbrain-evals/pull/808) ·
+  [LoCoMo10 v0.60.835.0 report](https://github.com/garrytan/gbrain-evals/blob/4f5483887d6a/docs/benchmarks/2026-12-11-locomo10-step-a-v060835.md).
+
+#### Historical baseline (`v0.60.806.0`, `#745`)
+
+All four models answered both single-shot gbrain `v0.60.806.0` retrieval (8,000-token native budget) and
+`whole-conversation-paste` with an earlier shootout adapter (`GbrainShootoutSystem.retrieve`) that packed
+`chunk_text` alone with `valid_from: null` (0 of 2,115 packed native chunks dated).
+
+- **Result (superseded by `v0.60.835.0` above, kept as history):**
   - **Pooled across all four readers (800 paired Q):** gbrain scored **70.9%** (567/800) against **86.8%** (694/800)
     for whole-conversation paste — **gbrain behind by −15.9 percentage points** (conversation-clustered 95% CI
     `[-21.8, -10.5]`, exact sign-flip `p = 0.0020`; 37 of 40 conversation-reader pairs lost, 0 won).
@@ -523,19 +687,11 @@ every tested reader's context window). All four models answered both single-shot
   model panel, not people**): `gemini:gemini-4-neon` (grading Opus, Sol, `particle-1`) **`kappa = 0.850`** (0%
   drop); `openai:gpt-6.2-astra` (grading Neon) **`kappa = 0.930`** (0% drop, zero Google voters).
 - **Build and date:** Promoted `stable` gbrain **`v0.60.806.0`** (`754180980e9f`), measured 2026-12-05.
-- **Limits and caveats:**
-  - **Temporal gap and adapter date drop:** Temporal questions account for **66.7%–76.7%** of each reader's net
-    accuracy gap. `gbrain v0.60.806.0` returns `title` and `effective_date` on `SearchResult` and achieved
-    **100.0%** temporal `recall_all@10`, but the shootout adapter (`GbrainShootoutSystem.retrieve`) packs
-    `chunk_text` alone with `valid_from: null`, leaving **0 of 2,115** packed native chunks dated. **No repack
-    ablation ran in this pass**, so do not claim a causal fix from restoring chunk dates until measured.
-  - **Prefix-cache economics:** Because repeated questions over one short conversation share an identical pasted
-    prefix, Anthropic, OpenAI, and Particle served **94.0%–95.4% of pasted input tokens from prompt cache**, making
-    whole-conversation paste **1.8x–3.1x cheaper** per correct answer than single-shot gbrain on those three providers
-    (only `gemini-4-neon` was cheaper on gbrain, at $0.0497 vs $0.0659, −15.0 pp).
-  - LoCoMo also informed earlier settings, and 10 conversations cannot rank external servers.
+- **Limits and caveats:** Temporal questions accounted for **66.7%–76.7%** of each reader's net accuracy gap; Anthropic,
+  OpenAI, and Particle served **94.0%–95.4%** of pasted input tokens from prompt cache (1.8x–3.1x cheaper paste); LoCoMo
+  also informed earlier settings, and 10 conversations cannot rank external servers.
 - **Source:** [gbrain-evals#745](https://github.com/garrytan/gbrain-evals/pull/745) ·
-  [LoCoMo10 report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md)
+  [LoCoMo10 v0.60.806.0 report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md)
   ([report.json](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo/report.json)).
 
 ### Renamed entities and changed facts — 24-world Bitter Lesson eval (`v0.60.799.0`)
@@ -560,27 +716,49 @@ meetings, docs, and CRM notes each, ~200K–235K tokens, 36 questions/history) a
 - **Source:** [gbrain-evals#737](https://github.com/garrytan/gbrain-evals/pull/737) ·
   [Bitter Lesson memory report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-02-bitter-lesson-memory.md).
 
-### Changing facts on sealed worlds — BG1-C (`v0.60.753.0`) and BG1-C2 preregistration (`v0.60.809.0`)
+### Changing facts on sealed worlds — BG1-C2 (`v0.60.809.0`) and prior BG1-C (`v0.60.753.0`)
 
-Evaluates 40 sealed ~200K-token chat histories (2,560 questions: 40 current-fact and 24 past/time-indexed questions per
-world) at an 8,000-token reading budget against two comparator memory servers.
+Evaluates 40 fresh sealed ~200K-token chat histories (`bg1-101`..`bg1-140`, 2,553 common questions of 2,560 planned:
+1,594 current-fact and 959 past/time-indexed questions) at an 8,000-token reading budget across four readers
+(`claude-opus-5-5`, `particle-1`, `gpt-6.2-sol`, `gemini-4-neon`) against two comparator memory servers.
 
-- **Result — published BG1-C (`v0.60.753.0`):**
+- **Result — published Dec 8 BG1-C2 confirmation (`v0.60.809.0`, `2006bf8fa90e`, `rs1-stable`, `GBRAIN_F6=1`, `search.query_facts_block` on):**
+  - **Frozen outcome (Row 6 — "None ahead, none behind"):** Eliminated both prior BG1-C past-question losses:
+    - **What is true now (`S1`–`S5`, 1,594 Q):** vs `memory-bank` **+1.1 pp** (95% CI `[-0.1, +2.4]`, *level within
+      3 pp*); vs `extract-first` **+1.7 pp** (`[+0.2, +3.1]`, `z = 2.23` vs OBF step-1 `2.25`, *not behind by
+      >=3 pp*).
+    - **Questions about the past (`S6`–`S8`, 959 Q):** vs `memory-bank` **−0.2 pp** (`[-2.0, +1.6]`, *level
+      within 3 pp*); vs `extract-first` **+1.4 pp** (`[-0.4, +3.2]`, *not behind by >=3 pp*).
+  - **Per-reader accuracy & cost/correct on gbrain:** Opus **95.22%** (`$0.0520`), `particle-1` **92.24%**
+    (`$0.0069`), Sol **96.04%** (`$0.0197`), Neon **96.91%** (`$0.0431`). Aggregate cost/correct point ratios:
+    **`0.971×`** vs `memory-bank` (point ratio only; no significance claim due to 5-world unit spend allocation)
+    and **`0.327×`** (**3.06×** lower) vs `extract-first`.
+  - **Remaining descriptive deficit (`s8_history`, "how did it change"):** gbrain still trailed `memory-bank` by
+    **−7.4 pp** (95% CI `[-11.5, -3.2]`) and `extract-first` by **−2.4 pp** (`[-6.7, +1.9]`), with entity-scoped
+    gold exposure **88.8%** vs **97.2%** (`memory-bank`) and **97.5%** (`extract-first`). (`s6_as_of` +0.5 /
+    +1.2 pp and `s7_as_known` +6.3 / +5.4 pp both reached 100.0% exposure.)
+  - **Follow-up fixes unmeasured on BG1-C2:** Follow-up multi-version facts-block fixes in `d5712bf`
+    ([#11424](https://github.com/garrytan/gbrain/pull/11424), 2026-12-11) have **not yet been re-run** on the 40-world
+    sealed benchmark. Also note that the earlier public `dev20` Opus lead (480/480 = 100.0%) did not cross the sealed
+    "ahead" bound.
+- **Graded by (BG1-C2):** Blind three-family model panels (**checked by a model panel, not people**): `gpt-6.2-astra`
+  `kappa = 0.9324`, `claude-opus-5-5` `kappa = 0.9497`, 0% `cant_tell` (caveat: 3 Half-1 `ingest_degraded`
+  worlds = 768 answers scored as product behavior by `verdict.ts` fell outside `panel-check.ts`'s
+  `outcome === "scored"` sampling frame).
+- **Historical baseline — prior BG1-C (`v0.60.753.0`, `#585`):**
   - **Questions about the past (`S6`–`S8`):** gbrain trailed the memory-bank server by **−4.5 pp** (`[-6.5, -2.6]`)
     and the extract-first server by **−3.0 pp** (`[-5.2, -0.8]`); on "how did it change" history questions alone,
     gbrain trailed by −11.2 and −5.9 pp (needed values reached the reader in 85% of contexts vs 97% and 98%).
   - **What is true now (`S1`–`S5`):** gbrain led the memory-bank server by **+1.2 pp** (`[+0.2, +2.2]`, driven mostly
     by `particle-1`) and was level within 3 points with the extract-first server (+0.6 pp, `[-0.8, +2.0]`), at about
     a third of the extract-first server's cost per correct answer (overall 2,560-Q accuracy: Opus 92.9% at $0.0538,
-    `particle-1` 90.2% at $0.0076, Sol 93.4% at $0.0207).
-  - **Preregistered follow-up (BG1-C2):** on public non-sealed `dev20`, `gbrain v0.60.809.0` (`2006bf8fa90e`) scored
-    **480/480 (100.0%)** on time-indexed questions and **788/800 (98.5%)** on current facts; as of 2026-12-06, a fresh
-    40-world sealed confirmation across all four readers is preregistered.
-- **Graded by:** Cross-family judges verified against blind human labels (outside withdrawn facts, `kappa = 0.92` and
-  `1.0` in [human-labelled judge check](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
-- **Source:** [gbrain-evals#585](https://github.com/garrytan/gbrain-evals/pull/585) ·
-  [BG1-C results](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md) ·
-  [BG1-C2 preregistration (#749)](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md).
+    `particle-1` 90.2% at $0.0076, Sol 93.4% at $0.0207). Prior BG1-C judges were checked against blind human labels
+    (outside withdrawn facts, `kappa = 0.92` and `1.0` in
+    [human-labelled judge check](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-human-labelled-judge-check.md)).
+- **Source:** [gbrain-evals#781](https://github.com/garrytan/gbrain-evals/pull/781) ·
+  [BG1-C2 results (`v0.60.809.0`)](https://github.com/garrytan/gbrain-evals/blob/8ef1d8ef164c/docs/benchmarks/2026-12-06-bg1-c2-v060809-results.md) ·
+  [BG1-C2 preregistration (#749)](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md) ·
+  [BG1-C results (`v0.60.753.0`, #585)](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md).
 
 ### Hard company questions where sources disagree — Cat 40 (`v0.60.742.0`)
 
@@ -622,7 +800,7 @@ The sources, access dates and caveats for each are in gbrain-evals'
 ## Keeping this page current
 
 This page and the `Where gbrain wins` / `Where gbrain still loses` sections in `README.md` are refreshed monthly
-with gbrain-evals' own refresh, as a pull request that moves the pinned commit and every number with it. Nothing reads gbrain-evals live. A number here that doesn't match the raw files at the pinned
+with gbrain-evals' own refresh, as a pull request that moves the pinned commit(s) and every number with it. Nothing reads gbrain-evals live. A number here that doesn't match the raw files at the pinned
 commit is a bug: report it and it is fixed or removed before anything else merges.
 
 What each part of gbrain does, and what a simpler setup covers instead:

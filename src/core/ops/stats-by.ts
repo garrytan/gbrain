@@ -16,6 +16,7 @@ import { collapseTypes, groupPageCounts, parseStatsBy, type StatsByResult, type 
 import type { UntrustedReadPolicy } from '../page-find.ts';
 import { loadActivePackBestEffort } from '../schema-pack/best-effort.ts';
 import { resolveDateBoundary } from '../search/date-bounds.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { invalidParam } from './op-fix.ts';
@@ -62,7 +63,7 @@ export async function statsBy(
 
 /** The read policy page counts apply: none for a trusted local caller, else the caller's `readPolicyOpts` policy. */
 async function countReadPolicy(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[] }): Promise<UntrustedReadPolicy | undefined> {
-  const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+  const policy = !appliesRemoteReadPolicy(ctx.remote) ? undefined : await readPolicyOpts(ctx, scope);
   return policy && { excludePrivate: policy.excludePrivate, minTrust: policy.minTrust, suppressFlagged: policy.suppressFlagged };
 }
 

@@ -130,6 +130,7 @@ test/decide/evidence-copack-calibration.serial.test.ts	global-state	global-state
 test/decide/grounding-slot.serial.test.ts	global-state	global-state: process-wide test seams __setDecideTransportForTests, __resetDecideStoreForTests; configureGateway changes the process-wide AI gateway
 test/decide/judge-agreement-cli.serial.test.ts	R1	R1: mutates process.env (TYPESAFE_API_KEY, JEV_TYPESAFE_API_KEY)
 test/decide/newer-ref-hint-6497.serial.test.ts	global-state	global-state: patches process stdout/stderr/console
+test/decide/proposal-accept-pending-12216.serial.test.ts	global-state	global-state: mutates GBRAIN_HOME, GBRAIN_AUDIT_DIR, GBRAIN_WRITE_WAIT_MS via withEnv, process-global CLI options, AI gateway, and persistence consumers
 test/decide/qualify-items-out-6569.serial.test.ts	global-state	global-state: process-wide test seams __setDecideTransportForTests, __resetDecideStoreForTests; configureGateway changes the process-wide AI gateway; spyOn console.log, console.error
 test/decide/quickstart-doc.serial.test.ts	R2	R2: mock.module(../../src/core/interaction.ts) replaces modules for every file in the process
 test/decide/retrieval-search.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
@@ -264,6 +265,7 @@ test/import-source-cr-mode.serial.test.ts	global-state	global-state: process-wid
 test/init-search-mode.serial.test.ts	global-state	global-state: spawns real gbrain init/config CLI children against PGLite datastores in temp homes (180 s budget each)
 test/internal-breadth-callers.serial.test.ts	R2	R2: mock.module(../src/core/search/hybrid.ts) replaces modules for every file in the process
 test/jobs-child-readiness.serial.test.ts	global-state	global-state: spyOn console.error
+test/jobs-cli-arg-safety.serial.test.ts	global-state	global-state: patches process stdout/stderr/console, process.exit, and GBRAIN_HOME via withEnv
 test/jobs-embed-background-dryrun.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/jobs-embed-background-parity.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/jobs-embed-stall-wiring.serial.test.ts	R2	R2: mock.module(../src/commands/embed.ts) replaces modules for every file in the process
@@ -508,3 +510,8 @@ test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-c
 test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 constructs PGLiteEngine inside tests; mutates process-wide AI gateway via configureGateway and __setEmbedTransportForTests; withEnv scopes GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT
 test/remote-postgres-hook-budgets.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, and GBRAIN_HOOKS and binds local resolve IPC sockets under a temp home; restored in afterEach
 test/astra-w1-models-money.serial.test.ts	global-state	global-state: mutates module-level AI gateway via configureGateway/resetGateway and __setGenerateTextTransportForTests, stubs globalThis.fetch, registers a chat usage sink, and sets env via withEnv
+test/minion-paid-jobs-abort-and-timeouts.serial.test.ts	global-state	global-state: mutates process-wide AI gateway via configureGateway/resetGateway, __setEmbedTransportForTests, and __setChatTransportForTests across paid minion handler cancellation tests
+test/mount-init-safety-wave.serial.test.ts	global-state	mutates process.cwd via process.chdir and environment via withEnv while spawning real gbrain CLI children against PGLite (Part 1: #12588-#12598)
+test/mount-init-safety-wave-part2.serial.test.ts	global-state	mutates environment via withEnv and runs in-process status/serve/config helpers while spawning real gbrain CLI children against PGLite (Part 2: Pass 1-5 hardening)
+test/mount-init-safety-wave-part3.serial.test.ts	global-state	mutates CLI options, gateway, and environment via withEnv while spawning real gbrain CLI children against PGLite and Postgres (Part 3: Pass 5 p0, Postgres arm, Pass 3 leaf guards)
+test/integration/multi-harness/continuity-sigkill-recovery.serial.test.ts	global-state	spawns a setsid child process opening an on-disk PGLite continuity ledger and terminates it with SIGKILL to prove Cut C crash recovery

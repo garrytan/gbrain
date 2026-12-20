@@ -65,7 +65,14 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
       if (expected === 'integer' && !Number.isInteger(val)) return fail(`Parameter "${key}" must be a whole number`);
       if (expected === 'boolean' && typeof val !== 'boolean') return fail(`Parameter "${key}" must be a boolean`);
       if (expected === 'object' && (typeof val !== 'object' || Array.isArray(val))) return fail(`Parameter "${key}" must be an object`);
-      if (expected === 'array' && !Array.isArray(val)) return fail(`Parameter "${key}" must be an array`);
+      if (expected === 'array') {
+        if (!Array.isArray(val)) return fail(`Parameter "${key}" must be an array`);
+        if (def.items?.type === 'string') {
+          for (let i = 0; i < val.length; i++) {
+            if (typeof val[i] !== 'string') return fail(`Parameter "${key}" must be an array of strings`);
+          }
+        }
+      }
       // WP3: enum membership is a TYPE error, enforced in BOTH strict modes
       // (warn and reject). The message names the declared values only — the
       // caller's raw value is never echoed (it can land in persistent logs

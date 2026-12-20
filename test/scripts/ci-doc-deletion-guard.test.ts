@@ -1,10 +1,10 @@
 /**
  * scripts/ci-doc-deletion-guard.ts + .github/workflows/doc-deletion-guard.yml
  *
- * Protects CHANGELOG.md, root *.md docs, and docs/ markdown files from
- * accidental truncation or bulk deletion on PRs unless explicitly waived with
- * the `allow-large-doc-deletion` label, while allowing normal edits, small-file
- * rewrites, and pure `git mv` renames.
+ * Protects CHANGELOG.md from accidental truncation, deletion, or relocation
+ * away from the repository root on PRs unless explicitly waived with the
+ * `allow-large-doc-deletion` label, while allowing routine doc/prompt pruning
+ * in root *.md and docs/ markdown files without a label.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -95,17 +95,20 @@ function runGuard(
 }
 
 describe('unit helpers', () => {
-  test('classifyGuardedPath matches CHANGELOG.md, root *.md, and docs/**/*.md only', () => {
+  test('classifyGuardedPath matches root CHANGELOG.md only', () => {
     expect(classifyGuardedPath('CHANGELOG.md')).toBe('changelog');
-    expect(classifyGuardedPath('README.md')).toBe('root-doc');
-    expect(classifyGuardedPath('AGENTS.md')).toBe('root-doc');
-    expect(classifyGuardedPath('CLAUDE.md')).toBe('root-doc');
-    expect(classifyGuardedPath('INSTALL_FOR_AGENTS.md')).toBe('root-doc');
-    expect(classifyGuardedPath('BOOTSTRAP_FOR_AGENTS.md')).toBe('root-doc');
-    expect(classifyGuardedPath('docs/ENGINES.md')).toBe('docs');
-    expect(classifyGuardedPath('docs/guides/repair.md')).toBe('docs');
-    expect(classifyGuardedPath('docs/architecture/key-files/core.md')).toBe('docs');
+    expect(classifyGuardedPath('./CHANGELOG.md')).toBe('changelog');
+    expect(classifyGuardedPath('changelog.md')).toBe('changelog');
 
+    expect(classifyGuardedPath('README.md')).toBeNull();
+    expect(classifyGuardedPath('AGENTS.md')).toBeNull();
+    expect(classifyGuardedPath('CLAUDE.md')).toBeNull();
+    expect(classifyGuardedPath('INSTALL_FOR_AGENTS.md')).toBeNull();
+    expect(classifyGuardedPath('BOOTSTRAP_FOR_AGENTS.md')).toBeNull();
+    expect(classifyGuardedPath('docs/ENGINES.md')).toBeNull();
+    expect(classifyGuardedPath('docs/guides/repair.md')).toBeNull();
+    expect(classifyGuardedPath('docs/architecture/key-files/core.md')).toBeNull();
+    expect(classifyGuardedPath('internal/CHANGELOG.md')).toBeNull();
     expect(classifyGuardedPath('changelog.d/my-feature.md')).toBeNull();
     expect(classifyGuardedPath('internal/docs/designs/plan.md')).toBeNull();
     expect(classifyGuardedPath('skills/foo/SKILL.md')).toBeNull();
@@ -164,51 +167,34 @@ describe('unit helpers', () => {
     expect(lineCount('a\r\nb\r\nc\r\n')).toBe(3);
   });
 
-  test('evaluateStats respects exact inclusive boundaries', () => {
+  test('evaluateStats respects exact inclusive CHANGELOG.md boundaries', () => {
     const mk = (overrides: Partial<GuardedFileStat>): GuardedFileStat => ({
-      category: 'docs',
-      oldPath: 'docs/sample.md',
-      newPath: 'docs/sample.md',
+      category: 'changelog',
+      oldPath: 'CHANGELOG.md',
+      newPath: 'CHANGELOG.md',
       renamed: false,
-      oldLines: 200,
+      oldLines: 50000,
       added: 0,
       deleted: 100,
       netDeleted: 100,
-      deletedShare: 0.5,
-      netDeletedShare: 0.5,
+      deletedShare: 100 / 50000,
       binaryReplacement: false,
       ...overrides,
     });
 
-    // Exactly at per-file doc threshold (100 net lines, 50.0%) -> fails
-    expect(evaluateStats([mk({})], [], DEFAULT_THRESHOLDS).passed).toBe(false);
-    // 1 line under per-file threshold (99 net lines, 49.5%) -> passes
-    expect(evaluateStats([mk({ deleted: 99, netDeleted: 99, deletedShare: 99 / 200, netDeletedShare: 99 / 200 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
     // CHANGELOG.md absolute threshold: 99 deleted lines on huge file -> passes; 100 -> fails
-    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 50000, deleted: 99, netDeleted: 99, deletedShare: 99 / 50000, netDeletedShare: 99 / 50000 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
-    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 50000, deleted: 100, netDeleted: 100, deletedShare: 100 / 50000, netDeletedShare: 100 / 50000 })], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+    expect(evaluateStats([mk({ deleted: 99, netDeleted: 99, deletedShare: 99 / 50000 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
+    expect(evaluateStats([mk({})], [], DEFAULT_THRESHOLDS).passed).toBe(false);
 
     // CHANGELOG.md share threshold (>= 20 lines and >= 25% share while < 100 lines)
-    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 80, deleted: 20, netDeleted: 20, deletedShare: 20 / 80, netDeletedShare: 20 / 80 })], [], DEFAULT_THRESHOLDS).passed).toBe(false);
-    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 60, deleted: 19, netDeleted: 19, deletedShare: 19 / 60, netDeletedShare: 19 / 60 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
-    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 100, deleted: 20, netDeleted: 20, deletedShare: 20 / 100, netDeletedShare: 20 / 100 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
+    expect(evaluateStats([mk({ oldLines: 80, deleted: 20, netDeleted: 20, deletedShare: 20 / 80 })], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+    expect(evaluateStats([mk({ oldLines: 60, deleted: 19, netDeleted: 19, deletedShare: 19 / 60 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
+    expect(evaluateStats([mk({ oldLines: 100, deleted: 20, netDeleted: 20, deletedShare: 20 / 100 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
 
-    // Aggregate dilution resistance: 1-line edit on a huge doc never dilutes heavily shrunk docs
-    const tenSmall = Array.from({ length: 10 }, (_, idx) =>
-      mk({ oldPath: `docs/small-${idx}.md`, newPath: `docs/small-${idx}.md`, oldLines: 80, deleted: 80, netDeleted: 80, deletedShare: 1, netDeletedShare: 1 }),
-    );
-    const tinyTrimOnHuge = mk({ oldPath: 'docs/huge.md', newPath: 'docs/huge.md', oldLines: 8000, deleted: 1, netDeleted: 1, deletedShare: 1 / 8000, netDeletedShare: 1 / 8000 });
-    expect(evaluateStats([...tenSmall, tinyTrimOnHuge], [], DEFAULT_THRESHOLDS).passed).toBe(false);
-
-    // Unconditional total doc net-deletion ceiling catches 1,200 lines cut at 20% from a huge doc
-    const hugeCut20Pct = mk({ oldPath: 'docs/catalog.md', newPath: 'docs/catalog.md', oldLines: 6000, deleted: 1200, netDeleted: 1200, deletedShare: 0.2, netDeletedShare: 0.2 });
-    expect(evaluateStats([hugeCut20Pct], [], DEFAULT_THRESHOLDS).passed).toBe(false);
-
-    // Gentle 5% cleanup across 8 large docs (400 net lines < 1000 cap, none >= 30%) still passes
-    const gentleTrims = Array.from({ length: 8 }, (_, idx) =>
-      mk({ oldPath: `docs/large-${idx}.md`, newPath: `docs/large-${idx}.md`, oldLines: 1000, deleted: 50, netDeleted: 50, deletedShare: 0.05, netDeletedShare: 0.05 }),
-    );
-    expect(evaluateStats(gentleTrims, [], DEFAULT_THRESHOLDS).passed).toBe(true);
+    // CHANGELOG.md moved away from root -> fails without waiver, passes with waiver
+    const moved = mk({ newPath: 'docs/CHANGELOG.md', renamed: true, oldLines: 10, deleted: 0, netDeleted: 0, deletedShare: 0 });
+    expect(evaluateStats([moved], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+    expect(evaluateStats([moved], [WAIVER_LABEL], DEFAULT_THRESHOLDS).passed).toBe(true);
   });
 });
 
@@ -304,6 +290,36 @@ describe('CHANGELOG.md protection (end-to-end git repos)', () => {
     expect(waived.code).toBe(0);
   });
 
+  test('deleting >= 25% (>= 20 lines) of a shorter CHANGELOG.md FAILS without label and PASSES with waiver', () => {
+    const { root } = initRepo({ 'CHANGELOG.md': `# Changelog\n\n${makeLines(78, '- entry')}` });
+    git(root, 'checkout', '-q', '-b', 'feat/share-truncate-changelog');
+    writeFileSync(join(root, 'CHANGELOG.md'), `# Changelog\n\n${makeLines(53, '- entry')}`, 'utf8');
+    commitAll(root, 'drop 25 of 80 lines (31.3%) from changelog');
+
+    const blocked = runGuard(root);
+    expect(blocked.code).toBe(1);
+    expect(blocked.out).toContain('CHANGELOG.md');
+    expect(blocked.out).toContain('deleted 25 of 80 lines (31.3%)');
+
+    const waived = runGuard(root, { env: { PR_LABELS: WAIVER_LABEL } });
+    expect(waived.code).toBe(0);
+  });
+
+  test('deleting CHANGELOG.md entirely (git rm) FAILS without label and PASSES with waiver', () => {
+    const { root } = initRepo({ 'CHANGELOG.md': `# Changelog\n\n${makeLines(200, '- entry')}` });
+    git(root, 'checkout', '-q', '-b', 'feat/delete-changelog');
+    git(root, 'rm', '-q', 'CHANGELOG.md');
+    commitAll(root, 'delete changelog');
+
+    const blocked = runGuard(root);
+    expect(blocked.code).toBe(1);
+    expect(blocked.out).toContain('CHANGELOG.md');
+    expect(blocked.out).toContain('deleted 202 of 202 lines (100.0%)');
+
+    const waived = runGuard(root, { env: { PR_LABELS: WAIVER_LABEL } });
+    expect(waived.code).toBe(0);
+  });
+
   test('overwriting CHANGELOG.md with binary content FAILS without label', () => {
     const { root } = initRepo({ 'CHANGELOG.md': `# Changelog\n\n${makeLines(300, '- entry')}` });
     git(root, 'checkout', '-q', '-b', 'feat/binary-changelog');
@@ -316,105 +332,57 @@ describe('CHANGELOG.md protection (end-to-end git repos)', () => {
   });
 });
 
-describe('docs/**/*.md and root *.md protection (end-to-end git repos)', () => {
-  test('normal doc edits, section reordering, and small-file rewrites PASS without label', () => {
+describe('docs/**/*.md and root *.md pruning passes without label (end-to-end git repos)', () => {
+  test('>= 150-line / 60% obsolete docs/**/*.md prune exits 0 cleanly without label', () => {
     const { root } = initRepo({
-      'README.md': makeLines(200, 'readme line'),
-      'docs/guides/large.md': makeLines(300, 'guide line'),
-      'docs/guides/small.md': makeLines(70, 'small doc line'),
+      'docs/guides/obsolete.md': makeLines(250, 'obsolete guide line'),
+      'docs/ENGINES.md': makeLines(240, 'engine doc line'),
     });
-
-    git(root, 'checkout', '-q', '-b', 'feat/normal-doc-edits');
-    // Normal edit: trim 30 lines from 200-line README (15%)
-    writeFileSync(join(root, 'README.md'), makeLines(170, 'readme line'), 'utf8');
-    // Full rewrite/reorder of 300-line guide (net 0 lines deleted)
-    writeFileSync(join(root, 'docs/guides/large.md'), makeLines(305, 'rewritten guide line'), 'utf8');
-    // Small-file rewrite: 70 -> 15 lines (55 net lines deleted < 100 floor)
-    writeFileSync(join(root, 'docs/guides/small.md'), makeLines(15, 'concise small doc'), 'utf8');
-    commitAll(root, 'normal edits and small doc rewrite');
+    git(root, 'checkout', '-q', '-b', 'feat/prune-obsolete-docs');
+    // Prune 150 of 250 lines (60%) from docs/guides/obsolete.md and fully remove docs/ENGINES.md
+    writeFileSync(join(root, 'docs/guides/obsolete.md'), makeLines(100, 'obsolete guide line'), 'utf8');
+    git(root, 'rm', '-q', 'docs/ENGINES.md');
+    commitAll(root, 'prune obsolete docs');
 
     const ok = runGuard(root);
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain('0 violations');
+    expect(ok.out).toContain('0 guarded file(s) touched, 0 violations');
   });
 
-  test('large docs/*.md truncation FAILS without label and PASSES with allow-large-doc-deletion', () => {
-    const { root } = initRepo({ 'docs/ENGINES.md': makeLines(240, 'engine doc') });
-    git(root, 'checkout', '-q', '-b', 'feat/truncate-engines');
-    writeFileSync(join(root, 'docs/ENGINES.md'), makeLines(20, 'engine doc'), 'utf8');
-    commitAll(root, 'truncate engines doc');
+  test('>= 150-line / 60%+ root *.md prune (AGENTS.md / README.md) exits 0 cleanly without label', () => {
+    const { root } = initRepo({
+      'AGENTS.md': makeLines(250, 'agent protocol'),
+      'README.md': makeLines(200, 'readme line'),
+    });
+    git(root, 'checkout', '-q', '-b', 'feat/prune-root-docs');
+    // Prune 150 of 250 lines (60%) from AGENTS.md and 150 of 200 lines (75%) from README.md
+    writeFileSync(join(root, 'AGENTS.md'), makeLines(100, 'agent protocol'), 'utf8');
+    writeFileSync(join(root, 'README.md'), makeLines(50, 'readme line'), 'utf8');
+    commitAll(root, 'prune root markdown docs');
 
-    const blocked = runGuard(root);
-    expect(blocked.code).toBe(1);
-    expect(blocked.out).toContain('docs/ENGINES.md');
-    expect(blocked.out).toContain('net deleted 220 of 240 lines (91.7%)');
-    expect(blocked.out).toContain(WAIVER_LABEL);
-
-    const waived = runGuard(root, { env: { PR_LABELS: `["documentation","${WAIVER_LABEL}"]` } });
-    expect(waived.code).toBe(0);
-    expect(waived.out).toContain('::notice title=Doc deletion guard waived::');
+    const ok = runGuard(root);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('0 guarded file(s) touched, 0 violations');
   });
 
-  test('large root *.md truncation (README.md / AGENTS.md) FAILS without label', () => {
-    const { root } = initRepo({ 'AGENTS.md': makeLines(200, 'agent protocol') });
-    git(root, 'checkout', '-q', '-b', 'feat/truncate-agents');
-    writeFileSync(join(root, 'AGENTS.md'), makeLines(50, 'agent protocol'), 'utf8');
-    commitAll(root, 'truncate AGENTS.md');
-
-    const blocked = runGuard(root);
-    expect(blocked.code).toBe(1);
-    expect(blocked.out).toContain('AGENTS.md');
-    expect(blocked.out).toContain('net deleted 150 of 200 lines (75.0%)');
-  });
-
-  test('bulk deletion of many small docs triggers the PR-wide aggregate rule even when 1 line is deleted from a huge doc', () => {
+  test('bulk deletion and git mv + heavy truncation across docs/**/*.md exit 0 cleanly without label', () => {
     const files: Record<string, string> = {
-      'docs/reference/large-catalog.md': makeLines(5_000, 'catalog line'),
+      'docs/reference/large-catalog.md': makeLines(6_000, 'catalog line'),
+      'docs/old-guide.md': makeLines(300, 'guide line'),
     };
     for (let i = 1; i <= 10; i++) files[`docs/guides/part-${i}.md`] = makeLines(80, `part ${i} line`);
     const { root } = initRepo(files);
 
-    git(root, 'checkout', '-q', '-b', 'feat/bulk-small-delete');
-    // Delete 1 line from a 5,000-line doc (netDeleted = 1, 0.02% share) to prove no denominator dilution
-    writeFileSync(join(root, 'docs/reference/large-catalog.md'), makeLines(4_999, 'catalog line'), 'utf8');
+    git(root, 'checkout', '-q', '-b', 'feat/bulk-doc-prune');
+    writeFileSync(join(root, 'docs/reference/large-catalog.md'), makeLines(4_500, 'catalog line'), 'utf8');
     for (let i = 1; i <= 10; i++) git(root, 'rm', '-q', `docs/guides/part-${i}.md`);
-    commitAll(root, 'delete 10 small docs and trim 1 line from large catalog');
-
-    const blocked = runGuard(root);
-    expect(blocked.code).toBe(1);
-    expect(blocked.out).toContain('aggregate net deleted 800 of 800 lines (100.0%) across 10 doc(s)');
-
-    const waived = runGuard(root, { env: { PR_LABELS: 'Allow-Large-Doc-Deletion' } });
-    expect(waived.code).toBe(0);
-  });
-
-  test('pure git mv renames from docs/ to internal/docs/ PASS without label (like #11000)', () => {
-    const files: Record<string, string> = {};
-    for (let i = 1; i <= 10; i++) files[`docs/designs/plan-${i}.md`] = makeLines(200, `design ${i} line`);
-    const { root } = initRepo(files);
-
-    git(root, 'checkout', '-q', '-b', 'feat/move-internal');
-    mkdirSync(join(root, 'internal', 'docs', 'designs'), { recursive: true });
-    for (let i = 1; i <= 10; i++) {
-      git(root, 'mv', `docs/designs/plan-${i}.md`, `internal/docs/designs/plan-${i}.md`);
-    }
-    commitAll(root, 'move internal designs out of docs/');
+    git(root, 'mv', 'docs/old-guide.md', 'docs/new-guide.md');
+    writeFileSync(join(root, 'docs/new-guide.md'), makeLines(30, 'guide line'), 'utf8');
+    commitAll(root, 'bulk prune and condense docs');
 
     const ok = runGuard(root);
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain('0 violations');
-  });
-
-  test('git mv combined with heavy truncation still FAILS without label', () => {
-    const { root } = initRepo({ 'docs/old-guide.md': makeLines(300, 'guide line') });
-    git(root, 'checkout', '-q', '-b', 'feat/mv-and-truncate');
-    git(root, 'mv', 'docs/old-guide.md', 'docs/new-guide.md');
-    writeFileSync(join(root, 'docs/new-guide.md'), makeLines(30, 'guide line'), 'utf8');
-    commitAll(root, 'rename and drop 90% of content');
-
-    const blocked = runGuard(root);
-    expect(blocked.code).toBe(1);
-    expect(blocked.out).toContain('docs/old-guide.md');
+    expect(ok.out).toContain('0 guarded file(s) touched, 0 violations');
   });
 
   test('deleting non-guarded files (changelog.d/*.md, src/**, test/fixtures/*.md) PASSES', () => {
@@ -429,7 +397,7 @@ describe('docs/**/*.md and root *.md protection (end-to-end git repos)', () => {
 
     const ok = runGuard(root);
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain('0 guarded doc(s) touched, 0 violations');
+    expect(ok.out).toContain('0 guarded file(s) touched, 0 violations');
   });
 });
 
@@ -469,7 +437,7 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     });
     expect(ok.code).toBe(0);
     expect(ok.out).toContain('[pr-merge-commit]');
-    expect(ok.out).toContain('0 guarded doc(s) touched, 0 violations');
+    expect(ok.out).toContain('0 guarded file(s) touched, 0 violations');
   });
 
   test('depth-2 synthetic PR merge commit catches a 47K-line CHANGELOG truncation offline', () => {
@@ -511,12 +479,12 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     expect(badArg.out).toContain('Unknown or incomplete argument');
   });
 
-  test('fails closed when base blob is unreadable instead of silently assuming 0 old lines', () => {
-    const { root, baseSha } = initRepo({ 'docs/guide.md': makeLines(200, 'guide') });
-    const blobSha = git(root, 'rev-parse', `${baseSha}:docs/guide.md`).trim();
+  test('fails closed when CHANGELOG.md base blob is unreadable instead of silently assuming 0 old lines', () => {
+    const { root, baseSha } = initRepo({ 'CHANGELOG.md': makeLines(200, '- entry') });
+    const blobSha = git(root, 'rev-parse', `${baseSha}:CHANGELOG.md`).trim();
     git(root, 'checkout', '-q', '-b', 'feat/cut-missing-blob');
-    writeFileSync(join(root, 'docs/guide.md'), makeLines(20, 'guide'), 'utf8');
-    commitAll(root, 'cut guide');
+    writeFileSync(join(root, 'CHANGELOG.md'), makeLines(20, '- entry'), 'utf8');
+    commitAll(root, 'cut changelog');
 
     // Simulate a corrupt/missing base blob (e.g. broken partial clone): git diff --numstat needs the blob too,
     // or replacing the file with binary while removing its base blob forces git show failure.
@@ -528,21 +496,21 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     expect(r.out).toContain('::error title=Doc deletion guard::');
   });
 
-  test('newly added binary file under docs/ passes without tripping fail-closed base lookup', () => {
-    const { root } = initRepo({ 'docs/guide.md': makeLines(20, 'guide') });
-    git(root, 'checkout', '-q', '-b', 'feat/add-binary-doc');
-    writeFileSync(join(root, 'docs/new-binary.md'), Buffer.from([0x00, 0x01, 0x02, 0x00]));
-    commitAll(root, 'add new binary file');
+  test('newly added binary CHANGELOG.md passes without tripping fail-closed base lookup', () => {
+    const { root } = initRepo({ 'README.md': makeLines(20, 'readme') });
+    git(root, 'checkout', '-q', '-b', 'feat/add-binary-changelog');
+    writeFileSync(join(root, 'CHANGELOG.md'), Buffer.from([0x00, 0x01, 0x02, 0x00]));
+    commitAll(root, 'add new binary changelog');
 
     const r = runGuard(root);
     expect(r.code).toBe(0);
   });
 
   test('CLI executable works end-to-end with --json (isolated from CI env)', () => {
-    const { root } = initRepo({ 'docs/guide.md': makeLines(200, 'guide') });
+    const { root } = initRepo({ 'CHANGELOG.md': makeLines(200, '- entry') });
     git(root, 'checkout', '-q', '-b', 'feat/cut');
-    writeFileSync(join(root, 'docs/guide.md'), makeLines(20, 'guide'), 'utf8');
-    commitAll(root, 'cut guide');
+    writeFileSync(join(root, 'CHANGELOG.md'), makeLines(20, '- entry'), 'utf8');
+    commitAll(root, 'cut changelog');
 
     const proc = spawnSync(process.execPath, [SCRIPT_PATH, '--json'], {
       cwd: root,
@@ -550,9 +518,9 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
       env: { PATH: process.env.PATH },
     });
     expect(proc.status).toBe(1);
-    const parsed = JSON.parse(proc.stdout) as { passed: boolean; violations: Array<{ path: string; netDeleted: number }> };
+    const parsed = JSON.parse(proc.stdout) as { passed: boolean; violations: Array<{ kind: string; path: string; deleted: number }> };
     expect(parsed.passed).toBe(false);
-    expect(parsed.violations[0]).toMatchObject({ path: 'docs/guide.md', netDeleted: 180 });
+    expect(parsed.violations[0]).toMatchObject({ kind: 'changelog-deletion', path: 'CHANGELOG.md', deleted: 180 });
 
     const errProc = spawnSync(process.execPath, [SCRIPT_PATH, '--json', '--base', 'does-not-exist'], {
       cwd: root,
@@ -607,43 +575,6 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  test('does not let one already-flagged heavy doc suppress the 1000-line aggregate cap', () => {
-    const result = evaluateStats(
-      [
-        {
-          category: 'docs',
-          oldPath: 'docs/a.md',
-          newPath: 'docs/a.md',
-          renamed: false,
-          oldLines: 1000,
-          added: 0,
-          deleted: 600,
-          netDeleted: 600,
-          deletedShare: 0.6,
-          netDeletedShare: 0.6,
-          binaryReplacement: false,
-        },
-        {
-          category: 'docs',
-          oldPath: 'docs/b.md',
-          newPath: 'docs/b.md',
-          renamed: false,
-          oldLines: 4000,
-          added: 0,
-          deleted: 1000,
-          netDeleted: 1000,
-          deletedShare: 0.25,
-          netDeletedShare: 0.25,
-          binaryReplacement: false,
-        },
-      ],
-      [],
-    );
-    expect(result.passed).toBe(false);
-    expect(result.violations.map((v) => v.kind)).toEqual(['doc-deletion', 'total-doc-deletion']);
-    expect(result.violations[1]!.path).toContain('docs/b.md');
-  });
-
   test('handles subdirectory invocation when diff.relative=true', () => {
     const { root } = initRepo({
       'CHANGELOG.md': makeLines(500, '- entry'),
@@ -651,21 +582,21 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     });
     git(root, 'config', 'diff.relative', 'true');
     git(root, 'checkout', '-q', '-b', 'feat/subdir-run');
-    writeFileSync(join(root, 'docs/guide.md'), makeLines(10, 'guide'), 'utf8');
-    commitAll(root, 'truncate guide');
+    writeFileSync(join(root, 'CHANGELOG.md'), makeLines(10, '- entry'), 'utf8');
+    commitAll(root, 'truncate changelog');
 
     const r = runGuard(join(root, 'docs'));
     expect(r.code).toBe(1);
     expect(r.out).toContain('FAIL: doc-deletion-guard blocked');
-    expect(r.out).toContain('docs/guide.md');
+    expect(r.out).toContain('CHANGELOG.md');
   });
 
-  test('classifies docs paths with newlines and escapes workflow command payloads', () => {
-    expect(classifyGuardedPath('docs/a\nb.md')).toBe('docs');
-    const { root } = initRepo({ 'docs/a\nb.md': makeLines(200, 'line') });
-    git(root, 'checkout', '-q', '-b', 'feat/nl-name');
-    writeFileSync(join(root, 'docs/a\nb.md'), makeLines(10, 'line'), 'utf8');
-    commitAll(root, 'truncate newline path');
+  test('escapes workflow command payloads when CHANGELOG.md is moved to a path with newlines', () => {
+    const { root } = initRepo({ 'CHANGELOG.md': makeLines(200, '- entry') });
+    git(root, 'checkout', '-q', '-b', 'feat/nl-move');
+    mkdirSync(join(root, 'internal'), { recursive: true });
+    git(root, 'mv', 'CHANGELOG.md', 'internal/a\nb.md');
+    commitAll(root, 'move changelog to newline path');
 
     const r = runGuard(root);
     expect(r.code).toBe(1);
@@ -693,6 +624,7 @@ describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
   };
 
   test('runs on free ubuntu-latest for all pull_request lifecycle and label events with cancel-in-progress', () => {
+    expect(wf.name).toBe('Doc deletion guard');
     expect(wf.on.pull_request).toBeDefined();
     expect(wf.on.pull_request!.paths).toBeUndefined();
     expect([...(wf.on.pull_request!.types ?? [])].sort()).toEqual([

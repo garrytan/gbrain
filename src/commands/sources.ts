@@ -33,9 +33,10 @@
  *   - MCP tool-def regen for full source-scoping of all ops (part of Step 2+5)
  */
 
-import { writeFileSync, unlinkSync, existsSync } from 'fs';
-import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
+import { existsSync } from 'fs';
 import { join } from 'path';
+import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
+import { previewArchiveSource, previewPurgeExpiredSources, previewPurgeSource, runAttach, runDetach } from './sources-dry-run.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import {
@@ -764,13 +765,13 @@ async function runList(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: remove ──────────────────────────────────────
 
 async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = firstPositionalArg(args);
   if (!id) {
     console.error('Usage: gbrain sources remove <id> [--yes] [--confirm-destructive] [--dry-run] [--keep-storage]');
     process.exit(2);
   }
   const yes = args.includes('--yes');
-  const dryRun = args.includes('--dry-run');
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
   const confirmDestructive = args.includes('--confirm-destructive');
   const keepStorage = args.includes('--keep-storage');
 
@@ -815,10 +816,9 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // PR6 D5b: FK-RESTRICT pre-check — a referenced source refuses with revoke
   // guidance, never a raw FK violation.
   const referents = await clientsReferencingSource(engine, id);
-  if (referents.length > 0) {
-    console.error(formatClientReferentsBlock(id, referents));
-    process.exit(5);
-  }
+  if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
+  const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
+  if (epBlock) { console.error(epBlock); process.exit(5); }
 
   // cathedral-6 (F1): the row DELETE commits FIRST — atomically with an in-tx
   // referents re-check — and external teardown (unharden: git scaffolding /
@@ -831,20 +831,20 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // registration committing between the re-check and the DELETE.
   // GST-3022: an owned-folder source's files leave its folder in one commit first (Git is the parent); a failure keeps the row.
   class SourceReferencedError extends Error {}
+  let deleted = false;
   try {
-    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage }, () => engine.transaction(async (tx) => {
+    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage, cleanupOperation: 'remove', cleanupHolder: 'unmanaged:cli-remove' }, (claim) => engine.transaction(async (tx) => {
+      await (await import('../core/episodes/removal-guard.ts')).assertSourceCleanupClaimInTx(tx, id, claim);
       const cols = await preflightOauthClientColumns(sqlQueryForEngine(tx));
       if (cols.has('source_id')) {
-        // PHYSICAL count (no deleted_at filter): the FK ignores soft-deletion.
-        const rows = await tx.executeRaw<{ n: string }>(
-          `SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`,
-          [id],
-        );
+        const rows = await tx.executeRaw<{ n: string }>(`SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`, [id]);
         if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
       }
-      await deleteSourceRow(tx, id);
+      deleted = await deleteSourceRow(tx, id);
     }));
   } catch (e) {
+    const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
+    if (epMsg) { console.error(epMsg); process.exit(5); }
     const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : '';
     if (e instanceof SourceReferencedError || code === '23503') {
       const raced = await clientsReferencingSource(engine, id);
@@ -861,9 +861,12 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // (the path/label were captured from `src` before the delete). Best-effort;
   // on failure the DB row is already gone — print exactly what remains so the
   // operator can sweep the residue (doctor also surfaces it).
-  try {
+  if (deleted) try {
+    const { isHostAbsolutePath } = await import('../core/path-confine.ts');
     const { unhardenBrainRepo } = await import('../core/brain-repo-durability.ts');
-    await unhardenBrainRepo({ repoPath: src.local_path ?? '', sourceId: id, logger: (l) => console.error(l) });
+    if (src.local_path && isHostAbsolutePath(src.local_path)) {
+      await unhardenBrainRepo({ repoPath: src.local_path, sourceId: id, verifyCronOwnership: true, logger: (l) => console.error(l) });
+    }
   } catch (e) {
     console.error(
       `[gbrain] source row "${id}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}. ` +
@@ -941,7 +944,7 @@ export async function runSetCrMode(engine: BrainEngine, args: string[]): Promise
 }
 
 async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = firstPositionalArg(args);
   if (!id) {
     console.error('Usage: gbrain sources archive <id>');
     process.exit(2);
@@ -957,6 +960,11 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
   if (!impact) {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
+  }
+
+  if (hasExplicitDryRunOrPreviewFlag(args)) {
+    await previewArchiveSource(engine, id, impact, args.includes('--json'));
+    return;
   }
 
   const result = await softDeleteSource(engine, id);
@@ -1033,15 +1041,23 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: purge ───────────────────────────────────────
 
 async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = firstPositionalArg(args);
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const json = args.includes('--json');
   const confirmDestructive = args.includes('--confirm-destructive');
 
   if (id) {
-    // Purge a specific source (must be archived)
+    if (id === 'default') { console.error('Error: cannot purge the "default" source.'); process.exit(USAGE_EXIT_CODE); }
+    const src = await fetchSource(engine, id);
     const impact = await assessDestructiveImpact(engine, id);
     if (!impact) {
       console.error(`Source "${id}" not found.`);
       process.exit(4);
+    }
+
+    if (dryRun) {
+      previewPurgeSource(id, impact, json);
+      return;
     }
 
     console.log(formatImpact(impact));
@@ -1054,18 +1070,32 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     // PR6 D5b: FK-RESTRICT pre-check — refuse with revoke guidance instead of
     // letting the raw FK violation surface from the DELETE.
     const referents = await clientsReferencingSource(engine, id);
-    if (referents.length > 0) {
-      console.error(formatClientReferentsBlock(id, referents));
-      process.exit(5);
+    if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
+    const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
+    if (epBlock) { console.error(epBlock); process.exit(5); }
+    let deleted = false;
+    try {
+      deleted = await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim }));
+    } catch (e) {
+      const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
+      if (epMsg) { console.error(epMsg); process.exit(5); }
+      throw e;
     }
-
-    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, {}, () => deleteSourceRow(engine, id));
     console.log(`Permanently deleted source "${id}" (${impact.pageCount} pages cascaded).`);
+    if (deleted) {
+      const { teardownDeletedSourceDurability } = await import('../core/brain-repo-durability.ts');
+      await teardownDeletedSourceDurability(id, src?.local_path, (l) => console.error(l));
+    }
     return;
   }
 
   // No id: purge all expired archives
-  const { purged, blocked } = await purgeExpiredSources(engine);
+  const res = await purgeExpiredSources(engine, { dryRun });
+  if (dryRun) {
+    previewPurgeExpiredSources(res, json);
+    return;
+  }
+  const { purged, blocked } = res;
   if (purged.length === 0 && blocked.length === 0) {
     console.log('No expired archives to purge.');
   } else {
@@ -1139,32 +1169,7 @@ async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
   console.log(`Default source set to "${id}".`);
 }
 
-// ── Subcommand: attach / detach (CWD dotfile) ──────────────
-
-function runAttach(args: string[]): void {
-  const id = args[0];
-  if (!id) {
-    console.error('Usage: gbrain sources attach <id>');
-    process.exit(2);
-  }
-  validateSourceId(id);
-  const cwd = process.cwd();
-  const dotfile = join(cwd, '.gbrain-source');
-  writeFileSync(dotfile, id + '\n', 'utf8');
-  ensureLocalGitExclude(cwd, [dotfile]);
-  console.log(`Attached ${cwd} to source "${id}" via .gbrain-source.`);
-  console.log(`Commands run from this directory (or any subdirectory) will default to this source.`);
-}
-
-function runDetach(): void {
-  const dotfile = join(process.cwd(), '.gbrain-source');
-  if (!existsSync(dotfile)) {
-    console.log(`No .gbrain-source file in ${process.cwd()}.`);
-    return;
-  }
-  unlinkSync(dotfile);
-  console.log(`Detached ${process.cwd()} (removed .gbrain-source).`);
-}
+// attach / detach live in ./sources-dry-run.ts (with --dry-run / --preview support).
 
 // ── Subcommand: federate / unfederate ───────────────────────
 
@@ -1936,8 +1941,8 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     case 'remove':     return runRemove(engine, rest);
     case 'rename':     return runRename(engine, rest);
     case 'default':    return runDefault(engine, rest);
-    case 'attach':     runAttach(rest); return;
-    case 'detach':     runDetach(); return;
+    case 'attach':     runAttach(rest, validateSourceId); return;
+    case 'detach':     runDetach(rest); return;
     case 'federate':   return runFederate(engine, rest, true);
     case 'unfederate': return runFederate(engine, rest, false);
     case 'mirror-readonly': case 'mirror-writable': return (await import('./sources-mirror.ts')).runMirrorMode(engine, rest, sub === 'mirror-readonly');

@@ -21,7 +21,17 @@ import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { bunSpawnSync } from '../spawn.ts';
 import { canonicalizePath, direntExists, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, renderBrainFirstTurnRule, type BrainFirstAccess } from './brain-first.ts';
 
+import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
+
 export const OPENCLAW_TURN_PLUGIN_ID = 'gbrain-turn-rule';
+
+/** Render OpenClaw before_prompt_build prependContext with bounded <= 2 KB Turn-1 continuity envelope (CF-6). */
+export function renderOpenclawTurn1PrependContext(access: BrainFirstAccess, gbrainHome?: string | null, opts: { reply?: boolean; sourceId?: string; ownerId?: string } = {}): { prependContext: string; continuityBytes: number } {
+  const rule = renderBrainFirstTurnRule(access, 'openclaw', { reply: opts.reply });
+  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId: opts.sourceId, ownerId: opts.ownerId });
+  if (!continuity) return { prependContext: rule, continuityBytes: 0 };
+  return { prependContext: `${continuity}\n\n${rule}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
+}
 
 export interface OpenclawTurnPluginOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip'; path: string; detail: string; commands?: string[]; unchanged?: true }
 
@@ -286,7 +296,9 @@ export function openclawTurnPluginFiles(access: BrainFirstAccess): Record<string
       "  name: 'GBrain turn rule',",
       `  description: ${JSON.stringify(DESCRIPTION)},`,
       '  register(api) {',
-      "    api.on('before_prompt_build', (_event, ctx) => ({ prependContext: ctx?.inputProvenance?.kind === 'internal_system' ? INTERNAL_RULE : RULE }));",
+      "    api.on('before_prompt_build', (_event, ctx) => ({",
+      "      prependContext: ctx?.inputProvenance?.kind === 'internal_system' ? INTERNAL_RULE : RULE,",
+      '    }));',
       '  },',
       '};',
       '',

@@ -5,8 +5,8 @@ import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeReso
   type PageLinksResult } from '../link-extraction.ts';
 import { loadActivePackForLocalEngine } from '../schema-pack/best-effort.ts';
 import { DerivedLinkEndpointChangedError } from '../derived-links.ts';
-import { capturedLinkEndpoints, indexLinkSources, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
-import { collectWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
+import { capturedLinkEndpoints, indexLinkSources, isSelfSupersedesLinkRow, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
+import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readLineGrammarSettings, type LineGrammarSettings } from '../line-grammar.ts';
 import { primeRelationSemantics } from '../link-semantics-pack.ts';
@@ -78,13 +78,13 @@ export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string)
  * The origin read and each source's residual read use (source_id, slug).
  */
 export const LINK_ENDPOINTS_SQL = `WITH own AS (
-    SELECT slug, source_id, type, knowledge_revision,
+    SELECT slug, source_id, type, knowledge_revision, source_kind,
       to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
     FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
   elsewhere AS (SELECT array_agg(k) AS refs FROM unnest($2::text[]) k WHERE k=ANY($3::text[]) OR NOT EXISTS (SELECT 1 FROM own WHERE own.slug=k))
-  SELECT slug, source_id, type, knowledge_revision, updated_at_iso FROM own
+  SELECT slug, source_id, type, knowledge_revision, source_kind, updated_at_iso FROM own
   UNION ALL
-  SELECT p.slug, p.source_id, p.type, p.knowledge_revision, NULL::text AS updated_at_iso FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
+  SELECT p.slug, p.source_id, p.type, p.knowledge_revision, NULL::text AS source_kind, NULL::text AS updated_at_iso FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
     FROM pages WHERE source_id=s.id AND slug=ANY(e.refs) AND deleted_at IS NULL OFFSET 0) p
   WHERE s.id<>$1`;
 
@@ -96,7 +96,7 @@ export const LINK_ENDPOINTS_SQL = `WITH own AS (
  * during the read falls back to the full pass. Its temporal inputs are collected here; publication never reads a segmented body.
  */
 export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
-  page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number }, sourceId: string, primeSemantics = false) {
+  page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number; source_kind?: string | null }, sourceId: string, primeSemantics = false) {
   if (primeSemantics) await primeRelationSemantics(engine);
   const readAt = await wantedReadAt(engine);
   const resolver = makeResolver(engine, { mode: 'live', sourceId, basenameIndex: () => sourceBasenameIndex(engine, sourceId) });
@@ -137,7 +137,7 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
   const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
   for (const c of initial.candidates) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
-  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
+  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; source_kind?: string | null; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
     [sourceId, keys, [...foreignTargets]]);
   const endpoints = indexLinkSources(endpointRows);
   const metadata = new Map(endpointRows.map(row => [`${row.source_id}\0${row.slug}`, row]));
@@ -151,19 +151,20 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
       return resolved.ok ? (targetSlug === slug && resolved.toSourceId === sourceId ? page.type
         : metadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type) : undefined;
     } });
+  const originRow = metadata.get(`${sourceId}\0${slug}`);
+  const suppressWanted = isTranscriptOriginForWantedLinks({ source_kind: page.source_kind ?? originRow?.source_kind, frontmatter: page.frontmatter });
   // The rows the store keeps (#6228/#6225), so the receipt's wanted preview never names a target no page can have.
-  const wanted = { producers: ['body', 'frontmatter'] as const, readAt, rows: await isWantedPagesEnabled(engine)
+  const wanted = { producers: ['body', 'frontmatter'] as const, readAt, rows: !suppressWanted && await isWantedPagesEnabled(engine)
     ? await possibleWantedRows(engine, sourceId, collectWantedLinks({ candidates: candidates.map(retarget), frontmatterUnresolved: unresolved,
       originSourceId: sourceId, crossSourceAllowed: sources.crossSourceAllowed, resolve: sources.resolve }))
     : [] };
   let skippedCrossSource = 0;
   const rows = candidates.map(retarget).flatMap(candidate => {
     const admitted = sources.admit(candidate);
-    if (admitted.ok) return [admitted.row];
+    if (admitted.ok) return isSelfSupersedesLinkRow(admitted.row) ? [] : [admitted.row];
     if (admitted.reason === 'cross_source') skippedCrossSource++;
     return [];
   });
-  const originRow = metadata.get(`${sourceId}\0${slug}`);
   return { attendanceComplete, settings, originUpdatedAtIso: originRow?.updated_at_iso ?? null, originKnowledgeRevision: originRow?.knowledge_revision ?? null, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
     { sourceId: row.from_source_id!, slug: row.from_slug }, { sourceId: row.to_source_id!, slug: row.to_slug },
   ])], apply: async (tx: BrainEngine) => {

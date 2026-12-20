@@ -1,5 +1,6 @@
 /** `gbrain jobs work` (dispatched by runJobs in src/commands/jobs.ts). */
 import { hasFlag, parseFlag, parseJobIsolationFlag, parseMaxRssFlag, parseNiceFlag, resolveWorkerConcurrency, type JobsCommandContext } from './shared.ts';
+import { parseHealthIntervalFlag } from './health-interval.ts';
 import { applyNiceness, formatNice } from '../../core/minions/niceness.ts';
 import { resolveChildCliInvocation } from '../../core/minions/job-isolation.ts';
 import { checkWorkerStartup, reportWorkerConfiguration, reportWorkerReady, reportWorkerStarting } from '../jobs-readiness.ts';
@@ -76,23 +77,19 @@ export async function runJobsWork({ args, engine, queue }: JobsCommandContext): 
   // Validated aggressively (parity with --max-rss): reject NaN/negative/non-integer
   // values, and reject suspicious sub-1000ms values that are likely a unit-confusion
   // typo (e.g. "--health-interval 60" thinking the unit is seconds).
-  const healthRaw = parseFlag(args, '--health-interval');
-  let healthCheckInterval = 60_000;
-  if (healthRaw !== undefined) {
-    const parsed = parseInt(healthRaw, 10);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      console.error(`Error: --health-interval must be a non-negative integer (ms), got "${healthRaw}"`);
-      process.exit(1);
-    }
-    if (parsed > 0 && parsed < 1000) {
+  const healthParsed = parseHealthIntervalFlag(args);
+  if (!healthParsed.ok) {
+    if (healthParsed.kind === 'too_low') {
       console.error(
-        `Error: --health-interval ${parsed} is suspiciously low (likely a unit-confusion typo). ` +
+        `Error: --health-interval ${healthParsed.parsed} is suspiciously low (likely a unit-confusion typo). ` +
         `The flag takes milliseconds; for 60-second probes pass 60000. Use 0 to disable.`,
       );
       process.exit(1);
     }
-    healthCheckInterval = parsed;
+    console.error(`Error: --health-interval must be a non-negative integer (ms), got "${healthParsed.raw}"`);
+    process.exit(1);
   }
+  const healthCheckInterval = healthParsed.value;
 
   // --nice N (issue #1815): renice this worker process so background work
   // yields CPU to foreground tasks without sacrificing concurrency. Applied

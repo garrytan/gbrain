@@ -17,7 +17,7 @@ import { emailCitation } from '../output/scaffold.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { BUILTIN_PATTERNS, cleanSpeaker, EMAIL_THREAD_SPEAKER_CLEAN } from '../conversation-parser/builtins.ts';
-import { DEFAULT_CONTACTS_DIR, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { DEFAULT_CONTACTS_DIR, isExcludedGmailMessage, isUnsentGmailDraft, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 // ── Noise + signature rules (recipes/email-to-brain.md, now code) ───────────
 
@@ -255,12 +255,12 @@ function yamlList(v: string[]): string {
  * subject + sha8(threadId), so re-renders upsert the same page forever.
  */
 export function threadRelPath(thread: GmailThreadData): string {
-  const first = thread.messages[0];
-  const d = new Date(first?.internalDateMs ?? 0);
+  const anchor = thread.pathAnchor ?? thread.messages[0];
+  const d = new Date(anchor?.internalDateMs ?? 0);
   const yyyy = String(d.getUTCFullYear());
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
-  return `emails/${yyyy}/${mm}/${yyyy}-${mm}-${day}-${subjectSlug(first?.subject ?? '')}-${sha8(thread.threadId)}.md`;
+  return `emails/${yyyy}/${mm}/${yyyy}-${mm}-${day}-${subjectSlug(anchor?.subject ?? '')}-${sha8(thread.threadId)}.md`;
 }
 
 export interface RenderedPage {
@@ -282,19 +282,32 @@ function threadSender(m: GmailMessageMeta): string {
  * message that only shows one of the account's addresses is not one.
  */
 export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerStamp): RenderedPage | null {
-  if (thread.messages.length === 0) return null;
-  const nonNoise = thread.messages.filter((m) => !isNoiseSender(m.fromAddress));
+  const visible = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+  if (visible.length === 0) return null;
+  const nonNoise = visible.filter((m) => !isNoiseSender(m.fromAddress));
   if (nonNoise.length === 0) return null;
+  let pathAnchor = thread.pathAnchor;
+  if (!pathAnchor && visible.length < thread.messages.length) {
+    let earliest: GmailMessageMeta | undefined;
+    for (const m of thread.messages) {
+      if (isUnsentGmailDraft(m.labelIds)) continue;
+      if (!earliest || m.internalDateMs < earliest.internalDateMs) earliest = m;
+    }
+    if (earliest) pathAnchor = { internalDateMs: earliest.internalDateMs, subject: earliest.subject };
+  }
+  const visibleThread: GmailThreadData = visible.length === thread.messages.length
+    ? thread
+    : { ...thread, messages: visible, ...(pathAnchor ? { pathAnchor } : {}) };
 
-  const first = thread.messages[0];
-  const last = thread.messages[thread.messages.length - 1];
+  const first = visible[0];
+  const last = visible[visible.length - 1];
   const subject = first.subject || '(no subject)';
-  const signature = thread.messages.some((m) => isSignatureRequest(m.subject, m.from));
+  const signature = visible.some((m) => isSignatureRequest(m.subject, m.from));
   const participants = new Set<string>();
   // Message AUTHORS only — `loops mute sender` gates on these, never on
   // recipients, so muting one person cannot silence a whole group thread.
   const senders = new Set<string>();
-  for (const m of thread.messages) {
+  for (const m of visible) {
     participants.add(m.fromAddress);
     if (m.fromAddress) senders.add(m.fromAddress);
     for (const a of [...m.to, ...m.cc]) participants.add(a);
@@ -304,34 +317,34 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
     '---',
     `type: email`,
     `title: ${yamlStr(subject)}`,
-    `thread_id: ${yamlStr(thread.threadId)}`,
+    `thread_id: ${yamlStr(visibleThread.threadId)}`,
     `message_id: ${yamlStr(last.id)}`,
-    `message_ids: ${yamlList(thread.messages.map((m) => m.id))}`,
-    `account: ${yamlStr(thread.account)}`,
+    `message_ids: ${yamlList(visible.map((m) => m.id))}`,
+    `account: ${yamlStr(visibleThread.account)}`,
     `from: ${yamlStr(last.from)}`,
     `to: ${yamlList(last.to)}`,
     `cc: ${yamlList(last.cc)}`,
     `date: ${yamlStr(last.dateIso)}`,
     `first_message_date: ${yamlStr(first.dateIso)}`,
-    `message_count: ${thread.messages.length}`,
-    `gmail_attachment_receipts: ${JSON.stringify(threadAttachmentReceipts(thread))}`,
+    `message_count: ${visible.length}`,
+    `gmail_attachment_receipts: ${JSON.stringify(threadAttachmentReceipts(visibleThread))}`,
     `participants: ${yamlList([...participants].sort())}`,
     `senders: ${yamlList([...senders].sort())}`,
-    `labels: ${yamlList([...new Set(thread.messages.flatMap((m) => m.labelIds))].sort())}`,
-    ...(thread.messages.some((m) => m.bodyTruncated || m.omitted) ? ['thread_incomplete: true'] : []),
+    `labels: ${yamlList([...new Set(visible.flatMap((m) => m.labelIds))].sort())}`,
+    ...(visible.some((m) => m.bodyTruncated || m.omitted) ? ['thread_incomplete: true'] : []),
     ...(signature ? [`noise: signature-request`] : []),
   ];
   if (owner) {
-    const turns = thread.messages.map((m) => ({ label: cleanSpeaker(threadSender(m), EMAIL_THREAD_SPEAKER_CLEAN), owner: m.labelIds.includes('SENT') }));
+    const turns = visible.map((m) => ({ label: cleanSpeaker(threadSender(m), EMAIL_THREAD_SPEAKER_CLEAN), owner: m.labelIds.includes('SENT') }));
     const marker = speakerOwnerFromTurns(turns, 'gmail_sent', owner.member);
     if (marker) fm.push(`speaker_owner: ${JSON.stringify(marker)}`);
   }
   fm.push('---');
 
   const body: string[] = ['', neutralizeOutsideText(`# ${subject}`), ''];
-  for (const m of thread.messages) {
+  for (const m of visible) {
     const cite = /^[A-Za-z0-9]{10,60}$/.test(m.id) ? emailCitation({
-      account: thread.account,
+      account: visibleThread.account,
       messageId: m.id,
       subject: m.subject || subject,
       dateISO: m.dateIso.slice(0, 10),
@@ -349,7 +362,7 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
     body.push(text, '', renderAttachmentInspection(m.attachmentInspection), '');
   }
 
-  return { relPath: threadRelPath(thread), markdown: fm.join('\n') + body.join('\n') + '\n' };
+  return { relPath: threadRelPath(visibleThread), markdown: fm.join('\n') + body.join('\n') + '\n' };
 }
 
 /**

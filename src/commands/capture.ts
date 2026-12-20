@@ -36,7 +36,8 @@ import { isDocumentConversionError, parseZipMaxRatioConfig, readOptionalEngineCo
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, isThinClient } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import { computeContentHash } from '../core/ingestion/types.ts';
@@ -303,7 +304,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   // source_id / federated_read) determines source scope. Reject early with
   // a clear error pointing at the right fix; matches CV6 trust posture
   // (server owns the source scope, client cannot override per-call).
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (parsed.source && isThinClient(cfg)) {
     console.error(`gbrain capture: --source is not supported on thin-client installs.`);
     console.error(`Server-side OAuth client registration determines source scope.`);

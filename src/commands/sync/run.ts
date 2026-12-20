@@ -28,7 +28,7 @@ import { implyManagedNoPull, refuseManagedForbiddenFlags } from './managed-no-pu
 import { legacyLedgerRows } from '../../core/persistence/legacy-sync-failures.ts';
 import type { SyncFlags, SyncFanoutFlags } from './args.ts';
 import { manageGitignoreAtGitRoot } from './gitignore.ts';
-import { partitionMissingPathSources } from './missing-path.ts';
+import { isLocalPathPresentOrTccBlocked, partitionMissingPathSources } from './missing-path.ts';
 import { performSync } from './perform.ts';
 import {
   maybeExtractionNudge,
@@ -400,6 +400,21 @@ async function resolveCliSyncSource(
   // runs and the guard only WARNS that a real run would be refused). Escape:
   // `--source default` (tier 'flag', never seed_default) or
   // GBRAIN_ALLOW_DEFAULT_WRITE=1. Fail-open: a query error never blocks a sync.
+  // GST-7048: refuse single-source sync targeting a non-canonical duplicate-origin clone (via --repo or ambient cwd).
+  const checkAmbientCwd = !syncAll && !repoPath && process.env.GBRAIN_ENFORCED_MEMBER === undefined && resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile' && resolved.tier !== 'local_path';
+  if (!syncAll && (repoPath || checkAmbientCwd)) {
+    const [{ detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError }, { localWriterAllowedSourceIds }] = await Promise.all([
+      import('../../core/source-resolver.ts'), import('../../core/persistence/unsourced-put-fork.ts')]);
+    const conflict = await detectNonCanonicalDuplicateCheckout(engine, repoPath, {
+      allowedSourceIds: await localWriterAllowedSourceIds(engine),
+      mode: repoPath ? 'explicit_checkout' : 'ambient_cwd',
+    });
+    if (conflict) {
+      const err = nonCanonicalCheckoutError('sync', conflict, undefined, { suggestSourceFlag: !repoPath });
+      console.error((dryRun ? '[dry-run] a real run would be refused:\n' : '') + `Error [${err.code}]: ${err.message}\nFix: ${err.suggestion}`);
+      if (!dryRun) process.exit(1);
+    }
+  }
   if (resolved.tier === 'seed_default' && !syncAll && !defaultWriteAllowedByEnv()) {
     const { assessDefaultWriteGuard, formatDefaultWriteRefusal } = await import('../../core/source-resolver.ts');
     const assessment = await assessDefaultWriteGuard(engine);
@@ -486,7 +501,7 @@ async function runSyncAll(
   let skippedMissingPath: typeof activeSources = [];
   let runnableSources = activeSources;
   if (missingPathMode === 'skip') {
-    const parts = partitionMissingPathSources(activeSources, existsSync);
+    const parts = partitionMissingPathSources(activeSources, isLocalPathPresentOrTccBlocked);
     runnableSources = parts.runnable;
     skippedMissingPath = parts.missing;
     for (const src of skippedMissingPath) {

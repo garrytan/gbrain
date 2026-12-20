@@ -641,7 +641,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
       const sourcesWithIssues = report.per_source.filter(src => src.total > 0).map(src => src.source_id);
       const missingHint = missing.length ? `Restore the missing directory, or point the source at its checkout with gbrain sources set-path <id> <path>. ` : '';
       const fixHint = missingHint + (report.partial
-        ? `Raise GBRAIN_DOCTOR_FM_TIMEOUT_MS or run \`gbrain frontmatter validate <source-path>\` directly. ${repairHint}`
+        ? `Raise GBRAIN_DOCTOR_FM_TIMEOUT_MS and run gbrain doctor --only frontmatter_integrity --budget-ms 0 (doctor's own deadline can stop the walk first; an explicit --budget-ms with --only lifts it), or run \`gbrain frontmatter validate <source-path>\` directly. ${repairHint}`
         : repairHint);
       checks.push({
         name: 'frontmatter_integrity',

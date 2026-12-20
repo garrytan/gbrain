@@ -13,6 +13,7 @@
 import { isEmbeddedEngine, processHasEmbeddedEngines, processHoldsEmbeddedEngines } from './embedded-engine.ts';
 import { engineKey } from './engine-key.ts';
 import { engineScopeStore as scope } from './engine-scope-store.ts';
+import { isReadOnlyEngine } from './read-only-state.ts';
 
 export { withLocalScope } from './engine-scope-store.ts';
 
@@ -21,9 +22,10 @@ export function withEngineScope<T>(engine: object, fn: () => T): T {
   return scope.run(engine, fn);
 }
 
-/** True in a process that opened an embedded engine when the call does not run in `engine`'s scope yet: the entry point re-enters itself in it. */
+/** True when the current scope differs in read-only mode or (in an embedded process) targets another engine: the entry point re-enters itself in `engine`'s scope. */
 export function needsEngineScope(engine: object): boolean {
   const current = scope.getStore();
+  if (isReadOnlyEngine(current) !== isReadOnlyEngine(engine)) return true;
   return processHasEmbeddedEngines() && (current === undefined || (current !== engine && engineKey(current) !== engineKey(engine)));
 }
 

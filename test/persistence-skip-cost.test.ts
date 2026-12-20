@@ -112,8 +112,17 @@ describe('skipped-file cost', () => {
     await engine.executeRaw("INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) VALUES($1,'world','note','h-1')", [note.sourceId]);
     const withdrawn = await readPageSnapshot(query, 'note', { sourceId: note.sourceId });
     expect(withdrawn?.withdrawals.map(w => w.fact_hash)).toEqual(['h-1']);
-    expect(String(rows.at(-1)!.fingerprint_body)).toContain('the first durable observation.');
+    // Non-fenced pages skip double-body fingerprint computation even when withdrawals exist.
+    expect(rows.at(-1)!.fingerprint_body ?? null).toBeNull();
     expect(withdrawn?.page.compiled_truth).toBe(plain?.page.compiled_truth);
+    const fencedSlug = 'fenced-note';
+    const fencedFile = join(note.root, 'fenced-note.md');
+    writeFileSync(fencedFile, '---\ntitle: Fenced\n---\nFenced observation.\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Ships weekly | fact | 1.0 | world | high | 2026-01-01 | | chat | |\n<!--- gbrain:facts:end -->\n');
+    expect((await importManagedFile(engine, fencedFile, 'fenced-note.md', { sourceId: note.sourceId, noEmbed: true })).status).toBe('imported');
+    await engine.executeRaw("INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) VALUES($1,'world',$2,'h-2')", [note.sourceId, fencedSlug]);
+    const fencedWithdrawn = await readPageSnapshot(query, fencedSlug, { sourceId: note.sourceId });
+    expect(fencedWithdrawn?.withdrawals.map(w => w.fact_hash)).toEqual(['h-2']);
+    expect(String(rows.at(-1)!.fingerprint_body)).toContain('fenced observation.');
   }));
 
   test('inside one screening batch the other sources\' roots resolve once; outside it every check resolves them', async () => each(async engine => {

@@ -16,6 +16,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { KEYWORD_RANK_CANDIDATES } from '../../src/core/search/keyword-chunk-match.ts';
+import { USE_CHUNK_FTS_KEY } from '../../src/core/search/chunk-fts-config.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase } from '../helpers/test-backends.ts';
 
@@ -43,6 +44,7 @@ describe('bounded keyword arm (postgres)', () => {
       SELECT 'pages', (900000 + i)::text, 'default', 'bench' FROM generate_series(1, 50) i`);
     await engine.executeRaw('ANALYZE pages');
     await engine.executeRaw('ANALYZE content_chunks');
+    await engine.executeRaw('ANALYZE chunk_fts');
     await engine.executeRaw('ANALYZE needs_rederive');
   }, 600_000);
 
@@ -89,48 +91,66 @@ describe('bounded keyword arm (postgres)', () => {
 
   for (const excludePrivate of [true, false]) {
     test(`${excludePrivate ? 'remote' : 'owner-scope'} keyword arm reads at most the bound of matching chunks via GIN`, async () => {
-      const { sql, params, settings, rows, incomplete } = await capturedKeywordStatement('tenvarol', { excludePrivate });
-      expect(rows).toBe(LIMIT);
-      expect(incomplete).toBe(true);
-      expect(settings.enable_seqscan).toBe('off');
-      const [row] = await engine.transaction(async (tx) => {
-        await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
-        await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
-        return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
-      });
-      const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
-      const read = planNodes
-        .filter(node => node['Relation Name'] === 'content_chunks')
-        .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
-      expect(PAGES * CHUNKS_PER_PAGE).toBeGreaterThan(KEYWORD_RANK_CANDIDATES * 1.5);
-      expect(read - LIMIT * 3).toBeLessThanOrEqual(KEYWORD_RANK_CANDIDATES * 1.05);
-      expect(planNodes.some(node => node['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
-      // needs_rederive anti-check must never degrade to a quadratic join-filter scan across every matched row
-      const quadraticRederive = planNodes.filter(
-        node => node['Node Type'] === 'Nested Loop' && node['Join Type'] === 'Anti'
-          && (node['Rows Removed by Join Filter'] ?? 0) * (node['Actual Loops'] ?? 1) > 1000
-          && nodes(node).some(child => child['Relation Name'] === 'needs_rederive'),
-      );
-      expect(quadraticRederive).toEqual([]);
+      for (const mode of ['on', 'off'] as const) {
+        await engine.setConfig(USE_CHUNK_FTS_KEY, mode);
+        try {
+          const { sql, params, settings, rows, incomplete } = await capturedKeywordStatement('tenvarol', { excludePrivate });
+          expect(rows).toBe(LIMIT);
+          expect(incomplete).toBe(true);
+          expect(settings.enable_seqscan).toBe('off');
+          const [row] = await engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
+            await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+            return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+          });
+          const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
+          const targetRel = mode === 'on' ? 'chunk_fts' : 'content_chunks';
+          const targetIdx = mode === 'on' ? 'idx_chunk_fts_l8b' : 'idx_chunks_search_vector';
+          const read = planNodes
+            .filter(node => node['Relation Name'] === targetRel)
+            .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
+          expect(PAGES * CHUNKS_PER_PAGE).toBeGreaterThan(KEYWORD_RANK_CANDIDATES * 1.5);
+          expect(read - (mode === 'off' ? LIMIT * 3 : 0)).toBeLessThanOrEqual(KEYWORD_RANK_CANDIDATES * 1.05);
+          expect(planNodes.some(node => node['Index Name'] === targetIdx)).toBe(true);
+          // needs_rederive anti-check must never degrade to a quadratic join-filter scan across every matched row
+          const quadraticRederive = planNodes.filter(
+            node => node['Node Type'] === 'Nested Loop' && node['Join Type'] === 'Anti'
+              && (node['Rows Removed by Join Filter'] ?? 0) * (node['Actual Loops'] ?? 1) > 1000
+              && nodes(node).some(child => child['Relation Name'] === 'needs_rederive'),
+          );
+          expect(quadraticRederive).toEqual([]);
+        } finally {
+          await engine.setConfig(USE_CHUNK_FTS_KEY, 'on');
+        }
+      }
     }, 120_000);
   }
 
   test("owner-scope OR fallback reads at most the bound of matching chunks via GIN", async () => {
-    const { sql, params, settings, rows, incomplete } = await capturedKeywordStatement('tenvarol zzzmissingterm', { excludePrivate: false, orFallback: true });
-    expect(rows).toBe(LIMIT);
-    expect(incomplete).toBe(true);
-    expect(settings.enable_seqscan).toBe('off');
-    const [row] = await engine.transaction(async (tx) => {
-      await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
-      await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
-      return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
-    });
-    const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
-    const read = planNodes
-      .filter(node => node['Relation Name'] === 'content_chunks')
-      .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
-    expect(read - LIMIT * 3).toBeLessThanOrEqual(KEYWORD_RANK_CANDIDATES * 1.05);
-    expect(planNodes.some(node => node['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+    for (const mode of ['on', 'off'] as const) {
+      await engine.setConfig(USE_CHUNK_FTS_KEY, mode);
+      try {
+        const { sql, params, settings, rows, incomplete } = await capturedKeywordStatement('tenvarol zzzmissingterm', { excludePrivate: false, orFallback: true });
+        expect(rows).toBe(LIMIT);
+        expect(incomplete).toBe(true);
+        expect(settings.enable_seqscan).toBe('off');
+        const [row] = await engine.transaction(async (tx) => {
+          await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
+          await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+          return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+        });
+        const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
+        const targetRel = mode === 'on' ? 'chunk_fts' : 'content_chunks';
+        const targetIdx = mode === 'on' ? 'idx_chunk_fts_l8b' : 'idx_chunks_search_vector';
+        const read = planNodes
+          .filter(node => node['Relation Name'] === targetRel)
+          .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
+        expect(read - (mode === 'off' ? LIMIT * 3 : 0)).toBeLessThanOrEqual(KEYWORD_RANK_CANDIDATES * 1.05);
+        expect(planNodes.some(node => node['Index Name'] === targetIdx)).toBe(true);
+      } finally {
+        await engine.setConfig(USE_CHUNK_FTS_KEY, 'on');
+      }
+    }
   }, 120_000);
 
   test('countKeywordPages drives from idx_chunks_search_vector for both rare and broad terms without scanning all pages', async () => {

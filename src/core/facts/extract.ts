@@ -33,6 +33,7 @@ import { resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import type { BrainEngine, NewFact, FactKind, FactAttribution } from '../engine.ts';
 import { normalizeExtractedMetricLabel } from './extract-from-fence.ts';
+import { rethrowIfAborted } from '../abort-check.ts';
 import { classifyNoiseTurn, isAgentMetaTalk } from '../transcripts/agent-noise-scrubber.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { CHANGE_CUE } from './slots.ts';
@@ -745,6 +746,7 @@ export async function extractFactsFromTurnWithOutcome(
     // models) produced unparseable JSON and silently extracted zero facts.
     // Retry ONCE at double the cap, then surface the truncation loudly.
     if (result.stopReason === 'length') {
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       process.stderr.write(
         `[facts-extract] WARN: extractor output truncated at maxTokens=${maxTokens} ` +
         `(model=${model}); retrying once at ${maxTokens * 2}\n`,
@@ -771,6 +773,7 @@ export async function extractFactsFromTurnWithOutcome(
   } catch (err) {
     // Re-throw aborts. Strict callers receive a failure outcome; the historical
     // wrapper below converts that outcome to [] for best-effort call sites.
+    rethrowIfAborted(input.abortSignal, 'facts extract aborted');
     if (isAbort(err)) throw err;
     return { ok: false, reason: 'provider_error', model, error: err };
   }
@@ -786,6 +789,7 @@ export async function extractFactsFromTurnWithOutcome(
   let parsedShape = parseExtractorJsonDetailed(result.text);
   if (!parsedShape ||
       (parsedShape.invalidCandidates > 0 && parsedShape.facts.length === 0)) {
+    rethrowIfAborted(input.abortSignal, 'facts extract aborted');
     process.stderr.write(
       `[facts-extract] WARN: extractor returned malformed output (model=${model}); ` +
       'retrying once with an explicit JSON-only reminder\n',
@@ -803,6 +807,7 @@ export async function extractFactsFromTurnWithOutcome(
         responseSchema,
       });
     } catch (err) {
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       if (isAbort(err)) throw err;
       return { ok: false, reason: 'provider_error', model, error: err };
     }
@@ -891,7 +896,7 @@ export async function extractFactsFromTurnWithOutcome(
           ...(input.embedding ? { embeddingModel: input.embedding.model, dimensions: input.embedding.dimensions } : {}) });
       }
     } catch (err) {
-      input.abortSignal?.throwIfAborted();
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       // Gateway-down → NULL embedding; classifier still runs without
       // fast-path. (eE8 distinction.)

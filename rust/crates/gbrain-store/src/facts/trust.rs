@@ -36,7 +36,8 @@ use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::keyword::{
-    FtsConfig, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches, ts_rank_cd,
+    FtsConfig, TsVector, concat, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches,
+    ts_rank_cd,
 };
 use crate::kv::KvRead;
 use crate::links::no_nul;
@@ -158,6 +159,7 @@ impl<'a> Pool<'a> {
         read: &dyn KvRead,
         row: &FactRecord,
         owner_only: &mut OwnerOnlyCache,
+        withdrawals: &mut crate::trust::withdrawals::LedgerCache,
     ) -> Result<bool> {
         let a = self.args;
         if !self.sources.contains(row.source_id.as_str()) {
@@ -182,6 +184,7 @@ impl<'a> Pool<'a> {
         if hidden_by_policy(read, row, &a.exclude_private, owner_only)?
             || hidden_by_deleted_page(read, row)?
             || super::hidden_by_rederive(read, row)?
+            || super::hidden_by_withdrawal(read, row, withdrawals)?
         {
             return Ok(false);
         }
@@ -218,11 +221,25 @@ impl<'a> Pool<'a> {
 /// `quarantinedProvenanceFilterFragment('f')`: the row's provenance page (deleted or not) carries
 /// a `quarantine` key.
 fn quarantined_provenance(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let Some(slug) = &row.source_markdown_slug else {
-        return Ok(false);
-    };
-    Ok(read_page(read, &row.source_id, slug)?
-        .is_some_and(|p| p.frontmatter.contains_key(QUARANTINE_KEY)))
+    if let Some(slug) = &row.source_markdown_slug
+        && read_page(read, &row.source_id, slug)?
+            .is_some_and(|p| p.frontmatter.contains_key(QUARANTINE_KEY))
+    {
+        return Ok(true);
+    }
+    for slug in super::privacy::fact_provenance_slugs(read, row)? {
+        if read_page(read, &row.source_id, &slug)?
+            .is_some_and(|p| p.frontmatter.contains_key(QUARANTINE_KEY))
+        {
+            return Ok(true);
+        }
+    }
+    for page in super::privacy::fact_derivation_input_pages(read, row.id)? {
+        if page.frontmatter.contains_key(QUARANTINE_KEY) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `1 - (embedding <=> query)` of a comparable row, else NULL.
@@ -280,6 +297,21 @@ fn uncomparable_declared(row: &FactRecord, model: &str) -> bool {
     row.embedding.is_none()
         || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
         || row.embedding_model.as_deref() != Some(model)
+}
+
+pub(super) fn fact_keyword_vector(config: FtsConfig, fact: &str, slug: &str) -> Result<TsVector> {
+    let base = to_tsvector_in(config, &format!("{} {}", fact, slug.replace('-', " ")))?;
+    let Some((_, leaf)) = slug.rsplit_once('/') else {
+        return Ok(base);
+    };
+    let head = leaf.split_once('-').map_or(leaf, |(head, _)| head);
+    let extra = to_tsvector_in(config, head)?;
+    if let [entry] = extra.entries.as_slice()
+        && base.find(&entry.lexeme).is_none()
+    {
+        return concat(&base, &extra);
+    }
+    Ok(base)
 }
 
 impl Store {
@@ -340,18 +372,18 @@ impl Store {
         };
         let mut ranked: Vec<(bool, f32, FactRecord)> = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in candidates {
-            if !pool.admits(&*read, &row, &mut owner_only)? {
+            if !pool.admits(&*read, &row, &mut owner_only, &mut withdrawals)? {
                 continue;
             }
             let (full, rank) = match &query {
                 Some(query) => {
-                    let document = format!(
-                        "{} {}",
-                        row.fact,
-                        row.entity_slug.as_deref().unwrap_or("").replace('-', " ")
-                    );
-                    let vector = to_tsvector_in(config, &document)?;
+                    let vector = fact_keyword_vector(
+                        config,
+                        &row.fact,
+                        row.entity_slug.as_deref().unwrap_or(""),
+                    )?;
                     if !ts_matches(&vector, query) {
                         continue;
                     }
@@ -399,6 +431,7 @@ impl Store {
         let pool = Pool::new(OP, &q.pool, self.env.now_micros())?;
         let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for source in &pool.sources {
             for row in source_rows(&*read, source)? {
                 let candidate = (q.pool.include_expired || row.expired_at_us.is_none())
@@ -407,7 +440,7 @@ impl Store {
                     } else {
                         uncomparable_undeclared(&row, &q.model, q.dims)
                     };
-                if candidate && pool.admits(&*read, &row, &mut owner_only)? {
+                if candidate && pool.admits(&*read, &row, &mut owner_only, &mut withdrawals)? {
                     *counts.entry(*source).or_default() += 1;
                 }
             }

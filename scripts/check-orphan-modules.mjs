@@ -57,6 +57,7 @@ const ALLOWLIST = new Map([
 // reason 'script-reachable', which the guard verifies.
 const PERMITTED_TEST_ONLY = [
   { path: 'src/core/bootstrap/template-repo.ts', reason: 'script-reachable' },
+
   { path: 'src/core/google/provenance.ts', reason: 'held: Google provenance lister (GST-3849 PR 1) lands ahead of its callers, the per-account purge and eval suppression in the approved Google Workspace plan; the PR that wires the first caller removes this entry' },
   { path: 'src/core/oidc/config.ts', reason: 'held: external OIDC library (GST-6451 PR 1) lands inert ahead of PR 2 POST /mcp and HTTP routing wiring; PR 2 removes these entries when wiring the first caller' },
   { path: 'src/core/oidc/discovery.ts', reason: 'held: external OIDC library (GST-6451 PR 1) lands inert ahead of PR 2 POST /mcp and HTTP routing wiring; PR 2 removes these entries when wiring the first caller' },

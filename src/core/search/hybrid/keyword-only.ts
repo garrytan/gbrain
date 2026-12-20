@@ -3,6 +3,7 @@
  * Each stage reads the resolved request (HybridRequest, request.ts) and
  * writes its per-request accumulators only as `req.<field>`.
  */
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { LexicalArms } from './arms.ts';
 import { applyFeedbackStage } from '../feedback-boost.ts';
@@ -27,6 +28,8 @@ import { keywordTier, MATCHED_TERM_WEIGHT } from '../cjk-keyword-sql.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
 import { filterExcludedRows } from '../query-operators.ts';
+import { splitTitleFusionEntries } from '../fusion-lists.ts';
+import { trackSearchArm } from '../outcome-telemetry.ts';
 
 const pagesOf = (r: SearchResult) => [r.slug, ...(r.collapsed ?? []).map(c => c.slug), ...(r.redirect_to ? [r.redirect_to] : [])].map(slug => `${r.source_id ?? 'default'}:${slug}`);
 
@@ -80,7 +83,7 @@ async function keylessRowStages(
   // chunk-grain keyword FTS alone fails (D1).
   // issue #160: stamp unverified stubs BEFORE fusion so the compiled-truth
   // boost skips them (flag survives fusion's result spread).
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList, ...temporalList], opts);
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList, ...temporalList], req.searchOpts);
   let noEmbedResults = keywordResults;
   const trace = held.length ? undefined : opts?.explainTarget;
   if (trace) {
@@ -92,7 +95,7 @@ async function keylessRowStages(
   if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const noEmbedLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
-    if (titleResults.length > 0) noEmbedLists.push({ list: titleResults, k: fk, arm: 'title' });
+    noEmbedLists.push(...splitTitleFusionEntries(titleResults, keywordResults, fk, resolvedMode.supersession_promote));
     if (relationalList.length > 0) noEmbedLists.push({ list: relationalList, k: fk, arm: 'relational' });
     if (temporalList.length > 0) noEmbedLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     noEmbedResults = rrfFusionWeighted(noEmbedLists, ctBoost, opts?.explain === true || trace !== undefined);
@@ -106,18 +109,40 @@ async function keylessRowStages(
     const blockRows = Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth);
     const block = new Map(tiers ? noEmbedResults.map((r, i) => [r, Math.floor(i / blockRows)]) : []);
     const blockOf = (r: SearchResult) => block.get(r) ?? 0;
+    const anchorTierBySlug = new Map<string, { tier: number; block: number }>();
     if (tiers) {
       pageBlock = new Map();
-      for (const [r, b] of block) if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
+      for (const [r, b] of block) {
+        if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
+        const slugKey = `${r.source_id ?? 'default'}:${r.slug}`;
+        const t = tiers.get(r);
+        if (t !== undefined && !anchorTierBySlug.has(slugKey)) anchorTierBySlug.set(slugKey, { tier: t, block: b });
+      }
     }
-    await runPostFusionStages(engine, noEmbedResults, postFusionOpts, req.degraded);
+    await runPostFusionStages(engine, noEmbedResults, held.length > 0 ? { ...postFusionOpts, supersessionHeldCount: held.length } : postFusionOpts, req.degraded);
+    if (tiers) {
+      for (const r of noEmbedResults) {
+        if (!r.supersession_promoted_from) continue;
+        const inherited = anchorTierBySlug.get(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
+        if (!inherited) continue;
+        const curTier = tiers.get(r);
+        tiers.set(r, curTier === undefined ? inherited.tier : Math.max(curTier, inherited.tier));
+        const curBlock = block.get(r);
+        block.set(r, curBlock === undefined ? inherited.block : Math.min(curBlock, inherited.block));
+        if (pageBlock) {
+          const pk = pagesOf(r)[0]!;
+          const curPageBlock = pageBlock.get(pk);
+          pageBlock.set(pk, curPageBlock === undefined ? inherited.block : Math.min(curPageBlock, inherited.block));
+        }
+      }
+    }
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
     noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || b.score - a.score);
-    noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false });
+    noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
     if (tiers) {
       for (const r of noEmbedResults) r.score = rejoinKeywordTier(r, tiers.get(r));
       // Stable: the feedback order holds within each tier of each block.
-      noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || tiers.get(b)! - tiers.get(a)!);
+      noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || (tiers.get(b) ?? 0) - (tiers.get(a) ?? 0));
     }
   }
   // T3/T4 — alias hop + evidence stamp even without an embedding provider
@@ -133,7 +158,7 @@ async function keylessRowStages(
   const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
   const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
   recordFullQueryAliasHits(req, aliasLookup);
-  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
+  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled), collapseTemplateEchoes: resolvedMode.supersession_promote })))));
   trace?.observe('deduped', noEmbedDeduped);
   const noEmbedPreExact = filterExcludedRows(await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
@@ -207,10 +232,10 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     const baseFillOpts = { ...searchOpts, ...(opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
     const anyWord = req.operators?.hasExclusions
       ? filterExcludedRows(
-          await engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseFillOpts, orFallback: false }),
+          await trackSearchArm('keyword', () => engine.searchKeyword(req.operators!.compiledOrFallbackQuery!, { ...baseFillOpts, orFallback: false })),
           req.operators,
         ).map(r => ({ ...r, keyword_relaxed: true as const, keyword_fill: true as const }))
-      : await engine.searchKeyword(req.lexicalQuery ?? query, { ...baseFillOpts, orFill: true });
+      : await trackSearchArm('keyword', () => engine.searchKeyword(req.lexicalQuery ?? query, { ...baseFillOpts, orFill: true }));
     // Pages the keyword arm returned are left out, the rest fit the arm's limit, each scored below the arm's lowest row.
     const armPages = new Set(keywordResults.map(r => r.page_id));
     const floor = Math.min(...keywordResults.map(r => r.score));
@@ -218,6 +243,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     candidates = anyWord.filter(r => r.keyword_fill === true && !armPages.has(r.page_id)).slice(0, clampSearchLimit(searchOpts.limit, 20, searchLimitCap()) - keywordResults.length)
       .map(r => ({ ...r, score: floor * 0.5 * (top > 0 ? r.score / top : 1) })).filter(r => !heldPages.has(pagesOf(r)[0]!));
   } catch (err) {
+    if (req.searchOpts?.beforeDate) rethrowCapabilityRefusal(err);
     pushDegraded(degraded, 'keyword_candidates_incomplete', isTimeoutError(err) || isKeywordSkippedAfterTimeout(err) ? 'timeout' : 'provider_error');
     return [];
   }
@@ -234,7 +260,8 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
       return { ...r, keyword_fill: true as const, score: ceiling };
     });
     judged = await gateFillRows(req.decide, query, marked, pool.length);
-  } catch {
+  } catch (err) {
+    if (req.searchOpts?.beforeDate) rethrowCapabilityRefusal(err);
     judged = null;
   }
   if (judged === null) {
@@ -283,7 +310,7 @@ export async function searchWithoutEmbeddings(
   // v0.32.3 search-lite: budget enforcement on the no-embedding-provider path.
   const { results: noEmbedBudgeted, meta: noEmbedBudgetMeta } = enforceTokenBudget(noEmbedSliced, resolvedMode.tokenBudget);
   trace?.observe('token_budget', noEmbedBudgeted);
-  await stampContentFlags(engine, noEmbedBudgeted, opts);
+  await stampContentFlags(engine, noEmbedBudgeted, req.searchOpts);
   req.lastResultsCount = noEmbedBudgeted.length;
   req.lastRank1Score = noEmbedBudgeted[0] ? (noEmbedBudgeted[0].base_score ?? noEmbedBudgeted[0].score) : undefined;
   // WP2/T3 — no silent bypass: the keyword-only-config branch names why
@@ -357,7 +384,7 @@ export async function searchVectorFallback(
   // issue #160: stamp unverified stubs BEFORE fusion (see the
   // no-embedding-provider path for rationale).
   const subqueryLexRows = subqueryKeywordArms?.flatMap((a) => a.list) ?? [];
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList, ...temporalList], opts);
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList, ...temporalList], req.searchOpts);
   let fallbackResults = keywordResults;
   const trace = opts?.explainTarget;
   if (trace) {
@@ -380,6 +407,7 @@ export async function searchVectorFallback(
       knobs: {
         expansionVariantBudget: resolvedMode.expansion_variant_budget,
         keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
+        supersessionPromote: resolvedMode.supersession_promote,
       },
       applyBoost: ctBoost,
       attribute: opts?.explain === true || trace !== undefined,
@@ -387,7 +415,7 @@ export async function searchVectorFallback(
   } else if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const fallbackLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
-    if (titleResults.length > 0) fallbackLists.push({ list: titleResults, k: fk, arm: 'title' });
+    fallbackLists.push(...splitTitleFusionEntries(titleResults, keywordResults, fk, resolvedMode.supersession_promote));
     if (relationalList.length > 0) fallbackLists.push({ list: relationalList, k: fk, arm: 'relational' });
     if (temporalList.length > 0) fallbackLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     fallbackResults = rrfFusionWeighted(fallbackLists, ctBoost, opts?.explain === true || trace !== undefined);
@@ -397,12 +425,12 @@ export async function searchVectorFallback(
     await runPostFusionStages(engine, fallbackResults, postFusionOpts, req.degraded);
     await applyIdentityBoosts(req, fallbackResults, generatedRead);
     fallbackResults.sort((a, b) => b.score - a.score);
-    fallbackResults = await applyFeedbackStage(engine, fallbackResults, { reranked: false });
+    fallbackResults = await applyFeedbackStage(engine, fallbackResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
   }
   trace?.observe('fused', fallbackResults);
   const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
   recordFullQueryAliasHits(req, aliasLookup);
-  const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults) })));
+  const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults), collapseTemplateEchoes: resolvedMode.supersession_promote })));
   trace?.observe('deduped', kwDeduped);
   const kwPreExact = filterExcludedRows(await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
@@ -425,7 +453,7 @@ export async function searchVectorFallback(
   // v0.32.3 search-lite: budget enforcement on the keyword-fallback path too.
   const { results: kwBudgeted, meta: kwBudgetMeta } = enforceTokenBudget(kwSliced, resolvedMode.tokenBudget);
   trace?.observe('token_budget', kwBudgeted);
-  await stampContentFlags(engine, kwBudgeted, opts);
+  await stampContentFlags(engine, kwBudgeted, req.searchOpts);
   req.lastResultsCount = kwBudgeted.length;
   req.lastRank1Score = kwBudgeted[0] ? (kwBudgeted[0].base_score ?? kwBudgeted[0].score) : undefined;
   // WP2/T3 — the embed/vector failure that emptied vectorArms already

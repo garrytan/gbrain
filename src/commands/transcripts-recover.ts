@@ -20,9 +20,10 @@ or the rollouts given) and reports which can be restored and which cannot
 rollouts in place (content-hash dedup; a rerun finds nothing to do). No
 facts are extracted and the --since last watermark is untouched.
 
-  --apply           Re-import the recoverable sessions (default: preview)
-  --source-id S     Target source (default: the canonical 6-tier resolution)
-  --json            Machine-readable plan (and ingest result with --apply)
+  --apply             Re-import the recoverable sessions (default: preview)
+  --source-id S       Target source (default: the canonical 6-tier resolution)
+  --include-guardian  Include Codex guardian_review approval rollouts (skipped by default)
+  --json              Machine-readable plan (and ingest result with --apply)
 `;
 
 export async function runTranscriptsRecover(engine: BrainEngine, args: string[], dispatch: Pick<CliDispatchContext, 'makeContext'> = {}): Promise<void> {
@@ -37,6 +38,7 @@ export async function runTranscriptsRecover(engine: BrainEngine, args: string[],
   }
   const apply = args.includes('--apply');
   const json = args.includes('--json');
+  const includeGuardian = args.includes('--include-guardian') ? true : undefined;
   const paths: string[] = [];
   let source: string | null = null;
   for (let i = 1; i < args.length; i++) {
@@ -48,9 +50,9 @@ export async function runTranscriptsRecover(engine: BrainEngine, args: string[],
   const { resolveSourceWithTier } = await import('../core/source-resolver.ts');
   const sourceId = (await resolveSourceWithTier(engine, source)).source_id;
   const { planCodexRecovery, applyCodexRecovery } = await import('../core/transcripts/recover.ts');
-  const plan = await planCodexRecovery(engine, { sourceId, rolloutPaths: paths.length ? paths : undefined });
+  const plan = await planCodexRecovery(engine, { sourceId, rolloutPaths: paths.length ? paths : undefined, ...(includeGuardian ? { includeGuardian: true } : {}) });
   const context = apply ? await dispatch.makeContext?.(engine, { source: sourceId }) : undefined;
-  const result = apply ? await applyCodexRecovery(engine, plan, { context }) : null;
+  const result = apply ? await applyCodexRecovery(engine, plan, { context, ...(includeGuardian ? { includeGuardian: true } : {}) }) : null;
   if (json) {
     console.log(JSON.stringify({ plan, applied: apply, ...(result ? { ingest: { pages: result.pages, sessions_imported: result.sessionsImported, sessions_errored: result.sessionsErrored } } : {}) }, null, 2));
     if (result && (result.sessionsErrored > 0 || result.erroredFiles > 0)) setCliExitVerdict(1);

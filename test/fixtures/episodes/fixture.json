@@ -1,0 +1,143 @@
+{
+  "schema_version": "engineering-fixture/v1",
+  "source_id": "build",
+  "tenant": "lab",
+  "room": "dev",
+  "project": "demo",
+  "file": "events.jsonl",
+  "dictionary": [
+    "alt-no-cache",
+    "cond-cache-enabled",
+    "cond-linux-x64",
+    "ctrl-baseline",
+    "exit-nonzero",
+    "hyp-alt-index",
+    "hyp-cache-warm",
+    "hyp-pool-bound",
+    "metric-regression",
+    "model-sim-a",
+    "ms",
+    "obj-reduce-latency",
+    "reason-high-latency",
+    "reason-pool-bounded",
+    "runtime-bun",
+    "setup-isolated",
+    "skill-cache-fix",
+    "suite-core-alpha",
+    "suite-core-beta",
+    "test-runner",
+    "var-cache-size",
+    "var-index-mode",
+    "var-pool-limit",
+    "variant-default"
+  ],
+  "releases": [
+    {
+      "event_id": "e1",
+      "first_available_at": "2026-01-01T00:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e3",
+      "first_available_at": "2026-01-01T00:01:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e4",
+      "first_available_at": "2026-01-01T00:02:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e2",
+      "first_available_at": "2026-01-01T00:03:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e5",
+      "first_available_at": "2026-01-01T00:04:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e6",
+      "first_available_at": "2026-01-01T01:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e7",
+      "first_available_at": "2026-01-01T02:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e8",
+      "first_available_at": "2026-01-01T03:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e9",
+      "first_available_at": "2026-01-01T03:05:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e10",
+      "first_available_at": "2026-01-01T12:00:05Z",
+      "producer_stream": "check"
+    },
+    {
+      "event_id": "e12",
+      "first_available_at": "2026-01-01T12:00:10Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e11",
+      "first_available_at": "2026-01-01T12:05:05Z",
+      "producer_stream": "check"
+    },
+    {
+      "event_id": "e13",
+      "first_available_at": "2026-01-01T14:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e14",
+      "first_available_at": "2026-01-01T15:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e15",
+      "first_available_at": "2026-01-02T01:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e16",
+      "first_available_at": "2026-01-02T01:05:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e17",
+      "first_available_at": "2026-01-02T08:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e18",
+      "first_available_at": "2026-01-02T08:05:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e19",
+      "first_available_at": "2026-01-02T08:06:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e20",
+      "first_available_at": "2026-01-02T09:00:05Z",
+      "producer_stream": "main"
+    },
+    {
+      "event_id": "e21",
+      "first_available_at": "2026-01-04T06:00:00Z",
+      "producer_stream": "main"
+    }
+  ],
+  "from": "2026-01-01T00:00:00Z",
+  "until": "2026-01-03T00:00:00Z"
+}

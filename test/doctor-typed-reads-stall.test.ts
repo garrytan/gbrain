@@ -54,6 +54,7 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listLocalPathSources: (e) => e.listLocalPathSources(),
   listSourceRoutingRows: (e) => e.listSourceRoutingRows(),
   countDefaultSourceSplit: (e) => e.countDefaultSourceSplit(),
+  countSourcePages: (e) => e.countSourcePages('default', { includeDeleted: true }),
   readSourceRow: (e) => e.readSourceRow('default'),
   listActiveSourceConfigs: (e) => e.listActiveSourceConfigs(),
   listSourceRecords: (e) => e.listSourceRecords(),

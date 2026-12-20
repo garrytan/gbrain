@@ -15,7 +15,7 @@ import { parseKnownAsOf, readPageAtTime, remoteMayRead, type PageAtTime, type Pa
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { unifiedDiff } from '../skillpack/diff-text.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -37,7 +37,7 @@ const GET_PAGE_AS_OF_ARGS = ['slug', 'known_as_of', 'source_id', 'include_delete
  * world-only rule (remoteMayRead).
  */
 async function ownerPageRule(ctx: OperationContext): Promise<string | null> {
-  if (ctx.remote === false || !callerIsOwner()) return null;
+  if (!appliesRemoteReadPolicy(ctx.remote) || !callerIsOwner()) return null;
   return await resolveExcludePrivatePages(ctx.engine, ctx.remote) ? privatePagesFilterForCaller('p') : 'TRUE';
 }
 
@@ -51,7 +51,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
   if (scope.sourceId) return scope.sourceId;
-  const visible = ctx.remote === false
+  const visible = !appliesRemoteReadPolicy(ctx.remote)
     ? `AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')})`
     : owner
       ? `AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = e.source_id AND p.slug = e.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${owner})`
@@ -66,7 +66,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
     throw opError('invalid_params', `${op}: ${String(p.slug)} has recorded history in several sources (${rows.map(r => r.source_id).join(', ')}).`, 'Pass source_id to name one.');
   }
   if (scope.sourceIds?.length === 1) return scope.sourceIds[0]!;
-  if (ctx.remote !== false || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
+  if (appliesRemoteReadPolicy(ctx.remote) || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
   return 'default';
 }
 
@@ -77,7 +77,7 @@ async function readAsCaller(ctx: OperationContext, q: Parameters<typeof readPage
   try {
     return await readPageAtTime(ctx.engine, q);
   } catch (error) {
-    if (ctx.remote === false || !PAGE_REFUSALS.has(String((error as { code?: unknown }).code))) throw error;
+    if (!appliesRemoteReadPolicy(ctx.remote) || !PAGE_REFUSALS.has(String((error as { code?: unknown }).code))) throw error;
     const [row] = await ctx.engine.executeRaw<{ visible: boolean }>(`SELECT ${owner ?? remoteReadFloorSql('p')} AS visible FROM pages p
       WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`, [q.sourceId, q.slug]);
     if (row?.visible === true) throw error;
@@ -98,7 +98,7 @@ type GatedInterval = PageInterval & { quarantined?: QuarantinedView; live?: { so
  */
 async function readable(ctx: OperationContext, read: PageAtTime, intervals: PageInterval[], minTrust: unknown, owner: string | null): Promise<GatedInterval[]> {
   if (read.page_id != null && !(await pageTrustForRead(ctx, { id: read.page_id }, minTrust))) return [];
-  if (ctx.remote === false) return intervals;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return intervals;
   if (read.page_id == null) return [];
   const [live] = await ctx.engine.executeRaw<{ slug: string; source_id: string; frontmatter: Record<string, unknown>; owner_reads: boolean }>(
     `SELECT p.slug, p.source_id, p.frontmatter, (p.deleted_at IS NULL AND ${owner ?? 'FALSE'}) AS owner_reads FROM pages p WHERE p.id = $1`, [read.page_id]);
@@ -129,7 +129,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
     return { ...meta, body_ref: { total_bytes: bytes } };
   }
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
-  const clean = (s: string | null) => s == null ? null : ctx.remote === false ? s : sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
+  const clean = (s: string | null) => s == null ? null : !appliesRemoteReadPolicy(ctx.remote) ? s : sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
   // #8042: a third-party page as recorded reaches an untrusted reader quoted, as get_page's current body does.
   const quote = await quotesInterval(ctx, sourceId, i);
   const fence = (s: string | null) => s && quote ? fenceTranscriptText(s, i.slug) : s;
@@ -140,7 +140,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
  * GST-687: an interval below the owner's tier (the live page's, or the version's snapshot; none reads as unknown) reaches an untrusted reader quoted too.
  * GST-4961: an interval verified as the operator's own meeting notes (its recorded text, the live page's trust) is quoted by tier alone.
  */
-const quotesInterval = async (ctx: OperationContext, sourceId: string, i: GatedInterval) => ctx.remote !== false && quotesStored(i.page?.type, i.page?.trust_tier,
+const quotesInterval = async (ctx: OperationContext, sourceId: string, i: GatedInterval) => appliesRemoteReadPolicy(ctx.remote) && quotesStored(i.page?.type, i.page?.trust_tier,
   i.page?.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, i.live ?? { sourceId, slug: i.slug }, i.page, i.page.trust_tier, { historical: true, writeOrigin: i.page.write_origin }));
 
 function ledgerView(read: PageAtTime) {
@@ -198,8 +198,9 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
     const [a, b] = [prev ? text(prev) : '', text(i)];
     const held = (x: GatedInterval | undefined, t: string) => x ? heldRowsForCaller(ctx.engine, ctx.remote, { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: t }) : undefined;
     const fence = (x: GatedInterval | undefined) => x?.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined;
-    const diff = a == null || b == null ? null : unifiedDiff(ctx.remote === false ? a : sanitizeRemoteBody(a, { omitRows: await held(prev, a), owner: fence(prev) }),
-      ctx.remote === false ? b : sanitizeRemoteBody(b, { omitRows: await held(i, b), owner: fence(i) }),
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    const diff = a == null || b == null ? null : unifiedDiff(!remoteRead ? a : sanitizeRemoteBody(a, { omitRows: await held(prev, a), owner: fence(prev) }),
+      !remoteRead ? b : sanitizeRemoteBody(b, { omitRows: await held(i, b), owner: fence(i) }),
       { oldPath: prev ? `${slug}@${prev.event.recorded_at}` : '/dev/null', newPath: `${slug}@${i.event.recorded_at}` });
     const quote = diff !== null && (await quotesInterval(ctx, sourceId, i) || (prev !== undefined && await quotesInterval(ctx, sourceId, prev)));
     view.diff = quote ? fenceTranscriptText(diff, i.slug) : diff;

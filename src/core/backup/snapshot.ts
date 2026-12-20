@@ -15,7 +15,7 @@ import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, typ
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
-import { PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type PurgeReplayResult } from '../belief/purge-mirror.ts';
+import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
 interface SourceInventory { id: string; local_path: string | null; managed_relative_path: string | null }
@@ -279,6 +279,8 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let execution: RestoreQuarantine;
     let sharedSkills: SharedSkillRestore | null = null;
     let purgeReplay: PurgeReplayResult = { state: 'none', replays: [] };
+    let rebuiltDerived: Map<string, ReplayedPurgeSourceRebuild> | undefined;
+    let deferredCoverage: DeferredCoverageRestored | undefined;
     await engine.transaction(async tx => {
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
@@ -286,9 +288,18 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       const jobs = await tx.executeRaw<{ id: number }>(`UPDATE minion_jobs SET status = 'cancelled', lock_token = NULL, lock_until = NULL, finished_at = NOW(), updated_at = NOW(), error_text = 'quarantined by backup restore; inspect and explicitly resubmit', data = data || jsonb_build_object('__restore_previous_status', status, '__restore_id', $1::text) WHERE status NOT IN ('completed', 'failed', 'dead', 'cancelled') RETURNING id`, [restoreId]);
       quarantined = jobs.length;
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
-      purgeReplay = await replayPurgesInRestore(tx, { lines: readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE)),
-        archivedAt: metadata.created_at, restoreId });
+      purgeReplay = await replayPurgesInRestore(tx, {
+        lines: readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE)),
+        archivedAt: metadata.created_at,
+        restoreId,
+        deferCoverageRestored: true,
+        onRebuilt: map => { rebuiltDerived = map; },
+        onDeferredCoverage: deferred => { deferredCoverage = deferred; },
+      });
     });
+    if (rebuiltDerived?.size || deferredCoverage) {
+      await finalizeReplayedPurgeRestore(engine, rebuiltDerived ?? new Map(), deferredCoverage);
+    }
     // #6696 (A1): the restore failed every pending effect; their requests give back their unused reservations.
     await trueUpRequests(engine, (await engine.executeRaw<{ request_id: string }>(
       "SELECT DISTINCT request_id FROM persistence_effects WHERE error_code IN ('restore_recovery','restore_new_brain')")).map(row => row.request_id));

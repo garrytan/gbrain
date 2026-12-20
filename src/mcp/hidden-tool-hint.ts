@@ -136,7 +136,7 @@ export function hiddenToolNext(op: Operation, call: McpCall, route: HiddenToolRo
   if (conn.transport === 'stdio') {
     const base = cliEquivalent(op);
     const argv = base.includes('<params_json>') ? base.map(a => a === '<params_json>' ? JSON.stringify(call.arguments) : a)
-      : op.cliHints?.name && base[1] === op.cliHints.name ? [...base, ...Object.entries(call.arguments).flatMap(([k, v]) => [`--${k.replace(/_/g, '-')}`, String(v)])] : base;
+      : op.cliHints?.name && base.slice(1).join(' ') === op.cliHints.name ? [...base, ...Object.entries(call.arguments).flatMap(([k, v]) => [`--${k.replace(/_/g, '-')}`, String(v)])] : base;
     const why = route.blocker === 'read_only'
       ? `${name} lists ${what}, but this connection is read-only and cannot call it; its CLI equivalent does the same on the brain host.`
       : `${name} lists ${what}, but this session cannot add it to its tool surface; its CLI equivalent does the same on the brain host. ${PERSISTENT_ROUTE}`;

@@ -11,6 +11,7 @@ import type { Check } from '../../doctor.ts';
 import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed, isConversationFactsEligiblePage, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
 import { checkError } from '../check-fix.ts';
 import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-modal-eval/aggregate.ts';
+import { CHUNK_FTS_NON_MODE_CONFIG_KEYS } from '../../../core/search/chunk-fts-config.ts';
 
 /**
  * v0.32.3 [CDX-20]: surface mode + per-key override drift.
@@ -28,7 +29,7 @@ export async function checkSearchMode(engine: BrainEngine): Promise<Check> {
     const overrides = await engine.listConfigKeys('search.');
     // Exclude search.mode itself + the upgrade-notice state key from the
     // override roster — they aren't knobs.
-    const overrideKeys = overrides.filter(k => k !== 'search.mode' && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source');
+    const overrideKeys = overrides.filter(k => k !== 'search.mode' && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k));
 
     const { loadSearchModeConfig, resolveSearchMode } = await import('../../../core/search/mode.ts');
     const loaded = await loadSearchModeConfig(engine);
@@ -160,12 +161,27 @@ export async function checkEmbeddingEnvOverride(engine: BrainEngine): Promise<Ch
       message: `couldn't read DB config to compare env: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+  const dbModelVal = dbModel?.trim() || null;
+  const dbDimVal = dbDim?.trim() || null;
   const mismatches: Array<{ key: string; env: string; db: string }> = [];
-  if (envModel && dbModel && envModel !== dbModel) {
-    mismatches.push({ key: 'GBRAIN_EMBEDDING_MODEL', env: envModel, db: dbModel });
+  if (envModel && dbModelVal && envModel !== dbModelVal) {
+    mismatches.push({ key: 'GBRAIN_EMBEDDING_MODEL', env: envModel, db: dbModelVal });
   }
-  if (envDim && dbDim && envDim !== dbDim) {
-    mismatches.push({ key: 'GBRAIN_EMBEDDING_DIMENSIONS', env: envDim, db: dbDim });
+  if (envDim && dbDimVal && envDim !== dbDimVal) {
+    mismatches.push({ key: 'GBRAIN_EMBEDDING_DIMENSIONS', env: envDim, db: dbDimVal });
+  }
+  const unknown: string[] = [];
+  if (envModel && !dbModelVal) unknown.push('embedding_model');
+  if (envDim && !dbDimVal) unknown.push('embedding_dimensions');
+  if (mismatches.length === 0 && unknown.length > 0) {
+    return {
+      name: 'embedding_env_override',
+      status: 'warn',
+      message:
+        `comparison unknown: an embedding env var is set, but the DB config has no ${unknown.join(' or ')} value to compare against (env wins at runtime). ` +
+        `Set the DB config to the brain's embedding settings, or unset the env var.`,
+      details: { health: 'unknown', unknown },
+    };
   }
   if (mismatches.length === 0) {
     // Informational nuance (D10): agreeing env vars are still an override —
@@ -179,14 +195,17 @@ export async function checkEmbeddingEnvOverride(engine: BrainEngine): Promise<Ch
         : 'env vars agree with DB config',
     };
   }
+  const unknownNote = unknown.length
+    ? ` Comparison is unknown for ${unknown.join(' and ')} (no DB config value).`
+    : '';
   return {
     name: 'embedding_env_override',
     status: 'warn',
     message:
-      `${mismatches.length} embedding env var(s) disagree with DB config (env wins at runtime). ` +
+      `${mismatches.length} embedding env var(s) disagree with DB config (env wins at runtime).${unknownNote} ` +
       `Fix: \`unset ${mismatches.map((m) => m.key).join(' ')}\` in your shell profile / .env, ` +
       `or update DB config to match.`,
-    details: { mismatches },
+    details: { mismatches, ...(unknown.length ? { unknown } : {}) },
   };
 }
 

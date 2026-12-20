@@ -81,7 +81,7 @@ export const READER_ALIASES: Readonly<Record<string, string>> = { repos: 'source
 export const OWN_EQUALS_PARSERS: ReadonlySet<string> = new Set([
   'append', 'auth local-writer', 'creds set', 'creds status', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
   'sources connect', 'sources inspect', 'sources reconcile', 'sources reset-upstream', 'sources writer',
-  'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update', 'usage',
+  'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update', 'transcripts audit-unwritten', 'usage',
 ]);
 
 /**
@@ -126,6 +126,8 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--openclaw-gateway-url', '--openclaw-gateway-token-file', '--openclaw-device-key-file',
     '--webhook-allow-cidr', '--tailnet-whois-socket', '--out-secret-file', '--allow-cidr',
     '--events', '--url', '--webhook-id', '--delivery-id', '--push-remote', '--path',
+    '--x25519-pubkey', '--expected-audience', '--mailbox-retention-hours',
+    '--allowed-thread-prefix', '--retention-seconds', '--route-id', '--thread-id', '--message-id', '--before',
   ],
 };
 
@@ -140,8 +142,8 @@ export const NO_VALUE_FLAG_PATHS: ReadonlySet<string> = new Set([
   'edge-proposals show', 'edge-proposals accept', 'edge-proposals reject', 'edge-proposals undo', 'edge-proposals date', 'edge-proposals retry',
 ]);
 
-/** Paths (`command sub`) whose handler treats a bare `--` as the end of its options; everywhere else the scan continues past it. */
-export const END_OF_OPTIONS: ReadonlySet<string> = new Set(['agent run', 'frontmatter validate']);
+/** Paths (`command` or `command sub`) whose handler treats a bare `--` as the end of its options; everywhere else the scan continues past it. */
+export const END_OF_OPTIONS: ReadonlySet<string> = new Set(['agent run', 'frontmatter validate', 'recall']);
 
 /** Switch evidence by name: shared-op boolean parameters (handler-free manifest) and boolean flags in any command's curated help. Loaded only when an `=` token needs it. */
 let switches: Promise<ReadonlySet<string>> | undefined;
@@ -183,7 +185,7 @@ export async function splitFlagEquals(command: string, args: readonly string[]):
   }
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
-    if (token === '--' && END_OF_OPTIONS.has(`${command} ${args[0]}`)) return { args: [...out, ...args.slice(i)] };
+    if (token === '--' && (END_OF_OPTIONS.has(command) || END_OF_OPTIONS.has(`${command} ${args[0]}`))) return { args: [...out, ...args.slice(i)] };
     if (values.has(i)) { out.push(token); continue; }
     if (i === promptAt && promptAt < tailAt) { out.push(...args.slice(i, tailAt)); i = tailAt - 1; continue; }
     pastDashDash ||= token === '--';

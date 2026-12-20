@@ -26,7 +26,7 @@ import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { SearchResult, HybridSearchMeta, PageReadScope, PageReadPolicy } from '../types.ts';
-import { ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
@@ -94,7 +94,7 @@ export function pageNotFoundError(
 ): OperationError {
   // GBRA-585: a member's credential misses pages kept to other members too, and it reads the same for both, so it is
   // sent neither after a deletion nor to the host CLI.
-  if (ctx.remote !== false && ctx.auth?.member) {
+  if (appliesRemoteReadPolicy(ctx.remote) && (Boolean(ctx.auth?.member) || (!callerIsOwner() && currentCallerAccess().identity.length > 0))) {
     return opError('page_not_found', `Page not found: ${slug}`,
       'This connection reads no page with this slug: it may not exist, or it may not be readable by this connection, since a page can be kept to other members. Do not create it to find out; ask the user whether the page exists and who can read it.');
   }
@@ -713,7 +713,7 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   // rejected at creation), so the read fail-closes to empty rather than
   // widening past the caller's grant. Do NOT "simplify" this to `{}`.
   if (ctx.sourceId === ALL_SOURCES) {
-    return ctx.remote === false ? {} : { sourceId: ctx.sourceId };
+    return !appliesRemoteReadPolicy(ctx.remote) ? {} : { sourceId: ctx.sourceId };
   }
   if (ctx.sourceId) return { sourceId: ctx.sourceId };
   if (ctx.remote !== false && allowed !== undefined) {
@@ -735,7 +735,14 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
  * unconditionally (full operator view). Returns void; throws otherwise.
  */
 export function assertSourceInCallerScope(ctx: OperationContext, id: string): void {
-  if (ctx.remote === false) return;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return;
+  if (ctx.remote === false) {
+    if (currentCallerAccess().hiddenSources?.includes(id)) {
+      throw opError('not_found', `Unknown source: ${id}`, 'Pass a source id from sources_list, which lists the sources this connection can read.',
+        { fix: sourcesListFix('Lists the sources this connection can read.') });
+    }
+    return;
+  }
   const scope = sourceScopeOpts(ctx);
   const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   if (allowed && !allowed.includes(id)) {
@@ -782,7 +789,7 @@ export function assertSourceInCallerWriteScope(ctx: OperationContext, id: string
  * direct remote call (ownerWidened, GST-3058, R94), which reads every holder; a stored list is always honoured.
  */
 export function readHolders(ctx: OperationContext): string[] | undefined {
-  if (ctx.remote === false) return ctx.takesHoldersAllowList;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return ctx.takesHoldersAllowList;
   return ctx.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']);
 }
 
@@ -794,7 +801,7 @@ export async function readPolicyOpts(
   return {
     ...scope,
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
     takesHoldersAllowList: readHolders(ctx),
   };
 }
@@ -804,7 +811,7 @@ export function thinkSourceScopeOpts(ctx: OperationContext): {
   sourceId?: string;
   allowedSources?: string[];
 } {
-  const scope = sourceScopeOpts(ctx);
+  const scope = ctx.remote === false && appliesRemoteReadPolicy(ctx.remote) ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   return scope.sourceIds !== undefined
     ? { allowedSources: scope.sourceIds }
     : scope.sourceId !== undefined
@@ -833,7 +840,7 @@ export function linkReadScopeOpts(
   ctx: OperationContext,
   scope: { sourceId?: string; sourceIds?: string[] } = sourceScopeOpts(ctx),
 ): { sourceId?: string; sourceIds?: string[] } {
-  if (ctx.remote !== false && scope.sourceId && !scope.sourceIds) {
+  if (appliesRemoteReadPolicy(ctx.remote) && scope.sourceId && !scope.sourceIds) {
     return { sourceIds: [scope.sourceId] };
   }
   return scope;
@@ -875,15 +882,23 @@ export function resolveRequestedScope(
 ): { sourceId?: string; sourceIds?: string[] } {
   const wantsAll = allSourcesParam || sourceIdParam === ALL_SOURCES;
   if (wantsAll) {
-    return ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    return !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   }
   if (sourceIdParam !== undefined) {
     if (ctx.auth?.archivedSources?.includes(sourceIdParam)) throw archivedSourceError(ctx, sourceIdParam);
+    if (ctx.remote === false) {
+      if (appliesRemoteReadPolicy(ctx.remote) && currentCallerAccess().hiddenSources?.includes(sourceIdParam)) {
+        throw opError('permission_denied', 'Requested source is outside your granted sources',
+          'Request access to this source, or omit source_id to search within your grant.',
+          { fix: sourcesListFix('Lists the sources this connection can read; pass one of them as source_id, or omit it.') });
+      }
+      return { sourceId: sourceIdParam };
+    }
     const scope = sourceScopeOpts(ctx);
     const granted = scope.sourceIds !== undefined
       ? scope.sourceIds.includes(sourceIdParam)
       : scope.sourceId === sourceIdParam;
-    if (ctx.remote !== false && !granted && !explicitReads?.includes(sourceIdParam)) {
+    if (!granted && !explicitReads?.includes(sourceIdParam)) {
       throw opError(
         'permission_denied',
         'Requested source is outside your granted sources',
@@ -1048,6 +1063,17 @@ export function federatedSearchScope(
     return { sourceIds: ctx.localFederatedSourceIds };
   }
   return scope;
+}
+
+/**
+ * #12126: widen an unqualified trusted-local read (`ctx.remote === false`) to
+ * the transport-computed federated set (`ctx.localFederatedSourceIds`), keeping
+ * remote callers on their existing `sourceScopeOpts(ctx)` posture.
+ */
+export function localFederatedScope(
+  ctx: OperationContext,
+): { sourceId?: string; sourceIds?: string[] } {
+  return ctx.remote === false ? federatedSearchScope(ctx) : sourceScopeOpts(ctx);
 }
 
 /**
@@ -1224,7 +1250,7 @@ export function resolveCodeIntelScope(
   }
   // Empty scope: span everything only for trusted local callers; a remote caller
   // that reached here has no source in scope and must NOT get cross-source results.
-  if (ctx.remote === false) return { allSources: true, sourceId: undefined };
+  if (!appliesRemoteReadPolicy(ctx.remote)) return { allSources: true, sourceId: undefined };
   throw opError(
     'permission_denied',
     'No source in scope for this request.',

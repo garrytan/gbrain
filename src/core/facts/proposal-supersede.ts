@@ -37,6 +37,9 @@ import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
+import type { WriteReceipt } from '../persistence/types.ts';
+import { cliRenderContext } from '../agent-output.ts';
+import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
@@ -67,8 +70,11 @@ export type ProposalAction = 'accept' | 'undo';
 export interface ProposalActionResult {
   id: number;
   action: ProposalAction | 'reject';
-  status: 'accepted' | 'rejected' | 'stale' | 'undone' | 'refused' | 'not_found';
+  status: 'accepted' | 'pending' | 'rejected' | 'stale' | 'undone' | 'refused' | 'not_found';
   reason?: string;
+  fix?: string;
+  request_id?: string;
+  write_request?: WriteReceipt;
 }
 
 /**
@@ -464,7 +470,20 @@ async function preparePage(engine: BrainEngine, row: WriteRequest, config: GBrai
   return preparePageMutation(engine, row, config);
 }
 
-async function submitManaged(engine: BrainEngine, proposal: PairProposal, action: ProposalAction, config: GBrainConfig, store: PairProposalStore): Promise<ProposalActionResult> {
+export function pendingProposalActionResult(id: number, action: ProposalAction, receipt: WriteReceipt, fix?: { argv?: readonly string[] }): ProposalActionResult {
+  const poll = pollCommand(receipt.request_id, fix, cliRenderContext().routing);
+  return {
+    id,
+    action,
+    status: 'pending',
+    reason: 'write_pending',
+    request_id: receipt.request_id,
+    write_request: receipt,
+    fix: `The proposal ${action} write is accepted and still committing (request ${receipt.request_id}). Check with ${poll}.`,
+  };
+}
+
+async function submitManaged(engine: BrainEngine, proposal: PairProposal, action: ProposalAction, config: GBrainConfig, store: PairProposalStore, opts?: { writeWaitMs?: number }): Promise<ProposalActionResult> {
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const { submissionAuthority } = await import('../persistence/authority.ts');
   const { admitWrite } = await import('../persistence/journal.ts');
@@ -488,12 +507,13 @@ async function submitManaged(engine: BrainEngine, proposal: PairProposal, action
   const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const binding = snapshot && writeThrough ? await getWorktreeBinding(engine, sourceId) : null;
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
+  const writeWaitMs = opts?.writeWaitMs ?? 30_000;
   const intent = { proposal_id: proposal.id, action, ...(store === DECIDE_PROPOSAL_STORE ? {} : { store: store.name }) };
   const row = await admitWrite(engine, {
     principal, operation: DECIDE_PROPOSAL_OPERATION, sourceId, sourceIncarnation: source.incarnation, slug, pageId: snapshot?.page.id ?? null,
     requestId: randomUUID(), callerIntent: intent, intent, authority, worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null,
   });
-  const finished = await waitForWrite(engine, row, config, 30_000);
+  const finished = await waitForWrite(engine, row, config, writeWaitMs);
   writeResponse(finished);
   const out = finished.outcome as unknown as ProposalActionResult;
   return { id: out.id, action: out.action, status: out.status, ...(out.reason ? { reason: out.reason } : {}) };
@@ -506,12 +526,12 @@ async function managed(engine: BrainEngine): Promise<boolean> {
 
 /** Accept or undo one proposal through the brain's supersede write path. */
 export async function applyProposalAction(engine: BrainEngine, id: number, action: ProposalAction, config?: GBrainConfig,
-  store: PairProposalStore = DECIDE_PROPOSAL_STORE): Promise<ProposalActionResult> {
+  store: PairProposalStore = DECIDE_PROPOSAL_STORE, opts?: { writeWaitMs?: number }): Promise<ProposalActionResult> {
   const proposal = await store.get(engine, id);
   if (!proposal) return { id, action, status: 'not_found' };
   const want = action === 'accept' ? 'pending' : 'accepted';
   if (proposal.status !== want) return { id, action, status: 'refused', reason: proposal.status };
-  if (await managed(engine)) return submitManaged(engine, proposal, action, config ?? ({ engine: engine.kind } as GBrainConfig), store);
+  if (await managed(engine)) return submitManaged(engine, proposal, action, config ?? ({ engine: engine.kind } as GBrainConfig), store, opts);
   return action === 'accept' ? acceptUnmanaged(engine, proposal, store) : undoUnmanaged(engine, proposal, store);
 }
 

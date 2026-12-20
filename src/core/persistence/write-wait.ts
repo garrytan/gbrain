@@ -5,6 +5,7 @@
  * will run the write.
  */
 import { loadConfig, type GBrainConfig } from '../config.ts';
+function tryLoadConfig(): GBrainConfig | null { try { return loadConfig(); } catch { /* silent-read-ok: write-wait falls back to default when host config is unreadable (e.g. mount command) */ return null; } }
 import { getCliOptions } from '../cli-options.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../exit-codes.ts';
 import { OperationError, provesNotAdmitted } from '../ops/contract.ts';
@@ -72,14 +73,14 @@ export function configuredWriteWaitMs(fallbackMs: number): number {
   const flagMs = getCliOptions().writeWaitMs;
   if (flagMs !== undefined && flagMs !== null) return flagMs;
   return parseMs(process.env[WRITE_WAIT_ENV], WRITE_WAIT_ENV)
-    ?? parseMs(loadConfig()?.persistence?.write_wait_ms, WRITE_WAIT_CONFIG_KEY)
+    ?? parseMs(tryLoadConfig()?.persistence?.write_wait_ms, WRITE_WAIT_CONFIG_KEY)
     ?? fallbackMs;
 }
 
 /** The wait and pending opt-in this CLI invocation resolved. */
 export function currentCliWriteWait(): { waitMs: number; acceptPending: boolean } {
   const cli = getCliOptions();
-  return { waitMs: resolveCliWriteWaitMs({ flagMs: cli.writeWaitMs, config: loadConfig() }), acceptPending: acceptPendingRequested(cli.acceptPending) };
+  return { waitMs: resolveCliWriteWaitMs({ flagMs: cli.writeWaitMs, config: tryLoadConfig() }), acceptPending: acceptPendingRequested(cli.acceptPending) };
 }
 
 /** A wire-requested wait is honored only within the documented bound. */

@@ -68,6 +68,16 @@ export interface ConnectorCredential {
   accountLabel?: string;
   /** ISO 8601 write time. Compared against auth_error_at by the dispatch gate. */
   savedAt: string;
+  /** Whether this saved credential passed a live probe or was stored unverified. */
+  verificationStatus?: 'verified' | 'unverified';
+  /** ISO 8601 timestamp of the last successful live probe. */
+  lastVerifiedAt?: string;
+  /** ISO 8601 timestamp of the last observed use. */
+  lastUsedAt?: string;
+  /** Monotonic generation bumped on every CAS write. */
+  grantGeneration?: number;
+  /** Optional operator label. */
+  label?: string;
 }
 
 /** Where a resolved credential came from — surfaced by `connectors status`. */
