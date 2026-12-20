@@ -340,6 +340,7 @@ async function readLinkEdges(
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
+    if (policy.sourceIds !== undefined && policy.sourceIds.length === 0) return { streams: [], rows: [] };
     const streams: Link[][] = [];
     const merged = new Map<string, Link>();
     for (const sourceOpts of scopes) {
@@ -348,22 +349,17 @@ async function readLinkEdges(
         ? await ctx.engine.getLinks(slug, readOpts)
         : await ctx.engine.getBacklinks(slug, readOpts);
       streams.push(links);
-      // #4224: flag-gated identity union — merge edges from the page's identity
-      // co-members (entity_identity.union config, default off; pure no-op then).
-      // Member visibility never widens past the caller's grant. The scalar base
-      // scope (when present) pins group resolution to the page actually read.
-      // The engine authorizes the base and every member read before merging;
-      // each union contributor must preserve this policy because no final filter runs.
-      const unioned = await unionLinksAcrossIdentity(ctx.engine, slug, links, direction, {
-        sourceId: sourceOpts.sourceId,
-        allowedSources: sourceOpts.sourceIds,
-        excludePrivate: sourceOpts.excludePrivate,
-        ...(annotate ? { temporal: annotate } : {}),
-        page,
-        onMemberRead: (rows) => streams.push(rows),
-      });
-      for (const l of unioned) if (!merged.has(linkIdentity(l))) merged.set(linkIdentity(l), l);
+      for (const l of links) if (!merged.has(linkIdentity(l))) merged.set(linkIdentity(l), l);
     }
+    const unioned = await unionLinksAcrossIdentity(ctx.engine, slug, [...merged.values()], direction, {
+      sourceId: policy.sourceId,
+      allowedSources: policy.sourceIds,
+      excludePrivate: policy.excludePrivate,
+      ...(annotate ? { temporal: annotate } : {}),
+      page,
+      onMemberRead: (rows) => streams.push(rows),
+    });
+    for (const l of unioned) if (!merged.has(linkIdentity(l))) merged.set(linkIdentity(l), l);
     return { streams, rows: [...merged.values()].sort((a, b) => linkId(a) - linkId(b)) };
   };
   const base: LinkReadPage = { ...(linkType ? { linkType } : {}), ...(fromType ? { fromType } : {}), contextChars: LINK_READ_CONTEXT_MAX_CHARS };
