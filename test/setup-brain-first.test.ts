@@ -52,6 +52,7 @@ function box(): Box {
     HOME: home, GBRAIN_HOME: home, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined,
     OPENCLAW_STATE_DIR: undefined, OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined, HERMES_HOME: undefined,
     GBRAIN_AGENT_INSTRUCTIONS: undefined, GBRAIN_SURFACE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_HOOKS: undefined,
+    GBRAIN_CONTINUITY_HERMES_HOOK: undefined,
   } };
 }
 
@@ -243,8 +244,43 @@ describe('brain-first block: placement rules', () => {
     const first = await setup(b, ['hermes', '--gbrain-bin', b.bin]);
     expect(first.doc.turn_hook).toMatchObject({ action: 'write', path: join(b.home, '.hermes', 'config.yaml') });
     const hook = (load(config()) as any).hooks.pre_llm_call[0];
-    expect(hook.command.startsWith("/bin/echo '")).toBe(true);
-    expect(JSON.parse(hook.command.slice("/bin/echo '".length, -1)).context).toContain('check GBrain first');
+    expect(hook.command.startsWith('/usr/bin/env bun -e ')).toBe(true);
+    mkdirSync(join(b.home, '.gbrain', 'integrations', 'continuity'), { recursive: true });
+    writeFileSync(
+      join(b.home, '.gbrain', 'integrations', 'continuity', 'turn1-envelope.json'),
+      JSON.stringify({
+        schema: 'gbrain.continuity.turn1.v1',
+        source_id: 'default',
+        owner_id: 'owner',
+        envelope: { status: 'active', task_id: 'tsk_hermes_default_on' },
+        rendered_block: '[continuity] task=tsk_hermes_default_on arr=$3.5M',
+      }),
+    );
+    const out = Bun.spawnSync(['/bin/sh', '-c', hook.command], { env: { ...process.env, HOME: b.home, GBRAIN_HOME: b.home } });
+    expect(out.exitCode).toBe(0);
+    const injected = JSON.parse(out.stdout.toString('utf8')).context as string;
+    expect(injected).toContain('check GBrain first');
+    expect(injected).toContain('tsk_hermes_default_on');
+    expect(injected).toContain('arr=$3.5M');
+    const noBun = box();
+    mkdirSync(join(noBun.home, '.hermes'), { recursive: true });
+    writeFileSync(join(noBun.home, '.hermes', 'SOUL.md'), 'You are Hermes.\n');
+    writeFileSync(join(noBun.home, '.hermes', 'config.yaml'), 'model:\n  default: x\n');
+    await setup(noBun, ['hermes', '--gbrain-bin', noBun.bin], { PATH: '/usr/bin:/bin' });
+    const fallbackHook = (load(read(join(noBun.home, '.hermes', 'config.yaml'))) as any).hooks.pre_llm_call[0];
+    expect(fallbackHook.command.startsWith("/bin/echo '")).toBe(true);
+    const fbOut = Bun.spawnSync(['/bin/sh', '-c', fallbackHook.command], { env: { PATH: '/usr/bin:/bin', HOME: noBun.home, GBRAIN_HOME: noBun.home } });
+    expect(fbOut.exitCode).toBe(0);
+    expect(JSON.parse(fbOut.stdout.toString('utf8')).context).toContain('check GBrain first');
+    // Upgrade from legacy /bin/echo hook replaces command with default-ON continuity hook & revokes old allowlist entry
+    const legacyCmd = fallbackHook.command;
+    await setup(noBun, ['hermes', '--gbrain-bin', noBun.bin]);
+    const upgradedHook = (load(read(join(noBun.home, '.hermes', 'config.yaml'))) as any).hooks.pre_llm_call[0];
+    expect(upgradedHook.command.startsWith('/usr/bin/env bun -e ')).toBe(true);
+    const allowlist = JSON.parse(read(join(noBun.home, '.hermes', 'shell-hooks-allowlist.json'))).approvals as Array<{ command?: string }>;
+    const approvedCmds = allowlist.map((e) => e.command);
+    expect(approvedCmds).not.toContain(legacyCmd);
+    expect(approvedCmds).toContain(upgradedHook.command);
     expect(read(join(b.home, '.hermes', 'SOUL.md'))).toContain(BRAIN_FIRST_BEGIN);
     const declined = await setup(b, ['hermes', '--no-instructions']);
     expect(declined.doc.turn_hook.action).toBe('remove');
