@@ -32,7 +32,7 @@ export const TOOL_PACKS: Readonly<Record<ToolPackName, ToolPackSpec>> = {
   },
   'action-policy': {
     name: 'action-policy',
-    summary: 'Agent action policy checks, spend holds, and outside-action ledger.',
+    summary: 'Agent action policy checks, spend holds, outside-action ledger, and task continuity.',
     ops: new Set([
       'policy_check',
       'agent_policy',
@@ -42,6 +42,8 @@ export const TOOL_PACKS: Readonly<Record<ToolPackName, ToolPackSpec>> = {
       'get_action',
       'ledger',
       'ledger_entries',
+      'task_context',
+      'action_propose',
     ]),
   },
   skills: {

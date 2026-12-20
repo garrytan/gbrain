@@ -25,8 +25,9 @@ whole page, packed into a token budget.
 
 With `return_unit` omitted the unit is `auto`: hits on conversation pages
 (see [Conversation detection](#conversation-detection)) come back as the whole
-page, every other hit stays the ranked chunk it was. A response with no
-conversation hit is byte-identical to earlier releases. `return_unit: "chunk"`
+page, every other hit stays the ranked chunk it was. With
+`search.evidence_date_header` and `search.long_page_unit` off, a response with
+no conversation hit is byte-identical to earlier releases. `return_unit: "chunk"`
 (or `gbrain config set search.return_unit chunk`) turns the stage off
 entirely.
 
@@ -153,9 +154,16 @@ its date header line when date headers are on.
 
 ### Date headers
 
-With `search.evidence_date_header` on (default off), every delivered block,
-including `auto`'s unchanged chunks, starts with one fixed line, and
-`delivery.date_header` is `true`:
+With `search.evidence_date_header` on (default on across fresh and upgraded
+brains; `gbrain config set search.evidence_date_header false`, or `off`/`0`/`no`,
+opts out, and a config read error fails closed to off), every delivered block —
+including `auto`'s unchanged chunks and chunk-path `search`, `query`, `recall`
+and `assemble_evidence` page results when evidence delivery does not run —
+starts with one fixed line, and `delivery.date_header` is `true` (on chunk
+paths without delivery, `search` and `query` emit `_meta.retrieval.date_header: true`
+when full meta is requested — omitted by default lean remote MCP unless
+`include_meta: true` — while read failures always surface as
+`date_header_unavailable: true` in retrieval meta or top-level on `recall`):
 
 ```text
 [observed 2026-03-05]
@@ -170,7 +178,9 @@ renders as written, any other instant in `brain.timezone`. The header line
 and its newline are part of `chunk_text`: they count in `delivered.tokens`,
 `tokens_delivered` and the budget, `match_spans` offsets include them, and
 `evidenceFingerprint` hashes them; under an explicit `auto` budget the cap pays for
-them first and a cut keeps the header line whole. `recall` facts gain
+them first and a cut keeps the header line whole, and `snippet_chars` applies to
+the body while keeping the leading `[observed …]` header intact (falling back to
+the bare bracket when a titled header exceeds the cap or budget). `recall` facts gain
 `date_header: "[observed 2026-02-10; valid 2026-03-01 to unknown]"`. A fact's
 `observed` date is the observation date of the page it came from
 (`source_markdown_slug`, such as the conversation it was extracted from), read
@@ -487,7 +497,7 @@ explicit `snippet_chars` caps the text inside the fence, so the row can run
 longer than the cap by the marker and fence lines. Under `auto` an explicit
 budget pays for the fence, except that a rank-one row is kept when the fence
 alone exceeds a very small budget; budgets under other units do not count it.
-With `date_header`, the header stays the first line of the row, ahead of the marker and the fence.
+With `date_header`, the `[observed …]` header stays the first line of the row, ahead of the marker and the fence (for untrusted readers when `search.evidence_titles` appends a title, only the `[observed …]` bracket stays outside the fence while the title moves inside it).
 
 One result is returned per expanded page, at the page's best rank. `chunk_id`,
 `chunk_index`, `score` and the other ranking fields stay those of the page's
@@ -511,7 +521,7 @@ Response meta (`_meta.retrieval.delivery` over MCP; top-level `delivery` on
   "dropped_reasons": { "budget_floor": 1 },
   "fallbacks": ["budget_clamped"], // distinct non-fatal problem codes, never silent
   "budget_clamped": { "requested": 50000, "max": 32000 },
-  "date_header": true,             // only when search.evidence_date_header is on
+  "date_header": true,             // when search.evidence_date_header is on (default)
   "tail_trim": { "dropped": 1, "kept_by_query_terms": 0 }, // only when search.evidence_tail_trim ran
   "auto_packing": "cap_only"       // explicit auto budgets only: the packing that ran
 }
@@ -537,7 +547,7 @@ delivered text and each result gains `delivered` (lean remote MCP keeps citation
 | `snippet_cap` | An explicit `snippet_chars` cut a block. | Capped block, `truncated: true`. |
 | `budget_clamped` | A remote budget above the max was clamped. | Clamped budget. |
 | `tokenizer_heuristic` | cl100k unavailable; char/4 heuristic used. | Counts from the heuristic. |
-| `date_header_unavailable` | Date headers are on but the page dates could not be read. | Every header reads `[observed unknown]`. |
+| `date_header_unavailable` | Date headers are on but the page dates could not be read. | Every header reads `[observed unknown]` (reported in `delivery.fallbacks`, or as `date_header_unavailable: true` on chunk paths). |
 | `long_page_pages` / `long_page_bytes` | `search.long_page_unit`: the long page came after 5 long pages, or would cross 1,000,000 stored-body bytes. | Its ranked chunk (`reason: long_page_chunk`). |
 | `long_page_over_budget` | `search.long_page_unit`: the long page's matching span no longer fit the budget. | Its ranked chunk (`reason: long_page_chunk`). |
 | `long_page_deadline` / `long_page_fetch_failed` / `long_page_preflight_failed` | `search.long_page_unit`: the size preflight or the long-page fetch (its fence-overlay reads included) missed the 2,000 ms deadline or failed. | Its ranked chunk (`reason: long_page_chunk`); a failed preflight leaves the call on the off path. |

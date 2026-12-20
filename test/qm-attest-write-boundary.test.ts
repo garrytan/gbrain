@@ -55,6 +55,7 @@ const NOT_PAGE_WRITES: Record<string, string> = {
   watch_write_request: 'a Wakeshift watch row, no page; an attested call is refused (ops/wakeshift.ts refuseAttested)',
   unwatch: 'ends Wakeshift watch rows, no page; an attested call is refused (ops/wakeshift.ts refuseAttested)',
   accept_wakeshift_terms: 'a Wakeshift terms acceptance row, no page; an attested call is refused (ops/wakeshift.ts refuseAttested)',
+  action_propose: 'a continuity_action_intents proposal row, no page; an attested call fails closed with zero writes (ops/continuity.ts hasAttestedActor)',
 };
 
 describe('W1: the attested write boundary is built from the registry', () => {

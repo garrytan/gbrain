@@ -671,12 +671,14 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // GST-2476 G2: an enforced read runs as the member's stdio server would answer it; an enforced write is checked first.
   const enforced = enforcedClass ? await import('./enforced-member.ts') : null;
   if (enforced) await enforced.checkEnforcedOpArgs(engine, command, op, params);
+  let liveEpisodeCtx: Awaited<ReturnType<typeof makeContext>> | undefined;
+  const liveEpisodeStartedAt = Date.now();
 
   try {
     const { withTimeout, OperationTimeoutError } = await import('../core/timeout.ts');
     const { withRequestIdentityMemo } = await import('../core/persistence/identity.ts');
     const wallclockMs = getCliOptions().timeoutMs ?? READ_OP_TIMEOUT_MS;
-    const onWallclockTimeout = (e: InstanceType<typeof OperationTimeoutError>) => {
+    const onWallclockTimeout = async (e: InstanceType<typeof OperationTimeoutError>) => {
       const hint = getCliOptions().timeoutMs
         ? ''
         : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
@@ -685,6 +687,8 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       // through the verdict channel — a raw process.exitCode write is invisible
       // to the exit seam and PGLite's WASM runtime can scribble over it.
       setCliExitVerdict(124);
+      // silent-read-ok: best-effort timeout hook telemetry never blocks CLI timeout exit
+      if (!enforced && liveEpisodeCtx?.remote === false) await import('../core/episodes/live-hooks.ts').then(m => m.recordColdCliEpisodeOutcome({ enforced: false, engine, ctx: liveEpisodeCtx, opName: op.name, params, startedAtMs: liveEpisodeStartedAt, ok: false, timedOut: true })).catch(() => undefined);
     };
 
     // Context build does DB I/O (resolveSourceId) and runs for EVERY op —
@@ -697,9 +701,10 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         wallclockMs,
         `gbrain ${command}: context`,
       );
+      liveEpisodeCtx = ctx;
     } catch (e: unknown) {
       if (e instanceof OperationTimeoutError) {
-        onWallclockTimeout(e);
+        await onWallclockTimeout(e);
         return; // the finally drains + disconnects; the import.meta.main seam exits
       }
       throw e;
@@ -715,7 +720,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         rawResult = await withTimeout(enforcedReadOf(params), wallclockMs, `gbrain ${command}`);
       } catch (e: unknown) {
         if (e instanceof OperationTimeoutError) {
-          onWallclockTimeout(e);
+          await onWallclockTimeout(e);
           return;
         }
         throw e;
@@ -734,7 +739,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         );
       } catch (e: unknown) {
         if (e instanceof OperationTimeoutError) {
-          onWallclockTimeout(e);
+          await onWallclockTimeout(e);
           return; // the finally drains + disconnects; the import.meta.main seam exits
         }
         throw e;
@@ -762,10 +767,12 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     // writeStdoutFinal.
     if (output) await writeStdoutFinal(output);
     if (noticeText) process.stderr.write(noticeText);
+    if (!enforced && liveEpisodeCtx?.remote === false && ((result as { status?: unknown })?.status === 'error' || (op.name === 'remember' && Boolean(params.replaces)) || typeof params.voice_ref === 'string')) await import('../core/episodes/live-hooks.ts').then(m => m.recordColdCliEpisodeOutcome({ enforced: false, engine, ctx: liveEpisodeCtx, opName: op.name, params, startedAtMs: liveEpisodeStartedAt, ok: true, result })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
     reportInBandFailure(result, command);
     markEntityMiss(op.name, result, lastRetrievalMeta);
     maybePrintConceptNudge(op.name, params);
   } catch (e: unknown) {
+    if (!enforced && liveEpisodeCtx?.remote === false) await import('../core/episodes/live-hooks.ts').then(m => m.recordColdCliEpisodeOutcome({ enforced: false, engine, ctx: liveEpisodeCtx, opName: op.name, params, startedAtMs: liveEpisodeStartedAt, ok: false, error: e })).catch(() => undefined); // silent-read-ok: best-effort CLI error hook
     // v0.42.20.0 (codex D4): on error, set exitCode + return so the `finally`
     // STILL runs (drains every background-work sink + disconnects). A bare
     // process.exit(1) here would skip the finally → skip the drain + disconnect

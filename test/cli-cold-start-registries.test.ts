@@ -43,6 +43,7 @@ const REGISTRATIONS: Record<string, Kind> = {
   'src/core/ai/decide/runtime.ts': 'owns-queue',
   'src/core/ai/decide/store.ts': 'owns-queue',
   'src/core/context/volunteer-events.ts': 'owns-queue',
+  'src/core/episodes/live-hooks.ts': 'owns-queue',
   'src/core/eval-capture.ts': 'owns-queue',
   'src/core/facts/queue.ts': 'owns-queue',
   'src/core/feedback/record.ts': 'owns-queue',

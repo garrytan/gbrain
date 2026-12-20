@@ -27,13 +27,14 @@ afterAll(async () => { await engine?.disconnect(); }, 120_000);
 describe('chunk path: one row returns at most RESULT_CHUNK_CHARS', () => {
   test('cut with the read marker; snippet_chars 0 returns the whole chunk', async () => {
     expect(BIG_CHUNK.length).toBeGreaterThan(RESULT_CHUNK_CHARS);
+    const hdr = '[observed unknown]\n';
     for (const name of ['search', 'query'] as const) {
       const cut = (await mcpCall(engine, name, { query: 'harbor ledger pallet berth', ...(name === 'query' ? { expand: false } : {}) })).rows.find(r => r.slug === 'notes/harbor-ledger')!;
-      expect((cut.chunk_text as string).startsWith(BIG_CHUNK.slice(0, RESULT_CHUNK_CHARS))).toBe(true);
-      expect((cut.chunk_text as string).length).toBeLessThan(RESULT_CHUNK_CHARS + 200);
+      expect((cut.chunk_text as string).startsWith(hdr + BIG_CHUNK.slice(0, RESULT_CHUNK_CHARS))).toBe(true);
+      expect((cut.chunk_text as string).length).toBeLessThan(hdr.length + RESULT_CHUNK_CHARS + 200);
       expect(cut.chunk_text as string).toContain('get_page notes/harbor-ledger');
     }
     const whole = (await mcpCall(engine, 'search', { query: 'harbor ledger pallet berth', snippet_chars: 0 })).rows.find(r => r.slug === 'notes/harbor-ledger')!;
-    expect(whole.chunk_text).toBe(BIG_CHUNK);
+    expect(whole.chunk_text).toBe(hdr + BIG_CHUNK);
   });
 });

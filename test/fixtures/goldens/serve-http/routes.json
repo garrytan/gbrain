@@ -745,6 +745,93 @@
     {
       "handlers": [
         "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/tasks",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/continuity/tasks/:task_id",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/tasks/:task_id/lease",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/task_correct",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_approve",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_claim_execute",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_confirm",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/task_complete",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
         "express.json()",
         "<inline>"
       ],

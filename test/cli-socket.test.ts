@@ -142,6 +142,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_CALLER_CWD', 'GBRAIN_LAUNCHER_ROOT',
   // Cross-process shared capacity-snapshot disk cache TTL (#11380): read on write/sync/status/metrics capacity paths, never on warm socket reads.
   'GBRAIN_CAPACITY_SHARED_TTL_MS',
+  // Opt-in Hermes Turn-1 continuity hook toggle for gbrain setup hermes (HARNESS-287038); never alters a warm socket read.
+  'GBRAIN_CONTINUITY_HERMES_HOOK',
   // Bounded PGLite lock retry window for post-session transcripts archive run against an exiting stdio serve (GST-6295); never alters a socket read.
   'GBRAIN_SERVE_TEARDOWN_WAIT_MS',
   // Opt-in external OIDC resource-server configuration for HTTP /mcp (GST-6451); never alters a local CLI socket read.
