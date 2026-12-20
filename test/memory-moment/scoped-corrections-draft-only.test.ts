@@ -13,6 +13,9 @@ import { createServer } from 'node:net';
 import { ipcSecretPathForConfig, requestPolicyHook, resolveSocketPathForConfig } from '../../src/core/context/resolve-ipc.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { enforcePolicyProtectedConfigKeys, runReservedConfigKey } from '../../src/commands/config/reserved-keys.ts';
+import { assertAccessTenancyWritable } from '../../src/commands/access.ts';
+import { retireRule } from '../../src/core/rules/correct.ts';
+import { submitForgetMutation } from '../../src/core/persistence/memory-mutations.ts';
 import { _resetCliExitVerdictForTests } from '../../src/core/cli-force-exit.ts';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1362,21 +1365,95 @@ for (const backend of testBackends()) {
         }
 
         // 12b. Owner-terminal L1/F1 authority guard prevents governed agent shell from disarming draft_only enforcement
+        // while keeping `gbrain config unset --pattern facts.` working for ordinary facts.* settings
         await expect(engine.setConfig('facts.scoped_withdrawn_ids', '{"default":[1]}')).rejects.toThrow(/reserved/i);
         expect(await runReservedConfigKey(['set', 'facts.scoped_withdrawn_ids', '{}'])).toBe(true);
-        expect(await runReservedConfigKey(['unset', '--pattern', 'facts.'])).toBe(true);
+        expect(await runReservedConfigKey(['unset', '--pattern', 'facts.'])).toBe(false);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'draft-only'], OWNER_PROBE)).toBe(true);
-        // Enforced brain: agent marker or non-TTY cannot disarm correction_mode or brain.audience, while owner TTY can
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, '--yes', 'draft_only'], OWNER_PROBE)).toBe(false);
+        // Enforced brain: agent marker or non-TTY cannot disarm correction_mode, brain.audience, access.serves/owner_member, forget, rules retire, or access member add
         const agentProbe: TerminalProbe = { env: { CLAUDECODE: '1' }, stdinIsTTY: true, stderrIsTTY: true };
         const nonTtyProbe: TerminalProbe = { env: {}, stdinIsTTY: false, stderrIsTTY: false };
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'off'], agentProbe)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', CORRECTION_MODE_CONFIG_KEY], nonTtyProbe)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'brain.audience', 'shared'], agentProbe)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', '--pattern', 'brain.'], nonTtyProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'access.serves', 'several'], agentProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'access.serves_derived', 'several'], nonTtyProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', 'access.owner_member'], agentProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', '--pattern', 'access.'], nonTtyProbe)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'off'], OWNER_PROBE)).toBe(false);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'brain.audience', 'shared'], OWNER_PROBE)).toBe(false);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'access.serves', 'several'], OWNER_PROBE)).toBe(false);
+        await expect(retireRule(engine, 'me/test-rule', { sourceId: singleTargetSrc, probe: agentProbe })).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertAccessTenancyWritable(engine, ['member', 'add', 'dummy'], agentProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertAccessTenancyWritable(engine, ['serves', 'several'], nonTtyProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertAccessTenancyWritable(engine, ['member', 'add', 'dummy'], OWNER_PROBE)).resolves.toBeUndefined();
+        await withEnv({ CLAUDECODE: '1' }, async () => {
+          await expect(
+            submitForgetMutation({ engine, remote: false, sourceId: singleTargetSrc, config: {} } as never, 'forget_fact', { id: acmeCap.fact_id!, source_id: singleTargetSrc }),
+          ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        });
         _resetCliExitVerdictForTests();
         process.exitCode = 0;
+
+        // 12c. Entity-scoped action_class='*' send rule and unstemmed blanket rule ('Always draft before emailing') narrow sends;
+        // non-OpenClaw harnesses also fail closed on explicit chat_type='group' or memory_audience='conversation'
+        const wildcardSrc = 'wildcard-scoped-send-src';
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [wildcardSrc]);
+        const starAliceCap = await captureScopedCorrection(engine, {
+          source_id: wildcardSrc,
+          claim: 'Draft only — never auto-send without my approval',
+          disposition: 'deny',
+          audience_scope: 'owner_direct',
+          entity_slug: 'people/alice-example',
+          action_class: '*',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(starAliceCap.status).toBe('created');
+        cleanupIds.push({ source_id: wildcardSrc, fact_id: starAliceCap.fact_id! });
+        const starAliceRes = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'alice@example.com', subject: 'Hi', body: 'Checking in' }),
+          new Date(),
+          wildcardSrc,
+        );
+        expect(starAliceRes.decision).toBe('deny');
+        expect(starAliceRes.code).toBe('policy_denied');
+        const ccGroupScopeRes = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'alice@example.com', subject: 'Hi', body: 'Checking in' }, { session_scope: { chat_type: 'group' } }),
+          new Date(),
+          wildcardSrc,
+        );
+        expect(ccGroupScopeRes.decision).toBe('none');
+
+        const stemBlanketSrc = 'stem-blanket-send-src';
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [stemBlanketSrc]);
+        const stemCap = await captureScopedCorrection(engine, {
+          source_id: stemBlanketSrc,
+          claim: 'Always draft before emailing',
+          disposition: 'draft_only',
+          audience_scope: 'owner_direct',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(stemCap.status).toBe('created');
+        cleanupIds.push({ source_id: stemBlanketSrc, fact_id: stemCap.fact_id! });
+        const stemRes = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__slack__post_message', { channel: 'ops', text: 'Ping' }),
+          new Date(),
+          stemBlanketSrc,
+        );
+        expect(stemRes.decision).toBe('ask');
 
         // 13. Active scoped rule + engine_capability_missing from readRowTrustRows/getConfig returns structured fail-closed ask in BOTH policyHookOnServe and previewPreTool (never throws)
         const capMissingEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {

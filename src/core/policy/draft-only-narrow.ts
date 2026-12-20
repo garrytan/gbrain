@@ -147,6 +147,36 @@ export function matchesSingleTargetSendRule(text: string, item: ActiveScopedRule
   return textStems.has(target);
 }
 
+function stemSendToken(t: string): string {
+  if (t.length > 5 && t.endsWith('ing')) return t.slice(0, -3);
+  if (t.length > 4 && t.endsWith('ed')) return t.slice(0, -2);
+  if (t.length > 3 && t.endsWith('s') && !t.endsWith('ss')) return t.slice(0, -1);
+  return t;
+}
+
+function tokenIsGenericSend(t: string): boolean {
+  const s = stemSendToken(t);
+  return (
+    GENERIC_SEND_TERMS.has(t) ||
+    GENERIC_SEND_TERMS.has(s) ||
+    GENERIC_SEND_TERMS.has(`${s}e`) ||
+    SHADOW_STOPWORDS.has(t) ||
+    SHADOW_STOPWORDS.has(s)
+  );
+}
+
+function hasExplicitSendSignalInClaim(claim: string): boolean {
+  const rawTokens = claim
+    .toLowerCase()
+    .replace(/['\u2019]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+  return rawTokens.some((t) => {
+    const s = stemSendToken(t);
+    return EXPLICIT_SEND_SIGNAL_TERMS.has(t) || EXPLICIT_SEND_SIGNAL_TERMS.has(s) || EXPLICIT_SEND_SIGNAL_TERMS.has(`${s}e`);
+  });
+}
+
 export function isBlanketSendRule(item: ActiveScopedRuleItem): boolean {
   if ((item.action_class !== 'send' && item.action_class !== '*') || item.entity_slug || item.project_id) return false;
   const rawTokens = item.claim
@@ -155,8 +185,8 @@ export function isBlanketSendRule(item: ActiveScopedRuleItem): boolean {
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 3);
   if (rawTokens.length === 0) return false;
-  if (item.action_class === '*' && !rawTokens.some((t) => EXPLICIT_SEND_SIGNAL_TERMS.has(t))) return false;
-  const specificTokens = rawTokens.filter((t) => !GENERIC_SEND_TERMS.has(t) && !SHADOW_STOPWORDS.has(t));
+  if (item.action_class === '*' && !hasExplicitSendSignalInClaim(item.claim)) return false;
+  const specificTokens = rawTokens.filter((t) => !tokenIsGenericSend(t));
   return specificTokens.length === 0;
 }
 
@@ -232,6 +262,14 @@ export function resolveHookOwnerRoom(req: PolicyHookRequest): ReturnType<typeof 
       ...(sc.room_key?.trim() ? { room_key: sc.room_key.trim() } : {}),
     };
   }
+  if (sc) {
+    if (sc.agent_conflict === true || sc.plugin_agent_excluded === true || sc.state_usable === false) return null;
+    if (sc.trigger !== undefined && sc.trigger.trim().toLowerCase() !== 'user') return null;
+    if (sc.memory_audience !== undefined && sc.memory_audience.trim().toLowerCase() !== 'owner-private') return null;
+    if (sc.input_provenance !== undefined && sc.input_provenance.trim().toLowerCase() !== 'external_user') return null;
+    if (sc.chat_type !== undefined && !DIRECT_CHAT_TYPES.has(sc.chat_type.trim().toLowerCase())) return null;
+    if (sc.lineage_keys && sc.lineage_keys.length > 0) return null;
+  }
   const sessionCtx = deriveShadowSessionContext({
     remote: false,
     sessionKey: sc?.session_key ?? undefined,
@@ -258,7 +296,7 @@ function pickStrictestMatchingRule(
     const hasVerifiedScope = Boolean(item.entity_slug) || Boolean(item.project_id);
     if (
       isBlanketSendRule(item) ||
-      (hasVerifiedScope && item.action_class === 'send') ||
+      (hasVerifiedScope && (item.action_class === 'send' || (item.action_class === '*' && hasExplicitSendSignalInClaim(item.claim)))) ||
       matchesSingleTargetSendRule(sendContext, item) ||
       matchRuleRelevanceForShadow(sendContext, item)
     ) {

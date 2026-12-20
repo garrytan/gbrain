@@ -33,6 +33,8 @@ import { credentialReadSources } from '../core/grants/shared-exposure.ts';
 import { accessAllowedSql, folderRulesAllowedSql, isPrivacyPrivatePage, schemaVersionNow, withCallerAccess } from '../core/search/private-visibility.ts';
 import { ownerOnlyForm, ownerOnlyPageSql } from '../core/access/owner-only.ts';
 import { membersReadLineageOn, setMembersReadLineage } from '../core/access/lineage.ts';
+import { confirmRequiredError, terminalAuthorityProblem, type TerminalProbe } from '../core/policy/authority.ts';
+import { readEnforcement } from '../core/policy/enforcement.ts';
 import { setMemberLabelledOnly } from '../core/access/labelled-only.ts';
 import { folderAccessFor } from '../core/access/caller.ts';
 import { identityFor, MEMBER_PAGE_PREFIX, normalizePrincipal, normalizeReaders } from '../core/access/principals.ts';
@@ -563,11 +565,27 @@ async function groupCmd(engine: BrainEngine, sub: string | undefined, args: stri
   }
 }
 
-export async function runAccess(engine: BrainEngine, args: string[]): Promise<void> {
+export async function assertAccessTenancyWritable(engine: BrainEngine, args: string[], probe?: TerminalProbe): Promise<void> {
+  const [cmd, ...rest] = args;
+  const mutatesTenancy =
+    (cmd === 'member' && (rest[0] === 'add' || rest[0] === 'enable')) ||
+    (cmd === 'owner' && rest[0] === 'set') ||
+    (cmd === 'serves' && positionals(rest).length > 0) ||
+    cmd === 'team';
+  if (!mutatesTenancy) return;
+  if ((await readEnforcement(engine)).mode !== 'enforced') return;
+  const problem = terminalAuthorityProblem(probe);
+  if (problem) {
+    throw confirmRequiredError(['gbrain', 'access', ...args], problem, 'Changing brain membership or tenancy while policy.enforcement is enforced requires the owner in their own terminal.');
+  }
+}
+
+export async function runAccess(engine: BrainEngine, args: string[], probe?: TerminalProbe): Promise<void> {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) { console.log(ACCESS_USAGE); return; }
   const json = args.includes('--json');
   const [cmd, ...rest] = args;
   try {
+    await assertAccessTenancyWritable(engine, args, probe);
     if (cmd !== 'check' && rest.some(a => a === '--as' || a.startsWith('--as='))) {
       throw usageError(`--as is not an option of gbrain access ${cmd}.`, 'gbrain access check --token <name> --as a,b evaluates an audience; operations take --as <member> to preview a member view.');
     }

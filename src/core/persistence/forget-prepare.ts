@@ -133,7 +133,7 @@ export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId
  */
 export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null, requireEligible = remote || excludePrivate, storedAuthority?: WriteAuthority) {
   if ((ownPage || excludePrivate) && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const run = () => engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts
+  const run = () => engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null; context: string | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier,context FROM facts
     WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND ${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages member_page
       WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text]
         AND ${privatePagesFilterForCaller('member_page')}

@@ -33,6 +33,9 @@ import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
+import { parseRuleContext } from '../facts/rule-resolution-pure.ts';
+import { confirmRequiredError, terminalAuthorityProblem } from '../policy/authority.ts';
+import { readEnforcement } from '../policy/enforcement.ts';
 import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -612,6 +615,14 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   assertStorageSourceWriter(ctx, sourceId, source.role, {});
   const fact = await readForgetTarget(ctx.engine, id, sourceId, worldOnly, targetHidden, false, ownPage, remote);
   if (!fact) throw missing();
+  if (!remote) {
+    if (parseRuleContext(fact.context) !== null && (await readEnforcement(ctx.engine)).mode === 'enforced') {
+      const problem = terminalAuthorityProblem();
+      if (problem) {
+        throw confirmRequiredError(['gbrain', 'forget', String(id)], problem, 'Forgetting a scoped correction while policy.enforcement is enforced requires the owner in their own terminal.');
+      }
+    }
+  }
   if (remote && supersessionGuarded('agent_written', fact.trust_tier)) {
     // guardRemoteForget reads shared facts only: a more trusted private fact the owner reaches asks the owner the same way.
     throw ownerReach ? await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: storedTrustTier(fact.trust_tier), writerTier: 'agent_written' }) : remoteForgetRaced(id);

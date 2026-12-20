@@ -799,7 +799,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         console.error('Usage: gbrain config unset --pattern <prefix>');
         process.exit(1);
       }
-      const keys = (await engine.listConfigKeys(prefix)).filter(k => !k.startsWith('_internal.'));
+      const keys = (await engine.listConfigKeys(prefix)).filter(k => !k.startsWith('_internal.') && k !== 'facts.scoped_withdrawn_ids');
       // Dual-plane keys matching the prefix must ALSO leave the file mirror
       // (codex re-review, this wave): a DB-only pattern delete would report
       // success while the engine-free Stop hook keeps reading the mirror's
