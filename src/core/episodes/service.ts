@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { configDir, configPath } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { episodeOwner, episodeTransaction, episodeWriter, type EpisodeEnrollment, type EpisodeState, type EpisodeStore } from '../engine-sql/episodes.ts';
+import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { boundedFile, type Fixture } from './portable.ts';
 import type { EpisodeEvent, EpisodeObservation, EpisodePolicy, EpisodeQuery, EpisodeRead, EpisodeScope } from './types.ts';
 import { digest, failure, parsePolicy, requireValid, sanitizeEvent, scopeOf, token } from './validate.ts';
@@ -318,64 +319,95 @@ export async function reconcilePersonalDefaultPolicyRetention(
   retentionDays: number,
   retainedEvents: number,
 ): Promise<boolean> {
+  requireValid(/^[a-z0-9][a-z0-9-]{0,31}$/.test(scope.source_id) && token(scope.project));
   await requireOwner(engine);
-  return episodeWriter(engine, async (store) => {
-    const e = await store.enrollment(scope.source_id, 'write');
-    if (
-      !e
-      || e.mode !== 'enabled'
-      || e.project !== scope.project
-      || e.state.personal_default !== true
-      || e.state.readers.length > 0
-    ) {
-      return false;
-    }
-    const prevRetention = e.state.retention;
-    const prevRetained = e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
-    const filePath = policyPath(e.epoch);
-    const rawText = await boundedFile(filePath);
-    const rawObj = JSON.parse(rawText) as Record<string, unknown>;
-    const { cursorKey, ...policyFields } = rawObj;
-    const nextPolicy = parsePolicy({
-      ...policyFields,
-      retention_days: retentionDays,
-      retained_events: retainedEvents,
-    });
-    const nextHash = digest(JSON.stringify(nextPolicy));
-    if (prevRetention === retentionDays && prevRetained === retainedEvents && e.policy_hash === nextHash) {
-      return false;
-    }
-    const nextText = JSON.stringify({ ...nextPolicy, ...(cursorKey !== undefined ? { cursorKey } : {}) });
-    const tmpPath = `${filePath}.tmp.${randomUUID()}`;
-    await writeFile(tmpPath, nextText, { flag: 'wx', mode: 0o600 });
-    try {
-      await rename(tmpPath, filePath);
-    } catch (err) {
-      await unlink(tmpPath).catch(() => undefined);
-      throw err;
-    }
-    try {
-      e.state.retention = retentionDays;
-      e.state.retained_events = retainedEvents;
-      if (retentionDays < prevRetention) {
-        await store.clampRetention(e, retentionDays);
-        for (let i = 0; i < 1000; i++) {
-          if (await store.prune(e) < 500) break;
+  const lockPath = join(localPolicyDir(), `reconcile-${scope.source_id}--${scope.project}.lock`);
+  const lock = await acquireNativeLock(lockPath, { timeoutMs: 5000 });
+  if (!lock) throw failure('episodes_busy');
+  let pendingSwap: { tmpPath: string; filePath: string } | null = null;
+  try {
+    const changed = await episodeWriter(engine, async (store) => {
+      const e = await store.enrollment(scope.source_id, 'write');
+      if (
+        !e
+        || e.mode !== 'enabled'
+        || e.project !== scope.project
+        || e.state.personal_default !== true
+        || e.state.readers.length > 0
+      ) {
+        return false;
+      }
+      const prevRetention = e.state.retention;
+      const prevRetained = e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
+      const filePath = policyPath(e.epoch);
+      const rawText = await boundedFile(filePath);
+      const rawObj = JSON.parse(rawText) as Record<string, unknown>;
+      const { cursorKey, ...policyFields } = rawObj;
+      const currentPolicy = parsePolicy(policyFields);
+      const currentFileHash = digest(JSON.stringify(currentPolicy));
+      const committedPolicy = parsePolicy({
+        ...policyFields,
+        retention_days: prevRetention,
+        retained_events: prevRetained,
+      });
+      const committedFileHash = digest(JSON.stringify(committedPolicy));
+      const nextPolicy = parsePolicy({
+        ...policyFields,
+        retention_days: retentionDays,
+        retained_events: retainedEvents,
+      });
+      const nextHash = digest(JSON.stringify(nextPolicy));
+      const dbNeedsUpdate = prevRetention !== retentionDays || prevRetained !== retainedEvents || e.policy_hash !== nextHash;
+      if (!dbNeedsUpdate && e.policy_hash === currentFileHash) {
+        return false;
+      }
+      // Fail closed on tampered/foreign policy files: allow rewriting <epoch>.json
+      // only when it matches the committed policy_hash (normal update) OR when
+      // patching only retention_days/retained_events to the DB's committed values
+      // reproduces e.policy_hash (crash recovery between DB COMMIT and rename,
+      // including when retention config changed again before recovery ran).
+      if (currentFileHash !== e.policy_hash && committedFileHash !== e.policy_hash) {
+        throw failure('episodes_generation_changed');
+      }
+      const nextText = JSON.stringify({ ...nextPolicy, ...(cursorKey !== undefined ? { cursorKey } : {}) });
+      const tmpPath = `${filePath}.tmp.${randomUUID()}`;
+      const fh = await open(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+      try {
+        await fh.writeFile(nextText);
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
+      pendingSwap = { tmpPath, filePath };
+      if (dbNeedsUpdate) {
+        e.state.retention = retentionDays;
+        e.state.retained_events = retainedEvents;
+        if (retentionDays < prevRetention) {
+          await store.clampRetention(e, retentionDays);
+          for (let i = 0; i < 1000; i++) {
+            if (await store.prune(e) < 500) break;
+          }
         }
+        if (retainedEvents < prevRetained) {
+          await store.trimToRetainedLimit(e, retainedEvents);
+        }
+        await store.save(e, { policyHash: nextHash });
       }
-      if (retainedEvents < prevRetained) {
-        await store.trimToRetainedLimit(e, retainedEvents);
-      }
-      await store.save(e, { policyHash: nextHash });
       return true;
-    } catch (err) {
-      const restoreTmp = `${filePath}.restore.${randomUUID()}`;
-      await writeFile(restoreTmp, rawText, { flag: 'wx', mode: 0o600 })
-        .then(() => rename(restoreTmp, filePath))
-        .catch(() => unlink(restoreTmp).catch(() => undefined));
-      throw err;
+    });
+    if (changed && pendingSwap !== null) {
+      const swap: { tmpPath: string; filePath: string } = pendingSwap;
+      await rename(swap.tmpPath, swap.filePath);
+      pendingSwap = null;
     }
-  });
+    return changed;
+  } finally {
+    if (pendingSwap !== null) {
+      const orphan: { tmpPath: string; filePath: string } = pendingSwap;
+      await unlink(orphan.tmpPath).catch(() => undefined);
+    }
+    await lock.release();
+  }
 }
 
 export async function stopEpisodes(engine: BrainEngine, scope: Selection, mode: 'disabled' | 'revoked') {

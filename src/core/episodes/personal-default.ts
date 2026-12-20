@@ -58,7 +58,7 @@ import {
   stopEpisodes,
 } from './service.ts';
 import type { EpisodeEvent, EpisodeInput, EpisodePolicy, EpisodeQuery } from './types.ts';
-import { defaultTerms, failure, sanitizeEvent, scopeOf, token } from './validate.ts';
+import { defaultTerms, digest, failure, parsePolicy, sanitizeEvent, scopeOf, token } from './validate.ts';
 
 export const PERSONAL_EPISODES_ENABLED_KEY = 'episodes.personal_default.enabled';
 export const PERSONAL_EPISODES_SOURCE_KEY = 'episodes.personal_default.source';
@@ -482,6 +482,33 @@ export async function activePersonalDefaultEnrollmentWatermark(
  * Read-only check used by `episodesDue` so maintenance knows when an eligible
  * personal host brain still needs its initial private-by-default enrollment.
  */
+/**
+ * True strictly when the local policy file exists, parses cleanly, lags behind
+ * `existing.policy_hash`, AND patching only its retention fields to the DB's
+ * committed retention values reproduces `existing.policy_hash` (a post-COMMIT /
+ * pre-rename crash). Tampered, corrupt, or missing policy files return false so
+ * maintenance does not spin on unrecoverable files and read paths degrade cleanly.
+ */
+async function personalDefaultPolicyNeedsHeal(existing: {
+  epoch: string;
+  policy_hash: string;
+  state: { retention: number; retained_events?: number };
+}): Promise<boolean> {
+  try {
+    const currentPolicy = await localPolicy(existing.epoch);
+    const currentHash = digest(JSON.stringify(currentPolicy));
+    if (currentHash === existing.policy_hash) return false;
+    const committedPolicy = parsePolicy({
+      ...currentPolicy,
+      retention_days: existing.state.retention,
+      retained_events: existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS,
+    });
+    return digest(JSON.stringify(committedPolicy)) === existing.policy_hash;
+  } catch { // silent-read-ok: missing/corrupt policy file is not healable by retention reconcile
+    return false;
+  }
+}
+
 export async function needsPersonalDefaultEpisodesEnrollment(
   engine: BrainEngine,
   opts: PersonalEpisodesEligibilityOpts = {},
@@ -494,24 +521,28 @@ export async function needsPersonalDefaultEpisodesEnrollment(
     await requireOwner(engine);
     const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
     if (!existingSource || isUnsafeExistingSource(existingSource, scopeCfg.source_id)) return false;
-    const needsWork = await episodeTransaction(engine, async (store) => {
-      const existing = await store.enrollment(scopeCfg.source_id);
-      if (existing) {
-        return (
-          existing.mode === 'enabled'
-          && existing.project === scopeCfg.project
-          && existing.state.personal_default === true
-          && existing.state.readers.length === 0
-          && (
-            existing.state.retention !== scopeCfg.retention_days
-            || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
-          )
-        );
-      }
-      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return true;
-      return !(await store.sourceHasAnyPages(scopeCfg.source_id));
+    const { existing, needsEnroll } = await episodeTransaction(engine, async (store) => {
+      const row = await store.enrollment(scopeCfg.source_id);
+      if (row) return { existing: row, needsEnroll: false };
+      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return { existing: undefined, needsEnroll: true };
+      return { existing: undefined, needsEnroll: !(await store.sourceHasAnyPages(scopeCfg.source_id)) };
     });
-    return needsWork;
+    if (!existing) return needsEnroll;
+    if (
+      existing.mode !== 'enabled'
+      || existing.project !== scopeCfg.project
+      || existing.state.personal_default !== true
+      || existing.state.readers.length > 0
+    ) {
+      return false;
+    }
+    if (
+      existing.state.retention !== scopeCfg.retention_days
+      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
+    ) {
+      return true;
+    }
+    return await personalDefaultPolicyNeedsHeal(existing);
   } catch { // silent-read-ok: fail closed to false when enrollment state or owner status cannot be read
     return false;
   }
@@ -583,10 +614,10 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
         eligibility,
       };
     }
-    if (
+    const retentionDrift =
       existing.state.retention !== scopeCfg.retention_days
-      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
-    ) {
+      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events;
+    if (retentionDrift || await personalDefaultPolicyNeedsHeal(existing)) {
       await reconcilePersonalDefaultPolicyRetention(
         engine,
         { source_id: existing.source_id, project: existing.project },

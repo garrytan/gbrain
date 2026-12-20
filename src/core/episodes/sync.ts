@@ -236,7 +236,38 @@ export async function syncEpisodes(
   eligibilityOpts: PersonalEpisodesEligibilityOpts = { remote: false },
 ) {
   await requireOwner(engine);
-  let { e: start, p } = await loadEnrolledPolicy(engine, sourceId, project);
+  let start: EpisodeEnrollment;
+  let p: EpisodePolicy;
+  try {
+    ({ e: start, p } = await loadEnrolledPolicy(engine, sourceId, project));
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== 'episodes_generation_changed') throw err;
+    const cur = await episodeTransaction(engine, async store => store.enrollment(sourceId));
+    if (
+      !cur
+      || cur.mode !== 'enabled'
+      || cur.project !== project
+      || cur.state.personal_default !== true
+      || cur.state.readers.length > 0
+    ) {
+      throw err;
+    }
+    const eligibility = await resolvePersonalEpisodesEligibility(engine, eligibilityOpts);
+    if (!eligibility.eligible) {
+      const confirmTruncate = eligibility.source === 'explicit_off' || eligibility.source === 'shared';
+      await pruneIneligiblePersonalDefault(engine, sourceId, project, cur.epoch, confirmTruncate).catch(() => undefined);
+      throw failure('episodes_disabled');
+    }
+    const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
+    if (!scopeCfg || scopeCfg.source_id !== sourceId || scopeCfg.project !== project) throw err;
+    await reconcilePersonalDefaultPolicyRetention(
+      engine,
+      { source_id: sourceId, project },
+      scopeCfg.retention_days,
+      scopeCfg.retained_events,
+    );
+    ({ e: start, p } = await loadEnrolledPolicy(engine, sourceId, project));
+  }
   if (start.state.personal_default === true) {
     const eligibility = await resolvePersonalEpisodesEligibility(engine, eligibilityOpts);
     if (!eligibility.eligible) {
