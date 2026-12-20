@@ -23,6 +23,7 @@ import postgres from '#postgres';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 
@@ -193,6 +194,7 @@ for (const kind of testBackends()) {
 
     beforeAll(async () => {
       if (kind === 'postgres') {
+        assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
         pgTemplate = await persistencePostgresTemplate(process.env.DATABASE_URL!, 4);
       } else {
         matrixPglite = new PGLiteEngine();
