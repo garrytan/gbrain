@@ -59,10 +59,11 @@ class IdempotencyStore {
     for (const [k, v] of this.entries) {
       if (v.expiresAt <= nowMs) this.entries.delete(k);
     }
-    while (this.entries.size >= MAX_IDEMPOTENCY_ENTRIES) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.entries.delete(oldest);
+    if (this.entries.size >= MAX_IDEMPOTENCY_ENTRIES) {
+      for (const [k, v] of this.entries) {
+        if (this.entries.size < MAX_IDEMPOTENCY_ENTRIES) break;
+        if (v.state !== 'inflight') this.entries.delete(k);
+      }
     }
   }
 
@@ -115,13 +116,29 @@ function sendProblem(res: Response, problem: ProblemDetails): void {
   res.status(problem.status).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(problem));
 }
 
+const PROTOCOL_SAFE_KEYS = new Set([
+  'api_version',
+  'contract_schema_version',
+  'csrf_token',
+  'completion_ticket',
+  'state',
+  'authorization_url',
+  'expires_at',
+  'checked_at',
+  'connected_at',
+  'last_refresh_ok_at',
+  'last_used_at',
+  'last_verified_at',
+  'fingerprint_last4',
+]);
+
 function redactJsonValue(value: unknown, secrets: readonly string[]): unknown {
   if (typeof value === 'string') return redactCredentialText(value, secrets);
   if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, secrets));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactJsonValue(v, secrets);
+      out[k] = PROTOCOL_SAFE_KEYS.has(k) ? v : redactJsonValue(v, secrets);
     }
     return out;
   }
@@ -136,13 +153,14 @@ function sendJsonSafe(
   secrets: readonly string[],
 ): string {
   setSecurityHeaders(res, correlationId);
-  const scrubbedObj = secrets.length > 0 ? redactJsonValue(payload, secrets) : payload;
+  const filteredNeedles = secrets.filter((s) => s.length >= 8);
+  const scrubbedObj = redactJsonValue(payload, filteredNeedles);
   const serialized = JSON.stringify(scrubbedObj);
   res.status(status).type('application/json; charset=utf-8').send(serialized);
   return serialized;
 }
 
-function parseMediaType(header: string | string[] | undefined): string | null {
+function parseConnectionsMediaType(header: string | string[] | undefined): string | null {
   if (header === undefined) return null;
   if (Array.isArray(header)) return '';
   return header.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -223,7 +241,7 @@ async function readBoundedJsonBody(
   correlationId: string,
   opts: { allowEmpty?: boolean } = {},
 ): Promise<{ ok: true; body: Record<string, unknown>; rawBytes: Buffer } | { ok: false; problem: ProblemDetails }> {
-  const mediaType = parseMediaType(req.headers['content-type']);
+  const mediaType = parseConnectionsMediaType(req.headers['content-type']);
   const contentLength = Number.parseInt(String(req.headers['content-length'] ?? '0'), 10);
   if (mediaType !== null && mediaType !== 'application/json') {
     if (!(opts.allowEmpty && contentLength === 0 && mediaType === '')) {
@@ -375,6 +393,7 @@ export function mountAdminConnections(
     createHmac('sha256', csrfSecret).update(sessionId).digest('hex');
   const log = depsOverride.log ?? ((line: string) => { console.error(line); });
   const connectionsLimit: RequestHandler = adminLimits.connections;
+  const oauthCallbackLimit: RequestHandler = adminLimits.oauthCallback;
 
   const guardMutation = (req: Request, res: Response, next: NextFunction): void => {
     const correlationId = randomUUID();
@@ -544,7 +563,7 @@ export function mountAdminConnections(
   // Cookie-less two-step OAuth callback: validates 10-min HMAC state and issues
   // a 60-second single-use completion_ticket without reading/setting admin cookies
   // or mutating the vault.
-  app.get('/oauth/callback/:provider', (req: Request, res: Response) => {
+  app.get('/oauth/callback/:provider', oauthCallbackLimit, (req: Request, res: Response) => {
     const correlationId = randomUUID();
     const rawProvider = Array.isArray(req.params.provider) ? req.params.provider[0] ?? '' : String(req.params.provider ?? '');
     const state = typeof req.query.state === 'string' ? req.query.state : undefined;

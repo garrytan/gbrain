@@ -661,6 +661,90 @@
     {
       "handlers": [
         "requireAdmin",
+        "connectionsLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/capabilities",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/connections",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/secret",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/oauth/start",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/oauth/complete",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/test",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/revoke",
+      "when": []
+    },
+    {
+      "handlers": [
+        "oauthCallbackLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/oauth/callback/:provider",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
         "express.json()",
         "<inline>"
       ],

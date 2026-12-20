@@ -1141,4 +1141,124 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
       await h.close();
     }
   });
+
+  test('handles constructor provider slug safely, rejects browser_session for token providers, preserves api_version on short secrets, and rate-limits oauth callback', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      // Valid slug "constructor" must never throw prototype TypeError
+      const ctorSave = await fetch(`${h.baseUrl}/admin/api/v1/connections/constructor:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: 'v1', save_mode: 'save_unverified' }),
+      });
+      expect(ctorSave.status).toBe(200);
+      const savedBody = await ctorSave.json() as { api_version: string };
+      expect(savedBody.api_version).toBe('v1');
+
+      const ctorRevoke = await fetch(`${h.baseUrl}/admin/api/v1/connections/constructor:default/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(ctorRevoke.status).toBe(200);
+
+      // Token-only provider slack rejects browser_session
+      const badKind = await fetch(`${h.baseUrl}/admin/api/v1/connections/slack:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: joinDash('xoxb', 'bad', 'kind', '0001'), kind: 'browser_session', save_mode: 'save_unverified' }),
+      });
+      expect(badKind.status).toBe(400);
+      expect((await badKind.json() as { code: string }).code).toBe('INVALID_REQUEST');
+
+      // OAuth callback endpoint is IP-rate-limited (max 30/min)
+      let lastCb: Response | null = null;
+      for (let i = 0; i < 31; i++) {
+        lastCb = await fetch(`${h.baseUrl}/oauth/callback/google?state=bad&code=x`);
+      }
+      expect(lastCb!.status).toBe(429);
+      expect((await lastCb!.json() as { code: string }).code).toBe('RATE_LIMITED');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('vault testConnection uses pre-probe CAS generation and revoke deletes locally before provider revocation', async () => {
+    let revokeCalls = 0;
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((r) => { releaseProbe = r; });
+    const h = await startConnectionsHarness({
+      probeConnection: async () => {
+        await probeGate;
+        return { ok: true };
+      },
+      fetchImpl: async (url) => {
+        if (url.includes('oauth2.googleapis.com/revoke')) {
+          revokeCalls++;
+          return new Response('', { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    try {
+      // Save gen 1 unverified vault entry
+      await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: joinDash('exa', 'gen1', 'secret', '0001'), save_mode: 'save_unverified' }),
+      });
+
+      // Start /test on gen 1, then rotate to gen 2 save_unverified while probe is in flight
+      const testPromise = fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/test`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const rotRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: joinDash('exa', 'gen2', 'unverified', '0002'), save_mode: 'save_unverified' }),
+      });
+      expect(rotRes.status).toBe(200);
+      releaseProbe();
+      expect((await testPromise).status).toBe(200);
+
+      // Gen 2 entry must remain unverified (CAS conflict ignored stale probe stamp)
+      const afterEntry = await h.vault.get('exa:default');
+      expect(afterEntry?.meta.grant_generation).toBe(2);
+      expect(afterEntry?.meta.verification_status).toBe('unverified');
+
+      // Seed Google grant and verify stale CAS revoke returns 409 WITHOUT calling Google revoke endpoint
+      await h.vault.commitGrant({
+        expectedGeneration: null,
+        entry: {
+          id: 'google:alice@example.com',
+          provider: 'google',
+          kind: 'oauth2',
+          client_ref: 'byo',
+          secret: { access_token: ['ya29', 'locfirst-a'].join('.'), refresh_token: ['1//', 'locfirst-r'].join('') },
+          meta: { account: 'alice@example.com', scopes: ['openid', 'email'], connected_at: '2026-12-19T00:00:00.000Z' },
+        },
+      });
+      const casFail = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected_generation: 99 }),
+      });
+      expect(casFail.status).toBe(409);
+      expect(revokeCalls).toBe(0);
+
+      // Exact CAS deletes locally then revokes at Google once
+      const casOk = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected_generation: 1 }),
+      });
+      expect(casOk.status).toBe(200);
+      expect(revokeCalls).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
 });

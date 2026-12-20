@@ -386,6 +386,16 @@ export class ConnectionsService {
         }),
       );
     }
+    if (requestedKind === 'browser_session' && isTokenProviderName(parsed.provider)) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({
+          code: 'INVALID_REQUEST',
+          detail: `Provider "${parsed.provider}" requires an API token ("api_key" or "bearer"), not "browser_session".`,
+          correlationId,
+          secrets: secretsOut,
+        }),
+      );
+    }
     const kind: ConnectionKind = requestedKind;
 
     // Inspect prior credential so we can retain it on probe failure, check CAS early, and redact it from any error.
@@ -1109,28 +1119,27 @@ export class ConnectionsService {
       );
     }
 
-    const latest = (await this.vault.get(parsed.credentialId)) ?? entry;
-    if (!shadow.shadowed && isGrantVault(this.vault)) {
-      const gen = grantGeneration(latest);
-      if (gen !== null) {
-        await this.vault
-          .casUpdateTokens(parsed.credentialId, gen, {
-            secret: {},
-            meta: { verification_status: 'verified', last_verified_at: nowIso },
-          })
-          .catch(() => { /* best-effort verification timestamp update */ });
-      }
+    const probedVaultOAuth = !this.probeConnectionHook && entry.provider === GOOGLE_PROVIDER && entry.kind === 'oauth2';
+    const effectiveShadow = probedVaultOAuth ? { shadowed: false, envVarName: null, secretValue: null } : shadow;
+    const preProbeGen = grantGeneration(entry);
+    if (!effectiveShadow.shadowed && isGrantVault(this.vault) && preProbeGen !== null) {
+      await this.vault
+        .casUpdateTokens(parsed.credentialId, preProbeGen, {
+          secret: {},
+          meta: { verification_status: 'verified', last_verified_at: nowIso },
+        })
+        .catch(() => { /* best-effort verification timestamp update; ignores CAS conflict if rotated during probe */ });
     }
-    const refreshed = (await this.vault.get(parsed.credentialId)) ?? latest;
-    const record = buildVaultConnectionRecord(refreshed, shadow, nowMs);
+    const refreshed = (await this.vault.get(parsed.credentialId)) ?? entry;
+    const record = buildVaultConnectionRecord(refreshed, effectiveShadow, nowMs);
     return {
       api_version: CONNECTIONS_API_VERSION,
       ok: true,
       verified: true,
       checked_at: nowIso,
       source: record.source,
-      env_shadowed: shadow.shadowed,
-      env_var_name: shadow.envVarName,
+      env_shadowed: effectiveShadow.shadowed,
+      env_var_name: effectiveShadow.envVarName,
       connection: record,
     };
   }
@@ -1178,7 +1187,7 @@ export class ConnectionsService {
       supported: false,
       attempted: false,
       outcome: 'not_supported',
-      manual_url: PROVIDER_MANUAL_REVOKE_URLS[parsed.provider] ?? null,
+      manual_url: Object.hasOwn(PROVIDER_MANUAL_REVOKE_URLS, parsed.provider) ? (PROVIDER_MANUAL_REVOKE_URLS[parsed.provider] ?? null) : null,
       note: 'Removed from local credential store only; revoke the credential directly in the provider dashboard if needed.',
     };
 
@@ -1191,23 +1200,52 @@ export class ConnectionsService {
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
     } else {
-      const existing = await this.vault.get(parsed.credentialId);
-      collectVaultEntrySecrets(existing, secretsOut);
-      const currentGen = grantGeneration(existing);
-      if (expectedGen !== undefined && currentGen !== expectedGen) {
+      let removedEntry: CredentialEntry | null = null;
+      try {
+        if (this.vault instanceof FileVaultBackend) {
+          if (body.purge_client === true && parsed.provider === GOOGLE_PROVIDER) {
+            const disc = await this.vault.disconnectAccountWithEntry(parsed.credentialId, parsed.provider, parsed.account, true, expectedGen);
+            fileDeleted = disc.disconnected;
+            removedEntry = disc.removed;
+          } else {
+            const del = await this.vault.deleteCasWithEntry(parsed.credentialId, expectedGen);
+            fileDeleted = del.deleted;
+            removedEntry = del.removed;
+          }
+        } else {
+          const existing = await this.vault.get(parsed.credentialId);
+          collectVaultEntrySecrets(existing, secretsOut);
+          const currentGen = grantGeneration(existing);
+          if (expectedGen !== undefined && currentGen !== expectedGen) {
+            throw new ConnectionProblemError(
+              buildProblemDetails({
+                code: 'GENERATION_CONFLICT',
+                detail: `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}).`,
+                upstream: parsed.provider,
+                correlationId,
+                secrets: secretsOut,
+              }),
+            );
+          }
+          fileDeleted = await this.vault.delete(parsed.credentialId);
+          removedEntry = fileDeleted ? existing : null;
+        }
+      } catch (deleteErr) {
+        this.log(formatSafeConnectionLog('revoke_delete_failed', correlationId, deleteErr, secretsOut, new Date(nowMs).toISOString()));
         throw new ConnectionProblemError(
-          buildProblemDetails({
-            code: 'GENERATION_CONFLICT',
-            detail: `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}).`,
-            upstream: parsed.provider,
+          normalizeConnectionError(deleteErr, {
             correlationId,
+            upstream: parsed.provider,
+            sideEffects: 'none',
             secrets: secretsOut,
           }),
+          deleteErr,
         );
       }
 
-      if (parsed.provider === GOOGLE_PROVIDER && existing?.kind === 'oauth2') {
-        const tokenToRevoke = existing.secret.refresh_token ?? existing.secret.access_token;
+      collectVaultEntrySecrets(removedEntry, secretsOut);
+      if (parsed.provider === GOOGLE_PROVIDER && removedEntry?.kind === 'oauth2') {
+        const tokenToRevoke = removedEntry.secret.refresh_token ?? removedEntry.secret.access_token;
         if (revokeAtProvider && tokenToRevoke) {
           try {
             const res = await this.fetchImpl(GOOGLE_REVOKE_URL, {
@@ -1246,31 +1284,6 @@ export class ConnectionsService {
           };
         }
       }
-
-      try {
-        if (this.vault instanceof FileVaultBackend) {
-          if (body.purge_client === true && parsed.provider === GOOGLE_PROVIDER) {
-            const disc = await this.vault.disconnectAccount(parsed.credentialId, parsed.provider, parsed.account, true, expectedGen);
-            fileDeleted = disc.disconnected;
-          } else {
-            fileDeleted = await this.vault.deleteCas(parsed.credentialId, expectedGen);
-          }
-        } else {
-          fileDeleted = await this.vault.delete(parsed.credentialId);
-        }
-      } catch (deleteErr) {
-        this.log(formatSafeConnectionLog('revoke_delete_failed', correlationId, deleteErr, secretsOut, new Date(nowMs).toISOString()));
-        const sideEffects = (providerRevocation.outcome === 'revoked' || fileDeleted) ? 'partial' as const : 'none' as const;
-        throw new ConnectionProblemError(
-          normalizeConnectionError(deleteErr, {
-            correlationId,
-            upstream: parsed.provider,
-            sideEffects,
-            secrets: secretsOut,
-          }),
-          deleteErr,
-        );
-      }
     }
 
     const retainedCheck = await this.retainedSourcesForProvider(parsed.provider, parsed.credentialId);
@@ -1282,7 +1295,9 @@ export class ConnectionsService {
         ? 'revoked'
         : 'already_absent';
     const warning = envStillActive
-      ? `Local stored credential was removed, but environment variable ${shadow.envVarName} is still set and remains active until unset.`
+      ? (fileDeleted
+          ? `Local stored credential was removed, but environment variable ${shadow.envVarName} is still set and remains active until unset.`
+          : `No local stored credential file existed, but environment variable ${shadow.envVarName} is still set and remains active until unset.`)
       : retainedSources.length > 0
         ? `Configured source(s) still reference this provider: ${retainedSources.join(', ')}.`
         : retainedCheck.degraded

@@ -228,15 +228,18 @@ export function detectEnvShadow(
 ): EnvShadow {
   if (isConnectorStoreProvider(provider)) {
     const names = connectorEnvVarNames(provider);
-    const cookieVal = env[names.cookieEnv]?.trim();
-    if (cookieVal) return { shadowed: true, envVarName: names.cookieEnv, secretValue: cookieVal };
+    if (!isTokenProviderName(provider)) {
+      const cookieVal = env[names.cookieEnv]?.trim();
+      if (cookieVal) return { shadowed: true, envVarName: names.cookieEnv, secretValue: cookieVal };
+    }
     const tokenVal = env[names.tokenEnv]?.trim();
     if (tokenVal) return { shadowed: true, envVarName: names.tokenEnv, secretValue: tokenVal };
     return { shadowed: false, envVarName: null, secretValue: null };
   }
   const upper = provider.toUpperCase().replace(/-/g, '_');
+  const knownVars = Object.hasOwn(VAULT_ENV_VARS, provider) ? (VAULT_ENV_VARS[provider] ?? []) : [];
   const candidates = [
-    ...(VAULT_ENV_VARS[provider] ?? []),
+    ...knownVars,
     `GBRAIN_CRED_${upper}_TOKEN`,
     `GBRAIN_CRED_${upper}_API_KEY`,
   ];
@@ -401,7 +404,7 @@ export function parseOptionalSameOriginReturnUrl(
   }
   const trimmed = raw.trim();
   if (trimmed.startsWith('/')) {
-    if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || /[\r\n]/.test(trimmed)) {
+    if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || /[\x00-\x1f\x7f]/.test(trimmed)) {
       throw new ConnectionProblemError(
         buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must be a safe same-origin path.', correlationId }),
       );
@@ -414,9 +417,9 @@ export function parseOptionalSameOriginReturnUrl(
         buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must be a valid same-origin path.', correlationId }),
       );
     }
-    if (resolved.origin !== issuerUrl.origin) {
+    if (resolved.origin !== issuerUrl.origin || resolved.username || resolved.password) {
       throw new ConnectionProblemError(
-        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must match the server origin.', correlationId }),
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'return_url must match the server origin without credentials.', correlationId }),
       );
     }
     return resolved.toString();
