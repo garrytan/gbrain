@@ -39,6 +39,25 @@ import {
 } from './serve-http-admin-csrf.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
+function optInt(body: Record<string, unknown>, field: string, opts: { min?: number } = {}): number | undefined {
+  const val = body[field];
+  if (val === undefined) return undefined;
+  const min = opts.min ?? 0;
+  if (typeof val !== 'number' || !Number.isInteger(val) || val < min) {
+    throw new ContinuityError('INVALID_REQUEST', `${field} must be an integer >= ${min}.`);
+  }
+  return val;
+}
+
+function optBool(body: Record<string, unknown>, field: string): boolean | undefined {
+  const val = body[field];
+  if (val === undefined) return undefined;
+  if (typeof val !== 'boolean') {
+    throw new ContinuityError('INVALID_REQUEST', `${field} must be a boolean.`);
+  }
+  return val;
+}
+
 function sendAdminProblem(res: Response, problem: ProblemDetails | ContinuityProblemDetails): void {
   setAdminSecurityHeaders(res, problem.correlation_id);
   if (problem.retry_after !== null) {
@@ -201,7 +220,7 @@ export function mountAdminContinuity(
           actor_device_id: typeof b.actor_device_id === 'string' ? b.actor_device_id : null,
           summary: typeof b.summary === 'string' ? b.summary : '',
           patch: (b.patch === undefined ? {} : b.patch) as TaskConstraints,
-          expected_correction_seq: typeof b.expected_correction_seq === 'number' ? b.expected_correction_seq : undefined,
+          expected_correction_seq: optInt(b, 'expected_correction_seq'),
         },
         opts,
       );
@@ -226,10 +245,10 @@ export function mountAdminContinuity(
           op_id: typeof b.op_id === 'string' ? b.op_id : undefined,
           approved_by: typeof b.approved_by === 'string' ? b.approved_by : '',
           approval_signature_ref: typeof b.approval_signature_ref === 'string' ? b.approval_signature_ref : null,
-          ttl_ms: typeof b.ttl_ms === 'number' ? b.ttl_ms : undefined,
-          signed_mail_v1: typeof b.signed_mail_v1 === 'boolean' ? b.signed_mail_v1 : undefined,
-          expected_correction_seq: typeof b.expected_correction_seq === 'number' ? b.expected_correction_seq : undefined,
-          expected_lease_epoch: typeof b.expected_lease_epoch === 'number' ? b.expected_lease_epoch : undefined,
+          ttl_ms: optInt(b, 'ttl_ms', { min: 1 }),
+          signed_mail_v1: optBool(b, 'signed_mail_v1'),
+          expected_correction_seq: optInt(b, 'expected_correction_seq'),
+          expected_lease_epoch: optInt(b, 'expected_lease_epoch'),
         },
         opts,
       );
@@ -253,9 +272,9 @@ export function mountAdminContinuity(
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
           op_id: typeof b.op_id === 'string' ? b.op_id : undefined,
           harness_id: typeof b.harness_id === 'string' ? b.harness_id : '',
-          expected_lease_epoch: typeof b.expected_lease_epoch === 'number' ? b.expected_lease_epoch : undefined,
+          expected_lease_epoch: optInt(b, 'expected_lease_epoch'),
           provider_idempotency_key: typeof b.provider_idempotency_key === 'string' ? b.provider_idempotency_key : null,
-          claim_ttl_ms: typeof b.claim_ttl_ms === 'number' ? b.claim_ttl_ms : undefined,
+          claim_ttl_ms: optInt(b, 'claim_ttl_ms', { min: 1 }),
         },
         opts,
       );
@@ -279,6 +298,9 @@ export function mountAdminContinuity(
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
           op_id: typeof b.op_id === 'string' ? b.op_id : undefined,
           outcome: b.outcome as 'confirmed' | 'failed' | 'uncertain_reconciling',
+          claim_token: typeof b.claim_token === 'string' ? b.claim_token : null,
+          expected_claim_attempt: optInt(b, 'expected_claim_attempt', { min: 1 }),
+          expected_lease_epoch: optInt(b, 'expected_lease_epoch'),
           provider_receipt: (b.provider_receipt && typeof b.provider_receipt === 'object' ? b.provider_receipt : null) as Record<string, unknown> | null,
           provider_idempotency_key: typeof b.provider_idempotency_key === 'string' ? b.provider_idempotency_key : null,
           failure_code: typeof b.failure_code === 'string' ? b.failure_code : null,
@@ -304,7 +326,7 @@ export function mountAdminContinuity(
         ownerCtx(b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
-          expected_correction_seq: typeof b.expected_correction_seq === 'number' ? b.expected_correction_seq : undefined,
+          expected_correction_seq: optInt(b, 'expected_correction_seq'),
         },
         opts,
       );

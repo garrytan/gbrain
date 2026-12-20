@@ -35,15 +35,17 @@ const MARKERS: BlockMarkers = { begin: '# gbrain:turn-rule:begin', end: '# gbrai
 const EVENT = 'pre_llm_call';
 const ALLOWLIST = 'shell-hooks-allowlist.json';
 
-/** Exactly the echo hermesTurnHookCommand writes, for any access: one {context} key holding gbrain's rule text (#8846). */
+/** Exactly the echo hermesTurnHookCommand writes, or the dynamic continuity Turn-1 reader command (#8846, CF-6). */
 function isTurnRuleEcho(command: string): boolean {
+  if (command.includes('gbrain.continuity.turn1.v1') && command.includes('GBrain: before answering this turn, check GBrain first (')) {
+    return true;
+  }
   const m = /^\/bin\/echo '([^']*)'$/.exec(command);
   if (!m) return false;
   let context: unknown;
   try { context = (JSON.parse(m[1]!) as { context?: unknown }).context; } catch { return false; }
   return typeof context === 'string'
-    && (context.startsWith('GBrain: before answering this turn, check GBrain first (')
-      || (context.startsWith('[gbrain continuity:v1 ') && context.includes('\n\nGBrain: before answering this turn, check GBrain first (')))
+    && context.startsWith('GBrain: before answering this turn, check GBrain first (')
     && context.includes(') for the people, companies, projects, meetings and decisions it touches.')
     && command === `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
 }
@@ -61,10 +63,31 @@ export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbr
   return { context: `${continuity}\n\n${base}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
 }
 
-/** Self-contained Hermes pre_llm_call echo command including bounded <= 2 KB Turn-1 continuity block when active. */
+/**
+ * Dynamic Hermes pre_llm_call command (no shell required — Hermes executes via shlex.split):
+ * reads the live Turn-1 continuity snapshot on every turn so task_create / task_correct /
+ * task_complete updates take effect immediately without re-running gbrain setup hermes (CF-6).
+ */
 export function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): string {
-  const { context } = renderHermesTurn1ContinuityPayload(access, gbrainHome, opts);
-  return `/bin/echo '${JSON.stringify({ context }).replace(/'/g, '\\u0027')}'`;
+  const base = renderBrainFirstTurnRule(access, 'hermes');
+  const explicitHome = gbrainHome && gbrainHome.trim() ? gbrainHome.trim() : null;
+  const srcFilter = opts.sourceId ? opts.sourceId : null;
+  const ownFilter = opts.ownerId ? opts.ownerId : null;
+  const script = [
+    'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
+    `const base=${JSON.stringify(base)},explicitHome=${JSON.stringify(explicitHome)},srcFilter=${JSON.stringify(srcFilter)},ownFilter=${JSON.stringify(ownFilter)};`,
+    'const envHome=process.env.GBRAIN_HOME&&process.env.GBRAIN_HOME.trim();',
+    'const home=explicitHome||(envHome?path.join(envHome,".gbrain"):path.join(os.homedir(),".gbrain"));',
+    'const p=path.join(home,"integrations","continuity","turn1-envelope.json");',
+    'let block="";',
+    'try{if(fs.existsSync(p)){const r=JSON.parse(fs.readFileSync(p,"utf8"));',
+    'if(r&&r.schema==="gbrain.continuity.turn1.v1"&&r.envelope&&r.envelope.status==="active"&&typeof r.rendered_block==="string"){',
+    'if((!srcFilter||r.source_id===srcFilter)&&(!ownFilter||r.owner_id===ownFilter)){',
+    'const b=r.rendered_block.trim();if(b&&Buffer.byteLength(b,"utf8")<=2048)block=b;}}}}catch{}',
+    'process.stdout.write(JSON.stringify({context:block?block+"\\n\\n"+base:base})+"\\n");',
+  ].join('');
+  const safeExec = /^[\w./:@=-]+$/.test(process.execPath) ? process.execPath : `'${process.execPath.replace(/'/g, "'\\''")}'`;
+  return `${safeExec} -e '${script.replace(/'/g, '\\u0027')}'`;
 }
 
 export function hermesTurnHookCommand(access: BrainFirstAccess): string {

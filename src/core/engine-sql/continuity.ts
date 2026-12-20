@@ -223,7 +223,7 @@ export function carryForwardApprovedLeaseEpoch(
            updated_at = $4::timestamptz
      WHERE owner_id = $1
        AND task_id = $2
-       AND state = 'approved'
+       AND (state = 'approved' OR (state = 'claiming' AND provider_idempotency_key IS NOT NULL))
        AND (approval_expires_at IS NULL OR approval_expires_at > $4::timestamptz)`,
     [ownerId, taskId, newLeaseEpoch, nowIso],
   );
@@ -351,6 +351,23 @@ export function updateIntentClaiming(
            provider_idempotency_key = COALESCE($7, provider_idempotency_key),
            updated_at = $4::timestamptz
      WHERE owner_id = $1 AND task_id = $2 AND intent_id = $3 AND state = 'approved'
+     RETURNING *`,
+    params,
+  );
+}
+
+export function updateIntentReclaiming(
+  tx: ContinuitySqlExec,
+  params: [string, string, string, string, string, string],
+): Promise<RawIntentRow[]> {
+  return tx.executeRaw<RawIntentRow>(
+    `UPDATE action_intents
+       SET claim_attempt = claim_attempt + 1,
+           claimed_at = $4::timestamptz,
+           claimed_by_harness = $5,
+           claim_lease_expires_at = $6::timestamptz,
+           updated_at = $4::timestamptz
+     WHERE owner_id = $1 AND task_id = $2 AND intent_id = $3 AND state = 'claiming'
      RETURNING *`,
     params,
   );

@@ -31,6 +31,7 @@ import {
   selectTaskIntents,
   updateIntentApproved,
   updateIntentClaiming,
+  updateIntentReclaiming,
   updateIntentConfirmState,
   updateTaskCompleted,
   updateTaskCorrectionState,
@@ -320,12 +321,16 @@ function notifyTurn1Snapshot(
   envelope: ContinuityTurn1EnvelopeV1,
 ): void {
   if (!syncFn) return;
-  syncFn({
-    ownerId: task.owner_id,
-    sourceId: task.source_id,
-    envelope,
-    active: task.status === 'active',
-  });
+  try {
+    syncFn({
+      ownerId: task.owner_id,
+      sourceId: task.source_id,
+      envelope,
+      active: task.status === 'active',
+    });
+  } catch (err) {
+    console.warn(`[continuity] Turn-1 snapshot sync failed after commit (best-effort): ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 export interface CreateTaskInput {
@@ -628,6 +633,9 @@ export async function proposeAction(
   const nowIso = (opts.now ?? (() => new Date()))().toISOString();
 
   let out: { intent: ActionIntent; idempotent_replay: boolean; task: ContinuityTask; envelope?: ContinuityTurn1EnvelopeV1 };
+  if (ctx.unauthorized) {
+    throw new ContinuityError('TASK_NOT_FOUND', `Task "${taskId}" not accessible in caller scope.`, { taskId });
+  }
   try {
     out = await engine.transaction(async (tx) => {
     const task = await loadTaskForUpdate(tx, ownerId, taskId);
@@ -938,12 +946,26 @@ export async function claimActionExecute(
         );
       }
       await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+      const reclaimedRows = await updateIntentReclaiming(tx, [
+        ownerId,
+        taskId,
+        intent.intent_id,
+        nowIso,
+        harnessId,
+        claimLeaseExpiresIso,
+      ]);
+      if (reclaimedRows.length === 0) {
+        throw new ContinuityError('DUPLICATE_SEND_BLOCKED', 'Intent state changed concurrently during reclaim (NC-4).', errCtx);
+      }
+      const reclaimed = mapIntent(reclaimedRows[0]!);
+      const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
+      const envelope = buildContinuityTurn1Envelope(task, corrections, intents);
       return {
-        intent,
-        claim_token: buildClaimHandle(intent.intent_id, intent.claim_attempt),
+        intent: reclaimed,
+        claim_token: buildClaimHandle(reclaimed.intent_id, reclaimed.claim_attempt),
         idempotent_reclaim: true,
         task,
-        envelope: null as ContinuityTurn1EnvelopeV1 | null,
+        envelope,
       };
     }
     if (intent.state === 'invalidated') {
@@ -1016,6 +1038,9 @@ export interface ConfirmActionInput {
   intent_id?: string;
   op_id?: string;
   outcome: 'confirmed' | 'failed' | 'uncertain_reconciling';
+  claim_token?: string | null;
+  expected_claim_attempt?: number;
+  expected_lease_epoch?: number;
   provider_receipt?: Record<string, unknown> | null;
   provider_idempotency_key?: string | null;
   failure_code?: string | null;
@@ -1046,7 +1071,30 @@ export async function confirmAction(
     const errCtx = { taskId, intentId: intent.intent_id, effectSlot: intent.effect_slot };
 
     if (intent.state === 'claiming') {
-      // Valid: claiming -> confirmed | failed | uncertain_reconciling
+      if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
+        throw new ContinuityError(
+          'LEASE_EPOCH_MISMATCH',
+          `Confirmation expected lease_epoch ${input.expected_lease_epoch}, current task lease_epoch is ${task.lease_epoch} (NC-6).`,
+          errCtx,
+        );
+      }
+      if (input.expected_claim_attempt !== undefined && intent.claim_attempt !== input.expected_claim_attempt) {
+        throw new ContinuityError(
+          'LEASE_EPOCH_MISMATCH',
+          `Confirmation expected claim_attempt ${input.expected_claim_attempt}, current claim_attempt is ${intent.claim_attempt} (NC-6).`,
+          errCtx,
+        );
+      }
+      if (typeof input.claim_token === 'string' && input.claim_token.trim()) {
+        const expectedToken = buildClaimHandle(intent.intent_id, intent.claim_attempt);
+        if (input.claim_token.trim() !== expectedToken) {
+          throw new ContinuityError(
+            'LEASE_EPOCH_MISMATCH',
+            `Stale claim_token "${input.claim_token}" does not match active claim_attempt ${intent.claim_attempt} (NC-6).`,
+            errCtx,
+          );
+        }
+      }
     } else if (intent.state === 'uncertain_reconciling') {
       if (input.outcome === 'uncertain_reconciling') {
         throw new ContinuityError(

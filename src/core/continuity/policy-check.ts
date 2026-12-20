@@ -197,17 +197,25 @@ export async function evaluateContinuityPolicyInTx(
     intentId: input.intentId ?? null,
     effectSlot: input.effectSlot ?? null,
   };
+  const queryScope = {
+    audience_scope: 'owner_direct' as const,
+  };
   const ruleRes = await resolveCurrentRules(tx, {
     source_id: input.sourceId,
+    scope: queryScope,
     remote: input.remote,
-    visibility_ceiling: input.remote ? 'world' : 'private',
+    visibility_ceiling: 'private',
     flag_override: true,
   });
 
+  const hardRuleFailures = ruleRes.coverage.failures.filter(
+    (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
+  );
   if (
     ruleRes.revision_digest === 'error' ||
     ruleRes.status === 'opaque_unknown' ||
-    ruleRes.coverage.status !== 'complete'
+    hardRuleFailures.length > 0 ||
+    (ruleRes.coverage.status !== 'complete' && ruleRes.status !== 'uncertain_conflict')
   ) {
     throw new ContinuityError(
       'INTERNAL_ERROR',
@@ -217,9 +225,21 @@ export async function evaluateContinuityPolicyInTx(
   }
 
   if (input.channel && input.intentKind) {
-    for (const rule of ruleRes.active_rules) {
+    const seenRuleIds = new Set<string>();
+    const ownerRules = [
+      ...(ruleRes.active ? [ruleRes.active] : []),
+      ...ruleRes.active_rules,
+      ...ruleRes.conflicting,
+      ...(ruleRes.fallback_parent ? [ruleRes.fallback_parent] : []),
+      ...ruleRes.rejected_lower_authority,
+    ].filter((r) => {
+      if (!r || seenRuleIds.has(r.id)) return false;
+      seenRuleIds.add(r.id);
+      return r.authority.is_owner_authority;
+    });
+    for (const rule of ownerRules) {
       const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
-      if (rule.authority.is_owner_authority && BLOCKING_RULE_DISPOSITIONS.has(disp) && ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)) {
+      if (BLOCKING_RULE_DISPOSITIONS.has(disp) && ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)) {
         throw new ContinuityError(
           'WRONG_AUDIENCE_BLOCKED',
           `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${rule.id}" (${disp}) (CF-5).`,
@@ -236,8 +256,10 @@ export async function evaluateContinuityPolicyInTx(
       {
         surface: 'pre_action_adapter',
         source_id: input.sourceId,
+        audience_scope: 'owner_direct',
         visibility_ceiling: input.remote ? 'world' : 'private',
         remote: input.remote,
+        deadline_at_ms: Date.now() + 5000,
         proposed_action: {
           kind: 'tool_call',
           tool_name: `${input.channel}.${input.intentKind}`,
@@ -248,12 +270,30 @@ export async function evaluateContinuityPolicyInTx(
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },
     );
-    if (preRes.outcome === 'opaque_unknown') {
+    const hardPreFailures = preRes.coverage.failures.filter(
+      (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
+    );
+    if (
+      preRes.outcome === 'opaque_unknown' ||
+      (preRes.outcome === 'degraded_empty' && hardPreFailures.length > 0) ||
+      (preRes.outcome === 'degraded_empty' && preRes.coverage.failures.length === 0) ||
+      hardPreFailures.length > 0
+    ) {
       throw new ContinuityError(
         'INTERNAL_ERROR',
-        `preActionCheckAdapter degraded (outcome=${preRes.outcome}); failing closed (CF-5).`,
+        `preActionCheckAdapter degraded (outcome=${preRes.outcome}, coverage=${preRes.coverage.status}); failing closed (CF-5).`,
         errCtx,
       );
+    }
+    for (const item of preRes.items) {
+      const disp = String((item as { disposition?: string }).disposition ?? '').trim().toLowerCase();
+      if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
+        throw new ContinuityError(
+          'WRONG_AUDIENCE_BLOCKED',
+          `Action "${input.channel}.${input.intentKind}" is prohibited by live pre-action check item "${item.id}" (${disp}) (CF-5).`,
+          errCtx,
+        );
+      }
     }
     disposition = preRes.outcome;
   }

@@ -6,8 +6,8 @@
  *   <gbrainHome>/integrations/continuity/turn1-envelope.json
  */
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { configDir } from '../core/config.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { renderContinuityTurn1Block } from '../core/continuity/envelope.ts';
 import { readTurn1ContinuityBlockFromFs } from '../core/continuity/turn1-reader.ts';
@@ -64,16 +64,20 @@ export function clearContinuityTurn1Snapshot(gbrainHome: string): void {
 }
 
 export function createTurn1SnapshotSyncer(gbrainHome?: string): Turn1SnapshotSyncFn {
-  const home = (gbrainHome && gbrainHome.trim()) || (process.env.GBRAIN_HOME?.trim()) || join(homedir(), '.gbrain');
+  const home = (gbrainHome && gbrainHome.trim()) || configDir();
   return (snap) => {
-    if (snap.active) {
-      writeContinuityTurn1Snapshot(home, {
-        ownerId: snap.ownerId,
-        sourceId: snap.sourceId,
-        envelope: snap.envelope,
-      });
-    } else {
-      clearContinuityTurn1Snapshot(home);
+    try {
+      if (snap.active) {
+        writeContinuityTurn1Snapshot(home, {
+          ownerId: snap.ownerId,
+          sourceId: snap.sourceId,
+          envelope: snap.envelope,
+        });
+      } else {
+        clearContinuityTurn1Snapshot(home);
+      }
+    } catch (err) {
+      console.warn(`[continuity] Turn-1 snapshot write skipped (best-effort): ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 }

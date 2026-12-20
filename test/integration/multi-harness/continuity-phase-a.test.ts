@@ -15,7 +15,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express, { type RequestHandler } from 'express';
@@ -47,7 +47,7 @@ import {
 } from '../../../src/core/memory-moment/pre-action-check.ts';
 import { saveScopedCorrection } from '../../../src/core/facts/rule-resolution.ts';
 import { createGBrainContextEngine } from '../../../src/core/context-engine.ts';
-import { renderOpenclawTurn1PrependContext } from '../../../src/core/setup/openclaw-turn-plugin.ts';
+import { openclawTurnPluginFiles, renderOpenclawTurn1PrependContext } from '../../../src/core/setup/openclaw-turn-plugin.ts';
 import {
   hermesContinuityHookCommand,
   renderHermesTurn1ContinuityPayload,
@@ -1108,14 +1108,13 @@ for (const kind of testBackends()) {
         title: 'Team A active task',
         summary: 'Team A draft',
         constraints: { allowed_audiences: ['team-a@acme-example.com'] },
-      });
-      await new Promise((r) => setTimeout(r, 10));
+      }, { now: () => new Date('2026-12-20T05:00:00.000Z') });
       const taskB = await createTask(engine, ownerCtxB, {
         source_id: 'team-b',
         title: 'Team B newer task',
         summary: 'Team B secret token ' + ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8'].join('_'),
         constraints: { allowed_audiences: ['team-b@acme-example.com'] },
-      });
+      }, { now: () => new Date('2026-12-20T05:00:01.000Z') });
 
       // Scalar remote token for team-a (no allowedSources array) finds team-a task when task_id omitted (no starvation by newer team-b task)
       const teamADiscovery = await dispatchToolCall(
@@ -1440,9 +1439,249 @@ for (const kind of testBackends()) {
           body: JSON.stringify({ task_id: taskA.task.task_id, title: 'Duplicate id' }),
         });
         expect(dupTask.status).toBe(409);
+
+        // Malformed CAS / boolean / TTL types must return 400 INVALID_REQUEST (p2 specialist#4 / targeted#4)
+        const badSeq = await fetch(`${base}/admin/api/v1/continuity/task_correct`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ task_id: taskA.task.task_id, summary: 'Bad seq type', expected_correction_seq: '0' }),
+        });
+        expect(badSeq.status).toBe(400);
+        const badSignedMail = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ task_id: taskA.task.task_id, intent_id: 'int_none', approved_by: ownerId, signed_mail_v1: 'true' }),
+        });
+        expect(badSignedMail.status).toBe(400);
+        const badCompleteSeq = await fetch(`${base}/admin/api/v1/continuity/task_complete`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ task_id: taskA.task.task_id, expected_correction_seq: '0' }),
+        });
+        expect(badCompleteSeq.status).toBe(400);
       } finally {
         server.close();
       }
+    });
+
+    test('p2 Cut C1 reclaim fencing, stale confirm, caller access isolation, dynamic Hermes/OpenClaw Turn-1, read-only snapshot, and multi-rule policy', async () => {
+      const { ownerId, sourceId } = nextIds();
+      const t0 = new Date('2026-12-20T06:00:00.000Z');
+      let nowMs = t0.getTime();
+      const clock = { now: () => new Date(nowMs) };
+
+      // 1. Cut C1 reclaim after advanceTaskLease updates lease & fences Harness C + stale Harness A confirm (specialist#1, red-team#4)
+      const ownerCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId };
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Cut C1 reclaim fencing',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      const prop = await proposeAction(engine, { remote: true, ownerId, sourceId, allowedSources: [sourceId] }, {
+        task_id: created.task.task_id,
+        op_id: `op_reclaim_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Update' },
+      }, clock);
+      await approveAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 600_000,
+      }, clock);
+      const claimA = await claimActionExecute(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        harness_id: 'openclaw',
+        provider_idempotency_key: 'idem-reclaim-1',
+        claim_ttl_ms: 5_000,
+      }, clock);
+      expect(claimA.intent.claim_attempt).toBe(1);
+
+      // Advance past Harness A claim lease, bump task lease epoch, reclaim on Harness B
+      nowMs += 10_000;
+      const bumped = await advanceTaskLease(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        expected_lease_epoch: 1,
+        active_harness: 'codex',
+      }, clock);
+      expect(bumped.task.lease_epoch).toBe(2);
+
+      const claimB = await claimActionExecute(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        harness_id: 'codex',
+        expected_lease_epoch: 2,
+        provider_idempotency_key: 'idem-reclaim-1',
+        claim_ttl_ms: 30_000,
+      }, clock);
+      expect(claimB.idempotent_reclaim).toBe(true);
+      expect(claimB.intent.claim_attempt).toBe(2);
+      expect(claimB.intent.claimed_by_harness).toBe('codex');
+      expect(claimB.claim_token).not.toBe(claimA.claim_token);
+
+      // Harness C cannot reclaim concurrently while Harness B's fresh lease is active
+      await expectContinuityError(
+        () => claimActionExecute(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: prop.intent.intent_id,
+          harness_id: 'claude-code',
+          expected_lease_epoch: 2,
+          provider_idempotency_key: 'idem-reclaim-1',
+        }, clock),
+        { code: 'DUPLICATE_SEND_BLOCKED', status: 409, invariant: 'NC-4' },
+      );
+
+      // Stale Harness A confirmation with claimA.claim_token is fenced (409 LEASE_EPOCH_MISMATCH)
+      await expectContinuityError(
+        () => confirmAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: prop.intent.intent_id,
+          outcome: 'failed',
+          claim_token: claimA.claim_token,
+        }, clock),
+        { code: 'LEASE_EPOCH_MISMATCH', status: 409, invariant: null },
+      );
+
+      // Valid Harness B confirmation with claimB.claim_token succeeds
+      const confB = await confirmAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        outcome: 'confirmed',
+        claim_token: claimB.claim_token,
+        expected_claim_attempt: 2,
+        expected_lease_epoch: 2,
+        provider_receipt: { id: 'rcpt-reclaim-2' },
+      }, clock);
+      expect(confB.intent.state).toBe('confirmed');
+
+      // 2. Caller access isolation: --stdio-member non-owner and guest audience cannot read/propose on owner task (targeted#1, red-team#2)
+      const ownerTask = await createTask(engine, { remote: false, ownerId: 'owner', sourceId }, {
+        source_id: sourceId,
+        title: 'Owner private task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      const bobRead = await dispatchToolCall(
+        engine,
+        'task_context',
+        { task_id: ownerTask.task.task_id, source_id: sourceId },
+        { remote: true, transport: 'stdio', sourceId, stdioMember: 'bob-member' },
+      );
+      expect(bobRead.isError).toBeUndefined();
+      expect(JSON.parse(bobRead.content[0]!.text)).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
+      const guestRead = await dispatchToolCall(
+        engine,
+        'task_context',
+        { task_id: ownerTask.task.task_id, source_id: sourceId },
+        { remote: true, transport: 'http', sourceId, onBehalfOf: { header: 'guest' }, auth: { sourceId, scopes: ['read'] } as never },
+      );
+      // Fails closed either at dispatch boundary (isError) or via constant silent wire envelope — never leaks task data
+      expect(guestRead.content[0]!.text).not.toContain(ownerTask.task.task_id);
+      if (!guestRead.isError) {
+        expect(JSON.parse(guestRead.content[0]!.text)).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
+      }
+      const guestPropose = await dispatchToolCall(
+        engine,
+        'action_propose',
+        {
+          task_id: ownerTask.task.task_id,
+          op_id: `op_guest_${ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Blocked' },
+        },
+        { remote: true, transport: 'http', sourceId, onBehalfOf: { header: 'guest' }, auth: { sourceId, scopes: ['read', 'write'] } as never },
+      );
+      expect(guestPropose.isError).toBe(true);
+
+      // 3. Read-only Turn-1 snapshot dir does NOT fail committed claimActionExecute (red-team#3)
+      const roBase = mkdtempSync(join(tmpdir(), 'gbrain-cont-ro-'));
+      try {
+        const roSyncer = createTurn1SnapshotSyncer(join(roBase, 'blocked-parent', 'sub'));
+        // Create a regular file at blocked-parent so mkdirSync throws ENOTDIR/EEXIST
+        writeFileSync(join(roBase, 'blocked-parent'), 'not-a-dir');
+        const roCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId, onTurn1Envelope: roSyncer };
+        const roTask = await createTask(engine, roCtx, {
+          source_id: sourceId,
+          title: 'RO snapshot resilience',
+          constraints: { allowed_audiences: ['ops@acme-example.com'] },
+        }, clock);
+        expect(roTask.task.status).toBe('active');
+      } finally {
+        rmSync(roBase, { recursive: true, force: true });
+      }
+
+      // 4. Dynamic Hermes Turn-1 hook & generated OpenClaw plugin reflect live createTask -> task_correct -> task_complete (red-team#5, specialist#2, specialist#3)
+      const dynHomeRoot = mkdtempSync(join(tmpdir(), 'gbrain-cont-dyn-'));
+      try {
+        const gbrainDotDir = join(dynHomeRoot, '.gbrain');
+        await withEnv({ GBRAIN_HOME: dynHomeRoot }, async () => {
+          const syncer = createTurn1SnapshotSyncer(); // must resolve to <GBRAIN_HOME>/.gbrain via configDir()
+          const dynCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId, onTurn1Envelope: syncer };
+          // Install dynamic Hermes command ONCE before task exists
+          const hermesCmd = hermesContinuityHookCommand({ kind: 'mcp', server: 'gbrain' });
+          const beforeOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
+          expect(beforeOut.context).not.toContain('[gbrain continuity:v1');
+
+          const dynTask = await createTask(engine, dynCtx, {
+            source_id: sourceId,
+            title: 'Dynamic Hermes/OpenClaw task',
+            summary: 'Initial summary',
+            constraints: { required_facts: ['$2.4M'] },
+            requires_confirmed_send: false,
+          }, clock);
+          expect(existsSync(join(gbrainDotDir, 'integrations', 'continuity', 'turn1-envelope.json'))).toBe(true);
+          const activeOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
+          expect(activeOut.context).toContain(dynTask.task.task_id);
+          expect(activeOut.context).toContain('$2.4M');
+
+          // Verify generated OpenClaw turn plugin index.js executes and reads active snapshot under <GBRAIN_HOME>/.gbrain
+          const pluginFiles = openclawTurnPluginFiles({ kind: 'mcp', server: 'gbrain' });
+          const pluginFile = join(dynHomeRoot, 'oc-turn-plugin.mjs');
+          writeFileSync(pluginFile, pluginFiles['index.js']!);
+          const mod = await import(`file://${pluginFile}?v=${Date.now()}`);
+          let handler: ((e: unknown, ctx: unknown) => { prependContext: string }) | null = null;
+          mod.default.register({ on: (_ev: string, fn: (e: unknown, ctx: unknown) => { prependContext: string }) => { handler = fn; } });
+          expect(handler!({}, {}).prependContext).toContain(dynTask.task.task_id);
+
+          // Complete task -> dynamic Hermes hook & OpenClaw plugin stop injecting immediately
+          await completeTask(engine, dynCtx, { task_id: dynTask.task.task_id }, clock);
+          const afterOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
+          expect(afterOut.context).not.toContain(dynTask.task.task_id);
+          expect(handler!({}, {}).prependContext).not.toContain(dynTask.task.task_id);
+        });
+      } finally {
+        rmSync(dynHomeRoot, { recursive: true, force: true });
+      }
+
+      // 5. 2+ unrelated standing rules in same source do NOT brick createTask/proposeAction (red-team#1)
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`,
+        [sourceId],
+      );
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Keep status emails concise',
+        disposition: 'standing_rule',
+        scope: { level: 'global' },
+        provenance: 'test:p2-rule-1',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Use ISO dates in reports',
+        disposition: 'standing_rule',
+        scope: { level: 'global' },
+        provenance: 'test:p2-rule-2',
+      });
+      const multiRuleTask = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Works with 2+ standing rules',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      expect(multiRuleTask.task.status).toBe('active');
     });
   });
 }

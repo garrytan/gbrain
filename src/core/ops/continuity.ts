@@ -11,6 +11,9 @@
  */
 import { OperationError, type Operation, type OperationContext } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
+import { memberIdentityFor, stdioMemberId } from '../access/caller.ts';
+import { currentScopedGrant } from '../../mcp/scope-middleware.ts';
 import {
   buildContinuityProblemDetails,
   getTaskContext,
@@ -20,11 +23,11 @@ import {
   type ContinuityCallerContext,
 } from '../continuity/index.ts';
 
-function callerContextFromOp(
+async function callerContextFromOp(
   ctx: OperationContext,
   params: Record<string, unknown>,
   mode: 'read' | 'write',
-): ContinuityCallerContext {
+): Promise<ContinuityCallerContext> {
   const remote = ctx.remote !== false;
   const auth = ctx.auth;
 
@@ -43,9 +46,47 @@ function callerContextFromOp(
     allowedSources = [...auth.allowedSources];
   }
 
-  const ownerId = remote
-    ? (auth?.member?.id || 'owner')
-    : (auth?.member?.id || (typeof params.owner_id === 'string' && params.owner_id.trim()) || 'owner');
+  let unauthorized = false;
+  let ownerId = 'owner';
+
+  if (remote) {
+    const access = currentCallerAccess();
+    const scopedGrant = currentScopedGrant();
+    const hasGuestChannels = Boolean(ctx.guestChannels && (ctx.guestChannels.header || ctx.guestChannels.requestMeta));
+    const hasAudienceNarrowing = Boolean(access.audience && access.audience.length > 0);
+    const hasAttestedActor = Boolean(access.actor);
+
+    if (scopedGrant || hasGuestChannels || hasAudienceNarrowing || hasAttestedActor) {
+      unauthorized = true;
+    }
+
+    let memberId: string | null = auth?.member?.id ?? null;
+    if (!memberId && ctx.transport === 'stdio' && !auth?.principal) {
+      if (ctx.stdioMember) {
+        memberId = ctx.stdioMember;
+      } else {
+        try {
+          memberId = await stdioMemberId(ctx.engine, { strict: true });
+        } catch {
+          unauthorized = true;
+        }
+      }
+    } else if (!memberId && auth?.principal) {
+      try {
+        const identity = await memberIdentityFor(ctx.engine, { principal: auth.principal });
+        memberId = identity.find((p) => p.startsWith('member:'))?.slice('member:'.length) ?? null;
+      } catch {
+        unauthorized = true;
+      }
+      if (!memberId && access.applyRemoteReadPolicy && access.restricted && !access.owner) {
+        unauthorized = true;
+      }
+    }
+
+    ownerId = memberId || 'owner';
+  } else {
+    ownerId = auth?.member?.id || (typeof params.owner_id === 'string' && params.owner_id.trim()) || 'owner';
+  }
 
   const sourceId =
     (typeof params.source_id === 'string' && params.source_id.trim()) ||
@@ -58,6 +99,7 @@ function callerContextFromOp(
     ownerId,
     sourceId,
     allowedSources,
+    ...(unauthorized ? { unauthorized: true } : {}),
   };
 }
 
@@ -105,7 +147,7 @@ const task_context: Operation = {
   annotations: { title: 'task_context', readOnlyHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     try {
-      const caller = callerContextFromOp(ctx, p, 'read');
+      const caller = await callerContextFromOp(ctx, p, 'read');
       const res = await getTaskContext(ctx.engine, caller, {
         task_id: typeof p.task_id === 'string' ? p.task_id : undefined,
         source_id: typeof p.source_id === 'string' ? p.source_id : undefined,
@@ -159,7 +201,7 @@ const action_propose: Operation = {
   annotations: { title: 'action_propose', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     try {
-      const caller = callerContextFromOp(ctx, p, 'write');
+      const caller = await callerContextFromOp(ctx, p, 'write');
       const { intent, idempotent_replay } = await proposeAction(ctx.engine, caller, {
         ...p,
         task_id: String(p.task_id ?? ''),
