@@ -379,15 +379,16 @@ async function due(
   engine: BrainEngine,
   now: Date,
   pruneIneligible = false,
-): Promise<{ policy?: EpisodePolicy; needsPrune: boolean; prunedCount: number; morePrune: boolean }> {
+): Promise<{ policy?: EpisodePolicy; othersDue: boolean; needsPrune: boolean; prunedCount: number; morePrune: boolean }> {
   let dir;
   try { dir = await opendir(localPolicyDir()); }
   catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { needsPrune: false, prunedCount: 0, morePrune: false };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { othersDue: false, needsPrune: false, prunedCount: 0, morePrune: false };
     throw failure('episodes_owner_required');
   }
   let seen = 0;
-  let best: { policy: EpisodePolicy; due: number; epoch: string } | undefined;
+  let dueCount = 0;
+  let best: { policy: EpisodePolicy; due: number; personalDefault: boolean; epoch: string } | undefined;
   let needsPrune = false;
   let prunedCount = 0;
   let morePrune = false;
@@ -419,8 +420,9 @@ async function due(
     }
     const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     if (!e || e.epoch !== epoch || e.policy_hash !== digest(JSON.stringify(p))) continue;
+    const personalDefault = e.state.personal_default === true;
     if (e.mode !== 'enabled') {
-      if (e.state.personal_default === true && (e.mode === 'disabled' || e.mode === 'revoked')) {
+      if (personalDefault && (e.mode === 'disabled' || e.mode === 'revoked')) {
         if (pruneIneligible) {
           if (await canPruneHere()) {
             const res = await pruneIneligiblePersonalDefault(engine, p.source_id, p.project, e.epoch, true)
@@ -440,7 +442,7 @@ async function due(
       }
       continue;
     }
-    if (e.state.personal_default === true) {
+    if (personalDefault) {
       const eligibility = await resolvePersonalEpisodesEligibility(engine, { remote: false });
       if (!eligibility.eligible) {
         const confirmTruncate = eligibility.source === 'explicit_off' || eligibility.source === 'shared';
@@ -464,16 +466,26 @@ async function due(
       }
     }
     if (selectInput(e, p, nowMs, false) < 0) continue;
+    const enrolledMs = personalDefault ? Date.parse(e.state.enrolled) : Number.NaN;
+    const initialPersonalDue = Number.isFinite(enrolledMs) ? Math.min(enrolledMs, nowMs) : nowMs;
     let minDue = Infinity;
     for (const input of p.inputs) {
       const progress = e.state.inputs[input.id];
-      if (progress && progress.due >= 0 && progress.due <= nowMs && progress.due < minDue) minDue = progress.due;
+      if (!progress || progress.due < 0 || progress.due > nowMs) continue;
+      const inputDue = personalDefault && progress.due === 0 ? initialPersonalDue : progress.due;
+      if (inputDue < minDue) minDue = inputDue;
     }
-    if (!best || minDue < best.due || (minDue === best.due && epoch < best.epoch)) {
-      best = { policy: p, due: minDue, epoch };
+    dueCount++;
+    if (
+      !best
+      || minDue < best.due
+      || (minDue === best.due && !personalDefault && best.personalDefault)
+      || (minDue === best.due && personalDefault === best.personalDefault && epoch < best.epoch)
+    ) {
+      best = { policy: p, due: minDue, personalDefault, epoch };
     }
   }
-  return { policy: best?.policy, needsPrune, prunedCount, morePrune };
+  return { policy: best?.policy, othersDue: dueCount > 1, needsPrune, prunedCount, morePrune };
 }
 
 export async function episodesDue(engine: BrainEngine, now: Date) {
@@ -489,11 +501,12 @@ export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: 
   } catch (err) {
     enrollError = err;
   }
-  const { policy: p, prunedCount, morePrune } = await due(engine, now, true);
+  const { policy: p, othersDue, prunedCount, morePrune } = await due(engine, now, true);
   if (!p) {
     if (enrollError !== undefined) throw enrollError;
     if (prunedCount > 0) return { more: morePrune, code: 'ok' };
     return { more: false, code: 'not_due' };
   }
-  return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime(), { remote: false });
+  const res = await syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime(), { remote: false });
+  return (othersDue || morePrune) && !res.more ? { ...res, more: true } : res;
 }
