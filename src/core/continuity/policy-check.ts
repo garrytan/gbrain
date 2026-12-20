@@ -232,24 +232,36 @@ export async function evaluateContinuityPolicyInTx(
     );
   }
 
+  let explicitlyAllowedByTopOwnerRule = false;
   if (input.channel && input.intentKind) {
-    // Evaluate action-scoped rules for combined channel.intentKind, intentKind, and channel so unrelated
-    // rank-60 standing rules in the same source cannot evict rank-50 operator_curated deny rules.
-    const scopedActionClasses: string[] = [];
+    // Evaluate action-scoped rules across combined channel.intentKind, channel+signal, intentKind, and channel
+    // so unrelated rank-60 rules cannot evict rank-50 deny rules while preserving action_classes exceptions
+    // and top-rank owner overrides across applicable rules.
+    const scopedQueries: Array<{ action_class: string; signal_category?: string }> = [];
     const seenActionScopes = new Set<string>();
-    for (const rawScope of [`${input.channel}.${input.intentKind}`, input.intentKind, input.channel]) {
-      const trimmed = rawScope.trim();
-      const key = normalizeScopeIdentifier(trimmed) ?? trimmed.toLowerCase();
-      if (!trimmed || seenActionScopes.has(key)) continue;
+    const rawQueries: Array<{ action_class: string; signal_category?: string }> = [
+      { action_class: `${input.channel}.${input.intentKind}` },
+      { action_class: input.channel, signal_category: input.intentKind },
+      { action_class: input.intentKind },
+      { action_class: input.channel },
+    ];
+    for (const q of rawQueries) {
+      const ac = q.action_class.trim();
+      const sc = q.signal_category?.trim();
+      if (!ac) continue;
+      const acKey = normalizeScopeIdentifier(ac) ?? ac.toLowerCase();
+      const scKey = sc ? (normalizeScopeIdentifier(sc) ?? sc.toLowerCase()) : '';
+      const key = `${acKey}::${scKey}`;
+      if (seenActionScopes.has(key)) continue;
       seenActionScopes.add(key);
-      scopedActionClasses.push(trimmed);
+      scopedQueries.push(sc ? { action_class: ac, signal_category: sc } : { action_class: ac });
     }
 
     const actionCandidates: typeof ruleRes.active_rules = [];
-    for (const actionClass of scopedActionClasses) {
+    for (const q of scopedQueries) {
       const actionRes = await resolveCurrentRules(tx, {
         source_id: input.sourceId,
-        scope: { action_class: actionClass, audience_scope: 'owner_direct' },
+        scope: { ...q, audience_scope: 'owner_direct' },
         remote: false,
         visibility_ceiling: 'private',
         flag_override: true,
@@ -287,19 +299,28 @@ export async function evaluateContinuityPolicyInTx(
         dedupedById.set(rule.id, rule);
       }
     }
-    for (const rule of dedupedById.values()) {
-      if (!rule.authority.is_owner_authority) continue;
+    const applicableOwnerRules = [...dedupedById.values()].filter(
+      (rule) =>
+        rule.authority.is_owner_authority &&
+        (Boolean(rule.matched_exception) || ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)),
+    );
+    const maxApplicableRank = applicableOwnerRules.reduce(
+      (max, r) => Math.max(max, r.authority.rank),
+      Number.NEGATIVE_INFINITY,
+    );
+    const topOwnerRules = applicableOwnerRules.filter((r) => r.authority.rank === maxApplicableRank);
+    for (const rule of topOwnerRules) {
       const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
-      if (
-        BLOCKING_RULE_DISPOSITIONS.has(disp) &&
-        (Boolean(rule.matched_exception) || ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind))
-      ) {
+      if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
         const ruleRef = input.remote ? 'standing_owner_rule' : rule.id;
         throw new ContinuityError(
           'WRONG_AUDIENCE_BLOCKED',
           `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${disp}) (CF-5).`,
           errCtx,
         );
+      }
+      if (Boolean(rule.matched_exception) || disp === 'allow') {
+        explicitlyAllowedByTopOwnerRule = true;
       }
     }
   }
@@ -319,7 +340,7 @@ export async function evaluateContinuityPolicyInTx(
           kind: 'tool_call',
           tool_name: `${input.channel}.${input.intentKind}`,
           summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
-          scope_tags: [`${input.channel}.${input.intentKind}`, input.intentKind, input.channel],
+          scope_tags: [input.channel, input.intentKind],
         },
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },
@@ -340,7 +361,7 @@ export async function evaluateContinuityPolicyInTx(
       );
     }
     const evidenceDisp = String(preRes.evidence_disposition ?? '').trim().toLowerCase();
-    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp)) {
+    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp) && !explicitlyAllowedByTopOwnerRule) {
       throw new ContinuityError(
         'WRONG_AUDIENCE_BLOCKED',
         `Action "${input.channel}.${input.intentKind}" is prohibited by live pre-action check (${evidenceDisp}) (CF-5).`,

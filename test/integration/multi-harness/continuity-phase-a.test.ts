@@ -2453,6 +2453,136 @@ for (const kind of testBackends()) {
         expect(inv?.state).toBe('invalidated');
         expect(inv?.failure_code).toBe('WRONG_AUDIENCE_BLOCKED');
       }
+
+      // Case D: rank-50 operator_curated deny({ action_class: 'email', signal_category: 'send_email' }) still blocks beside unrelated rank-60 rule
+      const d = nextIds();
+      await seedSource(d.sourceId);
+      const dOwner: ContinuityCallerContext = { remote: false, ownerId: d.ownerId, sourceId: d.sourceId };
+      const dWorker: ContinuityCallerContext = { remote: true, ownerId: d.ownerId, sourceId: d.sourceId, allowedSources: [d.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: d.sourceId,
+        claim: 'Unrelated rank-60 calendar preference',
+        disposition: 'apply_preference',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'calendar', audience_scope: 'owner_direct' },
+        provenance: 'test:cal-rank60',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: d.sourceId,
+        claim: 'Deny email send_email signal',
+        disposition: 'deny',
+        owner_confirmed: false,
+        scope: { level: 'global', action_class: 'email', signal_category: 'send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:signal-deny',
+      });
+      const taskD = await createTask(engine, dOwner, {
+        source_id: d.sourceId,
+        title: 'Channel+signal deny task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      await expectContinuityError(
+        () => proposeAction(engine, dWorker, {
+          task_id: taskD.task.task_id,
+          op_id: `op_sig_deny_${d.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Must be blocked by channel+signal deny' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // Case E: deny(*) with allow exception on channel ('email') or intentKind ('send_email') permits propose
+      for (const excTarget of ['email', 'send_email'] as const) {
+        const e = nextIds();
+        await seedSource(e.sourceId);
+        const eOwner: ContinuityCallerContext = { remote: false, ownerId: e.ownerId, sourceId: e.sourceId };
+        const eWorker: ContinuityCallerContext = { remote: true, ownerId: e.ownerId, sourceId: e.sourceId, allowedSources: [e.sourceId] };
+        await saveScopedCorrection(engine, {
+          source_id: e.sourceId,
+          claim: `Deny all except ${excTarget}`,
+          disposition: 'deny',
+          owner_confirmed: true,
+          scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+          exceptions: [{ id: `allow-${excTarget}`, action_classes: [excTarget], disposition: 'allow' }],
+          provenance: `test:allow-${excTarget}`,
+        });
+        const taskE = await createTask(engine, eOwner, {
+          source_id: e.sourceId,
+          title: `Allow exception ${excTarget}`,
+          constraints: { allowed_audiences: ['ops@acme-example.com'] },
+        });
+        const propE = await proposeAction(engine, eWorker, {
+          task_id: taskE.task.task_id,
+          op_id: `op_exc_${excTarget}_${e.ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: `Allowed via ${excTarget} exception` },
+        });
+        expect(propE.intent.state).toBe('proposed');
+      }
+
+      // Case F: rank-60 owner_confirmed allow on channel.intentKind overrides rank-50 operator_curated deny(*)
+      const f = nextIds();
+      await seedSource(f.sourceId);
+      const fOwner: ContinuityCallerContext = { remote: false, ownerId: f.ownerId, sourceId: f.sourceId };
+      const fWorker: ContinuityCallerContext = { remote: true, ownerId: f.ownerId, sourceId: f.sourceId, allowedSources: [f.sourceId] };
+      await saveScopedCorrection(engine, {
+        source_id: f.sourceId,
+        claim: 'Operator curated broad deny',
+        disposition: 'deny',
+        owner_confirmed: false,
+        scope: { level: 'global', action_class: '*', audience_scope: 'owner_direct' },
+        provenance: 'test:rank50-deny',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: f.sourceId,
+        claim: 'Owner confirmed allow for email.send_email',
+        disposition: 'allow',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'email.send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:rank60-allow',
+      });
+      const taskF = await createTask(engine, fOwner, {
+        source_id: f.sourceId,
+        title: 'Rank-60 override task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const propF = await proposeAction(engine, fWorker, {
+        task_id: taskF.task.task_id,
+        op_id: `op_rank60_${f.ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Allowed by rank-60 owner override' },
+      });
+      expect(propF.intent.state).toBe('proposed');
+
+      // Case G: confirmAction on proposed and approved rejects INVALID_INTENT_STATE (409) before lease checks
+      await expectContinuityError(
+        () => confirmAction(engine, fOwner, {
+          task_id: taskF.task.task_id,
+          intent_id: propF.intent.intent_id,
+          outcome: 'confirmed',
+          expected_lease_epoch: 999,
+        }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+      await approveAction(engine, fOwner, {
+        task_id: taskF.task.task_id,
+        intent_id: propF.intent.intent_id,
+        approved_by: f.ownerId,
+      });
+      await expectContinuityError(
+        () => confirmAction(engine, fOwner, {
+          task_id: taskF.task.task_id,
+          intent_id: propF.intent.intent_id,
+          outcome: 'confirmed',
+          expected_lease_epoch: 999,
+        }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
     });
   });
 }
