@@ -10,6 +10,67 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.873.0] - 2026-12-20
+
+**Add migration v358 expanding `page_extraction_state` for durable derived-state coverage and protecting uncovered write-receipt authority snapshots from compaction.**
+
+**Wire fail-closed delegated PGLite IPC live episode capture with owner grant-ceiling enforcement, per-task async-context isolation, and post-COMMIT policy reconciliation.**
+
+**Add `draft_only` pre-tool send narrowing in `gbrain hook pre-tool` for scoped owner corrections.**
+
+**Refuse unexpected extra positional arguments across CLI operations and recall so unquoted multi-word inputs fail closed with exit 2 instead of silently truncating writes or narrowing lookups.**
+
+<!-- behavior-change: cli_extra_positional_args_fail_closed -->
+
+### Added
+- Migration `v358` expands `page_extraction_state` for durable coverage tracking across facts, embeddings, search indexes, links, and summaries, seeds idle inline `facts_backstop` rows via cryptographic UTF-8 SHA-256 content matching, switches `setExtractionReceipt(null)` to non-destructive column clearing, and aligns write-receipt compaction guards across all five compaction, housekeeping, and repair surfaces.
+
+- Wire fail-closed live episode capture into delegated local PGLite IPC (`src/core/persistence/provider.ts`) restricted strictly to unrestricted owner-ceiling `local_cli` grants (`sourceIds: ['*']`, unrestricted operations and slug prefixes, `read`+`write` scopes, non-remote, live config verification).
+- Isolate every queued background episode hook task from caller `AsyncLocalStorage` contexts (caller visibility, remote-caller flag, verified local writer registration, delegated agent marker, request config snapshot, abort signal, and read deadline).
+
+- Narrow mapped send tool calls in `gbrain hook pre-tool` when `memory_moment.correction_mode` is `draft_only` across Claude Code, Codex (with one-time `gbrain policy approve <action_id>`), and OpenClaw via canonical `classifySessionOwnerScope` delegation, with zero-rule silent no-op and fail-closed refusal guarantees.
+- Reserve `facts.scoped_withdrawn_ids` from plain config writes, validate `memory_moment.correction_mode` values, and require an interactive owner terminal to change `memory_moment.correction_mode` while `policy.enforcement` is `enforced`.
+
+### Fixed
+- Make personal-default retention policy reconciliation (`reconcilePersonalDefaultPolicyRetention`) strictly post-COMMIT under cross-process lock with SHA-256 tamper verification and automatic crash self-healing if a process exits between DB `COMMIT` and policy file swap.
+- Release dropped turn dedup keys on `drainPersonalEpisodeHooks(..., 'disconnect')` timeouts and validate per-turn UTC timestamps in `recordLiveArchiveVoiceEpisodes` so a single out-of-range timestamp cannot drop valid voice turns in the same batch.
+
+- Rejected unexpected extra positional tokens in `parseOpArgs` across all shared CLI operations, aliases, `gbrain episodes query`, `gbrain put --file`, `gbrain edit`, and the warm CLI socket with `invalid_params` (exit 2) and an Agent Operator v1 `--json` envelope before any database write or socket exchange.
+- Rejected unquoted extra positional words in `gbrain recall` (`src/commands/recall.ts`) with the same `invalid_params` exit-2 contract instead of silently dropping trailing words.
+- Stripped the leading `list` subcommand for `gbrain skills list` in `routeCommand` so `gbrain skills list` and `gbrain skills list --json` continue working while `gbrain skills list <extra>` fails closed.
+- Tailored positional error guidance to direct callers to flags on zero-positional commands and quoting on positional commands, and updated `episode_query` CLI usage labels to print `gbrain episodes query`.
+
+## [0.60.872.0] - 2026-12-20
+
+<!-- public-surface: no-behavior-change: strictly additive Phase A continuity MCP tools (task_context, action_propose) with no changes to existing commands, flags, tools, or exit codes -->
+**Add single transactional multi-harness continuity ledger, Cut C state machine, owner admin API, and Turn-1 push injection.**
+
+**Enable evidence date headers by default across search, query, and recall including chunk-mode and non-conversation pages.**
+
+**Freeze the decide test clock and scope the 100 ms timeout to the timeout case in the search-slots serial test.**
+
+**Preserve saved links and fail closed when unreadable folders block incremental sync or filesystem extraction.**
+
+### Added
+- Add schema migration `v357-continuity-ledger.ts` (`tasks`, append-only `task_corrections`, and `action_intents` with partial unique `(owner_id, task_id, effect_slot)` across PGLite and PostgreSQL).
+- Add single-transaction continuity admission store in `src/core/continuity/` wiring shipped `resolveCurrentRules` and `preActionCheckAdapter` revision digests directly into `action_claim_execute`, enforcing `Cut C` recovery (`claiming` to `uncertain_reconciling`), non-refreshing approval expiry checks, and `NC-1` through `NC-7` fail-closed invariants.
+- Add proposal-only worker MCP operations `task_context` and `action_propose` with fail-closed `WORKER_APPROVAL_FORBIDDEN` guards blocking worker calls to owner-only continuity verbs.
+- Add owner-only `/admin/api/v1/continuity/*` HTTP endpoints behind `requireAdmin`, shared `X-GBrain-CSRF` tokens, rate limiting, and RFC 9457 error responses.
+- Add bounded 2048-byte Turn-1 continuity envelope push across OpenClaw, cold Hermes, Codex, and Claude Code seams.
+- Add dual-engine PGLite and PostgreSQL 16 multi-harness integration suite in `test/integration/multi-harness/continuity-phase-a.test.ts` covering all four Slice 1 cells, Cuts A/B/C, `NC-1` through `NC-7`, and `setsid`/`SIGKILL` PGLite crash recovery.
+
+- Wire fail-closed live runtime producer hooks for eligible personal host brains across session-coalesced local harness turns, cold CLI and Postgres warm CLI socket failures, timeouts, and corrections, and forward live conversation-archive `voice_ref` linkage while adding read-only expired-row wakeups in `episodesDue` so opted-out, disabled, and revoked partitions prune on schedule without manual sync.
+
+### Changed
+- Default `search.evidence_date_header` to on for fresh and upgraded brains while honoring explicit opt-outs (`false`, `off`, `0`, `no`) and failing closed on config read errors.
+- Attach `[observed YYYY-MM-DD]` and `[observed unknown]` headers on chunk-path `search`, `query`, and `recall` page results when evidence delivery does not run, preserving leading headers ahead of remote transcript fencing and never fabricating observation dates from `event_date` or row timestamps. <!-- behavior-change: search_evidence_date_header_default_on -->
+
+### Fixed
+- Held the decide test clock across all three S3 fail-open cases and kept the tight 100 ms timeout scoped to the timeout case in `test/decide/search-slots.serial.test.ts` so slow CI runners no longer turn the provider 5xx or malformed-response cases into `skipped: 'late'` or `timeout`.
+
+- **Fail-closed markdown walk on unreadable directories** — `markdownWalk`, `indexMarkdownTree`, and `walkMarkdownFiles` now skip only confirmed mid-walk removals (`ENOENT` / `ENOTDIR`) and abort with `UnreadableMarkdownTreeError` naming every unreadable path and errno code (`EACCES`, `EPERM`, `EIO`) before link replacement runs. Both default incremental `gbrain sync` and `gbrain extract --source fs` preserve existing saved links into unreadable folders, leave affected pages unstamped for recovery, and exit non-zero instead of silently pruning links and stamping pages fresh.
+- **Automatic incremental sync recovery after permissions return** — When an unreadable directory aborts inline post-sync extraction, incremental `gbrain sync` now holds `last_commit`, clears its checkpoint, and returns `status: 'partial'` with `reason: 'unreadable_paths'` (matching `sync --full` and `sync --working-tree`). Once directory permissions are restored, the next ordinary `gbrain sync` re-extracts any stale pages skipped via unchanged `content_hash` and advances cleanly without manual database intervention.
+
 ## [0.60.871.0] - 2026-12-20
 
 **Enable private-by-default local execution history on eligible personal host brains with automatic owner-private voice reference and archived conversation linkage.**

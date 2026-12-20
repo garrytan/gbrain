@@ -90,7 +90,8 @@ function recallNarrowing(opts: RecallFactReadOpts | undefined) {
     opts?.sourceMarkdownSlug != null ? sqlFragment` AND source_markdown_slug = ${opts.sourceMarkdownSlug}` : sqlFragment``}${
     opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}${
     opts?.excludeAuditRows ? sqlFragment` AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}${
-    grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}`;
+    grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}${
+    (opts as { ruleMetaOnly?: boolean } | undefined)?.ruleMetaOnly ? sqlFragment` AND context LIKE '%rule_meta:%'` : sqlFragment``}`;
 }
 
 export async function insertFact(

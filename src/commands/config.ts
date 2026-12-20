@@ -765,7 +765,9 @@ export function printUsage(): void {
 
 export async function runConfig(engine: BrainEngine, args: string[]) {
   if (subcommandHelpRequested(args, ROUTERS.config)) { printUsage(); return; }
-  if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return;
+  const reservedKeysMod = await import('./config/reserved-keys.ts');
+  if (await reservedKeysMod.runReservedConfigKey(args)) return;
+  if (await reservedKeysMod.enforcePolicyProtectedConfigKeys(engine, args)) return;
   if (await (await import('./config/noise-scrubber.ts')).handleNoiseScrubberConfigCli(engine, args, hostBrainSelected)) return;
   const action = args[0] as (typeof CONFIG_SUBCOMMANDS)[number] | undefined;
 
@@ -797,7 +799,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         console.error('Usage: gbrain config unset --pattern <prefix>');
         process.exit(1);
       }
-      const keys = (await engine.listConfigKeys(prefix)).filter(k => !k.startsWith('_internal.'));
+      const keys = (await engine.listConfigKeys(prefix)).filter(k => !k.startsWith('_internal.') && k !== 'facts.scoped_withdrawn_ids');
       // Dual-plane keys matching the prefix must ALSO leave the file mirror
       // (codex re-review, this wave): a DB-only pattern delete would report
       // success while the engine-free Stop hook keeps reading the mirror's

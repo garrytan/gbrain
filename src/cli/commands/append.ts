@@ -38,7 +38,7 @@ import { maybeDelegateLocalOperation, residentPersistenceConfig } from '../../co
 import { inspectLockHolder } from '../../core/pglite-lock.ts';
 import { detectBinaryNullByte, detectBinarySignature } from '../../core/capture-content.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
-import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
+import { finishCliTeardown, jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { usageError, writeCliError } from '../cli-error.ts';
 import { callRemoteTool, stringUploadBody, toolCallFrameBytes, unpackToolResult, uploadPageBody, type UploadBody, type UploadToolCall } from '../../core/mcp-client.ts';
 
@@ -172,7 +172,7 @@ export async function fileUploadBody(path: string): Promise<UploadBody> {
 async function reportFailure(error: unknown, command: string, json: boolean, requestId: string | undefined): Promise<void> {
   const { reportPersistenceCliError } = await import('../../commands/persistence-delegate.ts');
   const receipt = !(error instanceof OperationError) || !!error.writeRequest;
-  if (!receipt || !await reportPersistenceCliError(error, json || !!(error as OperationError)?.writeRequest)) setCliExitVerdict(writeCliError(error, command));
+  if (!receipt || !await reportPersistenceCliError(error, json || !!(error as OperationError)?.writeRequest)) setCliExitVerdict(writeCliError(error, command, { json }));
   if (requestId) process.stderr.write(`Retry the same ${command} with --request-id ${requestId}.\n`);
 }
 
@@ -449,7 +449,8 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     const output = opts.format('put_page', result, params);
     if (output) await writeStdoutFinal(output);
   } catch (error) {
-    await reportFailure(error, 'put', params.json === true, typeof params.request_id === 'string' ? params.request_id : undefined);
+    const json = params.json === true || (params.json === undefined && (jsonRequested(args) || jsonRequested(process.argv.slice(2))));
+    await reportFailure(error, 'put', json, typeof params.request_id === 'string' ? params.request_id : undefined);
   } finally {
     await caller?.close();
     if (engine) await finishCliTeardown({ engine: await engine, drainTimeoutMs: 1000 });

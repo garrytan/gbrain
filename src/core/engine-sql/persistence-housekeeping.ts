@@ -22,6 +22,8 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
     WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted
     AND completed_at < now()-($1::double precision*interval '1 day')
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
+    AND NOT EXISTS (SELECT 1 FROM page_extraction_state pes
+      WHERE pes.authority_request_id=r.id AND (pes.outcome IS NULL OR pes.outcome NOT IN ('covered_populated','covered_empty','partial_truncated','skipped_policy')))
     AND NOT COALESCE((((r.state='failed' AND (r.error_code='writer_coordinator_required'
   OR (r.error_code='storage_error' AND r.error_message LIKE 'Publication failed (P0001)%'))) OR (r.state='conflict' AND r.error_code='source_changed'))
   AND r.operation IN ('put_page','add_timeline_entry','remember') AND NOT (r.operation='put_page' AND r.intent ? 'kind')

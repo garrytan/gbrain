@@ -131,7 +131,7 @@ export interface CorrectExplainResult {
   shadow_telemetry: ShadowHeartbeatSummary;
 }
 
-const SHADOW_STOPWORDS = new Set([
+export const SHADOW_STOPWORDS = new Set([
   'the', 'a', 'an', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'are', 'be', 'do', 'does',
   'not', 'no', 'never', 'always', 'just', 'only', 'it', 'this', 'that', 'my', 'our', 'your',
   'with', 'by', 'from', 'at', 'as', 'every', 'about', 'me', 'we', 'you', 'i', 'please', 'can',
@@ -154,7 +154,7 @@ function stemToken(raw: string): string {
   return s;
 }
 
-function extractSalientStems(text: string): Set<string> {
+export function extractSalientStems(text: string): Set<string> {
   const words = text
     .toLowerCase()
     .replace(/['\u2019]/g, '')
@@ -256,6 +256,35 @@ export function computeShadowTurnCorrelationId(opts: {
  * scoped entity/project/action token) so unrelated and near-miss day/draft
  * distractors stay silent.
  */
+const SCOPE_IDENTIFIER_PREFIXES = new Set([
+  'people', 'companies', 'projects', 'project', 'orgs', 'teams', 'entity', 'example', 'default',
+]);
+
+export const EXPLICIT_SEND_SIGNAL_TERMS = new Set([
+  'send', 'sending', 'sent', 'autosend', 'email', 'emails', 'message', 'messages', 'post', 'posts', 'reply', 'replies', 'outbound',
+]);
+
+export function matchesScopedIdentifier(text: string, identifier: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  const textTokens = new Set(
+    clean
+      .toLowerCase()
+      .replace(/['\u2019]/g, '')
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2),
+  );
+  if (textTokens.size === 0) return false;
+  const textStems = new Set<string>();
+  for (const t of textTokens) textStems.add(stemToken(t));
+  const rawScopeTokens = identifier
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && !SCOPE_IDENTIFIER_PREFIXES.has(t) && !SHADOW_STOPWORDS.has(t));
+  if (rawScopeTokens.length === 0) return false;
+  return rawScopeTokens.some((tok) => textTokens.has(tok) || (tok.length >= 3 && textStems.has(stemToken(tok))));
+}
+
 export function matchRuleRelevanceForShadow(prompt: string, item: ActiveScopedRuleItem): boolean {
   const promptClean = prompt.trim();
   if (!promptClean) return false;
@@ -288,6 +317,7 @@ function mapDiagnosticToReason(diagnostic: string | null, wouldInjectCount: numb
     diagnostic === 'scan_failed' ||
     diagnostic === 'trust_enrichment_failed' ||
     diagnostic === 'withdrawal_check_failed' ||
+    diagnostic === 'personal_tenancy_lookup_failed' ||
     diagnostic === 'invalid_now_timestamp'
   ) {
     return 'shadow_degraded';
@@ -537,7 +567,9 @@ export async function runCorrectExplain(
   });
 
   const tail = await readCorrectionShadowTail(limit);
-  const personalOk = resolved.internal_diagnostic !== 'non_personal_brain_private_ceiling_blocked';
+  const personalOk =
+    resolved.internal_diagnostic !== 'non_personal_brain_private_ceiling_blocked' &&
+    resolved.internal_diagnostic !== 'personal_tenancy_lookup_failed';
   const activeRules = resolved.wire.outcome === 'items'
     ? resolved.wire.items.map((it) => ({
         fact_id: it.fact_id,

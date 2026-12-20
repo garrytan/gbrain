@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 357;
+export const PGLITE_FRESH_SCHEMA_VERSION = 358;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -3965,6 +3965,27 @@ CREATE TABLE public."page_extraction_state" (
   watermark_bytes bigint,
   watermark_sha256 text,
   input_truncated jsonb,
+  covered_revision text,
+  covered_extractable_hash text,
+  policy_hash text,
+  lineage_hash text,
+  outcome text,
+  first_pending_at timestamp with time zone,
+  last_attempted_revision text,
+  last_attempted_at timestamp with time zone,
+  next_retry_at timestamp with time zone,
+  consecutive_failures integer DEFAULT 0 NOT NULL,
+  failure_budget_spent integer DEFAULT 0 NOT NULL,
+  last_error_code text,
+  authority_request_id uuid,
+  write_policy jsonb,
+  in_flight_attempt_id uuid,
+  in_flight_owner text,
+  in_flight_lease_expires_at timestamp with time zone,
+  dispatched_at timestamp with time zone,
+  in_flight_idempotency_key text,
+  provider_batch_ref text,
+  watermark_updated_at timestamp with time zone,
   updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -5496,7 +5517,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '357');
+INSERT INTO public.config (key, value) VALUES ('version', '358');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6022,7 +6043,9 @@ ALTER TABLE public.page_embedding_budget ADD CONSTRAINT page_embedding_budget_st
 
 ALTER TABLE public.page_embedding_budget ADD CONSTRAINT page_embedding_budget_unpriced_calls_check CHECK ((unpriced_calls >= 0));
 
-ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pipeline_check CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text])));
+ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_outcome_check CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text, 'covered_populated'::text, 'covered_empty'::text, 'partial_truncated'::text, 'skipped_policy'::text, 'budget_exhausted'::text, 'ambiguous_held'::text]))));
+
+ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pipeline_check CHECK ((pipeline = ANY (ARRAY['facts_backstop'::text, 'extract_atoms'::text, 'conversation_facts'::text, 'embeddings'::text, 'links'::text, 'remote_mention_links'::text, 'synopsis'::text, 'dream_summary'::text])));
 
 ALTER TABLE public.page_extraction_state ADD CONSTRAINT page_extraction_state_pkey PRIMARY KEY (page_id, pipeline);
 
@@ -7034,6 +7057,10 @@ CREATE INDEX page_body_stagings_expiry ON public.page_body_stagings USING btree 
 
 CREATE INDEX page_embedding_budget_state_idx ON public.page_embedding_budget USING btree (state) WHERE (state <> 'open'::text);
 
+CREATE INDEX page_extraction_state_authority_req_idx ON public.page_extraction_state USING btree (authority_request_id) WHERE (authority_request_id IS NOT NULL);
+
+CREATE INDEX page_extraction_state_due_idx ON public.page_extraction_state USING btree (pipeline, first_pending_at, last_attempted_at) WHERE (outcome = ANY (ARRAY['pending'::text, 'deferred'::text, 'failed'::text, 'uncertain_reconciling'::text]));
+
 CREATE INDEX page_extraction_state_truncated_idx ON public.page_extraction_state USING btree (pipeline, page_id) WHERE (input_truncated IS NOT NULL);
 
 CREATE INDEX page_mention_state_source_idx ON public.page_mention_state USING btree (source_id, mention_version);
@@ -7787,6 +7814,8 @@ ANALYZE public.ingest_log;
 ANALYZE public.op_checkpoints;
 
 ANALYZE public.open_loops;
+
+ANALYZE public.page_extraction_state;
 
 ANALYZE public.pages;
 
