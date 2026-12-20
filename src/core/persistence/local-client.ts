@@ -258,9 +258,11 @@ export async function maybeDelegateLocalOperation(
     throw new OperationError('owner_unavailable', `The running persistence owner predates agent policy enforcement, so it cannot check this agent's ${operation} against the owner's policy; nothing ran.`,
       'Restart gbrain serve on this gbrain release, then retry the same call.');
   }
+  const callerTty = process.stdin.isTTY === true && process.stderr.isTTY === true;
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,
     operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}),
-    ...(marker && capability.agent_marker ? { agent_marker: marker } : {}) };
+    ...(marker && capability.agent_marker ? { agent_marker: marker } : {}),
+    ...(capability.caller_tty ? { caller_tty: callerTty } : {}) };
   if (!isPersistenceIpcMutation(operation)) {
     const metaSent = !roomSent && capability.meta === true;
     return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, options.timeoutMs), roomSent, metaSent);

@@ -14,6 +14,9 @@ import { ipcSecretPathForConfig, requestPolicyHook, resolveSocketPathForConfig }
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { enforcePolicyProtectedConfigKeys, runReservedConfigKey } from '../../src/commands/config/reserved-keys.ts';
 import { assertAccessTenancyWritable } from '../../src/commands/access.ts';
+import { assertHouseholdTemplateWritable, householdTemplate } from '../../src/commands/household-template.ts';
+import { submitPurgeFactMutation } from '../../src/core/facts/purge.ts';
+import { withDelegatedTerminalAuthority, withOwnerProof } from '../../src/core/policy/authority.ts';
 import { retireRule } from '../../src/core/rules/correct.ts';
 import { submitForgetMutation } from '../../src/core/persistence/memory-mutations.ts';
 import { _resetCliExitVerdictForTests } from '../../src/core/cli-force-exit.ts';
@@ -386,7 +389,7 @@ for (const backend of testBackends()) {
         });
 
         // 11. Withdrawn correction stops pre-tool narrowing immediately
-        await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: cap.fact_id!, remote: false });
+        await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: cap.fact_id!, remote: false, probe: OWNER_PROBE });
         const afterWithdrawHook = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
         expect(afterWithdrawHook.decision).toBe('none');
       } finally {
@@ -466,7 +469,7 @@ for (const backend of testBackends()) {
         expect(JSON.stringify(optOutSend)).not.toContain('DEFAULT_ON_CANARY');
       } finally {
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
-        await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: cap.fact_id!, remote: false });
+        await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: cap.fact_id!, remote: false, probe: OWNER_PROBE });
       }
     }, 60_000);
 
@@ -581,9 +584,9 @@ for (const backend of testBackends()) {
         expect(shadowRes.degraded).toBe(true);
       } finally {
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
-        await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: editRule.fact_id!, remote: false });
+        await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: editRule.fact_id!, remote: false, probe: OWNER_PROBE });
         if (sendRuleId !== null) {
-          await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: sendRuleId, remote: false });
+          await withdrawScopedCorrection(engine, { source_id: 'default', fact_id: sendRuleId, remote: false, probe: OWNER_PROBE });
         }
       }
     }, 60_000);
@@ -748,7 +751,7 @@ for (const backend of testBackends()) {
       } finally {
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
         for (const item of cleanupIds) {
-          await withdrawScopedCorrection(engine, { source_id: item.source_id, fact_id: item.fact_id, remote: false });
+          await withdrawScopedCorrection(engine, { source_id: item.source_id, fact_id: item.fact_id, remote: false, probe: OWNER_PROBE });
         }
       }
     }, 60_000);
@@ -875,6 +878,15 @@ for (const backend of testBackends()) {
           'cap-overflow-src',
         );
         expect(capRetry.decision).toBe('none');
+        expect((await readApprovalRequest(engine, capAsk.action_id!))?.state).toBe('claimed');
+        const capSecondRetry = await policyHookOnServe(
+          capOverflowEngine,
+          null,
+          mkPreReq('codex', 'mcp__gmail__send_email', capInput, { session: 'codex-cap-s1' }),
+          new Date(),
+          'cap-overflow-src',
+        );
+        expect(capSecondRetry.decision).toBe('ask');
 
         // 4. Blanket send rules containing normal English stopwords narrow outbound sends (no dead zone)
         for (const [idx, claim] of [
@@ -1316,7 +1328,7 @@ for (const backend of testBackends()) {
           provenance: 'owner DM',
         });
         expect(retiredCap.status).toBe('created');
-        await withdrawScopedCorrection(engine, { source_id: retiredOnlySrc, fact_id: retiredCap.fact_id!, remote: false });
+        await withdrawScopedCorrection(engine, { source_id: retiredOnlySrc, fact_id: retiredCap.fact_id!, remote: false, probe: OWNER_PROBE });
 
         const savedAud = await engine.getConfig('brain.audience');
         await engine.unsetConfig('brain.audience');
@@ -1387,13 +1399,108 @@ for (const backend of testBackends()) {
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', 'access.serves', 'several'], OWNER_PROBE)).toBe(false);
         await expect(retireRule(engine, 'me/test-rule', { sourceId: singleTargetSrc, probe: agentProbe })).rejects.toMatchObject({ code: 'policy_confirm_required' });
         await expect(assertAccessTenancyWritable(engine, ['member', 'add', 'dummy'], agentProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertAccessTenancyWritable(engine, ['owner', 'clear'], agentProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertAccessTenancyWritable(engine, ['owner', 'clear'], nonTtyProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
         await expect(assertAccessTenancyWritable(engine, ['serves', 'several'], nonTtyProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
         await expect(assertAccessTenancyWritable(engine, ['member', 'add', 'dummy'], OWNER_PROBE)).resolves.toBeUndefined();
-        await withEnv({ CLAUDECODE: '1' }, async () => {
-          await expect(
-            submitForgetMutation({ engine, remote: false, sourceId: singleTargetSrc, config: {} } as never, 'forget_fact', { id: acmeCap.fact_id!, source_id: singleTargetSrc }),
-          ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertHouseholdTemplateWritable(engine, true, agentProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertHouseholdTemplateWritable(engine, true, nonTtyProbe)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        await expect(assertHouseholdTemplateWritable(engine, false, agentProbe)).resolves.toBeUndefined();
+        await expect(assertHouseholdTemplateWritable(engine, true, OWNER_PROBE)).resolves.toBeUndefined();
+        await expect(
+          householdTemplate(engine, { source: singleTargetSrc, owner: 'alice-example', members: 'adult:bob-example', apply: true, probe: agentProbe }),
+        ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        expect(await engine.getConfig('access.serves')).not.toBe('several');
+        // Direct forget, plain-duplicate forget, purge_fact, delegated IPC TTY, owner proof, and withdrawScopedCorrection ordering
+        const dupPlainRows = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, source, confidence, source_markdown_slug, row_num)
+           VALUES ($1, NULL, $2, 'preference', 'private', 'high', NULL, now(), 'plain duplicate fence copy', 0.9, 'memory/unattributed', 1) RETURNING id`,
+          [singleTargetSrc, 'Never send to Acme'],
+        );
+        const dupPlainId = Number(dupPlainRows[0]!.id);
+        expect(dupPlainId).not.toBe(acmeCap.fact_id!);
+        const delegatedCap = await captureScopedCorrection(engine, {
+          source_id: singleTargetSrc,
+          claim: 'Never send messages to Beta Example without explicit approval',
+          disposition: 'deny',
+          audience_scope: 'owner_direct',
+          entity_slug: 'companies/beta-example',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
         });
+        expect(delegatedCap.status).toBe('created');
+        const trustCap = await captureScopedCorrection(engine, {
+          source_id: singleTargetSrc,
+          claim: 'Never send messages to Gamma Example without explicit approval',
+          disposition: 'deny',
+          audience_scope: 'owner_direct',
+          entity_slug: 'companies/gamma-example',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(trustCap.status).toBe('created');
+        const directForgetCtx = { engine, remote: false, sourceId: singleTargetSrc, config: { engine: engine.kind }, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+        await withEnv({ CLAUDECODE: '1' }, async () => {
+          // 1) Direct rule_meta forget refused under CLAUDECODE
+          await expect(
+            submitForgetMutation(directForgetCtx, 'forget_fact', { id: acmeCap.fact_id!, source_id: singleTargetSrc }),
+          ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+          // 2) Plain duplicate covering active rule_meta refused under CLAUDECODE (claim-scoped bypass closed)
+          await expect(
+            submitForgetMutation(directForgetCtx, 'forget_fact', { id: dupPlainId, source_id: singleTargetSrc }),
+          ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+          // 3) purge_fact dry_run still previews, but actual purge with confirm token refuses under CLAUDECODE for both direct rule and plain duplicate
+          const dryRule = await submitPurgeFactMutation(directForgetCtx, { id: acmeCap.fact_id!, source_id: singleTargetSrc, dry_run: true });
+          expect(dryRule.dry_run).toBe(true);
+          await expect(
+            submitPurgeFactMutation(directForgetCtx, { id: acmeCap.fact_id!, source_id: singleTargetSrc, confirm: dryRule.confirm_token, expected_revision: dryRule.expected_revision, request_id: crypto.randomUUID() }),
+          ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+          const dryDup = await submitPurgeFactMutation(directForgetCtx, { id: dupPlainId, source_id: singleTargetSrc, dry_run: true });
+          await expect(
+            submitPurgeFactMutation(directForgetCtx, { id: dupPlainId, source_id: singleTargetSrc, confirm: dryDup.confirm_token, expected_revision: dryDup.expected_revision, request_id: crypto.randomUUID() }),
+          ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+          // 4) Delegated PGLite IPC: non-TTY delegated caller refused; clean TTY delegated caller succeeds even when serve env has CLAUDECODE=1
+          await withDelegatedTerminalAuthority({ agentMarker: null, isTTY: false }, async () => {
+            await expect(
+              submitForgetMutation(directForgetCtx, 'forget_fact', { id: delegatedCap.fact_id!, source_id: singleTargetSrc }),
+            ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+          });
+          await withDelegatedTerminalAuthority({ agentMarker: null, isTTY: true }, async () => {
+            const ok = await submitForgetMutation(directForgetCtx, 'forget_fact', { id: delegatedCap.fact_id!, source_id: singleTargetSrc, request_id: crypto.randomUUID() });
+            expect(ok.expired).toBe(true);
+          });
+          // 5) withOwnerProof (gbrain trust confirm tp<id> over headless serve) succeeds even under CLAUDECODE=1
+          await withOwnerProof({ method: 'terminal', at: new Date().toISOString(), digest: 'tp1', by: 'owner' }, async () => {
+            const ok = await submitForgetMutation(directForgetCtx, 'forget_fact', { id: trustCap.fact_id!, source_id: singleTargetSrc, request_id: crypto.randomUUID() });
+            expect(ok.expired).toBe(true);
+          });
+        });
+        // 6) withdrawScopedCorrection checks enforced authority BEFORE expiring facts or writing facts.scoped_withdrawn_ids, and succeeds with OWNER_PROBE
+        const withdrawGuardCap = await captureScopedCorrection(engine, {
+          source_id: singleTargetSrc,
+          claim: 'Never send messages to Delta Example without explicit approval',
+          disposition: 'deny',
+          audience_scope: 'owner_direct',
+          entity_slug: 'companies/delta-example',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(withdrawGuardCap.status).toBe('created');
+        await expect(
+          withdrawScopedCorrection(engine, { source_id: singleTargetSrc, fact_id: withdrawGuardCap.fact_id!, remote: false, probe: agentProbe }),
+        ).rejects.toMatchObject({ code: 'policy_confirm_required' });
+        const stillActiveRows = await engine.executeRaw<{ expired_at: Date | null }>('SELECT expired_at FROM facts WHERE id=$1 AND source_id=$2', [withdrawGuardCap.fact_id!, singleTargetSrc]);
+        expect(stillActiveRows[0]?.expired_at).toBeNull();
+        const okWithdraw = await withdrawScopedCorrection(engine, { source_id: singleTargetSrc, fact_id: withdrawGuardCap.fact_id!, remote: false, probe: OWNER_PROBE });
+        expect(okWithdraw.withdrawn_fact_ids).toContain(withdrawGuardCap.fact_id!);
+        // Clean up plain duplicate row
+        await engine.executeRaw('DELETE FROM facts WHERE id=$1 AND source_id=$2', [dupPlainId, singleTargetSrc]);
         _resetCliExitVerdictForTests();
         process.exitCode = 0;
 
@@ -1510,7 +1617,7 @@ for (const backend of testBackends()) {
       } finally {
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
         for (const item of cleanupIds) {
-          await withdrawScopedCorrection(engine, { source_id: item.source_id, fact_id: item.fact_id, remote: false });
+          await withdrawScopedCorrection(engine, { source_id: item.source_id, fact_id: item.fact_id, remote: false, probe: OWNER_PROBE });
         }
       }
     }, 60_000);

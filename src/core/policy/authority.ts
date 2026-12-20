@@ -46,6 +46,23 @@ export interface OwnerProof {
 }
 
 const proofScope = new AsyncLocalStorage<OwnerProof>();
+const delegatedTerminalAuthority = new AsyncLocalStorage<{ agentMarker: string | null; isTTY: boolean }>();
+
+/** True inside an owner-confirmed proof scope (terminal confirmation, owner session, or trust confirm). */
+export function hasOwnerProof(): boolean {
+  return proofScope.getStore() !== undefined;
+}
+
+/**
+ * Run a verified local_cli persistence IPC call using the invoking CLI's terminal authority
+ * (its own agent marker and TTY state) rather than the resident serve's headless/agent-marked stdio.
+ */
+export function withDelegatedTerminalAuthority<T>(
+  caller: { agentMarker: string | null; isTTY: boolean },
+  fn: () => T,
+): T {
+  return delegatedTerminalAuthority.run(caller, fn);
+}
 
 /** The one guard every config writer calls: a reserved key is written only inside a confirmed path. */
 export function assertConfigKeyWritable(key: string): void {
@@ -76,6 +93,13 @@ export interface TerminalProbe {
 
 /** Why this process cannot confirm as the owner, or null when it can prompt. */
 export function terminalAuthorityProblem(probe: TerminalProbe = {}): { reason: 'agent_marker'; marker: string } | { reason: 'no_terminal' } | null {
+  if (probe.env === undefined && probe.stdinIsTTY === undefined && probe.stderrIsTTY === undefined) {
+    const delegated = delegatedTerminalAuthority.getStore();
+    if (delegated) {
+      if (delegated.agentMarker) return { reason: 'agent_marker', marker: delegated.agentMarker };
+      return delegated.isTTY ? null : { reason: 'no_terminal' };
+    }
+  }
   const marker = ownerWriteAgentMarker(probe.env ?? process.env);
   if (marker) return { reason: 'agent_marker', marker };
   const tty = (probe.stdinIsTTY ?? process.stdin.isTTY === true) && (probe.stderrIsTTY ?? process.stderr.isTTY === true);

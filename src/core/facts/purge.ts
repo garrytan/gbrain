@@ -60,6 +60,8 @@ import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } fro
 import { clearReasonScanCache } from '../reason-trailers.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
+import { assertEnforcedOwnerAuthority } from '../policy/enforcement.ts';
+import { parseRuleContext } from './rule-resolution-pure.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
 
@@ -69,6 +71,7 @@ const PURGE_TERMINAL_RESERVATION = 64 * 1024;
 export interface PurgeTarget {
   id: number; source_id: string; visibility: 'private' | 'world'; fact: string; entity_slug: string | null;
   source_markdown_slug: string | null; fact_hash: string; embedding: string | null; embedding_model: string | null;
+  context?: string | null; covers_scoped_rule?: boolean;
 }
 
 /** The scope a purge covers: every same-fingerprint fact row in the source, visibility and subject. */
@@ -106,10 +109,14 @@ function notFound(rawId: string): OperationError {
     { fix: readFix('Lists recent facts with their ids, read-only.', { argv: ['gbrain', 'recall', '--json'] }) });
 }
 
-async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Promise<PurgeTarget | null> {
+async function loadTarget(engine: BrainEngine, id: number, sourceId: string, allSubjects = false): Promise<PurgeTarget | null> {
   const [row] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
-      gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model
-    FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${outcomeMarkerSql('facts')}`, [id, sourceId]);
+      gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model,context,
+      EXISTS (SELECT 1 FROM facts r WHERE r.source_id=facts.source_id AND r.visibility=facts.visibility AND r.context LIKE 'rule_meta:%'
+        AND r.expired_at IS NULL AND (r.valid_until IS NULL OR r.valid_until>now())
+        AND gbrain_fact_fingerprint(r.fact)=gbrain_fact_fingerprint(facts.fact)
+        AND ($3::boolean=true OR facts.entity_slug IS NULL OR r.entity_slug IS NULL OR r.entity_slug=facts.entity_slug)) AS covers_scoped_rule
+    FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${outcomeMarkerSql('facts')}`, [id, sourceId, allSubjects]);
   return row ? { ...row, id: Number(row.id) } : null;
 }
 
@@ -538,7 +545,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       return replayedOut;
     }
   }
-  const target = await loadTarget(ctx.engine, p.id, p.sourceId);
+  const target = await loadTarget(ctx.engine, p.id, p.sourceId, p.allSubjects);
   if (!target) throw notFound(p.rawId);
   const token = purgeConfirmToken(target);
   const plan = await planFactPurge(ctx.engine, target, p.allSubjects);
@@ -551,6 +558,9 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   if (dryRun) {
     const receipt = await verifyFactPurge(ctx.engine, { target, plan, dryRun: true });
     return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...receipt };
+  }
+  if (parseRuleContext(target.context) !== null || Boolean(target.covers_scoped_rule)) {
+    await assertEnforcedOwnerAuthority(ctx.engine, ['gbrain', 'forget', p.rawId, '--purge'], 'Purging a scoped correction while policy.enforcement is enforced requires the owner in their own terminal.');
   }
   if (!principal) throw new Error('unreachable');
   const { similarActiveAfterForget } = await import('./similar-active.ts');
@@ -575,8 +585,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       assertReplayIntent(prior, intentDigest({ operation: PURGE_OPERATION, sourceId: p.sourceId, slug: prior.slug, callerIntent }));
       return prior;
     }
-    const current = await loadTarget(tx, p.id, p.sourceId);
+    const current = await loadTarget(tx, p.id, p.sourceId, p.allSubjects);
     if (!current) throw notFound(p.rawId);
+    if (parseRuleContext(current.context) !== null || Boolean(current.covers_scoped_rule)) {
+      await assertEnforcedOwnerAuthority(tx, ['gbrain', 'forget', p.rawId, '--purge'], 'Purging a scoped correction while policy.enforcement is enforced requires the owner in their own terminal.');
+    }
     committedPlan = await planFactPurge(tx, current, p.allSubjects);
     if (typeof params.expected_revision === 'string' && params.expected_revision !== committedPlan.revision) {
       throw opError('revision_conflict', 'What this purge would remove changed since its dry run.',

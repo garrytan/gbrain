@@ -401,10 +401,14 @@ registerTrustProposalHandler('forget', {
       return acceptHeldRemoval(engine, proposal, ctx);
     }
     const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
+    const { withOwnerProof } = await import('../policy/authority.ts');
     const local = { engine, sourceId: proposal.source_id, remote: false as const, dryRun: false,
       config: ctx.config ?? ({ engine: engine.kind } as never), logger: { info() {}, warn() {}, error() {} } };
-    const outcome = await submitForgetMutation(local as never, 'forget', { id: String(proposal.target_id), request_id: crypto.randomUUID(),
-      reason: `owner accepted ${trustProposalRef(proposal.id)}` });
+    const outcome = await withOwnerProof(
+      { method: 'terminal', at: new Date().toISOString(), digest: trustProposalRef(proposal.id), by: typeof ctx.decidedBy === 'string' ? ctx.decidedBy : 'owner' },
+      () => submitForgetMutation(local as never, 'forget', { id: String(proposal.target_id), request_id: crypto.randomUUID(),
+        reason: `owner accepted ${trustProposalRef(proposal.id)}` }),
+    );
     if (!await transitionTrustProposal(engine, proposal.id, 'pending', 'accepted', { decidedBy: ctx.decidedBy, after: { forget: { expired: (outcome as { expired?: unknown }).expired ?? null } } })) {
       return decisionResult(proposal, 'accept', 'refused', { reason: (await getTrustProposal(engine, proposal.id))?.status ?? 'not_found' });
     }

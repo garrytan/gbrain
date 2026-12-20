@@ -33,8 +33,8 @@ import { credentialReadSources } from '../core/grants/shared-exposure.ts';
 import { accessAllowedSql, folderRulesAllowedSql, isPrivacyPrivatePage, schemaVersionNow, withCallerAccess } from '../core/search/private-visibility.ts';
 import { ownerOnlyForm, ownerOnlyPageSql } from '../core/access/owner-only.ts';
 import { membersReadLineageOn, setMembersReadLineage } from '../core/access/lineage.ts';
-import { confirmRequiredError, terminalAuthorityProblem, type TerminalProbe } from '../core/policy/authority.ts';
-import { readEnforcement } from '../core/policy/enforcement.ts';
+import type { TerminalProbe } from '../core/policy/authority.ts';
+import { assertEnforcedOwnerAuthority } from '../core/policy/enforcement.ts';
 import { setMemberLabelledOnly } from '../core/access/labelled-only.ts';
 import { folderAccessFor } from '../core/access/caller.ts';
 import { identityFor, MEMBER_PAGE_PREFIX, normalizePrincipal, normalizeReaders } from '../core/access/principals.ts';
@@ -569,15 +569,11 @@ export async function assertAccessTenancyWritable(engine: BrainEngine, args: str
   const [cmd, ...rest] = args;
   const mutatesTenancy =
     (cmd === 'member' && (rest[0] === 'add' || rest[0] === 'enable')) ||
-    (cmd === 'owner' && rest[0] === 'set') ||
+    (cmd === 'owner' && (rest[0] === 'set' || rest[0] === 'clear')) ||
     (cmd === 'serves' && positionals(rest).length > 0) ||
     cmd === 'team';
   if (!mutatesTenancy) return;
-  if ((await readEnforcement(engine)).mode !== 'enforced') return;
-  const problem = terminalAuthorityProblem(probe);
-  if (problem) {
-    throw confirmRequiredError(['gbrain', 'access', ...args], problem, 'Changing brain membership or tenancy while policy.enforcement is enforced requires the owner in their own terminal.');
-  }
+  await assertEnforcedOwnerAuthority(engine, ['gbrain', 'access', ...args], 'Changing brain membership or tenancy while policy.enforcement is enforced requires the owner in their own terminal.', probe);
 }
 
 export async function runAccess(engine: BrainEngine, args: string[], probe?: TerminalProbe): Promise<void> {
