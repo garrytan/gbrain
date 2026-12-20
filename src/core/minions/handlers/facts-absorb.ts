@@ -102,7 +102,7 @@ async function handleFactsAbsorbRefusal(
   sourceId: string,
   err: unknown,
 ): Promise<never> {
-  if (isBenignDeferralError(err) || job.signal.aborted) throw err;
+  if (isBenignDeferralError(err) || job.signal?.aborted) throw err;
   const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
   const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
   if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
@@ -441,7 +441,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       if (!coverageRecorded) {
         await recordFactsAbsorbCatchCoverage(recordCoverageSafe, {
           err, pageId, attemptId, readRevision, policyHash, llmDispatched, extractionCompleted,
-          aborted: job.signal.aborted, priorConsecutiveFailures,
+          aborted: job.signal?.aborted === true, priorConsecutiveFailures,
         });
       }
       throw err;

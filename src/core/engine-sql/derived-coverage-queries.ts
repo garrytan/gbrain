@@ -190,13 +190,18 @@ export async function discoverDueDerivedPagesSql(
               s.last_error_code
          FROM page_extraction_state s
          JOIN pages p ON p.id = s.page_id
+         JOIN sources src ON src.id = p.source_id
         WHERE s.pipeline = $1::text
           AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
           AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
           AND p.deleted_at IS NULL
           AND p.knowledge_revision IS NOT NULL
+          AND NOT COALESCE(src.archived, false)
+          AND NOT COALESCE(src.config->>'guest' = 'true', false)
           AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
           AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+          AND NOT (pg_catalog.row_security_active('guest_sources') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_sources'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
+          AND NOT (pg_catalog.row_security_active('guest_marks') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_marks'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
           AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
           AND NOT EXISTS (
             SELECT 1 FROM persistence_effects pe
@@ -242,12 +247,17 @@ export async function discoverDueDerivedPagesSql(
               COALESCE(s.consecutive_failures, 0) AS consecutive_failures,
               s.last_error_code
          FROM pages p
+         JOIN sources src ON src.id = p.source_id
          LEFT JOIN page_extraction_state s
            ON s.page_id = p.id AND s.pipeline = $1::text
         WHERE p.deleted_at IS NULL
           AND p.knowledge_revision IS NOT NULL
+          AND NOT COALESCE(src.archived, false)
+          AND NOT COALESCE(src.config->>'guest' = 'true', false)
           AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
           AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+          AND NOT (pg_catalog.row_security_active('guest_sources') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_sources'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
+          AND NOT (pg_catalog.row_security_active('guest_marks') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_marks'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
           AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
           AND NOT EXISTS (
             SELECT 1 FROM persistence_effects pe

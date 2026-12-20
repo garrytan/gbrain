@@ -65,12 +65,13 @@ async function extractionPendingForPage(engine: BrainEngine, pageId: number): Pr
   return row?.pending === true;
 }
 
-async function extractionCompletedForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+async function extractionCompletedForPage(engine: BrainEngine, pageId: number, revision?: string | null): Promise<boolean> {
   const [row] = await engine.executeRaw<{ done: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM minion_jobs
                      WHERE name = 'facts-absorb' AND status = 'completed' AND data->>'page_id' = $1
+                       AND ($2::text IS NULL OR data->>'revision' = $2::text)
                        AND result->>'skipped' IS NULL) AS done`,
-    [String(pageId)]);
+    [String(pageId), revision ?? null]);
   return row?.done === true;
 }
 
@@ -93,7 +94,11 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
   const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash)
     .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
   if (durable?.exists) {
-    return durable.covered && !durable.pending;
+    if (durable.covered && !durable.pending) return true;
+    if (before?.revision && await extractionCompletedForPage(engine, live.id, before.revision)) {
+      return !(await extractionPendingForPage(engine, live.id));
+    }
+    return false;
   }
   if (!(await extractionCompletedForPage(engine, live.id))) return false;
   return !(await extractionPendingForPage(engine, live.id));
@@ -157,7 +162,19 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     const snapshot = effect.data.slug ? await tx.readPageSnapshot(effect.data.slug, { sourceId: effect.source_id }) : null;
     if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) skipped ??= 'superseded';
     if (!(await isFactsExtractionEnabled(tx))) skipped ??= 'extraction_disabled';
-    if (skipped) { await completeEffect(tx, effect, { facts: 'skipped', reason: skipped }); return; }
+    if (skipped) {
+      if (skipped === 'extraction_disabled' && effect.data.page_id != null && effect.revision) {
+        const { clearStaleFactsAuthorityOnSkipSql } = await import('../engine-sql/derived-coverage.ts');
+        const { isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(effect.data.page_id),
+          revision: effect.revision,
+          reason: 'extraction_disabled',
+        }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
+      }
+      await completeEffect(tx, effect, { facts: 'skipped', reason: skipped });
+      return;
+    }
     // #6231: the page-write filter in force when the effect dispatches; the job keeps it across retries.
     const notabilityFilter = await resolvePageWriteNotabilityFilter(tx);
     // #9552: a connector page keeps the connector path's session (its facts are retired with the item) and its high-only filter.

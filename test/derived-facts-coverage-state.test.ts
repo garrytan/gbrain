@@ -766,6 +766,9 @@ for (const backend of testBackends()) {
       );
       expect(computeExtractableContentHash(fencedBody)).toBe(computeExtractableContentHash(baseBody));
       expect(computeExtractableContentHash('Alice founded Acme.\n\n## Facts\n- Manual prose bullet')).not.toBe(computeExtractableContentHash('Alice founded Acme.'));
+      // Code-quoted and unclosed facts fence markers keep trailing edits hashed.
+      expect(computeExtractableContentHash('Doc `<!--- gbrain:facts:begin -->`\nAlice is engineer.')).not.toBe(computeExtractableContentHash('Doc `<!--- gbrain:facts:begin -->`\nAlice is CEO.'));
+      expect(computeExtractableContentHash('Unclosed <!--- gbrain:facts:begin -->\nAlice is engineer.')).not.toBe(computeExtractableContentHash('Unclosed <!--- gbrain:facts:begin -->\nAlice is CEO.'));
 
       // 2. probeCutCFactsReceiptsSql never treats partial/unrelated facts rows as whole-page completion.
       const pCut = await seedPage(engine, { slug: 'people/alice-cutc' });
@@ -782,7 +785,7 @@ for (const backend of testBackends()) {
       expect(partialProbe.landed).toBe(false);
       expect(partialProbe.source).toBe('none');
 
-      // 3. advanceCoveredRevisionOnNonBodyWriteSql with forceBodyUnchanged + bodyGeneration updates authority_body_generation.
+      // 3. advanceCoveredRevisionOnNonBodyWriteSql with forceBodyUnchanged requires matching previousRevision/previousBodyGeneration.
       const pSeg = await seedPage(engine, { slug: 'seg-withdraw-page' });
       await markDerivedPendingSql(engine, {
         pageId: pSeg.id, revision: pSeg.revision, policyHash: 'pol1',
@@ -790,13 +793,32 @@ for (const backend of testBackends()) {
       });
       const rev2 = randomUUID();
       await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [rev2, pSeg.id]);
-      const advSeg = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+      // Mismatched or missing previousRevision/previousBodyGeneration refuses fail-closed.
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
         pageId: pSeg.id, readRevision: rev2, extractableHash: null, bodyGeneration: 2, forceBodyUnchanged: true,
+      })).toBe(false);
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pSeg.id, readRevision: rev2, extractableHash: null, bodyGeneration: 2,
+        previousRevision: pSeg.revision, previousBodyGeneration: 99, forceBodyUnchanged: true,
+      })).toBe(false);
+      const advSeg = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pSeg.id, readRevision: rev2, extractableHash: null, bodyGeneration: 2,
+        previousRevision: pSeg.revision, previousBodyGeneration: 1, forceBodyUnchanged: true,
       });
       expect(advSeg).toBe(true);
       const segRow = await readDerivedCoverageRowSql(engine, pSeg.id);
       expect(segRow!.write_policy?.authority_revision).toBe(rev2);
       expect(segRow!.write_policy?.authority_body_generation).toBe(2);
+
+      // 3b. Config-marked guest sources and archived sources are excluded by discoverDueDerivedPagesSql.
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config, archived) VALUES ('guest-cfg', 'guest-cfg', '/tmp/gcfg', '{"guest":true}'::jsonb, false), ('arch-src', 'arch-src', '/tmp/arch', '{}'::jsonb, true) ON CONFLICT (id) DO NOTHING`);
+      const pGuestCfg = await seedPage(engine, { slug: 'guest-cfg-note', sourceId: 'guest-cfg' });
+      const pArch = await seedPage(engine, { slug: 'archived-note', sourceId: 'arch-src' });
+      await markDerivedPendingSql(engine, { pageId: pGuestCfg.id, revision: pGuestCfg.revision, policyHash: 'pol1' });
+      await markDerivedPendingSql(engine, { pageId: pArch.id, revision: pArch.revision, policyHash: 'pol1' });
+      const dueFiltered = await discoverDueDerivedPagesSql(engine, { limit: 100 });
+      expect(dueFiltered.some((r) => r.page_id === pGuestCfg.id)).toBe(false);
+      expect(dueFiltered.some((r) => r.page_id === pArch.id)).toBe(false);
 
       // 4. transitionRecordOutcome fences on policy_hash so stale in-flight attempt cannot clobber newer policy.
       const pPol = await seedPage(engine, { slug: 'policy-fence-page' });

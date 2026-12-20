@@ -178,11 +178,13 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           if (!isMissingDerivedCoverageSchemaError(err)) throw err;
         });
       } else if (skipReason !== 'backstop_error') {
+        const segSkip = isSegmentedPage(snapshot.page);
         await clearStaleFactsAuthorityOnSkipSql(tx, {
           pageId: Number(snapshot.page.id),
           revision: snapshot.revision,
           reason: skipReason,
           preserveCovered: skipReason === 'body_unchanged',
+          ...(skipReason === 'body_unchanged' && !segSkip ? { extractableHash: computeExtractableContentHash(snapshot.page.compiled_truth) } : {}),
         }).catch(err => {
           if (!isMissingDerivedCoverageSchemaError(err)) throw err;
         });

@@ -169,8 +169,12 @@ export async function recordFactWithdrawal(
       }
       // Wave B (spec 11): a segmented page's withdrawn rows are struck in the segment holding the fence, a new
       // generation whose flip retires only the chunks of the occurrences it rewrote.
-      const segmented = affected.length ? await tx.executeRaw<{ id: number; slug: string }>(`SELECT id,slug FROM pages
-        WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage='segmented'`, [sourceId, affected.map(page => page.slug)]) : [];
+      const affectedRows = affected.length ? await tx.executeRaw<{ id: number; slug: string; body_storage: string | null; knowledge_revision: string | null; body_generation: number | null }>(
+        'SELECT id,slug,body_storage,knowledge_revision::text AS knowledge_revision,body_generation FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])',
+        [sourceId, affected.map(page => page.slug)],
+      ) : [];
+      const priorById = new Map(affectedRows.map(r => [Number(r.id), { revision: r.knowledge_revision, bodyGeneration: r.body_generation == null ? null : Number(r.body_generation) }]));
+      const segmented = affectedRows.filter(r => r.body_storage === 'segmented');
       if (segmented.length) {
         const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
         for (const page of segmented) await rewriteLiveSegmentedFences(tx, Number(page.id), fence => preserveWithdrawnFenceRows(tx, sourceId, fence, page.slug));
@@ -188,11 +192,14 @@ export async function recordFactWithdrawal(
         const { advanceCoveredRevisionOnNonBodyWriteSql } = await import('../engine-sql/derived-coverage.ts');
         const { isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
         for (const page of pages) {
+          const prior = priorById.get(Number(page.id));
           await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
             pageId: Number(page.id),
             readRevision: page.knowledge_revision,
             extractableHash: null,
             bodyGeneration: page.body_generation == null ? null : Number(page.body_generation),
+            previousRevision: prior?.revision ?? null,
+            previousBodyGeneration: prior?.bodyGeneration ?? null,
             forceBodyUnchanged: true,
           }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
         }

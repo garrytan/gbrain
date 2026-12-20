@@ -248,7 +248,7 @@ export function transitionMarkPending(
 
   if (isContentCoveredOutcome(existing.outcome) && samePolicy) {
     if (existing.covered_revision === input.revision) {
-      return { write: null, result: { noopAdvanced: false, held: false } };
+      return { write: null, result: { noopAdvanced: true, held: false } };
     }
     if (extractableHash !== null && existing.covered_extractable_hash === extractableHash) {
       return {
@@ -340,6 +340,8 @@ export interface AdvanceNonBodyWriteInput {
   extractableHash: string | null;
   bodyGeneration?: number | null;
   forceBodyUnchanged?: boolean;
+  previousRevision?: string | null;
+  previousBodyGeneration?: number | null;
 }
 
 export function transitionAdvanceNonBodyWrite(
@@ -355,7 +357,20 @@ export function transitionAdvanceNonBodyWrite(
     return { write: null, result: false };
   }
 
-  let bodyMatches = input.forceBodyUnchanged === true;
+  let bodyMatches = false;
+  if (input.forceBodyUnchanged === true) {
+    if (input.previousRevision != null) {
+      if (isContentCoveredOutcome(existing.outcome)) {
+        bodyMatches = existing.covered_revision !== null && existing.covered_revision === input.previousRevision;
+      } else if (existing.write_policy?.authority_revision) {
+        const genOk = existing.write_policy.authority_body_generation == null
+          || (input.previousBodyGeneration != null && existing.write_policy.authority_body_generation === input.previousBodyGeneration);
+        bodyMatches = existing.write_policy.authority_revision === input.previousRevision && genOk;
+      } else {
+        bodyMatches = existing.last_attempted_revision !== null && existing.last_attempted_revision === input.previousRevision;
+      }
+    }
+  }
   if (!bodyMatches && input.bodyGeneration != null) {
     bodyMatches = existing.write_policy?.authority_body_generation === input.bodyGeneration;
   } else if (!bodyMatches && input.extractableHash !== null) {
@@ -412,6 +427,7 @@ export interface ClearAuthorityOnSkipInput {
   revision: string;
   reason: string;
   preserveCovered?: boolean;
+  extractableHash?: string | null;
 }
 
 export function transitionClearAuthorityOnSkip(
@@ -428,12 +444,14 @@ export function transitionClearAuthorityOnSkip(
     input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
   );
 
-  if (input.preserveCovered && existing && isContentCoveredOutcome(existing.outcome)) {
+  if (input.preserveCovered && existing) {
     return {
       write: {
         ...existing,
         pipeline_version: targetVer,
+        outcome: isContentCoveredOutcome(existing.outcome) ? existing.outcome : 'covered_populated',
         covered_revision: input.revision,
+        covered_extractable_hash: input.extractableHash ?? existing.covered_extractable_hash,
         first_pending_at: null,
         next_retry_at: null,
         in_flight_owner: null,

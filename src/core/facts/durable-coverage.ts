@@ -43,7 +43,7 @@ import { protectedRegions } from '../fence-scan.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
+import { isGuestWrite, skipsGuestNote, skipsGuestSource } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -57,11 +57,12 @@ const FACTS_FENCE_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as
 
 function stripFactsFenceForHash(body: string): string {
   if (!body.includes(FACTS_FENCE_BEGIN) && !body.includes(FACTS_FENCE_END)) return body;
-  const { regions, truncatedAt } = protectedRegions(body, FACTS_FENCE_PAIR);
-  if (regions.length === 0 && truncatedAt === -1) return body;
+  const { regions } = protectedRegions(body, FACTS_FENCE_PAIR);
+  const liveRegions = regions.filter((r) => r.read);
+  if (liveRegions.length === 0) return body;
   let out = '';
   let cursor = 0;
-  for (const region of regions) {
+  for (const region of liveRegions) {
     let prefix = body.slice(cursor, region.start);
     const after = body.slice(region.end);
     const headingMatch = /(?:^|\n)## Facts[ \t]*\n+$/.exec(prefix);
@@ -72,7 +73,7 @@ function stripFactsFenceForHash(body: string): string {
     out += prefix;
     cursor = region.end;
   }
-  out += truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt);
+  out += body.slice(cursor);
   return out.replace(/\n{3,}/g, '\n\n');
 }
 
@@ -436,7 +437,7 @@ export function classifyFactsExtractionOutcome(
     return { action: 'defer', errorCode: 'segmented_purge_sweep_pending', retryDelayMs: 30_000 };
   }
   if (result.refused?.length || (result.fence_refused ?? 0) > 0) {
-    return { action: 'record', outcome: 'failed', errorCode: 'facts_write_refused', budgetDelta: 1, retryDelayMs: 60_000 };
+    return { action: 'record', outcome: 'failed', errorCode: 'write_refused', budgetDelta: DEFAULT_MAX_FAILURE_BUDGET, retryDelayMs: 60_000 };
   }
   if (result.skipped_reason) {
     if (NON_RETRYABLE_SKIPPED_REASONS.has(result.skipped_reason)) {
@@ -695,8 +696,17 @@ export async function reconcileDueFactsPages(
       res.alreadyQueued++;
       continue;
     }
+    if (await skipsGuestSource(engine, 'facts_backstop', row.source_id)) {
+      await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: row.page_id,
+        revision: row.knowledge_revision,
+        reason: 'guest_source',
+      });
+      res.skippedPolicy++;
+      continue;
+    }
     // silent-read-ok: due page vanished or became unreadable concurrently; reconcile retries on next pass
-    const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+    const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, requireLiveSource: true }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
     if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
       continue;
     }
