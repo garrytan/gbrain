@@ -260,7 +260,8 @@ export async function evaluateContinuityPolicyInTx(
     );
   }
 
-  let explicitlyAllowedByTopOwnerRule = false;
+  let maxAllowRank = Number.NEGATIVE_INFINITY;
+  const dedupedById = new Map<string, (typeof ruleRes.active_rules)[number]>();
   if (input.channel && input.intentKind) {
     // Evaluate action-scoped rules across combined channel.intentKind, channel+signal, intentKind, and channel
     // so unrelated rank-60 rules cannot evict rank-50 deny rules while preserving action_classes exceptions
@@ -310,7 +311,12 @@ export async function evaluateContinuityPolicyInTx(
         );
       }
       if (actionRes.active) actionCandidates.push(actionRes.active);
-      actionCandidates.push(...actionRes.active_rules, ...actionRes.conflicting);
+      actionCandidates.push(
+        ...actionRes.active_rules,
+        ...actionRes.conflicting,
+        ...actionRes.rejected_lower_authority,
+        ...(actionRes.fallback_parent ? [actionRes.fallback_parent] : []),
+      );
     }
 
     const rawCandidates = [
@@ -318,8 +324,9 @@ export async function evaluateContinuityPolicyInTx(
       ...(ruleRes.active ? [ruleRes.active] : []),
       ...ruleRes.active_rules,
       ...ruleRes.conflicting,
+      ...ruleRes.rejected_lower_authority,
+      ...(ruleRes.fallback_parent ? [ruleRes.fallback_parent] : []),
     ];
-    const dedupedById = new Map<string, (typeof rawCandidates)[number]>();
     for (const rule of rawCandidates) {
       if (!rule) continue;
       const existing = dedupedById.get(rule.id);
@@ -347,7 +354,6 @@ export async function evaluateContinuityPolicyInTx(
     let maxBlockingRank = Number.NEGATIVE_INFINITY;
     let topBlockingRule: (typeof applicableOwnerRules)[number] | null = null;
     let topBlockingDisp = '';
-    let maxAllowRank = Number.NEGATIVE_INFINITY;
     for (const rule of applicableOwnerRules) {
       const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
       if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
@@ -369,9 +375,6 @@ export async function evaluateContinuityPolicyInTx(
         `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${topBlockingDisp}) (CF-5).`,
         errCtx,
       );
-    }
-    if (maxAllowRank > Number.NEGATIVE_INFINITY && maxAllowRank > maxBlockingRank) {
-      explicitlyAllowedByTopOwnerRule = true;
     }
   }
 
@@ -411,7 +414,24 @@ export async function evaluateContinuityPolicyInTx(
       );
     }
     const evidenceDisp = String(preRes.evidence_disposition ?? '').trim().toLowerCase();
-    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp) && !explicitlyAllowedByTopOwnerRule) {
+    const preActionOverridden =
+      preRes.items.length > 0 &&
+      preRes.items.every((item) => {
+        const matchedRule =
+          dedupedById.get(item.source.record_id) ??
+          [...dedupedById.values()].find((r) => item.id.startsWith(`mm:pre-action:${r.id}:`));
+        if (matchedRule) {
+          const disp = (matchedRule.effective_disposition || matchedRule.disposition || '').trim().toLowerCase();
+          if (Boolean(matchedRule.matched_exception) && !BLOCKING_RULE_DISPOSITIONS.has(disp)) {
+            return true;
+          }
+          return matchedRule.authority.rank < maxAllowRank;
+        }
+        const tier = item.evidence_quality?.trust_tier;
+        const conservativeRank = tier === 'operator_curated' ? 50 : 60;
+        return conservativeRank < maxAllowRank;
+      });
+    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp) && !preActionOverridden) {
       throw new ContinuityError(
         'WRONG_AUDIENCE_BLOCKED',
         `Action "${input.channel}.${input.intentKind}" is prohibited by live pre-action check (${evidenceDisp}) (CF-5).`,
