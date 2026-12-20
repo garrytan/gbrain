@@ -94,7 +94,9 @@ export async function requestGrowthCheck(engine: BrainEngine): Promise<Check> {
         ? Math.max(1 / 24, (now - Date.parse(sample.oldest)) / 86_400_000) : WINDOW_DAYS;
       const perDay = sample.admissions / windowDays;
       // Beyond ten years the projection is noise; report no date.
-      const daysLeft = perDay > 0 && Math.max(0, limit - used) / perDay <= HORIZON_DAYS ? Math.max(0, limit - used) / perDay : null;
+      // Already-exhausted capacity is zero days away whatever the admission rate.
+      const daysLeft = used >= limit ? 0
+        : perDay > 0 && (limit - used) / perDay <= HORIZON_DAYS ? (limit - used) / perDay : null;
       scopes.push({ scope: counter.key, lifetime_ids: used, limit, config_key: journalLimitKey(setting),
         window_days: Number(windowDays.toFixed(2)), admissions_in_window: sample.admissions, per_day: Math.round(perDay),
         days_to_exhaustion: daysLeft === null ? null : Math.floor(daysLeft),
