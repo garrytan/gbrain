@@ -353,6 +353,7 @@ export function buildExtractTreeFilter(
     p === '.' || p === '' || (scoped && (p === plan.syncScopeRelPath || plan.syncScopeRelPath.startsWith(`${p}/`)));
   return {
     rootRelative: plan.scopeRel,
+    includeHidden: plan.syncOpts.includeHidden,
     shouldIgnoreUnreadable: (entry) => {
       const p = entry.path;
       if (entry.isDir !== false) {

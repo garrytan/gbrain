@@ -44,6 +44,8 @@ export interface MarkdownWalkFilter {
   shouldIgnoreUnreadable?: (entry: UncheckablePath) => boolean;
   /** Translate a root-relative path to source-root-relative for metafile depth and retired-atom checks. */
   rootRelative?: (relPath: string) => string;
+  /** Hidden/retired-atom glob waivers (from `--include-hidden` / `sync.include_hidden`). */
+  includeHidden?: readonly string[];
 }
 
 /**
@@ -65,6 +67,7 @@ export async function buildConfigMarkdownWalkFilter(
   )];
   const excluded = (p: string): boolean => excludePatterns.length > 0 && matchesAnyGlob(p, excludePatterns);
   return {
+    includeHidden,
     shouldIgnoreUnreadable: (entry) => {
       const p = entry.path;
       if (entry.isDir !== false) {
@@ -117,6 +120,7 @@ function* markdownWalkDir(
   metafilePage: (path: string) => boolean,
   onUnreadable: (entry: UncheckablePath) => void,
   rootRelative?: (relPath: string) => string,
+  includeHidden?: string[],
 ): Generator<void> {
   let entries: string[];
   try {
@@ -155,11 +159,11 @@ function* markdownWalkDir(
       // submodule pointers (`.git` as a file inside the candidate).
       if (!pruneDir(entry, d)) continue;
       const relDir = relative(dir, full).split(sep).join('/');
-      if (isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
-      yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative);
+      if (!(includeHidden && includeHidden.length > 0) && isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
+      yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative, includeHidden);
     } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
       const rel = relative(dir, full);
-      if (!isSyncable(rel, { strategy: 'markdown', metafilePage })) continue;
+      if (!isSyncable(rel, { strategy: 'markdown', metafilePage, includeHidden, scopeRel: rootRelative })) continue;
       emit({ path: full, relPath: rel });
     }
   }
@@ -183,8 +187,9 @@ export function* markdownWalk(dir: string, d: string, emit: (file: { path: strin
     if (onUnreadable) onUnreadable(entry);
     else collected!.push(entry);
   };
+  const includeHidden = filter?.includeHidden && filter.includeHidden.length > 0 ? [...filter.includeHidden] : undefined;
   const resolvedMetafilePage = metafilePage ?? metafilePagePredicate(metafilePages, strictDiskMetafileHeads(dir, report), filter?.rootRelative);
-  yield* markdownWalkDir(dir, d, emit, metafilePages, resolvedMetafilePage, report, filter?.rootRelative);
+  yield* markdownWalkDir(dir, d, emit, metafilePages, resolvedMetafilePage, report, filter?.rootRelative, includeHidden);
   if (collected && collected.length > 0) {
     throw new UnreadableMarkdownTreeError(dir, collected);
   }

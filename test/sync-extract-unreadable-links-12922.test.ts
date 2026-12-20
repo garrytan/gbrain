@@ -650,6 +650,52 @@ describe('#12922: unreadable folders preserve links in incremental sync and extr
     }
   }, 60_000);
 
+  testChmod('scoped source with includeHidden preserves links to opted-in retired atom targets and fails closed if locked', async () => {
+    const mono = mkdtempSync(join(homeDir, 'scoped-atoms-'));
+    const notesDir = join(mono, 'notes');
+    mkdirSync(join(notesDir, 'people'), { recursive: true });
+    mkdirSync(join(notesDir, 'atoms', '_review'), { recursive: true });
+    git(mono, 'init', '-q');
+    const alicePath = join(notesDir, 'people', 'alice-example.md');
+    writeFileSync(alicePath, '---\ntitle: Alice\ntype: person\n---\nReviewing [[notes/atoms/_review/draft]].\n');
+    writeFileSync(join(notesDir, 'atoms', '_review', 'draft.md'), '---\ntitle: Draft Atom\ntype: note\n---\nDraft.\n');
+    commitAll(mono, 'init scoped opted-in atom');
+
+    const srcId = 'scoped-opted-in-atoms';
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [srcId, notesDir]);
+    const opts = { repoPath: mono, srcSubpath: 'notes', sourceId: srcId, noPull: true, noEmbed: true, includeHidden: ['atoms/_review/**'] };
+    expect((await performSync(engine, opts)).status).toBe('first_sync');
+    appendFileSync(alicePath, 'Seed link extraction.\n');
+    commitAll(mono, 'seed opted-in link');
+    const seeded = await performSync(engine, opts);
+    expect(seeded.status).toBe('synced');
+    const linksAfterSeed = (await engine.getLinks('notes/people/alice-example', { sourceId: srcId })).map(l => l.to_slug).sort();
+    expect(linksAfterSeed).toEqual(['notes/atoms/_review/draft']);
+
+    // Editing Alice while opted-in notes/atoms/_review/draft.md is readable MUST preserve the link.
+    appendFileSync(alicePath, 'Second edit keeping link.\n');
+    commitAll(mono, 'edit alice with opted-in atom readable');
+    const edited = await performSync(engine, opts);
+    expect(edited.status).toBe('synced');
+    const linksAfterEdit = (await engine.getLinks('notes/people/alice-example', { sourceId: srcId })).map(l => l.to_slug).sort();
+    expect(linksAfterEdit).toEqual(['notes/atoms/_review/draft']);
+
+    // Locking opted-in notes/atoms/_review with chmod 000 MUST fail closed and preserve the link.
+    appendFileSync(alicePath, 'Third edit while opted-in atom dir locked.\n');
+    commitAll(mono, 'edit alice with opted-in atom locked');
+    chmodSync(join(notesDir, 'atoms', '_review'), 0o000);
+    try {
+      const locked = await performSync(engine, opts);
+      expect(locked.status).toBe('partial');
+      expect(isFailedPartial(locked)).toBe(true);
+      expect(locked.extract_error ?? '').toContain('EACCES');
+      const linksWhileLocked = (await engine.getLinks('notes/people/alice-example', { sourceId: srcId })).map(l => l.to_slug).sort();
+      expect(linksWhileLocked).toEqual(['notes/atoms/_review/draft']);
+    } finally {
+      chmodSync(join(notesDir, 'atoms', '_review'), 0o755);
+    }
+  }, 60_000);
+
   testChmod('CLI gbrain sync and gbrain extract --source fs exit non-zero on chmod 000 and exit 0 on recovery', async () => {
     const cliRoot = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-12922-cli-')));
     const gbrainHome = cliRoot;
