@@ -24,7 +24,9 @@ import { isRemoteCaller, withRemoteCaller } from '../src/core/remote-caller.ts';
 import { ownerWriteAgentMarker, withDelegatedAgentMarker } from '../src/core/interaction.ts';
 import { requestSignal, withRequestSignal } from '../src/core/request-signal.ts';
 import { readDeadline, withReadDeadline } from '../src/core/read-deadline.ts';
-import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { currentStatementDeadline, withStatementDeadline } from '../src/core/statement-deadline.ts';
+import { hasRequestConfigSnapshot, withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { OperationTimeoutError } from '../src/core/timeout.ts';
 import { HOST_BRAIN_ID } from '../src/core/brain-registry.ts';
 import {
   PERSONAL_EPISODES_DEFAULT_PROJECT,
@@ -46,7 +48,7 @@ import {
   localPolicyDir,
   reconcilePersonalDefaultPolicyRetention,
 } from '../src/core/episodes/service.ts';
-import { syncEpisodes } from '../src/core/episodes/sync.ts';
+import { episodesDue, syncEpisodes } from '../src/core/episodes/sync.ts';
 import { digest, parsePolicy } from '../src/core/episodes/validate.ts';
 import { makeVoiceRef } from '../src/core/voice-ref/identity.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -254,6 +256,8 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
         agentMarker: string | null;
         signal: unknown;
         deadline: unknown;
+        stmtDeadline: unknown;
+        hasCfgSnapshot: boolean;
       }> = [];
 
       const spyEngine = new Proxy(engine as BrainEngine, {
@@ -267,6 +271,8 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
                 agentMarker: ownerWriteAgentMarker(),
                 signal: requestSignal(),
                 deadline: readDeadline(),
+                stmtDeadline: currentStatementDeadline(),
+                hasCfgSnapshot: hasRequestConfigSnapshot(spyEngine),
               });
               return (target.executeRaw as (...a: unknown[]) => unknown)(...args);
             };
@@ -285,26 +291,30 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
             await withDelegatedAgentMarker('claude-code', async () => {
               await withRequestSignal(aborted.signal, async () => {
                 await withReadDeadline(Date.now() - 5000, async () => {
-                  await withRequestConfigSnapshot(engine, async () => {
-                    // Enqueue two tasks back-to-back inside tainted ALS contexts so Task 2 chains from Task 1's finally.
-                    recordDelegatedLocalCliEpisodeOutcome({
-                      engine: spyEngine,
-                      config: cfg,
-                      opName: 'get_page',
-                      params: { slug: 'als-test-1' },
-                      startedAtMs: Date.now() - 5,
-                      ok: false,
-                      body: { error: 'not_found' },
-                    });
-                    recordLiveTurnContextEpisodeFireAndForget({
-                      engine: spyEngine,
-                      remote: false,
-                      brainId: HOST_BRAIN_ID,
-                      kind: 'turn_context',
-                      channel: 'codex',
-                      sessionId: 'als-isolated-session-1',
-                      deliveredCount: 2,
-                    });
+                  await withStatementDeadline({ startedAt: Date.now() - 5000, deadlineAt: Date.now() - 1000, expired: true }, async () => {
+                    await withRequestConfigSnapshot(spyEngine, async () => {
+                      expect(hasRequestConfigSnapshot(spyEngine)).toBe(true);
+                      // Enqueue two tasks back-to-back inside tainted ALS contexts and drain while contexts remain active.
+                      recordDelegatedLocalCliEpisodeOutcome({
+                        engine: spyEngine,
+                        config: cfg,
+                        opName: 'get_page',
+                        params: { slug: 'als-test-1' },
+                        startedAtMs: Date.now() - 5,
+                        ok: false,
+                        body: { error: 'not_found' },
+                      });
+                      recordLiveTurnContextEpisodeFireAndForget({
+                        engine: spyEngine,
+                        remote: false,
+                        brainId: HOST_BRAIN_ID,
+                        kind: 'turn_context',
+                        channel: 'codex',
+                        sessionId: 'als-isolated-session-1',
+                        deliveredCount: 2,
+                      });
+                      await drainPersonalEpisodeHooks(2000);
+                    }, { 'brain.audience': 'shared' });
                   });
                 });
               });
@@ -313,7 +323,6 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
         });
       });
 
-      await drainPersonalEpisodeHooks(2000);
       expect(observed.length).toBeGreaterThan(0);
       for (const snap of observed) {
         expect(snap.writer).toBeUndefined();
@@ -322,6 +331,8 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
         expect(snap.agentMarker).toBeNull();
         expect(snap.signal).toBeUndefined();
         expect(snap.deadline).toBeUndefined();
+        expect(snap.stmtDeadline).toBeUndefined();
+        expect(snap.hasCfgSnapshot).toBe(false);
       }
 
       const synced = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
@@ -384,13 +395,24 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
         [nextHash, epoch],
       );
 
-      // Next ensurePersonalDefaultEpisodesEnrollment MUST self-heal <epoch>.json to match committed DB policy_hash!
-      const healed = await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
-      expect(healed.enrolled).toBe(true);
+      // 2a. episodesDue() MUST report due and direct syncEpisodes() MUST self-heal post-COMMIT pre-rename crash!
+      expect(await episodesDue(engine, new Date())).toBe(true);
+      const directHealSync = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+      expect(directHealSync.code).toBe('ok');
       const healedPolicy = await localPolicy(epoch);
       expect(healedPolicy.retention_days).toBe(14);
       expect(healedPolicy.retained_events).toBe(10000);
       expect(digest(JSON.stringify(healedPolicy))).toBe(nextHash);
+
+      // 2b. Simulate a SECOND retention config change (14 -> 7) AFTER a post-COMMIT pre-rename crash:
+      // write old 30-day file back while DB holds committed 14-day policy_hash, then set config to 7 days.
+      writeFileSync(policyFile, beforeBytes, { mode: 0o600 });
+      await engine.setConfig(PERSONAL_EPISODES_RETENTION_DAYS_KEY, '7');
+      expect(await episodesDue(engine, new Date())).toBe(true);
+      const healedSecond = await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
+      expect(healedSecond.enrolled).toBe(true);
+      const policy7 = await localPolicy(epoch);
+      expect(policy7.retention_days).toBe(7);
 
       // 3. Tampered <epoch>.json (unrelated field edited) MUST fail closed with episodes_generation_changed and never be silently overwritten.
       const tamperedRaw = JSON.stringify({ ...JSON.parse(readFileSync(policyFile, 'utf8')), daily_events: 9999 });
@@ -399,11 +421,25 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
         reconcilePersonalDefaultPolicyRetention(
           engine,
           { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT },
-          14,
+          7,
           10000,
         ),
       ).rejects.toMatchObject({ code: 'episodes_generation_changed' });
+      await expect(
+        syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT),
+      ).rejects.toMatchObject({ code: 'episodes_generation_changed' });
       expect(readFileSync(policyFile, 'utf8')).toBe(tamperedRaw);
+
+      // 4. Corrupt/unparseable <epoch>.json does NOT spin episodesDue() or throw on ensure when retention config is unchanged.
+      writeFileSync(policyFile, '{corrupt json', { mode: 0o600 });
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      const ensureCorrupt = await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
+      expect(ensureCorrupt.enrolled).toBe(true);
+
+      // 5. Invalid/traversal scope MUST be rejected before touching any lockfile.
+      await expect(
+        reconcilePersonalDefaultPolicyRetention(engine, { source_id: '../escape', project: 'personal' }, 7, 10000),
+      ).rejects.toMatchObject({ code: 'episodes_invalid' });
     });
   });
 
@@ -520,6 +556,107 @@ describe('PR 2b: Delegated PGLite IPC owner grant-ceiling, ALS isolation, post-C
         { remote: false, config: cfg, brainId: HOST_BRAIN_ID },
       );
       expect(qVoice.items).toHaveLength(1);
+    });
+  });
+
+  test('delegated correct filtering matches cold CLI (skips status reads and pending, marks partial/conflicted failed) and handles timeouts / pending / in-band errors', async () => {
+    await withEnv({ HOME: rootDir, GBRAIN_HOME: rootDir, GBRAIN_BRAIN_ID: HOST_BRAIN_ID }, async () => {
+      await engine.setConfig('brain.audience', 'personal');
+
+      // 1. Delegated correct status read ({ receipt_id }) MUST be skipped (not recorded as a correction).
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'correct',
+        params: { receipt_id: 'rcpt-status-1' },
+        startedAtMs: Date.now() - 4,
+        ok: true,
+        body: { receipt_id: 'rcpt-status-1', state: 'committed' },
+      });
+      // 2. Delegated correct pending state MUST be skipped.
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'correct',
+        params: { rule: 'use bun', scope: 'me' },
+        startedAtMs: Date.now() - 4,
+        ok: true,
+        body: { state: 'pending', receipt_id: 'rcpt-pending-1' },
+      });
+      // 3. Delegated correct partial state MUST record as failed correction.
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'correct',
+        params: { rule: 'use bun', scope: 'me' },
+        startedAtMs: Date.now() - 5,
+        ok: true,
+        body: { state: 'partial', error: { code: 'partial_apply' } },
+      });
+      // 4. Delegated correct committed state MUST record as completed correction.
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'correct',
+        params: { rule: 'use bun', scope: 'me' },
+        startedAtMs: Date.now() - 5,
+        ok: true,
+        body: { state: 'committed' },
+      });
+      // 5. Thrown OperationTimeoutError records status=timeout with error_code=timed_out.
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'get_page',
+        params: { slug: 'slow-page' },
+        startedAtMs: Date.now() - 50,
+        ok: false,
+        error: new OperationTimeoutError('get_page', 50),
+      });
+      // 6. Thrown pending receipt error MUST be skipped.
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'put_page',
+        params: { slug: 'queued-page' },
+        startedAtMs: Date.now() - 5,
+        ok: false,
+        error: Object.assign(new Error('queued'), {
+          code: 'write_pending',
+          toJSON: () => ({
+            error: 'write_pending',
+            write_request: {
+              request_id: '11111111-1111-4111-8111-111111111111',
+              state: 'queued',
+              retry_after_ms: 500,
+            },
+          }),
+        }),
+      });
+      // 7. In-band ok=true status='error' records as failed.
+      recordDelegatedLocalCliEpisodeOutcome({
+        engine,
+        config: cfg,
+        opName: 'put_page',
+        params: { slug: 'bad-page' },
+        startedAtMs: Date.now() - 5,
+        ok: true,
+        body: { status: 'error', code: 'invalid_frontmatter' },
+      });
+
+      await drainPersonalEpisodeHooks(2000);
+      await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+
+      const q = await queryPersonalEpisodes(engine, { format: 'full', limit: 20 }, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
+      expect(q.items).toHaveLength(4);
+      const items = q.items as Array<{ tool?: string; kind?: string; status?: string; error_code?: string }>;
+      const byToolStatus = items.map((i) => [i.tool, i.kind, i.status, i.error_code ?? ''].join(':')).sort();
+      expect(byToolStatus).toEqual([
+        'correct:correction:completed:',
+        'correct:correction:failed:tool_failed',
+        'get_page:tool_result:timeout:timed_out',
+        'put_page:tool_result:failed:tool_failed',
+      ]);
     });
   });
 });

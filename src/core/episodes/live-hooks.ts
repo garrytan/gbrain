@@ -36,6 +36,7 @@ import { withLiveConfigReads } from '../config-snapshot.ts';
 import { withoutDelegatedAgentMarker } from '../interaction.ts';
 import { withoutVerifiedLocalRegistration } from '../persistence/identity.ts';
 import { withoutReadDeadline } from '../read-deadline.ts';
+import { withStatementDeadline } from '../statement-deadline.ts';
 import { isReadOnlyEngine } from '../read-only-state.ts';
 import { withRemoteCaller } from '../remote-caller.ts';
 import { withoutRequestSignal } from '../request-signal.ts';
@@ -158,7 +159,9 @@ function runLiveHookIsolated(task: () => Promise<void>): Promise<void> {
         withoutDelegatedAgentMarker(() =>
           withoutRequestSignal(() =>
             withoutReadDeadline(() =>
-              withLiveConfigReads(task),
+              withStatementDeadline(null, () =>
+                withLiveConfigReads(task),
+              ),
             ),
           ),
         ),
@@ -453,9 +456,59 @@ export function recordDelegatedLocalCliEpisodeOutcome(input: DelegatedLocalCliEp
       return;
     }
   }
+  const timedOut = input.timedOut === true || (input.error as Error | undefined)?.name === 'OperationTimeoutError';
+  if (input.opName === 'correct') {
+    const isStatusRead = typeof input.params.receipt_id === 'string' && input.params.rule === undefined && input.params.resume !== true;
+    if (input.ok) {
+      if (isStatusRead) return;
+      const rec = input.body as { state?: unknown; status?: unknown; code?: unknown; error_code?: unknown; error?: unknown } | undefined;
+      const state = rec?.state;
+      if (state === 'pending') return;
+      const failedState = state === 'partial' || state === 'conflicted';
+      const inBandError = rec?.status === 'error';
+      if (!failedState && !inBandError && state !== 'committed' && state !== 'proposed') return;
+      const nestedErrCode = typeof rec?.error === 'object' && rec.error !== null ? (rec.error as { code?: unknown }).code : rec?.error;
+      const rawCode = failedState
+        ? (typeof nestedErrCode === 'string' ? nestedErrCode : 'execution_failed')
+        : inBandError
+          ? (typeof rec?.code === 'string' ? rec.code : typeof rec?.error_code === 'string' ? rec.error_code : typeof nestedErrCode === 'string' ? nestedErrCode : undefined)
+          : undefined;
+      recordLiveCliOpEpisodeFireAndForget({
+        engine: input.engine,
+        remote: false,
+        brainId: resolveLiveHookBrainId(),
+        dryRun: Boolean(input.params.dry_run),
+        opName: 'correct',
+        runtime: 'warm-cli',
+        ok: !failedState && !inBandError,
+        durationMs: Date.now() - input.startedAtMs,
+        errorCode: rawCode,
+        isCorrection: true,
+      });
+      return;
+    }
+    const rawCode = typeof input.body?.error === 'string'
+      ? input.body.error
+      : typeof input.body?.code === 'string'
+        ? input.body.code
+        : (input.error as { code?: unknown } | undefined)?.code;
+    recordLiveCliOpEpisodeFireAndForget({
+      engine: input.engine,
+      remote: false,
+      brainId: resolveLiveHookBrainId(),
+      dryRun: Boolean(input.params.dry_run),
+      opName: 'correct',
+      runtime: 'warm-cli',
+      ok: false,
+      timedOut,
+      durationMs: Date.now() - input.startedAtMs,
+      errorCode: timedOut ? 'timed_out' : (typeof rawCode === 'string' ? rawCode : undefined),
+      isCorrection: !isStatusRead,
+    });
+    return;
+  }
   const inBandError = input.ok && input.body?.status === 'error';
   const effectiveOk = input.ok && !inBandError;
-  const timedOut = input.timedOut === true || (input.error as Error | undefined)?.name === 'OperationTimeoutError';
   const rawCode = !input.ok
     ? (typeof input.body?.error === 'string'
       ? input.body.error
@@ -476,7 +529,7 @@ export function recordDelegatedLocalCliEpisodeOutcome(input: DelegatedLocalCliEp
     timedOut,
     durationMs: Date.now() - input.startedAtMs,
     errorCode: timedOut ? 'timed_out' : (typeof rawCode === 'string' ? rawCode : undefined),
-    isCorrection: input.opName === 'correct' || (input.opName === 'remember' && Boolean(input.params.replaces)),
+    isCorrection: input.opName === 'remember' && Boolean(input.params.replaces),
     voiceRef: typeof input.params.voice_ref === 'string' ? input.params.voice_ref : undefined,
   });
 }

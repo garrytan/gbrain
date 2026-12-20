@@ -22,9 +22,9 @@ export type LocalWriterEngine = Pick<BrainEngine, 'readPersistenceBrainId' | 're
 export interface VerifiedLocalWriter { principal: Principal; grant: LocalGrant; remote: boolean; }
 const verifiedLocalWriter = new AsyncLocalStorage<VerifiedLocalWriter | undefined>();
 export function currentVerifiedLocalWriter(): VerifiedLocalWriter | undefined { return verifiedLocalWriter.getStore(); }
-/** Runs `fn` outside any caller's verified local writer registration and cached writer row. */
+/** Runs `fn` outside any caller's verified local writer registration, cached writer row, and request identity memo. */
 export function withoutVerifiedLocalRegistration<T>(fn: () => T): T {
-  return verifiedLocalWriter.run(undefined, () => registeredRow.run(undefined, fn));
+  return verifiedLocalWriter.run(undefined, () => registeredRow.run(undefined, () => requestIdentity.run(undefined, fn)));
 }
 /** Only the server's credential verifier enters this context; wire data cannot set trust. */
 export async function withVerifiedLocalRegistration<T>(engine: LocalWriterEngine, registration: LocalRegistration,
@@ -183,7 +183,7 @@ export function hostIdentityPathsFor(engine: object): { host_json_path: string; 
  * invocation, so the next request reads both again and a credential revoked in between is refused there. A locking
  * verification (`verifyLocalWriter(..., true)`) is never memoized, and the admission transaction keeps its own fence.
  */
-const requestIdentity = new AsyncLocalStorage<{ reads: WeakMap<object, Map<string, Promise<unknown>>> }>();
+const requestIdentity = new AsyncLocalStorage<{ reads: WeakMap<object, Map<string, Promise<unknown>>> } | undefined>();
 export function withRequestIdentityMemo<T>(run: () => Promise<T>): Promise<T> {
   return requestIdentity.getStore() ? run() : requestIdentity.run({ reads: new WeakMap() }, run);
 }
