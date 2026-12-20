@@ -389,11 +389,13 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         message: 'Skipped (ingest_log.source_id unavailable — run `gbrain apply-migrations --yes`).',
       });
     } else if (code === '42501') {
-      const table = /minion_jobs/i.test(String((err as { message?: unknown } | null)?.message ?? '')) ? 'minion_jobs' : 'ingest_log';
+      const deniedMinionJobs = /minion_jobs/i.test(String((err as { message?: unknown } | null)?.message ?? ''));
       checks.push({
         name: 'facts_extraction_health',
         status: 'warn',
-        message: `RLS denies SELECT on ${table}. The check can't see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table.`,
+        message: deniedMinionJobs
+          ? "RLS denies SELECT on minion_jobs. The check can't see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table."
+          : "RLS denies SELECT on ingest_log. The check can't see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table.",
       });
     } else {
       checks.push(checkError('facts_extraction_health', 'read ingest_log for facts:absorb', err));
