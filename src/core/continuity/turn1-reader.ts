@@ -4,9 +4,33 @@
  * context engine, OpenClaw turn plugin, and Hermes pre_llm_call hooks without
  * introducing filesystem imports inside src/core.
  */
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const CONTINUITY_TURN1_LEAF_SCHEMA = 'gbrain.continuity.turn1.v1';
+const DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+export function resolveDotfileSourceIdFromFs(
+  startDir: string | null | undefined,
+  io: { lstatSync(p: string): { isFile(): boolean; isSymbolicLink(): boolean; mode: number }; readFileSync(p: string, enc: 'utf8'): string },
+): string | null {
+  if (!startDir || typeof startDir !== 'string' || !startDir.trim()) return null;
+  let dir = resolve(startDir);
+  for (let depth = 0; depth < 64; depth++) {
+    const candidate = join(dir, '.gbrain-source');
+    try {
+      const st = io.lstatSync(candidate);
+      if (st.isFile() && !st.isSymbolicLink() && (st.mode & 0o002) === 0) {
+        const line = io.readFileSync(candidate, 'utf8').trim().split('\n')[0]?.trim() ?? '';
+        if (DOTFILE_SOURCE_ID_RE.test(line)) return line;
+      }
+    } catch { // silent-read-ok: missing or unreadable .gbrain-source falls through to ancestor walk
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
 export const CONTINUITY_TURN1_LEAF_MAX_BYTES = 2048;
 
 function clampUtf8(text: string, maxBytes: number): string {

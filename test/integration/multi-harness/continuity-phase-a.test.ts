@@ -1925,6 +1925,27 @@ for (const kind of testBackends()) {
           });
           expect(assembledSame.systemPromptAddition ?? '').toContain(taskId);
         });
+
+        // Dotfile-pinned OpenClaw workspace (.gbrain-source) with GBRAIN_SOURCE unset
+        await withEnv({ GBRAIN_HOME: tmpHome, GBRAIN_SOURCE: undefined }, async () => {
+          writeFileSync(join(tmpWs, '.gbrain-source'), 'team-a\n', { mode: 0o600 });
+          const ocDotfileA = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome });
+          const assembledDotA = await ocDotfileA.assemble({
+            sessionId: `oc-dot-a-${kind}`,
+            messages: [{ role: 'user', content: 'Continue' }],
+            tokenBudget: 8000,
+          });
+          expect(assembledDotA.systemPromptAddition ?? '').not.toContain(taskId);
+
+          writeFileSync(join(tmpWs, '.gbrain-source'), 'team-b\n', { mode: 0o600 });
+          const ocDotfileB = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome });
+          const assembledDotB = await ocDotfileB.assemble({
+            sessionId: `oc-dot-b-${kind}`,
+            messages: [{ role: 'user', content: 'Continue' }],
+            tokenBudget: 8000,
+          });
+          expect(assembledDotB.systemPromptAddition ?? '').toContain(taskId);
+        });
       } finally {
         rmSync(tmpHome, { recursive: true, force: true });
         rmSync(tmpWs, { recursive: true, force: true });

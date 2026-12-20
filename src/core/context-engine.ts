@@ -15,7 +15,7 @@
 
 import type { OpenclawBoundaryTail } from './context/corpus-segments.ts';
 import type { BrainEngine } from './engine.ts';
-import { readFileSync, existsSync, statSync } from 'fs';
+import { readFileSync, existsSync, lstatSync, statSync } from 'fs';
 import { join } from 'path';
 import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
@@ -39,7 +39,7 @@ import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding
 import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
 import { assembleTurn, resolveContextEngineBoundedMemory, type AssembleTurnParams, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
-import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts'; import { readTurn1ContinuityBlockFromFs } from './continuity/turn1-reader.ts';
+import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts'; import { readTurn1ContinuityBlockFromFs, resolveDotfileSourceIdFromFs } from './continuity/turn1-reader.ts';
 import { loadContextModule } from './context/load-warning.ts';
 import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
 import { hookSessionCwd } from './session-cwd.ts';
@@ -1402,7 +1402,7 @@ export function createGBrainContextEngine(ctx: {
         turnMemory,
         ...(effectiveBoundedMemory ? { boundedMemory: effectiveBoundedMemory } : {}),
         lastCoreIdentityBySession,
-        buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: ctx.sourceId }); return c ? `${base}\n\n${c}` : base; },
+        buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync, readFileSync }) ?? undefined; const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: effSrc }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,
         buildMemoryAddition: () => { try { return _buildMemorySystemPromptAddition?.({ availableTools: normalizedTools ?? new Set(), citationsMode }); } catch { return undefined; } }, // silent-read-ok: SDK memory addition failure must not abort assemble()
         buildReflex: (eff) => buildReflexAdditionWithMeta({
