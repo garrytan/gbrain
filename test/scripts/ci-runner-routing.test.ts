@@ -71,7 +71,7 @@ describe('CI runner routing', () => {
     }
     // Mixed workflows: planning/helper jobs run on ubuntu-latest while scale/soak/macOS jobs keep their dedicated runners.
     expect(load('macos-validation.yml').jobs.changes!['runs-on']).toBe('ubuntu-latest');
-    expect(load('scale-tier.yml').jobs['dynamic-ci']!['runs-on']).toBe('ubuntu-latest');
+    expect(load('scale-tier.yml').jobs['dynamic-ci']).toBeUndefined();
     expect(load('scale-tier.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
