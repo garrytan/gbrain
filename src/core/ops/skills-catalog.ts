@@ -58,6 +58,9 @@ const list_skills: Operation = {
       return (await import('../shared-skills/catalog.ts')).listSharedSkills(ctx, p);
     }
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'list_skills', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
+    for (const key of ['cursor', 'source_id']) {
+      if (p[key] !== undefined) throw opError('invalid_params', `${key} requires schema_version 2.`, `Pass schema_version: 2 or omit ${key}.`);
+    }
     const compatibility = await import('../shared-skills/compatibility.ts');
     if (await compatibility.sharedCatalogActive(ctx)) {
       if (query) throw refuseQueryOnSharedCatalog("this brain's shared catalog");
@@ -103,6 +106,9 @@ const get_skill: Operation = {
     if (p.schema_version === 2) return (await import('../shared-skills/catalog.ts')).getSharedSkill(ctx, sharedSkillReadSelector(p));
     if (p.expected_brain_id !== undefined) throw opError('invalid_params', 'expected_brain_id requires schema_version 2; it asserts identity and never selects a brain connection.', 'Pass schema_version: 2 with expected_brain_id, or drop expected_brain_id.');
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'get_skill', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
+    for (const key of ['revision', 'qualified_id', 'pack_id', 'source_incarnation']) {
+      if (p[key] !== undefined) throw opError('invalid_params', `${key} requires schema_version 2.`, `Pass schema_version: 2 or omit ${key}.`);
+    }
     const compatibility = await import('../shared-skills/compatibility.ts');
     if (await compatibility.sharedCatalogActive(ctx)) return compatibility.getLegacySharedSkill(ctx, p.name, typeof p.source_id === 'string' ? p.source_id : undefined);
     const sc = await import('../skill-catalog.ts');
