@@ -99,16 +99,45 @@ export function factDateHeader(
  * import filename (only the derived day leaves this function) plus
  * `brain.timezone`. Ids missing from the result render `unknown`.
  */
+export interface PageDateRow {
+  id: number;
+  slug: string;
+  frontmatter: unknown;
+  import_filename: string | null;
+}
+
+const PREFETCHED_PAGE_DATE_ROWS = new WeakMap<object, Map<number, PageDateRow>>();
+
+export function recordPrefetchedPageDateRows(token: object, rows: Map<number, PageDateRow>): void {
+  if (rows.size > 0) PREFETCHED_PAGE_DATE_ROWS.set(token, rows);
+  else PREFETCHED_PAGE_DATE_ROWS.delete(token);
+}
+
+export function readPrefetchedPageDateRows(token: object | null | undefined): Map<number, PageDateRow> | undefined {
+  return token ? PREFETCHED_PAGE_DATE_ROWS.get(token) : undefined;
+}
+
 export async function loadPageDateHeaders(
   engine: { executeRaw<T>(sql: string, params?: unknown[]): Promise<T[]>; getConfig(key: string): Promise<string | null> },
   pageIds: number[],
+  prefetched?: ReadonlyMap<number, PageDateRow>,
 ): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return out;
   const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
-  const rows = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown; import_filename: string | null }>(
-    'SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [ids]);
+  const missingIds = prefetched ? ids.filter(id => !prefetched.has(id)) : ids;
+  const queried = missingIds.length > 0
+    ? await engine.executeRaw<PageDateRow>('SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [missingIds])
+    : [];
+  const rows: PageDateRow[] = [];
+  if (prefetched) {
+    for (const id of ids) {
+      const hit = prefetched.get(id);
+      if (hit) rows.push(hit);
+    }
+  }
+  rows.push(...queried);
   for (const r of rows) {
     const fm = parseFrontmatterObject(r.frontmatter);
     const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm, filename: r.import_filename, timeZone });
@@ -203,9 +232,9 @@ type HeaderHit = { page_id: number; title?: string | null; chunk_text?: string |
  * with its title (`search.evidence_titles`); fact headers never change.
  */
 export async function blockDateHeaders(engine: Parameters<typeof loadPageDateHeaders>[0],
-  hits: HeaderHit[], onUnavailable: () => void, opts: { titles?: boolean } = {}): Promise<(hit: HeaderHit) => string> {
+  hits: HeaderHit[], onUnavailable: () => void, opts: { titles?: boolean; prefetched?: ReadonlyMap<number, PageDateRow> } = {}): Promise<(hit: HeaderHit) => string> {
   let headers: Map<number, string>;
-  try { headers = await loadPageDateHeaders(engine, hits.map(h => h.page_id)); } catch { headers = new Map(); onUnavailable(); }
+  try { headers = await loadPageDateHeaders(engine, hits.map(h => h.page_id), opts.prefetched); } catch { headers = new Map(); onUnavailable(); }
   return hit => {
     if (hit.fact_row) return hit.chunk_text?.startsWith('[observed ') ? '' : `${factDateHeader(hit.fact_row, undefined, hit.fact_row.observed)}\n`;
     const header = headers.get(hit.page_id) ?? pageDateHeader(null);
@@ -250,13 +279,14 @@ export const LEADING_DATE_HEADER_LINE_RE = /^\[observed [^\]\n]*\][^\n]*$/;
 export async function attachChunkDateHeaders<T extends HeaderHit & { chunk_text?: string }>(
   engine: Parameters<typeof loadPageDateHeaders>[0],
   rows: T[],
+  prefetched?: ReadonlyMap<number, PageDateRow>,
 ): Promise<{ rows: T[]; dateHeader: boolean; unavailable: boolean }> {
   if (!rows.length || !await evidenceDateHeaderEnabled(engine)) {
     return { rows, dateHeader: false, unavailable: false };
   }
   const titles = await evidenceTitlesEnabled(engine);
   let unavailable = false;
-  const headerFor = await blockDateHeaders(engine, rows, () => { unavailable = true; }, { titles });
+  const headerFor = await blockDateHeaders(engine, rows, () => { unavailable = true; }, { titles, prefetched });
   const out = rows.map(r => {
     const prefix = headerFor(r);
     if (!prefix) return { ...r };

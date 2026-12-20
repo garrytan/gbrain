@@ -50,7 +50,7 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
-import { attachChunkDateHeaders, chunkDateHeaderMeta, readAssembleDateMeta } from '../search/evidence-date.ts';
+import { attachChunkDateHeaders, chunkDateHeaderMeta, readAssembleDateMeta, readPrefetchedPageDateRows } from '../search/evidence-date.ts';
 import { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
@@ -244,7 +244,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const own = loadOperatorMeetings(ctx.engine, results);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
     const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote), ev.evidence?.delivery.date_header === true));
-    const evDelivery = ev.evidence?.delivery, cdh = !ev.evidence ? await attachChunkDateHeaders(ctx.engine, trusted) : null;
+    const evDelivery = ev.evidence?.delivery, cdh = !ev.evidence ? await attachChunkDateHeaders(ctx.engine, trusted, readPrefetchedPageDateRows(plan)) : null;
     const rows = dropWeakKeywordTailRows(cdh ? cdh.rows : trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own, cdh?.dateHeader ? { unavailable: cdh.unavailable } : undefined);

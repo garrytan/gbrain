@@ -235,6 +235,27 @@ describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditiona
       }
     }
   });
+
+  test('search reuses selectLongPages preflight date metadata with zero extra pages queries', async () => {
+    const sqls: string[] = [];
+    const orig = engine.executeRaw.bind(engine);
+    (engine as unknown as { executeRaw: typeof orig }).executeRaw = async (sql, params, opts) => {
+      sqls.push(String(sql));
+      return orig(sql, params, opts);
+    };
+    try {
+      const rows = await op('search').handler(ctxOf({ remote: true }), {
+        query: 'Orion conditionally approved version',
+      }) as SearchResult[];
+      expect(rows.length).toBeGreaterThan(0);
+      const dated = rows.find(r => r.slug === 'decisions/orion-v2-conditional-dated');
+      expect(dated?.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+      const standaloneDateQueries = sqls.filter(s => s.includes('SELECT id, slug, frontmatter, import_filename FROM pages'));
+      expect(standaloneDateQueries).toEqual([]);
+    } finally {
+      (engine as unknown as { executeRaw: typeof orig }).executeRaw = orig;
+    }
+  });
 });
 
 describe('Batch 1 Trio isolated 2^3 = 8 combinations proof (A=search.evidence_date_header, B=put_page.similar_pages, C=google.gmail.redact_credentials)', () => {

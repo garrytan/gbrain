@@ -41,7 +41,7 @@ import { longPageSizeStatement } from './long-page-sizes.ts';
 import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
-import { attachChunkDateHeaders, blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled, recordAssembleDateMeta } from './evidence-date.ts';
+import { attachChunkDateHeaders, blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled, readPrefetchedPageDateRows, recordAssembleDateMeta, recordPrefetchedPageDateRows, type PageDateRow } from './evidence-date.ts';
 import { cutWholePages, resolvePageRankCut, type PageRankCut, type PageRankCutMeta } from './page-rank-cut.ts';
 import { evidenceTailTrimEnabled, trimEvidenceTail, type TailTrimMeta } from './evidence-tail-trim.ts';
 export { pagePlanHits } from './page-plan-hits.ts';
@@ -412,10 +412,21 @@ export async function selectLongPages(engine: BrainEngine, plan: EvidencePlan | 
   const { unit, minChars } = plan.longPage;
   let sizes: Map<number, { chars: number; bytes: number }>;
   try {
-    const { text, params } = longPageSizeStatement(ids, scope, scope.detail !== 'low');
-    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number }>(text, params), LONG_PAGE_DEADLINE_MS);
+    const includeDateMeta = plan.dateHeader === true;
+    const { text, params } = longPageSizeStatement(ids, scope, scope.detail !== 'low', includeDateMeta);
+    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number; slug?: string; frontmatter?: unknown; import_filename?: string | null }>(text, params), LONG_PAGE_DEADLINE_MS);
     sizes = new Map(rows.map(r => [Number(r.id), { chars: Number(r.chars), bytes: Number(r.bytes) }]));
+    if (includeDateMeta) {
+      const dateRows = new Map<number, PageDateRow>();
+      for (const r of rows) {
+        if (typeof r.slug === 'string') {
+          dateRows.set(Number(r.id), { id: Number(r.id), slug: r.slug, frontmatter: r.frontmatter ?? null, import_filename: r.import_filename ?? null });
+        }
+      }
+      recordPrefetchedPageDateRows(plan, dateRows);
+    }
   } catch (e) {
+    recordPrefetchedPageDateRows(plan, new Map());
     return { plan: base, ...(base ? { longPages: { unit, minChars, pages: new Set(), kept: new Map(), deadlineAt, fallbacks: [e instanceof EvidenceTimeout ? 'long_page_deadline' : 'long_page_preflight_failed'] } } : {}) };
   }
   const pages = new Set<number>();
@@ -957,7 +968,8 @@ function floorOf(b: Block, tokenizer: 'cl100k' | 'heuristic'): { tokens: number;
 function wholeCost(b: Block, tokenizer: 'cl100k' | 'heuristic', omitTok: number): number {
   const selected = b.selected;
   b.selected = new Set(b.anchors[0]?.pieces ?? []);
-  const cost = floorOf(b, tokenizer).tokens + Number.MAX_SAFE_INTEGER - enrichBlock(b, Number.MAX_SAFE_INTEGER, tokenizer, omitTok);
+  const spent = Number.MAX_SAFE_INTEGER - enrichBlock(b, Number.MAX_SAFE_INTEGER, tokenizer, omitTok);
+  const cost = floorOf(b, tokenizer).tokens + spent;
   b.selected = selected;
   return cost;
 }
@@ -1293,7 +1305,7 @@ export async function deliverEvidence(
     return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks)).catch(() => null)] as const] : [];
   }));
   // C1 date headers: one line per block (passthrough rows included), paid for inside the budget like the title.
-  const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true }) : () => '';
+  const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true, prefetched: readPrefetchedPageDateRows(plan) }) : () => '';
 
   const planned: Block[] = [];
   for (const g of groups) {
