@@ -14,6 +14,7 @@
  * unmapped or permitted call gets no opinion, and the harness's own approvals still apply.
  */
 import type { AgentVerb } from '../agent-verbs.ts';
+import type { PolicyHookSessionScope } from '../context/policy-hook-ipc.ts';
 import { evaluatePolicy } from './evaluate.ts';
 import { describeEffect } from './approvals.ts';
 import { DEFAULT_TOOL_MAP, matchToolCall, type MappedCall } from './tool-map.ts';
@@ -31,7 +32,15 @@ export const HOOK_DEADLINE_MS = 3000;
 export const HOOK_CODES = ['policy_denied', 'policy_budget_exhausted', 'policy_ask', 'policy_served_missing', 'policy_served_stale', 'policy_hook_timeout'] as const;
 export type HookCode = (typeof HOOK_CODES)[number];
 
-export interface ToolCall { harness: HookHarness; tool: string; input: unknown; tool_use_id?: string; session?: string; failed?: boolean }
+export interface ToolCall {
+  harness: HookHarness;
+  tool: string;
+  input: unknown;
+  tool_use_id?: string;
+  session?: string;
+  session_scope?: PolicyHookSessionScope;
+  failed?: boolean;
+}
 
 export interface HookAnswer {
   decision: 'none' | 'ask' | 'deny';
@@ -39,23 +48,126 @@ export interface HookAnswer {
   reason?: string;
   /** The verb the map gave this call, when mapped. */
   verb?: AgentVerb;
-  /** The ledger action the serve reserved, settled or recorded. */
+  /** The ledger action or approval id the serve reserved, settled or recorded. */
   action_id?: string;
+  /** Explicit side-effect guarantee when a pre-tool hook blocks or asks. */
+  side_effects?: 'none';
+  /** Documentation anchor for refusal/ask recovery. */
+  docs?: string;
   /** Answered by serve (authoritative) or from served.json; a post serve could not take is spooled for it (post-spool.ts). */
   via?: 'serve' | 'file' | 'deadline' | 'spool';
 }
 
 const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined);
 
-/** Parse the hook JSON each harness sends: tool_name and tool_input (OpenClaw: toolName and params), ids when present. */
+const strictStr = (v: unknown): string | undefined => {
+  if (v === undefined || v === null) return undefined;
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 256) : '__malformed__';
+};
+
+const strictBool = (v: unknown, malformedValue: boolean): boolean | undefined => {
+  if (v === undefined || v === null) return undefined;
+  return typeof v === 'boolean' ? v : malformedValue;
+};
+
+const pickScopeField = (nested: Record<string, unknown> | null, raw: Record<string, unknown>, ...keys: string[]): unknown => {
+  for (const k of keys) if (nested && nested[k] !== undefined) return nested[k];
+  for (const k of keys) if (raw[k] !== undefined) return raw[k];
+  return undefined;
+};
+
+function extractHostSessionScope(raw: Record<string, unknown>): PolicyHookSessionScope | undefined {
+  const nested = raw.session_scope && typeof raw.session_scope === 'object' && !Array.isArray(raw.session_scope)
+    ? (raw.session_scope as Record<string, unknown>)
+    : null;
+  const agent_id = str(nested?.agent_id ?? raw.agent_id ?? raw.agentId, 256);
+  const agent_conflict = strictBool(pickScopeField(nested, raw, 'agent_conflict', 'agentConflict'), true);
+  const session_key = str(nested?.session_key ?? raw.session_key ?? raw.sessionKey, 256);
+  const room_key = str(nested?.room_key ?? raw.room_key ?? raw.roomKey, 256);
+  const project_id = str(nested?.project_id ?? raw.project_id ?? raw.projectId, 256);
+  const sender_is_owner = typeof nested?.sender_is_owner === 'boolean'
+    ? nested.sender_is_owner
+    : typeof raw.sender_is_owner === 'boolean'
+      ? raw.sender_is_owner
+      : typeof raw.senderIsOwner === 'boolean'
+        ? raw.senderIsOwner
+        : undefined;
+  const owner_brain_allowed = typeof nested?.owner_brain_allowed === 'boolean'
+    ? nested.owner_brain_allowed
+    : typeof raw.owner_brain_allowed === 'boolean'
+      ? raw.owner_brain_allowed
+      : typeof raw.ownerBrainAllowed === 'boolean'
+        ? raw.ownerBrainAllowed
+        : undefined;
+  const trigger = strictStr(pickScopeField(nested, raw, 'trigger'));
+  const memory_audience = strictStr(pickScopeField(nested, raw, 'memory_audience'));
+  const input_provenance = strictStr(pickScopeField(nested, raw, 'input_provenance'));
+  const chat_type = strictStr(pickScopeField(nested, raw, 'chat_type'));
+  const owner_sender_verified = strictBool(pickScopeField(nested, raw, 'owner_sender_verified'), false);
+  const owner_sender_required = strictBool(pickScopeField(nested, raw, 'owner_sender_required'), true);
+  const plugin_agent_excluded = strictBool(pickScopeField(nested, raw, 'plugin_agent_excluded'), true);
+  const state_usable = strictBool(pickScopeField(nested, raw, 'state_usable'), false);
+  const rawOwners = pickScopeField(nested, raw, 'plugin_owner_agent_ids');
+  const plugin_owner_agent_ids = rawOwners === undefined
+    ? undefined
+    : Array.isArray(rawOwners)
+      ? rawOwners.filter((v): v is string => typeof v === 'string').slice(0, 64).map((v) => v.slice(0, 256))
+      : [];
+  const rawPatterns = pickScopeField(nested, raw, 'plugin_owner_session_patterns');
+  const plugin_owner_session_patterns = rawPatterns === undefined
+    ? undefined
+    : Array.isArray(rawPatterns)
+      ? rawPatterns.map((v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().slice(0, 256) : '__malformed__')).slice(0, 64)
+      : ['__malformed__'];
+  const plugin_strict_owner_scope = strictBool(pickScopeField(nested, raw, 'plugin_strict_owner_scope'), true);
+  const rawLineage = pickScopeField(nested, raw, 'lineage_keys');
+  const lineage_keys = rawLineage === undefined
+    ? undefined
+    : Array.isArray(rawLineage)
+      ? rawLineage.map((v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().slice(0, 256) : '__malformed__')).slice(0, 64)
+      : ['__malformed__'];
+  const out: PolicyHookSessionScope = {
+    ...(agent_id !== undefined ? { agent_id } : {}),
+    ...(agent_conflict !== undefined ? { agent_conflict } : {}),
+    ...(session_key !== undefined ? { session_key } : {}),
+    ...(room_key !== undefined ? { room_key } : {}),
+    ...(project_id !== undefined ? { project_id } : {}),
+    ...(sender_is_owner !== undefined ? { sender_is_owner } : {}),
+    ...(owner_brain_allowed !== undefined ? { owner_brain_allowed } : {}),
+    ...(trigger !== undefined ? { trigger } : {}),
+    ...(memory_audience !== undefined ? { memory_audience } : {}),
+    ...(input_provenance !== undefined ? { input_provenance } : {}),
+    ...(chat_type !== undefined ? { chat_type } : {}),
+    ...(owner_sender_verified !== undefined ? { owner_sender_verified } : {}),
+    ...(owner_sender_required !== undefined ? { owner_sender_required } : {}),
+    ...(plugin_owner_agent_ids !== undefined ? { plugin_owner_agent_ids } : {}),
+    ...(plugin_owner_session_patterns !== undefined ? { plugin_owner_session_patterns } : {}),
+    ...(plugin_strict_owner_scope !== undefined ? { plugin_strict_owner_scope } : {}),
+    ...(plugin_agent_excluded !== undefined ? { plugin_agent_excluded } : {}),
+    ...(state_usable !== undefined ? { state_usable } : {}),
+    ...(lineage_keys !== undefined && lineage_keys.length > 0 ? { lineage_keys } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Parse the hook JSON each harness sends: tool_name and tool_input (OpenClaw: toolName and params), ids and host session scope when present. */
 export function toolCallOf(harness: HookHarness, raw: Record<string, unknown> | null): ToolCall | null {
   const tool = str(raw?.tool_name ?? raw?.toolName, 256);
   if (!raw || !tool) return null;
   const id = str(raw.tool_use_id ?? raw.toolCallId ?? raw.call_id, 200);
   const session = str(raw.session_id ?? raw.sessionId, 200);
+  const session_scope = extractHostSessionScope(raw);
   const response = raw.tool_response as Record<string, unknown> | undefined;
   const failed = raw.error !== undefined && raw.error !== null ? true : response && typeof response === 'object' && (response.is_error === true || response.success === false) ? true : undefined;
-  return { harness, tool, input: raw.tool_input ?? raw.params ?? {}, ...(id ? { tool_use_id: id } : {}), ...(session ? { session } : {}), ...(failed ? { failed } : {}) };
+  return {
+    harness,
+    tool,
+    input: raw.tool_input ?? raw.params ?? {},
+    ...(id ? { tool_use_id: id } : {}),
+    ...(session ? { session } : {}),
+    ...(session_scope ? { session_scope } : {}),
+    ...(failed ? { failed } : {}),
+  };
 }
 
 const PUBLISH_FIX = 'run gbrain policy show in your own terminal (or start gbrain serve), then retry';
@@ -99,7 +211,17 @@ export function timeoutAnswer(): HookAnswer {
 /** What the harness reads: stdout and the exit code. A post-tool answer and a no-opinion answer print nothing (OpenClaw: an ack). */
 export function renderHookOutput(harness: HookHarness, phase: HookPhase, a: HookAnswer): { stdout: string; exit: number } {
   if (harness === 'openclaw') {
-    return { stdout: JSON.stringify({ gbrain_policy: 1, decision: phase === 'post' ? 'none' : a.decision, ...(a.code ? { code: a.code } : {}), ...(a.reason ? { reason: a.reason } : {}) }) + '\n', exit: 0 };
+    return {
+      stdout: JSON.stringify({
+        gbrain_policy: 1,
+        decision: phase === 'post' ? 'none' : a.decision,
+        ...(a.code ? { code: a.code } : {}),
+        ...(a.reason ? { reason: a.reason } : {}),
+        ...(a.side_effects ? { side_effects: a.side_effects } : {}),
+        ...(a.docs ? { docs: a.docs } : {}),
+      }) + '\n',
+      exit: 0,
+    };
   }
   if (phase === 'post' || a.decision === 'none') return { stdout: '', exit: 0 };
   const decision = harness === 'codex' ? 'deny' : a.decision;

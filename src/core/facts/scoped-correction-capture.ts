@@ -7,7 +7,7 @@ import { brainShared } from '../access/serves.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
 import { classifyBrainAudience } from './writeback-audience.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { classifySessionOwnerScope, type SessionScopePolicy } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
 import { BOUNDED_MEMORY_SCHEMA_VERSION } from '../memory-moment/contract-envelope.ts';
@@ -154,6 +154,12 @@ export interface ResolveOwnerDirectRulesInput {
   action_class?: string | null;
   /** Local-only diagnostic enumeration: omitted scope filters stay unrestricted instead of fail-closed null. Never set on turn-time paths. */
   diagnostic_wildcard_omitted_filters?: boolean;
+  /** Allow entity_slug/project_id-scoped rules through when those filters are omitted so callers can match them against text; room_key stays strictly fail-closed. */
+  include_unfiltered_entity_and_project?: boolean;
+  /** When true, run the rule_meta preference scan before DB tenancy checks and short-circuit silently when zero rule_meta rows exist. */
+  skip_tenancy_when_no_rules?: boolean;
+  /** Maximum active rules returned (clamped 1..500; defaults to MAX_INJECTED_RULES = 12 for prompt injection). */
+  max_rules?: number;
   now?: string | Date;
   signal?: AbortSignal;
 }
@@ -242,25 +248,37 @@ function hasCommDomainSignal(stems: Set<string>): boolean {
 async function scanPreferenceFacts(
   engine: BrainEngine,
   sourceId: string,
-  opts: { unbounded?: boolean; activeOnly?: boolean; signal?: AbortSignal } = {},
+  opts: { unbounded?: boolean; activeOnly?: boolean; ruleMetaOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ rows: FactRow[]; truncated: boolean; aborted?: boolean }> {
   const rows: FactRow[] = [];
   const seen = new Set<number>();
   const activeOnly = opts.activeOnly ?? true;
+  let useRuleMetaOnly = opts.ruleMetaOnly === true;
   let offset = 0;
   let pages = 0;
   while (opts.unbounded || pages < MAX_SCAN_PAGES) {
     if (opts.signal?.aborted) {
       return { rows: [], truncated: false, aborted: true };
     }
-    const batch = await engine.listFactsSince(sourceId, new Date(0), {
-      kinds: ['preference'],
-      activeOnly,
-      limit: SCAN_PAGE_SIZE,
-      offset,
-      excludePrivate: false,
-      excludeAuditRows: true,
-    });
+    let batch: FactRow[];
+    try {
+      const scanOpts = {
+        kinds: ['preference'],
+        activeOnly,
+        ...(useRuleMetaOnly ? { ruleMetaOnly: true } : {}),
+        limit: SCAN_PAGE_SIZE,
+        offset,
+        excludePrivate: false,
+        excludeAuditRows: true,
+      };
+      batch = await engine.listFactsSince(sourceId, new Date(0), scanOpts as Parameters<BrainEngine['listFactsSince']>[2]);
+    } catch (err) {
+      if (useRuleMetaOnly && pages === 0 && isEngineCapabilityRefusal(err)) {
+        useRuleMetaOnly = false;
+        continue;
+      }
+      throw err;
+    }
     if (opts.signal?.aborted) {
       return { rows: [], truncated: false, aborted: true };
     }
@@ -1143,6 +1161,37 @@ export async function withdrawScopedFactsByRuleRef(
   );
 }
 
+type TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked' | 'personal_tenancy_lookup_failed';
+
+async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyCheckDiagnostic | null> {
+  // Verify DB-authoritative single-user personal tenancy via typed config reads (zero executeRaw; fileCfg=null ignores ambient host config.json).
+  try {
+    const [explicitServes, derivedServes, shared, declaredAudience, classified] = await Promise.all([
+      engine.getConfig(SERVES_KEY),
+      engine.getConfig(SERVES_DERIVED_KEY),
+      brainShared(engine),
+      engine.getConfig('brain.audience'),
+      classifyBrainAudience(engine, null),
+    ]);
+    const servesPolicy = servesPolicyFrom({
+      [SERVES_KEY]: explicitServes ?? undefined,
+      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
+    });
+    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+    const explicitlyShared =
+      servesPolicy.several ||
+      shared ||
+      (audNorm !== '' && audNorm !== 'personal') ||
+      classified.audience === 'shared';
+    if (explicitlyShared) return 'non_personal_brain_private_ceiling_blocked';
+    if (classified.audience !== 'personal' || classified.unproven) return 'personal_tenancy_lookup_failed';
+    return null;
+  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when personal tenancy lookup errors
+    rethrowCapabilityRefusal(err);
+    return 'personal_tenancy_lookup_failed';
+  }
+}
+
 export async function resolveOwnerDirectRules(
   engine: BrainEngine,
   input: ResolveOwnerDirectRulesInput,
@@ -1162,43 +1211,45 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  // Verify DB-authoritative single-user personal tenancy via typed config reads (zero executeRaw; fileCfg=null ignores ambient host config.json).
-  try {
-    const [explicitServes, derivedServes, shared, declaredAudience, classified] = await Promise.all([
-      engine.getConfig(SERVES_KEY),
-      engine.getConfig(SERVES_DERIVED_KEY),
-      brainShared(engine),
-      engine.getConfig('brain.audience'),
-      classifyBrainAudience(engine, null),
-    ]);
-    const servesPolicy = servesPolicyFrom({
-      [SERVES_KEY]: explicitServes ?? undefined,
-      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
-    });
-    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-    const isPersonal =
-      !servesPolicy.several &&
-      !shared &&
-      (audNorm === '' || audNorm === 'personal') &&
-      classified.audience === 'personal' &&
-      !classified.unproven;
-    if (!isPersonal) {
+  const sourceId = input.source_id ?? 'default';
+  let preScanned: { rows: FactRow[]; truncated: boolean } | null = null;
+  if (input.skip_tenancy_when_no_rules === true) {
+    try {
+      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal });
+      if (scan.aborted || input.signal?.aborted) {
+        return {
+          wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+          internal_diagnostic: 'aborted',
+          active_rule_count: 0,
+        };
+      }
+      if (scan.rows.length === 0 && !scan.truncated) {
+        return {
+          wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+          internal_diagnostic: 'no_active_scoped_rules',
+          active_rule_count: 0,
+        };
+      }
+      preScanned = { rows: scan.rows, truncated: scan.truncated };
+    } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
+      rethrowCapabilityRefusal(err);
       return {
         wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-        internal_diagnostic: 'non_personal_brain_private_ceiling_blocked',
+        internal_diagnostic: 'scan_failed',
         active_rule_count: 0,
       };
     }
-  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when personal tenancy lookup errors
-    rethrowCapabilityRefusal(err);
+  }
+
+  const tenancyErr = await verifyPersonalBrainTenancy(engine);
+  if (tenancyErr !== null) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-      internal_diagnostic: 'non_personal_brain_private_ceiling_blocked',
+      internal_diagnostic: tenancyErr,
       active_rule_count: 0,
     };
   }
 
-  const sourceId = input.source_id ?? 'default';
   const targetRoom = normalizeRoomKey(input.room_key) ?? normalizeRoomKey(input.session.room_key);
   const queryProject = normalizeOptionalToken(input.project_id);
   const queryEntity = normalizeOptionalToken(input.entity_slug);
@@ -1224,24 +1275,29 @@ export async function resolveOwnerDirectRules(
   }
   let rawRows: FactRow[];
   let scanTruncated: boolean;
-  try {
-    const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, signal: input.signal });
-    if (scan.aborted || input.signal?.aborted) {
+  if (preScanned !== null) {
+    rawRows = preScanned.rows;
+    scanTruncated = preScanned.truncated;
+  } else {
+    try {
+      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal });
+      if (scan.aborted || input.signal?.aborted) {
+        return {
+          wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+          internal_diagnostic: 'aborted',
+          active_rule_count: 0,
+        };
+      }
+      rawRows = scan.rows;
+      scanTruncated = scan.truncated;
+    } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
+      rethrowCapabilityRefusal(err);
       return {
         wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-        internal_diagnostic: 'aborted',
+        internal_diagnostic: 'scan_failed',
         active_rule_count: 0,
       };
     }
-    rawRows = scan.rows;
-    scanTruncated = scan.truncated;
-  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when preference scan fails
-    rethrowCapabilityRefusal(err);
-    return {
-      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-      internal_diagnostic: 'scan_failed',
-      active_rule_count: 0,
-    };
   }
   if (input.signal?.aborted) {
     return {
@@ -1277,12 +1333,13 @@ export async function resolveOwnerDirectRules(
       return false;
     }
     const wildcardOmitted = input.diagnostic_wildcard_omitted_filters === true;
+    const includeUnfilteredEntityProject = wildcardOmitted || input.include_unfiltered_entity_and_project === true;
     const rowRoom = normalizeRoomKey(parsed.scope.room_key);
     if (rowRoom !== null && (!wildcardOmitted || targetRoom !== null) && rowRoom !== targetRoom) return false;
     const rowProject = normalizeOptionalToken(parsed.scope.project_id);
-    if (rowProject !== null && (!wildcardOmitted || queryProject !== null) && rowProject !== queryProject) return false;
+    if (rowProject !== null && (!includeUnfilteredEntityProject || queryProject !== null) && rowProject !== queryProject) return false;
     const rowEntity = normalizeOptionalToken(parsed.scope.entity_slug);
-    if (rowEntity !== null && (!wildcardOmitted || queryEntity !== null) && rowEntity !== queryEntity) return false;
+    if (rowEntity !== null && (!includeUnfilteredEntityProject || queryEntity !== null) && rowEntity !== queryEntity) return false;
     const rowAction = normalizeScopeIdentifier(parsed.scope.action_class) ?? '*';
     if (rowAction !== '*' && queryAction !== null && rowAction !== queryAction) return false;
     return true;
@@ -1342,8 +1399,11 @@ export async function resolveOwnerDirectRules(
     const sb = DISPOSITION_STRICTNESS[pb?.disposition ?? ''] ?? 0;
     return sb - sa || b.id - a.id;
   });
-  const rulesTruncated = activeRows.length > MAX_INJECTED_RULES;
-  const bounded = activeRows.slice(0, MAX_INJECTED_RULES);
+  const maxRules = input.max_rules !== undefined && Number.isFinite(input.max_rules)
+    ? Math.max(1, Math.min(500, Math.floor(input.max_rules)))
+    : MAX_INJECTED_RULES;
+  const rulesTruncated = activeRows.length > maxRules;
+  const bounded = activeRows.slice(0, maxRules);
   const predBySuccessor = new Map<number, FactRow>();
   for (const hr of rawRows) {
     if (hr.superseded_by != null && !predBySuccessor.has(hr.superseded_by)) {

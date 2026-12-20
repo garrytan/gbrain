@@ -13,7 +13,7 @@ import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 18; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=18 adds skill-activated.json activation observer & @gskills/core stale causes on top of v17 async reload
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 19; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=19 forwards raw factual host scope signals from OpenClaw policyGuard to canonical serve classification
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
@@ -1336,7 +1336,7 @@ const POLICY_MAP_PATH = join(HOME, 'policy', 'prefilter.tsv');
 const POLICY_SERVED_PATH = join(HOME, 'policy', 'served.json');
 const POLICY_DEFAULT_MAP = __POLICY_DEFAULT_MAP__;
 const POLICY_TIMEOUT_MS = 4500;
-const policyCalls = new Map();
+const policyCalls = new Map(); let policyExcluded = new Set(); let policyOwnerAgents; let policyOwnerPatterns; let policyStrictOwner; let policySentinel = () => false;
 
 // A first line #silent-until<tab><epoch second> (nothing enforced) keeps the gate silent until then; past it the copy is
 // stale and the map below it gates, as in the shell prefilter.
@@ -1369,9 +1369,8 @@ function toolCallOf(event, ctx) {
       params = params.args && typeof params.args === 'object' ? params.args : params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
     }
   }
-  const id = String((event && event.toolCallId) || (ctx && ctx.toolCallId) || '');
-  const session = String((ctx && (ctx.sessionId || ctx.sessionKey)) || (event && event.sessionId) || '');
-  return { tool_name: name, ...(names.length > 1 ? { tool_names: names } : {}), tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}) };
+  const id = String((event && event.toolCallId) || (ctx && ctx.toolCallId) || ''); const sk = String((ctx && typeof ctx.sessionKey === 'string' && ctx.sessionKey) || (event && typeof event.sessionKey === 'string' && event.sessionKey) || ''); const session = String((ctx && (ctx.sessionId || ctx.sessionKey)) || (event && (event.sessionId || event.sessionKey)) || '');
+  return { tool_name: name, ...(names.length > 1 ? { tool_names: names } : {}), tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}), ...(sk ? { session_key: sk } : {}) };
 }
 
 function askGbrain(sub, payload) {
@@ -1390,12 +1389,12 @@ function askGbrain(sub, payload) {
 }
 
 // One guard per concern, each given the parsed call: it answers { block, blockReason }, { requireApproval } or nothing.
-async function policyGuard(call) {
+async function policyGuard(call, event, ctx) {
   const map = policyMap();
   const raw = JSON.stringify(call);
   const name = (call.tool_names || [call.tool_name]).find((n) => n && map.lines.some((p) => globMatch(p[0], n) && (!p[1] || raw.includes(p[1]))));
   if (!name) return undefined;
-  const { tool_names: _names, ...asked } = { ...call, tool_name: name };
+  const st = guardRead(STATE_PATH, guardStateCache, guardStateParse); const stateUsable = st.status === 'ok' || st.status === 'missing'; const ctxAid = ctx && typeof ctx.agentId === 'string' && ctx.agentId.trim() ? ctx.agentId.trim() : ''; const evAid = event && typeof event.agentId === 'string' && event.agentId.trim() ? event.agentId.trim() : ''; const aid = agentIdOf(event, ctx); const agentConflict = Boolean(ctxAid && evAid && ctxAid.toLowerCase() !== evAid.toLowerCase()); const a = st.status === 'ok' && Object.prototype.hasOwnProperty.call(st.agents, aid) && st.agents[aid] && typeof st.agents[aid] === 'object' ? st.agents[aid] : {}; const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids.filter((o) => typeof o === 'string') : []; const ownerRequired = owners.length > 0 || a.require_owner_sender === true; const hasReq = !!(ctx && ctx.requester && typeof ctx.requester === 'object'); const ownerVerified = stateUsable && (hasReq ? guardOwnerOf(owners, ctx) : ownerSenderOf(owners, event, ctx)); const notOwner = Boolean((ctx && ctx.senderIsOwner === false) || (hasReq && ctx.requester.senderIsOwner === false) || (event && event.senderIsOwner === false)); const pickKind = (k, ok) => { const cs = [ctx && ctx[k], event && event[k]].filter((v) => v !== undefined && v !== null); if (!cs.length) return undefined; const vs = cs.map((v) => (v && typeof v === 'object' && !Array.isArray(v) && typeof v.kind === 'string' && v.kind.trim() ? v.kind.trim().toLowerCase() : '__malformed__')); return vs.find((v) => v !== ok) || vs[0]; }; const trigVals = [ctx && ctx.trigger, event && event.trigger].filter((v) => v !== undefined && v !== null).map((v) => (typeof v === 'string' && v.trim() ? v.trim().toLowerCase() : '__malformed__')); const trigger = trigVals.length ? (trigVals.find((v) => v !== 'user') || trigVals[0]) : undefined; const aud = pickKind('memoryAudience', 'owner-private'); const prov = pickKind('inputProvenance', 'external_user'); const chatVals = [ctx && ctx.channelContext && ctx.channelContext.chat, event && event.channelContext && event.channelContext.chat].filter((c) => c && typeof c === 'object' && c.type !== undefined && c.type !== null).map((c) => (typeof c.type === 'string' && c.type.trim() ? c.type.trim().toLowerCase() : '__malformed__')); const chatType = chatVals.length ? (chatVals.find((v) => v !== 'private' && v !== 'direct' && v !== 'dm') || chatVals[0]) : undefined; const rawLineage = [ctx && ctx.parentSessionKey, ctx && ctx.parentSession, ctx && ctx.spawnedBy, ctx && ctx.requesterSessionKey, event && event.parentSessionKey, event && event.parentSession, event && event.spawnedBy, event && event.requesterSessionKey, ctx && typeof ctx.sessionKey === 'string' && event && typeof event.sessionKey === 'string' && ctx.sessionKey.trim().toLowerCase() !== event.sessionKey.trim().toLowerCase() ? event.sessionKey : undefined].filter((v) => v !== undefined && v !== null).map((v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 256) : '__malformed__')); const lineageKeys = [...new Set(rawLineage)].slice(0, 8); const excludedAgent = policyExcluded.has(aid.toLowerCase()) || policySentinel(event, ctx); const { tool_names: _names, ...asked } = { ...call, tool_name: name, agent_id: aid, ...(agentConflict ? { agent_conflict: true } : {}), ...(trigger !== undefined ? { trigger } : {}), ...(aud !== undefined ? { memory_audience: aud } : {}), ...(prov !== undefined ? { input_provenance: prov } : {}), ...(chatType !== undefined ? { chat_type: chatType } : {}), owner_sender_verified: ownerVerified, owner_sender_required: ownerRequired, ...(notOwner ? { sender_is_owner: false } : {}), ...(Array.isArray(policyOwnerAgents) ? { plugin_owner_agent_ids: policyOwnerAgents } : {}), ...(Array.isArray(policyOwnerPatterns) ? { plugin_owner_session_patterns: policyOwnerPatterns } : {}), ...(typeof policyStrictOwner === 'boolean' ? { plugin_strict_owner_scope: policyStrictOwner } : {}), plugin_agent_excluded: excludedAgent, state_usable: stateUsable, ...(lineageKeys.length ? { lineage_keys: lineageKeys } : {}) };
   if (asked.tool_use_id) remember(policyCalls, asked.tool_use_id, asked, MEMO_MAX);
   const answer = await askGbrain('pre-tool', { hook_event_name: 'PreToolUse', ...asked });
   if (answer && answer.decision === 'deny') return { block: true, blockReason: String(answer.reason || answer.code || 'blocked by the agent policy') };
@@ -1442,7 +1441,8 @@ export default {
     const daily = setInterval(pruneLogs, 86_400_000);
     if (daily.unref) daily.unref();
     const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
-    const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } };
+    const ceCfg = api?.config?.plugins?.entries?.['gbrain-context-engine']?.config; const rawOwnerCfg = Array.isArray(api?.pluginConfig?.ownerAgentIds) ? api.pluginConfig.ownerAgentIds : Array.isArray(ceCfg?.ownerAgentIds) ? ceCfg.ownerAgentIds : undefined; const rawPatCfg = Array.isArray(api?.pluginConfig?.ownerSessionPatterns) ? api.pluginConfig.ownerSessionPatterns : Array.isArray(ceCfg?.ownerSessionPatterns) ? ceCfg.ownerSessionPatterns : undefined; const rawStrictCfg = typeof api?.pluginConfig?.strictOwnerScope === 'boolean' ? api.pluginConfig.strictOwnerScope : typeof ceCfg?.strictOwnerScope === 'boolean' ? ceCfg.strictOwnerScope : undefined;
+    const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } }; policyExcluded = excluded; policyOwnerAgents = Array.isArray(rawOwnerCfg) ? rawOwnerCfg.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()) : undefined; policyOwnerPatterns = Array.isArray(rawPatCfg) ? rawPatCfg.map((v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 256) : '__malformed__')).slice(0, 64) : undefined; policyStrictOwner = rawStrictCfg; policySentinel = sentinel;
     const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? undefined : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
     on('before_tool_call', onBeforeToolCall);

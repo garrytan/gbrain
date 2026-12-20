@@ -250,10 +250,11 @@ async function runBehavioralOracle(engine: BrainEngine, sourceId: string): Promi
 }
 
 describe('memory_moment.correction_mode pure unit invariants', () => {
-  test('parseCorrectionMode fails closed to off on unknown or malformed values', () => {
-    expect(parseCorrectionMode(undefined)).toBe('off');
-    expect(parseCorrectionMode(null)).toBe('off');
-    expect(parseCorrectionMode('')).toBe('off');
+  test('parseCorrectionMode defaults unset values to draft_only and fails closed to off on unknown or malformed values', () => {
+    expect(parseCorrectionMode(undefined)).toBe('draft_only');
+    expect(parseCorrectionMode(null)).toBe('draft_only');
+    expect(parseCorrectionMode('')).toBe('draft_only');
+    expect(parseCorrectionMode('off')).toBe('off');
     expect(parseCorrectionMode('enabled')).toBe('off');
     expect(parseCorrectionMode('shadow')).toBe('shadow');
     expect(parseCorrectionMode('DRAFT_ONLY')).toBe('draft_only');
@@ -342,7 +343,7 @@ for (const kind of testBackends()) {
       const sourceId = nextSource();
       await seedSource(sourceId);
 
-      expect(await getCorrectionMode(engine, { env: {} })).toBe('off');
+      expect(await getCorrectionMode(engine, { env: {} })).toBe('draft_only');
       await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'shadow');
       expect(await getCorrectionMode(engine, { env: {} })).toBe('shadow');
       expect(await getCorrectionMode(engine, { env: { [CORRECTION_MODE_ENV]: 'draft_only' } })).toBe('draft_only');
