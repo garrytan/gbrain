@@ -555,9 +555,7 @@ const recall: Operation = {
     let searchResults: SearchResult[] = [];
     let searchDegraded: string | undefined;
     let pageSearchCounted = false;
-    let delivery: DeliveryMeta | undefined;
-    let chunkDateHeader = false;
-    let chunkDateUnavailable = false;
+    let delivery: DeliveryMeta | undefined, chunkDateHeader = false, chunkDateUnavailable = false;
     const evidencePlan = pageQuery ? await recallEvidencePlan(ctx, p) : null;
     const rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'> = evidencePlan?.rankCut ? { pageRankCut: evidencePlan.rankCut } : {};
     if (pageQuery && !readsNoSource) {
@@ -570,12 +568,7 @@ const recall: Operation = {
       if (applied) {
         ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) }, { query: pageCleanQuery }));
         if (queryOps?.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps);
-      } else if (searchResults.length > 0) {
-        const chunkDates = await attachChunkDateHeaders(ctx.engine, searchResults);
-        searchResults = chunkDates.rows;
-        chunkDateHeader = chunkDates.dateHeader;
-        chunkDateUnavailable = chunkDates.unavailable;
-      }
+      } else if (searchResults.length > 0) { ({ rows: searchResults, dateHeader: chunkDateHeader, unavailable: chunkDateUnavailable } = await attachChunkDateHeaders(ctx.engine, searchResults)); }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
     } else if (activeFactOps) { const opMeta = safeOperatorsMeta(activeFactOps); if (opMeta) ctx.emitResponseMeta?.('retrieval', { operators: opMeta }); }
 

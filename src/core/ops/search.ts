@@ -50,7 +50,7 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
-import { attachChunkDateHeaders } from '../search/evidence-date.ts';
+import { attachChunkDateHeaders, chunkDateHeaderMeta } from '../search/evidence-date.ts';
 import { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
@@ -136,8 +136,7 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   // #7156: scores follow rank; save raw pre-clamp scores so GST-6435 weak_keyword trimming runs after redaction.
   const rawScores = results.map(r => r.score);
   const weakTrim = { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0, rawScores };
-  const hasDateHeader = evidence?.delivery.date_header === true || chunkDateHeader !== undefined;
-  results = neutralizeTranscriptRows(scoresFollowRank(results), hasDateHeader, operatorMeetings);
+  const hasDateHeader = evidence?.delivery.date_header === true || chunkDateHeader !== undefined; results = neutralizeTranscriptRows(scoresFollowRank(results), hasDateHeader, operatorMeetings);
   const untrusted = appliesRemoteReadPolicy(ctx.remote);
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
@@ -157,8 +156,7 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     return finalRows;
   };
   if (!evidence) {
-    const chunkDateMeta = chunkDateHeader ? { date_header: true as const, ...(chunkDateHeader.unavailable ? { date_header_unavailable: true as const } : {}) } : {};
-    const output = redactRetrievalOutput(results, { ...meta, ...chunkDateMeta, ...shown });
+    const output = redactRetrievalOutput(results, { ...meta, ...chunkDateHeaderMeta(chunkDateHeader), ...shown });
     const effectiveCap = resultChunkCap(p.snippet_chars, snippetCap);
     const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS });
     if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
@@ -230,10 +228,7 @@ async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, r
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }; chunkDateHeader?: { unavailable: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
-  if (!applied) {
-    const chunkDates = await attachChunkDateHeaders(ctx.engine, results);
-    return { rows: chunkDates.rows, ...(chunkDates.dateHeader ? { chunkDateHeader: { unavailable: chunkDates.unavailable } } : {}) };
-  }
+  if (!applied) { const d = await attachChunkDateHeaders(ctx.engine, results); return { rows: d.rows, ...(d.dateHeader ? { chunkDateHeader: { unavailable: d.unavailable } } : {}) }; }
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes

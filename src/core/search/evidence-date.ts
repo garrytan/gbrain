@@ -260,6 +260,11 @@ export async function attachChunkDateHeaders<T extends HeaderHit & { chunk_text?
   return { rows: out, dateHeader: true, unavailable };
 }
 
+/** Optional metadata keys for chunk-path date headers when deliverEvidence did not run. */
+export function chunkDateHeaderMeta(chunkDateHeader?: { unavailable: boolean }): Record<string, unknown> {
+  return chunkDateHeader ? { date_header: true, ...(chunkDateHeader.unavailable ? { date_header_unavailable: true } : {}) } : {};
+}
+
 /** `search.evidence_titles` is on ('true' | 'on' | '1' | 'yes'); off by default and on any read error. */
 export async function evidenceTitlesEnabled(engine: { getConfig(key: string): Promise<string | null> }): Promise<boolean> {
   try {
