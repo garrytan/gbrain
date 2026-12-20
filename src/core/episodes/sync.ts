@@ -375,20 +375,23 @@ async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
       }
     }
     if (selectInput(e, p, nowMs, false) < 0) continue;
+    const enrolledMs = personalDefault ? Date.parse(e.state.enrolled) : Number.NaN;
+    const initialPersonalDue = Number.isFinite(enrolledMs) ? Math.min(enrolledMs, nowMs) : nowMs;
     let minDue = Infinity;
     for (const input of p.inputs) {
       const progress = e.state.inputs[input.id];
-      if (progress && progress.due >= 0 && progress.due <= nowMs && progress.due < minDue) minDue = progress.due;
+      if (!progress || progress.due < 0 || progress.due > nowMs) continue;
+      const inputDue = personalDefault && progress.due === 0 ? initialPersonalDue : progress.due;
+      if (inputDue < minDue) minDue = inputDue;
     }
-    const effectiveDue = personalDefault && minDue === 0 ? nowMs : minDue;
     dueCount++;
     if (
       !best
-      || effectiveDue < best.due
-      || (effectiveDue === best.due && !personalDefault && best.personalDefault)
-      || (effectiveDue === best.due && personalDefault === best.personalDefault && epoch < best.epoch)
+      || minDue < best.due
+      || (minDue === best.due && !personalDefault && best.personalDefault)
+      || (minDue === best.due && personalDefault === best.personalDefault && epoch < best.epoch)
     ) {
-      best = { policy: p, due: effectiveDue, personalDefault, epoch };
+      best = { policy: p, due: minDue, personalDefault, epoch };
     }
   }
   return best ? { policy: best.policy, othersDue: dueCount > 1 } : undefined;

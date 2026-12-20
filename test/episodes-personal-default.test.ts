@@ -1226,6 +1226,78 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       const tick = await syncDueEpisodes(engine, now, Date.now() + 5000);
       expect(tick).toMatchObject({ code: 'ok', input: 'ci-main', more: true });
       expect((await episodeStatus(engine, { source_id: 'build', project: 'demo' })).count).toBe(1);
+
+      // Case D (5-minute autopilot interval, zero manual due edits): on the next tick >60s later,
+      // build.due is clock+60s while fresh personal_default stays anchored at enrolled (~T0 < clock+60s),
+      // so personal_default MUST run on tick 2 and never starve behind explicit enrollments.
+      await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'ep2', kind: 'tool_result', status: 'ok', run_id: 'rp2', tool: 'test', occurred_at: new Date(now.getTime() + 2_000).toISOString() },
+      ], { remote: false, config: null, brainId: 'host', sync: false });
+      const fiveMinLater = new Date(now.getTime() + 300_000);
+      const tickAfter5Min = await syncDueEpisodes(engine, fiveMinLater, Date.now() + 5000);
+      expect(tickAfter5Min).toMatchObject({ code: 'ok', input: 'personal-local', more: true });
+      expect((await episodeStatus(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      })).count).toBe(1);
+    });
+
+    // Case E: equal effectiveDue tie-breaker prefers explicit enrollment over personal_default even with higher UUID,
+    // and per-input normalization preserves an overdue personal_default input alongside an uninitialized extraInput.
+    await resetPgliteState(engine);
+    await withDisposableHome(async (homeDir) => {
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('build', 'Build') ON CONFLICT DO NOTHING");
+      const buildStream = join(homeDir, 'build-tie.jsonl');
+      const extraStream = join(homeDir, 'extra-personal.jsonl');
+      writeFileSync(buildStream, '');
+      writeFileSync(extraStream, '');
+      const buildEnr = await enableEpisodes(engine, {
+        source_id: 'build',
+        tenant: 'lab',
+        project: 'demo',
+        room: 'dev',
+        readers: [],
+        dictionary: ['test'],
+        inputs: [{ id: 'ci-main', origin: 'portable', producer: 'ci', principal: 'ci', path: buildStream }],
+      });
+      const highEpoch = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+      renameSync(join(localPolicyDir(), `${buildEnr.epoch}.json`), join(localPolicyDir(), `${highEpoch}.json`));
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET epoch = '${highEpoch}' WHERE epoch = '${buildEnr.epoch}'`,
+      );
+      const personalEnr = await ensurePersonalDefaultEpisodesEnrollment(engine, {
+        remote: false,
+        config: null,
+        brainId: 'host',
+        extraInputs: [{ id: 'extra-local', origin: 'portable', producer: 'gbrain-local', principal: 'owner-local', path: extraStream }],
+      });
+      expect(personalEnr.enrolled).toBe(true);
+      const [pRow] = await engine.executeRaw<{ state: { enrolled: string } }>(
+        `SELECT state FROM episode_enrollments WHERE epoch = '${personalEnr.epoch}'`,
+      );
+      const enrolledMs = Date.parse(pRow!.state.enrolled);
+      // Set build due === personal_default's enrolledMs (exact effectiveDue tie) with higher UUID -> explicit must win.
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET state = jsonb_set(state, '{inputs,ci-main,due}', '${enrolledMs}'::jsonb) WHERE epoch = '${highEpoch}'`,
+      );
+      const tieNow = new Date(enrolledMs + 10_000);
+      const tieTick = await syncDueEpisodes(engine, tieNow, Date.now() + 5000);
+      expect(tieTick).toMatchObject({ code: 'ok', input: 'ci-main', more: true });
+
+      // Now make personal-local overdue (now - 10s) while extra-local stays due=0, and build due = now - 2s:
+      // per-input normalization must NOT let extra-local's due=0 mask personal-local's overdue timestamp.
+      const overdueNow = new Date();
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET state = jsonb_set(state, '{inputs,personal-local,due}', '${overdueNow.getTime() - 10_000}'::jsonb)
+         WHERE epoch = '${personalEnr.epoch}'`,
+      );
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET state = jsonb_set(state, '{inputs,ci-main,due}', '${overdueNow.getTime() - 2_000}'::jsonb)
+         WHERE epoch = '${highEpoch}'`,
+      );
+      const overdueTick = await syncDueEpisodes(engine, overdueNow, Date.now() + 5000);
+      expect(overdueTick).toMatchObject({ code: 'ok', input: 'personal-local', more: true });
     });
   });
 });
