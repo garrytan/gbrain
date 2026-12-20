@@ -176,6 +176,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "reveal_secret": [load_secrets, "secretsOperations"],
   "check_claims": [load_claims, "claimsOperations"],
   "correct": [load_correct, "correctOperations"],
+  "correct_explain": [load_correct, "correctOperations"],
   "policy_check": [load_policy, "policyOperations"],
   "agent_policy": [load_policy, "policyOperations"],
   "policy_snapshot": [load_policy, "policyOperations"],

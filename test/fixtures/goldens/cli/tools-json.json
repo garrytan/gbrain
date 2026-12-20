@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 361277,
-    "stdoutSha256": "e6d172bd5189259a74688aba44a07164432fdd897e473c5680c5a8bbaf30d8ca",
+    "stdoutBytes": 362626,
+    "stdoutSha256": "88f554d609006db06dd0cfa6ad0ddbf3424212ca2a815f47774538da68dde206",
     "toolNames": [
       "remember",
       "entity",
@@ -105,6 +105,7 @@
       "reveal_secret",
       "check_claims",
       "correct",
+      "correct_explain",
       "policy_check",
       "agent_policy",
       "policy_snapshot",
@@ -5180,6 +5181,53 @@
           "type": "object"
         },
         "scope": "write"
+      },
+      {
+        "description": "Local-only diagnostic showing active scoped owner corrections, personal tenancy posture, and recent shadow telemetry counters.",
+        "idempotent": true,
+        "local_only": true,
+        "mutating": false,
+        "name": "correct_explain",
+        "parameters": {
+          "action_class": "string?",
+          "entity_slug": "string?",
+          "limit": "number?",
+          "project_id": "string?",
+          "room_key": "string?",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "action_class": {
+              "description": "Optional action class filter.",
+              "type": "string"
+            },
+            "entity_slug": {
+              "description": "Optional entity slug filter.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max recent heartbeat entries to summarize (default 200).",
+              "type": "number"
+            },
+            "project_id": {
+              "description": "Optional project filter.",
+              "type": "string"
+            },
+            "room_key": {
+              "description": "Optional room key filter.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source id (default: bound source).",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
       },
       {
         "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
