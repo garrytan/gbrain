@@ -1034,6 +1034,29 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(loadedIso).not.toBeNull();
     const redactedIso = redactSession(loadedIso!.session, { patterns: [] });
     expect(redactedIso.session.messages[0]!.text).toBe('We mentioned ' + benignFirstLine + ' earlier.');
+
+    // 6. Earlier _compressed_summary=1 must NOT steal a trailing dangling label from a
+    // trailing filtered notice after the last kept turn.
+    const trailingSecret = ['widget', 'trailing', '9911'].join('-');
+    const trailingDbPath = join(dir, 'summary-before-trailing-notice.db');
+    const tdb = createModernHermesDb(trailingDbPath);
+    tdb.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-trail', 'cli', baseTs);
+    const tins = tdb.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, display_kind, message_uid) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    tins.run('s-trail', 'assistant', 'Earlier compacted summary.', baseTs + 1, 1, null, null);
+    tins.run('s-trail', 'assistant', 'Echo: ' + trailingSecret, baseTs + 2, 0, null, 't-echo');
+    tins.run('s-trail', 'user', 'Staging password:', baseTs + 3, 0, null, 't-label');
+    tins.run('s-trail', 'user', trailingSecret, baseTs + 4, 0, 'process_complete', null);
+    tdb.close();
+
+    const loadedTrail = await loadSession('hermes', 's-trail', [trailingDbPath]);
+    expect(loadedTrail).not.toBeNull();
+    const redactedTrail = redactSession(loadedTrail!.session, { patterns: [] });
+    expect(redactedTrail.session.messages.map((m) => m.text)).toEqual([
+      'Echo: <REDACTED:labeled_credential>',
+      'Staging password:',
+    ]);
   });
 
   // ── (k) NULL / non-positive timestamp duplicates must not suppress valid-timestamp turns ──
@@ -1093,7 +1116,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ins.run(
       's-nested',
       'user',
-      '[PRIOR CONTEXT — previous turn]\nEarlier notes.\n\n[END OF PRIOR CONTEXT]\n\nSummary block.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Inner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nDeploy widget-api to staging.',
+      '[PRIOR CONTEXT — for reference only; not a new message]\nEarlier notes.\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\nSummary block.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Inner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nDeploy widget-api to staging.',
       baseTs + 2,
       1,
       'uid-deploy',
@@ -1101,7 +1124,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ins.run(
       's-nested',
       'user',
-      '[PRIOR CONTEXT — previous turn]\nEarlier notes.\n\n[END OF PRIOR CONTEXT]\n\nSummary block.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Inner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nVerify smoke metrics.',
+      '[PRIOR CONTEXT — for reference only; not a new message]\nEarlier notes.\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\nSummary block.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Inner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nVerify smoke metrics.',
       baseTs + 3,
       1,
       'uid-smoke',
@@ -1109,7 +1132,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ins.run(
       's-nested',
       'user',
-      '[PRIOR CONTEXT — previous turn]\nQuoted --- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\nShould not leak.',
+      '[PRIOR CONTEXT — for reference only; not a new message]\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\nShould not leak without delimiter.',
       baseTs + 4,
       1,
       null,
@@ -1117,7 +1140,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ins.run(
       's-nested',
       'user',
-      '[PRIOR CONTEXT — previous turn]\nQuoted --- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n[END OF PRIOR CONTEXT]\nPure summary with no trailing turn.',
+      '[PRIOR CONTEXT — for reference only; not a new message]\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\nPure summary with no trailing turn.',
       baseTs + 5,
       1,
       null,

@@ -474,6 +474,7 @@ function parseHermesSession(
   const messages: TranscriptMessage[] = [];
   const filteredMessageIds = new Set<string>();
   const notices: { before: number; text: string }[] = [];
+  const isolatedSummaries: string[] = [];
   const ownSeen: HermesSessionSeenSets = { uidKeys: new Set<string>(), exactKeys: new Set<string>() };
   const parentSessionId = normalizeParentSessionId(row.parent_session_id, row.id);
   const raw: Record<string, unknown> = {
@@ -568,11 +569,11 @@ function parseHermesSession(
       if (!afterCompaction) {
         filteredSyntheticRows++;
         recordFilteredHermesMessage(filteredMessageIds, role, ts, text);
-        notices.push({ before: Number.POSITIVE_INFINITY, text: isolateScanOnlySummary(text) });
+        isolatedSummaries.push(isolateScanOnlySummary(text));
         continue;
       }
       if (split.summaryPrefix) {
-        notices.push({ before: Number.POSITIVE_INFINITY, text: isolateScanOnlySummary(split.summaryPrefix) });
+        isolatedSummaries.push(isolateScanOnlySummary(split.summaryPrefix));
       }
     } else if (role === 'user') {
       afterCompaction = stripHermesCompactionWrapper(text) ?? '';
@@ -634,9 +635,10 @@ function parseHermesSession(
       messages,
       ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
     };
-    if (notices.length) {
+    if (notices.length || isolatedSummaries.length) {
       const turns: ScanOnlyTurns = new Map();
       for (const { before, text } of notices) addScanOnlyTurn(turns, messages[before], text);
+      for (const text of isolatedSummaries) addScanOnlyTurn(turns, undefined, text);
       setScanOnlyTurns(built, turns);
     }
   }
