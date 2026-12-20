@@ -229,7 +229,7 @@ export function recordLiveCliOpEpisodeFireAndForget(input: LiveCliOpEpisodeInput
   const cfg = input.config ?? undefined;
   if (cfg && isThinClient(cfg)) return;
 
-  const isCorrection = input.isCorrection === true || input.opName === 'correct';
+  const isCorrection = input.isCorrection ?? (input.opName === 'correct');
   const voiceRef = typeof input.voiceRef === 'string' && isVoiceRef(input.voiceRef) ? input.voiceRef : undefined;
   const isFailure = !input.ok || input.timedOut === true;
   if (!isFailure && !isCorrection && !voiceRef) return;
@@ -319,6 +319,62 @@ export function recordColdCliEpisodeOutcome(input: ColdCliEpisodeOutcomeInput): 
     errorCode: timedOut ? 'timed_out' : (typeof rawCode === 'string' ? rawCode : undefined),
     isCorrection: input.opName === 'correct' || (input.opName === 'remember' && Boolean(input.params.replaces)),
     voiceRef: typeof input.params.voice_ref === 'string' ? input.params.voice_ref : undefined,
+  });
+}
+
+export interface CorrectCliEpisodeOutcomeInput {
+  engine: BrainEngine;
+  startedAtMs: number;
+  isStatusRead: boolean;
+  ok: boolean;
+  result?: unknown;
+  error?: unknown;
+}
+
+/** Fail-closed live episode hook for CLI-only `gbrain correct` (`src/commands/correct.ts`). */
+export function recordCorrectCliEpisodeOutcome(input: CorrectCliEpisodeOutcomeInput): void {
+  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return;
+  if (!input.ok && pendingReceiptOf(input.error)) return;
+  if (input.ok && admittedPendingReceipt(input.result)) return;
+  if (input.ok) {
+    if (input.isStatusRead) return;
+    const rec = typeof input.result === 'object' && input.result !== null
+      ? input.result as { state?: unknown; status?: unknown; code?: unknown; error_code?: unknown; error?: { code?: unknown } }
+      : undefined;
+    const state = rec?.state;
+    if (state === 'pending') return;
+    const failedState = state === 'partial' || state === 'conflicted';
+    const inBandError = rec?.status === 'error';
+    if (!failedState && !inBandError && state !== 'committed' && state !== 'proposed') return;
+    const rawCode = failedState
+      ? (typeof rec?.error?.code === 'string' ? rec.error.code : 'execution_failed')
+      : inBandError
+        ? (rec?.code ?? rec?.error_code)
+        : undefined;
+    recordLiveCliOpEpisodeFireAndForget({
+      engine: input.engine,
+      remote: false,
+      opName: 'correct',
+      runtime: 'cold-cli',
+      ok: !failedState && !inBandError,
+      durationMs: Date.now() - input.startedAtMs,
+      errorCode: typeof rawCode === 'string' ? rawCode : undefined,
+      isCorrection: true,
+    });
+    return;
+  }
+  const timedOut = (input.error as Error | undefined)?.name === 'OperationTimeoutError';
+  const rawCode = (input.error as { code?: unknown } | undefined)?.code;
+  recordLiveCliOpEpisodeFireAndForget({
+    engine: input.engine,
+    remote: false,
+    opName: 'correct',
+    runtime: 'cold-cli',
+    ok: false,
+    timedOut,
+    durationMs: Date.now() - input.startedAtMs,
+    errorCode: timedOut ? 'timed_out' : (typeof rawCode === 'string' ? rawCode : undefined),
+    isCorrection: !input.isStatusRead,
   });
 }
 

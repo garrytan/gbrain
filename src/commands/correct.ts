@@ -89,6 +89,8 @@ function human(r: Record<string, any>): string {
 export async function runCorrectCli(engine: BrainEngine, args: string[]): Promise<void> {
   const json = args.includes('--json');
   if (!args.length || subcommandHelpRequested(args, ROUTERS.correct)) { printUsage(); return; }
+  let invokeStartedAt: number | null = null;
+  let isStatusRead = false;
   try {
     const filtered = args.filter(a => a !== '--json');
     const isExplain = firstPositionalWord(filtered) === 'explain';
@@ -119,6 +121,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
     }
     if (words[0] === 'status' || words[0] === 'resume') {
       if (!words[1]) throw usageError(`gbrain correct ${words[0]} needs a receipt id.`, `Usage: gbrain correct ${words[0]} <receipt>`);
+      isStatusRead = words[0] === 'status';
       params = { receipt_id: words[1], ...(words[0] === 'resume' ? { resume: true } : {}) };
     } else {
       const rule = words.join(' ').trim();
@@ -127,9 +130,29 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
       const list = (s?: string) => (s ?? '').split(',').map(x => x.trim()).filter(Boolean);
       params = { rule, ...rest, ...(question ? { checks: [{ question, expect: list(expect), reject: list(reject) }] } : {}) };
     }
+    invokeStartedAt = Date.now();
     const result = await handleToolCall(engine, 'correct', params) as Record<string, unknown>;
     process.stdout.write((json ? JSON.stringify(result, null, 2) : human(result)) + '\n');
+    await import('../core/episodes/live-hooks.ts').then((m) => m.recordCorrectCliEpisodeOutcome({
+      engine,
+      startedAtMs: invokeStartedAt!,
+      isStatusRead,
+      ok: true,
+      result,
+    })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
   } catch (e) {
+    if (invokeStartedAt !== null) {
+      await import('../core/episodes/live-hooks.ts').then(async (m) => {
+        m.recordCorrectCliEpisodeOutcome({
+          engine,
+          startedAtMs: invokeStartedAt!,
+          isStatusRead,
+          ok: false,
+          error: e,
+        });
+        await m.drainPersonalEpisodeHooks(500);
+      }).catch(() => undefined); // silent-read-ok: best-effort CLI error hook
+    }
     exitCliError(e, 'correct', { json });
   }
 }
