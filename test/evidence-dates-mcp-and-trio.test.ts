@@ -441,7 +441,7 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
   });
 
   test('term_evidence ignores synthetic [observed ...] header tokens and applySnippetCap preserves the date header line intact', () => {
-    const te = computeTermEvidence('observed unknown', [{ slug: 'notes/a', title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], { explain: true });
+    const te = computeTermEvidence('observed unknown', [{ title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], { explain: true });
     expect(te.meta?.missing_from_results).toEqual(['observed', 'unknown']);
     const capped = applySnippetCap([{ slug: 'notes/a', chunk_text: '[observed 2026-03-10]\nShort body text here.' }], 8);
     expect(capped[0]!.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
