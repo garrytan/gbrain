@@ -15,7 +15,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { performSync } from '../../src/commands/sync.ts';
 import { isFailedPartial } from '../../src/commands/sync/report.ts';
 import { syncOutcome } from '../../src/core/persistence/sync-drain.ts';
-import { runExtractCore } from '../../src/commands/extract.ts';
+import { extractStaleFromDB, runExtract, runExtractCore } from '../../src/commands/extract.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
 const skip = !hasDatabase() || process.platform === 'win32' || (process.getuid?.() ?? 1) === 0;
@@ -204,5 +204,54 @@ describeIfDB('#12922 (Postgres 16 E2E): unreadable folders preserve links in inc
     expect(delRes.status).toBe('synced');
     expect(await f.aliceLinks()).toEqual(['people/bob-example']);
     expect(await f.isAliceStale()).toBe(false);
+  }, 120_000);
+
+  test('pre-fix damaged synthetic brain (wiped link with fresh links_extracted_at) is skipped by extract --stale and recovered by extract all --source db and --source fs on Postgres 16', async () => {
+    // Case A: recovery via `gbrain extract all --source db` on Postgres 16
+    const fDb = await createPgLinkedFixture();
+    expect(await fDb.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    await engine.executeRaw(
+      `DELETE FROM links l USING pages f, pages t WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND f.source_id = $1 AND f.slug = 'people/alice-example' AND t.slug = 'companies/acme-example'`,
+      [fDb.sourceId],
+    );
+    await engine.executeRaw(
+      `UPDATE pages SET links_extracted_at = NOW() + INTERVAL '5 seconds' WHERE source_id = $1`,
+      [fDb.sourceId],
+    );
+    expect(await fDb.aliceLinks()).toEqual(['people/bob-example']);
+    expect(await fDb.isAliceStale()).toBe(false);
+
+    const staleDb = await extractStaleFromDB(engine, { dryRun: false, jsonMode: true, quiet: true, sourceIdFilter: fDb.sourceId, catchUp: false });
+    expect(staleDb.pagesProcessed).toBe(0);
+    expect(await fDb.aliceLinks()).toEqual(['people/bob-example']);
+
+    const logSpy = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runExtract(engine, ['all', '--source', 'db', '--source-id', fDb.sourceId, '--json'], { remote: false });
+    } finally {
+      logSpy.mockRestore();
+    }
+    expect(await fDb.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    expect(await fDb.isAliceStale()).toBe(false);
+
+    // Case B: recovery via `gbrain extract all --source fs --dir <repo>` on Postgres 16
+    const fFs = await createPgLinkedFixture();
+    await engine.executeRaw(
+      `DELETE FROM links l USING pages f, pages t WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND f.source_id = $1 AND f.slug = 'people/alice-example' AND t.slug = 'companies/acme-example'`,
+      [fFs.sourceId],
+    );
+    await engine.executeRaw(
+      `UPDATE pages SET links_extracted_at = NOW() + INTERVAL '5 seconds' WHERE source_id = $1`,
+      [fFs.sourceId],
+    );
+    expect(await fFs.isAliceStale()).toBe(false);
+    const staleFs = await extractStaleFromDB(engine, { dryRun: false, jsonMode: true, quiet: true, sourceIdFilter: fFs.sourceId, catchUp: false });
+    expect(staleFs.pagesProcessed).toBe(0);
+    expect(await fFs.aliceLinks()).toEqual(['people/bob-example']);
+
+    const fsRecovered = await runExtractCore(engine, { dir: fFs.repoPath, mode: 'all', sourceId: fFs.sourceId, quiet: true });
+    expect(fsRecovered.pages_processed).toBe(4);
+    expect(await fFs.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    expect(await fFs.isAliceStale()).toBe(false);
   }, 120_000);
 });
