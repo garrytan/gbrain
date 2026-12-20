@@ -58,9 +58,18 @@ async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: T
   const secret = socket ? readIpcSecretForConfig(cfg) : null;
   if (!socket || !secret) return null;
   const res = await requestPolicyHook(socket, { secret, phase, harness: call.harness, tool: call.tool, ...boundHookInput(call.input),
-    ...(call.tool_use_id ? { tool_use_id: call.tool_use_id } : {}), ...(call.session ? { session: call.session } : {}), ...(call.failed ? { failed: true } : {}) });
+    ...(call.tool_use_id ? { tool_use_id: call.tool_use_id } : {}), ...(call.session ? { session: call.session } : {}),
+    ...(call.session_scope ? { session_scope: call.session_scope } : {}), ...(call.failed ? { failed: true } : {}) });
   if (res === IPC_UNAVAILABLE || 'degraded' in res || !res.ok || !res.decision) return null;
-  return { decision: res.decision, via: 'serve', ...(res.code ? { code: res.code as HookCode } : {}), ...(res.reason ? { reason: res.reason } : {}), ...(res.action_id ? { action_id: res.action_id } : {}) };
+  return {
+    decision: res.decision,
+    via: 'serve',
+    ...(res.code ? { code: res.code as HookCode } : {}),
+    ...(res.reason ? { reason: res.reason } : {}),
+    ...(res.action_id ? { action_id: res.action_id } : {}),
+    ...(res.side_effects ? { side_effects: res.side_effects } : {}),
+    ...(res.docs ? { docs: res.docs } : {}),
+  };
 }
 
 export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer> {
