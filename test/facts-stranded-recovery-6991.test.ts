@@ -206,20 +206,26 @@ for (const backend of testBackends()) {
 
           const body = (tag: string) => `Substantive synthetic meeting notes about ${tag} and quarterly architecture decisions. `.repeat(4);
 
-          // (a) sync_collision: live revision + write_deferred_unadmitted in ingest_log
+          // (a) sync_collision: isolated live revision with all 5 attempts accounted for by write_deferred_unadmitted (writer_lock_unavailable)
           const jSync = await putAndDispatch(ctx, sourceId, 'meetings/sync-collision', body('sync-collision'));
-          await engine.logIngest({
-            source_id: sourceId,
-            source_type: 'facts:absorb',
-            source_ref: 'meetings/sync-collision',
-            pages_updated: [],
-            summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): The canonical fact writer is busy; extraction has not started.`,
-          });
+          for (let attempt = 0; attempt < 5; attempt++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/sync-collision',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): The canonical fact writer is busy; extraction has not started.`,
+            });
+          }
           await markDead(jSync.id, 'The canonical fact writer is busy; extraction has not started.');
 
-          // (a-dup) duplicate dead job for the SAME live revision -> must classify in_flight (no double extraction!)
+          // (a-dup) non-overlapping older duplicate dead job for the SAME live revision -> must classify in_flight (no double extraction!)
           const jSyncDup = await queue.add('facts-absorb', jSync.data, { queue: 'default', max_attempts: 5 });
           await markDead(jSyncDup.id, 'The canonical fact writer is busy; extraction has not started.');
+          await engine.executeRaw(
+            "UPDATE minion_jobs SET created_at = created_at + interval '10 minutes', finished_at = finished_at + interval '10 minutes', updated_at = updated_at + interval '10 minutes' WHERE id=$1",
+            [jSyncDup.id],
+          );
 
           // (b1) stale_superseded (newer revision)
           const jSuperseded = await putAndDispatch(ctx, sourceId, 'meetings/superseded', body('superseded-v1'));
@@ -308,7 +314,7 @@ for (const backend of testBackends()) {
           expect(byId.get(jInFlightDead.id)).toMatchObject({ category: 'in_flight', eligible: false });
           expect(byId.get(jProvider.id)).toMatchObject({ category: 'unknown', eligible: false, reason: 'gateway_error' });
           expect(byId.get(jRefused.id)).toMatchObject({ category: 'unknown', eligible: false });
-          expect(byId.get(jUnprovenProse.id)).toMatchObject({ category: 'unknown', eligible: false, reason: 'unclassified_failure' });
+          expect(byId.get(jUnprovenProse.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'evidence_expired', reason: 'evidence_expired_or_missing' });
 
           // 2. CLI integration test: --dry-run --json returns exit 0 with identical report; conflicting flags return exit 1.
           const captured: string[] = [];
@@ -370,6 +376,158 @@ for (const backend of testBackends()) {
           expect(apply3.counts.already_completed).toBe(2); // jCompleted + jSyncDup
           expect(apply3.actions.requeued).toBe(0);
           expect(chatCalls).toBe(1);
+        });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("DELETE FROM minion_jobs WHERE data->>'sourceId'=$1", [sourceId]).catch(() => {});
+        await engine.executeRaw("DELETE FROM ingest_log WHERE source_id=$1", [sourceId]).catch(() => {});
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test('NEGATIVE CONTROL: overlapping same-slug jobs, prior paid attempt, unaccounted/expired evidence fail closed, and writer vs sync dispositions stay separate', async () => {
+      const home = mkdtempSync(join(tmpdir(), `gbrain-6991-neg-${backend}-`));
+      const sourceId = `neg-ctrl-${randomUUID().slice(0, 8)}`;
+      try {
+        await withEnv({ GBRAIN_HOME: home }, async () => {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.setConfig('facts.extraction_enabled', 'true');
+          const root = join(home, 'repo');
+          mkdirSync(root, { recursive: true });
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+          await registerLocalWriter(engine, 'cli');
+          await claimWorktree(engine, sourceId, root);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+          const ctx = {
+            engine,
+            config: { engine: engine.kind },
+            remote: false,
+            sourceId,
+            dryRun: false,
+            logger: { info() {}, warn() {}, error() {} },
+          } as unknown as OperationContext;
+          const queue = new MinionQueue(engine);
+          const body = (tag: string) => `Synthetic architecture review notes for ${tag} covering service boundaries and recovery. `.repeat(4);
+
+          // Control 1 (COO exact negative control): two overlapping facts-absorb jobs for the SAME slug.
+          // Job A logs pre-admission writer_lock_unavailable; Job B had an ambiguous provider/paid attempt
+          // overlapping Job A's window. Neither may be misattributed or auto-retried!
+          const jobA = await putAndDispatch(ctx, sourceId, 'meetings/overlap-slug', body('overlap-v1'));
+          const jobB = await queue.add('facts-absorb', { ...jobA.data, persistenceRequestId: randomUUID() }, { queue: 'default', max_attempts: 5 });
+          for (let i = 0; i < 5; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/overlap-slug',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): The canonical fact writer is busy; extraction has not started.`,
+            });
+          }
+          await markDead(jobA.id, 'The canonical fact writer is busy; extraction has not started.');
+          await markDead(jobB.id, 'timeout exceeded');
+
+          // Control 2 (prior paid/provider attempt BEFORE later write_deferred_unadmitted on the SAME job):
+          // Must fail closed to unknown — latest row alone MUST NOT mask an earlier paid/provider attempt!
+          const jobMixed = await putAndDispatch(ctx, sourceId, 'meetings/prior-paid', body('prior-paid'));
+          await engine.logIngest({
+            source_id: sourceId,
+            source_type: 'facts:absorb',
+            source_ref: 'meetings/prior-paid',
+            pages_updated: [],
+            summary: 'gateway_error: HTTP 503 after paid inference attempt',
+          });
+          await new Promise(r => setTimeout(r, 20));
+          for (let i = 0; i < 4; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/prior-paid',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy later`,
+            });
+          }
+          await markDead(jobMixed.id, 'The canonical fact writer is busy; extraction has not started.');
+
+          // Control 3 (unaccounted attempts: attempts_made=5, only 2 write_deferred_unadmitted rows -> 3 attempts unlogged/ambiguous):
+          const jobPartial = await putAndDispatch(ctx, sourceId, 'meetings/unaccounted-attempts', body('unaccounted'));
+          for (let i = 0; i < 2; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/unaccounted-attempts',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+            });
+          }
+          await markDead(jobPartial.id, 'The canonical fact writer is busy; extraction has not started.');
+
+          // Control 4 (expired evidence: ingest_log aged out / outside window):
+          const jobExpired = await putAndDispatch(ctx, sourceId, 'meetings/expired-evidence', body('expired'));
+          await markDead(jobExpired.id, 'The canonical fact writer is busy; extraction has not started.');
+          await engine.executeRaw(
+            "UPDATE minion_jobs SET created_at = created_at - interval '48 hours', finished_at = finished_at - interval '48 hours', updated_at = updated_at - interval '48 hours' WHERE id=$1",
+            [jobExpired.id],
+          );
+
+          // Control 5 (provable writer lock vs distinct sync_conflict disposition):
+          const jobWriter = await putAndDispatch(ctx, sourceId, 'meetings/provable-writer', body('provable-writer'));
+          for (let i = 0; i < 5; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/provable-writer',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): The canonical fact writer is busy; extraction has not started.`,
+            });
+          }
+          await markDead(jobWriter.id, 'The canonical fact writer is busy; extraction has not started.');
+
+          const jobSyncConflict = await putAndDispatch(ctx, sourceId, 'meetings/provable-sync', body('provable-sync'));
+          for (let i = 0; i < 5; i++) {
+            await engine.logIngest({
+              source_id: sourceId,
+              source_type: 'facts:absorb',
+              source_ref: 'meetings/provable-sync',
+              pages_updated: [],
+              summary: `${WRITE_DEFERRED_UNADMITTED}: sync_conflict (OperationError): concurrent sync in progress`,
+            });
+          }
+          await markDead(jobSyncConflict.id, 'concurrent sync in progress');
+
+          // Dry-run: ZERO misattribution and ZERO unsafe retry!
+          const dry = await recoverStrandedFactsAbsorb(engine, { dryRun: true, sourceId });
+          expect(dry.reconciled).toBe(true);
+          const byId = new Map(dry.items.map(i => [i.job_id, i]));
+
+          // Overlapping Job A & Job B BOTH fail closed to unknown (ambiguous_overlap)
+          expect(byId.get(jobA.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'ambiguous_overlap', action: 'skipped' });
+          expect(byId.get(jobB.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'ambiguous_overlap', action: 'skipped' });
+          // Prior paid/provider attempt masked by later busy -> fails closed
+          expect(byId.get(jobMixed.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'mixed_or_provider_attempt', action: 'skipped' });
+          // Unaccounted attempts -> fails closed
+          expect(byId.get(jobPartial.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', action: 'skipped' });
+          // Expired evidence -> fails closed
+          expect(byId.get(jobExpired.id)).toMatchObject({ category: 'unknown', eligible: false, disposition: 'evidence_expired', action: 'skipped' });
+          // Separate writer-lock vs sync-conflict dispositions where provable (not conflated!)
+          expect(byId.get(jobWriter.id)).toMatchObject({ category: 'sync_collision', eligible: true, disposition: 'writer_lock_contention', action: 'would_requeue' });
+          expect(byId.get(jobSyncConflict.id)).toMatchObject({ category: 'sync_collision', eligible: true, disposition: 'sync_conflict', action: 'would_requeue' });
+          expect(dry.counts.unknown).toBe(5);
+          expect(dry.counts.sync_collision).toBe(2);
+
+          // Apply: ONLY jobWriter and jobSyncConflict are requeued; all 5 ambiguous/mixed/expired stay dead!
+          const applied = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+          expect(applied.reconciled).toBe(true);
+          expect(applied.actions.requeued).toBe(2);
+          for (const deadId of [jobA.id, jobB.id, jobMixed.id, jobPartial.id, jobExpired.id]) {
+            const [r] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [deadId]);
+            expect(r?.status).toBe('dead');
+          }
+          for (const reqId of [jobWriter.id, jobSyncConflict.id]) {
+            const [r] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [reqId]);
+            expect(r?.status).toBe('waiting');
+          }
         });
       } finally {
         await disposePersistenceConsumer(engine);
