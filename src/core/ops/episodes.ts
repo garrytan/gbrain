@@ -638,7 +638,7 @@ const episode_query: Operation = {
       description: `Maximum rows per page (default ${DEFAULT_EPISODE_LIMIT}, range 1-${MAX_EPISODE_LIMIT}).`,
     },
   },
-  cliHints: { name: 'episode-query', hidden: true },
+  cliHints: { name: 'episodes query', hidden: true },
   handler: async (ctx, p) => {
     const isLocalCli = !appliesRemoteReadPolicy(ctx.remote);
     if (!isLocalCli) {

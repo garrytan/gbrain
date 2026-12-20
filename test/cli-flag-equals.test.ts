@@ -123,7 +123,7 @@ describe('#7619 split rules', () => {
     expect(await refusalFor('serve', ['--', '--source-guard=true'])).toContain('--source-guard is a switch');
     expect(await argvFor('agent', ['run', '--', 'tool', '--access=read-only', '-y=n'])).toEqual(['run', '--', 'tool', '--access=read-only', '-y=n']);
     expect(await argvFor('frontmatter', ['validate', '--', '--path=x.md'])).toEqual(['validate', '--', '--path=x.md']);
-    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'frontmatter validate']);
+    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'frontmatter validate', 'recall']);
     for (const [command, args, flag] of [
       ['frontmatter', ['generate', 'notes/', '--fix', '--', '--dry-run=true'], '--dry-run'],
       ['questions', ['pin', '--', 'what is x', '--source=source-a'], '--source'],
