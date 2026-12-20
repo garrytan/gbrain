@@ -33,6 +33,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { ownerReachesFact, readForgetTarget } from '../persistence/forget-prepare.ts';
+import { withdrawScopedFactsByRuleRef } from '../facts/scoped-correction-capture.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { writeResponse } from '../persistence/service.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
@@ -145,6 +146,34 @@ const RULE_LEASE_STALE_MS = 5 * 60_000;
 async function withRuleLease<T>(engine: BrainEngine, sourceId: string, slug: string, fn: () => Promise<T>): Promise<T> {
   return withLease(engine, `${sourceId}:${slug}`, () => opError('rule_busy', `Another correction, approval or retirement of rule ${ruleIdOf(slug)} is running, so nothing was written.`,
     'Retry in a few seconds; the other call finishes on its own.'), fn);
+}
+
+const ENGINE_CAPTURE_QUEUES = Symbol('gbrain.scopedCaptureQueues');
+
+async function withEngineScopedCaptureQueue<T>(engine: BrainEngine, key: string, fn: () => Promise<T>): Promise<T> {
+  const holder = engine as unknown as Record<symbol, Record<string, Promise<unknown>>>;
+  const queues = (holder[ENGINE_CAPTURE_QUEUES] ??= Object.create(null) as Record<string, Promise<unknown>>);
+  const prev = queues[key] ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const tail = prev.then(() => current, () => current);
+  queues[key] = tail;
+  await prev.catch(() => {}); // silent-read-ok: prior caller's rejection must not block queued capture
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (queues[key] === tail) delete queues[key];
+  }
+}
+
+/** Serializes scoped-correction capture and withdrawal per source across processes on SQL engines and per-engine on non-raw-SQL engines. */
+export async function withScopedCaptureLease<T>(engine: BrainEngine, sourceId: string, fn: () => Promise<T>): Promise<T> {
+  if (engine.capabilities && !engine.capabilities.has('raw_sql')) {
+    return withEngineScopedCaptureQueue(engine, `scoped-capture:${sourceId}`, fn);
+  }
+  return withLease(engine, `scoped-capture:${sourceId}`, () => opError('rule_busy', `Another scoped correction capture is running for source ${sourceId}, so nothing was written.`,
+    'Retry in a few seconds; the other capture finishes on its own.'), fn);
 }
 
 async function withLease<T>(engine: BrainEngine, name: string, busy: () => OperationError, fn: () => Promise<T>): Promise<T> {
@@ -884,9 +913,11 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   const snap = await engine.readPageSnapshot(slug, { sourceId });
   const rule = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: sourceId }) : null;
   if (!rule) throw opError('page_not_found', `No standing rule ${ruleIdOf(slug)}.`, 'gbrain rules list shows each rule\'s id.');
+  const retireRefs = rule.id === slug ? [rule.id] : [rule.id, slug];
   if (rule.status === 'retired') {
     await settleRetired(engine, rule.receipt, slug);
-    return { retired: true, rule_id: rule.id, unchanged: true };
+    const withdrawnFactIds = await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
+    return { retired: true, rule_id: rule.id, unchanged: true, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
   }
   const fm = snap!.page.frontmatter ?? {};
   const page = renderRulePage({ scope: rule.scope, status: 'retired', text: rule.text, corrects: rule.corrects, attribution: rule.attribution, receipt: rule.receipt ?? '', checks: rule.checks,
@@ -895,7 +926,8 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);
-  return { retired: true, rule_id: rule.id };
+  const withdrawnFactIds = await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
+  return { retired: true, rule_id: rule.id, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
 }
 
 /** A retired rule's unfinished receipt ends conflicted, so it writes nothing more and no longer counts as waiting. */

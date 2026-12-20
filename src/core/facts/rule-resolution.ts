@@ -174,6 +174,7 @@ export async function saveScopedCorrection(
       ...(input.exceptions?.length ? { exceptions: input.exceptions } : {}),
       ...(input.quoted ? { quoted: true } : {}),
       ...(input.rule_ref ? { rule_ref: input.rule_ref } : {}),
+      ...(input.replaces_claim ? { replaces_claim: input.replaces_claim } : {}),
     },
     input.extra_context,
   );

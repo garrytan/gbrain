@@ -20,7 +20,9 @@ import { mountAdminClients } from './serve-http-clients.ts';
 import { mountAdminRegistration } from './serve-http-registration.ts';
 import { parseAdminGrantRequest, grantHttpStatus, GRANT_TOKEN_IMPLICATIONS, mountAdminGrantDiscovery, mountAdminGrantEdits } from './serve-http-grants.ts';
 import { mountAdminAccess, mountAdminMemoryProposals, mountAdminPolicy } from './serve-http-access.ts';
+import { mountAdminConnections } from './serve-http-connections.ts';
 import { mountAdminUsage } from './serve-http-usage.ts';
+import { PROBLEM_CONTENT_TYPE, buildProblemDetails } from '../core/creds/problem-details.ts';
 export { buildRelayAdminContext, closeRelayResources, guardOAuthVerifierFromAdminToken, mountRelayAdmin } from './serve-http-relay-admin.ts';
 export type { RelayStore } from '../mcp/relay-store.ts';
 import { probeHealth } from './serve-http-metrics.ts';
@@ -173,13 +175,28 @@ export async function queryAgentClientSpend(engine: BrainEngine): Promise<AgentC
 export function createRequireAdmin(adminSessions: Map<string, number>): RequestHandler {
   return function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
       const sessionId = (req.cookies as Record<string, string>)?.gbrain_admin;
+      const isV1 = req.path.startsWith('/admin/api/v1/');
       if (!sessionId || !adminSessions.has(sessionId)) {
+        if (isV1) {
+          const problem = buildProblemDetails({ code: 'ADMIN_AUTH_REQUIRED', detail: 'Owner admin session cookie is required.' });
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Correlation-Id', problem.correlation_id);
+          res.status(401).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(problem));
+          return;
+        }
         res.status(401).json({ error: 'Admin authentication required' });
         return;
       }
       const expiresAt = adminSessions.get(sessionId)!;
       if (Date.now() > expiresAt) {
         adminSessions.delete(sessionId);
+        if (isV1) {
+          const problem = buildProblemDetails({ code: 'SESSION_EXPIRED', detail: 'Owner admin session has expired.' });
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Correlation-Id', problem.correlation_id);
+          res.status(401).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(problem));
+          return;
+        }
         res.status(401).json({ error: 'Session expired' });
         return;
       }
@@ -639,6 +656,7 @@ function mountAdminClientApi(app: Express, ctx: ServeHttpContext): void {
   mountAdminMemoryProposals(app, requireAdmin, engine);
   mountAdminPolicy(app, requireAdmin, engine);
   mountAdminUsage(app, requireAdmin, ctx.bind, ctx.usageGbrainHome);
+  mountAdminConnections(app, ctx);
 
   // Revoke OAuth client
   app.post('/admin/api/revoke-client', requireAdmin, express.json(), async (req: Request, res: Response) => {
