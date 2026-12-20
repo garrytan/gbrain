@@ -238,7 +238,7 @@ function duplicateOriginCheckoutError(
 }
 
 function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): SiblingCheckoutGuard | undefined {
-  const registered = registeredManagedRootRecords();
+  const registered = registeredManagedRootRecords(false, true);
   if (!registered.length) return undefined;
   const top = canonicalFilesystemPath(repo);
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };

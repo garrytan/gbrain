@@ -201,15 +201,15 @@ describe('worktree and host bindings', () => {
     expect(await engine.readOwnerHostBinding(randomUUID())).toBeNull();
 
     expect((await engine.listManagedRootBindings(host)).filter((r) => r.source_id === 'bound-source')).toEqual([
-      { local_path: '/srv/legacy-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: null, topology_generation: null },
+      { local_path: '/srv/legacy-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: null, topology_generation: null, relative_path: null },
     ]);
     await raw(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id, relative_path, topology_generation)
       VALUES ('bound-source', $1::uuid, $2::uuid, 'notes', 4)`, [sourceInc, worktreeId]);
     const bindings = await engine.listManagedRootBindings(host);
-    expect(bindings).toContainEqual({ local_path: '/srv/owner-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: worktreeId, topology_generation: 4 });
-    expect(bindings).toContainEqual({ local_path: '/srv/legacy-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: null, topology_generation: null });
+    expect(bindings).toContainEqual({ local_path: '/srv/owner-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: worktreeId, topology_generation: 4, relative_path: 'notes' });
+    expect(bindings).toContainEqual({ local_path: '/srv/legacy-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: null, topology_generation: null, relative_path: null });
     const others = await engine.listManagedRootBindings(otherHost);
-    expect(others).toContainEqual({ local_path: '/srv/other-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: worktreeId, topology_generation: 4 });
+    expect(others).toContainEqual({ local_path: '/srv/other-root', source_id: 'bound-source', source_incarnation: sourceInc, worktree_id: worktreeId, topology_generation: 4, relative_path: 'notes' });
     expect(others.some((r) => r.local_path === '/srv/owner-root')).toBe(false);
     expect((await engine.listManagedRootBindings(randomUUID(), { signal: new AbortController().signal })).every((r) => r.worktree_id === null)).toBe(true);
   });

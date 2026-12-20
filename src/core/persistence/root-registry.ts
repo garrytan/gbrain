@@ -14,8 +14,20 @@ export interface ManagedRootRecord {
   source_incarnation?: string;
   worktree_id?: string;
   topology_generation?: string | number;
+  relative_path?: string | null;
+  relative_paths?: string[];
   /** #7338: the brain's own database path, marked in its own directory: it is not a checkout, so no enclosing repository is marked. */
   datastore?: true;
+}
+
+export interface RegisteredManagedRootRecord {
+  root: string;
+  source_id?: string;
+  source_incarnation?: string;
+  worktree_id?: string;
+  brain_id?: string;
+  relative_path?: string;
+  relative_paths?: string[];
 }
 function registryDirectory(): string { return join(configDir(), 'persistence', 'managed-roots'); }
 function gitMetadataDirectory(root: string): string | null {
@@ -284,27 +296,62 @@ function recordedRootPath(root: string): string {
     throw error;
   }
 }
-const rootRank = (record: ManagedRootRecord) => [record.worktree_id ? 0 : 1, record.worktree_id, record.source_id, record.source_incarnation, record.topology_generation]
+const rootRank = (record: ManagedRootRecord) => [record.worktree_id ? 0 : 1, record.worktree_id, record.source_id, record.source_incarnation, record.topology_generation, record.relative_path]
   .map(value => value == null ? '\u{10FFFF}' : String(value));
 /**
  * #7203: one record per filesystem identity. Aliases of one directory (a
  * symlink, macOS /var vs /private/var, a case variant) collapse to its
  * canonical path, and a bound worktree row outranks an unbound source path
- * regardless of spelling or input order.
+ * regardless of spelling or input order. When multiple bindings collapse onto
+ * the same worktree root, every source's relative_path is preserved in sorted
+ * order (with any unbound/whole-repo record contributing '' so whole-repo
+ * protection stays fail-closed).
  */
 export function canonicalManagedRoots(records: ManagedRootRecord[]): ManagedRootRecord[] {
-  const byRoot = new Map<string, ManagedRootRecord>();
+  const groups = new Map<string, { winner: ManagedRootRecord; items: ManagedRootRecord[] }>();
   for (const record of records) {
     const root = recordedRootPath(record.local_path);
-    const held = byRoot.get(root);
-    if (held) {
-      const [next, current] = [rootRank(record), rootRank(held)];
-      const at = next.findIndex((value, i) => value !== current[i]);
-      if (at < 0 || next[at]! > current[at]!) continue;
+    const group = groups.get(root);
+    if (!group) {
+      groups.set(root, { winner: { ...record, local_path: root }, items: [record] });
+      continue;
     }
-    byRoot.set(root, { ...record, local_path: root });
+    group.items.push(record);
+    const [next, current] = [rootRank(record), rootRank(group.winner)];
+    const at = next.findIndex((value, i) => value !== current[i]);
+    if (at >= 0 && next[at]! < current[at]!) {
+      group.winner = { ...record, local_path: root };
+    }
   }
-  return [...byRoot.values()];
+  const out: ManagedRootRecord[] = [];
+  for (const { winner, items } of groups.values()) {
+    const hasDeclaredRel = items.some(item => typeof item.relative_path === 'string' || Array.isArray(item.relative_paths));
+    if (!hasDeclaredRel) {
+      out.push(winner);
+      continue;
+    }
+    const relSet = new Set<string>();
+    for (const item of items) {
+      if (item.datastore === true) continue;
+      if (Array.isArray(item.relative_paths)) {
+        if (!item.relative_paths.length) relSet.add('');
+        else for (const p of item.relative_paths) relSet.add(typeof p === 'string' ? p : '');
+      } else if (typeof item.relative_path === 'string') {
+        relSet.add(item.relative_path);
+      } else {
+        relSet.add('');
+      }
+    }
+    const sorted = [...relSet].sort();
+    const collapsed: ManagedRootRecord = { ...winner };
+    if (sorted.length) {
+      collapsed.relative_path = sorted.includes('') ? '' : (typeof winner.relative_path === 'string' ? winner.relative_path : sorted[0]!);
+      if (sorted.length > 1) collapsed.relative_paths = sorted;
+      else delete collapsed.relative_paths;
+    }
+    out.push(collapsed);
+  }
+  return out;
 }
 /**
  * One private immutable path identity per brain/root; topology metadata can be
@@ -610,7 +657,7 @@ export function registeredManagedRoots(): string[] {
   return registeredManagedRootRecords().map(record => record.root);
 }
 /** The registry records with the source each root was recorded for (when the binding named one). */
-export function registeredManagedRootRecords(verifyOwners = false): Array<{ root: string; source_id?: string; brain_id?: string }> {
+export function registeredManagedRootRecords(verifyOwners = false, includeBrainId = verifyOwners): RegisteredManagedRootRecord[] {
   const directory = registryDirectory();
   let files: string[];
   try { files = readdirSync(directory); }
@@ -621,14 +668,28 @@ export function registeredManagedRootRecords(verifyOwners = false): Array<{ root
     throw opError('writer_coordinator_required', 'Managed-root ownership records cannot be listed.',
       `gbrain could not read ${directory} (${code ?? 'unknown error'}), so it cannot tell which checkouts this brain manages and refuses the command. Fix the path's permissions for this user (or move aside a file standing where that directory belongs), then run the command again.`);
   }
-  const records: Array<{ root: string; source_id?: string; brain_id?: string }> = [];
+  const records: RegisteredManagedRootRecord[] = [];
   for (const file of files.filter(file => file.endsWith('.json'))) {
     try {
       const path = join(directory, file);
       const value = verifyOwners ? readVerifiedRecord(path, false) : JSON.parse(readFileSync(path, 'utf8'));
       if (value.version !== 1 || typeof value.root !== 'string' || !isAbsolute(value.root)) throw new Error('invalid record');
-      records.push({ root: recordedRootPath(value.root), ...(verifyOwners ? { brain_id: value.brain_id } : {}),
-        ...(typeof value.source_id === 'string' ? { source_id: value.source_id } : {}) });
+      const rec: RegisteredManagedRootRecord = {
+        root: recordedRootPath(value.root),
+        ...(includeBrainId && typeof value.brain_id === 'string' ? { brain_id: value.brain_id } : {}),
+        ...(typeof value.source_id === 'string' ? { source_id: value.source_id } : {}),
+        ...(typeof value.source_incarnation === 'string' && value.source_incarnation.length > 0 ? { source_incarnation: value.source_incarnation } : {}),
+        ...(typeof value.worktree_id === 'string' && value.worktree_id.length > 0 ? { worktree_id: value.worktree_id } : {}),
+      };
+      if (value.relative_path !== undefined && value.relative_path !== null) {
+        rec.relative_path = typeof value.relative_path === 'string' ? value.relative_path : '';
+      }
+      if (value.relative_paths !== undefined && value.relative_paths !== null) {
+        rec.relative_paths = Array.isArray(value.relative_paths) && value.relative_paths.length > 0 && value.relative_paths.every((p: unknown) => typeof p === 'string')
+          ? value.relative_paths as string[]
+          : [''];
+      }
+      records.push(rec);
     } catch (error) {
       const cause = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error));
       throw new OperationError('writer_coordinator_required', 'Managed-root ownership records are unreadable.',
