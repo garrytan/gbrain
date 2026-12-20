@@ -50,6 +50,7 @@ export interface HermesMessagesSchema {
 
 export interface HermesSessionSeenSets {
   uidKeys: Set<string>;
+  undatedUidKeys: Set<string>;
   exactKeys: Set<string>;
 }
 

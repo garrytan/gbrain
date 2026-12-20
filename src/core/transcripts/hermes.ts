@@ -435,17 +435,20 @@ function recordAncestorCheckpoint(
     return;
   }
   const uidKeys = new Set<string>(ownSeen.uidKeys);
+  const undatedUidKeys = new Set<string>(ownSeen.undatedUidKeys);
   const exactKeys = new Set<string>(ownSeen.exactKeys);
   for (const ancestorId of ancestorIds) {
     const cp = dedupCache.checkpoints.get(ancestorId);
     if (cp) {
       for (const k of cp.uidKeys) uidKeys.add(k);
+      for (const k of cp.undatedUidKeys) undatedUidKeys.add(k);
       for (const k of cp.exactKeys) exactKeys.add(k);
       break;
     }
     const own = dedupCache.ownBySession.get(ancestorId);
     if (own) {
       for (const k of own.uidKeys) uidKeys.add(k);
+      for (const k of own.undatedUidKeys) undatedUidKeys.add(k);
       for (const k of own.exactKeys) exactKeys.add(k);
     }
   }
@@ -453,7 +456,7 @@ function recordAncestorCheckpoint(
     const oldestKey = dedupCache.checkpoints.keys().next().value;
     if (oldestKey !== undefined) dedupCache.checkpoints.delete(oldestKey);
   }
-  dedupCache.checkpoints.set(sessionId, { uidKeys, exactKeys });
+  dedupCache.checkpoints.set(sessionId, { uidKeys, undatedUidKeys, exactKeys });
 }
 
 interface ParseHermesSessionResult {
@@ -475,7 +478,11 @@ function parseHermesSession(
   const filteredMessageIds = new Set<string>();
   const notices: { before: number; text: string }[] = [];
   const isolatedSummaries: string[] = [];
-  const ownSeen: HermesSessionSeenSets = { uidKeys: new Set<string>(), exactKeys: new Set<string>() };
+  const ownSeen: HermesSessionSeenSets = {
+    uidKeys: new Set<string>(),
+    undatedUidKeys: new Set<string>(),
+    exactKeys: new Set<string>(),
+  };
   const parentSessionId = normalizeParentSessionId(row.parent_session_id, row.id);
   const raw: Record<string, unknown> = {
     session_id: row.id,
@@ -485,12 +492,22 @@ function parseHermesSession(
     ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
   };
 
-  const hasSeenUidKey = (key: string): boolean => {
+  const hasSeenUidKey = (key: string, dated: boolean): boolean => {
     if (ownSeen.uidKeys.has(key)) return true;
     for (const ancestorId of ancestorIds) {
       const cp = dedupCache.checkpoints.get(ancestorId);
-      if (cp) return cp.uidKeys.has(key);
+      if (cp) {
+        if (cp.uidKeys.has(key)) return true;
+        break;
+      }
       if (dedupCache.ownBySession.get(ancestorId)?.uidKeys.has(key)) return true;
+    }
+    if (dated) return false;
+    if (ownSeen.undatedUidKeys.has(key)) return true;
+    for (const ancestorId of ancestorIds) {
+      const cp = dedupCache.checkpoints.get(ancestorId);
+      if (cp) return cp.undatedUidKeys.has(key);
+      if (dedupCache.ownBySession.get(ancestorId)?.undatedUidKeys.has(key)) return true;
     }
     return false;
   };
@@ -519,7 +536,7 @@ function parseHermesSession(
       const clarifyUidKey = uid ? hermesDedupDigest('clarify', uid, serialized) : null;
       const clarifyExactKey = ts ? hermesDedupDigest('clarify-exact', ts, serialized) : null;
       const isDuplicateClarify =
-        (clarifyUidKey !== null && hasSeenUidKey(clarifyUidKey)) ||
+        (clarifyUidKey !== null && hasSeenUidKey(clarifyUidKey, Boolean(ts))) ||
         (clarifyExactKey !== null && hasAncestorExactKey(clarifyExactKey));
       if (isDuplicateClarify) {
         dedupedCarriedRows++;
@@ -535,7 +552,7 @@ function parseHermesSession(
         }
         continue;
       }
-      if (clarifyUidKey !== null) ownSeen.uidKeys.add(clarifyUidKey);
+      if (clarifyUidKey !== null) (ts ? ownSeen.uidKeys : ownSeen.undatedUidKeys).add(clarifyUidKey);
       if (clarifyExactKey !== null) ownSeen.exactKeys.add(clarifyExactKey);
       for (const answer of answers) {
         // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
@@ -596,7 +613,7 @@ function parseHermesSession(
     const uidKey = uid ? hermesDedupDigest(role, uid, outText) : null;
     const exactKey = ts ? archiveMessageId({ role, timestamp: ts, text: outText }) : null;
     const isCarriedCopy =
-      (uidKey !== null && hasSeenUidKey(uidKey)) ||
+      (uidKey !== null && hasSeenUidKey(uidKey, Boolean(ts))) ||
       (exactKey !== null && hasAncestorExactKey(exactKey));
     if (isCarriedCopy) {
       dedupedCarriedRows++;
@@ -611,7 +628,7 @@ function parseHermesSession(
         filteredMessageIds.add(archiveMessageId({ role, timestamp: ts, text: afterCompaction }));
       }
     }
-    if (uidKey !== null) ownSeen.uidKeys.add(uidKey);
+    if (uidKey !== null) (ts ? ownSeen.uidKeys : ownSeen.undatedUidKeys).add(uidKey);
     if (exactKey !== null) ownSeen.exactKeys.add(exactKey);
     messages.push({ role, timestamp: ts, text: outText });
   }

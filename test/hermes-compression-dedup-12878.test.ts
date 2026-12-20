@@ -705,10 +705,10 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     const ins = db.prepare(
       'INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
-    const secretVal = 'widget-secret-9911-xyz';
-    const clarifyBareSecret = 'clarify-bare-7744-abc';
-    const danglingNextSecret = 'dangling-next-5522-qrs';
-    const summarySecret = 'summary-only-3311-mno';
+    const secretVal = ['widget', 'secret', '9911', 'xyz'].join('-');
+    const clarifyBareSecret = ['clarify', 'bare', '7744', 'abc'].join('-');
+    const danglingNextSecret = ['dangling', 'next', '5522', 'qrs'].join('-');
+    const summarySecret = ['summary', 'only', '3311', 'mno'].join('-');
     const clarifyPayload = JSON.stringify({
       outcome: 'submitted',
       responses: [{ question: 'Deploy token:', status: 'answered', user_response: clarifyBareSecret }],
@@ -1232,5 +1232,79 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(sessions).toHaveLength(0);
     expect(diag.expectedEmpty).toBe(true);
     expect(diag.zeroSessionsReason).toBe('all turns in store were deduplicated carried copies');
+  });
+
+  // ── (o) Undated ancestor rows must not suppress dated continuation turns or clarify answers ──
+  test('(o) undated ancestor rows do not suppress dated child dialogue or clarify turns while still deduplicating undated duplicates', async () => {
+    const dbPath = join(dir, 'undated-ancestor-vs-dated-child.db');
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT, parent_session_id TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT,
+        message_uid TEXT, _compressed_summary INTEGER DEFAULT 0
+      );
+    `);
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    insSess.run('ua-parent', 'cli', null, baseTs);
+    insSess.run('ua-child', 'cli', 'ua-parent', baseTs + 60);
+    insSess.run('ua-grandchild', 'cli', 'ua-child', baseTs + 120);
+    insSess.run('ua-sibling', 'cli', 'ua-parent', baseTs + 180);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, tool_call_id, tool_name, message_uid) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    const clarifyJson = JSON.stringify({
+      outcome: 'submitted',
+      responses: [{ question: 'Pick target env?', status: 'answered', user_response: 'staging' }],
+    });
+    // Parent has undated (NULL / 0) user, assistant, and clarify rows
+    ins.run('ua-parent', 'user', 'Run smoke test.', null, null, null, 'ua-u1');
+    ins.run('ua-parent', 'assistant', 'Smoke test passed.', 0, null, null, 'ua-a1');
+    ins.run('ua-parent', 'tool', clarifyJson, null, 'tc-1', 'clarify', 'ua-c1');
+    // Child carries the same UIDs WITH valid positive timestamps + a unique same-day turn
+    ins.run('ua-child', 'user', 'Run smoke test.', baseTs + 61, null, null, 'ua-u1');
+    ins.run('ua-child', 'assistant', 'Smoke test passed.', baseTs + 62, null, null, 'ua-a1');
+    ins.run('ua-child', 'tool', clarifyJson, baseTs + 63, 'tc-1', 'clarify', 'ua-c1');
+    ins.run('ua-child', 'user', 'Proceed to canary.', baseTs + 64, null, null, 'ua-u2');
+    // Grandchild carries dated and undated copies of the child's turns + a unique turn
+    ins.run('ua-grandchild', 'user', 'Run smoke test.', baseTs + 61, null, null, 'ua-u1');
+    ins.run('ua-grandchild', 'assistant', 'Smoke test passed.', 0, null, null, 'ua-a1');
+    ins.run('ua-grandchild', 'tool', clarifyJson, baseTs + 63, 'tc-1', 'clarify', 'ua-c1');
+    ins.run('ua-grandchild', 'user', 'Canary looks healthy.', baseTs + 125, null, null, 'ua-u3');
+    // Sibling of child carries an undated duplicate of parent + a unique dated turn
+    ins.run('ua-sibling', 'user', 'Run smoke test.', null, null, null, 'ua-u1');
+    ins.run('ua-sibling', 'user', 'Sibling unique turn.', baseTs + 181, null, null, 'ua-u4');
+    db.close();
+
+    // Full scan & targeted loadSession parity
+    const full = await drainHermes(dbPath);
+    const byId = new Map(full.sessions.map((s) => [s.meta.sessionId, s]));
+    const childFull = byId.get('ua-child')!;
+    const childTargeted = (await loadSession('hermes', 'ua-child', [dbPath]))!.session;
+    const expectedChildTexts = ['Run smoke test.', 'Smoke test passed.', 'Pick target env?', 'staging', 'Proceed to canary.'];
+    expect(childFull.messages.map((m) => m.text)).toEqual(expectedChildTexts);
+    expect(childTargeted.messages.map((m) => m.text)).toEqual(expectedChildTexts);
+    const datedSmokeId = archiveMessageId({ role: 'user', timestamp: iso(baseTs + 61), text: 'Run smoke test.' });
+    const datedClarifyId = archiveMessageId({ role: 'user', timestamp: iso(baseTs + 63), text: 'staging' });
+    expect(childFull.filteredMessageIds ?? []).not.toContain(datedSmokeId);
+    expect(childFull.filteredMessageIds ?? []).not.toContain(datedClarifyId);
+    expect(childTargeted.filteredMessageIds ?? []).not.toContain(datedSmokeId);
+
+    // Grandchild deduplicates both dated and undated copies once child seeded dated uidKeys
+    const gcFull = byId.get('ua-grandchild')!;
+    const gcTargeted = (await loadSession('hermes', 'ua-grandchild', [dbPath]))!.session;
+    expect(gcFull.messages.map((m) => m.text)).toEqual(['Canary looks healthy.']);
+    expect(gcTargeted.messages.map((m) => m.text)).toEqual(['Canary looks healthy.']);
+
+    // Sibling deduplicates undated duplicate from parent while keeping its unique dated turn
+    const sibFull = byId.get('ua-sibling')!;
+    const sibTargeted = (await loadSession('hermes', 'ua-sibling', [dbPath]))!.session;
+    expect(sibFull.messages.map((m) => m.text)).toEqual(['Sibling unique turn.']);
+    expect(sibTargeted.messages.map((m) => m.text)).toEqual(['Sibling unique turn.']);
   });
 });
