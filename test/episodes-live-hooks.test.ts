@@ -838,8 +838,8 @@ describe('Personal-brain live runtime producer hooks & scheduled expiry wake (PG
         expect(failedEv!.tool_exit_ok).toBe(false);
 
         // 5. Pending receipt records nothing; partial/conflicted receipt records a failed correction.
-        recordCorrectCliEpisodeOutcome({ engine, startedAtMs: Date.now() - 5, isStatusRead: false, ok: true, result: { state: 'pending' } });
-        recordCorrectCliEpisodeOutcome({ engine, startedAtMs: Date.now() - 5, isStatusRead: false, ok: true, result: { state: 'partial', error: { code: 'execution_failed' } } });
+        recordCorrectCliEpisodeOutcome({ enforced: false, engine, startedAtMs: Date.now() - 5, isStatusRead: false, ok: true, result: { state: 'pending' } });
+        recordCorrectCliEpisodeOutcome({ enforced: false, engine, startedAtMs: Date.now() - 5, isStatusRead: false, ok: true, result: { state: 'partial', error: { code: 'execution_failed' } } });
         await drainPersonalEpisodeHooks(2000);
         await syncNow();
         const afterPartial = await readAll();

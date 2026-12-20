@@ -133,17 +133,22 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
     invokeStartedAt = Date.now();
     const result = await handleToolCall(engine, 'correct', params) as Record<string, unknown>;
     process.stdout.write((json ? JSON.stringify(result, null, 2) : human(result)) + '\n');
-    await import('../core/episodes/live-hooks.ts').then((m) => m.recordCorrectCliEpisodeOutcome({
-      engine,
-      startedAtMs: invokeStartedAt!,
-      isStatusRead,
-      ok: true,
-      result,
-    })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
+    const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+    if (!enforced) {
+      await import('../core/episodes/live-hooks.ts').then((m) => m.recordCorrectCliEpisodeOutcome({
+        enforced: false,
+        engine,
+        startedAtMs: invokeStartedAt!,
+        isStatusRead,
+        ok: true,
+        result,
+      })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
+    }
   } catch (e) {
-    if (invokeStartedAt !== null) {
+    if (invokeStartedAt !== null && process.env.GBRAIN_ENFORCED_MEMBER === undefined) {
       await import('../core/episodes/live-hooks.ts').then(async (m) => {
         m.recordCorrectCliEpisodeOutcome({
+          enforced: false,
           engine,
           startedAtMs: invokeStartedAt!,
           isStatusRead,

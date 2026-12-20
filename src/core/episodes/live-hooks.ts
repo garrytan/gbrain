@@ -323,6 +323,7 @@ export function recordColdCliEpisodeOutcome(input: ColdCliEpisodeOutcomeInput): 
 }
 
 export interface CorrectCliEpisodeOutcomeInput {
+  enforced: boolean;
   engine: BrainEngine;
   startedAtMs: number;
   isStatusRead: boolean;
@@ -333,7 +334,7 @@ export interface CorrectCliEpisodeOutcomeInput {
 
 /** Fail-closed live episode hook for CLI-only `gbrain correct` (`src/commands/correct.ts`). */
 export function recordCorrectCliEpisodeOutcome(input: CorrectCliEpisodeOutcomeInput): void {
-  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return;
+  if (input.enforced) return;
   if (!input.ok && pendingReceiptOf(input.error)) return;
   if (input.ok && admittedPendingReceipt(input.result)) return;
   if (input.ok) {
