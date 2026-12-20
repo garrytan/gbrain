@@ -540,6 +540,25 @@ export async function configurePgliteCodecs(db: PGlite): Promise<void> {
     JOIN pg_type e ON e.oid=a.typelem WHERE a.typcategory='A' AND e.typtype='c'`);
   for (const { oid } of rows) delete db.parsers[oid];
   useBufferByteaCodec(db);
+  useUtcBareDateTimestamptzCodec(db);
+}
+
+const BARE_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Align PGLite's timestamptz (OID 1184) binding with postgres.js: bare
+ * `YYYY-MM-DD` strings bind as UTC midnight instead of midnight in PGLite's
+ * session TimeZone (which inherits the host UTC offset). PGLite's
+ * `timestamptz[]` serializer (OID 1185) reads `this.serializers[1184]` at
+ * call time, so array parameters inherit this automatically. Explicit offsets,
+ * microsecond strings, Date objects, epoch numbers, and PostgreSQL keywords
+ * pass through PGLite's default serializer unchanged, and impossible calendar
+ * dates still reach PostgreSQL for strict rejection without JS Date rollover.
+ */
+function useUtcBareDateTimestamptzCodec(db: PGlite): void {
+  const fallback = types.serializers[types.TIMESTAMPTZ] as (value: unknown) => string;
+  db.serializers[types.TIMESTAMPTZ] = (value: unknown) =>
+    typeof value === 'string' && BARE_ISO_DATE_RE.test(value) ? `${value}T00:00:00.000Z` : fallback(value);
 }
 
 /**

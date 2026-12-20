@@ -34,11 +34,11 @@
  *   GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS    default 3600
  */
 import {
-  existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync,
+  existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
   mkdirSync, rmSync, renameSync,
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
@@ -156,13 +156,36 @@ export interface RepairFailedMarker {
 }
 
 export function repairFailedMarkerPath(dataDir: string): string {
-  return `${dataDir}${REPAIR_FAILED_SUFFIX}`;
+  return `${resolve(dataDir)}${REPAIR_FAILED_SUFFIX}`;
+}
+
+function repairFailedMarkerCandidatePaths(dataDir: string): string[] {
+  const resolved = resolve(dataDir);
+  const paths = new Set<string>([
+    repairFailedMarkerPath(dataDir),
+    `${dataDir}${REPAIR_FAILED_SUFFIX}`,
+    join(resolved, REPAIR_FAILED_SUFFIX),
+  ]);
+  try {
+    const canonical = realpathSync(resolved);
+    paths.add(`${canonical}${REPAIR_FAILED_SUFFIX}`);
+    paths.add(join(canonical, REPAIR_FAILED_SUFFIX));
+  } catch { // silent-read-ok: dataDir does not exist yet or cannot resolve canonically; direct and legacy marker paths already included
+  }
+  return [...paths];
+}
+
+function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
+  for (const candidate of repairFailedMarkerCandidatePaths(dataDir)) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
 }
 
 /** The marker, or null when absent. An unreadable marker still counts (fail closed). */
 export function readRepairFailedMarker(dataDir: string): RepairFailedMarker | null {
-  const path = repairFailedMarkerPath(dataDir);
-  if (!existsSync(path)) return null;
+  const path = resolveExistingRepairFailedMarkerPath(dataDir);
+  if (!path) return null;
   try {
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<RepairFailedMarker>;
     return {
@@ -197,7 +220,9 @@ export function recordFailedAutoRepair(dataDir: string, repair: string, backupPa
 }
 
 export function clearRepairFailedMarker(dataDir: string): void {
-  try { rmSync(repairFailedMarkerPath(dataDir), { force: true }); } catch { /* best-effort */ }
+  for (const candidate of repairFailedMarkerCandidatePaths(dataDir)) {
+    try { rmSync(candidate, { force: true }); } catch { /* best-effort */ }
+  }
 }
 
 function sidecarPath(dataDir: string): string {
