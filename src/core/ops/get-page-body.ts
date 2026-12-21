@@ -313,11 +313,20 @@ function positiveInlineBytes(raw: unknown): number | null {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
 }
 
-export async function inlineBodyBytes(ctx: { engine: Pick<OperationContext['engine'], 'getConfig'>; config?: OperationContext['config'] }): Promise<number> {
-  try {
-    const n = positiveInlineBytes(await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY));
-    if (n !== null) return n;
-  } catch { /* config unreadable: the file plane, then the default */ }
+export async function inlineBodyBytes(
+  ctx: { engine: Pick<OperationContext['engine'], 'getConfig'>; config?: OperationContext['config'] },
+  opts?: { failClosed?: boolean },
+): Promise<number> {
+  let raw: unknown;
+  if (opts?.failClosed) {
+    raw = await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY);
+  } else {
+    try {
+      raw = await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY);
+    } catch { /* config unreadable: the file plane, then the default */ }
+  }
+  const n = positiveInlineBytes(raw);
+  if (n !== null) return n;
   return positiveInlineBytes((ctx.config?.mcp as Record<string, unknown> | undefined)?.inline_body_bytes) ?? DEFAULT_INLINE_BODY_BYTES;
 }
 

@@ -23,7 +23,7 @@ import { isWriteRequestId } from '../persistence/types.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { pageNotVisibleError } from '../persistence/page-visibility.ts';
-import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
+import { assertLargePageSnapshotAdmission } from '../persistence/large-page-guard.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { isTerminal, type Principal, type WriteRequest } from '../persistence/model.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -400,7 +400,7 @@ const commit_page_upload: Operation = {
         await abortUpload(ctx.engine, row.id);
         throw revisionChanged(row.slug, row.source_id);
       }
-      if (ctx.remote !== false) await assertLargePageAdmission(ctx.engine, row.slug, row.source_id, params, ctx.config);
+      if (ctx.remote !== false) await assertLargePageSnapshotAdmission(ctx, row.slug, row.source_id, params, current, 'put_page');
     }
     try {
       // pages-02: the source was fixed at begin, so a commit that names none re-checks that a new page was not meanwhile written in one other source.

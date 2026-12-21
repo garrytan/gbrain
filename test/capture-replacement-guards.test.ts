@@ -35,6 +35,13 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { INLINE_BODY_BYTES_KEY } from '../src/core/ops/get-page-body.ts';
+import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { runCapture } from '../src/commands/capture.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -292,9 +299,10 @@ describe('#13051 capture large-page, empty-overwrite, visibility, legacy-slug, q
         slug: largeSlug, source_id: f.sourceId, content: 'Tiny replacement.', expected_revision: snap.revision, kind: 'meeting', request_id: randomUUID(),
       }, opts);
       expect(shrunkWithKind.isError).toBe(true);
-      const shrunkPayload = JSON.parse(shrunkWithKind.content[0]!.text) as { code?: string; detail?: string };
+      const shrunkPayload = JSON.parse(shrunkWithKind.content[0]!.text) as { code?: string; detail?: string; suggestion?: string };
       expect(shrunkPayload.code).toBe('page_shrink_refused');
       expect(JSON.parse(shrunkPayload.detail ?? '{}')).toMatchObject({ inline_body_bytes: threshold });
+      expect(shrunkPayload.suggestion ?? '').toContain('put_page');
 
       // 2. capture with kind: 'meeting' + force: true without expected_revision refuses at admission
       const forcedWithKind = await dispatchToolCall(f.engine, 'capture', {
@@ -335,9 +343,10 @@ describe('#13051 capture large-page, empty-overwrite, visibility, legacy-slug, q
         request_id: randomUUID(),
       }, remoteDispatchOpts(f.sourceId, 'http', 'full'));
       expect(res.isError).toBe(true);
-      const env = JSON.parse(res.content[0]!.text) as { code?: string; message?: string };
+      const env = JSON.parse(res.content[0]!.text) as { code?: string; message?: string; suggestion?: string };
       expect(env.code).toBe('invalid_params');
       expect(env.message).toContain('Refusing to overwrite existing non-empty page');
+      expect(env.message).toContain('put_page');
       const after = (await f.engine.readPageSnapshot(targetSlug, { sourceId: f.sourceId }))!;
       expect(after.page.compiled_truth).toContain('Substantive body content.');
     });
@@ -394,6 +403,26 @@ describe('#13051 capture large-page, empty-overwrite, visibility, legacy-slug, q
       expect(env.code).toBe('invalid_params');
       expect(env.detail).toBe('legacy_slug_spelling');
       expect(await f.engine.readPageSnapshot(composed, { sourceId: f.sourceId })).toBeNull();
+
+      // Private non-NFC legacy page refuses with page_not_found (never leaks legacy_slug_spelling to unauthorized remote callers).
+      const privDecomposed = `projects/cafe${'\u0301'}-private`;
+      await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.executeRaw(
+        `INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter) VALUES ($1, $2, 'note', 'Private Legacy', 'Secret text.', '{"visibility":"private"}'::jsonb)`,
+        [f.sourceId, privDecomposed],
+      ), TEST_WRITE_ATTRIBUTION));
+      for (const op of ['capture', 'put_page'] as const) {
+        const privRes = await dispatchToolCall(f.engine, op, {
+          slug: privDecomposed,
+          source_id: f.sourceId,
+          content: 'Probe via ' + op,
+          force: true,
+          request_id: randomUUID(),
+        }, remoteDispatchOpts(f.sourceId, 'http', 'full'));
+        expect(privRes.isError).toBe(true);
+        const privEnv = JSON.parse(privRes.content[0]!.text) as { code?: string; detail?: string };
+        expect(privEnv.code).toBe('page_not_found');
+        expect(privEnv.detail).not.toBe('legacy_slug_spelling');
+      }
     });
   }, 120_000);
 
@@ -504,6 +533,137 @@ describe('#13051 capture large-page, empty-overwrite, visibility, legacy-slug, q
       const snap = (await f.engine.readPageSnapshot(tombSlug, { sourceId: f.sourceId }))!;
       expect(snap.page.deleted_at).toBeNull();
       expect(snap.page.compiled_truth).toContain('Recreated after soft-delete.');
+    });
+  }, 120_000);
+
+  test('remote capture re-validates empty body, schema-pack type, and readable_by after unquoting quoted-page content', async () => {
+    await fixture(async f => {
+      await f.engine.setConfig('schema_pack', 'gbrain-base');
+      const chatSlug = 'projects/capture-unquote-revalidate';
+      await f.put(f.local, '---\ntype: conversation\ntitle: Team Chat\n---\n# Team Chat\n\n**alice-example**: Important decision logged.\n', {}, chatSlug);
+      const rev = await f.revision(chatSlug);
+      const opts = remoteDispatchOpts(f.sourceId, 'http', 'full');
+
+      // 1. Quote-fenced whitespace-only payload must refuse invalid_params (never wipe to '# Capture').
+      const blankRes = await dispatchToolCall(f.engine, 'capture', {
+        slug: chatSlug,
+        source_id: f.sourceId,
+        content: fenceTranscriptText('   \n  ', chatSlug, true),
+        expected_revision: rev,
+        request_id: randomUUID(),
+      }, opts);
+      expect(blankRes.isError).toBe(true);
+      expect(JSON.parse(blankRes.content[0]!.text).code).toBe('invalid_params');
+      const afterBlank = (await f.engine.readPageSnapshot(chatSlug, { sourceId: f.sourceId }))!;
+      expect(afterBlank.page.compiled_truth).toContain('Important decision logged.');
+
+      // 2. Quote-fenced frontmatter with undeclared schema-pack type must refuse invalid_params.
+      const badTypeRes = await dispatchToolCall(f.engine, 'capture', {
+        slug: chatSlug,
+        source_id: f.sourceId,
+        content: fenceTranscriptText('---\ntype: bogus_undeclared_type\ntitle: Bad Type\n---\nBody text.\n', chatSlug, true),
+        expected_revision: rev,
+        request_id: randomUUID(),
+      }, opts);
+      expect(badTypeRes.isError).toBe(true);
+      expect(JSON.parse(badTypeRes.content[0]!.text).code).toBe('invalid_params');
+      expect((await f.engine.readPageSnapshot(chatSlug, { sourceId: f.sourceId }))!.page.type).toBe('conversation');
+
+      // 3. Quote-fenced invalid readable_by refuses at admission before journaling a persistence_requests row.
+      const beforeReqs = await f.requestCount(chatSlug);
+      const badReadersRes = await dispatchToolCall(f.engine, 'capture', {
+        slug: chatSlug,
+        source_id: f.sourceId,
+        content: fenceTranscriptText('---\ntype: conversation\nreadable_by: not-a-list\n---\nBody text.\n', chatSlug, true),
+        expected_revision: rev,
+        request_id: randomUUID(),
+      }, opts);
+      expect(badReadersRes.isError).toBe(true);
+      expect(JSON.parse(badReadersRes.content[0]!.text).code).toBe('readable_by_invalid');
+      expect(await f.requestCount(chatSlug)).toBe(beforeReqs);
+    });
+  }, 120_000);
+
+  test('owner remote capture preserves private visibility and pinned_question, and local capture strips gate markers even with managed_maintenance_page kind', async () => {
+    await fixture(async f => {
+      const ownerId = 'owner-capture-example';
+      const otherId = 'alice-capture-example';
+      __resetPrivateVisibilityCacheForTests();
+      await addMember(f.engine, ownerId);
+      await addMember(f.engine, otherId);
+      await setOwner(f.engine, ownerId);
+      const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(f.engine), transaction: fn => f.engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const ownerClient = await provider.registerClientManual(`cap-owner-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], f.sourceId);
+      await bindCredential(f.engine, { kind: 'client', id: ownerClient.clientId }, { member: ownerId });
+      const ownerToken = (await provider.exchangeClientCredentials(ownerClient.clientId, ownerClient.clientSecret ?? '')).access_token;
+      const ownerAuth = await provider.verifyAccessToken(ownerToken) as unknown as AuthInfo;
+      const otherClient = await provider.registerClientManual(`cap-other-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read', [], f.sourceId);
+      await bindCredential(f.engine, { kind: 'client', id: otherClient.clientId }, { member: otherId });
+      const otherToken = (await provider.exchangeClientCredentials(otherClient.clientId, otherClient.clientSecret ?? '')).access_token;
+      const otherAuth = await provider.verifyAccessToken(otherToken) as unknown as AuthInfo;
+
+      // 1. Owner remote capture onto a visibility: private + pinned_question page keeps both labels.
+      const privSlug = 'projects/owner-private-capture';
+      await f.put(f.local, '---\ntype: note\ntitle: Owner Secret\nvisibility: private\npinned_question: true\n---\n# Owner Secret\n\nOriginal confidential note.\n', {}, privSlug);
+      const rev = await f.revision(privSlug);
+      const res = await dispatchToolCall(f.engine, 'capture', {
+        slug: privSlug,
+        source_id: f.sourceId,
+        content: '---\ntype: note\ntitle: Owner Secret\n---\n# Owner Secret\n\nUpdated confidential note.\n',
+        expected_revision: rev,
+        request_id: randomUUID(),
+      }, { remote: true, transport: 'http', auth: ownerAuth, sourceId: f.sourceId, takesHoldersAllowList: ['world'] });
+      expect(res.isError).not.toBe(true);
+      const after = (await f.engine.readPageSnapshot(privSlug, { sourceId: f.sourceId }))!;
+      const fm = after.page.frontmatter as Record<string, unknown>;
+      expect(fm.visibility).toBe('private');
+      expect(fm.pinned_question).toBe(true);
+      const otherRead = await dispatchToolCall(f.engine, 'get_page', { slug: privSlug, source_id: f.sourceId }, { remote: true, transport: 'http', auth: otherAuth, sourceId: f.sourceId });
+      expect(otherRead.isError).toBe(true);
+
+      // 2. Local capture with kind: 'managed_maintenance_page' strips gate-owned markers (preserveGateMarkers is false).
+      const gateSlug = 'projects/local-capture-gate-strip';
+      await f.put(f.local, '---\ntype: note\ntitle: Clean\n---\n# Clean\n\nBody.\n', {}, gateSlug);
+      const gateRev = await f.revision(gateSlug);
+      await submitPageMutation(f.local, {
+        operation: 'capture',
+        params: {
+          slug: gateSlug,
+          content: '---\ntype: note\ntitle: Spoofed\ncontent_flag: quarantined\n---\n# Spoofed\n\nUpdated body.\n',
+          kind: 'managed_maintenance_page',
+          expected_revision: gateRev,
+          request_id: randomUUID(),
+        },
+      });
+      const afterGate = (await f.engine.readPageSnapshot(gateSlug, { sourceId: f.sourceId }))!;
+      expect((afterGate.page.frontmatter as Record<string, unknown>).content_flag).toBeUndefined();
+    });
+  }, 120_000);
+
+  test('standalone CLI runCapture without --source refuses forking a slug held in another source', async () => {
+    await fixture(async f => {
+      const targetSlug = 'projects/run-capture-cli-fork';
+      await f.put(f.local, `${head}Canonical copy in ${f.sourceId}.\n`, {}, targetSlug);
+      const prevExit = process.exitCode;
+      const errors: string[] = [];
+      const origErr = console.error;
+      console.error = (...args: unknown[]) => { errors.push(args.map(String).join(' ')); };
+      let caught: unknown;
+      try {
+        process.exitCode = 0;
+        await runCapture(f.engine, ['Forked CLI text.', '--slug', targetSlug, '--quiet']);
+      } catch (err) {
+        caught = err;
+      } finally {
+        console.error = origErr;
+      }
+      const exitAfter = process.exitCode;
+      process.exitCode = prevExit ?? 0;
+      const rendered = caught instanceof Error ? caught.message : errors.join('\n');
+      expect(caught instanceof OperationError || exitAfter === 1).toBe(true);
+      expect(rendered).toContain(f.sourceId);
+      expect(rendered).toContain('--source');
+      expect(await f.engine.readPageSnapshot(targetSlug, { sourceId: 'default' })).toBeNull();
     });
   }, 120_000);
 });

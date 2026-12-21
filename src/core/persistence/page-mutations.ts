@@ -479,6 +479,21 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;
 }
 
+/** Validate capture body text (nonempty, no binary NUL, declared schema-pack type) and return its effective type. */
+async function validateCaptureContent(ctx: OperationContext, content: unknown, explicitParamType: unknown): Promise<string> {
+  if (typeof content !== 'string' || !normalizeForHash(content) || detectBinaryNullByte(Buffer.from(content)) !== -1) {
+    throw new OperationError('invalid_params', 'Capture requires nonempty text without binary NUL bytes.',
+      'Pass content as non-empty text; binary files are not captured (store them with file_upload instead).');
+  }
+  const explicitType = explicitCaptureType(content, typeof explicitParamType === 'string' ? explicitParamType : undefined);
+  if (explicitType) {
+    const { loadActivePackForWriteVocabulary, packDeclaresPageType, undeclaredPageTypeMessage, undeclaredPageTypeSuggestion } = await import('../schema-pack/write-vocabulary.ts');
+    const pack = await loadActivePackForWriteVocabulary(ctx);
+    if (pack && !packDeclaresPageType(pack, explicitType)) throw new OperationError('invalid_params', undeclaredPageTypeMessage(explicitType, pack, 'capture'), undeclaredPageTypeSuggestion(pack));
+  }
+  return explicitType ?? 'note';
+}
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -619,31 +634,22 @@ export async function preparePageAdmission(ctx: OperationContext,
   const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
     ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
   if (input.operation === 'capture') {
-    if (typeof p.content !== 'string' || !normalizeForHash(p.content) || detectBinaryNullByte(Buffer.from(p.content)) !== -1) {
-      throw new OperationError('invalid_params', 'Capture requires nonempty text without binary NUL bytes.',
-        'Pass content as non-empty text; binary files are not captured (store them with file_upload instead).');
-    }
-    const explicitType = explicitCaptureType(p.content, typeof p.type === 'string' ? p.type : undefined);
-    if (explicitType) {
-      const { loadActivePackForWriteVocabulary, packDeclaresPageType, undeclaredPageTypeMessage, undeclaredPageTypeSuggestion } = await import('../schema-pack/write-vocabulary.ts');
-      const pack = await loadActivePackForWriteVocabulary(ctx);
-      if (pack && !packDeclaresPageType(pack, explicitType)) throw new OperationError('invalid_params', undeclaredPageTypeMessage(explicitType, pack, 'capture'), undeclaredPageTypeSuggestion(pack));
-    }
-    const type = explicitType ?? 'note';
+    const type = await validateCaptureContent(ctx, p.content, p.type);
+    const rawCaptureContent = p.content as string;
     if (!slug) {
-      slug = defaultSlug(normalizeForHash(p.content), new Date(), type);
+      slug = defaultSlug(normalizeForHash(rawCaptureContent), new Date(), type);
       if (ctx.auth?.boundSlugPrefixes?.length) slug = `${normalizeSlugPrefix(ctx.auth.boundSlugPrefixes[0]).replace(/\/$/, '')}/${slug}`;
     }
-    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
-    intent.content = mergeCaptureFrontmatter(p.content, { type, capturedVia: ctx.remote === false ? 'capture-cli' : 'capture-mcp',
+    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(rawCaptureContent, slug);
+    intent.content = mergeCaptureFrontmatter(rawCaptureContent, { type, capturedVia: ctx.remote === false ? 'capture-cli' : 'capture-mcp',
       ...Object.fromEntries(['who','what','where','kind','depth'].filter(key => typeof p[key] === 'string').map(key => [key, p[key]])) });
-    intent.capture_hash = computeContentHash(normalizeForHash(p.content));
+    intent.capture_hash = computeContentHash(normalizeForHash(rawCaptureContent));
     // Only a file whose own path names this slug can be the page's origin; sync keys origins by path.
     if (typeof intent.capture_path === 'string' && captureSlug !== slug) {
       delete intent.capture_path;
       intent.source_uri = 'cli-file';
     }
-    if (typeof intent.capture_path === 'string') intent.capture_file_hash = sha256(p.content);
+    if (typeof intent.capture_path === 'string') intent.capture_file_hash = sha256(rawCaptureContent);
   }
   await validateMutationSlug(ctx, input.operation, slug, sourceId);
   enforceClientSlugFence(ctx, slug, input.operation);
@@ -670,16 +676,17 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (input.operation === 'capture' && ctx.remote !== false && typeof p.content === 'string') {
     const unquoted = await unquotedPutContent(ctx.engine, sourceId, slug, p.content, 'capture');
     if (unquoted !== p.content) {
+      const unquotedType = await validateCaptureContent(ctx, unquoted, p.type);
+      (await import('./page-visibility.ts')).assertSubmittedReaders(ctx.remote, slug, unquoted);
       p.content = unquoted;
       intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(unquoted, slug);
-      const unquotedType = explicitCaptureType(unquoted, typeof p.type === 'string' ? p.type : undefined) ?? 'note';
       intent.content = mergeCaptureFrontmatter(unquoted, { type: unquotedType, capturedVia: 'capture-mcp',
         ...Object.fromEntries(['who','what','where','kind','depth'].filter(key => typeof p[key] === 'string').map(key => [key, p[key]])) });
       intent.capture_hash = computeContentHash(normalizeForHash(unquoted));
     }
   }
   // A put/capture by a page's exact decomposed spelling is refused, never written to a composed twin (legacy-slug-put.ts).
-  if ((input.operation === 'put_page' || input.operation === 'capture') && input.managedFileImport !== true) await refuseLegacySpelling(ctx, sourceId, p.slug, slug);
+  if ((input.operation === 'put_page' || input.operation === 'capture') && input.managedFileImport !== true) await refuseLegacySpelling(ctx, sourceId, p.slug, slug, authority);
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
   if (input.unsourcedForkGuard === true) {
     const guardOp = input.operation === 'edit_page' || input.operation === 'append_page' || input.operation === 'capture' ? input.operation : 'put_page';
@@ -687,7 +694,7 @@ export async function preparePageAdmission(ctx: OperationContext,
       { targetHasRow: guardOp === 'put_page' || guardOp === 'capture' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
   }
   if (ctx.remote !== false && !input.managedFileImport && !input.serverComposed && (input.operation === 'capture' || (input.operation === 'put_page' && p.kind === undefined))) {
-    await assertLargePageSnapshotAdmission(ctx.engine, slug, sourceId, input.operation === 'capture' ? { ...intent, content: p.content } : intent, snapshot, ctx.config);
+    await assertLargePageSnapshotAdmission(ctx, slug, sourceId, input.operation === 'capture' ? { ...intent, content: p.content } : intent, snapshot, input.operation === 'capture' ? 'capture' : 'put_page');
   }
   if (typeof intent.content === 'string' && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot?.revision)) {
     await assertTimelineNotOmitted(ctx.engine, { intent, remote: ctx.remote !== false, writer: typeof p.expected_revision === 'string' ? 'editing' : 'preserving',

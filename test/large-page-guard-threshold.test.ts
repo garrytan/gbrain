@@ -15,10 +15,12 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { DEFAULT_INLINE_BODY_BYTES, INLINE_BODY_BYTES_KEY } from '../src/core/ops/get-page-body.ts';
-import { assertLargePageReplacement, effectiveLargePageThreshold } from '../src/core/persistence/large-page-guard.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { renderTakesFence } from '../src/core/takes-fence.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 const getPage = operations.find(op => op.name === 'get_page')!;
@@ -31,6 +33,7 @@ const commitUpload = operations.find(op => op.name === 'commit_page_upload')!;
 
 const noopLogger = { info() {}, warn() {}, error() {} };
 const CLIENT_ID = 'client-inline-threshold-example';
+const LOWER_THRESHOLD = 4096;
 
 let engine: PGLiteEngine;
 
@@ -115,7 +118,6 @@ beforeEach(async () => {
 });
 
 describe('large-page guard with lowered mcp.inline_body_bytes (< 256 KB)', () => {
-  const LOWER_THRESHOLD = 4096;
 
   test('put_page refuses windowed write-back at admission and reports active threshold', async () => {
     const slug = 'notes/windowed-put-example';
@@ -224,23 +226,8 @@ describe('large-page guard with lowered mcp.inline_body_bytes (< 256 KB)', () =>
     );
     expect(err.code).toBe('page_shrink_refused');
     expect(err.message).toContain(String(LOWER_THRESHOLD));
+    expect(JSON.parse(err.detail ?? '{}')).toMatchObject({ inline_body_bytes: LOWER_THRESHOLD });
     expect((await engine.getPage(slug))!.compiled_truth).toBe(seeded.compiled_truth);
-
-    // Direct assertLargePageReplacement check verifies both shrink detail and force: true guard.
-    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
-    const directShrink = await expectRefusal(
-      assertLargePageReplacement(engine, slug, 'default', { expected_revision: snap.revision }, snap, { compiled_truth: 'Tiny.', timeline: '' }),
-    );
-    expect(directShrink.code).toBe('page_shrink_refused');
-    expect(directShrink.message).toContain(String(LOWER_THRESHOLD));
-    expect(JSON.parse(directShrink.detail ?? '{}')).toMatchObject({ inline_body_bytes: LOWER_THRESHOLD });
-
-    const directForce = await expectRefusal(
-      assertLargePageReplacement(engine, slug, 'default', { force: true }, snap, { compiled_truth: snap.page.compiled_truth, timeline: '' }),
-    );
-    expect(directForce.code).toBe('revision_required');
-    expect(directForce.message).toContain(String(LOWER_THRESHOLD));
-    expect(JSON.parse(directForce.detail ?? '{}')).toMatchObject({ inline_body_bytes: LOWER_THRESHOLD });
   });
 
   test('commit_page_upload enforces lowered threshold and allows retry with allow_shrink: true', async () => {
@@ -429,14 +416,208 @@ describe('large-page guard safety floor for default, > 256 KB, and invalid/unset
     // Invalid non-string/non-number file config (e.g. boolean true) falls back to DEFAULT_INLINE_BODY_BYTES
     await engine.unsetConfig(INLINE_BODY_BYTES_KEY);
     const badFileConfig = { engine: 'pglite', embedding_disabled: true, mcp: { inline_body_bytes: true } } as unknown as GBrainConfig;
-    expect(await effectiveLargePageThreshold(engine, badFileConfig)).toBe(DEFAULT_INLINE_BODY_BYTES);
     await putPage.handler(remoteCtx({ config: badFileConfig }), { slug: smallSlug, content: '---\ntype: note\ntitle: Ok\n---\n\nShort ok.\n', expected_revision: seededSmall.revision });
     expect((await engine.getPage(smallSlug))!.compiled_truth.trim()).toBe('Short ok.');
 
-    // DB config takes precedence over file config, while still capping at DEFAULT_INLINE_BODY_BYTES.
+    // DB config takes precedence over file config (8192 DB beats 4096 file), while still capping at DEFAULT_INLINE_BODY_BYTES.
+    const precedenceSlug = 'notes/precedence-example';
+    const seeded6k = await seedPage(precedenceSlug, makeMarkdownPage('Precedence log', 6_000, 'v1'));
     await engine.setConfig(INLINE_BODY_BYTES_KEY, '8192');
-    expect(await effectiveLargePageThreshold(engine, fileConfig)).toBe(8192);
+    await putPage.handler(remoteCtx({ config: fileConfig }), { slug: precedenceSlug, content: '---\ntype: note\ntitle: Ok\n---\n\nShort ok.\n', expected_revision: seeded6k.revision });
+    expect((await engine.getPage(precedenceSlug))!.compiled_truth.trim()).toBe('Short ok.');
+
+    // DB config raised above 256 KB still enforces the 256 KB floor even alongside a lower file config.
     await engine.setConfig(INLINE_BODY_BYTES_KEY, String(DEFAULT_INLINE_BODY_BYTES * 4));
-    expect(await effectiveLargePageThreshold(engine, fileConfig)).toBe(DEFAULT_INLINE_BODY_BYTES);
+    const seededBig2 = await seedPage(bigSlug, makeMarkdownPage('Oversized log 2', DEFAULT_INLINE_BODY_BYTES + 20_000, 'v2'));
+    const cappedErr = await expectRefusal(
+      putPage.handler(remoteCtx({ config: fileConfig }), { slug: bigSlug, content: '---\ntype: note\ntitle: Tiny\n---\n\nTiny.\n', expected_revision: seededBig2.revision }),
+    );
+    expect(cappedErr.code).toBe('page_shrink_refused');
+    expect(JSON.parse(cappedErr.detail ?? '{}')).toMatchObject({ inline_body_bytes: DEFAULT_INLINE_BODY_BYTES });
   }, 60_000);
+
+  test('remote put_page checks slug-fence, page visibility, and request_id replay before large-page admission (no existence/size oracle)', async () => {
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+
+    // 1. Private page probed with mixed-case slug returns page_not_found (never revision_required / stored_bytes).
+    const privSlug = 'private/executive-comp-example';
+    const privBody = serializeMarkdown({ visibility: 'private' }, '# Private\n\n' + 'Secret compensation note for acme-example. '.repeat(200), '', { type: 'note', title: 'Private', tags: [] });
+    await seedPage(privSlug, privBody);
+    const privErr = await expectRefusal(
+      putPage.handler(remoteCtx(), { slug: 'Private/Executive-Comp-Example', content: 'tiny', force: true, request_id: randomUUID() }),
+    );
+    expect(privErr.code).toBe('page_not_found');
+    expect(privErr.detail ?? '').not.toContain('stored_bytes');
+
+    // 2. Out-of-fence slug returns permission_denied (never revision_required / stored_bytes).
+    const fencedSlug = 'projects/roadmap-example';
+    await seedPage(fencedSlug, makeMarkdownPage('Roadmap', 12_000, 'v1'));
+    const fencedCtx = remoteCtx();
+    fencedCtx.auth = { ...fencedCtx.auth!, boundSlugPrefixes: ['wiki/agents/fenced/'] };
+    const fencedErr = await expectRefusal(
+      putPage.handler(fencedCtx, { slug: fencedSlug, content: 'tiny', force: true, request_id: randomUUID() }),
+    );
+    expect(fencedErr.code).toBe('permission_denied');
+    expect(fencedErr.detail ?? '').not.toContain('stored_bytes');
+
+    // 3. Idempotent request_id replay succeeds even after the page grows past mcp.inline_body_bytes.
+    const replaySlug = 'notes/replay-growth-example';
+    const reqId = randomUUID();
+    const initial = await putPage.handler(remoteCtx(), { slug: replaySlug, content: '---\ntype: note\ntitle: Small\n---\n\nInitial short text.\n', request_id: reqId }) as Record<string, any>;
+    expect(initial.status).toBe('created_or_updated');
+    await seedPage(replaySlug, makeMarkdownPage('Grown page', 12_000, 'v2'));
+    const replayed = await putPage.handler(remoteCtx(), { slug: replaySlug, content: '---\ntype: note\ntitle: Small\n---\n\nInitial short text.\n', request_id: reqId }) as Record<string, any>;
+    expect(replayed.status).toBe('created_or_updated');
+  });
+
+  test('force: true meeting a concurrently grown large page at preparation terminates immediately (no infinite reprepare loop)', async () => {
+    const slug = 'notes/grown-at-prepare-example';
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+    await seedPage(slug, '---\ntype: note\ntitle: Small\n---\n\nInitial small body.\n');
+
+    let prepCalls = 0;
+    let grew = false;
+    installFaultHook(async (point, detail) => {
+      if (point !== 'consumer:preparing' || detail.operation !== 'put_page') return;
+      prepCalls++;
+      if (!grew) {
+        grew = true;
+        await engine.executeRaw(
+          'UPDATE pages SET compiled_truth = $1 WHERE slug = $2 AND source_id = $3',
+          ['# Grown\n\n' + 'Concurrent growth entry for acme-example. '.repeat(180), slug, 'default'],
+        );
+      }
+    });
+    try {
+      const err = await expectRefusal(
+        putPage.handler(remoteCtx({ writeWaitMs: 3_000 }), { slug, content: '---\ntype: note\ntitle: Forced\n---\n\nForced replacement.\n', force: true, request_id: randomUUID() }),
+      );
+      expect(err.code).toBe('revision_required');
+      expect(JSON.parse(err.detail ?? '{}')).toMatchObject({ inline_body_bytes: LOWER_THRESHOLD });
+      expect(prepCalls).toBe(1);
+    } finally {
+      installFaultHook(undefined);
+    }
+  });
+
+  test('transient DB error reading mcp.inline_body_bytes fails closed instead of widening threshold to 256 KB', async () => {
+    const slug = 'notes/fail-closed-config-example';
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+    const seeded = await seedPage(slug, makeMarkdownPage('Fail closed log', 8_000, 'v1'));
+
+    const protoGetConfig = Object.getPrototypeOf(engine).getConfig as typeof engine.getConfig;
+    let injected = 0;
+    engine.getConfig = async function (this: PGLiteEngine, key: string) {
+      if (key === INLINE_BODY_BYTES_KEY) {
+        injected++;
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      }
+      return protoGetConfig.call(this, key);
+    };
+
+    try {
+      let failed = false;
+      try {
+        await putPage.handler(remoteCtx(), { slug, content: '---\ntype: note\ntitle: Truncated\n---\n\nTiny.\n', expected_revision: seeded.revision, request_id: randomUUID() });
+      } catch {
+        failed = true;
+      }
+      expect(failed).toBe(true);
+      expect(injected).toBeGreaterThanOrEqual(1);
+    } finally {
+      delete (engine as { getConfig?: unknown }).getConfig;
+    }
+    expect((await engine.getPage(slug))!.compiled_truth).toBe(seeded.compiled_truth);
+  });
+
+  test('hidden takes and private facts neither lock out remote round-trips nor leak raw stored_bytes', async () => {
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+
+    // 1. Small visible prose (~200 B) + large hidden takes fence (~7 KB): get_page returns unwindowed body, so remote round-trip must succeed and preserve takes.
+    const takesSlug = 'companies/acme-takes-example';
+    const takesBlock = renderTakesFence(Array.from({ length: 40 }, (_, i) => ({
+      rowNum: i + 1,
+      holder: 'people/alice-example',
+      kind: 'opinion',
+      weight: 0.8,
+      sinceDate: '2026-06-15',
+      claim: 'Private take number ' + (i + 1) + ' with substantial commentary about acme-example strategy and roadmap milestones.',
+      active: true,
+    })));
+    const takesPage = serializeMarkdown({}, '# Acme Example\n\nShort visible summary for acme-example.\n\n' + takesBlock, '', { type: 'company', title: 'Acme Example', tags: [] });
+    const seededTakes = await seedPage(takesSlug, takesPage);
+    expect(Buffer.byteLength(seededTakes.compiled_truth, 'utf8')).toBeGreaterThan(LOWER_THRESHOLD);
+
+    const readTakes = await getPage.handler(remoteCtx(), { slug: takesSlug, include_content: true }) as Record<string, any>;
+    expect(readTakes.content).toBeDefined();
+    expect(readTakes.content).not.toContain('Private take number 1');
+
+    const editedContent = (readTakes.content as string).replace('Short visible summary', 'Updated visible summary');
+    const putOk = await putPage.handler(remoteCtx(), { slug: takesSlug, content: editedContent, expected_revision: readTakes.revision, request_id: randomUUID() }) as Record<string, any>;
+    expect(putOk.status).toBe('created_or_updated');
+    const afterTakes = (await engine.getPage(takesSlug))!;
+    expect(afterTakes.compiled_truth).toContain('Updated visible summary');
+    expect(afterTakes.compiled_truth).toContain('Private take number 40');
+
+    // Same round-trip through remote capture succeeds too.
+    const readTakes2 = await getPage.handler(remoteCtx(), { slug: takesSlug, include_content: true }) as Record<string, any>;
+    const capOk = await captureOp.handler(remoteCtx(), { slug: takesSlug, content: (readTakes2.content as string).replace('Updated visible summary', 'Captured visible summary'), expected_revision: readTakes2.revision, request_id: randomUUID() }) as Record<string, any>;
+    expect(capOk.status).toBe('created_or_updated');
+    expect((await engine.getPage(takesSlug))!.compiled_truth).toContain('Private take number 40');
+
+    // 2. Small visible prose + large private facts fence: remote round-trip succeeds and preserves private facts.
+    const factsSlug = 'people/alice-facts-example';
+    const factsBlock = renderFactsTable([
+      { rowNum: 1, claim: 'Role is Engineer at acme-example', kind: 'fact', confidence: 0.95, visibility: 'world', notability: 'high', validFrom: '2026-06-01', source: 'manual', active: true },
+      ...Array.from({ length: 40 }, (_, i) => ({
+        rowNum: i + 2,
+        claim: 'Confidential fact ' + (i + 1) + ' with long private details that must never leak to remote readers or lock them out.',
+        kind: 'fact' as const,
+        confidence: 0.9,
+        visibility: 'private' as const,
+        notability: 'high' as const,
+        validFrom: '2026-06-01',
+        source: 'manual',
+        active: true,
+      })),
+    ]);
+    const factsPage = serializeMarkdown({}, '# Alice Example\n\nPublic bio for alice-example.\n\n' + factsBlock, '', { type: 'person', title: 'Alice Example', tags: [] });
+    const seededFacts = await seedPage(factsSlug, factsPage);
+    expect(Buffer.byteLength(seededFacts.compiled_truth, 'utf8')).toBeGreaterThan(LOWER_THRESHOLD);
+
+    const readFacts = await getPage.handler(remoteCtx(), { slug: factsSlug, include_content: true }) as Record<string, any>;
+    expect(readFacts.content).toBeDefined();
+    expect(readFacts.content).not.toContain('Confidential fact 1');
+    const batchOk = await putPages.handler(remoteCtx(), {
+      request_id: randomUUID(),
+      pages: [{ slug: factsSlug, content: (readFacts.content as string).replace('Public bio', 'Refined public bio'), expected_revision: readFacts.revision }],
+    }) as { pages: Array<{ state: string }> };
+    expect(batchOk.pages[0]!.state).toBe('committed');
+    expect((await engine.getPage(factsSlug))!.compiled_truth).toContain('Confidential fact 40');
+
+    // 3. Large visible prose (~5 KB) + large hidden takes (~6 KB, raw ~11 KB): stored_bytes reports ONLY visible size (~5 KB), never ~11 KB.
+    const mixedSlug = 'companies/mixed-large-example';
+    const visibleProse = '# Mixed Large\n\n' + 'Visible roadmap paragraph for acme-example. '.repeat(130);
+    const mixedPage = serializeMarkdown({}, visibleProse + '\n\n' + takesBlock, '', { type: 'company', title: 'Mixed Large', tags: [] });
+    const seededMixed = await seedPage(mixedSlug, mixedPage);
+    const rawBytes = Buffer.byteLength(seededMixed.compiled_truth, 'utf8');
+    const visBytes = Buffer.byteLength(visibleProse, 'utf8');
+    expect(visBytes).toBeGreaterThan(LOWER_THRESHOLD);
+    expect(rawBytes).toBeGreaterThan(visBytes + 4000);
+
+    const forceErr = await expectRefusal(
+      putPage.handler(remoteCtx(), { slug: mixedSlug, content: 'tiny', force: true, request_id: randomUUID() }),
+    );
+    expect(forceErr.code).toBe('revision_required');
+    const forceDetail = JSON.parse(forceErr.detail ?? '{}') as { stored_bytes: number };
+    expect(forceDetail.stored_bytes).toBeLessThan(visBytes + 200);
+    expect(forceDetail.stored_bytes).toBeLessThan(rawBytes - 3000);
+
+    const shrinkErr = await expectRefusal(
+      putPage.handler(remoteCtx(), { slug: mixedSlug, content: '---\ntype: company\ntitle: Tiny\n---\n\nTiny.\n', expected_revision: seededMixed.revision, request_id: randomUUID() }),
+    );
+    expect(shrinkErr.code).toBe('page_shrink_refused');
+    const shrinkDetail = JSON.parse(shrinkErr.detail ?? '{}') as { stored_bytes: number };
+    expect(shrinkDetail.stored_bytes).toBe(forceDetail.stored_bytes);
+  });
 });
