@@ -601,12 +601,15 @@ export async function readFileRemovingDeletes(exec: Exec, sourceId: string, asks
     const chunk = asks.slice(i, i + 5_000);
     const rows = await exec.executeRaw<{ path: string }>(`SELECT x.path FROM unnest($2::text[], $3::text[], $4::int[]) AS x(path, slug, page_id)
       CROSS JOIN LATERAL (SELECT r.sequence, r.outcome FROM persistence_requests r WHERE r.source_id=$1 AND r.slug=x.slug AND r.state='committed'
-          AND r.operation='delete_page' AND (r.page_id IS NULL OR r.page_id=x.page_id) AND r.outcome->>'noop' IS DISTINCT FROM 'true'
+          AND (r.operation='delete_page' OR (r.operation='submit_job' AND r.outcome->>'status'='soft_deleted'))
+          AND (r.page_id IS NULL OR r.page_id=x.page_id) AND r.outcome->>'noop' IS DISTINCT FROM 'true'
           AND r.outcome->>'retention' IS DISTINCT FROM 'true' AND (r.intent IS NULL OR r.intent->>'retention' IS DISTINCT FROM 'true')
         ORDER BY r.sequence DESC LIMIT 1) d
       WHERE d.outcome->'write_through'->>'written'='true' AND d.outcome->>'status' IS DISTINCT FROM 'purged'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=$1 AND l.slug=x.slug AND l.sequence>d.sequence
-          AND l.state='committed' AND l.operation IN ('restore_page','put_page') AND (l.page_id IS NULL OR l.page_id=x.page_id)
+          AND l.state='committed' AND (l.operation IN ('restore_page','put_page','revert_version')
+            OR (l.operation='submit_job' AND l.outcome->>'status' IN ('restored','reverted','created_or_updated','created','updated','renamed')))
+          AND (l.page_id IS NULL OR l.page_id=x.page_id)
           AND l.outcome->>'noop' IS DISTINCT FROM 'true' AND l.outcome->>'status' IS DISTINCT FROM 'duplicate')`,
       [sourceId, chunk.map(ask => ask.path), chunk.map(ask => ask.slug), chunk.map(ask => ask.pageId)]);
     for (const row of rows) found.add(row.path);
