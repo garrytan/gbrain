@@ -29,8 +29,11 @@ import {
 import { startCommitNotifier, type JobStatus } from '../src/core/commit-notifier.ts';
 import { startResidentNotifier } from '../src/core/notifier/resident.ts';
 import { readNotifierBlock } from '../src/core/notifier/status.ts';
-import { claimLease, upsertMarker, writeCoverage, writeState } from '../src/core/notifier/store.ts';
+import { claimLease, readDueMarkers, upsertMarker, writeCoverage, writeState } from '../src/core/notifier/store.ts';
 import { commitNotifierEntry } from '../src/commands/doctor/checks/commit-notifier.ts';
+import { detectLiveAutopilotForSync } from '../src/commands/sync/autopilot-guard.ts';
+import { withRefreshingLock } from '../src/core/db-lock.ts';
+import { syncOutcome } from '../src/core/persistence/sync-drain.ts';
 import { memoryNotifierStore } from './helpers/notifier-memory-store.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -632,7 +635,267 @@ describe('dual-engine (PGLite + PG16): Acceptance 3 — truthful status (healthy
       expect(freshBlock.stalled).toBe(false);
       expect(freshBlock.fix).toBeNull();
 
+      // 3f: Classic lock row (withRefreshingLock, no drain_lease_beacon -> kind='unknown') held 12m -> NOT stalled.
+      await withRefreshingLock(engine, `gbrain-sync:${f.id}`, async () => {
+        const oldStarted = new Date(Date.now() - HOLDER_STALL_MS - 120_000).toISOString();
+        await engine.executeRaw(
+          `UPDATE gbrain_cycle_locks SET acquired_at = $2::timestamptz WHERE id = $1`,
+          [`gbrain-sync:${f.id}`, oldStarted],
+        );
+        const classicLockBlock = (await readNotifierBlock(engine, f.id))!;
+        expect(classicLockBlock.drain_holder?.kind).toBe('unknown');
+        expect(classicLockBlock.stalled).toBe(false);
+        expect(classicLockBlock.fix).toBeNull();
+      }, { ttlMinutes: 2 });
+
+      // 3g: Multi-source startup: waited 20m in due, then transitioned to running (progress: true stamps last_progress_at=now) -> NOT stalled.
+      await writeState(engine, f.id, { state: 'running', firstDue: 'keep', attempts: 0, progress: true });
+      await engine.executeRaw(
+        `UPDATE sync_notifier_sources SET first_due_at = now() - interval '20 minutes' WHERE source_id = $1`,
+        [f.id],
+      );
+      const startupBlock = (await readNotifierBlock(engine, f.id))!;
+      expect(startupBlock.stalled).toBe(false);
+      expect(startupBlock.fix).toBeNull();
+
+      // 3h: Post-lease tail: 12m-old notifier row, no drain lease, recent managed cursor checkpoint 30s ago -> NOT stalled.
+      await engine.executeRaw(
+        `UPDATE sync_notifier_sources
+            SET first_due_at = now() - interval '20 minutes',
+                last_progress_at = now() - interval '12 minutes'
+          WHERE source_id = $1`,
+        [f.id],
+      );
+      const ckptFp = `r18-tail-${randomUUID().slice(0, 8)}`;
+      await engine.executeRaw(
+        `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+         VALUES ('managed-sync', $1, jsonb_build_array(jsonb_build_object('sourceId', $2::text)), now() - interval '30 seconds')`,
+        [ckptFp, f.id],
+      );
+      const tailBlock = (await readNotifierBlock(engine, f.id))!;
+      expect(tailBlock.stalled).toBe(false);
+      expect(tailBlock.fix).toBeNull();
+      await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = 'managed-sync' AND fingerprint = $1`, [ckptFp]);
+
+      // 3i: detectLiveAutopilotForSync never treats a running-stalled autopilot (state='running', reason=null, no progressing lease) as live/healthy.
+      await engine.executeRaw(
+        `UPDATE sync_notifier_sources
+            SET first_due_at = now() - interval '20 minutes',
+                last_progress_at = now() - interval '12 minutes'
+          WHERE source_id = $1`,
+        [f.id],
+      );
+      const liveAutopilot = await detectLiveAutopilotForSync(engine, f.id, {
+        probeLocal: () => ({ live: false, reason: 'not_running' }),
+      });
+      expect(liveAutopilot).toBeNull();
+
       await engine.setConfig('sync.on_commit', 'false');
+    }
+  }), 180_000);
+});
+
+describe('review regression guards: drainHeld deferral, drain_lease_held settle, revParse/marker failure safety, and full-marker yield preservation', () => {
+  test('handleCapacityDeferral skips preempting running victim when waiting candidate drain lease is live or stalled, and settleRunningJob keeps drain_lease_held due', async () => {
+    let clock = 10_000;
+    const heads: Record<string, string | null> = { 'acme-example': B, 'beta-example': A };
+    const commits: Record<string, string | null> = { 'acme-example': A, 'beta-example': A };
+    let drainState: boolean | 'stalled' = true;
+    let acmeDrainHeld = false;
+    const aborted: string[] = [];
+    const statuses = new Map<string, JobStatus>();
+    let nextId = 1;
+    const store = memoryNotifierStore();
+
+    const notifier = startCommitNotifier({
+      resident: 'autopilot',
+      hostId: 'host-guard',
+      store,
+      now: () => clock,
+      pollMs: 60_000,
+      quietMs: 0,
+      maxConcurrent: 1,
+      sliceSeconds: 120,
+      readFlag: async () => true,
+      listSources: async () => [
+        { sourceId: 'acme-example', root: '/tmp/acme-guard', gitDir: null, kind: 'managed', lastCommit: commits['acme-example'] },
+        { sourceId: 'beta-example', root: '/tmp/beta-guard', gitDir: null, kind: 'managed', lastCommit: commits['beta-example'] },
+      ],
+      revParse: async (root) => {
+        const h = root.endsWith('acme-guard') ? heads['acme-example'] : heads['beta-example'];
+        if (!h) throw new Error('git rev-parse failed');
+        return h;
+      },
+      lastCommit: async (id) => commits[id] ?? null,
+      drainHeld: async (id) => id === 'beta-example' ? drainState : acmeDrainHeld,
+      startSync: async () => {
+        const jobId = `guard-job-${nextId++}`;
+        statuses.set(jobId, { state: 'running' });
+        return { jobId };
+      },
+      abortSync: (id) => { aborted.push(id); },
+      jobStatus: (id) => statuses.get(id) ?? null,
+      setTimeout: () => ({}),
+      clearTimeout: () => {},
+      setInterval: () => ({}),
+      clearInterval: () => {},
+      log: () => {},
+    });
+
+    try {
+      await notifier.tick();
+      expect(statuses.has('guard-job-1')).toBe(true);
+
+      // Source B becomes due past A's sliceSeconds, but B's drain lease is live -> A must NOT be preempted.
+      heads['beta-example'] = B;
+      clock += 130_000;
+      await notifier.tick();
+      expect(aborted).toEqual([]);
+      expect(notifier.decisions.some(d => d.source === 'beta-example' && d.decision === 'defer_drain_lease')).toBe(true);
+
+      // Source B's drain lease is stalled -> B records drain_holder_stalled failure and A is STILL not preempted.
+      drainState = 'stalled';
+      clock += 1_000;
+      await notifier.tick();
+      expect(aborted).toEqual([]);
+      expect(store.states.get('beta-example')).toMatchObject({ state: 'retry', reason: 'drain_holder_stalled', attempts: 1 });
+
+      // Settling A's running job with drain_lease_held transitions A back to due without retry failure or attempt increment.
+      acmeDrainHeld = true;
+      statuses.set('guard-job-1', { state: 'done', outcome: 'resumable', reason: 'drain_lease_held', committed: false });
+      clock += 1_000;
+      await notifier.tick();
+      expect(store.states.get('acme-example')).toMatchObject({ state: 'due', attempts: 0 });
+      expect(notifier.decisions.some(d => d.source === 'acme-example' && d.decision === 'defer_drain_lease')).toBe(true);
+    } finally {
+      await notifier.stop();
+    }
+  });
+
+  test('reconcileConvergedSources preserves durable retry/due state when revParse returns null or dueMarkers fails', async () => {
+    let clock = 50_000;
+    let revResult: string | null = null;
+    let failMarkers = false;
+    const store = memoryNotifierStore();
+    await store.writeState('acme-example', {
+      state: 'retry',
+      reason: 'sync_failed',
+      firstDue: 'keep',
+      attempts: 2,
+      nextRetryInMs: 60_000,
+      error: { code: 'sync_failed', message: 'boom', tracePath: null },
+    });
+    const origDueMarkers = store.dueMarkers.bind(store);
+    store.dueMarkers = async (ids) => {
+      if (failMarkers) throw new Error('transient marker read failure');
+      return origDueMarkers(ids);
+    };
+
+    const notifier = startCommitNotifier({
+      resident: 'autopilot',
+      hostId: 'host-revparse',
+      store,
+      now: () => clock,
+      pollMs: 60_000,
+      quietMs: 0,
+      maxConcurrent: 1,
+      sliceSeconds: 120,
+      readFlag: async () => true,
+      listSources: async () => [{ sourceId: 'acme-example', root: '/tmp/acme-rev', gitDir: null, kind: 'managed', lastCommit: A }],
+      revParse: async () => {
+        if (!revResult) throw new Error('git rev-parse unavailable');
+        return revResult;
+      },
+      lastCommit: async () => A,
+      startSync: async () => ({ jobId: 'never' }),
+      jobStatus: () => null,
+      setTimeout: () => ({}),
+      clearTimeout: () => {},
+      setInterval: () => ({}),
+      clearInterval: () => {},
+      log: () => {},
+    });
+
+    try {
+      // Transient revParse failure (null HEAD): durable retry state must NOT be wiped to idle.
+      await notifier.tick();
+      expect(store.states.get('acme-example')).toMatchObject({ state: 'retry', attempts: 2, last_error_code: 'sync_failed' });
+
+      // Now revParse works (HEAD == A), BUT dueMarkers fails transiently: durable retry state must STILL not be wiped.
+      revResult = A;
+      failMarkers = true;
+      clock += 65_000;
+      await notifier.tick();
+      expect(store.states.get('acme-example')).toMatchObject({ state: 'retry', attempts: 2, last_error_code: 'sync_failed' });
+
+      // Once both revParse and dueMarkers succeed with HEAD == last_commit and 0 markers, reconciliation clears to idle.
+      failMarkers = false;
+      clock += 65_000;
+      await notifier.tick();
+      expect(store.states.get('acme-example')).toMatchObject({ state: 'idle', first_due_at: null, attempts: 0 });
+    } finally {
+      await notifier.stop();
+    }
+  });
+
+  test('yielded full delegated sync preserves pending full marker on PGLite and PG16 until completed, and non-drain partial syncOutcome stays resumable', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    expect(syncOutcome({ status: 'partial', reason: 'timeout' })).toBe('resumable');
+    expect(syncOutcome({ status: 'synced' })).toBe('synced');
+
+    for (const { name, engine } of engines) {
+      __resetDelegatedSyncForTests();
+      const f = await managedFixture(engine, `full-${name}`);
+      const reg = await registerLocalWriter(engine, 'cli');
+      const localReg = { id: reg.id, credential: reg.credential, lane: 'cli' as const };
+
+      // Baseline initial sync so we have a committed source.
+      const init = await startDelegatedSync(engine, { sourceId: f.id, noPull: true, timeoutSeconds: 60, origin: 'background' }, `init-${randomUUID()}`, { registration: localReg });
+      expect(init.ok).toBe(true);
+      expect((await waitForJob(init.jobId!)).state).toBe('done');
+
+      // Upsert a full marker and pause the full run at round start, then yield it.
+      commitNote(f.root, 'notes/full-doc-a.md', 'Full Doc A', 'First full-sync doc.');
+      commitNote(f.root, 'notes/full-doc-b.md', 'Full Doc B', 'Second full-sync doc.');
+      await upsertMarker(engine, { sourceId: f.id, intent: 'full', wantedHead: null, requestedBy: 'sync_trigger' });
+
+      let hitResolve!: () => void;
+      const hitP = new Promise<void>(r => { hitResolve = r; });
+      let releaseHold!: () => void;
+      const holdP = new Promise<void>(r => { releaseHold = r; });
+      let hitCount = 0;
+      installFaultHook(async (point, ctx) => {
+        if (point === 'sync:round_start' && ctx?.sourceId === f.id && hitCount === 0) {
+          hitCount++;
+          hitResolve();
+          await holdP;
+        }
+      });
+
+      try {
+        const fullStart = await startDelegatedSync(engine, { sourceId: f.id, noPull: true, full: true, timeoutSeconds: 60, origin: 'background' }, `full-yield-${randomUUID()}`, { registration: localReg });
+        expect(fullStart.ok).toBe(true);
+        await hitP;
+        abortDelegatedSync(fullStart.jobId!, 'yield');
+        setTimeout(() => releaseHold(), 150);
+        const yieldedStatus = await waitForJob(fullStart.jobId!, 20_000);
+        expect(yieldedStatus.state).toBe('done');
+        expect(yieldedStatus.drain?.outcome).toBe('resumable');
+        // Pending full marker MUST still exist because the yielded run did not complete!
+        const remainingMarkers = await readDueMarkers(engine, [f.id]);
+        expect(remainingMarkers.some(m => m.intent === 'full')).toBe(true);
+      } finally {
+        releaseHold?.();
+        installFaultHook(undefined);
+      }
+
+      // Subsequent completed full run settles the full marker cleanly.
+      const finishStart = await startDelegatedSync(engine, { sourceId: f.id, noPull: true, full: true, timeoutSeconds: 60, origin: 'background' }, `full-done-${randomUUID()}`, { registration: localReg });
+      expect(finishStart.ok).toBe(true);
+      const finishedStatus = await waitForJob(finishStart.jobId!);
+      expect(finishedStatus.state).toBe('done');
+      expect(finishedStatus.drain?.outcome).toBe('synced');
+      const markersAfter = await readDueMarkers(engine, [f.id]);
+      expect(markersAfter.some(m => m.intent === 'full')).toBe(false);
     }
   }), 180_000);
 });

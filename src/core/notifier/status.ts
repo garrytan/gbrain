@@ -16,7 +16,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { residentNotifier } from './resident.ts';
 import { parseOnCommit } from '../commit-notifier.ts';
 import { SYNC_ON_COMMIT_KEY } from '../sync-config-keys.ts';
-import { HOLDER_STALL_MS, holderStalled, publicDrainHolder, readLiveDrainLease, type DrainHolder } from '../persistence/sync-lease.ts';
+import { HOLDER_STALL_MS, holderStalled, publicDrainHolder, readLiveDrainLease, readSourceManagedProgress, type DrainHolder, type DrainHolderProgress } from '../persistence/sync-lease.ts';
 import type { NotifierStatusRow } from '../engine-sql/notifier.ts';
 
 type Exec = Pick<BrainEngine, 'readNotifierStatusRows' | 'kind'>;
@@ -141,19 +141,26 @@ export async function readNotifierBlock(engine: BrainEngine, sourceId: string, o
   let runningStalled = false;
   if (live && row.state === 'running') {
     if (holder) {
-      runningStalled = holderStalled(holder, lease?.db_now);
+      runningStalled = holder.kind !== 'unknown' && holderStalled(holder, lease?.db_now);
     } else {
       let prog: NotifierSourceRow | undefined;
+      let managedProg: DrainHolderProgress | null = null;
       try {
         [prog] = await readNotifierSources(engine, [sourceId]);
       } catch (err) { // silent-read-ok: auxiliary running-stall progress read; non-capability errors fall back to non-stalled
+        rethrowCapabilityRefusal(err);
+      }
+      try {
+        managedProg = await readSourceManagedProgress(engine, sourceId);
+      } catch (err) { // silent-read-ok: auxiliary managed progress read; non-capability errors leave managedProg null
         rethrowCapabilityRefusal(err);
       }
       if (prog) {
         const dbNow = prog.db_now ? Date.parse(prog.db_now) : Date.now();
         const lastProg = prog.last_progress_at ? Date.parse(prog.last_progress_at) : 0;
         const firstDue = prog.first_due_at ? Date.parse(prog.first_due_at) : 0;
-        const floor = Math.max(lastProg, firstDue);
+        const managedAt = managedProg?.last_progress_at ? Date.parse(managedProg.last_progress_at) : 0;
+        const floor = Math.max(lastProg, firstDue, managedAt);
         runningStalled = floor > 0 && Number.isFinite(dbNow) && dbNow - floor >= HOLDER_STALL_MS;
       }
     }

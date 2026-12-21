@@ -436,15 +436,16 @@ function snapshotSource(rt: Rt, now: number): NotifierSourceSnapshot {
 }
 
 /** Each source's wanted markers that no live queued job already covers; an unreadable marker table keeps the last read. */
-async function readOwedMarkers(opts: CommitNotifierOptions, guard: ReturnType<typeof notifierKit>['guard'], sources: Map<string, Rt>): Promise<void> {
+async function readOwedMarkers(opts: CommitNotifierOptions, guard: ReturnType<typeof notifierKit>['guard'], sources: Map<string, Rt>): Promise<boolean> {
   const ids = [...sources.keys()];
   const markers = ids.length ? await guard('reading wanted markers', () => opts.store.dueMarkers(ids), null) : [];
-  if (!markers) return;
+  if (!markers) return false;
   const jobIds = markers.flatMap(m => m.job_id === null ? [] : [m.job_id]);
   const live = jobIds.length ? await guard('reading queued sync jobs', () => opts.store.liveJobs(jobIds), new Set<number>()) : new Set<number>();
   // A managed source never pulls: its pull markers (a push webhook) wait for gbrain sources refresh, not for this loop.
   for (const rt of sources.values()) rt.markers = markers.filter(m => m.source_id === rt.sourceId && (m.job_id === null || !live.has(m.job_id))
     && !(m.intent === 'pull' && rt.kind === 'managed'));
+  return true;
 }
 
 type NotifierKit = ReturnType<typeof notifierKit>;
@@ -467,11 +468,13 @@ async function reconcileConvergedSources(
   transition: TransitionFn,
   decide: NotifierKit['decide'],
   active: () => boolean,
+  markersFresh: boolean,
 ): Promise<void> {
+  if (!markersFresh) return;
   for (const rt of sources.values()) {
-    if (!active() || running.has(rt.sourceId) || !rt.watched) continue;
+    if (!active() || running.has(rt.sourceId) || !rt.watched || !rt.head) continue;
     if (rt.state === 'idle' || rt.state === 'operator_blocked') continue;
-    if (rt.head && rt.head !== rt.lastCommit) {
+    if (rt.head !== rt.lastCommit) {
       await refreshLastCommit(rt, opts, guard);
       if (!active()) return;
     }
@@ -619,6 +622,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
   let leaseAt = -Infinity;
   let nudged = false;
   let firstPass = true;
+  let markersFresh = false;
   const sources = new Map<string, Rt>();
   const skippedBlockedKeys = new Map<string, string>();
   let skipped: SkippedSource[] = [];
@@ -766,7 +770,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       if ('busy' in start) { decide(rt.sourceId, 'defer_busy'); rt.lastStartAt = -Infinity; return; }
       if ('refused' in start) { await failure(rt, 'start_refused', start.refused, false); continue; }
       running.set(rt.sourceId, { id: start.jobId, sourceId: rt.sourceId, head: rt.head, lastCommit: rt.lastCommit, intent, markers, startedAt: t, sliceSeconds: slice, yielded: false });
-      await transition(rt, { state: 'running', firstDue: 'keep' });
+      await transition(rt, { state: 'running', firstDue: 'keep', progress: true });
       decide(rt.sourceId, 'start', { detail: `${intent}${slice ? ` slice ${slice}s` : ''}` });
       log(`${rt.sourceId}: ${intent === 'freshness' && rt.head ? `HEAD moved to ${short(rt.head)} (last synced ${short(rt.lastCommit)})` : rt.markers.length ? `a ${intent} request is pending` : 'retrying an unfinished run'}; started ${rt.kind === 'classic' ? 'classic' : 'managed'} sync job ${start.jobId}`);
     }
@@ -818,7 +822,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     if (wasNudged || firstPass || t - markersAt >= MARKER_SCAN_MS) {
       markersAt = t;
       firstPass = false;
-      await readOwedMarkers(opts, guard, sources);
+      markersFresh = await readOwedMarkers(opts, guard, sources);
     }
     await reconcileRecoveredTccBlocks(sources, refreshed, heads, owner, opts.revParse, opts.volumeProbe, logOnce, transition, decide);
     for (const job of [...running.values()]) {
@@ -827,7 +831,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       await settle(job, st);
     }
     if (stopped) return;
-    await reconcileConvergedSources(sources, running, opts, guard, transition, decide, () => !stopped && owner);
+    await reconcileConvergedSources(sources, running, opts, guard, transition, decide, () => !stopped && owner, markersFresh);
     if (stopped) return;
     await schedule();
   };

@@ -22,6 +22,7 @@ import {
   notifierDisabledByEnv, parseExcludedSources, parseOnCommit, startCommitNotifier,
   type CommitNotifier, type CommitNotifierOptions, type NotifierSource, type NotifierStore, type ResidentKind, type SkippedSource,
 } from '../commit-notifier.ts';
+import { syncOutcome } from '../persistence/sync-drain.ts';
 import {
   claimLease, holdsLease, readDueMarkers, readNotifierSources, releaseLease, settleMarkers, upsertMarker, writeCoverage, writeState, pruneSatisfiedMarkers,
 } from './store.ts';
@@ -161,8 +162,13 @@ export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 's
     jobStatus: (jobId) => {
       const s = runner?.getDelegatedSyncStatus(jobId);
       if (!s || !s.ok || !s.state) return null;
-      return { state: s.state, ...(s.drain ? { outcome: s.drain.outcome, committed: s.drain.written + s.drain.waived > 0, ...(s.drain.stop_reason ? { reason: s.drain.stop_reason } : {}) } : {}),
-        ...(s.jobError ? { error: s.jobError } : {}) };
+      const nonDrainOutcome = !s.drain && s.result ? syncOutcome({ status: s.result.status as import('../../commands/sync.ts').SyncResult['status'], reason: s.result.reason, drain: s.drain }) : null;
+      const outcomeFields = s.drain
+        ? { outcome: s.drain.outcome, committed: s.drain.written + s.drain.waived > 0, ...(s.drain.stop_reason ? { reason: s.drain.stop_reason } : {}) }
+        : nonDrainOutcome && nonDrainOutcome !== 'synced'
+          ? { outcome: nonDrainOutcome, committed: (s.result!.added + s.result!.modified + s.result!.deleted) > 0, ...(s.result!.reason ? { reason: s.result!.reason } : {}) }
+          : {};
+      return { state: s.state, ...outcomeFields, ...(s.jobError ? { error: s.jobError } : {}) };
     },
     abortSync: (jobId) => { runner?.abortDelegatedSync(jobId, 'yield'); },
     syncRunning: async () => (await load()).isDelegatedSyncRunning(),
@@ -170,7 +176,7 @@ export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 's
       // #7614: a killed holder's lock row defers nothing; the sync this starts takes its expired lease over.
       const { holderStalled, readLiveDrainLease } = await import('../persistence/sync-lease.ts');
       const lease = await readLiveDrainLease(engine, sourceId);
-      return lease === null ? false : holderStalled(lease.holder, lease.db_now) ? 'stalled' : true;
+      return lease === null ? false : (lease.holder.kind !== 'unknown' && holderStalled(lease.holder, lease.db_now)) ? 'stalled' : true;
     },
   };
 }
