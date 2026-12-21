@@ -103,7 +103,9 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   const hasRemoteUrl = typeof existingConfig.remote_url === 'string' && existingConfig.remote_url.trim().length > 0;
   const clearManagedClone = existingConfig.managed_clone === true && (pathChanged || !isInsideManagedClonesDir(path));
   const clearUrlClone = existingConfig.url_clone === true && (pathChanged || !hasRemoteUrl);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compares resolved target against default GitHub connector clone path only
   const clearGhManaged = existingConfig.gh_managed === true && path !== resolvePath(defaultCloneDir(`${id}-github`));
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compares resolved target against default Google connector clone path only
   const clearGManaged = existingConfig.g_managed === true && path !== resolvePath(defaultCloneDir(`${id}-google`));
   const stripKeys = [
     clearManagedClone ? 'managed_clone' : null,

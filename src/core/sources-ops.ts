@@ -1077,6 +1077,7 @@ export async function removeSource(
   const ghManaged = ghCfg.kind === 'github' && ghCfg.gh_managed === true;
   const gManaged = ghCfg.kind === 'google' && ghCfg.g_managed === true;
   const cloneRoot = gbrainPath('clones');
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizes host-absolute source local_path before isOwnedClone and isInsideManagedClonesDir containment guards
   const targetPath = src.local_path && isHostAbsolutePath(src.local_path) ? resolvePath(src.local_path) : null;
   const isOwnedConnectorClone = targetPath !== null && (
     (ghManaged && canonicalizePathWithAncestors(targetPath) === canonicalizePathWithAncestors(defaultCloneDir(`${opts.id}-github`)))
@@ -1266,6 +1267,7 @@ export async function recloneIfMissing(
   const parent = dirname(targetPath);
   mkdirSync(parent, { recursive: true });
   const rand = randomBytes(6).toString('hex');
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- parent and basename(targetPath) are validated strictly inside managed clones root by isOwnedClone and isInsideManagedClonesDir above
   const tempDir = join(parent, `.gbrain-reclone-${basename(targetPath)}-${rand}`);
   try {
     cloneRepo(remoteUrl, tempDir, { skipLfs: lfsDownloadsOff(src.config) });

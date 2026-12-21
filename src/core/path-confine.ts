@@ -299,6 +299,7 @@ export function isStrictlyContainedNoSymlinks(
   opts: { excludeSubdirs?: readonly string[] } = {},
 ): boolean {
   if (!target || target.includes('\0') || !isHostAbsolutePath(target)) return false;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizes caller-supplied managed clones root for lstat symlink check only
   const lexicalRoot = resolvePath(root);
   try {
     if (lstatSync(lexicalRoot).isSymbolicLink()) return false;
