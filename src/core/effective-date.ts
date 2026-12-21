@@ -227,7 +227,7 @@ export function parseDateLoose(value: unknown, timeZone?: string): Date | null {
     const parsed = new Date(ms);
     // Fallback for any other calendar-only string without time/zone: keep local calendar day (including DST spring-forward 01:00 midnights).
     if (!/:|\b(?:am|pm|gmt|utc)\b|[+-]\d{2}:?\d{2}\s*$/i.test(trimmed)
-      && !(/\s[A-Z]{2,5}\s*$/.test(trimmed) && !/\b(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)\s*$/i.test(trimmed))
+      && !(/\s[a-z]{2,5}\s*$/i.test(trimmed) && !/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*$/i.test(trimmed))
       && !/^\d{4}$/.test(trimmed)
       && parsed.getMinutes() === 0 && parsed.getSeconds() === 0 && parsed.getMilliseconds() === 0 && parsed.getHours() <= 1) {
       return utcCalendarDate(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());

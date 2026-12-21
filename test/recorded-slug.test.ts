@@ -23,13 +23,15 @@ beforeAll(async () => {
     await tx.putPage('docs/guide', { type: 'note', title: 'Guide', compiled_truth: 'MDX doc' }, { sourceId: 'orchard' });
     await tx.putPage('src-app-ts', { type: 'code', title: 'app.ts', compiled_truth: 'export const x = 1;', page_kind: 'code' }, { sourceId: 'orchard' });
     await tx.putPage('src-core-auth-ts', { type: 'code', title: 'auth.ts', compiled_truth: 'export const y = 2;', page_kind: 'code' }, { sourceId: 'orchard' });
-    await tx.putPage('images/logo.png', { type: 'note', title: 'logo.png', compiled_truth: '', page_kind: 'image' }, { sourceId: 'orchard' });
+    await tx.putPage('people/alice-smith', { type: 'person', title: 'Alice Smith', compiled_truth: 'Person' }, { sourceId: 'orchard' });
+    await tx.putPage('media/logo.png', { type: 'note', title: 'logo.png', compiled_truth: '', page_kind: 'image' }, { sourceId: 'orchard' });
   }, TEST_WRITE_ATTRIBUTION));
   await engine.executeRaw("UPDATE pages SET source_path='cherry.md' WHERE slug='plum' AND source_id='orchard'");
   await engine.executeRaw("UPDATE pages SET source_path='docs/guide.mdx' WHERE slug='docs/guide' AND source_id='orchard'");
+  await engine.executeRaw("UPDATE pages SET source_path='People/Alice Smith.md' WHERE slug='people/alice-smith' AND source_id='orchard'");
   await engine.executeRaw("UPDATE pages SET source_path='src/app.ts', page_kind='code' WHERE slug='src-app-ts' AND source_id='orchard'");
   await engine.executeRaw("UPDATE pages SET source_path='src/core/auth.ts', page_kind='code' WHERE slug='src-core-auth-ts' AND source_id='orchard'");
-  await engine.executeRaw("UPDATE pages SET source_path='images/logo.png', page_kind='image' WHERE slug='images/logo.png' AND source_id='orchard'");
+  await engine.executeRaw("UPDATE pages SET source_path='assets/logo.png', page_kind='image' WHERE slug='media/logo.png' AND source_id='orchard'");
 });
 
 afterAll(async () => {

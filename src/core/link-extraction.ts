@@ -1925,12 +1925,12 @@ export function makeResolver(
       // evidence about some other page — the exact-name-first precedence of
       // resolveEntitySlug (#5769). Without it the live keyword step let a
       // transcript that repeats the term take over a correct frontmatter edge.
+      if (resolveOpts?.exactOnly) { cache.set(cacheKey, null); return null; }
+
       if (resolveOpts?.globalBasename) {
         const matches = (await liveBasenameMatches(trimmed, undefined, historical)).filter(s => s !== resolveOpts.selfSlug);
         if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
       }
-
-      if (resolveOpts?.exactOnly) { cache.set(cacheKey, null); return null; }
 
       // Step 3: pg_trgm fuzzy title match — both modes. Tries each hint in
       // order; first hint with a ≥0.55 similarity match wins. If no hints,
@@ -2108,7 +2108,7 @@ export async function extractFrontmatterLinks(
           : parsedAttendance?.sourcePrefix
             ? Promise.resolve(null)
             : resolver.resolve(linkTarget, mapping.dirHint, resolveOpts));
-      if (!resolved && !exactOnlySupersedes && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+      if (!resolved && !exactOnlySupersedes && !exactOnly && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
         const rawMatches = (await resolver.resolveBasenameMatches(linkTarget, historical ? { historical: true } : undefined)).filter((s) => s !== slug);
         if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);

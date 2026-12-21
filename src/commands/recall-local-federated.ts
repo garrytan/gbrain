@@ -131,7 +131,8 @@ export async function listRowsLocalFederated(
             excludeAuditRows: true,
             eligibility: {},
           })));
-      return { slug, lists, rows: lists.flat() };
+      const filteredLists = helpers.rowFilter ? lists.map(l => helpers.rowFilter!(l)) : lists;
+      return { slug, lists: filteredLists, rows: filteredLists.flat() };
     }));
     if (sourceIds.length > 1) {
       const { unlinkedNamesakes } = await import('../core/facts/question-recall.ts');
@@ -142,11 +143,11 @@ export async function listRowsLocalFederated(
       }
     }
     const filter = (rs: FactRow[]) => (helpers.rowFilter ? helpers.rowFilter(rs) : rs);
-    const rows = filter(mergeNewestFacts(
+    const rows = mergeNewestFacts(
       perSource.flatMap(p => p.lists),
       flags.limit,
       resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at,
-    ));
+    );
     if (helpers.entityTextFallbackApplies(flags, rows.length)) {
       const textLists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, resolvedSince ?? new Date(0), {
         eventTime: resolvedSince ? windowEventTime : true,

@@ -250,15 +250,13 @@ describe('computeEffectiveDate: explicit historical dates (#5742)', () => {
     expect(r.source).toBe('filename');
   });
 
-  test('named timezone abbreviations preserve their offset instead of shifting to UTC midnight (#11601)', () => {
-    const origTz = process.env.TZ;
-    try {
-      process.env.TZ = 'America/Los_Angeles';
-      const pdt = run({ fm: { date: 'May 1, 2026 PDT' } });
-      expect(pdt.date?.toISOString()).toBe('2026-05-01T07:00:00.000Z');
-    } finally {
-      if (origTz === undefined) delete process.env.TZ;
-      else process.env.TZ = origTz;
-    }
+  test('named timezone abbreviations preserve their offset while full month names stay UTC calendar dates (#11601)', async () => {
+    await withEnv({ TZ: 'America/Los_Angeles' }, () => {
+      expect(run({ fm: { date: 'May 1, 2026 PDT' } }).date?.toISOString()).toBe('2026-05-01T07:00:00.000Z');
+      expect(run({ fm: { date: 'May 1, 2026 pdt' } }).date?.toISOString()).toBe('2026-05-01T07:00:00.000Z');
+    });
+    await withEnv({ TZ: 'Asia/Tokyo' }, () => {
+      expect(run({ fm: { date: '2024 MARCH' } }).date?.toISOString()).toBe('2024-03-01T00:00:00.000Z');
+    });
   });
 });

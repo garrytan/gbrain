@@ -6,7 +6,7 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { extractPageLinks, makeResolver } from '../src/core/link-extraction.ts';
+import { extractFrontmatterLinks, extractPageLinks, makeResolver } from '../src/core/link-extraction.ts';
 
 let engine: PGLiteEngine;
 
@@ -49,5 +49,8 @@ describe('frontmatter source provenance (#11576)', () => {
     // Historical vs live lookups remain distinct on the same resolver cache.
     expect(await resolver.resolve('library/old-note', undefined, { historical: true })).toBe('library/old-note');
     expect(await resolver.resolve('library/old-note', undefined, { historical: false })).toBe('library/new-note');
+    // globalBasename=true must not bypass exactOnly for bare source: provenance
+    const viaBasename = await extractFrontmatterLinks('notes/a', 'note', { source: 'docs' }, resolver, true);
+    expect(viaBasename.candidates).toEqual([]);
   });
 });

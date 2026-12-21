@@ -596,6 +596,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
       out = {
         ...result,
         facts: filtered,
+        ...(Array.isArray(result.results) ? { results: result.results.slice(0, flags.limit) } : {}),
         ...(factsGroups ? { facts_groups: factsGroups } : {}),
         ...(typeof (result as Record<string, unknown>).total === 'number' ? { total: filtered.length } : {}),
       };

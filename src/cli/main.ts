@@ -1271,7 +1271,7 @@ export async function readStdinBounded(): Promise<string | null> {
 // source_id flips the lookup from host catalog to brain-resident-pack
 // (getResidentSkillDetail). Ambient env/dotfile scope must never leak into
 // these; an explicit --source-id still passes through untouched above.
-const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill']);
+const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill', 'list_skills']);
 
 /**
  * Returns the ambient binding (GBRAIN_SOURCE / .gbrain-source) mapped onto `source_id`

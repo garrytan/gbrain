@@ -94,7 +94,7 @@ esac
       await withEnv({ PATH: `${shim}:${process.env.PATH ?? ''}`, HOME: badHome, GBRAIN_HOME: badHome }, async () => {
         const res = installDurabilityCron('notes', root, 'main', 1800, false, 'linux');
         expect(res.status).toBe('needs_attention');
-        expect(existsSync(join(badHome, '.gbrain', 'cron', 'brain-pull-notes.sh'))).toBe(false);
+        expect(existsSync(join(badHome, '.gbrain', 'brain-pull-notes.sh'))).toBe(false);
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
