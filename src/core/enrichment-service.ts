@@ -635,6 +635,8 @@ function generateStubContent(name: string, type: 'person' | 'company', context: 
 }
 
 /** Simple entity extraction from text using regex patterns. */
+const COMPANY_SUFFIX_WORDS = new Set(['Inc', 'Corp', 'Ltd', 'LLC', 'Co', 'Lab', 'Labs', 'Tech', 'AI', 'Capital', 'Venture', 'Ventures', 'Fund']);
+
 export function extractEntities(text: string): Array<{ name: string; type: 'person' | 'company'; context: string }> {
   const entities: Array<{ name: string; type: 'person' | 'company'; context: string }> = [];
   const seen = new Set<string>();
@@ -655,7 +657,8 @@ export function extractEntities(text: string): Array<{ name: string; type: 'pers
     seen.add(name.toLowerCase());
 
     // Simple heuristics for type classification
-    const isCompany = /Inc\b|Corp\b|Ltd\b|LLC\b|Co\b|Labs?\b|Tech\b|AI\b|Capital\b|Ventures?\b|Fund\b/i.test(name);
+    // A whole word of the name must be the suffix: "Acme Co" is a company, "Marco Example" and "Kai Example" are people.
+    const isCompany = name.split(/\s+/u).some(w => COMPANY_SUFFIX_WORDS.has(w));
     const type = isCompany ? 'company' : 'person';
 
     // Extract surrounding context (50 chars each side)
