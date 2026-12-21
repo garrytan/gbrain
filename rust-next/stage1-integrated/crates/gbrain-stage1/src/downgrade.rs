@@ -198,7 +198,16 @@ fn cleanup_stale_downgrade_staging_dirs(parent: &Path, target_name: &str) -> io:
         let rest = &name[prefix.len()..];
         let pid_opt = rest.split('.').next().and_then(|s| s.parse::<u32>().ok());
         let is_alive = pid_opt.is_some_and(|pid| {
-            pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists()
+            if pid == std::process::id() {
+                return true;
+            }
+            let Some(p) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else {
+                return false;
+            };
+            matches!(
+                rustix::process::test_kill_process(p),
+                Ok(()) | Err(rustix::io::Errno::PERM)
+            )
         });
         if !is_alive {
             let p = entry.path();

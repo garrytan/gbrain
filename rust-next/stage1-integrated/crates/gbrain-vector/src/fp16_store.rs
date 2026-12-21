@@ -4,6 +4,7 @@ use crate::fp16::{DIM, FP16_VEC_BYTES, dot_fp16_bytes_f64};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+#[cfg(target_os = "linux")]
 use std::num::NonZeroU64;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -12,9 +13,12 @@ use std::sync::{Arc, RwLock};
 
 #[inline]
 pub(crate) fn fadvise_willneed(f: &File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
     if let Some(nz) = NonZeroU64::new(len) {
         let _ = rustix::fs::fadvise(f, offset, Some(nz), rustix::fs::Advice::WillNeed);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (f, offset, len);
 }
 
 pub const FP16_DIR_ENTRY_BYTES: usize = 16;
