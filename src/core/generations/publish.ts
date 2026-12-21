@@ -144,6 +144,9 @@ export const MAX_GENERATION_ATTEMPTS = 3;
 
 export async function recordHeld(tx: BrainEngine, key: GenerationKey, config: GenerationsConfig, request: PublishRequest<unknown>, setHash: string,
   reason: HeldReason, context: Record<string, unknown>): Promise<PublishOutcome> {
+  if (request.release) {
+    return { state: 'held', reason, holdId: request.release.holdId, context };
+  }
   const holdId = holdIdFor(key, request.input?.pin ?? null, config, setHash, reason);
   const [existing] = await tx.executeRaw<{ id: number; hold_id: string }>(
     `SELECT id, hold_id FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held'`, [key.sourceId, key.kind, key.ownerKey]);

@@ -2337,8 +2337,8 @@ once to an instant the preview and apply carry), `--key <owner>`
   `--mode release-held` supports both `atom` (`source_slug:`) and
   `chronicle_event` (`depth:`) keys (enforcing depth liveness, privacy
   non-widening, and operator-edit protection, and syncing
-  `chronicle_page_state`). Purging a page (`gbrain delete --purge`, or the
-  purge of an expired tombstone) drops all page-origin holds owned by that
+  `chronicle_page_state`). Explicit page purge (`gbrain delete --purge`) and
+  managed expired-tombstone purges drop all page-origin holds owned by that
   page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
   and their attempt counters.
 - `--mode cleanup --held` previews and drops verified orphaned holds belonging

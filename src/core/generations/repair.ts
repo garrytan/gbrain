@@ -375,6 +375,7 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
         reason: approved.reason,
         proposal: row.proposal,
         managed,
+        inputPin: approved.input_pin,
       });
     }
     if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
@@ -554,6 +555,11 @@ export const managedReleasable = (kind: string, ownerKey: string): boolean =>
   (kind === 'atom' && ownerKey.startsWith('source_slug:'))
   || (kind === 'chronicle_event' && ownerKey.startsWith('depth:'));
 
+/** Kinds whose adapters cannot publish from `derived_generations.proposal` without live producer context. */
+const NON_SELF_CONTAINED_RELEASE_KINDS = new Set<string>([
+  'fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report', 'synthesis', 'consolidation',
+]);
+
 /** Synchronous release-held refusal check shared by doctor `generation_held` and `repair generations --mode release-held`. */
 export function syncReleaseHeldRefusal(
   row: Pick<HeldGenerationInspectRow, 'kind' | 'owner_key' | 'held_reason' | 'items' | 'origin_slug' | 'origin_live'>,
@@ -563,14 +569,15 @@ export function syncReleaseHeldRefusal(
   if (!RELEASABLE_HELD_REASONS.has(reason)) return `${row.owner_key}: ${reason} is not releasable`;
   if (row.items === null) return `${row.owner_key}: no retained proposal`;
   if (opts.managed && !managedReleasable(row.kind, row.owner_key)) return `${row.owner_key}: ${MANAGED_RELEASE_SUPPORTED_ONLY}`;
+  if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
   if (row.origin_slug !== null && row.origin_live !== true) return `${row.owner_key}: origin page ${row.origin_slug} is gone; the held result cannot publish`;
   if (reason === 'oversize' && row.items > opts.maxItems) return `${row.owner_key}: oversize until generations.max_items is raised`;
   return null;
 }
 
 /**
- * Full release-held refusal evaluation (including chronicle_event privacy non-widening) shared by doctor
- * `generation_held` and `gbrain repair generations --mode release-held`.
+ * Full release-held refusal evaluation (including chronicle_event revision-pin freshness and privacy non-widening)
+ * shared by doctor `generation_held` and `gbrain repair generations --mode release-held`.
  */
 export async function evaluateHeldRefusals(
   db: BrainEngine,
@@ -592,7 +599,7 @@ export async function evaluateHeldRefusals(
     for (const row of chronicleRows) {
       const proposal = proposals.get(row.id);
       if (!proposal) { out.set(row.id, `${row.owner_key}: no retained proposal`); continue; }
-      const privacyRefusal = await chronicleProposalPrivacyRefusal(db, row.source_id, row.origin_slug!, proposal);
+      const privacyRefusal = await chronicleProposalPrivacyRefusal(db, row.source_id, row.origin_slug!, proposal, row.input_pin);
       if (privacyRefusal) out.set(row.id, `${row.owner_key}: ${privacyRefusal}`);
     }
   }

@@ -14,34 +14,18 @@ export const ORPHANED_ORIGIN_KINDS = [
 
 export type OrphanedOriginKind = typeof ORPHANED_ORIGIN_KINDS[number];
 
-const SINGLE_PAGE_KINDS = new Set(['fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report']);
-
-/** Pure JS mirror of ORIGIN_SLUG_EXPR: extracts the origin page slug from a page-origin owner_key, or null. */
-export function pageOriginSlugOf(kind: string, ownerKey: string): string | null {
-  if (kind === 'atom') return ownerKey.startsWith('source_slug:') ? ownerKey.slice('source_slug:'.length) : null;
-  if (kind === 'chronicle_event') return ownerKey.startsWith('depth:') ? ownerKey.slice('depth:'.length) : null;
-  if (kind === 'extracted_facts') {
-    if (!ownerKey.startsWith('page:')) return null;
-    if (ownerKey.endsWith(':conversation')) return ownerKey.slice('page:'.length, -':conversation'.length);
-    if (ownerKey.endsWith(':backstop')) return ownerKey.slice('page:'.length, -':backstop'.length);
-    return null;
-  }
-  if (SINGLE_PAGE_KINDS.has(kind)) return ownerKey.startsWith('page:') ? ownerKey.slice('page:'.length) : null;
-  return null;
-}
-
 const NO_FILTER = sqlFragment``;
 
 /** Constant SQL expression mapping a page-origin derived_generations row (alias g) to its origin page slug, or NULL. */
 const ORIGIN_SLUG_EXPR = sqlFragment`CASE
-  WHEN g.kind = 'atom' AND starts_with(g.owner_key, 'source_slug:') THEN substring(g.owner_key from 13)
-  WHEN g.kind = 'chronicle_event' AND starts_with(g.owner_key, 'depth:') THEN substring(g.owner_key from 7)
-  WHEN g.kind = 'extracted_facts' AND starts_with(g.owner_key, 'page:') AND g.owner_key LIKE '%:conversation'
-    THEN substring(g.owner_key from 6 for length(g.owner_key) - 18)
-  WHEN g.kind = 'extracted_facts' AND starts_with(g.owner_key, 'page:') AND g.owner_key LIKE '%:backstop'
-    THEN substring(g.owner_key from 6 for length(g.owner_key) - 14)
+  WHEN g.kind = 'atom' AND starts_with(g.owner_key, 'source_slug:') THEN NULLIF(substring(g.owner_key from 13), '')
+  WHEN g.kind = 'chronicle_event' AND starts_with(g.owner_key, 'depth:') THEN NULLIF(substring(g.owner_key from 7), '')
+  WHEN g.kind = 'extracted_facts' AND starts_with(g.owner_key, 'page:') AND g.owner_key LIKE '%:conversation' AND length(g.owner_key) > 18
+    THEN NULLIF(substring(g.owner_key from 6 for length(g.owner_key) - 18), '')
+  WHEN g.kind = 'extracted_facts' AND starts_with(g.owner_key, 'page:') AND g.owner_key LIKE '%:backstop' AND length(g.owner_key) > 14
+    THEN NULLIF(substring(g.owner_key from 6 for length(g.owner_key) - 14), '')
   WHEN g.kind IN ('fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report')
-   AND starts_with(g.owner_key, 'page:') THEN substring(g.owner_key from 6)
+   AND starts_with(g.owner_key, 'page:') THEN NULLIF(substring(g.owner_key from 6), '')
   ELSE NULL
 END`;
 
@@ -229,28 +213,48 @@ export async function deletePurgedPageOriginHolds(
   return deleted.length;
 }
 
-/** Clears a specific held generation row and its attempt rows (e.g., when release-held lands unchanged). */
+/** Lists live recorded generation item identity hashes (non-retired) for a generation key. */
+export async function listLiveRecordedGenerationItems(
+  raw: EngineRawRead,
+  key: { sourceId: string; kind: string; ownerKey: string },
+): Promise<Map<string, string>> {
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT i.item_key, i.identity_hash
+      FROM derived_generation_items i
+      JOIN derived_generations g ON g.id = i.generation_id
+     WHERE g.source_id = ${key.sourceId} AND g.kind = ${key.kind} AND g.owner_key = ${key.ownerKey}
+       AND g.state = 'live' AND i.action <> 'retired'`,
+  );
+  const rows = await raw<{ item_key: string; identity_hash: string }>(text, params);
+  return new Map(rows.map(row => [row.item_key, row.identity_hash]));
+}
+
+/** Clears a specific held generation row and (only if matched) its attempt rows (e.g., when release-held lands unchanged). */
 export async function clearHeldGenerationRow(
   raw: EngineRawRead,
   key: { sourceId: string; kind: string; ownerKey: string },
   holdId: string,
-): Promise<void> {
+): Promise<boolean> {
   const delHeld = renderFragment(
     sqlFragment`DELETE FROM derived_generations
       WHERE source_id = ${key.sourceId} AND kind = ${key.kind} AND owner_key = ${key.ownerKey}
-        AND state = 'held' AND hold_id = ${holdId}`,
+        AND state = 'held' AND hold_id = ${holdId}
+      RETURNING id`,
   );
-  await raw(delHeld.text, delHeld.params);
+  const deleted = await raw<{ id: number }>(delHeld.text, delHeld.params);
+  if (!deleted.length) return false;
   const delAttempts = renderFragment(
     sqlFragment`DELETE FROM derived_generation_attempts
       WHERE source_id = ${key.sourceId} AND kind = ${key.kind} AND owner_key = ${key.ownerKey}`,
   );
   await raw(delAttempts.text, delAttempts.params);
+  return true;
 }
 
 /**
  * #13086: records the live event slugs and hashes released from a held chronicle_event generation onto the matching
- * extracted chronicle_page_state row so ownedEventHashes and chronicle duplicate checks stay accurate.
+ * extracted chronicle_page_state row so ownedEventHashes and chronicle duplicate checks stay accurate, without
+ * clobbering intentional skipped states (e.g. no_extract, too_short, retired_page).
  */
 export async function syncChroniclePageStateEvents(
   raw: EngineRawRead,
@@ -276,11 +280,12 @@ export async function syncChroniclePageStateEvents(
       ON CONFLICT (source_id, page_id, content_hash, extractor_version) DO UPDATE SET
         slug = EXCLUDED.slug,
         state = 'extracted',
-        reason = CASE WHEN cardinality(EXCLUDED.event_slugs) > 0 AND chronicle_page_state.reason = 'no_events' THEN NULL ELSE chronicle_page_state.reason END,
+        reason = NULL,
         next_attempt_at = NULL,
         event_slugs = EXCLUDED.event_slugs,
         event_hashes = EXCLUDED.event_hashes,
-        updated_at = now()`,
+        updated_at = now()
+      WHERE chronicle_page_state.state <> 'skipped' OR chronicle_page_state.reason = 'no_events'`,
   );
   await raw(text, params);
 }
