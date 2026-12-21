@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { OperationError, opError } from '../ops/contract.ts';
+import { opError } from '../ops/contract.ts';
 import { resolveLinkTargetWithAliases } from '../engine-sql/links-fence-targets.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { pageIdentityError } from './page-identity.ts';
@@ -14,7 +14,7 @@ import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-proj
 import { removeManualTransitions } from '../link-temporal-apply.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { executeRawJsonb } from '../sql-query.ts';
-import { authorizePageVisibility, pageNotVisibleError } from './page-visibility.ts';
+import { authorizePageVisibility, pageNotVisibleError, remoteWriteTargetHidden } from './page-visibility.ts';
 
 const optional = (value: unknown) => typeof value === 'string' && value ? value : undefined;
 
@@ -118,15 +118,11 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const resolvedTarget = await resolveLinkTargetWithAliases(engine, row.source_id, to);
   const canonicalTo = resolvedTarget?.slug ?? to;
   const targetAliases = resolvedTarget?.aliases ?? [];
-  if (row.authority.remote) {
-    try {
-      await authorizePageVisibility(engine, row.authority, canonicalTo);
-    } catch (error) {
-      if (row.operation === 'remove_link' && error instanceof OperationError && error.code === 'page_not_found') {
-        return { observedRevision: snapshot.revision, noop: true, apply: async () => ({ status: 'ok', removed: 0 }) };
-      }
-      throw error;
+  if (row.authority.remote && await remoteWriteTargetHidden(engine, row.authority, row.source_id, canonicalTo)) {
+    if (row.operation === 'remove_link') {
+      return { observedRevision: snapshot.revision, noop: true, apply: async () => ({ status: 'ok', removed: 0 }) };
     }
+    throw pageNotVisibleError();
   }
   // GST-1158 OV3: a proposed link publishes only while its target exists and the person it was proposed for may read it,
   // so a page deleted or turned private after the owner's yes never lands in a shared Links fence.
@@ -184,9 +180,40 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const prepared = await preparePageMutation(engine, row, config, {
     expectedRevision: snapshot.revision, content: serializePageToMarkdown(page, snapshot.tags),
   }, undefined, { boundedChunkWrites: true });
+  const targetKeys: Array<{ sourceId: string; slug: string }> = [
+    { sourceId: row.source_id, slug: canonicalTo },
+    ...(canonicalTo !== to ? [{ sourceId: row.source_id, slug: to }] : []),
+  ];
+  const additionalPageKeys = [...(prepared.additionalPageKeys ?? []), ...targetKeys];
+  const validate = async (tx: BrainEngine) => {
+    await prepared.validate?.(tx);
+    const liveTarget = await resolveLinkTargetWithAliases(tx, row.source_id, to);
+    const liveCanonical = liveTarget?.slug ?? to;
+    if (liveCanonical !== canonicalTo) {
+      throw opError('revision_conflict', `Link target ${to} changed during preparation.`,
+        `Submit ${row.operation} again with a new request_id.`);
+    }
+    if (row.operation === 'add_link' && resolvedTarget && !resolvedTarget.deleted && (!liveTarget || liveTarget.deleted)) {
+      throw row.authority.remote
+        ? pageNotVisibleError()
+        : opError('page_not_found', `Page not found: ${to}`, `Submit add_link again after verifying ${to}.`);
+    }
+    if (row.authority.remote && await remoteWriteTargetHidden(tx, row.authority, row.source_id, liveCanonical)) {
+      if (row.operation === 'remove_link') {
+        throw opError('revision_conflict', `Link target ${to} visibility changed during preparation.`,
+          'Submit remove_link again with a new request_id.');
+      }
+      throw pageNotVisibleError();
+    }
+    if (row.operation === 'add_link' && row.authority?.attestedOp === 'memory_propose'
+      && !await (await import('./memory-proposals.ts')).linkTargetReadable(tx, row.authority, row.source_id, liveCanonical)) {
+      throw opError('page_not_found', `The link target ${to} was removed or is no longer readable by the person this link was proposed for.`,
+        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing; a new proposal is needed if the link is still wanted.`);
+    }
+  };
   const origin = { id: stored.page.id, source_id: row.source_id };
   if (row.operation === 'add_link') {
-    return { ...prepared, apply: async tx => {
+    return { ...prepared, additionalPageKeys, validate, apply: async tx => {
       const outcome = await prepared.apply(tx);
       await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL`,
         [pageId, row.source_id, canonicalTo, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual']);
@@ -195,7 +222,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     } };
   }
   const params = [pageId, row.source_id, canonicalTo, MANAGED_LINK_SOURCES, linkType ?? null, linkSource ?? null];
-  return { ...prepared, apply: async tx => {
+  return { ...prepared, additionalPageKeys, validate, apply: async tx => {
     const count = async () => Number((await tx.executeRaw<{ n: number }>(
       `SELECT count(*)::int AS n FROM links l, pages t WHERE ${RELATIONSHIP} AND ((${DATABASE_ONLY}) OR (${FENCED}))`, params))[0]?.n ?? 0);
     const before = await count();

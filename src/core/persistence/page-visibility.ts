@@ -493,6 +493,29 @@ function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { f
   if (rewrite.wholePage && !hasReaders(frontmatter) && hasReaders(live)) frontmatter.readable_by = live.readable_by;
 }
 
+/**
+ * Publish-time target visibility check for remote manual-link mutations, aligned with ops/links.ts preflight:
+ * re-resolves the stored remote writer's live member identity, groups, folder rules, labelled-only status, and
+ * owner status (`storedMemberCallerAccess`), enforces `owner_only` sources, and evaluates `remoteTargetHidden`
+ * under that live caller access. Configured brain owners speaking for themselves may reach their own private
+ * targets consistently with admission preflight, while non-owners, delegated/audience callers, disabled members,
+ * and labelled-only callers remain fail-closed.
+ */
+export async function remoteWriteTargetHidden(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+  sourceId: string,
+  slug: string,
+): Promise<boolean> {
+  if (!authority.remote) return false;
+  if (await sourceIsOwnerOnly(engine, sourceId) && !await storedOwnerSpeaksForItself(engine, authority)) return true;
+  const excludePrivate = (authority.excludePrivate ?? true) || await excludesPrivateWrites(engine, true);
+  const baseAccess = await storedMemberCallerAccess(engine, authority, excludePrivate);
+  if (baseAccess.hidePrivate) await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
+  const access: Partial<CallerAccess> = { ...baseAccess, strictScopedPrivacy: baseAccess.hidePrivate };
+  return withCallerAccess(access, () => remoteTargetHidden(engine, true, sourceId, slug));
+}
+
 /** The one refusal a remote writer gets for a target it may not see; other visibility refusals reuse it verbatim. */
 export function pageNotVisibleError() {
   return opError('page_not_found', 'Page not found.', 'This page does not exist or is not visible to this connection, so nothing was written. Do not retry this slug as a create; ask the user whether the page exists and who can read it, or write to a different slug.');

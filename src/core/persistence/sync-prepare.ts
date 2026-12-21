@@ -29,6 +29,7 @@ import { sealImportedPage, sealPageTextProjection } from '../page-state/projecti
 import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
 import { refreshRelationshipsForPages } from '../link-relationships.ts';
+import { retireStaleSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -1071,6 +1072,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       await pipelined(tx, [
         async () => {
           if (!applied.noop || p.companyApproval) await project(tx, final?.page.id);
+          if (!snapshot && !moved && live) await retireStaleSlugAlias(tx, row.source_id, row.slug);
           if (snapshot?.page.deleted_at != null && live) await refreshRelationshipsForPages(tx, [Number(live.page.id)]);
         },
         async () => {

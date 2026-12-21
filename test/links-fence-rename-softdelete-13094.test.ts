@@ -35,6 +35,11 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { loadEffectiveScopedSlugAliases, loadScopedLiveSlugAliases, resolveLinksFenceTargets, resolveLinkTargetWithAliases, retireStaleSlugAlias } from '../src/core/engine-sql/links-fence-targets.ts';
+import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
+import { projectLinksFence } from '../src/core/links-fence-projection.ts';
+import { setPackRelationSemantics } from '../src/core/link-validity.ts';
+import type { WriteRequest } from '../src/core/persistence/model.ts';
 
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -46,6 +51,7 @@ const addLink = operations.find(o => o.name === 'add_link')!;
 const removeLink = operations.find(o => o.name === 'remove_link')!;
 const deletePage = operations.find(o => o.name === 'delete_page')!;
 const restorePage = operations.find(o => o.name === 'restore_page')!;
+const getLinksOp = operations.find(o => o.name === 'get_links')!;
 
 const ALICE = 'people/alice-example';
 const ACME = 'companies/acme-example';
@@ -614,5 +620,264 @@ for (const backend of testBackends()) {
         expect(await edgesOf('alpha', 'notes/origin')).toEqual(['alpha:notes/origin > beta:people/bob-smith-example mentions qualified']);
       });
     }), 60_000);
+  });
+
+  describe(`${backend}: #13094 Pass 2 hardening — reused-slug soft-delete, tx-safe to_regclass, publish-time TOCTOU/owner parity, and fresh-process pack restore`, () => {
+    test('reused-then-soft-deleted slug never hijacks links to legacy target, while twin-merge redirects remain active', async () => {
+      const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        const ALICE = 'people/alice-reuse-example';
+        const OLD = 'companies/reused-example';
+        const LEGACY = 'companies/legacy-example';
+        const TWIN_OLD = 'companies/twin-old-example';
+        const TWIN_CANON = 'companies/twin-canon-example';
+
+        await engine.putPage(ALICE, { type: 'person', title: 'Alice Reuse', compiled_truth: 'Alice.', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(OLD, { type: 'company', title: 'Old Corp', compiled_truth: 'Original.', frontmatter: {} }, { sourceId: 'default' });
+        expect(await engine.updateSlug(OLD, LEGACY, { sourceId: 'default' })).toBe(1);
+        await engine.executeRaw("UPDATE slug_aliases SET created_at = now() - interval '10 seconds' WHERE source_id = 'default' AND alias_slug = $1", [OLD]);
+
+        await engine.putPage(OLD, { type: 'company', title: 'Reused Corp', compiled_truth: 'Brand new page at OLD.', frontmatter: {} }, { sourceId: 'default' });
+        const reusedPage = (await engine.getPage(OLD, { sourceId: 'default' }))!;
+        const legacyPage = (await engine.getPage(LEGACY, { sourceId: 'default' }))!;
+        expect(reusedPage.id).not.toBe(legacyPage.id);
+
+        await engine.softDeletePage(OLD, { sourceId: 'default' });
+
+        const resolved = await resolveLinksFenceTargets(engine, 'default', [OLD, LEGACY]);
+        expect(resolved.get(OLD)).toMatchObject({ id: Number(reusedPage.id), slug: OLD, rank: 3, deleted: true });
+        expect(resolved.get(LEGACY)).toMatchObject({ id: Number(legacyPage.id), slug: LEGACY, rank: 0, deleted: false });
+
+        const legacyWithAliases = await resolveLinkTargetWithAliases(engine, 'default', LEGACY);
+        expect(legacyWithAliases?.aliases ?? []).not.toContain(OLD);
+
+        const scoped = await loadScopedLiveSlugAliases(engine, 'default', [{ sourceId: 'default', targetSlug: OLD }]);
+        expect(scoped.has(`default\u0000${OLD}`)).toBe(false);
+        const eff = await loadEffectiveScopedSlugAliases(engine, 'default', false);
+        expect(eff.has(`default\u0000${OLD}`)).toBe(false);
+
+        const alicePage = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+        await engine.transaction(tx => projectLinksFence(tx, { id: alicePage.id, source_id: 'default' }, [
+          { to: OLD, type: 'advises', source: 'manual', context: 'reused target' },
+        ]));
+        const edges = await engine.executeRaw<{ to_page_id: number; to_slug: string }>(
+          'SELECT l.to_page_id, p.slug AS to_slug FROM links l JOIN pages p ON p.id = l.to_page_id WHERE l.from_page_id = $1',
+          [alicePage.id],
+        );
+        expect(edges.map(e => ({ id: Number(e.to_page_id), slug: e.to_slug }))).toEqual([
+          { id: Number(reusedPage.id), slug: OLD },
+        ]);
+
+        await engine.transaction(tx => retireStaleSlugAlias(tx, 'default', OLD));
+        const remainingAlias = await engine.executeRaw("SELECT 1 FROM slug_aliases WHERE source_id = 'default' AND alias_slug = $1", [OLD]);
+        expect(remainingAlias).toEqual([]);
+        const archivedHistory = await engine.executeRaw<{ new_slug: string }>(
+          "SELECT new_slug FROM slug_rename_history WHERE source_id = 'default' AND old_slug = $1",
+          [OLD],
+        );
+        expect(archivedHistory.map(r => r.new_slug)).toContain(LEGACY);
+
+        // Twin-merge / page-to-alias control: soft-deleted redirect created BEFORE alias still resolves to canonical.
+        await engine.putPage(TWIN_OLD, { type: 'company', title: 'Twin Old', compiled_truth: 'Redirect.', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(TWIN_CANON, { type: 'company', title: 'Twin Canon', compiled_truth: 'Survivor.', frontmatter: {} }, { sourceId: 'default' });
+        await engine.executeRaw("UPDATE pages SET created_at = now() - interval '10 seconds' WHERE source_id = 'default' AND slug = $1", [TWIN_OLD]);
+        await engine.softDeletePage(TWIN_OLD, { sourceId: 'default' });
+        await engine.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'page_to_alias')",
+          [TWIN_OLD, TWIN_CANON],
+        );
+        const twinResolved = await resolveLinksFenceTargets(engine, 'default', [TWIN_OLD]);
+        expect(twinResolved.get(TWIN_OLD)?.slug).toBe(TWIN_CANON);
+        expect(twinResolved.get(TWIN_OLD)?.rank).toBe(1);
+      } finally {
+        await close();
+      }
+    }, 60_000);
+
+    test('resolveLinksFenceTargets and alias loaders probe to_regclass without aborting an active Postgres transaction when slug_aliases is absent', async () => {
+      const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        await engine.putPage('companies/no-alias-table-example', {
+          type: 'company', title: 'No Alias Table', compiled_truth: 'Live page.', frontmatter: {},
+        }, { sourceId: 'default' });
+        const result = await engine.transaction(async tx => {
+          await tx.executeRaw('DROP TABLE IF EXISTS slug_aliases CASCADE');
+          const targets = await resolveLinksFenceTargets(tx, 'default', ['companies/no-alias-table-example']);
+          const withAliases = await resolveLinkTargetWithAliases(tx, 'default', 'companies/no-alias-table-example');
+          const scoped = await loadScopedLiveSlugAliases(tx, 'default', [{ sourceId: 'default', targetSlug: 'companies/no-alias-table-example' }]);
+          const effective = await loadEffectiveScopedSlugAliases(tx, 'default', false);
+          await retireStaleSlugAlias(tx, 'default', 'companies/no-alias-table-example');
+          const [ping] = await tx.executeRaw<{ ok: number }>('SELECT 1 AS ok');
+          return { target: targets.get('companies/no-alias-table-example'), aliases: withAliases?.aliases, scopedSize: scoped.size, effSize: effective.size, ok: Number(ping?.ok) };
+        });
+        expect(result.target?.slug).toBe('companies/no-alias-table-example');
+        expect(result.aliases).toEqual([]);
+        expect(result.scopedSize).toBe(0);
+        expect(result.effSize).toBe(0);
+        expect(result.ok).toBe(1);
+      } finally {
+        await close();
+      }
+    }, 60_000);
+
+    test('prepareManualLinkMutation enforces publish-time visibility, OV3 canonicalTo, TOCTOU additionalPageKeys/validate(tx), and remote owner parity', async () => {
+      await withManagedGitBrain(backend, async ({ engine, env, git, sync, writeAndCommit }) => {
+        await engine.setConfig('access.owner_member', 'alice-example');
+        await engine.executeRaw("INSERT INTO access_members (id) VALUES ('alice-example'), ('bob-example') ON CONFLICT DO NOTHING");
+        __resetPrivateVisibilityCacheForTests();
+
+        const PUB = 'people/public-writer-example';
+        const SECRET_V1 = 'companies/secret-v1-example';
+        const SECRET_V2 = 'companies/secret-v2-example';
+        const FLIP_TARGET = 'companies/flip-target-example';
+        const ctx = ctxFor(engine);
+        const config = ctx.config;
+
+        writeAndCommit(PUB, note('Public Writer', 'Open page.', ['type: person']), 'add pub');
+        writeAndCommit(SECRET_V1, note('Secret Corp', 'Private page.', ['type: company', 'visibility: private']), 'add secret');
+        writeAndCommit(FLIP_TARGET, note('Flip Corp', 'Initially public.', ['type: company']), 'add flip');
+        await sync();
+        await addLink.handler(ctx, { from: PUB, to: SECRET_V1, link_type: 'advises', context: 'owner link' });
+        await settleManagedGitEffects(engine);
+
+        git('mv', `${SECRET_V1}.md`, `${SECRET_V2}.md`);
+        git('commit', '-m', 'rename secret target');
+        await sync();
+
+        const ownerMinted = await mintLegacyToken(engine, { name: 'owner-alice', scopes: ['read', 'write'], takesHolders: ['world'] });
+        await engine.executeRaw("UPDATE access_tokens SET member_id = 'alice-example' WHERE id = $1::uuid", [ownerMinted.id]);
+        const bobMinted = await mintLegacyToken(engine, { name: 'member-bob', scopes: ['read', 'write'], takesHolders: ['world'] });
+        await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [bobMinted.id]);
+
+        const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+        const ownerAuth = await provider.verifyAccessToken(ownerMinted.token) as unknown as AuthInfo;
+        const bobAuth = await provider.verifyAccessToken(bobMinted.token) as unknown as AuthInfo;
+        const pubSnap = (await engine.readPageSnapshot(PUB, { sourceId: 'default' }))!;
+
+        const makeRow = (operation: 'add_link' | 'remove_link', tokenId: string, to: string, extraAuth: Record<string, unknown> = {}): WriteRequest => ({
+          request_id: randomUUID(),
+          operation,
+          source_id: 'default',
+          source_incarnation: 'inc-1',
+          slug: PUB,
+          page_id: pubSnap.page.id,
+          intent: { slug: PUB, to, link_type: 'advises', ...(operation === 'add_link' ? { context: 'queued' } : {}) },
+          authority: {
+            remote: true,
+            principal: { kind: 'legacy_token', id: tokenId },
+            scopes: ['read', 'write'],
+            sourceId: 'default',
+            sourceIncarnation: 'inc-1',
+            slug: PUB,
+            excludePrivate: true,
+            ...extraAuth,
+          },
+        } as unknown as WriteRequest);
+
+        const bobRmPrep = await prepareManualLinkMutation(engine, makeRow('remove_link', bobMinted.id, SECRET_V1), config);
+        expect(bobRmPrep.noop).toBe(true);
+        expect(await bobRmPrep.apply(engine)).toEqual({ status: 'ok', removed: 0 });
+
+        await expect(prepareManualLinkMutation(engine, makeRow('add_link', bobMinted.id, SECRET_V1), config))
+          .rejects.toMatchObject({ code: 'page_not_found' });
+
+        await expect(prepareManualLinkMutation(engine, makeRow('add_link', bobMinted.id, SECRET_V1, {
+          attestedOp: 'memory_propose',
+          actingFor: ['member:bob-example'],
+        }), config)).rejects.toMatchObject({ code: 'page_not_found' });
+
+        const addPrep = await prepareManualLinkMutation(engine, makeRow('add_link', bobMinted.id, FLIP_TARGET), config);
+        expect(addPrep.additionalPageKeys).toContainEqual({ sourceId: 'default', slug: FLIP_TARGET });
+        const rmPrep = await prepareManualLinkMutation(engine, makeRow('remove_link', bobMinted.id, FLIP_TARGET), config);
+        expect(rmPrep.additionalPageKeys).toContainEqual({ sourceId: 'default', slug: FLIP_TARGET });
+
+        await putManagedPage(engine, 'default', FLIP_TARGET, note('Flip Corp', 'Now private.', ['type: company', 'visibility: private']));
+        await settleManagedGitEffects(engine);
+        await expect(engine.transaction(tx => addPrep.validate!(tx))).rejects.toMatchObject({ code: 'page_not_found' });
+        await expect(engine.transaction(tx => rmPrep.validate!(tx))).rejects.toMatchObject({ code: 'revision_conflict' });
+
+        const callAs = async (auth: AuthInfo, op: string, params: Record<string, unknown>) => {
+          const out = await withEnv(env, () => dispatchToolCall(engine, op, params, {
+            remote: true, transport: 'http', auth, sourceId: 'default', config, takesHoldersAllowList: ['world'],
+          }));
+          return { isError: out.isError === true, json: JSON.parse(out.content.map(c => c.text).join('\n')) as Record<string, unknown> };
+        };
+        const ownerRm = await callAs(ownerAuth, 'remove_link', { from: PUB, to: SECRET_V1, link_type: 'advises', request_id: randomUUID() });
+        expect(ownerRm.isError).toBe(false);
+        expect(ownerRm.json).toMatchObject({ status: 'ok', removed: 1 });
+        await settleManagedGitEffects(engine);
+
+        const ownerAdd = await callAs(ownerAuth, 'add_link', { from: PUB, to: SECRET_V2, link_type: 'advises', context: 'owner re-add', request_id: randomUUID() });
+        expect(ownerAdd.isError).toBe(false);
+        expect(ownerAdd.json).toMatchObject({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+
+        const bobRm = await callAs(bobAuth, 'remove_link', { from: PUB, to: SECRET_V2, link_type: 'advises', request_id: randomUUID() });
+        expect(bobRm.json).toEqual({ status: 'ok', removed: 0 });
+        const bobAdd = await callAs(bobAuth, 'add_link', { from: PUB, to: SECRET_V2, link_type: 'advises', request_id: randomUUID() });
+        expect(bobAdd.isError).toBe(true);
+        expect(bobAdd.json.code).toBe('page_not_found');
+      });
+    }, 120_000);
+
+    test('fresh-process restore of soft-deleted target primes pack-declared temporal semantics so ended edges never resurface as live', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-13094-pack-manifest-'));
+      const customPack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'custom-board-13094',
+        version: '1.0.0',
+        extends: null,
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [
+          { name: 'board_member', temporal: 'state' as const },
+        ],
+      };
+      try {
+        writeFileSync(join(packDir, 'pack.json'), JSON.stringify(customPack));
+        __setPackLocatorForTests(name => name === customPack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+        _resetPackCacheForTests();
+        await withManagedGitBrain(backend, async ({ engine }) => {
+          await engine.setConfig('schema_pack', customPack.name);
+          const ctx = ctxFor(engine);
+          const BOB = 'people/bob-board-example';
+          const BETA_BOARD = 'companies/beta-board-example';
+
+          await putManagedPage(engine, 'default', BOB, note('Bob Board', 'Person.', ['type: person']));
+          await putManagedPage(engine, 'default', BETA_BOARD, note('Beta Board', 'Company.', ['type: company']));
+          await addLink.handler(ctx, {
+            from: BOB, to: BETA_BOARD, link_type: 'board_member',
+            valid_from: '2020-01-01', valid_until: '2022-01-01', context: 'former seat',
+          });
+          await settleManagedGitEffects(engine);
+
+          const liveBefore = (await getLinksOp.handler(ctx, { slug: BOB, link_type: 'board_member', status: 'live' }) as Array<Record<string, unknown>>);
+          const endedBefore = (await getLinksOp.handler(ctx, { slug: BOB, link_type: 'board_member', status: 'ended' }) as Array<Record<string, unknown>>);
+          expect(liveBefore).toEqual([]);
+          expect(endedBefore.length).toBe(1);
+
+          const betaSnap = (await engine.readPageSnapshot(BETA_BOARD, { sourceId: 'default' }))!;
+          await deletePage.handler(ctx, { slug: BETA_BOARD, expected_revision: betaSnap.revision });
+          await settleManagedGitEffects(engine);
+          setPackRelationSemantics(new Map());
+
+          const deletedSnap = (await engine.readPageSnapshot(BETA_BOARD, { sourceId: 'default', includeDeleted: true }))!;
+          await restorePage.handler(ctx, { slug: BETA_BOARD, expected_revision: deletedSnap.revision });
+          await settleManagedGitEffects(engine);
+
+          const liveAfter = (await getLinksOp.handler(ctx, { slug: BOB, link_type: 'board_member', status: 'live' }) as Array<Record<string, unknown>>);
+          const endedAfter = (await getLinksOp.handler(ctx, { slug: BOB, link_type: 'board_member', status: 'ended' }) as Array<Record<string, unknown>>);
+          expect(liveAfter).toEqual([]);
+          expect(endedAfter.length).toBe(1);
+        });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 120_000);
   });
 }

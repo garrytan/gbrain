@@ -194,14 +194,18 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: r
   const matches = rows.filter(r => targetSlugs.has(r.to) && r.type === row.type && r.source === row.source);
   const canonical = matches.find(r => r.to === row.to);
   const existing = canonical ?? matches[0];
-  const secondary = matches.find(r => r !== existing);
-  const rawFrom = row.validFrom ?? existing?.validFrom;
-  const rawUntil = row.validUntil ?? existing?.validUntil;
-  const validFrom = rawFrom ?? (secondary?.validFrom && (!rawUntil || secondary.validFrom <= rawUntil) ? secondary.validFrom : undefined);
-  const validUntil = rawUntil ?? (secondary?.validUntil && (!validFrom || validFrom <= secondary.validUntil) ? secondary.validUntil : undefined);
+  let validFrom = row.validFrom ?? existing?.validFrom;
+  let validUntil = row.validUntil ?? existing?.validUntil;
+  let context = row.context || existing?.context || '';
+  for (const other of matches) {
+    if (other === existing) continue;
+    if (!validFrom && other.validFrom && (!validUntil || other.validFrom <= validUntil)) validFrom = other.validFrom;
+    if (!validUntil && other.validUntil && (!validFrom || validFrom <= other.validUntil)) validUntil = other.validUntil;
+    if (!context && other.context) context = other.context;
+  }
   const next: LinksFenceRow = existing ? {
     to: row.to, type: row.type, source: row.source,
-    context: row.context || existing.context || secondary?.context || '',
+    context,
     ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}),
   } : row;
   const problem = linksFenceRowProblem(next);

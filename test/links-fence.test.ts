@@ -111,6 +111,21 @@ describe('links fence', () => {
     const cleared = removeLinksFenceRows(initial, { to: renamed, aliases: [acme.to], type: acme.type });
     expect(cleared.removed).toHaveLength(1);
     expect(parseLinksFence(cleared.body).rows).toEqual([]);
+    // Collapsing >=3 chained-rename rows (v1 -> v2 -> v3) folds dates and context across every match.
+    const chainedBody = replaceOrInsertLinksFence('Text.', renderLinksFence([
+      { to: 'companies/acme-v1-example', type: acme.type, source: acme.source, context: '' },
+      { to: 'companies/acme-v2-example', type: acme.type, source: acme.source, validFrom: '2024-01-01', context: 'v2 note' },
+      { to: 'companies/acme-v3-example', type: acme.type, source: acme.source, validUntil: '2026-01-01', context: '' },
+    ]));
+    const chained = upsertLinksFenceRow(
+      chainedBody,
+      { to: 'companies/acme-v3-example', type: acme.type, source: acme.source, context: '' },
+      ['companies/acme-v1-example', 'companies/acme-v2-example'],
+    );
+    expect(chained.changed).toBe(true);
+    expect(parseLinksFence(chained.body).rows).toEqual([
+      { to: 'companies/acme-v3-example', type: acme.type, source: acme.source, validFrom: '2024-01-01', validUntil: '2026-01-01', context: 'v2 note' },
+    ]);
   });
 
   test('the fence is read from the timeline when only the timeline holds one', () => {

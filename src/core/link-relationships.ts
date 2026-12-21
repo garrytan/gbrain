@@ -247,6 +247,11 @@ function evidenceHash(a: readonly AssertionRow[], t: readonly TransitionRow[]): 
 /** Relationship keys with any evidence touching these pages (as endpoint or origin). */
 /** Refresh link_relationships for every temporal edge touching any of `pageIds`. */
 export async function refreshRelationshipsForPages(exec: RawExec, pageIds: readonly number[]): Promise<void> {
+  const maybeConfig = exec as Partial<Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>>;
+  if (typeof maybeConfig.getConfig === 'function' && typeof maybeConfig.listConfigKeys === 'function') {
+    const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
+    await primeRelationSemantics(maybeConfig);
+  }
   const keys = await relationshipKeysForPages(exec, pageIds);
   if (keys.length) await refreshRelationships(exec, keys);
 }
