@@ -728,3 +728,33 @@ fn r1_11_rebuild_indexes_preserves_exact_authoritative_chunks() {
     let _ = std::fs::remove_dir_all(&bk);
     let _ = std::fs::remove_dir_all(&rest);
 }
+
+#[test]
+fn workspace_manifest_lockfile_and_toolchain_pins_are_valid() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../..")
+        .canonicalize()
+        .expect("repo root");
+    let manifest = std::fs::read_to_string(repo_root.join("rust-next/stage1-integrated/Cargo.toml"))
+        .expect("read workspace Cargo.toml");
+    assert!(manifest.contains(r#"unsafe_code = "forbid""#));
+    for member in [
+        "crates/gbrain-contract",
+        "crates/gbrain-wal",
+        "crates/gbrain-meta-graph",
+        "crates/gbrain-bm25",
+        "crates/gbrain-vector",
+        "crates/gbrain-stage1",
+    ] {
+        assert!(manifest.contains(member), "missing workspace member {member}");
+    }
+
+    let lockfile = std::fs::read_to_string(repo_root.join("rust-next/stage1-integrated/Cargo.lock"))
+        .expect("read workspace Cargo.lock");
+    assert!(lockfile.contains(r#"name = "gbrain-stage1""#));
+    assert!(lockfile.contains(r#"name = "rustix""#));
+
+    let toolchain = std::fs::read_to_string(repo_root.join("rust-next/stage1-integrated/rust-toolchain.toml"))
+        .expect("read workspace rust-toolchain.toml");
+    assert!(toolchain.contains(r#"channel = "1.99.0""#));
+}
