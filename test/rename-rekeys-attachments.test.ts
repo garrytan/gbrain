@@ -14,7 +14,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -176,22 +176,32 @@ for (const backend of testBackends()) {
       expect(await fileSlugs(id)).toEqual([['left.png', 'notes/old']]);
     }), 60_000);
 
-    test('re-uploading a CLI attachment onto a page that reused its old name names that page and its slug together', () => withEnv(env, async () => {
+    test('uploading a CLI attachment onto a page that reused a renamed page\'s old slug is refused and preserves the renamed page\'s bytes and row', () => withEnv(env, async () => {
       const storageDir = mkdtempSync(join(tmpdir(), 'gbrain-rename-files-storage-'));
       mkdirSync(join(home, '.gbrain'), { recursive: true });
       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: backend, storage: { backend: 'local', bucket: 'b', localPath: storageDir } }));
       const upload = join(home, 'reuse-card.txt');
       const { runFiles } = await import('../src/commands/files.ts');
+      const { OperationError } = await import('../src/core/ops/contract.ts');
       const quiet = async (args: string[]) => { const log = console.log; console.log = () => {}; try { await runFiles(engine, args); } finally { console.log = log; } };
       await engine.putPage('notes/reuse-old', { type: 'note', title: 'First', compiled_truth: 'x', timeline: '' });
+      const firstId = await pageId('default', 'notes/reuse-old');
       writeFileSync(upload, 'first bytes\n');
       await quiet(['upload', upload, '--page', 'notes/reuse-old']);
       expect(await engine.updateSlug('notes/reuse-old', 'notes/reuse-new', { sourceId: 'default' })).toBe(1);
       await engine.putPage('notes/reuse-old', { type: 'note', title: 'Second', compiled_truth: 'y', timeline: '' });
       writeFileSync(upload, 'second bytes\n');
-      await quiet(['upload', upload, '--page', 'notes/reuse-old']);
+      let err: unknown;
+      try {
+        await quiet(['upload', upload, '--page', 'notes/reuse-old']);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(OperationError);
+      expect((err as InstanceType<typeof OperationError>).code).toBe('invalid_params');
+      expect(readFileSync(join(storageDir, 'notes/reuse-old/reuse-card.txt'), 'utf8')).toBe('first bytes\n');
       const [row] = await engine.executeRaw<{ page_slug: string; page_id: number }>("SELECT page_slug, page_id FROM files WHERE filename = 'reuse-card.txt'");
-      expect([row?.page_slug, Number(row?.page_id)]).toEqual(['notes/reuse-old', await pageId('default', 'notes/reuse-old')]);
+      expect([row?.page_slug, Number(row?.page_id)]).toEqual(['notes/reuse-new', firstId]);
       rmSync(join(home, '.gbrain', 'config.json'), { force: true });
       rmSync(storageDir, { recursive: true, force: true });
     }), 120_000);
