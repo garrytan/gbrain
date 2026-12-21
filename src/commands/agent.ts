@@ -14,6 +14,7 @@
  */
 
 import * as fs from 'node:fs';
+import { intInRange } from '../cli/flag-values.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
 import { isQueueQuotaExceededError } from '../core/minions/admission.ts';
@@ -177,11 +178,10 @@ function requireFlagValue(args: string[], i: number, flag: string): string {
 }
 
 function parseIntFlagValue(v: string, flag: string): number {
-  const n = parseInt(v, 10);
-  if (Number.isNaN(n)) {
+  if (!intInRange(v, {})) {
     throw new Error(`gbrain agent run: ${flag} expects a number, got "${v}".`);
   }
-  return n;
+  return Number(v.trim());
 }
 
 /**
