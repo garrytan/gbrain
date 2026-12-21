@@ -554,18 +554,31 @@ describe('recloneIfMissing — T4 restore + autopurge recovery', () => {
 });
 
 // ---------------------------------------------------------------------------
-// #1881 — ownership guard: recloneIfMissing must NEVER delete a user working
-// tree. Ownership (config.managed_clone OR default-location equality), not
-// path-containment.
+// #1881 / #13013 — ownership guard: recloneIfMissing must NEVER delete a user
+// working tree. Ownership requires BOTH strict canonicalized containment inside
+// GBrain's managed clones directory AND (config.managed_clone:true OR default
+// clone location equality).
 // ---------------------------------------------------------------------------
 
 describe('isOwnedClone — ownership predicate', () => {
-  test('marker config.managed_clone:true → owned (even at an external path)', async () => {
+  test('marker config.managed_clone:true at an external path → NOT owned (#13013)', async () => {
     await withEnv2(async () => {
       expect(
         isOwnedClone({
           id: 'x',
           local_path: '/some/external/path',
+          config: { remote_url: 'https://github.com/example/repo', managed_clone: true },
+        }),
+      ).toBe(false);
+    });
+  });
+
+  test('marker config.managed_clone:true inside managed clones dir → owned', async () => {
+    await withEnv2(async () => {
+      expect(
+        isOwnedClone({
+          id: 'x',
+          local_path: join(CLONE_ROOT, 'custom-x'),
           config: { remote_url: 'https://github.com/example/repo', managed_clone: true },
         }),
       ).toBe(true);
@@ -607,7 +620,7 @@ describe('isOwnedClone — ownership predicate', () => {
       expect(
         isOwnedClone({
           id: 'x',
-          local_path: '/external',
+          local_path: join(CLONE_ROOT, 'json-config-clone'),
           config: JSON.stringify({ managed_clone: true }),
         }),
       ).toBe(true);
@@ -801,21 +814,45 @@ describe('addSource --url — writes ownership marker', () => {
     });
   });
 
-  test('--clone-dir clone (external path) is owned via marker and reclones', async () => {
+  test('--clone-dir inside managed clones dir is owned via marker and reclones', async () => {
     await withEnv2(async () => {
-      const externalClone = join(FAKE_GIT_DIR, 'custom-clone-dir');
-      rmSync(externalClone, { recursive: true, force: true });
+      const managedCustomClone = join(CLONE_ROOT, 'custom-clone-dir');
+      rmSync(managedCustomClone, { recursive: true, force: true });
       const row = await addSource(engine, {
         id: 'cdir',
+        remoteUrl: 'https://github.com/example/repo',
+        cloneDir: managedCustomClone,
+      });
+      expect(row.local_path).toBe(managedCustomClone);
+      // Remove the leaf → reclone succeeds inside GBrain's managed clones dir.
+      rmSync(managedCustomClone, { recursive: true, force: true });
+      const recloned = await recloneIfMissing(engine, 'cdir');
+      expect(recloned).toBe(true);
+      expect(existsSync(join(managedCustomClone, '.git'))).toBe(true);
+    });
+  });
+
+  test('--clone-dir outside managed clones dir is NOT owned and recloneIfMissing refuses (#13013)', async () => {
+    await withEnv2(async () => {
+      const externalClone = join(FAKE_GIT_DIR, 'external-clone-dir');
+      rmSync(externalClone, { recursive: true, force: true });
+      const row = await addSource(engine, {
+        id: 'cdir-ext',
         remoteUrl: 'https://github.com/example/repo',
         cloneDir: externalClone,
       });
       expect(row.local_path).toBe(externalClone);
-      // Remove the leaf → reclone must succeed (owned via marker, NOT containment).
-      rmSync(externalClone, { recursive: true, force: true });
-      const recloned = await recloneIfMissing(engine, 'cdir');
-      expect(recloned).toBe(true);
-      expect(existsSync(join(externalClone, '.git'))).toBe(true);
+      const cfg =
+        typeof row.config === 'string'
+          ? (JSON.parse(row.config) as Record<string, unknown>)
+          : (row.config as Record<string, unknown>);
+      expect(cfg.managed_clone).toBeUndefined();
+      // Degrade to no-git with a user file → recloneIfMissing must refuse and leave it untouched.
+      rmSync(join(externalClone, '.git'), { recursive: true, force: true });
+      const sentinel = join(externalClone, 'KEEP_ME.txt');
+      writeFileSync(sentinel, 'user file in custom clone dir');
+      await expect(recloneIfMissing(engine, 'cdir-ext')).rejects.toMatchObject({ code: 'unmanaged_path' });
+      expect(existsSync(sentinel)).toBe(true);
     });
   });
 });

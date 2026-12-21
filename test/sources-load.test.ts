@@ -5,6 +5,7 @@
  * defensive fallback when legacy brains lack the `archived` column.
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { gbrainPath } from '../src/core/config.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import {
@@ -227,15 +228,26 @@ describe('sourceLocalPathSkipWarning', () => {
     expect(warn).toContain('does not exist on this machine');
   });
 
-  test('allows missing managed remote clones to reach sync recovery', () => {
+  test('allows missing managed remote clones inside $GBRAIN_HOME/.gbrain/clones/ to reach sync recovery', () => {
     expect(
       sourceLocalPathSkipWarning(
         'managed',
-        '/missing/managed',
+        gbrainPath('clones', 'managed'),
         () => false,
         { remote_url: 'https://github.com/example/repo', managed_clone: true },
       ),
     ).toBeNull();
+  });
+
+  test('skips missing external paths even when stale managed_clone:true is set (#13013)', () => {
+    const warn = sourceLocalPathSkipWarning(
+      'stale-external',
+      '/missing/user-dir',
+      () => false,
+      { remote_url: 'https://github.com/example/repo', managed_clone: true },
+    );
+    expect(warn).toContain("source 'stale-external'");
+    expect(warn).toContain('does not exist on this machine');
   });
 
   test('still skips missing unowned remote-url paths', () => {
