@@ -398,7 +398,7 @@ for (const backend of testBackends()) {
       expect(existsSync(join(root, twinA))).toBe(true);
       expect(readFileSync(join(root, twinA), 'utf8')).toBe(ROADMAP_NOTE);
       expect(await latestPurgeSkippedReason(engine, 'notes/twin-a')).toBe('restored_file');
-      expect(await originDeletedMarkers(engine, ':notes/twin-a.md')).toBe(0);
+      expect(await originDeletedMarkers(engine, twinA)).toBe(0);
 
       await commitAll(root, 'commit restored twin-a');
       const synced = await performManagedSync(engine, SYNC_OPTS);

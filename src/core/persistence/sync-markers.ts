@@ -261,7 +261,8 @@ async function readTombstoneDeleteState(
         AND (r.intent IS NULL OR r.intent->>'retention' IS DISTINCT FROM 'true')
         AND (r.operation = 'delete_page'
           OR (r.operation = 'revert_version' AND r.outcome->>'deleted' = 'true')
-          OR (r.operation = 'submit_job' AND r.outcome->>'status' IN ('soft_deleted', 'file_removed')))
+          OR (r.operation = 'submit_job' AND (r.outcome->>'status' IN ('soft_deleted', 'file_removed')
+            OR (r.outcome->>'status' = 'reverted' AND r.outcome->>'deleted' = 'true'))))
       ORDER BY r.sequence DESC
       LIMIT 1
     ) d ON NOT EXISTS (
@@ -277,7 +278,8 @@ async function readTombstoneDeleteState(
         AND (
           l.operation IN ('restore_page', 'put_page', 'capture')
           OR (l.operation = 'revert_version' AND l.outcome->>'deleted' IS DISTINCT FROM 'true')
-          OR (l.operation = 'submit_job' AND l.outcome->>'status' IN ('restored', 'created_or_updated', 'created', 'updated', 'renamed'))
+          OR (l.operation = 'submit_job' AND (l.outcome->>'status' IN ('restored', 'created_or_updated', 'created', 'updated', 'renamed')
+            OR (l.outcome->>'status' = 'reverted' AND l.outcome->>'deleted' IS DISTINCT FROM 'true')))
         )
     )
     WHERE p.id = $3
