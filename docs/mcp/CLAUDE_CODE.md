@@ -122,6 +122,93 @@ and `request_tools` returns the schemas this surface may pass or widens the sess
 operation (`put_pages`, admin and tuning ops) and is the opt-in; `--surface verbs`
 lists only the seven verbs.
 
+### Several sessions on one machine: share one server
+
+A stdio entry starts one `gbrain serve` per Claude Code session. On Postgres
+that works, but every copy holds its own memory and its own
+[connection pool](../ENGINES.md#pool-sizing) (up to 10 connections each by
+default), and copies stay up as long as their sessions do. On one Mac with 12
+sessions open, the copies used about 1.27 GB of memory and 72 of the 85
+connections open on the brain's database. If you keep more than a few sessions
+open, run one server and point them all at it. On PGLite, one shared server is
+the only way two sessions can use the brain at once.
+
+1. **Run one server on loopback.** `gbrain serve --http --port 3131` binds
+   `127.0.0.1` by default, so nothing outside the machine can reach it. Keep it
+   running with your service manager, or use the service
+   [`gbrain mcp expose`](../guides/remote-mcp.md) installs.
+
+2. **Connect Claude Code to it.** For every project on the machine:
+
+   ```bash
+   gbrain bootstrap harness --yes --port 3131
+   ```
+
+   This mints a `read,write` token, replaces the wiring, and tests it. On
+   PGLite, [mint the token before the server starts](../guides/remote-mcp.md#private-machine-handoff).
+   To keep the token out of `~/.claude.json`, use a machine handoff with
+   `--headers-helper` (Option 3), which also works with
+   `http://127.0.0.1:3131/mcp`.
+
+3. **Or connect one project, with the token read when a session connects.**
+   Save a token from `gbrain auth create local-sessions --scopes read,write` in
+   a file only you can read, outside the repository:
+
+   ```bash
+   mkdir -p ~/.config/gbrain-local && chmod 700 ~/.config/gbrain-local
+   (umask 077; read -rs T; printf '%s' "$T" > ~/.config/gbrain-local/token)   # paste the token, press Enter
+   ```
+
+   Save this as `~/.config/gbrain-local/headers.sh` and run
+   `chmod 700 ~/.config/gbrain-local/headers.sh`:
+
+   ```bash
+   #!/bin/bash
+   set -euo pipefail
+   f="$HOME/.config/gbrain-local/token"
+   [[ -s "$f" ]] || { echo "gbrain token missing: $f" >&2; exit 1; }
+   printf '{"Authorization":"Bearer %s"}\n' "$(tr -d '[:space:]' < "$f")"
+   ```
+
+   Then name it in the project's `.mcp.json`. The file holds no secret:
+
+   ```json
+   {
+     "mcpServers": {
+       "gbrain": {
+         "type": "http",
+         "url": "http://127.0.0.1:3131/mcp",
+         "headersHelper": "\"$HOME/.config/gbrain-local/headers.sh\""
+       }
+     }
+   }
+   ```
+
+   Claude Code runs the script each time it connects, so a replaced token takes
+   effect on the next connection. It runs a project's script only after you
+   trust the folder. This entry takes the place of a user-scope `gbrain` entry in
+   this project; remove any stdio entry you no longer need.
+
+4. **Open a new session and check it.** `/mcp` should show `gbrain` connected
+   over HTTP. Sessions that were already open keep their own stdio copy until
+   they end.
+
+> **macOS: don't set `ProcessType` to `Background`** in a launchd plist you write
+> yourself for this server. launchd throttles the CPU and disk use of background
+> jobs, and sessions wait on this one. On a busy Mac, a server set to
+> `Background` took longer than Claude Code's 30-second connection timeout to
+> answer. After changing it to `Interactive`, it answered within 0.12 seconds:
+>
+> ```xml
+> <key>ProcessType</key><string>Interactive</string>
+> ```
+>
+> The service `gbrain mcp expose` installs does not set `ProcessType`. launchd
+> reads a changed plist only when the job is loaded again
+> (`launchctl bootout gui/$(id -u)/<label>`, then
+> `launchctl bootstrap gui/$(id -u) <plist>`); a restart with `kickstart` keeps
+> the old setting.
+
 ## Option 2: Remote, one command (fastest from a bearer token)
 
 If GBrain is running somewhere as an HTTP server and you have a bearer token,
