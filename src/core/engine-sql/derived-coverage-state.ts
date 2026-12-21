@@ -409,11 +409,12 @@ export function transitionAdvanceNonBodyWrite(
     };
   }
 
+  const holdLiveAttemptRev = existing.in_flight_attempt_id !== null && isLiveLease(existing, clock.nowMs);
   return {
     write: {
       ...existing,
       last_attempted_revision:
-        existing.in_flight_attempt_id !== null
+        holdLiveAttemptRev
           ? existing.last_attempted_revision
           : (existing.last_attempted_revision !== null ? input.readRevision : null),
       write_policy: updatedPolicy,
@@ -517,6 +518,7 @@ export interface ClaimLeaseInput {
   pipelineVersion?: number;
   readRevision: string;
   extractableHash?: string | null;
+  bodyGeneration?: number | null;
   policyHash?: string | null;
   owner: string;
   attemptId: string;
@@ -573,7 +575,17 @@ export function transitionClaimLease(
       }
     }
 
-    if (sameVer && samePolicy && existing.last_attempted_revision === input.readRevision) {
+    const sameContentAuthority =
+      existing.write_policy?.authority_revision === input.readRevision
+      && (
+        (extractableHash !== null && existing.write_policy.authority_extractable_hash === extractableHash)
+        || (input.bodyGeneration != null && existing.write_policy.authority_body_generation === input.bodyGeneration)
+      );
+    const sameAttemptScope =
+      existing.last_attempted_revision === input.readRevision
+      || (sameContentAuthority && existing.last_attempted_revision !== null);
+
+    if (sameVer && samePolicy && sameAttemptScope) {
       if (existing.outcome === 'budget_exhausted') {
         return { write: null, result: { claimed: false, reason: 'held_budget_exhausted', row: existing } };
       }
@@ -582,7 +594,7 @@ export function transitionClaimLease(
       }
     }
 
-    const scopeChanged = !sameVer || !samePolicy || existing.last_attempted_revision !== input.readRevision;
+    const scopeChanged = !sameVer || !samePolicy || !sameAttemptScope;
     const needsCutCReconcile = !scopeChanged && (existing.dispatched_at !== null || existing.provider_batch_ref !== null);
 
     if (needsCutCReconcile) {
@@ -742,8 +754,7 @@ export function transitionRecordOutcome(
   }
 
   if (
-    isContentCoveredOutcome(input.outcome)
-    && input.attemptId != null
+    input.attemptId != null
     && existing?.policy_hash != null
     && input.policyHash != null
     && existing.policy_hash !== input.policyHash
@@ -754,6 +765,8 @@ export function transitionRecordOutcome(
         in_flight_owner: null,
         in_flight_lease_expires_at: null,
         in_flight_attempt_id: null,
+        dispatched_at: input.preserveDispatchedAt ? existing.dispatched_at : null,
+        provider_batch_ref: input.clearProviderBatchRef ? null : existing.provider_batch_ref,
         updated_at: clock.nowIso,
       },
       result: { applied: false, outcome: input.outcome, reason: 'policy_changed' },

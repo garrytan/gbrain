@@ -36,6 +36,79 @@ import { normalizeCoverageRow } from './derived-coverage-queries.ts';
 export * from './derived-coverage-state.ts';
 export * from './derived-coverage-queries.ts';
 
+const REQUIRED_V358_COVERAGE_COLUMNS = [
+  'covered_revision',
+  'covered_extractable_hash',
+  'policy_hash',
+  'lineage_hash',
+  'outcome',
+  'last_attempted_revision',
+  'last_attempted_at',
+  'first_pending_at',
+  'next_retry_at',
+  'consecutive_failures',
+  'failure_budget_spent',
+  'last_error_code',
+  'in_flight_owner',
+  'in_flight_lease_expires_at',
+  'in_flight_attempt_id',
+  'in_flight_idempotency_key',
+  'dispatched_at',
+  'provider_batch_ref',
+  'authority_request_id',
+  'write_policy',
+] as const;
+
+const SCHEMA_FALSE_TTL_MS = 30_000;
+const DERIVED_COVERAGE_SCHEMA_SYM = Symbol('gbrain.derivedCoverageSchema');
+
+type EngineWithSchemaCache = object & { [DERIVED_COVERAGE_SCHEMA_SYM]?: { ok: boolean; at: number } };
+
+function rootEngineOf(engine: BrainEngine): EngineWithSchemaCache {
+  let cur: object = engine;
+  for (let depth = 0; depth < 8; depth++) {
+    if (
+      !Object.prototype.hasOwnProperty.call(cur, '_pageTransaction')
+      || (cur as { _pageTransaction?: unknown })._pageTransaction !== true
+    ) break;
+    const proto = Object.getPrototypeOf(cur);
+    if (!proto || proto === Object.prototype) break;
+    cur = proto;
+  }
+  return cur as EngineWithSchemaCache;
+}
+
+export function __resetDerivedCoverageSchemaCacheForTests(engine?: BrainEngine): void {
+  if (engine) delete rootEngineOf(engine)[DERIVED_COVERAGE_SCHEMA_SYM];
+}
+
+/**
+ * Non-aborting v358 schema probe (pg_catalog only — never raises 42P01/42703 or aborts a transaction with 25P02).
+ * Caches true permanently per root engine and false for 30s so rolling upgrades pick up v358 without restart.
+ */
+export async function probeDerivedCoverageSchemaSql(engine: BrainEngine): Promise<boolean> {
+  const root = rootEngineOf(engine);
+  const cached = root[DERIVED_COVERAGE_SCHEMA_SYM];
+  if (cached) {
+    if (cached.ok) return true;
+    if (Date.now() - cached.at < SCHEMA_FALSE_TTL_MS) return false;
+  }
+  const [row] = await engine.executeRaw<{ col_count: number }>(
+    `SELECT COUNT(DISTINCT a.attname)::int AS col_count
+       FROM pg_catalog.pg_class c
+       JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+      WHERE c.relname = 'page_extraction_state'
+        AND c.relkind IN ('r', 'p')
+        AND pg_catalog.pg_table_is_visible(c.oid)
+        AND NOT a.attisdropped
+        AND a.attname = ANY($1::text[])`,
+    [[...REQUIRED_V358_COVERAGE_COLUMNS]],
+  );
+  const ok = Number(row?.col_count ?? 0) === REQUIRED_V358_COVERAGE_COLUMNS.length;
+  root[DERIVED_COVERAGE_SCHEMA_SYM] = { ok, at: Date.now() };
+  return ok;
+}
+
 async function writeCoverageRow(tx: BrainEngine, row: DerivedCoverageRow): Promise<DerivedCoverageRow> {
   const [saved] = await tx.executeRaw<Record<string, unknown>>(
     `UPDATE page_extraction_state
@@ -157,12 +230,16 @@ async function runCoverageTransition<R>(
             first_pending_at, next_retry_at, consecutive_failures, failure_budget_spent,
             last_error_code, in_flight_owner, in_flight_lease_expires_at, in_flight_attempt_id,
             in_flight_idempotency_key, dispatched_at, provider_batch_ref, authority_request_id,
-            write_policy, updated_at
+            write_policy, updated_at, now() AS _db_now
        FROM page_extraction_state
       WHERE page_id = $1::integer AND pipeline = $2::text
         FOR UPDATE`;
 
     let [rowRaw] = await tx.executeRaw<Record<string, unknown>>(selectForUpdateSql, [opts.pageId, opts.pipeline]);
+    if (opts.lockedPage !== undefined && rowRaw?._db_now != null) {
+      const dbDate = rowRaw._db_now instanceof Date ? rowRaw._db_now : new Date(String(rowRaw._db_now));
+      clock = { nowIso: dbDate.toISOString(), nowMs: dbDate.getTime() };
+    }
 
     let createdAnchor = false;
     if (!rowRaw && opts.allowInsert) {
@@ -222,6 +299,9 @@ export async function markDerivedPendingSql(
   },
 ): Promise<MarkPendingResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';
+  if (params.inTransaction && !(await probeDerivedCoverageSchemaSql(engine))) {
+    return { noopAdvanced: false, held: false };
+  }
   if (params.inTransaction && params.lockedPage && params.lockedPage.deletedAt === null && params.lockedPage.knowledgeRevision === params.revision) {
     const targetVer = params.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[pipeline];
     const effectivePolicy = enrichWritePolicy(params.writePolicy, params.extractableHash, params.bodyGeneration);
@@ -269,6 +349,9 @@ export async function advanceCoveredRevisionOnNonBodyWriteSql(
   },
 ): Promise<boolean> {
   const pipeline = params.pipeline ?? 'facts_backstop';
+  if (params.inTransaction && !(await probeDerivedCoverageSchemaSql(engine))) {
+    return false;
+  }
   return runCoverageTransition(
     engine,
     {
@@ -297,6 +380,9 @@ export async function clearStaleFactsAuthorityOnSkipSql(
   },
 ): Promise<boolean> {
   const pipeline = params.pipeline ?? 'facts_backstop';
+  if (params.inTransaction && !(await probeDerivedCoverageSchemaSql(engine))) {
+    return false;
+  }
   return runCoverageTransition(
     engine,
     {
@@ -319,6 +405,7 @@ export async function claimDerivedCoverageLeaseSql(
     pipelineVersion?: number;
     readRevision: string;
     extractableHash?: string | null;
+    bodyGeneration?: number | null;
     policyHash?: string | null;
     owner: string;
     attemptId?: string;

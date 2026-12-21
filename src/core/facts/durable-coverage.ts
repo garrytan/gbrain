@@ -251,6 +251,7 @@ export async function claimAndReconcileFactsAttempt(
     slug: string;
     readRevision: string;
     extractableHash: string | null;
+    bodyGeneration?: number | null;
     policyHash: string | null;
     segmented: boolean;
     bodySha256: string | null;
@@ -265,6 +266,7 @@ export async function claimAndReconcileFactsAttempt(
     pipeline: 'facts_backstop',
     readRevision: params.readRevision,
     extractableHash: params.extractableHash,
+    bodyGeneration: params.bodyGeneration ?? null,
     policyHash: params.policyHash,
     owner: params.owner,
     leaseMs: params.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS,

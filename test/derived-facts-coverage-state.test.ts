@@ -39,6 +39,8 @@ import { computeExtractableContentHash, FACTS_DURABLE_SINCE_KEY } from '../src/c
 import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
+import { prepareFactsBackstop } from '../src/core/persistence/effect-facts.ts';
+import type { WriteRequest } from '../src/core/persistence/model.ts';
 
 async function seedPage(
   engine: BrainEngine,
@@ -938,5 +940,126 @@ for (const backend of testBackends()) {
       });
       expect((await readDerivedCoverageRowSql(engine, pFail.id))!.outcome).toBe('skipped_policy');
     });
+
+    test('C11: pre-v358 25P02 safety, stale null-revision job guard, Cut C across non-body writes, and policy_hash fence on all outcomes', async () => {
+      // 1. Stale null-revision completed job from before a body edit must NOT certify the newer pending revision.
+      const pNullRev = await seedPage(engine, {
+        slug: 'stale-null-rev-page',
+        body: 'Substantive updated body B1 that has not been extracted yet after an older legacy null-revision job.',
+      });
+      await markDerivedPendingSql(engine, {
+        pageId: pNullRev.id, revision: pNullRev.revision, extractableHash: pNullRev.hash, policyHash: 'pol1',
+      });
+      await engine.executeRaw(
+        `INSERT INTO minion_jobs (name, queue, status, data, result, finished_at, submission_authority)
+         VALUES ('facts-absorb', 'default', 'completed', $1::text::jsonb, '{"mode":"inline","inserted":1}'::jsonb, now() - interval '1 hour', '{"kind":"local_cli"}'::jsonb)`,
+        [JSON.stringify({ slug: 'stale-null-rev-page', sourceId: 'default', page_id: pNullRev.id })],
+      );
+      const beforeSnap = (await engine.readPageSnapshot('stale-null-rev-page', { sourceId: 'default' }))!;
+      const syntheticReq = {
+        id: randomUUID(),
+        slug: 'stale-null-rev-page',
+        source_id: 'default',
+        operation: 'put_page',
+        authority: { remote: false, scopes: ['admin'] },
+        intent: {},
+      } as unknown as WriteRequest;
+      const staleOffer = await prepareFactsBackstop(engine, syntheticReq, { ...beforeSnap.page, tags: beforeSnap.tags }, beforeSnap);
+      expect(staleOffer).toEqual({ queued: true });
+
+      // 2. Non-body write after post-dispatch crash (both expired-lease AND live-lease-then-crash) preserves Cut C reconciliation.
+      for (const mode of ['expired_before_non_body', 'live_during_non_body'] as const) {
+        const pCut = await seedPage(engine, { slug: `cut-c-nonbody-${mode}` });
+        await markDerivedPendingSql(engine, {
+          pageId: pCut.id, revision: pCut.revision, extractableHash: pCut.hash, policyHash: 'pol1',
+          writePolicy: { origin_kind: 'mcp:put_page', authority_revision: pCut.revision, notability_filter: 'all', visibility: 'private', remote_write: false },
+        });
+        const cl1 = await claimDerivedCoverageLeaseSql(engine, {
+          pageId: pCut.id, readRevision: pCut.revision, extractableHash: pCut.hash, policyHash: 'pol1', owner: 'w-crash',
+        });
+        expect(cl1.claimed).toBe(true);
+        if (!cl1.claimed) throw new Error('expected claim');
+        expect(await markDerivedDispatchedSql(engine, pCut.id, cl1.attemptId)).toBe(true);
+        expect(await attachDerivedProviderBatchRefSql(engine, pCut.id, cl1.attemptId, `batch-${mode}`)).toBe(true);
+        if (mode === 'expired_before_non_body') {
+          await engine.executeRaw(`UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '1 minute' WHERE page_id = $1`, [pCut.id]);
+        }
+        const rev2 = randomUUID();
+        await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [rev2, pCut.id]);
+        expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+          pageId: pCut.id, readRevision: rev2, extractableHash: pCut.hash,
+        })).toBe(true);
+        if (mode === 'live_during_non_body') {
+          await engine.executeRaw(`UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '1 minute' WHERE page_id = $1`, [pCut.id]);
+        }
+        const cl2 = await claimDerivedCoverageLeaseSql(engine, {
+          pageId: pCut.id, readRevision: rev2, extractableHash: pCut.hash, policyHash: 'pol1', owner: 'w-reconcile',
+        });
+        expect(cl2.claimed).toBe(true);
+        if (!cl2.claimed) throw new Error('expected cut-c claim');
+        expect(cl2.expiredAfterDispatch).not.toBeNull();
+        expect(cl2.expiredAfterDispatch!.previousProviderBatchRef).toBe(`batch-${mode}`);
+        expect(cl2.row.outcome).toBe('uncertain_reconciling');
+      }
+
+      // 3. Stale policy_hash worker cannot clobber newer policy_hash with skipped_policy, failed, or budget_exhausted.
+      for (const staleOutcome of ['skipped_policy', 'failed', 'budget_exhausted'] as const) {
+        const pStalePol = await seedPage(engine, { slug: `stale-pol-${staleOutcome}` });
+        const clOld = await claimDerivedCoverageLeaseSql(engine, {
+          pageId: pStalePol.id, readRevision: pStalePol.revision, extractableHash: pStalePol.hash, policyHash: 'pol-1', owner: 'w-old',
+        });
+        expect(clOld.claimed).toBe(true);
+        if (!clOld.claimed) throw new Error('expected claim');
+        await markDerivedPendingSql(engine, {
+          pageId: pStalePol.id, revision: pStalePol.revision, extractableHash: pStalePol.hash, policyHash: 'pol-2',
+        });
+        const rec = await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: pStalePol.id, readRevision: pStalePol.revision, outcome: staleOutcome,
+          attemptId: clOld.attemptId, policyHash: 'pol-1', errorCode: 'stale_err',
+        });
+        expect(rec).toEqual({ applied: false, outcome: staleOutcome, reason: 'policy_changed' });
+        const afterRow = await readDerivedCoverageRowSql(engine, pStalePol.id);
+        expect(afterRow!.policy_hash).toBe('pol-2');
+        expect(afterRow!.outcome).toBe('pending');
+        expect(afterRow!.in_flight_attempt_id).toBeNull();
+      }
+
+    });
   });
 }
+
+describe('derived-facts pre-v358 rolling-upgrade 25P02 safety (pglite)', () => {
+  let preEngine: PGLiteEngine;
+
+  beforeAll(async () => {
+    preEngine = new PGLiteEngine();
+    await preEngine.connect({});
+    await preEngine.initSchema();
+    await preEngine.executeRaw(`ALTER TABLE page_extraction_state DROP COLUMN covered_revision`);
+  });
+
+  afterAll(async () => {
+    await preEngine.disconnect();
+  });
+
+  test('inTransaction coverage SQL skips cleanly on pre-v358 schema without aborting the outer transaction (no 25P02)', async () => {
+    const pPre = await seedPage(preEngine, { slug: 'pre-v358-tx-page' });
+    const txOk = await preEngine.transaction(async (tx) => {
+      const lockedPage = { id: pPre.id, knowledgeRevision: pPre.revision, deletedAt: null };
+      const marked = await markDerivedPendingSql(tx, {
+        pageId: pPre.id, revision: pPre.revision, extractableHash: pPre.hash, policyHash: 'pol1',
+        inTransaction: true, lockedPage,
+      });
+      expect(marked).toEqual({ noopAdvanced: false, held: false });
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+        pageId: pPre.id, readRevision: pPre.revision, extractableHash: pPre.hash, inTransaction: true, lockedPage,
+      })).toBe(false);
+      expect(await clearStaleFactsAuthorityOnSkipSql(tx, {
+        pageId: pPre.id, revision: pPre.revision, reason: 'body_too_short', inTransaction: true, lockedPage,
+      })).toBe(false);
+      const [probe] = await tx.executeRaw<{ one: number }>('SELECT 1 AS one');
+      return Number(probe?.one ?? 0);
+    });
+    expect(txOk).toBe(1);
+  });
+});

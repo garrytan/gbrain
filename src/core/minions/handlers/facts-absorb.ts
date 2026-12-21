@@ -250,12 +250,18 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
 
     if (readRevision) {
+      const bodyGeneration = segmented
+        ? (typeof (page as { body_generation?: unknown }).body_generation === 'number'
+          ? Number((page as { body_generation?: unknown }).body_generation)
+          : null)
+        : null;
       const claim = await claimAndReconcileFactsAttempt(engine, {
         pageId,
         sourceId,
         slug: page.slug,
         readRevision,
         extractableHash,
+        bodyGeneration,
         policyHash,
         segmented,
         bodySha256: segmented ? null : computeRawBodySha256(page.compiled_truth),
@@ -388,11 +394,11 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         if (llmDispatched) {
           const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
           await recordCoverageSafe({
-            pageId, attemptId, readRevision, outcome: 'failed',
+            pageId, attemptId, readRevision, policyHash, outcome: 'failed',
             errorCode: 'aborted_post_dispatch', retryDelayMs, budgetDelta: 1,
           });
         } else {
-          await recordCoverageSafe({ pageId, attemptId, readRevision, outcome: 'deferred', errorCode: 'aborted', retryDelayMs: 5_000 });
+          await recordCoverageSafe({ pageId, attemptId, readRevision, policyHash, outcome: 'deferred', errorCode: 'aborted', retryDelayMs: 5_000 });
         }
         throw job.signal.reason instanceof Error ? job.signal.reason : new Error('facts-absorb aborted');
       }
@@ -402,14 +408,14 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         const jobModel = typeof job.data.model === 'string' && job.data.model ? job.data.model : undefined;
         if (factsAbsorbShouldRetry(result, await classifyUnavailable(jobModel))) {
           await recordCoverageSafe({
-            pageId, attemptId, readRevision, outcome: 'failed', errorCode: 'chat_unavailable',
+            pageId, attemptId, readRevision, policyHash, outcome: 'failed', errorCode: 'chat_unavailable',
             retryDelayMs: 60_000, budgetDelta: 1,
           });
           const { FactsExtractionError } = await import('../../facts/extract.ts');
           throw new FactsExtractionError('chat_unavailable', jobModel);
         }
         await recordCoverageSafe({
-          pageId, attemptId, readRevision, outcome: 'deferred', errorCode: 'no_key',
+          pageId, attemptId, readRevision, policyHash, outcome: 'deferred', errorCode: 'no_key',
           retryDelayMs: FACTS_ABSORB_KEYLESS_RETRY_MS,
         });
         throw new JobDeferredError('no_key', `no chat provider key; ${slug} waits for one (set OPENAI_API_KEY or ANTHROPIC_API_KEY)`, FACTS_ABSORB_KEYLESS_RETRY_MS);

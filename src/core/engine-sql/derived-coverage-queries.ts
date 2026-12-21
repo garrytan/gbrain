@@ -40,6 +40,7 @@ export interface DurableFactsOfferState {
   covered: boolean;
   pending: boolean;
   outcome: DerivedCoverageOutcome | null;
+  firstPendingAt: string | null;
 }
 
 export interface SourceFactsCoverageHealth {
@@ -133,17 +134,19 @@ export async function readDurableFactsOfferStateSql(
   const [row] = await engine.executeRaw<{
     outcome: DerivedCoverageOutcome | null;
     covered_extractable_hash: string | null;
+    first_pending_at: string | Date | null;
     live_lease: boolean;
   }>(
     `SELECT outcome,
             covered_extractable_hash,
+            first_pending_at,
             (in_flight_attempt_id IS NOT NULL AND in_flight_lease_expires_at > now()) AS live_lease
        FROM page_extraction_state
       WHERE page_id = $1::integer AND pipeline = 'facts_backstop'`,
     [pageId],
   );
   if (!row || row.outcome === null) {
-    return { exists: false, covered: false, pending: false, outcome: null };
+    return { exists: false, covered: false, pending: false, outcome: null, firstPendingAt: null };
   }
   const covered = isContentCoveredOutcome(row.outcome) && row.covered_extractable_hash === extractableHash;
   const pending = Boolean(row.live_lease)
@@ -151,7 +154,7 @@ export async function readDurableFactsOfferStateSql(
     || row.outcome === 'deferred'
     || row.outcome === 'failed'
     || row.outcome === 'uncertain_reconciling';
-  return { exists: true, covered, pending, outcome: row.outcome };
+  return { exists: true, covered, pending, outcome: row.outcome, firstPendingAt: isoOrNull(row.first_pending_at) };
 }
 
 export async function discoverDueDerivedPagesSql(
