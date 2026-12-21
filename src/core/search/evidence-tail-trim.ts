@@ -58,8 +58,6 @@ export const TAIL_TRIM_COSINE_FRACTION = 0.85;
 export const TAIL_TRIM_CONTRADICTION_COSINE_FLOOR = 0.48;
 /** Moderate share of head cosine below which a cosine-scored row is treated as semantically unrelated. */
 export const TAIL_TRIM_CONTRADICTION_COSINE_FRACTION = 0.72;
-/** Retained for backward-compatible public surface; echo check uses exact ordered non-glue sequence equality. */
-export const TAIL_TRIM_ECHO_JACCARD = 0.85;
 
 const MAX_FOCUSED_CHARS = 16_000;
 const LONG_CONVERSATION_CHARS = 2_400;
@@ -139,9 +137,9 @@ const FACTUAL_NEGATION_RE = /\b(?:no\s+longer|not|never|stopped|isn['’]t|aren[
 const HISTORICAL_QUERY_RE = /\b(?:previous|previously|prior|former|formerly|earlier|earliest|originally|initially|used\s+to|history|timeline|chronology|changed|before\s+and\s+after)\b/i;
 
 const CLOCK_QTY_RE = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
-const CURRENCY_QTY_RE = /(?:([$€£¥])\s*(\d[\d,]*(?:\.\d+)?)(\s*[kmb]\b)?|\b(\d[\d,]*(?:\.\d+)?)(\s*[kmb]\b)?\s*(usd|eur|gbp|dollars?|bucks?)\b)/gi;
-const PERCENT_QTY_RE = /\b(\d[\d,]*(?:\.\d+)?)\s*(?:%|percent\b)/gi;
-const DURATION_QTY_RE = /\b(\d[\d,]*(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|quarters?)\b/gi;
+const CURRENCY_QTY_RE = /(?:([$€£¥])[ \t]{0,4}(\d+(?:,\d{3})*(?:\.\d+)?)([ \t]{0,2}[kmb]\b)?|(?<![\d,])(\d+(?:,\d{3})*(?:\.\d+)?)([ \t]{0,2}[kmb]\b)?[ \t]{0,4}(usd|eur|gbp|dollars?|bucks?)\b)/gi;
+const PERCENT_QTY_RE = /(?<![\d,])(\d+(?:,\d{3})*(?:\.\d+)?)[ \t]{0,4}(?:%|percent\b)/gi;
+const DURATION_QTY_RE = /(?<![\d,])(\d+(?:,\d{3})*(?:\.\d+)?)[ \t]{0,4}(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mos?|years?|yrs?|quarters?)\b/gi;
 const CALENDAR_TOKEN_RE = /\b(?:\d{4}-\d{2}-\d{2}|(?:19|20)\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi;
 
 const MONTH_CANON: Readonly<Record<string, string>> = {
@@ -334,13 +332,14 @@ function hasDivergingTypedQuantity(cand: QuantityBuckets, head: QuantityBuckets)
   return false;
 }
 
-function hasContrastingQuantitySentence(scrubbedSegments: readonly string[], headQty: QuantityBuckets): boolean {
-  if (headQty.size === 0) return false;
+function extractContrastingSentenceQuantities(scrubbedSegments: readonly string[]): QuantityBuckets[] {
+  const out: QuantityBuckets[] = [];
   for (const seg of scrubbedSegments) {
     if (!QUANTITY_CONTRAST_RE.test(seg)) continue;
-    if (hasDivergingTypedQuantity(extractTypedQuantities(seg), headQty)) return true;
+    const qty = extractTypedQuantities(seg);
+    if (qty.size > 0) out.push(qty);
   }
-  return false;
+  return out;
 }
 
 function hasDivergingCalendar(cand: ReadonlySet<string>, head: ReadonlySet<string>): boolean {
@@ -617,6 +616,7 @@ export function trimEvidenceTail(results: DeliveredSearchResult[], query: string
     const queryProperGrounded = setOverlapCount(rProper, queryProper) >= 1;
     const groundedUpdateCue = hasGroundedUpdateCue(scrubbedR, scrubbedSegments);
     const rNegated = FACTUAL_NEGATION_RE.test(scrubbedR);
+    let contrastingQtyCache: QuantityBuckets[] | null = null;
 
     for (const h of headAnchors) {
       const sharedContent = setOverlapCount(rContent, h.contentTerms);
@@ -632,11 +632,11 @@ export function trimEvidenceTail(results: DeliveredSearchResult[], query: string
         if (multiTermGrounded && rNegated !== h.hasFactualNegation) return keepSemantic();
         if (temporalOrUpdateQuery && hasDistinctEffectiveDate(r, h.row)) return keepSemantic();
       } else if (hasDivergingTypedQuantity(rQty, h.quantities)) {
-        if (
-          groundedUpdateCue
-          || hasContrastingQuantitySentence(scrubbedSegments, h.quantities)
-          || (temporalOrUpdateQuery && hasDistinctEffectiveDate(r, h.row))
-        ) {
+        if (groundedUpdateCue || (temporalOrUpdateQuery && hasDistinctEffectiveDate(r, h.row))) {
+          return keepSemantic();
+        }
+        if (contrastingQtyCache === null) contrastingQtyCache = extractContrastingSentenceQuantities(scrubbedSegments);
+        if (contrastingQtyCache.some(q => hasDivergingTypedQuantity(q, h.quantities))) {
           return keepSemantic();
         }
       }

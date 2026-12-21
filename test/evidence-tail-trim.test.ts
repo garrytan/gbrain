@@ -350,7 +350,7 @@ describe('evidence tail trim', () => {
       { slug: 'chat/p-2', score: 0.55, text: '**user:** Tuesday standup notes.' },
       { slug: 'chat/p-3', score: 0.50, text: '**user:** Onboarding notes.' },
       { slug: 'chat/p-4', score: 0.30, text: '**user:** Enterprise accounts do not have single sign-on enabled.' },
-      { slug: 'chat/p-5', score: 0.22, text: '**user:** Our concert was not cancelled, it was awesome!' },
+      { slug: 'chat/p-5', score: 0.22, text: '**user:** The schedule was not reversed and that guide is not outdated.' },
       { slug: 'chat/p-6', score: 0.20, text: '**user:** I backed out of the driveway and drove to the market.' },
     ];
     const localStub = {
@@ -648,5 +648,40 @@ describe('evidence tail trim', () => {
     ], 'What is our deploy budget?');
     expect(slugs(keylessCasual.results)).toEqual(['chat/kc-1', 'chat/kc-2', 'chat/kc-3']);
     expect(keylessCasual.meta).toEqual({ dropped: 5, kept_by_query_terms: 0 });
+
+    // 3. Relative head-max cosine rejection (0.48 <= 0.55 < 0.72 * 0.85), cross-sentence non-update drop,
+    //    supersession_promoted_from linking, and comma-separated numeric payload stability.
+    const relCos = trimEvidenceTail([
+      mk('chat/rc-1', 0.90, '**user:** Refund window is 30 days.', { cosine: 0.85 }),
+      mk('chat/rc-2', 0.55, '**user:** Standup notes.'),
+      mk('chat/rc-3', 0.50, '**user:** Onboarding notes.'),
+      mk('chat/rc-4', 0.22, '**user:** Scratch that, pasta sauce is outdated.', { cosine: 0.55 }),
+    ], 'What is the refund window?');
+    expect(slugs(relCos.results)).toEqual(['chat/rc-1', 'chat/rc-2', 'chat/rc-3']);
+
+    const crossSent = trimEvidenceTail([
+      mk('chat/cs-1', 0.90, '**user:** Acme runs production in Austin.'),
+      mk('chat/cs-2', 0.55, '**user:** Standup notes.'),
+      mk('chat/cs-3', 0.50, '**user:** Onboarding notes.'),
+      mk('chat/cs-4', 0.22, '**user:** Earlier we chatted about Acme. Someone closed the kitchen window.'),
+    ], 'Where does Acme run production?');
+    expect(slugs(crossSent.results)).toEqual(['chat/cs-1', 'chat/cs-2', 'chat/cs-3']);
+
+    const promoted = trimEvidenceTail([
+      mk('chat/pr-canon', 0.90, '**user:** Current roadmap.', { supersession_promoted_from: 'chat/pr-anc' }),
+      mk('chat/pr-2', 0.55, '**user:** Standup notes.'),
+      mk('chat/pr-3', 0.50, '**user:** Onboarding notes.'),
+      mk('chat/pr-anc', 0.20, '**user:** Legacy paraphrased note.'),
+    ], 'What is the current roadmap?');
+    expect(slugs(promoted.results)).toEqual(['chat/pr-canon', 'chat/pr-2', 'chat/pr-3', 'chat/pr-anc']);
+
+    const csvPayload = '**user:** actually ' + '1,2,3,4,5,6,7,8,9,0,'.repeat(780) + '. 10 minutes.';
+    const csvOut = trimEvidenceTail([
+      mk('chat/csv-1', 0.90, '**user:** Standup lasts 30 minutes.'),
+      mk('chat/csv-2', 0.55, '**user:** Sync lasts 45 minutes.'),
+      mk('chat/csv-3', 0.50, '**user:** Check lasts 60 minutes.'),
+      mk('chat/csv-4', 0.20, csvPayload),
+    ], 'How long is standup?');
+    expect(slugs(csvOut.results)).toEqual(['chat/csv-1', 'chat/csv-2', 'chat/csv-3']);
   });
 });
