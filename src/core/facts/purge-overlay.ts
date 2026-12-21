@@ -8,10 +8,106 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { renderFactsTable } from '../facts-fence.ts';
+import {
+  FACTS_FENCE_BEGIN,
+  FACTS_FENCE_END,
+  HOLDING_FACTS_COLUMNS,
+  factsHeaderLayout,
+  factsRowProblem,
+  renderFactsTable,
+  type FactsFenceColumn,
+} from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderTakesFence } from '../takes-fence.ts';
+import { fenceRewriteWarnings, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import {
+  TAKES_FENCE_BEGIN,
+  TAKES_FENCE_END,
+  TAKE_RESERVATION_CLAIM,
+  TAKE_RESERVATION_SOURCE,
+  parseTakesFence,
+  renderTakesFence,
+} from '../takes-fence.ts';
 import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+
+/**
+ * Surgically drop only the physical lines matching `dropRowNums` from a facts
+ * fence block that carries lossy/unpreserved content (`rewriteWarnings`), so
+ * purged claims are stripped without deleting non-table notes or surviving rows.
+ */
+function dropFactsBlockRowsPreservingLines(blockText: string, dropRowNums: ReadonlySet<number>): string {
+  const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
+  const lines = inner.split('\n');
+  let sawHeader = false;
+  let layout: FactsFenceColumn[] = [];
+  let named = 0;
+  let rowNumCol = 0;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (!line.trim()) { kept.push(line); continue; }
+    const cells = parseRowCells(line);
+    if (!cells) { kept.push(line); continue; }
+    if (!sawHeader) {
+      const lower = cells.map(c => c.toLowerCase());
+      if (lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+        if (!('problem' in header)) {
+          ({ layout, named } = header);
+          rowNumCol = layout.indexOf('#');
+        }
+      }
+      kept.push(line);
+      continue;
+    }
+    if (isSeparatorRow(cells) || !layout.length || factsRowProblem(layout, named, cells)) {
+      kept.push(line);
+      continue;
+    }
+    const rowNum = parseInt(cells[rowNumCol] ?? '', 10);
+    if (Number.isFinite(rowNum) && dropRowNums.has(rowNum)) continue;
+    kept.push(line);
+  }
+  return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
+}
+
+/**
+ * Surgically replace only the physical lines matching `dropRowNums` with
+ * reservation rows inside a takes fence block carrying lossy/unpreserved
+ * content (`rewriteWarnings`), stripping purged claims while preserving
+ * non-table notes, custom columns, and surviving rows verbatim.
+ */
+function replaceTakesBlockRowsWithReservations(blockText: string, dropRowNums: ReadonlySet<number>): string {
+  const inner = blockText.slice(TAKES_FENCE_BEGIN.length, blockText.length - TAKES_FENCE_END.length);
+  const lines = inner.split('\n');
+  let sawHeader = false;
+  let headerWidth = 7;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (!line.trim()) { kept.push(line); continue; }
+    const cells = parseRowCells(line);
+    if (!cells) { kept.push(line); continue; }
+    if (!sawHeader) {
+      const lower = cells.map(c => c.toLowerCase());
+      if (lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        headerWidth = cells.length;
+      }
+      kept.push(line);
+      continue;
+    }
+    if (isSeparatorRow(cells) || cells.length < 6) { kept.push(line); continue; }
+    const rowNum = parseInt(cells[0] ?? '', 10);
+    if (Number.isFinite(rowNum) && dropRowNums.has(rowNum)) {
+      const cr = line.endsWith('\r') ? '\r' : '';
+      const extra = Math.max(0, headerWidth - 7);
+      const pad = extra > 0 ? '  |'.repeat(extra) : '';
+      kept.push(`| ${rowNum} | ~~${TAKE_RESERVATION_CLAIM}~~ | take | world | 0.0 |  | ${TAKE_RESERVATION_SOURCE} |${pad}${cr}`);
+      continue;
+    }
+    kept.push(line);
+  }
+  return TAKES_FENCE_BEGIN + kept.join('\n') + TAKES_FENCE_END;
+}
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
 function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts: boolean; takes: boolean }> {
@@ -55,7 +151,10 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
       if (block.parsed.warnings.length || !block.parsed.facts.length) continue;
       const drop = await purgedFenceRows(engine, sourceId, block.parsed.facts, subject);
       if (!drop.size) continue;
-      body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts.filter(f => !drop.has(f.rowNum))) + body.slice(block.end);
+      const replacement = fenceRewriteWarnings(block.parsed).length
+        ? dropFactsBlockRowsPreservingLines(body.slice(block.start, block.end), drop)
+        : renderFactsTable(block.parsed.facts.filter(f => !drop.has(f.rowNum)));
+      body = body.slice(0, block.start) + replacement + body.slice(block.end);
     }
   }
   if (hasTakes && purges.takes) {
@@ -66,7 +165,11 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
     const drop = new Set(rows);
     const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
     if (beginIdx === -1 || endIdx === -1) return body;
-    body = body.slice(0, beginIdx) + renderTakesFence(parsed.takes.filter(t => !drop.has(t.rowNum)), [...parsed.reservedRowNums, ...drop]) + body.slice(endIdx + TAKES_FENCE_END.length);
+    const endPos = endIdx + TAKES_FENCE_END.length;
+    const replacement = fenceRewriteWarnings(parsed).length
+      ? replaceTakesBlockRowsWithReservations(body.slice(beginIdx, endPos), drop)
+      : renderTakesFence(parsed.takes.filter(t => !drop.has(t.rowNum)), [...parsed.reservedRowNums, ...drop]);
+    body = body.slice(0, beginIdx) + replacement + body.slice(endPos);
   }
   return body;
 }
@@ -76,8 +179,18 @@ export function dropFactFenceRowsByNumber(body: string, keep: (row: { rowNum: nu
   if (!body.includes('gbrain:facts:begin')) return body;
   for (const block of withdrawalFenceBlocks(body).reverse()) {
     if (block.parsed.warnings.length) continue;
-    const kept = block.parsed.facts.filter(f => keep({ rowNum: f.rowNum, claim: f.claim, visibility: f.visibility }));
-    if (kept.length !== block.parsed.facts.length) body = body.slice(0, block.start) + renderFactsTable(kept) + body.slice(block.end);
+    const drop = new Set<number>();
+    const kept = block.parsed.facts.filter(f => {
+      const ok = keep({ rowNum: f.rowNum, claim: f.claim, visibility: f.visibility });
+      if (!ok) drop.add(f.rowNum);
+      return ok;
+    });
+    if (drop.size) {
+      const replacement = fenceRewriteWarnings(block.parsed).length
+        ? dropFactsBlockRowsPreservingLines(body.slice(block.start, block.end), drop)
+        : renderFactsTable(kept);
+      body = body.slice(0, block.start) + replacement + body.slice(block.end);
+    }
   }
   return body;
 }

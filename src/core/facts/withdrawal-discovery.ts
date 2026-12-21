@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { getCode } from '../retry-matcher.ts';
-import { parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
+import { fenceRewriteWarnings, parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
 import { WITHDRAWAL_LIMITS, ambiguousWithdrawalFenceSegments, chunkJsonRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
@@ -43,7 +43,7 @@ export function ambiguousFenceClaims(body: string): Array<{ claim: string; visib
 /** A fence's claims as discovery matches them: every row of a clean block, and every ambiguous row. */
 function fenceClaims(id: number, slug: string, body: string): Array<{ id: number; slug: string; claim: string; visibility: string | null; ambiguous: boolean }> {
   return [
-    ...withdrawalFenceBlocks(body).filter(block => !block.parsed.warnings.length).flatMap(block => block.parsed.facts.map(f => ({ id, slug, claim: f.claim, visibility: f.visibility, ambiguous: false }))),
+    ...withdrawalFenceBlocks(body).filter(block => !fenceRewriteWarnings(block.parsed).length).flatMap(block => block.parsed.facts.map(f => ({ id, slug, claim: f.claim, visibility: f.visibility, ambiguous: false }))),
     ...ambiguousFenceClaims(body).map(f => ({ id, slug, ...f, ambiguous: true })),
   ];
 }

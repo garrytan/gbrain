@@ -510,6 +510,7 @@ test/fence-absent-append-keeps-rows.test.ts
 test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
+test/fence-lossy-rewrite-refusal.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts

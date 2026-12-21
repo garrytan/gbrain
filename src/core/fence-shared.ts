@@ -176,7 +176,21 @@ export class FenceRewriteRefusal extends Error {
   }
 }
 
-/** Throw `FenceRewriteRefusal` when the parse a rewrite starts from has warnings. */
-export function assertFenceRewritable(fence: 'facts' | 'takes', parsed: { warnings: readonly string[] }): void {
-  if (parsed.warnings.length > 0) throw new FenceRewriteRefusal(fence, parsed.warnings);
+/** Parse warning channels that make whole-fence re-rendering unsafe. */
+export interface FenceParseWarnings {
+  readonly warnings: readonly string[];
+  readonly rewriteWarnings?: readonly string[];
+}
+
+/** All warnings (canonical parse defects plus lossy unpreserved content) that block whole-fence re-rendering. */
+export function fenceRewriteWarnings(parsed: FenceParseWarnings): readonly string[] {
+  if (!parsed.rewriteWarnings?.length) return parsed.warnings;
+  if (!parsed.warnings.length) return parsed.rewriteWarnings;
+  return [...parsed.warnings, ...parsed.rewriteWarnings];
+}
+
+/** Throw `FenceRewriteRefusal` when the parse a rewrite starts from has warnings or lossy unpreserved content. */
+export function assertFenceRewritable(fence: 'facts' | 'takes', parsed: FenceParseWarnings): void {
+  const problems = fenceRewriteWarnings(parsed);
+  if (problems.length > 0) throw new FenceRewriteRefusal(fence, problems);
 }

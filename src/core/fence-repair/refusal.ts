@@ -335,8 +335,24 @@ export function targetFenceRefusal(location: FenceMessageLocation, slug: string,
  * page like every other fence refusal.
  */
 export function unparsedFenceRefusal(page: { compiled_truth: string; timeline?: string | null }, fence: FenceKind, slug: string, sourceId: string): OperationError {
-  const defect = scanCanonicalFences(page).defects.find(d => d.fence === fence) ?? at('unparseable', fence, 'body', null);
-  return targetFenceRefusal(defect, slug, sourceId);
+  const defect = scanCanonicalFences(page).defects.find(d => d.fence === fence);
+  if (defect) return targetFenceRefusal(defect, slug, sourceId);
+  const bodyLossy = fence === 'facts'
+    ? (parseFactsFenceFor(page.compiled_truth, { reader: true }).rewriteWarnings?.length ?? 0) > 0
+    : (parseTakesFence(page.compiled_truth).rewriteWarnings?.length ?? 0) > 0;
+  const timelineLossy = fence === 'facts'
+    ? (parseFactsFenceFor(page.timeline ?? '', { reader: true }).rewriteWarnings?.length ?? 0) > 0
+    : (parseTakesFence(page.timeline ?? '').rewriteWarnings?.length ?? 0) > 0;
+  const section: FenceSection = !bodyLossy && timelineLossy ? 'timeline' : 'body';
+  const sectionText = section === 'timeline' ? (page.timeline ?? '') : page.compiled_truth;
+  const line = primaryFence(extractRawRows(sectionText, section), fence)?.begin.line ?? null;
+  const error = targetFenceRefusal(at('unparseable', fence, section, line), slug, sourceId);
+  if (bodyLossy || timelineLossy) {
+    error.suggestion = `Page ${slug} in source ${sourceId} was not changed: its stored ${fence} fence (${section}) contains content that re-rendering would drop (`
+      + "such as non-table lines, custom columns, extra cells, or non-canonical values; `gbrain repair fences` does not rewrite those). "
+      + 'Edit the fence by hand to move notes outside the fence markers and use the canonical table layout, then retry with a new request_id.';
+  }
+  return error;
 }
 
 /** Run a fence rewrite for a coordinated writer: a `FenceRewriteRefusal` becomes `unparsedFenceRefusal` for `page`. */

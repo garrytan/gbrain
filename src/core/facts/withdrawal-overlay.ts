@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -126,13 +127,13 @@ export function ambiguousWithdrawalFenceSegments(body: string): string[] {
       continue;
     }
     const segment = body.slice(open.start, marker.end);
-    if (parseFactsFenceFor(segment, READER).warnings.length) segments.push(segment);
+    if (fenceRewriteWarnings(parseFactsFenceFor(segment, READER)).length) segments.push(segment);
     boundary = marker.end;
     open = undefined;
   }
   if (open) segments.push(body.slice(open.start));
   for (const block of inlineBlocks) {
-    if (block.parsed.warnings.length) segments.push(body.slice(block.start, block.end));
+    if (fenceRewriteWarnings(block.parsed).length) segments.push(body.slice(block.start, block.end));
   }
   return segments;
 }
@@ -190,7 +191,7 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
   const blocks = withdrawalFenceBlocks(body), normalized = withdrawalFenceBlocks(normalizedBody);
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i], norm = normalized[i];
-    if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length) continue;
+    if (!norm || fenceRewriteWarnings(block.parsed).length || fenceRewriteWarnings(norm.parsed).length) continue;
     const claims = new Map(norm.parsed.facts.map(f => [f.rowNum, f.claim]));
     let changed = false;
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.

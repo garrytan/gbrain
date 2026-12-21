@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
@@ -264,8 +265,8 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
   if (!body.includes('gbrain:facts:begin')) return body;
   const blocks = withdrawalFenceBlocks(body);
   for (const block of blocks.reverse()) {
-    // Preserve malformed-fence diagnostics; never re-render a partial parse.
-    if (block.parsed.warnings.length) continue;
+    // Preserve malformed-fence diagnostics; never re-render a partial or lossy parse.
+    if (fenceRewriteWarnings(block.parsed).length) continue;
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
     const facts = block.parsed.facts.map(f => {

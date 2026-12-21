@@ -40,6 +40,7 @@ import { gbrainPath } from '../config.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
 import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { importFromContent } from '../import-file.ts';
 import { screenImportContent, type ContentRefusal } from '../import-screen.ts';
@@ -85,7 +86,7 @@ export function proveFenceRowsOnly(head: string | null, work: string | null): Pr
   if (head === null) return { ok: false, class: 'not_in_head', reason: 'HEAD has no such file' };
   const before = parseFactsFence(head);
   const after = parseFactsFence(work);
-  if (before.warnings.length || after.warnings.length) return { ok: false, class: 'unparsed_fence', reason: 'a facts fence does not parse cleanly' };
+  if (fenceRewriteWarnings(before).length || fenceRewriteWarnings(after).length) return { ok: false, class: 'unparsed_fence', reason: 'a facts fence does not parse cleanly' };
   const prefix = before.facts.length < after.facts.length && before.facts.every((row, i) => JSON.stringify(row) === JSON.stringify(after.facts[i]));
   if (!prefix || replaceOrInsertFactsFence(head, renderFactsTable(after.facts)) !== work) {
     return { ok: false, class: 'non_fence_edit', reason: 'the file differs from HEAD by more than appended fence rows' };

@@ -39,6 +39,7 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { loadApprovedSet, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { materializedSnapshot, segmentedOverCeiling } from '../persistence/segmented-apply.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { setRowTier } from '../trust/page-handlers.ts';
 import { compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -89,7 +90,7 @@ async function livePage(engine: BrainEngine, take: Pick<RemovedTake, 'source_id'
   const content = serializePageToMarkdown(snapshot.page, snapshot.tags);
   if (content.split(TAKES_FENCE_BEGIN).length !== 2) return 'fence_unreadable';
   const fence = parseTakesFence(content);
-  if (fence.warnings.length) return 'fence_unreadable';
+  if (fenceRewriteWarnings(fence).length) return 'fence_unreadable';
   const [stored] = await engine.executeRaw('SELECT 1 FROM takes WHERE page_id = $1 AND row_num = $2', [take.page_id, take.row_num]);
   if (stored || fence.takes.some(t => t.rowNum === take.row_num) || !fence.reservedRowNums.includes(take.row_num)) return 'row_number_in_use';
   return { content, revision: snapshot.revision, takes: fence.takes, reserved: fence.reservedRowNums };

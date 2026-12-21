@@ -45,6 +45,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
 import { strikeFenceRow } from '../facts/forget.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -559,7 +560,7 @@ async function retireTakes(ctx: Parameters<RepairHandler['apply']>[0], item: Rep
   const retired: number[] = [];
   const databaseOnly = fence.takes.length ? [] : takes.filter(t => !fenced.includes(t)); // a fenced page's unmatched take stays: the file is the parent
   if (databaseOnly.length) retired.push(...await databaseWrite(engine, page, hash, { take_ids: databaseOnly.map(t => t.id) }));
-  if (fenced.length && snapshot) {
+  if (fenced.length && snapshot && fenceRewriteWarnings(fence).length === 0) {
     const rows = new Set(fenced.map(t => t.row_num));
     const content = takesPreparation.replaceFence(body, fence.takes.map(row => rows.has(row.rowNum) ? { ...row, active: false } : row));
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id, content,

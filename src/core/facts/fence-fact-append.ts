@@ -229,7 +229,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
   const appended = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => upsertFactRow(unfenced, cell, page));
   let next = { ...fenced, [section]: appended.body };
-  if (input.supersede) next = strikeFactRowInPage({ ...next, slug: row.slug }, input.supersede.rowNum, rowNum, input.supersede.validUntil ? formatFenceDate(input.supersede.validUntil) : undefined);
+  if (input.supersede) next = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => strikeFactRowInPage({ ...next, slug: row.slug }, input.supersede!.rowNum, rowNum, input.supersede!.validUntil ? formatFenceDate(input.supersede!.validUntil) : undefined));
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot?.tags ?? []);
   // The canonical parser/chunker and durable filesystem publication; the CAS binds this render to the snapshot.

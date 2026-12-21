@@ -26,6 +26,7 @@ import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, factsFenceSections, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
@@ -53,7 +54,7 @@ export function mergeSplitFacts(page: Page, tags: string[]): { compiled_truth: s
   const held = factsFenceSections(page);
   if (!held.body || !held.timeline) return null;
   const body = parseFactsFence(page.compiled_truth), timeline = parseFactsFence(page.timeline ?? '');
-  if (body.warnings.length || timeline.warnings.length) return { residual: 'unparsed' };
+  if (fenceRewriteWarnings(body).length || fenceRewriteWarnings(timeline).length) return { residual: 'unparsed' };
   const numbers = new Set(timeline.facts.map(row => row.rowNum));
   const collisions = [...new Set(body.facts.map(row => row.rowNum).filter(n => numbers.has(n)))].sort((a, b) => a - b);
   if (collisions.length) return { residual: 'row_collision', rows: collisions };
