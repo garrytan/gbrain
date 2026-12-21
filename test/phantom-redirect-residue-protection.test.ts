@@ -817,7 +817,7 @@ for (const backend of backends) {
         // red-team#4: deletePagePurgeHooks refusal fix.argv must NOT include invalid --source flag rejected by STRICT_SUBCOMMANDS['pages purge-deleted']
         const hooks = deletePagePurgeHooks(engine, { id: '1', source_id: sourceId, slug: 'hana', worktree_id: null, authority: {} } as never, {
           needles: [], sweep: { targets: [], pendingAtScan: [], ceiling: null, scanned: 0, complete: true, watermark: null, batch: 1 },
-          slugIndex: 'ready', retention: true, automaticPhantomPageId: hanaRow.id, derivedSlugs: [],
+          slugIndex: 'valid', retention: true, automaticPhantomPageId: hanaRow.id, derivedSlugs: [],
         });
         let hookErr: unknown;
         try { await hooks.validate!(engine); } catch (e) { hookErr = e; }
