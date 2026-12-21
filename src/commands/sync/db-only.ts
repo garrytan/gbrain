@@ -66,12 +66,10 @@ export function classicDbOnlyVerdict(scope: ClassicDbOnlyScope, slug: string): D
   const rel = gitRelativePath(scope.gitContextRoot, scope.syncScopeRoot);
   if (!rel) return sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
 
-  const prefixes = scopePrefixesFor(rel);
-
   // 1. Source-local gbrain.yml (at syncScopeRoot).
   let verdict: DbOnlyVerdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
   if (scope.slugRootMode === 'git-root') {
-    for (const prefix of prefixes) {
+    for (const prefix of scopePrefixesFor(rel)) {
       if (slug.startsWith(`${prefix}/`)) {
         verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.syncScopeRoot, slug.slice(prefix.length + 1)));
       }
@@ -79,14 +77,11 @@ export function classicDbOnlyVerdict(scope: ClassicDbOnlyScope, slug: string): D
   }
 
   // 2. Repo-root gbrain.yml (at gitContextRoot, aligned with manageGitignoreAtGitRoot).
+  // Use the actual lowercased git-relative directory spelling (not a lossy slugified
+  // alias) so a source at "Notes Archive" never inherits a sibling "notes-archive/" rule.
   if (scope.slugRootMode === 'source-root') {
-    if (!slug) {
-      verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, ''));
-    } else {
-      for (const prefix of prefixes) {
-        verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, `${prefix}/${slug}`));
-      }
-    }
+    const repoPathSlug = slug ? `${rel.toLowerCase()}/${slug}` : '';
+    verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, repoPathSlug));
   } else {
     verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, slug));
   }

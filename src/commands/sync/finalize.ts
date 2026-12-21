@@ -393,12 +393,14 @@ export function buildExtractTreeFilter(
 
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'storageInvalidKeptCount'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
   const { engine, succeededPaths, failedFiles, pagesAffected } = run;
   const { opts, company, gitContextRoot, anchorPath, lastCommit, pin, ckpt, filtered, metafilePages } = plan;
+  const effectiveDeleted = Math.max(0, filtered.deleted.length - run.dbOnlyKeptPaths.size) + run.swept;
+  const gateStorageInvalidKept = plan.storageInvalidKeptCount + run.sweptStorageInvalidKept + run.storageInvalidKeptPaths.size;
   let prefetchedTree: MarkdownTree | undefined;
   // issue #1939 — gate the bookmark through the shared failure ledger.
   //   • Fresh failures still BLOCK (fail-closed): the next sync re-walks the
@@ -486,11 +488,12 @@ async function applyBookmarkGate(
             chunksCreated: run.chunksCreated,
             added: filtered.added.length,
             modified: filtered.modified.length,
-            deleted: filtered.deleted.length + run.swept,
+            deleted: effectiveDeleted,
             renamed: filtered.renamed.length,
             reason: 'unreadable_paths',
           }),
           extract_error: err.message,
+          ...(gateStorageInvalidKept > 0 ? { storage_invalid_kept: gateStorageInvalidKept } : {}),
         },
       };
     }
@@ -611,7 +614,7 @@ async function applyBookmarkGate(
       toCommit: pin,
       added: filtered.added.length,
       modified: filtered.modified.length,
-      deleted: filtered.deleted.length + run.swept,
+      deleted: effectiveDeleted,
       renamed: filtered.renamed.length,
       chunksCreated: run.chunksCreated,
       embedded: 0,
@@ -620,6 +623,7 @@ async function applyBookmarkGate(
       failureCodes: summarizeFailuresByCode(failedFiles),
       ...(strictRefused ? { failureAdvice: strictRequiresManagedAdvice(opts.sourceId) } : {}),
       bankedFiles: run.bankedFiles,
+      ...(gateStorageInvalidKept > 0 ? { storage_invalid_kept: gateStorageInvalidKept } : {}),
     } };
   }
   return { gate, prefetchedTree };

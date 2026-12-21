@@ -629,6 +629,23 @@ for (const backend of testBackends()) {
         expect(inc.storage_invalid_kept).toBe(1);
         expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
       }
+
+      // 6) Subdirectory with spaces ("Notes Archive") does NOT inherit sibling "notes-archive/" rule.
+      {
+        const { sourceId, repo, scopeDir, home } = await makeClassicSource('mono-spaces', 'Notes Archive');
+        writeMd(scopeDir, 'people/alice-example.md', 'Alice Example');
+        writeMd(scopeDir, 'meetings/m1.md', 'Meeting 1');
+        commitAll(repo, 'seed spaced subdir');
+        await runClassicSync(home, { repoPath: scopeDir, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - notes-archive/meetings/\n');
+        git(repo, 'rm', '-q', 'Notes Archive/meetings/m1.md');
+        commitAll(repo, 'remove spaced subdir file under sibling slugified rule');
+
+        const inc = await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example']);
+      }
     }, 120_000);
 
     test('control: undeclared untracked folder still soft-deletes, and remote=true sync_brain op respects db_only', async () => {
@@ -672,6 +689,26 @@ for (const backend of testBackends()) {
       expect(fullOpRes.status).toBe('first_sync');
       expect(fullOpRes.deleted).toBe(0);
       expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+
+      // Partial/aborted exit after preflight also preserves storage_invalid_kept when preflight held invalid-config deletions.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked: [meetings/]\n  db_only: [meetings/]\n');
+      git(repo, 'rm', '-q', 'people/alice-example.md');
+      writeMd(repo, 'people/bob-example.md', 'Bob Example');
+      writeMd(repo, 'people/carol-example.md', 'Carol Example');
+      commitAll(repo, 'invalid yml + delete + adds');
+      const ac = new AbortController();
+      const partialRes = await withEnv({ GBRAIN_SYNC_CHECKPOINT_EVERY: '1' }, () =>
+        runClassicSync(home, {
+          repoPath: repo,
+          sourceId,
+          signal: ac.signal,
+          onProgress: p => { if (p.phase === 'import') ac.abort(); },
+        }),
+      );
+      expect(partialRes.status).toBe('partial');
+      expect(partialRes.storage_invalid_kept).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/m1');
+      expect(await liveSlugs(engine, sourceId)).toContain('people/alice-example');
     }, 90_000);
   });
 }

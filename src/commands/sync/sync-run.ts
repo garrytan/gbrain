@@ -295,10 +295,11 @@ export type PartialReason = 'timeout' | 'pull_timeout' | 'stall_timeout';
  */
 export async function partial(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'>,
+  plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'> & { readonly storageInvalidKeptCount?: number },
   reason: PartialReason,
 ): Promise<SyncResult> {
   const { lastCommit, pin, filtered } = plan;
+  const storageInvalidKept = (plan.storageInvalidKeptCount ?? 0) + run.sweptStorageInvalidKept + run.storageInvalidKeptPaths.size;
   run.deregisterCheckpointCleanup();
   if (!run.checkpointDead) {
     try { await flushCheckpoint(run); } catch { /* best effort — we're aborting */ }
@@ -316,19 +317,22 @@ export async function partial(
     serr(`${DB_ACCESS_MARKER_PREFIX} conn_dropped`);
     serr('The sync checkpoint pool died mid-run. Run: gbrain db-repair');
   }
-  return buildPartialResult({
-    fromCommit: lastCommit,
-    toCommit: pin,
-    filesImported: run.filesImported,
-    pagesAffected: [...run.pagesAffected],
-    chunksCreated: run.chunksCreated,
-    added: filtered.added.length,
-    modified: filtered.modified.length,
-    deleted: filtered.deleted.length + run.swept,
-    renamed: filtered.renamed.length,
-    reason: run.checkpointDead ? 'checkpoint_unavailable' : reason,
-    bankedFiles: run.bankedFiles,
-  });
+  return {
+    ...buildPartialResult({
+      fromCommit: lastCommit,
+      toCommit: pin,
+      filesImported: run.filesImported,
+      pagesAffected: [...run.pagesAffected],
+      chunksCreated: run.chunksCreated,
+      added: filtered.added.length,
+      modified: filtered.modified.length,
+      deleted: Math.max(0, filtered.deleted.length - run.dbOnlyKeptPaths.size) + run.swept,
+      renamed: filtered.renamed.length,
+      reason: run.checkpointDead ? 'checkpoint_unavailable' : reason,
+      bankedFiles: run.bankedFiles,
+    }),
+    ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+  };
 }
 
 /**
@@ -336,7 +340,7 @@ export async function partial(
  * can't persist, the pool is dead and nothing has drained — abort with zero
  * loss; the next run retries the whole range (content_hash short-circuits).
  */
-export async function abortUnpersistedPin(run: SyncRun, plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'>): Promise<SyncResult> {
+export async function abortUnpersistedPin(run: SyncRun, plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'> & { readonly storageInvalidKeptCount?: number }): Promise<SyncResult> {
   serr('[sync] checkpoint target write failed (pool unavailable) — aborting before import; nothing drained, next run retries.');
   run.checkpointDead = true;
   return await partial(run, plan, 'timeout'); // reason → checkpoint_unavailable

@@ -80,14 +80,14 @@ export async function sweepUnsyncableModified(
     // 'source-root'; git-root-relative otherwise).
     const slug = await resolveRemovedPathSlug(engine, modePath(path), opts.sourceId, serr);
     if (slug === undefined) continue;
-    if (!plan.company) {
-      const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug);
-      if (verdict === true) { dbOnlyKept.push(slug); continue; }
-      if (verdict === 'unknown') { storageInvalidKept.push(slug); continue; }
-    }
     try {
       const existing = await engine.getPage(slug, pageOpts);
       if (existing) {
+        if (!plan.company) {
+          const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug);
+          if (verdict === true) { dbOnlyKept.push(slug); continue; }
+          if (verdict === 'unknown') { storageInvalidKept.push(slug); continue; }
+        }
         // #3583 review: this loop sits ABOVE the dry-run return below, so
         // an unguarded delete made a preview under a narrower strategy
         // hard-delete previously-imported pages. A preview only reports.
