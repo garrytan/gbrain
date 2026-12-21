@@ -91,6 +91,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   };
   const owner = access?.remotePolicy?.ownerMember;
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
+  if (access?.owner && access.ownerReads === true) a.ownerRawFenceReads = ctx.takesHoldersAllowList === undefined ? 'all' : 'inline_only';
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(ctx.engine, a, operation, slug);

@@ -80,10 +80,11 @@ import { scanRemovedTakes } from '../src/core/repair/accepted-takes.ts';
 import { takeSupersessionRepair } from '../src/core/repair/take-supersession.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { mergeSplitFacts } from '../src/core/repair/split-facts.ts';
-import { findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
+import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { emptyFenceBlock } from '../src/core/generations/fence.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -1194,6 +1195,57 @@ for (const backend of testBackends()) {
       expect(ownerProseEdit.compiled_truth).toContain(`> Keep facts note ${CANARY}`);
       expect(ownerProseEdit.compiled_truth).toContain('Owner prose update.');
 
+      // Owner sending a lossy incoming fence that omits a stored private row must still refuse.
+      const ownerLossyDropPrivate = {
+        compiled_truth: `# Mixed Lossy Facts Clean Takes\n\n${factsFence(`> Keep facts note ${CANARY}`, FH10, FS10, '| 1 | World mixed fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}`,
+        timeline: '',
+      };
+      await expect(mergeHiddenFactRows(engine, mixedSlug, ownerLossyDropPrivate, mixedSnap1.page, false, true)).rejects.toMatchObject({
+        canonicalCode: 'invalid_fence',
+      });
+
+      // Remote non-owner revert_version to a version before private facts were added must still preserve current private facts.
+      const revSlug = 'companies/revert-preserves-private-example';
+      const revV1 = pageDoc(
+        'Revert Preserves Private',
+        factsFence(FH10, FS10, '| 1 | Initial world fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: revSlug, content: revV1, request_id: randomUUID() });
+      const revV1Snap = (await engine.readPageSnapshot(revSlug, { sourceId: 'default' }))!;
+      const revV2 = pageDoc(
+        'Revert Preserves Private',
+        factsFence(
+          FH10,
+          FS10,
+          '| 1 | Updated world fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Post-v1 private fact | fact | 1.0 | private | high | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: revSlug, content: revV2, expected_revision: revV1Snap.revision, request_id: randomUUID() });
+      const [v1Row] = await engine.executeRaw<{ id: number | string }>(
+        `SELECT pv.id FROM page_versions pv JOIN pages p ON p.id = pv.page_id WHERE p.source_id = 'default' AND p.slug = $1 ORDER BY pv.id ASC LIMIT 1`,
+        [revSlug],
+      );
+      expect(v1Row?.id).toBeDefined();
+      const revV2Snap = (await engine.readPageSnapshot(revSlug, { sourceId: 'default' }))!;
+      await operationsByName.revert_version!.handler(remoteCtx, {
+        slug: revSlug,
+        version_id: Number(v1Row!.id),
+        expected_revision: revV2Snap.revision,
+        request_id: randomUUID(),
+      });
+      const afterRevert = (await engine.readPageSnapshot(revSlug, { sourceId: 'default' }))!;
+      expect(afterRevert.page.compiled_truth).toContain('Post-v1 private fact');
+
+      // Owner-bound local_stdio (owner: true, ownerReads: false) get_page -> put_page must refuse target_fence_malformed instead of dropping lossy notes.
+      await expect(withCallerAccess({ owner: true }, () => operationsByName.put_page!.handler(remoteCtx, {
+        slug: mixedSlug,
+        content: pageDoc('Mixed Lossy Facts Clean Takes', factsFence(FH10, FS10, '| 1 | World mixed fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')),
+        expected_revision: mixedAfterEdit.revision,
+        request_id: randomUUID(),
+      }))).rejects.toThrow();
+      expect((await engine.readPageSnapshot(mixedSlug, { sourceId: 'default' }))!.page.compiled_truth).toContain(`> Keep facts note ${CANARY}`);
+
       const deletedExisting = { ...mixedSnap1.page, deleted_at: new Date() };
       const recreateParsed = { compiled_truth: ownerCleanBody, timeline: "" };
       await mergeHiddenFactRows(engine, mixedSlug, recreateParsed, deletedExisting, true, false);
@@ -1217,6 +1269,38 @@ for (const backend of testBackends()) {
       expect(dupGroup).toBeDefined();
       expect(dupGroup!.retire).toEqual([]);
       expect(dupGroup!.fence_unreadable.length).toBe(1);
+
+      // duplicateFactsRepair.apply returns outcome 'fence_unreadable' cleanly when a page's facts fence becomes lossy after preview.
+      const dupApplySlug = 'companies/dup-apply-lossy-example';
+      const dupCleanDoc = pageDoc(
+        'Dup Apply Lossy',
+        factsFence(
+          FH10,
+          FS10,
+          '| 1 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: dupApplySlug, content: dupCleanDoc, request_id: randomUUID() });
+      const dupScope = await resolveRepairScope(engine, 'default');
+      const dupPlan = await duplicateFactsRepair.plan(engine, dupScope, null, { apply: false });
+      const dupItem = dupPlan.items.find((it) => it.slug === dupApplySlug);
+      expect(dupItem).toBeDefined();
+      const dupCleanSnap = (await engine.readPageSnapshot(dupApplySlug, { sourceId: 'default' }))!;
+      const dupNowLossyDoc = pageDoc(
+        'Dup Apply Lossy',
+        factsFence(
+          `> Became lossy ${CANARY}`,
+          FH10,
+          FS10,
+          '| 1 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: dupApplySlug, content: dupNowLossyDoc, expected_revision: dupCleanSnap.revision, request_id: randomUUID() });
+      const dupOutcome = await duplicateFactsRepair.apply({ engine, config: ctx.config, remote: false, apply: true, logger: { log() {}, warn() {}, error() {} } } as never, dupItem!);
+      expect(dupOutcome).toMatchObject({ outcome: 'fence_unreadable', applied: false });
+      expect((await engine.readPageSnapshot(dupApplySlug, { sourceId: 'default' }))!.page.compiled_truth).toContain(`> Became lossy ${CANARY}`);
     }, { databaseUrl }), 180_000);
   });
 }

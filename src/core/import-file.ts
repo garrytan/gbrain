@@ -306,7 +306,7 @@ export async function importFromContent(
     restoreHeldRows?: boolean;
     /** With `remote`: true when the caller is the brain owner who already reads all private/held rows and raw facts fences. */
     ownerRemoteWriter?: boolean;
-    /** With `remote`: true for server-constructed mutations (takes_*, edit_page, restore_page, revert_version, etc.) that carry the stored facts fence verbatim. */
+    /** With `remote`: true for server-constructed mutations (takes_*, edit_page, append_page, restore_page, tags/links) that carry the stored facts fence verbatim. */
     preserveStoredFactsVerbatim?: boolean;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;

@@ -18,7 +18,7 @@ import {
   type FactsFenceColumn,
 } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { fenceRewriteWarnings, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { escapeFenceCell, fenceRewriteWarnings, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import {
   TAKES_FENCE_BEGIN,
   TAKES_FENCE_END,
@@ -97,7 +97,7 @@ function replaceTakesBlockRowsWithReservations(blockText: string, dropRowNums: R
           const cr = line.endsWith('\r') ? '\r' : '';
           headerWidth = 7;
           widenedHeader = true;
-          kept.push(`| ${[...cells, 'source'].join(' | ')} |${cr}`);
+          kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'source'].join(' | ')} |${cr}`);
           continue;
         }
       }
