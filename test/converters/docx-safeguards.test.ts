@@ -213,6 +213,26 @@ describe('DOCX converter safeguards and wrapper extraction (#13073)', () => {
     expect(result.truncated).toBe(true);
     expect(result.truncatedReason).toBe('nesting_depth_limit');
 
+    // Deeply nested suppressed w:del inside mc:Choice (>16 customXml wrappers) must NOT fall back to a shallow mc:Fallback copy.
+    const deepSuppressedChoiceWithShallowFallback = buildSyntheticDocx({
+      bodyXml:
+        `<w:p><mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps">` +
+        '<w:customXml>'.repeat(18) +
+        '<w:del w:id="99"><w:r><w:delText>Deeply hidden deletion</w:delText></w:r></w:del>' +
+        '</w:customXml>'.repeat(18) +
+        `</mc:Choice><mc:Fallback>${run('Pre-deletion fallback copy must stay blocked')}</mc:Fallback></mc:AlternateContent></w:p>` +
+        `<w:p>${run('Sibling after deep choice survives')}</w:p>`,
+    });
+    const deepFallbackRes = await defaultDocumentConverterRegistry.convert(
+      deepSuppressedChoiceWithShallowFallback,
+      { filename: 'deep-suppressed-choice.docx' },
+    );
+    expect(deepFallbackRes.markdown).toContain('Sibling after deep choice survives');
+    expect(deepFallbackRes.markdown).not.toContain('Pre-deletion fallback copy must stay blocked');
+    expect(deepFallbackRes.markdown).not.toContain('Deeply hidden deletion');
+    expect(deepFallbackRes.truncated).toBe(true);
+    expect(deepFallbackRes.truncatedReason).toBe('nesting_depth_limit');
+
     // XML nesting deeper than maxXmlDepth (64) remains terminally rejected by parseXmlSafe.
     const tooDeepXml = buildSyntheticDocx({
       bodyXml: '<w:moveTo w:id="1">'.repeat(70) + `<w:p>${run('Too deep XML')}</w:p>` + '</w:moveTo>'.repeat(70),

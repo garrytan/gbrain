@@ -114,7 +114,7 @@ const TEXTBOX_SCAN_SKIP: ReadonlySet<string> = new Set([
 ]);
 
 type BranchMode = 'block' | 'inline' | 'run' | 'textbox';
-type BranchProbe = 'content' | 'suppressed' | 'empty';
+type BranchProbe = 'content' | 'suppressed' | 'indeterminate' | 'empty';
 
 interface DocxTraversalState {
   readonly branchCache: Map<XmlElement, { branch: XmlElement | null; suppressed: boolean }>;
@@ -235,7 +235,10 @@ function probeBranchContent(
 ): BranchProbe {
   currentConversionBudget()?.check();
   if (depth > MAX_DOCX_TRAVERSAL_DEPTH || blockDepth > MAX_DOCX_TRAVERSAL_DEPTH) {
-    if (node.children.some(isXmlElement)) state.depthLimitHit = true;
+    if (node.children.some((c) => isXmlElement(c) || c.trim().length > 0)) {
+      state.depthLimitHit = true;
+      return 'indeterminate';
+    }
     return 'empty';
   }
   const cache = state.probeCache[mode];
@@ -248,7 +251,9 @@ function probeBranchContent(
       outcome = 'content';
       return true;
     }
-    if (sub === 'suppressed') outcome = 'suppressed';
+    if (sub === 'suppressed' || sub === 'indeterminate') {
+      outcome = sub === 'suppressed' ? 'suppressed' : outcome === 'suppressed' ? 'suppressed' : 'indeterminate';
+    }
     return false;
   };
 
@@ -341,13 +346,14 @@ function resolveAlternateContent(
   const cached = state.branchCache.get(altEl);
   if (cached !== undefined) return cached;
   if (depth > MAX_DOCX_TRAVERSAL_DEPTH || blockDepth > MAX_DOCX_TRAVERSAL_DEPTH) {
-    if (altEl.children.some(isXmlElement)) state.depthLimitHit = true;
-    const empty = { branch: null, suppressed: false };
-    state.branchCache.set(altEl, empty);
-    return empty;
+    const hasElements = altEl.children.some(isXmlElement);
+    if (hasElements) state.depthLimitHit = true;
+    const bounded = { branch: null, suppressed: hasElements };
+    state.branchCache.set(altEl, bounded);
+    return bounded;
   }
 
-  let sawSuppressedChoice = false;
+  let blockFallback = false;
   let fallback: XmlElement | null = null;
 
   for (const child of altEl.children) {
@@ -360,15 +366,15 @@ function resolveAlternateContent(
         state.branchCache.set(altEl, picked);
         return picked;
       }
-      if (probed === 'suppressed') {
-        sawSuppressedChoice = true;
+      if (probed === 'suppressed' || probed === 'indeterminate') {
+        blockFallback = true;
       }
     } else if (child.localName === 'Fallback' && fallback === null) {
       fallback = child;
     }
   }
 
-  if (sawSuppressedChoice) {
+  if (blockFallback) {
     const suppressed = { branch: null, suppressed: true };
     state.branchCache.set(altEl, suppressed);
     return suppressed;
@@ -379,7 +385,7 @@ function resolveAlternateContent(
     const picked =
       probed === 'content'
         ? { branch: fallback, suppressed: false }
-        : { branch: null, suppressed: probed === 'suppressed' };
+        : { branch: null, suppressed: probed === 'suppressed' || probed === 'indeterminate' };
     state.branchCache.set(altEl, picked);
     return picked;
   }
