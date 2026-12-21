@@ -1176,15 +1176,15 @@ fn checkpoint_flush_persists_purged_slots_and_bounded_lz4_rejects_bomb() {
     let dir = unique_tmp_dir("checkpoint-purge-and-lz4-bound");
     let store = DemandMetaStore::open_or_empty(&dir).unwrap();
     let sim = gbrain_wal::fs::SimDiskFs::new();
-    let secret = "purge-checkpoint-secret-payload";
+    let body_payload = "purge-checkpoint-body-text";
     store.apply_wal_op(&WalOp::PutPage {
         page_id: 1,
         dense_slot: 0,
         source_id: "default".into(),
-        slug: "secret-slug".into(),
-        title: "Secret".into(),
+        slug: "purged-slug".into(),
+        title: "Purged".into(),
         page_type: "note".into(),
-        body: secret.into(),
+        body: body_payload.into(),
         acl_ref: 0,
         is_public_world: false,
         member_owner_id: None,
@@ -1227,7 +1227,7 @@ fn checkpoint_flush_persists_purged_slots_and_bounded_lz4_rejects_bomb() {
 
     let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
     assert!(reopened.get_page_by_slot(0, &empty_snap()).unwrap().is_none());
-    assert!(reopened.lookup_slug("secret-slug").unwrap().is_none());
+    assert!(reopened.lookup_slug("purged-slug").unwrap().is_none());
     assert!(reopened.get_page_by_slot(1, &empty_snap()).unwrap().is_some());
 
     // Verify bounded LZ4 decompression rejects an oversized 2 GiB uncompressed size header.
