@@ -123,7 +123,7 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
-  await moveHeldRenames(engine, holds, holdRoot);
+  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);

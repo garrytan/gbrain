@@ -415,9 +415,16 @@ async function currentPage(engine: BrainEngine, sourceId: string, where: { id: n
  * as `rename_held` instead of overwriting those changes.
  */
 export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHolds | null,
-  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack }): Promise<boolean> {
-  if (!holds?.active || !existsSync(input.filePath)) return false;
+  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack; classicDest?: ClassicFileHold | null; isPathSafe?: boolean }): Promise<boolean> {
+  if (!holds?.active) return false;
   const pending = pendingRename(holds, input.from, input.to);
+  if (input.classicDest) {
+    const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
+    const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+    await recordLegacyHold(engine, holds, { path: input.to, refusal: input.classicDest, upstreamVersion: null, renameFrom });
+    return true;
+  }
+  if (input.isPathSafe === false || !existsSync(input.filePath)) return false;
   const screen = screenLegacyFile(input.filePath, input.to, input.activePack);
   if (screen.refusal) {
     const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
@@ -443,12 +450,13 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  * (same id) before the walk imports it. One whose old page changed since is
  * held as `rename_held` (the walk skips it), never imported as a second page.
  */
-export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string): Promise<void> {
+export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
   if (!holds?.active) return;
   for (const record of holds.existing.values()) {
     const origin = record.meta.rename_from;
     const filePath = fileUnderRoot(root, record.path);
     if (!origin || !filePath) continue;
+    if (classifyClassicFile(root, record.path, gitRoot)) continue;
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;
     const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });

@@ -312,6 +312,7 @@ export async function loadPreservedLinkTargets(
       isDir: true,
     }]);
   }
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- resolveRoot is the configured sync/extract root directory (opts.rowRoot ?? dir), normalized to an absolute path so resolveSourceLocalFilePath and relativeEscapesRoot enforce containment under it
   const absResolveRoot = resolve(resolveRoot);
   const gitScope = sourceGitScope(absResolveRoot);
   const preserved = new Map<string, string>();

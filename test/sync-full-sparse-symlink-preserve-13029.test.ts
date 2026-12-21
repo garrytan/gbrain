@@ -101,11 +101,12 @@ async function registerSource(engine: BrainEngine, localPath: string, config: Re
   return id;
 }
 
-async function livePages(engine: BrainEngine, sourceId: string): Promise<Array<{ slug: string; source_path: string | null; compiled_truth: string }>> {
-  return engine.executeRaw<{ slug: string; source_path: string | null; compiled_truth: string }>(
-    'SELECT slug, source_path, compiled_truth FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug',
+async function livePages(engine: BrainEngine, sourceId: string): Promise<Array<{ id: number; slug: string; source_path: string | null; compiled_truth: string }>> {
+  const rows = await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; compiled_truth: string }>(
+    'SELECT id, slug, source_path, compiled_truth FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug',
     [sourceId],
   );
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
 
 async function holdsOf(engine: BrainEngine, sourceId: string): Promise<GitHoldRecord[]> {
@@ -554,4 +555,122 @@ describe('#13029: full sync preserves sparse skip-worktree and symlinked pages a
     expect(skipSet!.has('archive/café/résumé.md')).toBe(true);
     expect(skipSet!.has('notes/keep.md')).toBe(false);
   });
+
+  test('chained rename of a held rename onto sparse skip-worktree preserves rename_from and rename_source_changed guard across incremental and full sync', eachEngine(async (engine) => {
+    const repo = mkdtempSync(join(home, 'chained-sparse-rename-'));
+    initRepo(repo);
+    const body = Array.from({ length: 30 }, (_, i) => `Line ${i} of a synthetic note that keeps git rename detection exact.`).join('\n');
+    const writeWithSlug = (rel: string, title: string, explicitSlug?: string) => {
+      const full = join(repo, rel);
+      mkdirSync(join(full, '..'), { recursive: true });
+      const slugLine = explicitSlug ? `slug: ${explicitSlug}\n` : '';
+      writeFileSync(full, `---\ntype: note\ntitle: ${title}\n${slugLine}---\n\n${body}\n`);
+    };
+    writeWithSlug('notes/a.md', 'Alpha', 'notes/a');
+    writeWithSlug('notes/x.md', 'Xray', 'notes/x');
+    writeWithSlug('notes/s.md', 'Sym Origin', 'notes/s');
+    commitAll(repo, 'seed chained rename origins');
+
+    const sid = await registerSource(engine, repo);
+    await syncSource(engine, sid, repo);
+    const pages0 = new Map((await livePages(engine, sid)).map(p => [p.slug, p]));
+    const aOrig = pages0.get('notes/a')!;
+    const xOrig = pages0.get('notes/x')!;
+    const sOrig = pages0.get('notes/s')!;
+    expect(aOrig && xOrig && sOrig).toBeTruthy();
+
+    // First rename onto stale explicit slug: holds b, y, and sym-pending with meta.rename_from.
+    git(repo, 'mv', 'notes/a.md', 'notes/b.md');
+    git(repo, 'mv', 'notes/x.md', 'notes/y.md');
+    mkdirSync(join(repo, 'sym-holder'), { recursive: true });
+    git(repo, 'mv', 'notes/s.md', 'sym-holder/s-moved.md');
+    commitAll(repo, 'first rename onto stale explicit slug');
+    await syncSource(engine, sid, repo);
+    const h1 = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(Object.keys(h1).sort()).toEqual(['notes/b.md', 'notes/y.md', 'sym-holder/s-moved.md']);
+    expect(h1['notes/b.md']!.meta.rename_from?.pageId).toBe(aOrig.id);
+    expect(h1['notes/y.md']!.meta.rename_from?.pageId).toBe(xOrig.id);
+    const xOriginalRevision = h1['notes/y.md']!.meta.rename_from?.revision;
+    expect(typeof xOriginalRevision).toBe('string');
+
+    // Edit notes/x in the DB so its knowledge_revision advances past the recorded rename.
+    await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1 WHERE id = $2`, [randomUUID(), xOrig.id]);
+
+    // Chain-rename b -> archive/c and y -> archive/z, then hide archive/ via sparse-checkout.
+    mkdirSync(join(repo, 'archive'), { recursive: true });
+    git(repo, 'mv', 'notes/b.md', 'archive/c.md');
+    git(repo, 'mv', 'notes/y.md', 'archive/z.md');
+    commitAll(repo, 'chain-rename held files into archive');
+    git(repo, 'sparse-checkout', 'init', '--cone');
+    git(repo, 'sparse-checkout', 'set', 'notes', 'sym-holder');
+
+    // Also turn sym-holder/ into a symlinked ancestor directory pointing to an in-repo directory
+    // containing a valid regular markdown file, so moveHeldRenames on sync --full must NOT follow it.
+    writeWithSlug('notes/real-sym-target.md', 'Real Target');
+    mkdirSync(join(repo, 'notes/real-dir'), { recursive: true });
+    writeWithSlug('notes/real-dir/s-moved.md', 'S Moved Clean');
+    rmSync(join(repo, 'sym-holder'), { recursive: true, force: true });
+    symlinkSync('notes/real-dir', join(repo, 'sym-holder'));
+
+    // Incremental sync must hold archive/c.md and archive/z.md with rename_from intact
+    // and must NOT move notes/a or notes/x.
+    const chainRes = await syncSource(engine, sid, repo);
+    expect(chainRes.status).toBe('synced');
+    const pagesAfterChain = new Map((await livePages(engine, sid)).map(p => [p.slug, p]));
+    expect(pagesAfterChain.get('notes/a')).toMatchObject({ id: aOrig.id, source_path: 'notes/a.md' });
+    expect(pagesAfterChain.get('notes/x')).toMatchObject({ id: xOrig.id, source_path: 'notes/x.md' });
+    expect(pagesAfterChain.get('notes/s')).toMatchObject({ id: sOrig.id, source_path: 'notes/s.md' });
+    expect(pagesAfterChain.has('archive/c')).toBe(false);
+    expect(pagesAfterChain.has('archive/z')).toBe(false);
+    expect(pagesAfterChain.has('sym-holder/s-moved')).toBe(false);
+
+    const h2 = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(Object.keys(h2).sort()).toEqual(['archive/c.md', 'archive/z.md', 'sym-holder/s-moved.md']);
+    expect(h2['archive/c.md']).toMatchObject({
+      code: 'absent_from_worktree',
+      page_id: aOrig.id,
+      meta: { reason: 'skip_worktree', rename_from: { sourcePath: 'notes/a.md', slug: 'notes/a', pageId: aOrig.id } },
+    });
+    expect(h2['archive/z.md']).toMatchObject({
+      code: 'absent_from_worktree',
+      page_id: xOrig.id,
+      meta: { reason: 'skip_worktree', rename_from: { sourcePath: 'notes/x.md', slug: 'notes/x', pageId: xOrig.id, revision: xOriginalRevision } },
+    });
+
+    // Full sync while archive/ is still sparse and sym-holder/ is a symlinked ancestor:
+    // none of the origin pages move or delete, and every hold retains rename_from.
+    const fullWhileHeld = await syncSource(engine, sid, repo, { full: true });
+    expect(fullWhileHeld.status).toBe('first_sync');
+    const pagesAfterFull = new Map((await livePages(engine, sid)).map(p => [p.slug, p]));
+    expect(pagesAfterFull.get('notes/a')).toMatchObject({ id: aOrig.id, source_path: 'notes/a.md' });
+    expect(pagesAfterFull.get('notes/x')).toMatchObject({ id: xOrig.id, source_path: 'notes/x.md' });
+    expect(pagesAfterFull.get('notes/s')).toMatchObject({ id: sOrig.id, source_path: 'notes/s.md' });
+    expect(pagesAfterFull.has('archive/c')).toBe(false);
+    expect(pagesAfterFull.has('archive/z')).toBe(false);
+    expect(pagesAfterFull.has('sym-holder/s-moved')).toBe(false);
+
+    // Widen sparse checkout and fix frontmatter on archive/c.md and archive/z.md:
+    // - notes/a (unchanged) moves to archive/c keeping original id === aOrig.id.
+    // - notes/x (edited in DB) stays untouched at notes/x, and archive/z.md holds as rename_held/rename_source_changed.
+    git(repo, 'sparse-checkout', 'disable');
+    writeWithSlug('archive/c.md', 'C Fixed');
+    writeWithSlug('archive/z.md', 'Z Fixed');
+    commitAll(repo, 'fix archive/c and archive/z frontmatter');
+
+    const finalRes = await syncSource(engine, sid, repo);
+    expect(finalRes.status).toBe('synced');
+    const pagesFinal = new Map((await livePages(engine, sid)).map(p => [p.slug, p]));
+    expect(pagesFinal.get('archive/c')).toMatchObject({ id: aOrig.id, source_path: 'archive/c.md' });
+    expect(pagesFinal.has('notes/a')).toBe(false);
+    expect(pagesFinal.get('notes/x')).toMatchObject({ id: xOrig.id, source_path: 'notes/x.md' });
+    expect(pagesFinal.has('archive/z')).toBe(false);
+
+    const hFinal = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(hFinal['archive/c.md']).toBeUndefined();
+    expect(hFinal['archive/z.md']).toMatchObject({
+      code: 'rename_held',
+      page_id: xOrig.id,
+      meta: { reason: 'rename_source_changed', rename_from: { sourcePath: 'notes/x.md', slug: 'notes/x', pageId: xOrig.id, revision: xOriginalRevision } },
+    });
+  }), 180_000);
 });
