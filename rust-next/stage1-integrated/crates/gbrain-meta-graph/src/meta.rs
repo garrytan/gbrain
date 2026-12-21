@@ -154,12 +154,28 @@ struct OverlayPage {
     _page_type_name: String,
 }
 
+/// Persisted authoritative chunk tuple: `(chunk_id, section_id, emb_state, text)`.
+pub type AuthoritativeChunkRecord = (u64, u16, u8, String);
+
+/// Canonical `(source_id, slug)` lookup key preserving backward compatibility for `"default"`.
+pub fn scoped_slug_key(source_id: &str, slug: &str) -> String {
+    if source_id.is_empty() || source_id == "default" {
+        slug.to_string()
+    } else {
+        format!("{source_id}\x1f{slug}")
+    }
+}
+
 struct MetaOverlay {
     pages_by_slot: HashMap<u32, OverlayPage>,
     slot_by_slug: HashMap<String, u32>,
     origin_index: HashMap<String, (u32, bool)>,
     deleted_disk_slots: HashMap<u32, i64>,
     policy_disk_updates: HashMap<u32, (u32, bool)>,
+    authoritative_chunks: HashMap<u32, Vec<AuthoritativeChunkRecord>>,
+    chunks_dirty: bool,
+    chunks_gen: u64,
+    chunks_persisted_gen: u64,
     slug_deltas_dirty: bool,
     slug_deltas_gen: u64,
     slug_deltas_persisted_gen: u64,
@@ -234,6 +250,7 @@ impl DemandMetaStore {
                 }
 
         let slot_by_slug = Self::load_slug_deltas(&root.join("slug_deltas.bin"))?;
+        let authoritative_chunks = Self::load_authoritative_chunks(&root)?;
 
         Ok(Self {
             root,
@@ -249,6 +266,10 @@ impl DemandMetaStore {
                 origin_index: HashMap::new(),
                 deleted_disk_slots: HashMap::new(),
                 policy_disk_updates: HashMap::new(),
+                authoritative_chunks,
+                chunks_dirty: false,
+                chunks_gen: 0,
+                chunks_persisted_gen: 0,
                 slug_deltas_dirty: false,
                 slug_deltas_gen: 0,
                 slug_deltas_persisted_gen: 0,
@@ -468,9 +489,20 @@ impl DemandMetaStore {
                 ov.next_slot = ov.next_slot.max(*dense_slot + 1);
                 ov.deleted_disk_slots.remove(dense_slot);
                 ov.policy_disk_updates.remove(dense_slot);
-                ov.slot_by_slug.insert(slug.clone(), *dense_slot);
+                ov.slot_by_slug.retain(|_, v| *v != *dense_slot);
+                ov.slot_by_slug
+                    .insert(scoped_slug_key(source_id, slug), *dense_slot);
                 ov.slug_deltas_gen += 1;
                 ov.slug_deltas_dirty = true;
+                ov.authoritative_chunks.insert(
+                    *dense_slot,
+                    chunks
+                        .iter()
+                        .map(|c| (c.chunk_id, c.section_id, c.emb_state, c.text.clone()))
+                        .collect(),
+                );
+                ov.chunks_gen += 1;
+                ov.chunks_dirty = true;
                 let wseq = ov.next_write_seq;
                 ov.next_write_seq += 1;
                 ov.origin_index
@@ -504,6 +536,10 @@ impl DemandMetaStore {
                     ov.origin_index.insert(key, (*dense_slot, false));
                 }
                 ov.deleted_disk_slots.insert(*dense_slot, *deleted_at_us);
+                if ov.authoritative_chunks.remove(dense_slot).is_some() {
+                    ov.chunks_gen += 1;
+                    ov.chunks_dirty = true;
+                }
                 let prev_len = ov.slot_by_slug.len();
                 ov.slot_by_slug.retain(|_, v| *v != *dense_slot);
                 if ov.slot_by_slug.len() != prev_len {
@@ -514,12 +550,17 @@ impl DemandMetaStore {
             WalOp::PurgePage { dense_slot, .. } => {
                 let mut ov = self.overlay.write().unwrap();
                 if let Some(p) = ov.pages_by_slot.remove(dense_slot) {
+                    ov.slot_by_slug.remove(&scoped_slug_key(&p.source_name, &p.slug));
                     ov.slot_by_slug.remove(&p.slug);
                     ov.origin_index
                         .remove(&normalize_origin_path(&p.source_name, &p.slug));
                 }
                 ov.deleted_disk_slots.remove(dense_slot);
                 ov.policy_disk_updates.remove(dense_slot);
+                if ov.authoritative_chunks.remove(dense_slot).is_some() {
+                    ov.chunks_gen += 1;
+                    ov.chunks_dirty = true;
+                }
                 let prev_len = ov.slot_by_slug.len();
                 ov.slot_by_slug.retain(|_, v| *v != *dense_slot);
                 if ov.slot_by_slug.len() != prev_len {
@@ -634,10 +675,90 @@ impl DemandMetaStore {
         Ok(String::from_utf8_lossy(&s_b).into_owned())
     }
 
-    /// Resolves a slug to `dense_slot` via overlay or demand-paged `slug_hash.bin` probe.
+    pub fn load_authoritative_chunks(
+        root: &Path,
+    ) -> io::Result<HashMap<u32, Vec<AuthoritativeChunkRecord>>> {
+        let p = root.join("chunks_auth.json");
+        if !p.exists() {
+            return Ok(HashMap::new());
+        }
+        let raw = std::fs::read(&p)?;
+        serde_json::from_slice(&raw)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("corrupt chunks_auth.json: {e}")))
+    }
+
+    fn persist_authoritative_chunks(
+        &self,
+        chunks: &HashMap<u32, Vec<AuthoritativeChunkRecord>>,
+    ) -> io::Result<()> {
+        let bytes = serde_json::to_vec(chunks).map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_file_synced(&self.root, "chunks_auth.json", &bytes)
+    }
+
+    /// Resolves `(source_id, slug)` to `dense_slot` obeying the multi-source uniqueness invariant.
+    pub fn lookup_slug_in_source(&self, source_id: &str, slug: &str) -> io::Result<Option<u32>> {
+        let key = scoped_slug_key(source_id, slug);
+        {
+            let ov = self.overlay.read().unwrap();
+            if let Some(&slot) = ov.slot_by_slug.get(&key) {
+                return Ok(Some(slot));
+            }
+        }
+        let expected_src_id = self.lookup_source_id(source_id);
+        let is_default_src = source_id.is_empty() || source_id == "default";
+        let cap = *self.hash_table_cap.read().unwrap();
+        if cap == 0 {
+            return Ok(None);
+        }
+        let guard = self.slug_hash_file.read().unwrap();
+        let Some(hf) = guard.as_ref() else {
+            return Ok(None);
+        };
+        let target_h = fnv1a_64(slug.as_bytes());
+        let mask = cap - 1;
+        let mut idx = target_h & mask;
+        let mut slot_buf = [0_u8; 16];
+        for _ in 0..64 {
+            hf.read_exact_at(&mut slot_buf, idx * 16)?;
+            let h = u64::from_le_bytes(slot_buf[0..8].try_into().unwrap());
+            if h == 0 {
+                return Ok(None);
+            }
+            if h == target_h {
+                let dense_slot = u32::from_le_bytes(slot_buf[8..12].try_into().unwrap());
+                let slug_off = u32::from_le_bytes(slot_buf[12..16].try_into().unwrap());
+                if self.read_disk_slug(slug_off)? == slug
+                    && let Some(fm) = self.read_fixed_meta(dense_slot)?
+                    && (fm.flags & FLAG_PURGED) == 0
+                {
+                    let src_matches = match expected_src_id {
+                        Some(sid) => fm.source_id == sid,
+                        None => is_default_src && fm.source_id == 0,
+                    };
+                    if src_matches {
+                        return Ok(Some(dense_slot));
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+        Ok(None)
+    }
+
+    /// Resolves a slug to `dense_slot` via overlay or demand-paged `slug_hash.bin` probe
+    /// (checks default source first, then falls back to an exact suffix match across sources).
     pub fn lookup_slug(&self, slug: &str) -> io::Result<Option<u32>> {
-        if let Some(&slot) = self.overlay.read().unwrap().slot_by_slug.get(slug) {
+        if let Some(slot) = self.lookup_slug_in_source("default", slug)? {
             return Ok(Some(slot));
+        }
+        let suffix = format!("\x1f{slug}");
+        {
+            let ov = self.overlay.read().unwrap();
+            for (k, &slot) in &ov.slot_by_slug {
+                if k.ends_with(&suffix) {
+                    return Ok(Some(slot));
+                }
+            }
         }
         let cap = *self.hash_table_cap.read().unwrap();
         if cap == 0 {
@@ -929,18 +1050,122 @@ impl DemandMetaStore {
             )?;
             mf.sync_data()?;
         }
+
+        // 4. Rewrite bodies.bin, slug_pool.bin, and meta_fixed.bin atomically from ONLY surviving
+        //    non-purged slots so earlier checkpointed edits/extents of the purged slot can NEVER
+        //    linger on disk or leak into backups.
+        if meta_path.exists() {
+            let meta_raw = std::fs::read(&meta_path)?;
+            let n_slots = meta_raw.len() / FixedPageMeta::ENCODED_BYTES;
+            let old_slug_f = if slug_pool_path.exists() {
+                Some(File::open(&slug_pool_path)?)
+            } else {
+                None
+            };
+            let old_body_f = if bodies_path.exists() {
+                Some(File::open(&bodies_path)?)
+            } else {
+                None
+            };
+
+            let mut new_meta = vec![0_u8; n_slots * FixedPageMeta::ENCODED_BYTES];
+            let mut new_slugs: Vec<u8> = Vec::new();
+            let mut new_bodies: Vec<u8> = Vec::new();
+
+            for slot in 0..n_slots {
+                let off = slot * FixedPageMeta::ENCODED_BYTES;
+                let mut fm = FixedPageMeta::decode(
+                    meta_raw[off..off + FixedPageMeta::ENCODED_BYTES]
+                        .try_into()
+                        .unwrap(),
+                );
+                let is_empty_gap = fm.page_id == 0 && fm.body_len == 0 && fm.flags == 0;
+                if slot as u32 == dense_slot || (fm.flags & FLAG_PURGED) != 0 || is_empty_gap {
+                    if slot as u32 == dense_slot {
+                        fm.page_id = fm.page_id.max(u64::from(dense_slot) + 1);
+                        fm.flags = FLAG_PURGED | FLAG_DELETED;
+                        fm.body_offset = 0;
+                        fm.body_len = 0;
+                        fm.slug_offset = 0;
+                    }
+                    new_meta[off..off + FixedPageMeta::ENCODED_BYTES].copy_from_slice(&fm.encode());
+                    continue;
+                }
+
+                if let Some(ref sf) = old_slug_f {
+                    let mut len_b = [0_u8; 2];
+                    if sf.read_exact_at(&mut len_b, u64::from(fm.slug_offset)).is_ok() {
+                        let slen = u16::from_le_bytes(len_b) as usize;
+                        let mut sbuf = vec![0_u8; 2 + slen];
+                        if sf.read_exact_at(&mut sbuf, u64::from(fm.slug_offset)).is_ok() {
+                            fm.slug_offset = new_slugs.len() as u32;
+                            new_slugs.extend_from_slice(&sbuf);
+                        }
+                    }
+                }
+                if fm.body_len > 0
+                    && let Some(ref bf) = old_body_f
+                {
+                    let mut bbuf = vec![0_u8; fm.body_len as usize];
+                    if bf.read_exact_at(&mut bbuf, fm.body_offset).is_ok() {
+                        fm.body_offset = new_bodies.len() as u64;
+                        new_bodies.extend_from_slice(&bbuf);
+                    }
+                }
+                new_meta[off..off + FixedPageMeta::ENCODED_BYTES].copy_from_slice(&fm.encode());
+            }
+
+            if old_slug_f.is_some() {
+                write_atomic_file_synced(&self.root, "slug_pool.bin", &new_slugs)?;
+                *self.slug_pool_file.write().unwrap() = Some(Arc::new(File::open(&slug_pool_path)?));
+            }
+            if old_body_f.is_some() {
+                write_atomic_file_synced(&self.root, "bodies.bin", &new_bodies)?;
+                *self.bodies_file.write().unwrap() = Some(Arc::new(File::open(&bodies_path)?));
+            }
+            write_atomic_file_synced(&self.root, "meta_fixed.bin", &new_meta)?;
+            *self.meta_file.write().unwrap() = Some(Arc::new(File::open(&meta_path)?));
+
+            // Rebuild slug_hash.bin if present so slug_offsets match compacted slug_pool.bin
+            let slug_hash_path = self.root.join("slug_hash.bin");
+            if slug_hash_path.exists() {
+                let _ = Self::rebuild_slug_hash_and_scan_authoritative(&self.root, |_, _, _, _, _| {})?;
+                let hf = File::open(&slug_hash_path)?;
+                let cap = hf.metadata()?.len() / 16;
+                *self.slug_hash_file.write().unwrap() = Some(Arc::new(hf));
+                *self.hash_table_cap.write().unwrap() = cap;
+            }
+        }
+
+        // 5. Rewrite chunks_auth.json without purged slot so zero purged chunk text persists!
+        let chunks_snap = {
+            let mut ov = self.overlay.write().unwrap();
+            ov.authoritative_chunks.remove(&dense_slot);
+            if ov.authoritative_chunks.is_empty() && !self.root.join("chunks_auth.json").exists() {
+                None
+            } else {
+                Some((ov.chunks_gen, ov.authoritative_chunks.clone()))
+            }
+        };
+        if let Some((c_gen, cmap)) = chunks_snap {
+            self.persist_authoritative_chunks(&cmap)?;
+            let mut ov = self.overlay.write().unwrap();
+            ov.chunks_persisted_gen = ov.chunks_persisted_gen.max(c_gen);
+            ov.chunks_dirty = ov.chunks_gen != ov.chunks_persisted_gen;
+        }
         Ok(())
     }
 
     /// Flushes overlay pages, slug deltas, disk deletions, and disk policy updates atomically.
     pub fn checkpoint_flush(&self, _fs: &dyn DurableFs) -> io::Result<u64> {
-        let (ov_snapshot, del_snapshot, pol_snapshot, slug_snap_opt, dicts_snap_opt) = {
+        let (ov_snapshot, del_snapshot, pol_snapshot, slug_snap_opt, dicts_snap_opt, chunks_snap_opt) = {
             let ov = self.overlay.read().unwrap();
             if ov.pages_by_slot.is_empty()
                 && ov.deleted_disk_slots.is_empty()
                 && ov.policy_disk_updates.is_empty()
                 && !ov.slug_deltas_dirty
                 && !ov.dicts_dirty
+                && !ov.chunks_dirty
             {
                 return Ok(*self.disk_slot_count.read().unwrap() as u64);
             }
@@ -968,7 +1193,12 @@ impl DemandMetaStore {
             } else {
                 None
             };
-            (pages, dels, pols, slug_opt, dicts_opt)
+            let chunks_opt = if ov.chunks_dirty || ov.chunks_gen != ov.chunks_persisted_gen {
+                Some((ov.chunks_gen, ov.authoritative_chunks.clone()))
+            } else {
+                None
+            };
+            (pages, dels, pols, slug_opt, dicts_opt, chunks_opt)
         };
 
         // Append newly updated bodies & slugs and patch fixed_meta in-place (zero full-corpus rewrite!)
@@ -1073,6 +1303,9 @@ impl DemandMetaStore {
         if let Some((_, ref ss)) = slug_snap_opt {
             self.persist_slug_deltas(ss, true)?;
         }
+        if let Some((_, ref cmap)) = chunks_snap_opt {
+            self.persist_authoritative_chunks(cmap)?;
+        }
 
         let new_mf = Arc::new(File::open(&meta_path)?);
         let new_sp = Arc::new(File::open(&slug_pool_path)?);
@@ -1109,6 +1342,10 @@ impl DemandMetaStore {
             if let Some((d_gen, _, _)) = dicts_snap_opt {
                 ov.dicts_persisted_gen = ov.dicts_persisted_gen.max(d_gen);
                 ov.dicts_dirty = ov.dicts_gen != ov.dicts_persisted_gen;
+            }
+            if let Some((c_gen, _)) = chunks_snap_opt {
+                ov.chunks_persisted_gen = ov.chunks_persisted_gen.max(c_gen);
+                ov.chunks_dirty = ov.chunks_gen != ov.chunks_persisted_gen;
             }
         }
         Ok(u64::from(max_slot))

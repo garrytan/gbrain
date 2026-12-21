@@ -602,6 +602,7 @@ fn v355_cold_export_delta_cas_idempotency_and_zero_canary_purge() {
     assert_eq!(delta.fact_withdrawals.len(), 1);
     assert_eq!(delta.fact_purges.len(), 1);
     assert_eq!(delta.page_purges.len(), 1);
+    drop(cold_eng);
 
     // Encrypted backup/restore must preserve v355_state.json bit-for-bit!
     let key = BackupKey::generate_random().unwrap();

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const FORMAT_META_PATH: &str = "format.meta";
 const POISON_MARKER_PATH: &str = "poison.marker";
 const WAL_DIR: &str = "wal";
+const IDEMPOTENCY_RECEIPTS_PATH: &str = "wal/idempotency_receipts.json";
 
 pub fn now_us() -> i64 {
     SystemTime::now()
@@ -403,6 +404,35 @@ fn apply_op_to_tail_mask(mask: &mut WalTailMask, lsn: Lsn, op: &WalOp) {
 }
 
 impl WalEngine {
+    fn load_idempotency_receipts(
+        fs: &dyn DurableFs,
+    ) -> Result<HashMap<String, WriteRequestReceiptV2>, WalError> {
+        let p = Path::new(IDEMPOTENCY_RECEIPTS_PATH);
+        if !fs.exists(p) {
+            return Ok(HashMap::new());
+        }
+        let raw = fs.read_all(p)?;
+        let map: HashMap<String, WriteRequestReceiptV2> = serde_json::from_slice(&raw)
+            .map_err(|e| WalError::Io(format!("corrupt idempotency_receipts.json: {e}")))?;
+        Ok(map)
+    }
+
+    fn persist_idempotency_receipts(
+        fs: &dyn DurableFs,
+        map: &HashMap<String, WriteRequestReceiptV2>,
+    ) -> Result<(), WalError> {
+        let bytes = serde_json::to_vec(map)
+            .map_err(|e| WalError::Io(format!("serialize idempotency_receipts: {e}")))?;
+        let tmp = Path::new("wal/idempotency_receipts.json.tmp");
+        let target = Path::new(IDEMPOTENCY_RECEIPTS_PATH);
+        let _ = fs.remove_file(tmp);
+        fs.write_at(tmp, 0, &bytes)?;
+        fs.full_sync_file(tmp)?;
+        fs.atomic_rename(tmp, target)?;
+        fs.sync_dir(Path::new(WAL_DIR))?;
+        Ok(())
+    }
+
     pub fn open_or_create(
         fs: Arc<dyn DurableFs>,
         cfg: WalConfig,
@@ -422,6 +452,8 @@ impl WalEngine {
         let format_meta = if fs.exists(meta_path) {
             let raw = fs.read_all(meta_path)?;
             StoreFormatV2Meta::decode(&raw)?
+        } else if cfg.read_only {
+            return Err(WalError::Io("format.meta missing in read_only mode".into()));
         } else {
             let meta = StoreFormatV2Meta {
                 format_version: STORE_FORMAT_VERSION,
@@ -452,7 +484,8 @@ impl WalEngine {
         let mut caller_grant_epoch = 0_u64;
         let mut recovered_ops: Vec<(Lsn, WalOp)> = Vec::new();
         let mut segments: Vec<WalSegmentInfo> = Vec::new();
-        let mut idempotency: HashMap<String, WriteRequestReceiptV2> = HashMap::new();
+        let mut idempotency: HashMap<String, WriteRequestReceiptV2> =
+            Self::load_idempotency_receipts(fs.as_ref())?;
         let mut torn_tail_fenced = false;
         let mut active_segment_id = 0_u64;
         let mut active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
@@ -496,10 +529,12 @@ impl WalEngine {
                     Err(e) => {
                         if is_last_seg {
                             torn_tail_fenced = true;
-                            let zero_len = (data.len() - off).min(4096);
-                            let zeros = vec![0_u8; zero_len];
-                            let _ = fs.write_at(&rel, off as u64, &zeros);
-                            let _ = fs.full_sync_file(&rel);
+                            if !cfg.read_only {
+                                let zero_len = (data.len() - off).min(4096);
+                                let zeros = vec![0_u8; zero_len];
+                                let _ = fs.write_at(&rel, off as u64, &zeros);
+                                let _ = fs.full_sync_file(&rel);
+                            }
                             break;
                         } else {
                             return Err(WalError::Contract(e));
@@ -514,9 +549,11 @@ impl WalEngine {
                 if off + frame_len > data.len() {
                     if is_last_seg {
                         torn_tail_fenced = true;
-                        let zeros = vec![0_u8; (data.len() - off).min(4096)];
-                        let _ = fs.write_at(&rel, off as u64, &zeros);
-                        let _ = fs.full_sync_file(&rel);
+                        if !cfg.read_only {
+                            let zeros = vec![0_u8; (data.len() - off).min(4096)];
+                            let _ = fs.write_at(&rel, off as u64, &zeros);
+                            let _ = fs.full_sync_file(&rel);
+                        }
                         break;
                     }
                     return Err(WalError::Contract(ContractError::CorruptHeader(
@@ -533,9 +570,11 @@ impl WalEngine {
                 if crc32c(payload) != bh.payload_crc32c || commit_lsn != bh.last_lsn {
                     if is_last_seg {
                         torn_tail_fenced = true;
-                        let zeros = vec![0_u8; frame_len.min(data.len() - off)];
-                        let _ = fs.write_at(&rel, off as u64, &zeros);
-                        let _ = fs.full_sync_file(&rel);
+                        if !cfg.read_only {
+                            let zeros = vec![0_u8; frame_len.min(data.len() - off)];
+                            let _ = fs.write_at(&rel, off as u64, &zeros);
+                            let _ = fs.full_sync_file(&rel);
+                        }
                         break;
                     }
                     return Err(WalError::Contract(ContractError::CrcMismatch(
@@ -1368,8 +1407,16 @@ impl WalEngine {
             let rset: BTreeSet<u64> = reclaimed.iter().copied().collect();
             core.segments.retain(|s| !rset.contains(&s.segment_id));
         }
+        let idem_snapshot = if !core.idempotency.is_empty() && !self.cfg.read_only {
+            Some(core.idempotency.clone())
+        } else {
+            None
+        };
         self.publish_snapshot(&core);
         drop(core);
+        if let Some(idem) = idem_snapshot {
+            Self::persist_idempotency_receipts(self.fs.as_ref(), &idem)?;
+        }
         for seg_id in &reclaimed {
             let _ = self.fs.remove_file(&seg_rel_path(*seg_id));
         }
@@ -1453,9 +1500,12 @@ impl WalEngine {
             sealed: false,
         }];
 
+        if !core.idempotency.is_empty() {
+            Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)?;
+        }
         self.publish_snapshot(&core);
 
-        // Unlink old segments in ascending segment_id order AFTER new segment + marker are synced!
+        // Unlink old segments in ascending segment_id order AFTER new segment + marker + receipts are synced!
         let mut removed = 0;
         for sid in old_seg_ids {
             if sid != new_seg_id {

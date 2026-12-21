@@ -536,23 +536,76 @@ impl PackedCsrGraph {
         dst_slot: u32,
         snap: &ConsistentSnapshot,
     ) -> io::Result<bool> {
-        if src_slot == dst_slot {
-            return Ok(false);
-        }
-        let mut q = VecDeque::new();
-        let mut visited = HashSet::new();
-        q.push_back((dst_slot, 0_usize));
-        visited.insert(dst_slot);
-        while let Some((cur, depth)) = q.pop_front() {
-            if depth >= MAX_SUPERSESSION_HOPS || visited.len() >= MAX_VISITED_NODES {
-                break;
+        let single = [PackedEdgeDelta {
+            src_slot,
+            dst_slot,
+            kind: LinkKind::Supersedes,
+            op: EdgeDeltaOp::Add,
+        }];
+        self.check_supersedes_batch_acyclic(&single, snap)
+    }
+
+    /// Validates an entire batch of `PackedEdgeDelta` mutations atomically against the resulting
+    /// Supersedes graph (`(existing - batch_removed) U batch_added`). Exhaustive with cycle-safe
+    /// visited tracking and strictly fail-closed if `MAX_VISITED_NODES` is reached.
+    pub fn check_supersedes_batch_acyclic(
+        &self,
+        deltas: &[PackedEdgeDelta],
+        snap: &ConsistentSnapshot,
+    ) -> io::Result<bool> {
+        let mut batch_adds: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut batch_rems: HashSet<(u32, u32)> = HashSet::new();
+
+        for d in deltas {
+            if d.kind != LinkKind::Supersedes {
+                continue;
             }
-            for e in self.outlinks(cur, Some(LinkKind::Supersedes), snap)? {
-                if e.neighbor == src_slot {
-                    return Ok(false);
+            match d.op {
+                EdgeDeltaOp::Remove => {
+                    batch_rems.insert((d.src_slot, d.dst_slot));
+                    if let Some(v) = batch_adds.get_mut(&d.src_slot) {
+                        v.retain(|&dst| dst != d.dst_slot);
+                    }
                 }
-                if visited.insert(e.neighbor) {
-                    q.push_back((e.neighbor, depth + 1));
+                EdgeDeltaOp::Add => {
+                    if d.src_slot == d.dst_slot {
+                        return Ok(false);
+                    }
+                    let mut q = VecDeque::new();
+                    let mut visited = HashSet::new();
+                    q.push_back(d.dst_slot);
+                    visited.insert(d.dst_slot);
+                    while let Some(cur) = q.pop_front() {
+                        if visited.len() >= MAX_VISITED_NODES {
+                            return Ok(false);
+                        }
+                        for e in self.outlinks(cur, Some(LinkKind::Supersedes), snap)? {
+                            if batch_rems.contains(&(cur, e.neighbor)) {
+                                continue;
+                            }
+                            if e.neighbor == d.src_slot {
+                                return Ok(false);
+                            }
+                            if visited.insert(e.neighbor) {
+                                q.push_back(e.neighbor);
+                            }
+                        }
+                        if let Some(extra) = batch_adds.get(&cur) {
+                            for &next in extra {
+                                if next == d.src_slot {
+                                    return Ok(false);
+                                }
+                                if visited.insert(next) {
+                                    q.push_back(next);
+                                }
+                            }
+                        }
+                    }
+                    batch_rems.remove(&(d.src_slot, d.dst_slot));
+                    let entry = batch_adds.entry(d.src_slot).or_default();
+                    if !entry.contains(&d.dst_slot) {
+                        entry.push(d.dst_slot);
+                    }
                 }
             }
         }

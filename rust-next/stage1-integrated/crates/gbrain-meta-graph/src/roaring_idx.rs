@@ -378,6 +378,14 @@ impl DemandRoaringIndex {
         (d.added_public.clone(), d.removed_public.clone())
     }
 
+    pub fn public_pages(&self) -> io::Result<RoaringBitmap> {
+        let mut bm = (*self.load_disk_bitmap(KIND_PUBLIC_PAGES, 0)?).clone();
+        let d = self.deltas.read().unwrap();
+        bm |= &d.added_public;
+        bm -= &d.removed_public;
+        Ok(bm)
+    }
+
     pub fn live_pages(&self, snap: &ConsistentSnapshot) -> io::Result<RoaringBitmap> {
         let mut bm = (*self.load_disk_bitmap(KIND_LIVE_PAGES, 0)?).clone();
         let d = self.deltas.read().unwrap();
@@ -977,7 +985,11 @@ impl Policy5AclCache {
         let live = roaring.live_pages(snap)?;
         let mut allowed = RoaringBitmap::new();
         for &r in &allowed_refs {
-            allowed |= roaring.by_acl(r)?;
+            if r == 0 && policy_map.get(&0).is_none_or(|rule| rule.is_public_world) {
+                allowed |= roaring.by_acl(0)? & roaring.public_pages()?;
+            } else {
+                allowed |= roaring.by_acl(r)?;
+            }
         }
         for (&slot, ov) in &snap.wal_tail_mask.policy_overrides {
             let can_see = if let Some(rule) = policy_map.get(&ov.acl_ref) {

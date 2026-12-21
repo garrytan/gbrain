@@ -439,7 +439,7 @@ fn collect_store_files(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
             let p = entry.path();
             let ft = entry.file_type()?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.contains(".tmp") || name.ends_with(".sock") || name.contains(".restore-staging.") {
+            if name.contains(".tmp") || name.ends_with(".sock") || name == "store.lock" || name.contains(".restore-staging.") {
                 continue;
             }
             if ft.is_symlink() {
@@ -880,6 +880,7 @@ fn rebuild_derived_indexes_from_authoritative(
 ) -> io::Result<(usize, u64, usize)> {
     let policy_public = Policy5AclCache::load_policy_public_map(staging_dir)?;
     let embedded_cids = VectorEngine::load_embedded_chunk_ids(staging_dir)?;
+    let auth_chunks = DemandMetaStore::load_authoritative_chunks(staging_dir)?;
 
     let mut r_in = RoaringBuildInput::default();
     let mut bm_inputs: Vec<Bm25ChunkInput> = Vec::new();
@@ -931,38 +932,63 @@ fn rebuild_derived_indexes_from_authoritative(
                     },
                 );
 
-                let n_chunks = usize::from(fm.chunk_count).max(1);
-                let base_cid = if fm.first_chunk_id > 0 {
-                    u64::from(fm.first_chunk_id)
+                if let Some(exact_chunks) = auth_chunks.get(&slot)
+                    && !exact_chunks.is_empty()
+                {
+                    for &(cid, sec_id, stored_emb_state, ref chunk_text) in exact_chunks {
+                        let emb_state = if fm.is_quarantined() || stored_emb_state == EMB_QUARANTINED {
+                            EMB_QUARANTINED
+                        } else if embedded_cids.contains(&cid) {
+                            EMB_READY
+                        } else {
+                            stored_emb_state
+                        };
+                        let st_idx = (emb_state as usize).min(4);
+                        r_in.emb_states[st_idx].insert(cid as u32);
+                        bm_inputs.push(Bm25ChunkInput {
+                            chunk_id: cid,
+                            dense_slot: slot,
+                            section_id: sec_id,
+                            emb_state,
+                            is_public_at_build: eff_public,
+                            text: chunk_text.clone(),
+                            pre_tokens: None,
+                        });
+                    }
                 } else {
-                    u64::from(slot) + 1
-                };
-                let parts = split_body_into_chunks(&body, n_chunks);
-                for (ci, chunk_text) in parts.into_iter().enumerate() {
-                    let cid = base_cid + ci as u64;
-                    let emb_state = if fm.is_quarantined() {
-                        EMB_QUARANTINED
-                    } else if embedded_cids.contains(&cid) {
-                        EMB_READY
+                    let n_chunks = usize::from(fm.chunk_count).max(1);
+                    let base_cid = if fm.first_chunk_id > 0 {
+                        u64::from(fm.first_chunk_id)
                     } else {
-                        EMB_NULL
+                        u64::from(slot) + 1
                     };
-                    let st_idx = (emb_state as usize).min(4);
-                    r_in.emb_states[st_idx].insert(cid as u32);
-                    let indexed_text = if ci == 0 && !title.is_empty() && !chunk_text.contains(&title) {
-                        format!("{title} {chunk_text}")
-                    } else {
-                        chunk_text
-                    };
-                    bm_inputs.push(Bm25ChunkInput {
-                        chunk_id: cid,
-                        dense_slot: slot,
-                        section_id: ci as u16,
-                        emb_state,
-                        is_public_at_build: eff_public,
-                        text: indexed_text,
-                        pre_tokens: None,
-                    });
+                    let parts = split_body_into_chunks(&body, n_chunks);
+                    for (ci, chunk_text) in parts.into_iter().enumerate() {
+                        let cid = base_cid + ci as u64;
+                        let emb_state = if fm.is_quarantined() {
+                            EMB_QUARANTINED
+                        } else if embedded_cids.contains(&cid) {
+                            EMB_READY
+                        } else {
+                            EMB_NULL
+                        };
+                        let st_idx = (emb_state as usize).min(4);
+                        r_in.emb_states[st_idx].insert(cid as u32);
+                        let indexed_text = if ci == 0 && !title.is_empty() && !chunk_text.contains(&title) {
+                            format!("{title} {chunk_text}")
+                        } else {
+                            chunk_text
+                        };
+                        bm_inputs.push(Bm25ChunkInput {
+                            chunk_id: cid,
+                            dense_slot: slot,
+                            section_id: ci as u16,
+                            emb_state,
+                            is_public_at_build: eff_public,
+                            text: indexed_text,
+                            pre_tokens: None,
+                        });
+                    }
                 }
             },
         )?;

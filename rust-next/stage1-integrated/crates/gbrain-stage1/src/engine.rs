@@ -4,7 +4,7 @@ use gbrain_bm25::{
     Bm25ChunkInput, Bm25Hit, Bm25SearchOptions, Bm25SearchStats, CompactionMode, TieredBm25Engine,
 };
 use gbrain_contract::{
-    ConsistentSnapshot, DowngradeToV1Receipt, EdgeDeltaOp, LinkKind, Lsn, PackedEdgeDelta,
+    ConsistentSnapshot, DowngradeToV1Receipt, LinkKind, Lsn, PackedEdgeDelta,
     PredicateState, StructuredAssertionRecord, TwoAxisCompletenessHeader, WalChunkPayload, WalOp,
     WriteRequestReceiptV2,
 };
@@ -245,6 +245,12 @@ pub struct IntegratedEngine {
     purged_slots: RwLock<HashSet<u32>>,
     /// Serializes competing explicit & background compact_and_checkpoint() calls so shared .tmp files never race (H2).
     checkpoint_lock: Mutex<()>,
+    /// Exclusive OS filesystem lock (`store.lock`) retained for writable engine instances so
+    /// two independent processes never commit conflicting WAL frames to the same directory.
+    _owner_lock: Option<std::fs::File>,
+    /// Serializes WAL commit order with derived-view publication across concurrent writers so
+    /// derived views never apply an older LSN over a newer committed LSN.
+    write_apply_lock: Mutex<()>,
     /// Shared lock taken by normal writes & checkpoints; exclusive lock taken only by irreversible physical purge + WAL scrub.
     purge_lock: RwLock<()>,
     /// Tracks in-flight mutators between WAL commit and derived-view apply so checkpoints never advance past unapplied writes.
@@ -299,6 +305,26 @@ impl IntegratedEngine {
     /// any uncheckpointed WAL tail ops cleanly across all derived views!
     pub fn open_or_create(root: impl AsRef<Path>, cfg: EngineOpenConfig) -> Result<Arc<Self>, WalError> {
         let root = root.as_ref().to_path_buf();
+        let owner_lock = if !cfg.wal.read_only {
+            std::fs::create_dir_all(&root)?;
+            let lock_path = root.join("store.lock");
+            let lock_file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            rustix::fs::flock(&lock_file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .map_err(|e| {
+                    WalError::Io(format!(
+                        "store_lock_busy ({}): exclusive writer lock already held ({e})",
+                        root.display()
+                    ))
+                })?;
+            Some(lock_file)
+        } else {
+            None
+        };
         let fs = Arc::new(OsDurableFs::new(&root)?);
         let store_uuid = derive_uuid(&root);
         let (wal, recovered) = WalEngine::open_or_create(fs, cfg.wal.clone(), store_uuid)?;
@@ -461,6 +487,8 @@ impl IntegratedEngine {
             next_page_id: AtomicU64::new(max_page_id),
             next_chunk_id: AtomicU64::new(max_chunk_id),
             purged_slots: RwLock::new(HashSet::new()),
+            _owner_lock: owner_lock,
+            write_apply_lock: Mutex::new(()),
             checkpoint_lock: Mutex::new(()),
             purge_lock: RwLock::new(()),
             in_flight_writes: Mutex::new(HashMap::new()),
@@ -643,9 +671,13 @@ impl IntegratedEngine {
     pub fn put_page(&self, input: PutPageInput) -> Result<(u32, CommitReceipt), WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let dense_slot = match input.dense_slot {
             Some(s) => s,
-            None => match self.meta.lookup_slug(&input.slug)? {
+            None => match self
+                .meta
+                .lookup_slug_in_source(&input.source_id, &input.slug)?
+            {
                 Some(existing) => existing,
                 None => self.meta.allocate_slot(),
             },
@@ -654,16 +686,15 @@ impl IntegratedEngine {
             .page_id
             .unwrap_or_else(|| self.next_page_id.fetch_add(1, Ordering::Relaxed));
 
-        // Write-time supersedes DAG acyclicity check (`LinkKind::Supersedes = 4`)
+        // Write-time supersedes DAG acyclicity check across full edge batch (`LinkKind::Supersedes = 4`)
         let snap = self.snapshot();
-        for e in &input.edge_deltas {
-            if e.kind == LinkKind::Supersedes && e.op == EdgeDeltaOp::Add
-                && !self.csr.check_supersedes_acyclic(e.src_slot, e.dst_slot, &snap)? {
-                    return Err(WalError::InvalidOp(format!(
-                        "supersedes cycle rejected: {} -> {}",
-                        e.src_slot, e.dst_slot
-                    )));
-                }
+        if !self
+            .csr
+            .check_supersedes_batch_acyclic(&input.edge_deltas, &snap)?
+        {
+            return Err(WalError::InvalidOp(
+                "supersedes cycle rejected in put_page edge batch".into(),
+            ));
         }
 
         let payload_sha256 = input.request_id.as_ref().map(|_| {
@@ -772,8 +803,23 @@ impl IntegratedEngine {
         }
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let snap = self.snapshot();
         let ts_us = now_us();
+
+        // Validate combined Supersedes edge batch across ALL pages in this transaction!
+        let combined_edges: Vec<PackedEdgeDelta> = inputs
+            .iter()
+            .flat_map(|inp| inp.edge_deltas.iter().copied())
+            .collect();
+        if !self
+            .csr
+            .check_supersedes_batch_acyclic(&combined_edges, &snap)?
+        {
+            return Err(WalError::InvalidOp(
+                "supersedes cycle rejected in put_pages_batch".into(),
+            ));
+        }
 
         struct Prepared {
             dense_slot: u32,
@@ -784,30 +830,31 @@ impl IntegratedEngine {
 
         let mut prepared = Vec::with_capacity(inputs.len());
         let mut all_wal_ops: Vec<WalOp> = Vec::with_capacity(inputs.len() * 2);
+        let mut batch_slots: HashMap<(String, String), u32> = HashMap::new();
 
         for input in inputs {
             let dense_slot = match input.dense_slot {
                 Some(s) => s,
-                None => match self.meta.lookup_slug(&input.slug)? {
-                    Some(existing) => existing,
-                    None => self.meta.allocate_slot(),
-                },
+                None => {
+                    let key = (input.source_id.clone(), input.slug.clone());
+                    if let Some(&s) = batch_slots.get(&key) {
+                        s
+                    } else {
+                        let s = match self
+                            .meta
+                            .lookup_slug_in_source(&input.source_id, &input.slug)?
+                        {
+                            Some(existing) => existing,
+                            None => self.meta.allocate_slot(),
+                        };
+                        batch_slots.insert(key, s);
+                        s
+                    }
+                }
             };
             let page_id = input
                 .page_id
                 .unwrap_or_else(|| self.next_page_id.fetch_add(1, Ordering::Relaxed));
-
-            for e in &input.edge_deltas {
-                if e.kind == LinkKind::Supersedes
-                    && e.op == EdgeDeltaOp::Add
-                    && !self.csr.check_supersedes_acyclic(e.src_slot, e.dst_slot, &snap)?
-                {
-                    return Err(WalError::InvalidOp(format!(
-                        "supersedes cycle rejected: {} -> {}",
-                        e.src_slot, e.dst_slot
-                    )));
-                }
-            }
 
             let mut wal_chunks = Vec::with_capacity(input.chunks.len());
             let mut vec_ops = Vec::new();
@@ -906,6 +953,7 @@ impl IntegratedEngine {
     pub fn delete_page(&self, dense_slot: u32, request_id: Option<String>) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let op = WalOp::DeletePage {
             dense_slot,
             page_id: u64::from(dense_slot) + 1,
@@ -970,6 +1018,7 @@ impl IntegratedEngine {
     ) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let policy_json = serde_json::to_string(&rule).unwrap_or_default();
         let mut op = WalOp::UpdatePolicy {
             acl_ref,
@@ -1007,6 +1056,7 @@ impl IntegratedEngine {
     ) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let mut op = WalOp::GrantPrincipal {
             principal_id: principal_id.to_string(),
             acl_ref,
@@ -1032,6 +1082,7 @@ impl IntegratedEngine {
     ) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let mut op = WalOp::RevokeGrant {
             principal_id: principal_id.to_string(),
             revoked_rule_id,
@@ -1061,6 +1112,7 @@ impl IntegratedEngine {
     ) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let snap = self.snapshot();
         let op = WalOp::AssertStructuredFact {
             record: StructuredAssertionRecord {
@@ -1143,6 +1195,7 @@ impl IntegratedEngine {
         } else {
             let _purge_guard = self.purge_lock.read().unwrap();
             let _flight = self.begin_write_flight();
+            let _apply_guard = self.write_apply_lock.lock().unwrap();
             let op = WalOp::WithdrawFact {
                 source_id: source_id.to_string(),
                 subject,
@@ -1165,20 +1218,51 @@ impl IntegratedEngine {
     ) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
+        let _apply_guard = self.write_apply_lock.lock().unwrap();
         let snap = self.snapshot();
-        for e in &deltas {
-            if e.kind == LinkKind::Supersedes && e.op == EdgeDeltaOp::Add
-                && !self.csr.check_supersedes_acyclic(e.src_slot, e.dst_slot, &snap)? {
-                    return Err(WalError::InvalidOp("supersedes cycle rejected".into()));
-                }
+        if !self.csr.check_supersedes_batch_acyclic(&deltas, &snap)? {
+            return Err(WalError::InvalidOp("supersedes cycle rejected".into()));
         }
         let op = WalOp::MutateEdgesPacked {
             deltas: deltas.clone(),
             request_id,
         };
         let receipt = self.wal.commit_op(op)?;
-        self.csr.apply_deltas(&deltas);
+        if !receipt.idempotent_replay {
+            self.csr.apply_deltas(&deltas);
+        }
         Ok(receipt)
+    }
+
+    /// Reads one page scoped by `(source_id, slug)` obeying `ConsistentSnapshot` + Policy-5 ACL.
+    pub fn get_page_in_source(
+        &self,
+        source_id: &str,
+        slug: &str,
+        caller_id: Option<&str>,
+    ) -> io::Result<Option<PageView>> {
+        let snap = self.snapshot();
+        let Some(slot) = self.meta.lookup_slug_in_source(source_id, slug)? else {
+            return Ok(None);
+        };
+        if let Some(caller) = caller_id {
+            let allowed = self.acl.allowed_pages(Some(caller), &self.roaring, &snap)?;
+            if !allowed.contains(slot) {
+                return Ok(None);
+            }
+        }
+        let mut page = self.meta.get_page_by_slot(slot, &snap)?;
+        if let Some(p) = &mut page {
+            if p.is_quarantined {
+                return Ok(None);
+            }
+            if let Some(rule_pub) = self.acl.policy_is_public(p.acl_ref)
+                && (!rule_pub || p.acl_ref != 0)
+            {
+                p.is_public_world = rule_pub;
+            }
+        }
+        Ok(page)
     }
 
     /// Reads one page obeying `ConsistentSnapshot` + Policy-5 ACL (ZERO FP16 preads — `#12287`!).
@@ -1216,7 +1300,7 @@ impl IntegratedEngine {
         Ok(page)
     }
 
-    /// Reads backlinks from `PackedCsrGraph` in ONE `FileExt::read_at` fused with `wal_tail` + ACL!
+    /// Reads backlinks from `PackedCsrGraph` in ONE `FileExt::read_at` fused with `wal_tail` + durable live/ACL filter!
     pub fn backlinks(
         &self,
         dst_slot: u32,
@@ -1231,11 +1315,25 @@ impl IntegratedEngine {
                 return Ok(Vec::new());
             }
             edges.retain(|e| allowed.contains(e.neighbor));
+        } else {
+            if snap.wal_tail_mask.is_deleted_or_purged(dst_slot)
+                || self
+                    .meta
+                    .read_fixed_meta(dst_slot)?
+                    .is_some_and(|fm| (fm.page_id != 0 || fm.flags != 0) && !fm.is_live())
+            {
+                return Ok(Vec::new());
+            }
+            let live = self.roaring.live_pages(&snap)?;
+            edges.retain(|e| live.contains(e.neighbor));
         }
         Ok(edges)
     }
 
     /// Computes effective allowed page Roaring bitmap for a query BEFORE ranking/scoring!
+    /// Even when no explicit caller/type/source/tag predicate is given, applies the durable
+    /// `live_pages` filter whenever any deleted, purged, or quarantined slot exists so
+    /// checkpointed deletes never reappear in vector or lexical results.
     fn resolve_allowed_pages(
         &self,
         req: &QueryRequest,
@@ -1247,6 +1345,10 @@ impl IntegratedEngine {
             || req.source_id.is_some()
             || req.tag_id.is_some();
         if !has_predicate {
+            let live = self.roaring.live_pages(snap)?;
+            if live.len() < u64::from(self.meta.slot_count()) {
+                return Ok(Some(live));
+            }
             return Ok(None);
         }
 

@@ -231,7 +231,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     for entry in entries {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.ends_with(".tmp") || name_str.contains(".tmp.") || name_str.ends_with(".sock") {
+        if name_str.ends_with(".tmp") || name_str.contains(".tmp.") || name_str.ends_with(".sock") || name_str == "store.lock" {
             continue;
         }
         let sp = entry.path();
@@ -283,7 +283,7 @@ fn collect_supersedes_edges(
     Ok(out)
 }
 
-/// Atomically downgrades a v2 store directory (`db_dir`) into a clean v1 store directory (`out_dir`).
+/// Atomically downgrades a `stage1-integrated` flat-file v2 store (`STORE_FORMAT_VERSION = 2`) into a clean `stage1-integrated` flat-file v1 store (`STORE_FORMAT_VERSION_V1 = 1`).
 ///
 /// Guarantees:
 /// - Source `db_dir` is never modified.
