@@ -252,7 +252,10 @@ export async function resolvePostgresHalfvecStage1(
     enabled = VECTOR_HALFVEC_INDEX_DEFAULT;
   } else if (extra?.inTransaction) {
     // Inside an active page transaction, never risk aborting the tx with a catalog/config probe.
-    const cached = stateFor(engine).catalog;
+    // Fail closed unless we have a verified enabled DB config decision (never bypass an opt-out).
+    const state = stateFor(engine);
+    if (!state.dbConfig || state.dbConfig.enabled === false) return undefined;
+    const cached = state.catalog;
     if (!cached || cached.dims === null) return undefined;
     return { dims: cached.dims };
   } else {

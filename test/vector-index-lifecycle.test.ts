@@ -242,6 +242,38 @@ describe('dropZombieIndexes', () => {
     const r4 = await dropZombieIndexes(txEngine);
     expect(r4.dropped).toEqual(['idx_chunks_embedding_halfvec']);
     expect(txSqls).toEqual(['DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"']);
+
+    // B2: short_lived dual-pool uses openDedicatedDdlClient() and never falls back to withReservedConnection/this.sql
+    const dedicatedDrops: string[] = [];
+    let closedDedicated = false;
+    const dualEngine = {
+      kind: 'postgres' as const,
+      sql: { options: { prepare: false } },
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        return [];
+      },
+      withReservedConnection: async () => { throw new Error('must prefer openDedicatedDdlClient'); },
+      connectionManager: {
+        isDualPoolActive: () => true,
+        hasDirectDdlRoute: () => true,
+        openDedicatedDdlClient: async () => ({
+          sql: {
+            options: { prepare: true },
+            reserve: async () => ({
+              unsafe: async (s: string) => { dedicatedDrops.push(s); return []; },
+              release: () => {},
+            }),
+          },
+          close: async () => { closedDedicated = true; },
+        }),
+      },
+    } as never;
+    const r5 = await dropZombieIndexes(dualEngine);
+    expect(r5.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(closedDedicated).toBe(true);
+    expect(dedicatedDrops.some(s => s.includes("SET lock_timeout = '5s'"))).toBe(true);
+    expect(dedicatedDrops.some(s => s.includes('DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"'))).toBe(true);
   });
 });
 

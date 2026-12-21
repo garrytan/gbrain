@@ -42,8 +42,11 @@ import {
 } from '../../src/core/search/vector-halfvec-index.ts';
 import { searchConfigValueRefusal } from '../../src/core/search/config-values.ts';
 import { buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
-import { MERGED_CONFIG_BY_ENGINE } from '../../src/core/published-config.ts';
+import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from '../../src/core/published-config.ts';
+import { WAVE_CHECKS } from '../../src/commands/doctor/wave-checks.ts';
+import { MIGRATION_STATE_KEY } from '../../src/core/embedding-migration.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PREWARM_SHARED_BUFFERS_SHARE } from '../../src/core/vector-prewarm.ts';
 import {
   HALFVEC_AUTO_CACHE_SHARE,
   HALFVEC_AUTO_MAX_INDEX_BYTES,
@@ -55,12 +58,17 @@ import {
   dropHalfvecChunkIndex,
   evaluateHalfvecAutoEligibility,
   inspectHalfvecChunkIndexState,
+  isClientTargetLocal,
+  makeConnBackedEngine,
   parseHalfvecRetryAttempts,
   stripCanonicalChunkEmbeddingIndexIfHalfvecOnly,
+  withHalfvecBuildAdvisoryLock,
 } from '../../src/core/vector-halfvec-lifecycle.ts';
 import {
+  EMBEDDING_MIGRATION_STATE_KEY,
   advancePendingHalfvecIndexBuild,
   applyHalfvecChunkIndexMigration,
+  checkIncompatibleHalfvecMigrationInFlight,
 } from '../../src/core/postgres-engine/vector-halfvec-upgrade.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { OperationError } from '../../src/core/ops/contract.ts';
@@ -765,12 +773,13 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     expect(partitionDependentChunkAnnIndexes('pglite', 1024, [hv], ['content_chunks']).deferred.map(d => d.name)).toEqual(['idx_chunks_embedding']);
   });
 
-  test('doctor vectorPlanCheck on 3072d column recommends halfvec build, and reports deferred_dsm / retry_exhausted cleanly', async () => {
-    const makeFakePg = (dims: number, hvState: string | null) => ({
+  test('doctor vectorPlanCheck on 3072d column checks pgvector >= 0.7.0, recommends halfvec build, and WAVE_CHECKS counts all halfvec warns', async () => {
+    const makeFakePg = (dims: number, hvState: string | null, extversion: string | null = '0.8.0') => ({
       kind: 'postgres' as const,
       getConfig: async (k: string) => (k === VECTOR_HALFVEC_STATE_KEY ? hvState : null),
       readChunkVectorColumn: async () => ({ type: 'vector', dims }),
       executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
+        if (sql.includes('pg_extension')) return extversion ? [{ extversion } as T] : [];
         if (sql.includes('atttypmod')) return [{ dims } as T];
         if (sql.includes('pg_stats')) return [{ reltuples: 25000, null_frac: 0 } as T];
         if (sql.includes('indisvalid')) return [] as T[];
@@ -780,10 +789,16 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       explainVectorSearch: async () => ({ Plan: { 'Node Type': 'Seq Scan', 'Relation Name': 'content_chunks' } }),
     });
 
-    const check3072 = await vectorPlanCheck(makeFakePg(3072, null) as never, { column: col3072, env: {} });
+    const check3072 = await vectorPlanCheck(makeFakePg(3072, null, '0.8.0') as never, { column: col3072, env: {} });
     expect(check3072.status).toBe('warn');
     expect(check3072.message).toContain('gbrain embeddings halfvec build');
     expect(check3072.message).not.toContain('vector_cosine_ops');
+
+    // pgvector < 0.7.0 cannot build halfvec on 3072d -> skips cleanly as not_indexed
+    const check3072OldPgv = await vectorPlanCheck(makeFakePg(3072, null, '0.6.2') as never, { column: col3072, env: {} });
+    expect(check3072OldPgv.status).toBe('ok');
+    expect((check3072OldPgv.details as Record<string, unknown>)?.outcome).toBe('skipped');
+    expect((check3072OldPgv.details as Record<string, unknown>)?.reason).toBe('not_indexed');
 
     const checkDsm = await vectorPlanCheck(makeFakePg(1024, 'deferred_dsm') as never, { column: col1024, env: {} });
     expect(checkDsm.status).toBe('warn');
@@ -792,10 +807,17 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const checkExhausted = await vectorPlanCheck(makeFakePg(1024, 'failed_exhausted') as never, { column: col1024, env: {} });
     expect(checkExhausted.status).toBe('warn');
     expect((checkExhausted.details as Record<string, unknown>)?.outcome).toBe('halfvec_retry_exhausted');
+
+    const waveEntry = WAVE_CHECKS.find(w => w.id === 'vector_plan');
+    expect(waveEntry).toBeDefined();
+    for (const outcome of ['halfvec_deferred_disk', 'halfvec_deferred_dsm', 'halfvec_retry_exhausted', 'halfvec_fallback', 'index_unused', 'legacy_guard']) {
+      expect(waveEntry!.count({ outcome })).toBe(1);
+    }
+    expect(waveEntry!.count({ outcome: 'ok' })).toBe(0);
   });
 
   test('Pass 1 hardening: INVALID 0-byte stub never bypasses disk guard or 16 GiB cap; pool=1 never deadlocks; tx-pooler/macOS/42501/DDL-conn/opt-out all guarded', async () => {
-    // 1) INVALID 0-byte halfvec stub must NOT collapse estimated_halfvec_bytes to 0
+    // 1) INVALID 0-byte halfvec stub must NOT collapse estimated_halfvec_bytes to 0 (uses fp32 / 2 measured ratio)
     const sixtyGib = 60 * 1024 ** 3;
     const invalidStubPg = mockPgLifecycle({
       rowEst: 8_000_000,
@@ -806,8 +828,8 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       ],
     });
     const stubStatus = await inspectHalfvecChunkIndexState(invalidStubPg as never);
-    expect(stubStatus.estimated_halfvec_bytes).toBe(Math.ceil(sixtyGib / 3));
-    expect(stubStatus.estimated_peak_temp_bytes).toBe(sixtyGib + Math.ceil(sixtyGib / 3));
+    expect(stubStatus.estimated_halfvec_bytes).toBe(Math.ceil(sixtyGib / 2));
+    expect(stubStatus.estimated_peak_temp_bytes).toBe(sixtyGib + Math.ceil(sixtyGib / 2));
     const stubCap = await checkHalfvecDiskHeadroom(invalidStubPg as never, stubStatus, { maxAutoIndexBytes: HALFVEC_AUTO_MAX_INDEX_BYTES, availableDiskBytes: 200 * 1024 ** 3 });
     expect(stubCap.ok).toBe(false);
     expect(stubCap.reason).toBe('exceeds_auto_size_cap');
@@ -949,5 +971,239 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const abortedRes = await advancePendingHalfvecIndexBuild(retryPg as never, { signal: ac.signal, availableDiskBytes: 2 * 1024 ** 3 });
     expect(abortedRes.status).toBe('skipped');
     expect(abortedRes.reason).toBe('aborted');
+  });
+
+  test('Pass 2 fixes (B1, B2, B3, guards, COO Proof b): prototype sql preserved, dedicated DDL client fail-closed, file-vs-DB opt-out split, migration deferrals, & inTransaction opt-out', async () => {
+    // B1: makeConnBackedEngine uses Object.create(root) so prototype getter sql (like PostgresEngine) survives
+    class ProtoPgEngine {
+      kind = 'postgres' as const;
+      private _sql = { options: { host: 'db.remote.example.com' } };
+      get sql() { return this._sql; }
+      async withReservedConnection<T>(fn: (c: { executeRaw: <R = unknown>(s: string) => Promise<R[]> }) => Promise<T>) {
+        return fn({ executeRaw: async () => [] });
+      }
+      async executeRaw<T = unknown>() { return [] as T[]; }
+    }
+    const protoEng = new ProtoPgEngine();
+    const wrapped = makeConnBackedEngine(protoEng as never, {
+      executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
+        if (sql.includes('data_directory')) return [{ data_dir: '/tmp', server_addr: '127.0.0.1' } as T];
+        return [];
+      },
+    });
+    expect(isClientTargetLocal(protoEng)).toBe(false);
+    expect(isClientTargetLocal(wrapped)).toBe(false);
+    const wrappedDisk = await checkHalfvecDiskHeadroom(wrapped, { embedded_chunks_estimate: 50_000, estimated_halfvec_bytes: 50_000_000 });
+    expect(wrappedDisk.ok).toBe(false);
+    expect(wrappedDisk.source).toBe('unverified');
+    // Multi-host array and connectionManager.resolveDirectUrl() remote hosts fail closed too
+    expect(isClientTargetLocal({ sql: { options: { host: ['127.0.0.1', 'db-replica.example.com'] } } })).toBe(false);
+    expect(isClientTargetLocal({
+      sql: { options: { host: '127.0.0.1' } },
+      connectionManager: { resolveDirectUrl: () => 'postgres://db.remote.example.com:5432/gbrain' },
+    })).toBe(false);
+
+    // B2: short_lived dual-pool routes through openDedicatedDdlClient() and fails closed if null or prepare=false
+    const dedicatedSqls: string[] = [];
+    let dedicatedClosed = false;
+    const shortLivedEng = {
+      ...mockPgLifecycle({
+        indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+      }),
+      sql: { options: { prepare: false } },
+      withReservedConnection: async () => {
+        throw new Error('must NOT call withReservedConnection when openDedicatedDdlClient exists');
+      },
+      connectionManager: {
+        isDualPoolActive: () => true,
+        hasDirectDdlRoute: () => true,
+        openDedicatedDdlClient: async () => ({
+          sql: {
+            options: { prepare: true },
+            reserve: async () => ({
+              unsafe: async (s: string) => {
+                dedicatedSqls.push(s);
+                if (s.includes('pg_try_advisory_lock')) return [{ locked: true }];
+                if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
+                return [];
+              },
+              release: () => {},
+            }),
+          },
+          close: async () => { dedicatedClosed = true; },
+        }),
+      },
+    };
+    const lockRes = await withHalfvecBuildAdvisoryLock(shortLivedEng as never, async conn => {
+      await conn.executeRaw('SELECT 1');
+      return 'ok';
+    });
+    expect(lockRes).toEqual({ acquired: true, value: 'ok' });
+    expect(dedicatedClosed).toBe(true);
+    expect(dedicatedSqls.some(s => s.includes('pg_try_advisory_lock'))).toBe(true);
+
+    // Kill-switched / tx-pooler openDedicatedDdlClient() -> null fails closed without touching withReservedConnection
+    const nullDedicatedEng = {
+      kind: 'postgres' as const,
+      sql: { options: { prepare: false } },
+      withReservedConnection: async () => { throw new Error('must not fall back to tx-pooler withReservedConnection'); },
+      connectionManager: {
+        isDualPoolActive: () => false,
+        hasDirectDdlRoute: () => false,
+        openDedicatedDdlClient: async () => null,
+      },
+    };
+    const deniedLock = await withHalfvecBuildAdvisoryLock(nullDedicatedEng as never, async () => 'nope');
+    expect(deniedLock).toEqual({ acquired: false, reason: 'transaction_pooler_unsupported' });
+
+    // B3: DB-plane opt-out in MERGED_CONFIG_BY_ENGINE does NOT falsely block --drop-fp32-index,
+    // while explicit file-plane opt-out in FILE_CONFIG_BY_ENGINE DOES refuse, and DB write error fails closed before drop
+    const b3Map = new Map<string, string>([[VECTOR_HALFVEC_INDEX_KEY, 'false']]);
+    const b3Ddl: string[] = [];
+    const b3Eng = mockPgLifecycle({
+      configMap: b3Map,
+      ddl: b3Ddl,
+      indexes: [
+        { name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' },
+        { name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 100_000_000, def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' },
+      ],
+    });
+    MERGED_CONFIG_BY_ENGINE.set(b3Eng, { engine: 'postgres', search: { vector_halfvec_index: false } } as GBrainConfig);
+    FILE_CONFIG_BY_ENGINE.set(b3Eng, { engine: 'postgres' } as GBrainConfig);
+    const reenabled = await buildHalfvecChunkIndex(b3Eng as never, { dropFp32Index: true, availableDiskBytes: 2 * 1024 ** 3 });
+    expect(reenabled.dropped_fp32_index).toBe(true);
+    expect(b3Map.get(VECTOR_HALFVEC_INDEX_KEY)).toBe('true');
+    expect(MERGED_CONFIG_BY_ENGINE.get(b3Eng)?.search?.vector_halfvec_index).toBe(true);
+
+    // File-plane opt-out DOES refuse --drop-fp32-index
+    FILE_CONFIG_BY_ENGINE.set(b3Eng, { engine: 'postgres', search: { vector_halfvec_index: false } } as GBrainConfig);
+    await expect(buildHalfvecChunkIndex(b3Eng as never, { dropFp32Index: true, availableDiskBytes: 2 * 1024 ** 3 })).rejects.toThrow(/config file/);
+
+    // File-plane opt-out in FILE_CONFIG_BY_ENGINE stops v359/upgrade even before MERGED_CONFIG_BY_ENGINE is populated
+    const preConnectEng = mockPgLifecycle({
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    FILE_CONFIG_BY_ENGINE.set(preConnectEng, { engine: 'postgres', search: { vector_halfvec_index: false } } as GBrainConfig);
+    const preConnectSkip = await advancePendingHalfvecIndexBuild(preConnectEng as never, { availableDiskBytes: 2 * 1024 ** 3 });
+    expect(preConnectSkip).toEqual({ status: 'skipped', reason: 'opted_out' });
+
+    // Real DB error (non-42P01) reading search.vector_halfvec_index fails closed BEFORE dropping fp32
+    const errDropDdl: string[] = [];
+    const errDropBase = mockPgLifecycle({
+      ddl: errDropDdl,
+      indexes: [
+        { name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' },
+        { name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 100_000_000, def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' },
+      ],
+    });
+    const errDropEng = {
+      ...errDropBase,
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<T>) => fn({
+        executeRaw: async (s: string, params?: unknown[]) => {
+          if (s.trim().startsWith('SELECT value FROM config')) throw Object.assign(new Error('permission denied for table config'), { code: '42501' });
+          if (s.includes('pg_try_advisory_lock')) return [{ locked: true }];
+          if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
+          if (s.includes('DROP INDEX')) { errDropDdl.push(s); return []; }
+          return errDropBase.executeRaw(s, params);
+        },
+      }),
+    };
+    await expect(buildHalfvecChunkIndex(errDropEng as never, { dropFp32Index: true, availableDiskBytes: 2 * 1024 ** 3 })).rejects.toThrow(/Refusing to drop idx_chunks_embedding/);
+    expect(errDropDdl).toEqual([]);
+
+    // Guard #1: dropHalfvecChunkIndex --restore-fp32-index fails closed when custom invalid fp32 index has restricted pg_stat_activity
+    const restFp32Ddl: string[] = [];
+    const restFp32Base = mockPgLifecycle({
+      ddl: restFp32Ddl,
+      indexes: [
+        { name: 'idx_custom_fp32', valid: false, ready: true, bytes: 0, def: 'CREATE INDEX idx_custom_fp32 ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' },
+        { name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 100_000_000, def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' },
+      ],
+    });
+    const restFp32Eng = {
+      ...restFp32Base,
+      executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
+        if (s.includes('pg_stat_activity')) return [{ pid: 901, query: '<insufficient privilege>', application_name: null, state: null } as T];
+        return restFp32Base.executeRaw<T>(s, params);
+      },
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<T>) => fn({
+        executeRaw: async (s: string, params?: unknown[]) => {
+          if (s.includes('pg_try_advisory_lock')) return [{ locked: true }];
+          if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
+          if (s.includes('pg_stat_activity')) return [{ pid: 901, query: '<insufficient privilege>', application_name: null, state: null }];
+          if (s.includes('DROP INDEX') || s.includes('CREATE INDEX')) { restFp32Ddl.push(s); return []; }
+          return restFp32Base.executeRaw(s, params);
+        },
+      }),
+    };
+    await expect(dropHalfvecChunkIndex(restFp32Eng as never, { restoreFp32Index: true })).rejects.toThrow(/idx_custom_fp32.*restricted/);
+    expect(restFp32Ddl).toEqual([]);
+
+    // Guard #4b: resolvePostgresHalfvecStage1 inside inTransaction respects cached DB opt-out (never bypasses)
+    const txOptOutEng = {
+      kind: 'postgres' as const,
+      getConfig: async (k: string) => (k === VECTOR_HALFVEC_INDEX_KEY ? 'false' : null),
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM config')) return [{ value: 'false' }];
+        if (sql.includes('pg_extension')) return [{ extversion: '0.8.0', has_halfvec_type: true, col_type: 'vector', col_dims: 1024, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' }];
+        return [];
+      },
+    };
+    // Warm catalog via explicit vectorHalfvecIndex: true, then read DB opt-out, then verify inTransaction fails closed
+    expect(await resolvePostgresHalfvecStage1(txOptOutEng as never, { vectorHalfvecIndex: true })).toEqual({ dims: 1024 });
+    expect(await resolvePostgresHalfvecStage1(txOptOutEng as never, {}, { env: {} })).toBeUndefined();
+    expect(await resolvePostgresHalfvecStage1(txOptOutEng as never, {}, { env: {}, inTransaction: true })).toBeUndefined();
+
+    // COO 260681099900981248 Proof (b): incompatible migrations defer automatic halfvec construction cleanly
+    expect(EMBEDDING_MIGRATION_STATE_KEY).toBe(MIGRATION_STATE_KEY);
+    expect(HALFVEC_AUTO_CACHE_SHARE).toBe(PREWARM_SHARED_BUFFERS_SHARE);
+    const migDdl: string[] = [];
+    const embMigMap = new Map<string, string>([[MIGRATION_STATE_KEY, JSON.stringify({ to_model: 'openai:text-embedding-3-large', to_dims: 3072 })]]);
+    const embMigEng = mockPgLifecycle({
+      configMap: embMigMap,
+      ddl: migDdl,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    expect(await checkIncompatibleHalfvecMigrationInFlight(embMigEng as never)).toBe('embedding_migration_in_flight');
+    expect(await advancePendingHalfvecIndexBuild(embMigEng as never, { availableDiskBytes: 2 * 1024 ** 3 })).toEqual({
+      status: 'skipped',
+      reason: 'embedding_migration_in_flight',
+    });
+    expect(migDdl).toEqual([]);
+
+    const schemaLockBase = mockPgLifecycle({
+      ddl: migDdl,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    const schemaLockEng = {
+      ...schemaLockBase,
+      executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
+        if (s.includes('FROM pg_locks')) return [{ pid: 4242 } as T];
+        return schemaLockBase.executeRaw<T>(s, params);
+      },
+    };
+    expect(await checkIncompatibleHalfvecMigrationInFlight(schemaLockEng as never)).toBe('schema_migration_in_flight');
+    expect(await advancePendingHalfvecIndexBuild(schemaLockEng as never, { availableDiskBytes: 2 * 1024 ** 3 })).toEqual({
+      status: 'skipped',
+      reason: 'schema_migration_in_flight',
+    });
+
+    const chunkIdxBase = mockPgLifecycle({
+      ddl: migDdl,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    const chunkIdxEng = {
+      ...chunkIdxBase,
+      executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
+        if (s.includes('pg_stat_progress_create_index')) return [{ pid: 5151, relid: 12345 } as T];
+        return chunkIdxBase.executeRaw<T>(s, params);
+      },
+    };
+    expect(await checkIncompatibleHalfvecMigrationInFlight(chunkIdxEng as never)).toBe('content_chunks_index_build_in_progress');
+    expect(await advancePendingHalfvecIndexBuild(chunkIdxEng as never, { availableDiskBytes: 2 * 1024 ** 3 })).toEqual({
+      status: 'skipped',
+      reason: 'content_chunks_index_build_in_progress',
+    });
+    expect(migDdl).toEqual([]);
   });
 });

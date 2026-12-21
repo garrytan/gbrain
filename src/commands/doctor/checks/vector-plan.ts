@@ -15,7 +15,8 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { PostgresEngine } from '../../../core/postgres-engine.ts';
 import type { ResolvedColumn } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
-import { HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected, parseHalfvecChunkIndexDef } from '../../../core/vector-index.ts';
+import { HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected, parseHalfvecChunkIndexDef, supportsHalfvec } from '../../../core/vector-index.ts';
+import { readPgvectorExtensionVersion } from '../../../core/postgres-engine/session-ddl-connection.ts';
 import { readContentChunksColumnDim } from '../../../core/embedding-dim-check.ts';
 import { loadConfigWithEngine, type GBrainConfig } from '../../../core/config.ts';
 import { tryLoadConfig } from '../../../cli/safe-config.ts';
@@ -64,7 +65,11 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     const actual = await readContentChunksColumnDim(engine, resolved.name);
     const column: ResolvedColumn = { ...resolved, dimensions: actual.dims ?? resolved.dimensions };
     const base = { column: column.name, column_type: `${column.type}(${column.dimensions})`, docs: DOCS };
-    const halfvecEligible = halfvec.enabled && column.name === 'embedding' && column.type === 'vector' && hnswIndexExpected('halfvec', column.dimensions);
+    let halfvecEligible = halfvec.enabled && column.name === 'embedding' && column.type === 'vector' && hnswIndexExpected('halfvec', column.dimensions);
+    if (!hnswIndexExpected(column.type, column.dimensions) && halfvecEligible) {
+      const extVersion = await readPgvectorExtensionVersion(engine);
+      if (!supportsHalfvec(extVersion ?? undefined)) halfvecEligible = false;
+    }
     if (!hnswIndexExpected(column.type, column.dimensions) && !halfvecEligible) {
       return { name: NAME, status: 'ok', message: `Skipped: ${column.name} is ${column.type}(${column.dimensions}), wider than pgvector's HNSW cap, so vector search is an exact scan by design.`,
         details: { ...base, outcome: 'skipped', reason: 'not_indexed' } };

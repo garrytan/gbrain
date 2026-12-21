@@ -12,7 +12,7 @@
  *     2,001..4,000 where halfvec is the only ANN index.
  *   - Fail-closed disk & /dev/shm DSM headroom guards run BEFORE any DDL.
  *   - Phase 1 (`build`): builds `idx_chunks_embedding_halfvec` beside
- *     `idx_chunks_embedding` (~1.33x peak HNSW disk during coexistence).
+ *     `idx_chunks_embedding` (~1.5x peak HNSW disk during coexistence).
  *   - Phase 2 (`build --drop-fp32-index`): drops `idx_chunks_embedding` ONLY
  *     after `idx_chunks_embedding_halfvec` is verified valid and dim-matched.
  *   - Rollback (`drop [--restore-fp32-index]`): validates dims, restores
@@ -35,14 +35,15 @@ import {
   halfvecChunkIndexSql,
   hnswIndexExpected,
   isPostgresEngineKind,
-  isTransactionModePostgresPool,
   parseHalfvecChunkIndexDef,
   stripChunkEmbeddingHnswIndexSql,
   supportsHalfvec,
+  withSessionDdlConnection,
 } from './vector-index.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
-import { PREWARM_SHARED_BUFFERS_SHARE } from './vector-prewarm.ts';
-import { MERGED_CONFIG_BY_ENGINE } from './published-config.ts';
+// Keep 0.50 literal local so v359/migrate never eagerly imports core/vector-prewarm.ts on serve boot (pinned by test/serve-vector-prewarm-off.test.ts and test/search/vector-halfvec-index.test.ts).
+import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from './published-config.ts';
+import type { GBrainConfig } from './config.ts';
 import {
   VECTOR_HALFVEC_INDEX_ENV,
   VECTOR_HALFVEC_INDEX_KEY,
@@ -61,7 +62,7 @@ export const HALFVEC_MIN_DISK_HEADROOM_BYTES = 64 * 1024 * 1024;
 /** Multiplier over estimated halfvec bytes (2.5x covers coexistence + WAL + temp sort). */
 export const HALFVEC_DISK_HEADROOM_MULTIPLIER = 2.5;
 /** Share of Postgres shared_buffers reserved as the in-cache HNSW budget (shared with vector-prewarm.ts: 50%). */
-export const HALFVEC_AUTO_CACHE_SHARE = PREWARM_SHARED_BUFFERS_SHARE;
+export const HALFVEC_AUTO_CACHE_SHARE = 0.5;
 /** Absolute estimated halfvec index size cap (16 GiB) for unattended automatic builds. */
 export const HALFVEC_AUTO_MAX_INDEX_BYTES = 16 * 1024 * 1024 * 1024;
 /** Bounded maximum retry attempts for interrupted background builds. */
@@ -171,6 +172,8 @@ export interface HalfvecBuildOpts extends HalfvecDiskCheckOpts, HalfvecDsmCheckO
   signal?: AbortSignal;
   /** Optional process env override for explicit opt-out checks (test seam). */
   env?: NodeJS.ProcessEnv;
+  /** Optional explicit file-plane config (distinguished from DB-plane opt-out persisted on rollback). */
+  fileConfig?: Pick<GBrainConfig, 'search'> | null;
   /** Internal: caller already holds HALFVEC_BUILD_ADVISORY_LOCK_KEY on reservedConn. */
   skipAdvisoryLock?: boolean;
   /** Internal: pinned connection holding HALFVEC_BUILD_ADVISORY_LOCK_KEY. */
@@ -211,57 +214,96 @@ export function isLocalServerAddr(addr: string | null | undefined): boolean {
   return host === '' || host === '127.0.0.1' || host === '::1' || host === 'localhost';
 }
 
+const ROOT_ENGINE_SYM = Symbol.for('gbrain.halfvec.rootEngine');
+
+/** Resolve the underlying root engine behind any `makeConnBackedEngine` view. */
+export function resolveHalfvecRootEngine(engine: BrainEngine): BrainEngine {
+  return (engine as unknown as { [ROOT_ENGINE_SYM]?: BrainEngine })[ROOT_ENGINE_SYM] ?? engine;
+}
+
 /** True unless the client's own configured target explicitly points at a non-loopback remote host. */
 export function isClientTargetLocal(engine: unknown): boolean {
   if (!engine || typeof engine !== 'object') return true;
-  const e = engine as {
+  const root = (engine as { [ROOT_ENGINE_SYM]?: unknown })[ROOT_ENGINE_SYM] ?? engine;
+  const e = root as {
     getDatabaseTarget?: () => { host?: string | null } | null;
+    connectionManager?: { resolveDirectUrl?: () => string | null };
     sql?: { options?: { host?: string | string[] | null } };
   };
   try {
     const target = typeof e.getDatabaseTarget === 'function' ? e.getDatabaseTarget() : null;
     if (target?.host && !isLocalServerAddr(target.host)) return false;
-  } catch (err) { // silent-read-ok: target host inspection is advisory; fall back to sql options
+  } catch (err) { // silent-read-ok: target host inspection is advisory; fall back to direct URL / sql options
     rethrowCapabilityRefusal(err);
   }
-  const optHost = e.sql?.options?.host;
-  const hostStr = Array.isArray(optHost) ? optHost[0] : optHost;
-  if (typeof hostStr === 'string' && hostStr.trim() && !hostStr.startsWith('/') && !isLocalServerAddr(hostStr)) {
-    return false;
+  try {
+    const directUrl = e.connectionManager?.resolveDirectUrl?.();
+    if (typeof directUrl === 'string' && directUrl.trim()) {
+      const parsedHost = new URL(directUrl).hostname.replace(/^\[|\]$/g, '');
+      if (parsedHost && !isLocalServerAddr(parsedHost)) return false;
+    }
+  } catch (err) { // silent-read-ok: invalid or non-URL directUrl falls through to sql options check
+    rethrowCapabilityRefusal(err);
+  }
+  try {
+    const optHost = e.sql?.options?.host;
+    const hosts = Array.isArray(optHost) ? optHost : typeof optHost === 'string' ? [optHost] : [];
+    for (const h of hosts) {
+      if (typeof h === 'string' && h.trim() && !h.startsWith('/') && !isLocalServerAddr(h)) {
+        return false;
+      }
+    }
+  } catch (err) { // silent-read-ok: disconnected PostgresEngine sql getter throws before connect
+    rethrowCapabilityRefusal(err);
   }
   return true;
 }
 
 /**
  * Create a self-contained engine view whose queries and config reads/writes run
- * exclusively on `conn` (never touching `engine.sql`). Prevents pool self-deadlock
- * when `GBRAIN_POOL_SIZE=1` holds the sole connection under `withReservedConnection`
- * AND ensures DSM/catalog probes observe the reserved DDL connection's GUCs.
+ * exclusively on `conn` (never touching `engine.sql`). Preserves prototype
+ * getters (such as `PostgresEngine.prototype.sql`) via `Object.create(root)`
+ * so host/target inspection and `ConnectionManager` routing remain intact.
  */
 export function makeConnBackedEngine(
   engine: BrainEngine,
   conn?: ReservedConnection,
 ): BrainEngine {
   if (!conn) return engine;
-  const useConnConfig = typeof engine.withReservedConnection === 'function';
-  return {
-    ...engine,
-    kind: engine.kind,
-    executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) =>
-      conn.executeRaw<T>(sql, params),
-    getConfig: async (key: string) => {
-      if (!useConnConfig && typeof engine.getConfig === 'function') return engine.getConfig(key);
-      const rows = await conn.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [key]);
-      return rows[0]?.value ?? null;
+  const root = resolveHalfvecRootEngine(engine);
+  const useConnConfig = typeof root.withReservedConnection === 'function';
+  const wrapped = Object.create(root) as BrainEngine;
+  Object.defineProperties(wrapped, {
+    kind: { value: root.kind, enumerable: true, configurable: true },
+    executeRaw: {
+      value: <T = Record<string, unknown>>(sql: string, params?: unknown[]) =>
+        conn.executeRaw<T>(sql, params),
+      enumerable: true,
+      configurable: true,
     },
-    setConfig: async (key: string, value: string) => {
-      if (!useConnConfig && typeof engine.setConfig === 'function') return engine.setConfig(key, value);
-      await conn.executeRaw(
-        'INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-        [key, value],
-      );
+    getConfig: {
+      value: async (key: string) => {
+        if (!useConnConfig && typeof root.getConfig === 'function') return root.getConfig(key);
+        const rows = await conn.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [key]);
+        return rows[0]?.value ?? null;
+      },
+      enumerable: true,
+      configurable: true,
     },
-  } as unknown as BrainEngine;
+    setConfig: {
+      value: async (key: string, value: string) => {
+        if (!useConnConfig && typeof root.setConfig === 'function') return root.setConfig(key, value);
+        await conn.executeRaw(
+          'INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+          [key, value],
+        );
+      },
+      enumerable: true,
+      configurable: true,
+    },
+  });
+  Object.defineProperty(wrapped, ROOT_ENGINE_SYM, { value: root });
+  return wrapped;
 }
 
 export function parseHalfvecRetryAttempts(upgradeState: string | null | undefined): number {
@@ -502,7 +544,7 @@ export async function inspectHalfvecChunkIndexState(
     ? Math.max(0, Number(meta.max_parallel_maintenance_workers))
     : null;
 
-  // Never trust stale reltuples alone: prefer exact fp32_index bytes / 3 when present,
+  // Never trust stale reltuples alone: prefer exact fp32_index bytes / 2 when present (measured 0.50x on pgvector 0.8 PG16 at 1536d),
   // otherwise take max(reltuples heuristic, pg_table_size * 0.6) so bulk-loaded un-ANALYZEd tables stay safe.
   const estFromReltuples = colDims !== null && rowEst > 0 ? Math.ceil(rowEst * (colDims * 2 + 640)) : 0;
   const estFromTable = tableBytes > 0 && rowEst > 0 ? Math.ceil(tableBytes * 0.6) : 0;
@@ -517,7 +559,7 @@ export async function inspectHalfvecChunkIndexState(
   const estHalfvecBytes = validHalfvecBytes > 0
     ? validHalfvecBytes
     : validFp32Bytes > 0
-      ? Math.ceil(validFp32Bytes / 3)
+      ? Math.ceil(validFp32Bytes / 2)
       : Math.max(estFromReltuples, estFromTable) > 0
         ? Math.max(estFromReltuples, estFromTable)
         : null;
@@ -829,20 +871,16 @@ export async function withHalfvecBuildAdvisoryLock<T>(
   fn: (conn: ReservedConnection) => Promise<T>,
   opts: { signal?: AbortSignal } = {},
 ): Promise<{ acquired: true; value: T } | { acquired: false; reason?: 'transaction_pooler_unsupported' }> {
-  // Never send session advisory locks over a transaction-mode pooler (prepare === false
-  // with no direct DDL route): lock/unlock would multiplex across backends and leak forever.
-  if (isTransactionModePostgresPool(engine)) {
-    return { acquired: false, reason: 'transaction_pooler_unsupported' };
-  }
-  const runOnConn = async (conn: ReservedConnection): Promise<{ acquired: true; value: T } | { acquired: false }> => {
+  const root = resolveHalfvecRootEngine(engine);
+  const session = await withSessionDdlConnection(root, async conn => {
     const [row] = await conn.executeRaw<{ locked?: boolean }>(
       'SELECT pg_try_advisory_lock($1) AS locked',
       [HALFVEC_BUILD_ADVISORY_LOCK_KEY],
     );
-    if (row?.locked !== true) return { acquired: false };
+    if (row?.locked !== true) return { acquired: false as const };
     try {
       const value = await fn(conn);
-      return { acquired: true, value };
+      return { acquired: true as const, value };
     } finally {
       try {
         await conn.executeRaw('SELECT pg_advisory_unlock($1)', [HALFVEC_BUILD_ADVISORY_LOCK_KEY]);
@@ -850,12 +888,11 @@ export async function withHalfvecBuildAdvisoryLock<T>(
         rethrowCapabilityRefusal(err);
       }
     }
-  };
-
-  if (typeof engine.withReservedConnection === 'function') {
-    return engine.withReservedConnection(runOnConn, { selfContained: true, ...(opts.signal ? { signal: opts.signal } : {}) });
+  }, opts);
+  if (!session.supported) {
+    return { acquired: false, reason: session.reason };
   }
-  return runOnConn(engine as unknown as ReservedConnection);
+  return session.value;
 }
 
 export async function runReservedConcurrentDdl(
@@ -864,18 +901,15 @@ export async function runReservedConcurrentDdl(
   reservedConn?: ReservedConnection,
   opts: { signal?: AbortSignal } = {},
 ): Promise<void> {
-  const txPooler = isTransactionModePostgresPool(engine);
   const exec = async (conn: ReservedConnection): Promise<void> => {
-    if (!txPooler) await conn.executeRaw('SET statement_timeout = 0');
+    await conn.executeRaw('SET statement_timeout = 0');
     try {
       await conn.executeRaw(sql);
     } finally {
-      if (!txPooler) {
-        try {
-          await conn.executeRaw('RESET statement_timeout');
-        } catch (err) { // silent-read-ok: best-effort session timeout reset during reserved connection cleanup
-          rethrowCapabilityRefusal(err);
-        }
+      try {
+        await conn.executeRaw('RESET statement_timeout');
+      } catch (err) { // silent-read-ok: best-effort session timeout reset during reserved connection cleanup
+        rethrowCapabilityRefusal(err);
       }
     }
   };
@@ -883,7 +917,15 @@ export async function runReservedConcurrentDdl(
     await exec(reservedConn);
     return;
   }
-  await engine.withReservedConnection(exec, { selfContained: true, ...(opts.signal ? { signal: opts.signal } : {}) });
+  const root = resolveHalfvecRootEngine(engine);
+  const session = await withSessionDdlConnection(root, exec, opts);
+  if (!session.supported) {
+    throw opError(
+      'invalid_params',
+      'Cannot run concurrent halfvec index DDL over a transaction-mode pooler without a direct Postgres DDL connection.',
+      'Configure GBRAIN_DIRECT_DATABASE_URL (session/direct Postgres connection) and retry.',
+    );
+  }
 }
 
 /**
@@ -1013,15 +1055,17 @@ export async function buildHalfvecChunkIndex(
       'Wait for the in-flight index build to finish before retrying.',
     );
   }
+  const rootEngine = resolveHalfvecRootEngine(engine);
   if (opts.dropFp32Index) {
     const envSetting = readVectorHalfvecIndex(undefined, opts.env);
     const envOptOut = envSetting.via === 'env' ? envSetting.enabled : undefined;
-    const fileOptOut = parseVectorHalfvecFlag(MERGED_CONFIG_BY_ENGINE.get(engine)?.search?.vector_halfvec_index);
+    const fileCfg = opts.fileConfig ?? FILE_CONFIG_BY_ENGINE.get(rootEngine);
+    const fileOptOut = parseVectorHalfvecFlag(fileCfg?.search?.vector_halfvec_index);
     if (envOptOut === false || fileOptOut === false) {
       throw opError(
         'invalid_params',
         `Refusing --drop-fp32-index while halfvec search is disabled by ${envOptOut === false ? VECTOR_HALFVEC_INDEX_ENV : 'config file'} (dropping idx_chunks_embedding would degrade vector search to unindexed sequential scans).`,
-        `Unset ${VECTOR_HALFVEC_INDEX_ENV}=0 / enable search.vector_halfvec_index before retrying with --drop-fp32-index.`,
+        `Unset ${VECTOR_HALFVEC_INDEX_ENV}=0 / enable search.vector_halfvec_index in config.json before retrying with --drop-fp32-index.`,
       );
     }
   }
@@ -1092,14 +1136,28 @@ export async function buildHalfvecChunkIndex(
       }
       // If a prior rollback persisted search.vector_halfvec_index = 'false' in DB config,
       // re-enable it BEFORE dropping idx_chunks_embedding so search never degrades to seq scan.
+      // Fail closed on real DB errors (tolerate only 42P01 missing config table on unit mocks).
       if (typeof exec.getConfig === 'function' && typeof exec.setConfig === 'function') {
+        let curFlag: string | null = null;
         try {
-          const curFlag = await exec.getConfig(VECTOR_HALFVEC_INDEX_KEY);
-          if (parseVectorHalfvecFlag(curFlag) === false) {
-            await exec.setConfig(VECTOR_HALFVEC_INDEX_KEY, 'true');
-          }
-        } catch (err) { // silent-read-ok: optional config table on lightweight unit mocks
+          curFlag = await exec.getConfig(VECTOR_HALFVEC_INDEX_KEY);
+        } catch (err) {
           rethrowCapabilityRefusal(err);
+          const code = (err as { code?: string })?.code;
+          if (code !== '42P01') {
+            throw opError(
+              'internal_error',
+              `Refusing to drop idx_chunks_embedding: could not verify ${VECTOR_HALFVEC_INDEX_KEY} in DB config (${err instanceof Error ? err.message : String(err)}).`,
+              'Ensure the Postgres role can read and update the config table, then retry.',
+            );
+          }
+        }
+        if (parseVectorHalfvecFlag(curFlag) === false) {
+          await exec.setConfig(VECTOR_HALFVEC_INDEX_KEY, 'true');
+          const merged = MERGED_CONFIG_BY_ENGINE.get(rootEngine);
+          if (merged?.search && parseVectorHalfvecFlag(merged.search.vector_halfvec_index) === false) {
+            merged.search.vector_halfvec_index = true;
+          }
         }
       }
       if (afterBuild.fp32_index) {
@@ -1223,12 +1281,15 @@ export async function dropHalfvecChunkIndex(
       opts.restoreFp32Index
       && (!lockedState.fp32_index || !lockedState.fp32_index.valid || !lockedState.fp32_index.ready)
     ) {
-      const activeFp32 = await checkActiveBuild(exec, 'idx_chunks_embedding');
-      if (activeFp32.active && !opts.force) {
+      const fp32TargetName = lockedState.fp32_index?.name ?? 'idx_chunks_embedding';
+      const activeFp32 = await checkActiveBuild(exec, fp32TargetName);
+      if ((activeFp32.active || (activeFp32.restricted && lockedState.fp32_index && !lockedState.fp32_index.valid)) && !opts.force) {
         throw opError(
           'invalid_params',
-          `An active index build for idx_chunks_embedding is already running (pid ${activeFp32.pid}).`,
-          'Wait for the in-flight idx_chunks_embedding build to finish before retrying.',
+          activeFp32.active
+            ? `An active index build for ${fp32TargetName} is already running (pid ${activeFp32.pid}).`
+            : `Refusing to drop invalid ${fp32TargetName}: pg_stat_activity is restricted and cannot rule out a concurrent build.`,
+          `Wait for the in-flight ${fp32TargetName} build to finish before retrying (or pass --force once verified).`,
         );
       }
       if (lockedState.fp32_index && !lockedState.fp32_index.valid) {

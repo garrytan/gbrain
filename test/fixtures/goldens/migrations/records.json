@@ -76,7 +76,7 @@
       "analyzeDeferred": "e627ca5e77ce0b79cf5eae7c749a0c9275f04bc186704e3f3a6e05121bb78442",
       "analyzeYieldingToVacuum": "edba1beff1547ea5c2e9f902efe44ab24e8d7016b2253603dcbba92d4137ca9a",
       "applyChunkFtsMigration": "ccaea0546f32ad50c0e91538d33582eb7496720fc724daeeca5888254735a621",
-      "applyHalfvecChunkIndexMigration": "bdcf8d4bcc2b2bdcc74ad00be4171ded0794415cee9d3dac69647bfd600fe109",
+      "applyHalfvecChunkIndexMigration": "97060e026d1c9ddb98a071d1aa8ca50aa46024f947bf9ea33b6daebefdf88b06",
       "backfillChunkVectors": "1c8cc09a28aa3e906fe2f112b71cd3aa61f750a99984e35a029cff9458272aa1",
       "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
       "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",

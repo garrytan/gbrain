@@ -18,6 +18,9 @@ import type { BrainEngine } from './engine.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
 import { opError } from './ops/contract.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { isTransactionModePostgresPool, withSessionDdlConnection, type SessionDdlResult } from './postgres-engine/session-ddl-connection.ts';
+
+export { isTransactionModePostgresPool, withSessionDdlConnection, type SessionDdlResult };
 
 export const PGVECTOR_HNSW_VECTOR_MAX_DIMS = 2000;
 export const PGVECTOR_HNSW_HALFVEC_MAX_DIMS = 4000;
@@ -292,18 +295,6 @@ export interface ActiveBuildInfo {
  * pg_stat_activity is unreadable or contains hidden active backend queries so
  * destructive/startup sweeps (like dropZombieIndexes) fail closed.
  */
-/** True when a Postgres engine uses a transaction-mode pooler (prepare === false) with no direct DDL route. */
-export function isTransactionModePostgresPool(engine: unknown): boolean {
-  if (!engine || typeof engine !== 'object') return false;
-  const e = engine as {
-    connectionManager?: { isDualPoolActive?: () => boolean; hasDirectDdlRoute?: () => boolean };
-    sql?: { options?: { prepare?: boolean } };
-  };
-  const cm = e.connectionManager;
-  if (cm && (cm.isDualPoolActive?.() || cm.hasDirectDdlRoute?.())) return false;
-  return e.sql?.options?.prepare === false;
-}
-
 export async function checkActiveBuild(
   engine: Pick<BrainEngine, 'kind' | 'executeRaw'>,
   indexName: string,
@@ -410,19 +401,17 @@ export async function dropZombieIndexes(
       }
       const dropSql = `DROP INDEX CONCURRENTLY IF EXISTS ${quoted(r.indexname)}`;
       try {
-        const txPooler = isTransactionModePostgresPool(engine);
-        if (!txPooler && typeof engine.withReservedConnection === 'function') {
-          await engine.withReservedConnection(async conn => {
-            await conn.executeRaw("SET lock_timeout = '5s'");
-            try {
-              await conn.executeRaw(dropSql);
-            } finally {
-              try { await conn.executeRaw('RESET lock_timeout'); } catch (err) { // silent-read-ok: best-effort session lock_timeout reset during reserved connection cleanup
-                rethrowCapabilityRefusal(err);
-              }
+        const session = await withSessionDdlConnection(engine, async conn => {
+          await conn.executeRaw("SET lock_timeout = '5s'");
+          try {
+            await conn.executeRaw(dropSql);
+          } finally {
+            try { await conn.executeRaw('RESET lock_timeout'); } catch (err) { // silent-read-ok: best-effort session lock_timeout reset during reserved connection cleanup
+              rethrowCapabilityRefusal(err);
             }
-          }, { selfContained: true });
-        } else {
+          }
+        });
+        if (!session.supported) {
           await engine.executeRaw(dropSql);
         }
         dropped.push(r.indexname);

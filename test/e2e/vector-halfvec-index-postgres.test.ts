@@ -48,7 +48,10 @@ import {
   applyHalfvecChunkIndexMigration,
 } from '../../src/core/postgres-engine/vector-halfvec-upgrade.ts';
 import { INDEX_WALK_SETTINGS, buildVectorSearchStatement } from '../../src/core/search/vector-statement.ts';
-import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
+import { MIGRATION_STATE_KEY, runSchemaTransition } from '../../src/core/embedding-migration.ts';
+import { INIT_SCHEMA_LOCK_KEY } from '../../src/core/postgres-engine/init-schema-lock.ts';
+import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from '../../src/core/published-config.ts';
+import { loadConfigWithEngine, type GBrainConfig } from '../../src/core/config.ts';
 import { runReindexVectors } from '../../src/commands/reindex-vectors.ts';
 import { vectorPlanCheck } from '../../src/commands/doctor/checks/vector-plan.ts';
 import { embeddingColumnRegistryEntry } from '../../src/commands/doctor/checks/embedding-health.ts';
@@ -719,4 +722,150 @@ function toPgVec(v: Float32Array): string {
     await seedEngine.executeRaw(`CREATE INDEX ${HALFVEC_CHUNK_INDEX_NAME} ON content_chunks USING hnsw (((embedding)::halfvec(3072)) halfvec_cosine_ops) WHERE (chunk_source = 'compiled_truth')`);
     await expect(buildHalfvecChunkIndex(seedEngine, { availableDiskBytes: VERIFIED_DISK, shmAvailableBytes: VERIFIED_SHM })).rejects.toThrow(/partial index/);
   }, 180_000);
+
+  test('5. COO 260681099900981248 proofs (a)+(b), B2 pool=1 dedicated DDL client, & B3 file-vs-DB opt-out', async () => {
+    const db5 = `${dbName}_proofs`;
+    await admin!.unsafe(`CREATE DATABASE ${db5}`);
+    const url5 = dbUrlFor(db5);
+    const eng = new PostgresEngine();
+    const startupEng = new PostgresEngine();
+    const lockHolder = postgres(url5, { max: 1, prepare: false });
+    const writer = postgres(url5, { max: 1, prepare: false });
+    try {
+      await eng.connect({
+        engine: 'postgres',
+        database_url: url5,
+        poolSize: 1,
+      });
+      await eng.initSchema();
+
+      // Seed pages + chunks so halfvec CIC builds real HNSW entries
+      await eng.executeRaw(`
+        INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+        SELECT 'proof/p-' || i, 'default', 'note', 'Proof ' || i, 'body ' || i,
+               '00000000-0000-4000-8000-000000000001'::uuid,
+               '00000000-0000-4000-8000-000000000001'::uuid, 4
+        FROM generate_series(1, 300) i
+      `);
+      await eng.executeRaw(`
+        INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_text_hash, embedding)
+        SELECT p.id, 0, 'proof chunk ' || p.id, 'compiled_truth', '${MODEL}', md5('proof chunk ' || p.id), e.v
+        FROM pages p
+        CROSS JOIN LATERAL (
+          SELECT array_agg(((sin((p.id + g)::double precision) + 1.0) / 2.0)::real)::vector AS v
+          FROM generate_series(1, ${DIM}) g
+        ) e
+      `);
+      await eng.executeRaw('ANALYZE content_chunks');
+
+      // Proof (b.1): active embedding_migration.state defers automatic halfvec build cleanly
+      await eng.setConfig(MIGRATION_STATE_KEY, JSON.stringify({ to_model: MODEL, to_dims: DIM, from_model: MODEL, from_dims: DIM, started_at: new Date().toISOString() }));
+      const deferEmb = await advancePendingHalfvecIndexBuild(eng, {
+        autoThresholdBytes: FORCE_OVER_CACHE_THRESHOLD,
+        availableDiskBytes: VERIFIED_DISK,
+        shmAvailableBytes: VERIFIED_SHM,
+      });
+      expect(deferEmb).toEqual({ status: 'skipped', reason: 'embedding_migration_in_flight' });
+      expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+      await eng.unsetConfig(MIGRATION_STATE_KEY);
+
+      // Proof (b.2): active schema migration lock (INIT_SCHEMA_LOCK_KEY = 42) in another session defers cleanly
+      const [got42] = await lockHolder`SELECT pg_try_advisory_lock(${INIT_SCHEMA_LOCK_KEY}) AS locked`;
+      expect(got42?.locked).toBe(true);
+      try {
+        const deferSchema = await advancePendingHalfvecIndexBuild(eng, {
+          autoThresholdBytes: FORCE_OVER_CACHE_THRESHOLD,
+          availableDiskBytes: VERIFIED_DISK,
+          shmAvailableBytes: VERIFIED_SHM,
+        });
+        expect(deferSchema).toEqual({ status: 'skipped', reason: 'schema_migration_in_flight' });
+        expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+      } finally {
+        await lockHolder`SELECT pg_advisory_unlock(${INIT_SCHEMA_LOCK_KEY})`;
+      }
+
+      // B2 pool_max=1: once incompatible migrations clear, dedicated DDL client builds cleanly without self-deadlock
+      const builtPool1 = await advancePendingHalfvecIndexBuild(eng, {
+        autoThresholdBytes: 1,
+        availableDiskBytes: VERIFIED_DISK,
+        shmAvailableBytes: VERIFIED_SHM,
+      });
+      expect(builtPool1.status).toBe('ready');
+      expect(builtPool1.built).toBe(true);
+      expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+
+      // Proof (a): ordinary schema-current startup (initSchema({ ifNeeded: true })) avoids ShareLock
+      // and concurrent content_chunks writes complete cleanly without stalling while SHARE UPDATE EXCLUSIVE
+      // (the exact lock held by CREATE INDEX CONCURRENTLY) is active AND during a live halfvec CIC build
+      await startupEng.connect({
+        engine: 'postgres',
+        database_url: url5,
+      });
+      const prevLockTimeout = process.env.GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS;
+      process.env.GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS = '2';
+      try {
+        // Deterministic lock check: hold SHARE UPDATE EXCLUSIVE on content_chunks (same lock as CIC)
+        await lockHolder.begin(async tx => {
+          await tx.unsafe('LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE');
+          // Schema-current initSchema({ ifNeeded: true }) must NOT acquire ShareLock or trip 2s lock_timeout
+          await startupEng.initSchema({ ifNeeded: true });
+          // Concurrent content_chunks write must NOT stall under a strict 2s lock_timeout
+          await writer.begin(async wtx => {
+            await wtx.unsafe("SET LOCAL lock_timeout = '2s'");
+            const [insPage] = await wtx.unsafe<{ id: number }[]>(
+              `INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+               VALUES ('proof/concurrent-write', 'default', 'note', 'Concurrent Write', 'ok',
+                       '00000000-0000-4000-8000-000000000001'::uuid,
+                       '00000000-0000-4000-8000-000000000001'::uuid, 4)
+               RETURNING id`,
+            );
+            await wtx.unsafe(
+              `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_text_hash)
+               VALUES ($1, 0, 'concurrent write during CIC lock', 'compiled_truth', $2, md5('cw'))`,
+              [insPage!.id, MODEL],
+            );
+          });
+        });
+
+        // Live concurrent CIC + parallel initSchema({ ifNeeded: true }) + concurrent write
+        await eng.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`);
+        await Promise.all([
+          buildHalfvecChunkIndex(eng, { availableDiskBytes: VERIFIED_DISK, shmAvailableBytes: VERIFIED_SHM }),
+          startupEng.initSchema({ ifNeeded: true }),
+          writer.begin(async wtx => {
+            await wtx.unsafe("SET LOCAL lock_timeout = '2s'");
+            await wtx.unsafe(`UPDATE content_chunks SET chunk_text = chunk_text WHERE chunk_index = 0 AND page_id = (SELECT id FROM pages WHERE slug = 'proof/concurrent-write')`);
+          }),
+        ]);
+        expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+      } finally {
+        if (prevLockTimeout === undefined) delete process.env.GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS;
+        else process.env.GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS = prevLockTimeout;
+      }
+
+      // B3: rollback writes DB opt-out; loading merged config must NOT falsely block --drop-fp32-index,
+      // while explicit file-plane opt-out DOES refuse --drop-fp32-index
+      await dropHalfvecChunkIndex(eng);
+      expect(await eng.getConfig(VECTOR_HALFVEC_INDEX_KEY)).toBe('false');
+      const mergedAfterDrop = await loadConfigWithEngine(eng, { engine: 'postgres' } as GBrainConfig);
+      expect(mergedAfterDrop).not.toBeNull();
+      MERGED_CONFIG_BY_ENGINE.set(eng, mergedAfterDrop!);
+      FILE_CONFIG_BY_ENGINE.set(eng, { engine: 'postgres', search: { vector_halfvec_index: false } } as GBrainConfig);
+      await expect(buildHalfvecChunkIndex(eng, { dropFp32Index: true, availableDiskBytes: VERIFIED_DISK, shmAvailableBytes: VERIFIED_SHM })).rejects.toThrow(/config file/);
+      expect(await annIndexValidity(eng, 'idx_chunks_embedding')).toBe(true);
+
+      FILE_CONFIG_BY_ENGINE.set(eng, { engine: 'postgres' } as GBrainConfig);
+      const rebuiltDrop = await buildHalfvecChunkIndex(eng, { dropFp32Index: true, availableDiskBytes: VERIFIED_DISK, shmAvailableBytes: VERIFIED_SHM });
+      expect(rebuiltDrop.dropped_fp32_index).toBe(true);
+      expect(await eng.getConfig(VECTOR_HALFVEC_INDEX_KEY)).toBe('true');
+      expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+      expect(await annIndexValidity(eng, 'idx_chunks_embedding')).toBeNull();
+    } finally {
+      await lockHolder.end({ timeout: 2 }).catch(() => {});
+      await writer.end({ timeout: 2 }).catch(() => {});
+      await startupEng.disconnect().catch(() => {});
+      await eng.disconnect().catch(() => {});
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${db5} WITH (FORCE)`).catch(() => {});
+    }
+  }, 120_000);
 });

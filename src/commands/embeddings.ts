@@ -32,6 +32,7 @@ import { recordAgentContractEvent } from '../core/agent-contract-log.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { runVectorPrewarm, vectorPrewarmUnsupported } from '../core/vector-prewarm.ts';
 import { isPostgresEngineKind } from '../core/vector-index.ts';
+import { FILE_CONFIG_BY_ENGINE } from '../core/published-config.ts';
 import {
   buildHalfvecChunkIndex,
   dropHalfvecChunkIndex,
@@ -245,6 +246,7 @@ async function writeHalfvec(args: string[], json: boolean): Promise<void> {
   const target = targetConfig(host, resolveBrainId(getCliOptions().brain));
   if (!isPostgresEngineKind(target.engine ?? 'pglite')) throw vectorHalfvecUnsupportedEngine();
   const engine = await createEngine(toEngineConfig(target));
+  FILE_CONFIG_BY_ENGINE.set(engine, target);
   await engine.connect(toEngineConfig(target));
   try {
     const mb = (bytes: number | null) => bytes === null ? 'unknown' : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -263,6 +265,7 @@ async function writeHalfvec(args: string[], json: boolean): Promise<void> {
         dryRun: flags.includes('--dry-run'),
         dropFp32Index: flags.includes('--drop-fp32-index'),
         force: flags.includes('--force'),
+        fileConfig: target,
         ...(parsedNumbers.availableDiskMb !== undefined ? { availableDiskBytes: parsedNumbers.availableDiskMb * MIB } : {}),
         ...(parsedNumbers.diskLimitMb !== undefined ? { diskLimitBytes: parsedNumbers.diskLimitMb * MIB } : {}),
         ...(parsedNumbers.shmMb !== undefined ? { shmAvailableBytes: parsedNumbers.shmMb * MIB } : {}),

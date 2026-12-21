@@ -22,9 +22,13 @@
  *   dims > 4,000 skip cleanly with zero DDL.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
 import { annIndexValidity } from '../embedding-ann-build.ts';
+/** Mirrors `MIGRATION_STATE_KEY` in `core/embedding-migration.ts` (literal kept local to avoid pulling embedding-migration's graph into the schema-snapshot closure). */
+export const EMBEDDING_MIGRATION_STATE_KEY = 'embedding_migration.state';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { MERGED_CONFIG_BY_ENGINE } from '../published-config.ts';
+import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from '../published-config.ts';
+import { INIT_SCHEMA_LOCK_KEY } from './init-schema-lock.ts';
 import {
   HALFVEC_CHUNK_INDEX_NAME,
   PGVECTOR_HNSW_VECTOR_MAX_DIMS,
@@ -33,6 +37,7 @@ import {
   hnswIndexExpected,
   isPostgresEngineKind,
   parseHalfvecChunkIndexDef,
+  withSessionDdlConnection,
 } from '../vector-index.ts';
 import {
   VECTOR_HALFVEC_INDEX_KEY,
@@ -53,6 +58,7 @@ import {
   inspectHalfvecChunkIndexState,
   makeConnBackedEngine,
   parseHalfvecRetryAttempts,
+  resolveHalfvecRootEngine,
   runReservedConcurrentDdl,
   withHalfvecBuildAdvisoryLock,
   type HalfvecAutoEligibility,
@@ -65,6 +71,8 @@ import {
 export interface HalfvecUpgradeOpts extends HalfvecDiskCheckOpts, HalfvecDsmCheckOpts {
   dryRun?: boolean;
   env?: NodeJS.ProcessEnv;
+  /** Optional explicit file-plane config (takes precedence over DB plane, matching loadConfigWithEngine). */
+  fileConfig?: Pick<GBrainConfig, 'search'> | null;
   /** Override resource-gate threshold in bytes (default 50% of shared_buffers). */
   autoThresholdBytes?: number;
   /** Optional abort signal threaded into advisory lock acquisition and DDL execution. */
@@ -83,18 +91,95 @@ export interface HalfvecUpgradeResult {
   dsm?: HalfvecDsmHeadroom;
 }
 
+export type IncompatibleHalfvecMigrationReason =
+  | 'embedding_migration_in_flight'
+  | 'schema_migration_in_flight'
+  | 'content_chunks_index_build_in_progress';
+
+/**
+ * COO 260681099900981248 Proof (b): automatic halfvec construction MUST defer
+ * cleanly while an incompatible migration is already underway:
+ *  1. Active `embedding_migration.state` marker (`MIGRATION_STATE_KEY`).
+ *  2. Active schema migration / `initSchema` advisory lock (`INIT_SCHEMA_LOCK_KEY = 42`)
+ *     held by another Postgres backend (`pid <> pg_backend_pid()`).
+ *  3. Any active `pg_stat_progress_create_index` build on `content_chunks`
+ *     (or restricted NULL `relid`) in another backend.
+ */
+// engine-sql-ok: Postgres-only pg_locks and pg_stat_progress_create_index deferral probe before automatic halfvec build
+export async function checkIncompatibleHalfvecMigrationInFlight(
+  engine: Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>,
+  opts: { checkSchemaLock?: boolean } = {},
+): Promise<IncompatibleHalfvecMigrationReason | null> {
+  if (!isPostgresEngineKind(engine.kind)) return null;
+  try {
+    const embState = await engine.getConfig(EMBEDDING_MIGRATION_STATE_KEY);
+    if (typeof embState === 'string' && embState.trim() !== '') {
+      return 'embedding_migration_in_flight';
+    }
+  } catch (err) { // silent-read-ok: fail safe on config read failure unless table does not exist (42P01)
+    rethrowCapabilityRefusal(err);
+    if ((err as { code?: string })?.code !== '42P01') {
+      return 'embedding_migration_in_flight';
+    }
+  }
+  if (opts.checkSchemaLock !== false) {
+    try {
+      const lockRows = await engine.executeRaw<{ pid?: number | string | null }>(
+        `SELECT l.pid
+           FROM pg_locks l
+          WHERE l.locktype = 'advisory'
+            AND l.classid = 0
+            AND l.objid = $1
+            AND l.granted
+            AND l.pid <> pg_backend_pid()
+          LIMIT 1`,
+        [INIT_SCHEMA_LOCK_KEY],
+      );
+      if (lockRows.length > 0 && lockRows[0]) {
+        return 'schema_migration_in_flight';
+      }
+    } catch (err) { // silent-read-ok: pg_locks probe best-effort on minimal unit mocks
+      rethrowCapabilityRefusal(err);
+    }
+  }
+  try {
+    const progRows = await engine.executeRaw<{ pid?: number | string | null; relid?: number | string | null }>(
+      `SELECT pid, relid
+         FROM pg_stat_progress_create_index
+        WHERE pid <> pg_backend_pid()
+          AND (relid = to_regclass('content_chunks') OR relid IS NULL)
+        LIMIT 1`,
+    );
+    if (progRows.length > 0 && progRows[0]) {
+      return 'content_chunks_index_build_in_progress';
+    }
+  } catch (err) { // silent-read-ok: pg_stat_progress_create_index optional on minimal unit mocks
+    rethrowCapabilityRefusal(err);
+  }
+  return null;
+}
+
 async function readHalfvecSettingForEngine(
   engine: Pick<BrainEngine, 'getConfig'>,
   env?: NodeJS.ProcessEnv,
   publishedEngineKey?: object,
+  fileConfig?: Pick<GBrainConfig, 'search'> | null,
 ): Promise<VectorHalfvecIndexSetting> {
-  // Respect file-plane opt-out/opt-in published onto the engine (takes precedence over DB plane).
-  const publishedFlag = parseVectorHalfvecFlag(
-    MERGED_CONFIG_BY_ENGINE.get((publishedEngineKey ?? engine) as object)?.search?.vector_halfvec_index,
+  // 1. Env always wins over file and DB.
+  const envSetting = readVectorHalfvecIndex(null, env);
+  if (envSetting.via === 'env') return envSetting;
+
+  // 2. Explicit file-plane setting (config.json) takes precedence over DB plane,
+  //    matching loadConfigWithEngine (file > DB), and is available before initSchema.
+  const keyObj = resolveHalfvecRootEngine((publishedEngineKey ?? engine) as BrainEngine);
+  const fileFlag = parseVectorHalfvecFlag(
+    (fileConfig ?? FILE_CONFIG_BY_ENGINE.get(keyObj))?.search?.vector_halfvec_index,
   );
-  if (publishedFlag === false) {
-    return readVectorHalfvecIndex({ search: { vector_halfvec_index: false } }, env);
+  if (fileFlag !== undefined) {
+    return { enabled: fileFlag, via: 'config' };
   }
+
+  // 3. DB plane (config table, e.g. rollback opt-out or gbrain config set).
   let rawCfg: string | null = null;
   try {
     rawCfg = await engine.getConfig(VECTOR_HALFVEC_INDEX_KEY);
@@ -102,11 +187,19 @@ async function readHalfvecSettingForEngine(
     rethrowCapabilityRefusal(err);
     return { enabled: false, via: 'config' };
   }
-  const parsedCfg = parseVectorHalfvecFlag(rawCfg) ?? publishedFlag;
-  return readVectorHalfvecIndex(
-    parsedCfg === undefined ? undefined : { search: { vector_halfvec_index: parsedCfg } },
-    env,
+  const dbFlag = parseVectorHalfvecFlag(rawCfg);
+  if (dbFlag !== undefined) {
+    return { enabled: dbFlag, via: 'config' };
+  }
+
+  // 4. Fallback to MERGED_CONFIG_BY_ENGINE for callers/tests that only publish merged config.
+  const mergedFlag = parseVectorHalfvecFlag(
+    MERGED_CONFIG_BY_ENGINE.get(keyObj)?.search?.vector_halfvec_index,
   );
+  if (mergedFlag !== undefined) {
+    return { enabled: mergedFlag, via: 'config' };
+  }
+  return { enabled: true, via: null };
 }
 
 /**
@@ -117,10 +210,10 @@ async function readHalfvecSettingForEngine(
 // engine-sql-ok: Postgres-only migration v359 catalog check and fresh-vs-upgrade state seeding
 export async function applyHalfvecChunkIndexMigration(
   engine: BrainEngine,
-  opts: { env?: NodeJS.ProcessEnv; autoThresholdBytes?: number } = {},
+  opts: { env?: NodeJS.ProcessEnv; fileConfig?: Pick<GBrainConfig, 'search'> | null; autoThresholdBytes?: number } = {},
 ): Promise<void> {
   if (!isPostgresEngineKind(engine.kind)) return;
-  const setting = await readHalfvecSettingForEngine(engine, opts.env);
+  const setting = await readHalfvecSettingForEngine(engine, opts.env, engine, opts.fileConfig);
   if (!setting.enabled) return;
 
   const status = await inspectHalfvecChunkIndexState(engine);
@@ -170,23 +263,42 @@ export async function applyHalfvecChunkIndexMigration(
     );
     if (isIncompatibleCustom) return;
 
-    const existingValidity = await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME);
-    if (existingValidity === false || (existing && existing.name === HALFVEC_CHUNK_INDEX_NAME && existing.dims !== status.column_dims)) {
-      await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`);
-    }
-    const createSql = halfvecChunkIndexSql(status.column_dims, { concurrently: true, ifNotExists: true });
-    await runReservedConcurrentDdl(engine, createSql);
-    if (await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME) === true) {
-      // Only drop an empty idx_chunks_embedding on explicit opt-in (dims > 2000 has none).
-      const [stillEmpty] = await engine.executeRaw<{ has_rows: boolean }>(
-        `-- chunk-visibility-ok: empty-table guard before dropping empty fp32 index
-         SELECT EXISTS (SELECT 1 FROM content_chunks LIMIT 1) AS has_rows`,
-      );
-      if (!stillEmpty?.has_rows && status.fp32_index?.name === 'idx_chunks_embedding') {
-        await runReservedConcurrentDdl(engine, 'DROP INDEX CONCURRENTLY IF EXISTS idx_chunks_embedding');
-      }
+    const inFlight = await checkIncompatibleHalfvecMigrationInFlight(engine, { checkSchemaLock: false });
+    if (inFlight) {
       await engine.executeRaw(
-        `INSERT INTO config (key, value) VALUES ($1, 'ready') ON CONFLICT (key) DO UPDATE SET value = 'ready'`,
+        `INSERT INTO config (key, value) VALUES ($1, 'pending') ON CONFLICT (key) DO NOTHING`,
+        [VECTOR_HALFVEC_STATE_KEY],
+      );
+      invalidateHalfvecCatalogCache(engine);
+      return;
+    }
+
+    const existingValidity = await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME);
+    const createSql = halfvecChunkIndexSql(status.column_dims, { concurrently: true, ifNotExists: true });
+    const ddlSession = await withSessionDdlConnection(engine, async conn => {
+      if (existingValidity === false || (existing && existing.name === HALFVEC_CHUNK_INDEX_NAME && existing.dims !== status.column_dims)) {
+        await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`, conn);
+      }
+      await runReservedConcurrentDdl(engine, createSql, conn);
+      const exec = makeConnBackedEngine(engine, conn);
+      if (await annIndexValidity(exec, HALFVEC_CHUNK_INDEX_NAME) === true) {
+        // Only drop an empty idx_chunks_embedding on explicit opt-in (dims > 2000 has none).
+        const [stillEmpty] = await exec.executeRaw<{ has_rows: boolean }>(
+          `-- chunk-visibility-ok: empty-table guard before dropping empty fp32 index
+           SELECT EXISTS (SELECT 1 FROM content_chunks LIMIT 1) AS has_rows`,
+        );
+        if (!stillEmpty?.has_rows && status.fp32_index?.name === 'idx_chunks_embedding') {
+          await runReservedConcurrentDdl(engine, 'DROP INDEX CONCURRENTLY IF EXISTS idx_chunks_embedding', conn);
+        }
+        await exec.executeRaw(
+          `INSERT INTO config (key, value) VALUES ($1, 'ready') ON CONFLICT (key) DO UPDATE SET value = 'ready'`,
+          [VECTOR_HALFVEC_STATE_KEY],
+        );
+      }
+    });
+    if (!ddlSession.supported) {
+      await engine.executeRaw(
+        `INSERT INTO config (key, value) VALUES ($1, 'pending') ON CONFLICT (key) DO NOTHING`,
         [VECTOR_HALFVEC_STATE_KEY],
       );
     }
@@ -219,9 +331,14 @@ export async function advancePendingHalfvecIndexBuild(
   if (!isPostgresEngineKind(engine.kind)) {
     return { status: 'skipped', reason: 'not_postgres' };
   }
-  const setting = await readHalfvecSettingForEngine(engine, opts.env);
+  const setting = await readHalfvecSettingForEngine(engine, opts.env, engine, opts.fileConfig);
   if (!setting.enabled) {
     return { status: 'skipped', reason: 'opted_out' };
+  }
+
+  const outerInFlight = await checkIncompatibleHalfvecMigrationInFlight(engine);
+  if (outerInFlight) {
+    return { status: 'skipped', reason: outerInFlight };
   }
 
   const status = await inspectHalfvecChunkIndexState(engine);
@@ -314,9 +431,13 @@ export async function advancePendingHalfvecIndexBuild(
       invalidateHalfvecCatalogCache(engine);
       return { status: 'ready', built: false, eligibility, headroom, dsm };
     }
-    const latestSetting = await readHalfvecSettingForEngine(exec, opts.env, engine);
+    const latestSetting = await readHalfvecSettingForEngine(exec, opts.env, engine, opts.fileConfig);
     if (!latestSetting.enabled) {
       return { status: 'skipped', reason: 'opted_out', eligibility, headroom, dsm };
+    }
+    const lockedInFlight = await checkIncompatibleHalfvecMigrationInFlight(exec);
+    if (lockedInFlight) {
+      return { status: 'skipped', reason: lockedInFlight, eligibility, headroom, dsm };
     }
     const latestAttempts = parseHalfvecRetryAttempts(latest.upgrade_state);
     if (latestAttempts >= HALFVEC_BUILD_MAX_ATTEMPTS) {
@@ -387,12 +508,16 @@ export async function advancePendingHalfvecIndexBuild(
 }
 
 /** Post-upgrade helper called by `gbrain upgrade` after `initSchema`; non-blocking and resumable. */
-export async function advancePendingHalfvecOnUpgrade(engine: BrainEngine, json: boolean): Promise<void> {
+export async function advancePendingHalfvecOnUpgrade(
+  engine: BrainEngine,
+  json: boolean,
+  fileConfig?: Pick<GBrainConfig, 'search'> | null,
+): Promise<void> {
   if (!isPostgresEngineKind(engine.kind)) return;
   try {
     const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
     if (hvState === 'ready' || hvState === 'opted_out' || hvState === 'failed_exhausted') return;
-    const hvRes = await advancePendingHalfvecIndexBuild(engine);
+    const hvRes = await advancePendingHalfvecIndexBuild(engine, fileConfig ? { fileConfig } : {});
     if (hvRes.status === 'ready' && hvRes.built && !json) {
       console.log('  Compact halfvec vector HNSW index built CONCURRENTLY (existing fp32 index preserved).');
     } else if (hvRes.status === 'deferred_disk' && !json) {
