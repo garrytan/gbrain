@@ -344,6 +344,72 @@ for (const backend of testBackends()) {
         if (!isRoot) chmodSync(indexPath, 0o644);
         writeFileSync(indexPath, savedIndex);
       }
+
+      // Also verify fail-closed when .git/HEAD is corrupt so discoverGitRoot fails while .git exists on disk.
+      const headPath = join(repo, '.git', 'HEAD');
+      const savedHead = readFileSync(headPath);
+      try {
+        writeFileSync(headPath, Buffer.from('NOT_A_VALID_GIT_HEAD'));
+        let caughtHead: unknown;
+        try {
+          await indexEngineMarkdownTree(engine, repo, { sourceId });
+        } catch (err) {
+          caughtHead = err;
+        }
+        expect(caughtHead).toBeInstanceOf(UnreadableMarkdownTreeError);
+        const linksAfterHead = await listLinks(engine, sourceId);
+        for (const edge of expectedTyped) {
+          expect(linksAfterHead).toContainEqual(edge);
+        }
+      } finally {
+        writeFileSync(headPath, savedHead);
+      }
+    }, 120_000);
+
+    test('preserves saved links to a live page spared by a held sparse rename (heldRenameOrigins)', async () => {
+      const id = ++seq;
+      const sourceId = 'src-13032-held-rename-' + id;
+      const root = join(workDir, 'held-rename-' + id);
+      const repo = join(root, 'repo');
+      mkdirSync(join(repo, 'active'), { recursive: true });
+      mkdirSync(join(repo, 'vault'), { recursive: true });
+      writeFileSync(join(repo, 'active/origin-company.md'), pageMd('company', 'Origin Company', 'Original company page.'));
+      writeFileSync(
+        join(repo, 'active/watcher.md'),
+        pageMd('competitor', 'Watcher', 'Competes with [Origin Company](origin-company.md) directly.'),
+      );
+      writeFileSync(join(repo, 'vault/placeholder.md'), pageMd('note', 'Placeholder', 'Vault seed.'));
+      git(repo, 'init', '-q');
+      commitAll(repo, 'seed held rename link fixture');
+
+      await engine.executeRaw(
+        'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+        [sourceId, repo, JSON.stringify({})],
+      );
+      await performSync(engine, { repoPath: repo, sourceId, noPull: true, noEmbed: true, full: true, concurrency: 1 });
+      await runExtractCore(engine, { dir: repo, mode: 'all', sourceId, quiet: true });
+      expect(await listLinks(engine, sourceId)).toContainEqual({
+        from_slug: 'active/watcher',
+        to_slug: 'active/origin-company',
+        link_type: 'competes_with',
+      });
+
+      // Rename origin-company.md into sparse vault/ so origin-company stays live via heldRenameOrigins.
+      git(repo, 'mv', 'active/origin-company.md', 'vault/moved-company.md');
+      appendFileSync(join(repo, 'active/watcher.md'), '\nSecond observation referencing [Origin Company](origin-company.md).\n');
+      commitAll(repo, 'rename origin-company into sparse vault');
+      git(repo, 'sparse-checkout', 'init', '--cone');
+      git(repo, 'sparse-checkout', 'set', 'active');
+
+      const inc = await performSync(engine, { repoPath: repo, sourceId, noPull: true, noEmbed: true, concurrency: 1 });
+      expect(inc.status).toBe('synced');
+      const walk = await runExtractCore(engine, { dir: repo, mode: 'links', sourceId, quiet: true });
+      expect(walk.pages_processed).toBe(1);
+      expect(await listLinks(engine, sourceId)).toContainEqual({
+        from_slug: 'active/watcher',
+        to_slug: 'active/origin-company',
+        link_type: 'competes_with',
+      });
     }, 120_000);
 
     test('monorepo source-root subdir preserves sparse skip-worktree and held symlink links with DB page types', async () => {

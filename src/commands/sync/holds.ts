@@ -12,7 +12,7 @@ import { createHash, randomUUID } from 'crypto';
 import { importFenceTally } from '../../core/fence-repair/report.ts';
 import { recordSyncRunTrend } from '../../core/fence-repair/census-store.ts';
 import { existsSync, lstatSync } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import type { SyncResult } from '../sync.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
@@ -20,7 +20,7 @@ import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
-import { classifyImportHold, parseMarkdown } from '../../core/markdown.ts';
+import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
@@ -35,7 +35,8 @@ import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
@@ -112,7 +113,21 @@ function currentVersion(filePath: string): string | null | undefined {
  * the commit. `gitRoot` bounds a symlink target as in or out of the repository.
  * `selected` is null for a path outside this run's scope (left alone).
  */
+/** Lazily read the repo's skip-worktree set once per hold-settlement pass so N held sparse files never spawn 2N git calls. */
+function makeSkipWorktreeLookup(root: string): () => { inGit: boolean; skipWorktree: ReadonlySet<string> | null } {
+  let cached: { inGit: boolean; skipWorktree: ReadonlySet<string> | null } | undefined;
+  return () => {
+    if (!cached) {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the synced source root directory
+      const inGit = sourceGitScope(resolve(root)) !== null;
+      cached = { inGit, skipWorktree: inGit ? listSkipWorktreePaths(root) : null };
+    }
+    return cached;
+  };
+}
+
 export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null; unreadableDirs?: ReadonlyArray<UncheckablePath> }): void {
+  const getGit = makeSkipWorktreeLookup(input.root);
   for (const path of holds.retryPaths) if (!holds.existing.has(path)) holds.retryTaken.push(path);
   for (const [path, record] of holds.existing) {
     // GBRA-133: an unsupported_path hold stays while its exact bytes name a file, and clears once they do not.
@@ -129,9 +144,13 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
     const selected = input.selected(path);
     if (selected === null) continue;
     if (CLASSIC_FILE_HOLD_CODES.has(record.code)) {
-      const now = selected ? classifyClassicFile(input.root, path, input.gitRoot ?? input.root) : null;
+      const { inGit, skipWorktree } = selected ? getGit() : { inGit: false, skipWorktree: null };
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path is a repo-relative hold path; lstat reads metadata only
       const present = (() => { try { return !!lstatSync(join(input.root, path)); } catch { return false; } })();
+      if (selected && inGit && skipWorktree === null && !present && record.code === 'absent_from_worktree' && record.meta.reason === 'skip_worktree') {
+        continue;
+      }
+      const now = selected ? classifyClassicFile(input.root, path, input.gitRoot ?? input.root, { skipWorktree }) : null;
       if (!selected || (!now && !present)) {
         if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
         holds.gone.push(path);
@@ -147,8 +166,10 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
     if (!selected || !filePath) {
       if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
       if (selected) {
-        const classic = classifyClassicFile(input.root, path, input.gitRoot ?? input.root);
-        if (classic && classic.reason !== 'deleted_locally') {
+        const { inGit, skipWorktree } = getGit();
+        if (inGit && skipWorktree === null) continue;
+        const classic = classifyPreservedSourcePath(input.root, path, { gitRoot: input.gitRoot ?? input.root, skipWorktree });
+        if (classic) {
           if (holds.active) holds.rescreen.push(path);
           if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
           continue;
@@ -486,6 +507,7 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
 export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; gitRoot?: string; walked: ReadonlySet<string>; failed: ReadonlySet<string>; unreadableDirs?: ReadonlyArray<UncheckablePath> }): Promise<void> {
   if (!holds) return;
   const gitRoot = input.gitRoot ?? input.root;
+  const getGit = makeSkipWorktreeLookup(input.root);
   for (const [path, record] of holds.existing) {
     if (input.failed.has(path)) continue;
     const byteGone = bytePathHoldGone(input.root, path);
@@ -497,13 +519,15 @@ export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHold
       await clearLegacyHold(engine, holds, path);
       continue;
     }
-    const classic = classifyClassicFile(input.root, path, gitRoot);
-    if (classic && classic.reason !== 'deleted_locally') {
+    const { inGit, skipWorktree } = getGit();
+    const classic = classifyPreservedSourcePath(input.root, path, { gitRoot, skipWorktree });
+    if (classic) {
       if (holds.active && (record.code !== classic.code || record.meta.reason !== classic.reason)) {
         await holdClassicFile(engine, holds, path, classic);
       }
       continue;
     }
+    if (inGit && skipWorktree === null) continue;
     if (!fileUnderRoot(input.root, path) && probeUncheckablePath(input.root, path, input.unreadableDirs) === null) {
       await clearLegacyHold(engine, holds, path);
     }

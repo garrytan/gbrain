@@ -500,7 +500,10 @@ async function preserveNonDeletableStalePages(
     }
     kept.push({ path: sp, reason: preserved.reason });
     if (holds?.active) {
-      await holdClassicFile(engine, holds, sp, preserved);
+      const existing = holds.existing.get(sp);
+      if (!existing || existing.code !== preserved.code || existing.meta.reason !== preserved.reason) {
+        await holdClassicFile(engine, holds, sp, preserved);
+      }
     }
   }
   if (kept.length > 0) {

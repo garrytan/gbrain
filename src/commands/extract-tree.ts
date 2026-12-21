@@ -12,6 +12,7 @@ import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, isSyncable,
 import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
 import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
+import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -297,14 +298,18 @@ export async function loadPreservedLinkTargets(
   const missing = rows.filter(row => !walkedSlugs.has(row.slug));
   if (missing.length === 0) return new Map();
   const resolveRoot = opts.rowRoot ?? dir;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- resolveRoot is the configured sync/extract root directory (opts.rowRoot ?? dir), normalized to an absolute path so resolveSourceLocalFilePath and relativeEscapesRoot enforce containment under it
+  const absResolveRoot = resolve(resolveRoot);
+  const gitScope = sourceGitScope(absResolveRoot);
   let gitRoot: string | null;
   if (opts.gitRoot !== undefined) {
     gitRoot = opts.gitRoot;
   } else {
     try { gitRoot = discoverGitRoot(resolveRoot); } catch { gitRoot = null; }
   }
+  const expectGit = opts.gitRoot !== undefined ? Boolean(opts.gitRoot) : gitScope !== null;
   const skipWorktree = gitRoot ? listSkipWorktreePaths(resolveRoot) : null;
-  if (gitRoot && skipWorktree === null) {
+  if (expectGit && (!gitRoot || skipWorktree === null)) {
     throw new UnreadableMarkdownTreeError(resolveRoot, [{
       path: '.',
       code: 'GIT_INDEX_UNREADABLE',
@@ -312,16 +317,25 @@ export async function loadPreservedLinkTargets(
       isDir: true,
     }]);
   }
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- resolveRoot is the configured sync/extract root directory (opts.rowRoot ?? dir), normalized to an absolute path so resolveSourceLocalFilePath and relativeEscapesRoot enforce containment under it
-  const absResolveRoot = resolve(resolveRoot);
-  const gitScope = sourceGitScope(absResolveRoot);
+  let heldOrigins = new Set<string>();
+  try {
+    const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+    heldOrigins = new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (!isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) throw err;
+  }
   const preserved = new Map<string, string>();
   for (const row of missing) {
+    if (heldOrigins.has(row.source_path)) {
+      preserved.set(row.slug, row.type?.trim() ?? '');
+      continue;
+    }
     const resolvedAbs = resolveSourceLocalFilePath(absResolveRoot, row.source_path, row.slug, undefined, gitScope);
     if (!resolvedAbs) continue;
     const rel = relative(absResolveRoot, resolvedAbs);
     if (!rel || isAbsolute(rel) || relativeEscapesRoot(rel)) continue;
-    if (classifyPreservedSourcePath(resolveRoot, rel, { gitRoot: gitRoot ?? resolveRoot, skipWorktree })) {
+    if (heldOrigins.has(rel) || classifyPreservedSourcePath(resolveRoot, rel, { gitRoot: gitRoot ?? resolveRoot, skipWorktree })) {
       preserved.set(row.slug, row.type?.trim() ?? '');
     }
   }

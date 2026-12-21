@@ -72,7 +72,7 @@ function classifySymlink(linkPath: string, relPath: string, gitRoot: string): Cl
   let target: string;
   try { target = realpathSync(linkPath); } catch (e) {
     if (errno(e) === 'ELOOP') return hold('file_unreadable', 'symlink_loop', relPath);
-    if (errno(e) === 'ENOENT') return hold('file_unreadable', 'symlink_dangling', relPath);
+    if (errno(e) === 'ENOENT' || errno(e) === 'ENOTDIR') return hold('file_unreadable', 'symlink_dangling', relPath);
     return DENIED.has(errno(e) ?? '') ? hold('file_unreadable', 'permission_denied', relPath) : null;
   }
   let rootReal: string;
@@ -80,12 +80,14 @@ function classifySymlink(linkPath: string, relPath: string, gitRoot: string): Cl
   return hold('file_unreadable', isWithinRoot(target, rootReal) ? 'symlink_in_repo' : 'symlink_outside_root', relPath);
 }
 
-/** A committed file missing on disk: skip_worktree when the index marks it so, deleted_locally otherwise; null when HEAD has no blob there. */
+/** A committed file missing on disk: skip_worktree when the index marks it so (or cannot be read, fail-closed), deleted_locally otherwise; null when HEAD has no blob there. */
 function absentFromWorktree(root: string, relPath: string): ClassicFileHold | null {
   const tree = gitRead(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([relPath])]);
   if (!tree || !/^(100644|100755|120000) blob /.test(tree)) return null;
-  const flag = gitRead(root, ['ls-files', '-z', '-v', '--', ...literalPathspecs([relPath])])?.charAt(0);
-  return hold('absent_from_worktree', flag === 'S' ? 'skip_worktree' : 'deleted_locally', relPath);
+  const flagRaw = gitRead(root, ['ls-files', '-z', '-v', '--', ...literalPathspecs([relPath])]);
+  if (flagRaw === null) return hold('absent_from_worktree', 'skip_worktree', relPath);
+  const flag = flagRaw.charAt(0);
+  return hold('absent_from_worktree', flag === 'S' || flag === 's' ? 'skip_worktree' : 'deleted_locally', relPath);
 }
 
 /**
@@ -101,6 +103,7 @@ function inspectClassicPath(
   if (!relPath || isAbsolute(relPath) || relativeEscapesRoot(relPath) || relPath.includes('/../') || relPath.endsWith('/..')) {
     return null;
   }
+  let missing = false;
   for (const anc of ancestorRelDirs(relPath)) {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- anc is a non-escaping prefix of a git path; lstat checks intermediate directory components without following symlinks
     const ancFull = join(root, anc);
@@ -109,11 +112,13 @@ function inspectClassicPath(
       const code = errno(e);
       if (DENIED.has(code ?? '')) return hold('file_unreadable', 'permission_denied', relPath);
       if (code === 'ELOOP') return hold('file_unreadable', 'symlink_loop', relPath);
-      return code === 'ENOENT' || code === 'ENOTDIR' ? onMissing() : null;
+      if (code === 'ENOENT' || code === 'ENOTDIR') { missing = true; break; }
+      return null;
     }
     if (ancStat.isSymbolicLink()) return classifySymlink(ancFull, relPath, gitRoot);
-    if (!ancStat.isDirectory()) return onMissing();
+    if (!ancStat.isDirectory()) { missing = true; break; }
   }
+  if (missing) return onMissing();
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath is a git path of the synced repo; only metadata is read (lstat, realpath, open+close) and a symlink is never followed for content
   const full = join(root, relPath);
   let stat;
@@ -132,8 +137,18 @@ function inspectClassicPath(
   return null;
 }
 
-export function classifyClassicFile(root: string, relPath: string, gitRoot: string = root): ClassicFileHold | null {
-  return inspectClassicPath(root, relPath, gitRoot, () => absentFromWorktree(root, relPath));
+export function classifyClassicFile(
+  root: string,
+  relPath: string,
+  gitRoot: string = root,
+  opts: { skipWorktree?: ReadonlySet<string> | null } = {},
+): ClassicFileHold | null {
+  const norm = relPath.replace(/\\/g, '/');
+  const isSkipWorktree = opts.skipWorktree != null && (opts.skipWorktree.has(relPath) || opts.skipWorktree.has(norm));
+  return inspectClassicPath(root, relPath, gitRoot, () => {
+    if (isSkipWorktree) return hold('absent_from_worktree', 'skip_worktree', relPath);
+    return absentFromWorktree(root, relPath);
+  });
 }
 
 /**

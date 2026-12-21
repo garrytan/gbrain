@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -20,7 +20,7 @@ import { writeChunkerVersion } from '../src/core/sync-anchor.ts';
 import { readGitSourceHolds, type GitHoldRecord } from '../src/core/persistence/sync-holds.ts';
 import { loadSyncFailures } from '../src/core/sync-failure-ledger.ts';
 import { absentRecordedFile, scanMissingRecordedFiles } from '../src/core/persistence/detached-pages.ts';
-import { classifyClassicFile } from '../src/core/classic-file-holds.ts';
+import { classifyClassicFile, classifyPreservedSourcePath } from '../src/core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../src/core/sync-reconcile.ts';
 import { softDeleteSyncPages } from '../src/core/company-brain/profile.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
@@ -554,6 +554,31 @@ describe('#13029: full sync preserves sparse skip-worktree and symlinked pages a
     expect(skipSet).not.toBeNull();
     expect(skipSet!.has('archive/café/résumé.md')).toBe(true);
     expect(skipSet!.has('notes/keep.md')).toBe(false);
+
+    // Lowercase 's' (skip-worktree + assume-unchanged) must also be detected by both helpers.
+    git(repo, 'update-index', '--assume-unchanged', 'archive/café/résumé.md');
+    const assumedSet = listSkipWorktreePaths(repo);
+    expect(assumedSet).not.toBeNull();
+    expect(assumedSet!.has('archive/café/résumé.md')).toBe(true);
+    expect(classifyClassicFile(repo, 'archive/café/résumé.md', repo)).toMatchObject({
+      code: 'absent_from_worktree',
+      reason: 'skip_worktree',
+    });
+    expect(classifyPreservedSourcePath(repo, 'archive/café/résumé.md', { gitRoot: repo, skipWorktree: assumedSet })).toMatchObject({
+      code: 'absent_from_worktree',
+      reason: 'skip_worktree',
+    });
+
+    // ENOTDIR symlink traversing a regular file must classify as symlink_dangling (never null).
+    symlinkSync('keep.md/child', join(repo, 'notes/enotdir-leaf.md'));
+    expect(classifyClassicFile(repo, 'notes/enotdir-leaf.md', repo)).toMatchObject({
+      code: 'file_unreadable',
+      reason: 'symlink_dangling',
+    });
+    expect(classifyPreservedSourcePath(repo, 'notes/enotdir-leaf.md', { gitRoot: repo, skipWorktree: assumedSet })).toMatchObject({
+      code: 'file_unreadable',
+      reason: 'symlink_dangling',
+    });
   });
 
   test('chained rename of a held rename onto sparse skip-worktree preserves rename_from and rename_source_changed guard across incremental and full sync', eachEngine(async (engine) => {
@@ -672,5 +697,59 @@ describe('#13029: full sync preserves sparse skip-worktree and symlinked pages a
       page_id: xOrig.id,
       meta: { reason: 'rename_source_changed', rename_from: { sourcePath: 'notes/x.md', slug: 'notes/x', pageId: xOrig.id, revision: xOriginalRevision } },
     });
+  }), 180_000);
+
+  test('fail-closed on unreadable .git/index: preserves sparse holds and refuses false detach; held-rename origins are not flagged missing', eachEngine(async (engine) => {
+    const repo = mkdtempSync(join(home, 'corrupt-idx-holds-'));
+    initRepo(repo);
+    writeNote(repo, 'notes/keep.md', 'Keep', 'In cone.');
+    writeNote(repo, 'archive/sparse.md', 'Sparse', 'Off cone.');
+    writeNote(repo, 'notes/origin.md', 'Origin', 'Renamed onto sparse.');
+    commitAll(repo, 'seed fail-closed hold test');
+
+    const sid = await registerSource(engine, repo);
+    await syncSource(engine, sid, repo);
+
+    // Rename origin -> archive/moved.md, hide archive/ via sparse-checkout + assume-unchanged.
+    git(repo, 'mv', 'notes/origin.md', 'archive/moved.md');
+    commitAll(repo, 'move origin to archive');
+    git(repo, 'sparse-checkout', 'init', '--cone');
+    git(repo, 'sparse-checkout', 'set', 'notes');
+    git(repo, 'update-index', '--assume-unchanged', 'archive/sparse.md');
+
+    await syncSource(engine, sid, repo);
+    await syncSource(engine, sid, repo, { full: true });
+    const holdsBefore = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(holdsBefore['archive/sparse.md']).toMatchObject({ code: 'absent_from_worktree', meta: { reason: 'skip_worktree' } });
+    expect(holdsBefore['archive/moved.md']).toMatchObject({
+      code: 'absent_from_worktree',
+      meta: { reason: 'skip_worktree', rename_from: { sourcePath: 'notes/origin.md', slug: 'notes/origin' } },
+    });
+
+    // Companion sites must not flag held-rename origin or assume-unchanged sparse page as missing.
+    expect((await scanMissingRecordedFiles(engine, sid))?.pages).toEqual([]);
+    expect(await absentRecordedFile(engine, sid, { slug: 'notes/origin', source_path: 'notes/origin.md' })).toBeNull();
+    expect(await absentRecordedFile(engine, sid, { slug: 'archive/sparse', source_path: 'archive/sparse.md' })).toBeNull();
+
+    // Repeated full sync with identical hold state must not rewrite or escalate the hold.
+    const firstObserved = holdsBefore['archive/sparse.md']!.observed_at;
+    await syncSource(engine, sid, repo, { full: true });
+    const holdsAfterRepeat = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(holdsAfterRepeat['archive/sparse.md']!.observed_at).toBe(firstObserved);
+
+    // Corrupt .git/index: settleFullSyncHolds, absentRecordedFile, and scanMissingRecordedFiles must fail closed.
+    const indexPath = join(repo, '.git', 'index');
+    const savedIndex = readFileSync(indexPath);
+    try {
+      writeFileSync(indexPath, Buffer.from('CORRUPT_GIT_INDEX'));
+      await syncSource(engine, sid, repo, { full: true });
+      const holdsWhileCorrupt = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+      expect(holdsWhileCorrupt['archive/sparse.md']).toMatchObject({ code: 'absent_from_worktree', meta: { reason: 'skip_worktree' } });
+      expect(holdsWhileCorrupt['archive/moved.md']).toMatchObject({ code: 'absent_from_worktree', meta: { reason: 'skip_worktree' } });
+      expect(await absentRecordedFile(engine, sid, { slug: 'archive/sparse', source_path: 'archive/sparse.md' })).toBeNull();
+      expect((await scanMissingRecordedFiles(engine, sid))?.pages).toEqual([]);
+    } finally {
+      writeFileSync(indexPath, savedIndex);
+    }
   }), 180_000);
 });

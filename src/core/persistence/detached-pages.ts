@@ -25,9 +25,12 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { isNestedSkipMetafile, isSyncable, readMetafilePagesMode, type MetafilePagesMode, type SyncStrategy } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, metafilePagePredicate } from '../sync-metafile-pages.ts';
-import { resolveSourceLocalFilePath } from '../markdown.ts';
+import { resolveSourceLocalFilePath, sourceGitScope } from '../markdown.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { readGitSourceHolds } from './sync-holds.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 
@@ -60,10 +63,17 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
+  const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
+  if (heldOrigins.has(sourcePath)) return null;
   const rel = relative(target.writeRoot, target.filePath);
   if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
+    if (heldOrigins.has(rel)) return null;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- target.writeRoot is the resolved source root directory
+    const inGit = sourceGitScope(resolve(target.writeRoot)) !== null;
     const gitRoot = gitTopLevel(target.writeRoot);
-    if (classifyPreservedSourcePath(target.writeRoot, rel, { gitRoot: gitRoot ?? target.writeRoot })) return null;
+    const skipWorktree = gitRoot ? listSkipWorktreePaths(target.writeRoot) : null;
+    if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return null;
+    if (classifyPreservedSourcePath(target.writeRoot, rel, { gitRoot: gitRoot ?? target.writeRoot, skipWorktree })) return null;
   }
   const scopeRel = () => relative(target.writeRoot, target.filePath).split('\\').join('/');
   if (!isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile, scopeRel })) return null;
@@ -121,6 +131,18 @@ export function __setMissingFilesScanLimitForTests(limit: number | null): void {
 
 export interface MissingRecordedFiles { source_id: string; pages: Array<{ slug: string; source_path: string }>; inspected: number; truncated: boolean; limit: number }
 
+/** Active held-rename origin paths for `sourceId`; pages at these paths stay live until their held rename settles. */
+async function heldRenameOriginPaths(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
+  try {
+    const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+    return new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) return new Set();
+    throw err;
+  }
+}
+
 /** Enclosing Git worktree root for `root`, or null outside a Git checkout. */
 function gitTopLevel(root: string): string | null {
   try {
@@ -166,6 +188,8 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const files = new Map(rows.map(row => [row.source_path, relative(root, fileOf(row)).split('\\').join('/')]));
   const metafilePages = await readMetafilePagesMode(engine);
   const scopeRel = (path: string) => files.get(path) ?? path;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the source local_path directory
+  const inGit = sourceGitScope(resolve(root)) !== null;
   const gitRoot = gitTopLevel(root);
   const metafilePage = recordedMetafilePage(metafilePages, root, gitRoot, source.last_commit, scopeRel);
   const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage, scopeRel }));
@@ -176,12 +200,14 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const candidates = inspected.filter(row => !present.has(resolve(fileOf(row))));
   if (!candidates.length) return result;
   const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
-  if (gitRoot && skipWorktree === null) return result;
+  if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return result;
+  const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
   for (const row of candidates) {
+    if (heldOrigins.has(row.source_path)) continue;
     const absFile = fileOf(row);
     const rel = relative(root, absFile);
     if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
-      if (classifyPreservedSourcePath(root, rel, { gitRoot: gitRoot ?? root, skipWorktree })) continue;
+      if (heldOrigins.has(rel) || classifyPreservedSourcePath(root, rel, { gitRoot: gitRoot ?? root, skipWorktree })) continue;
     }
     result.pages.push({ slug: row.slug, source_path: row.source_path });
   }

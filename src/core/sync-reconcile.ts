@@ -201,7 +201,7 @@ export function listSkipWorktreePaths(repoPath: string): Set<string> | null {
   }
   const set = new Set<string>();
   for (const entry of stdout.split('\0')) {
-    if (entry.length > 2 && entry[0] === 'S' && entry[1] === ' ') {
+    if (entry.length > 2 && (entry[0] === 'S' || entry[0] === 's') && entry[1] === ' ') {
       set.add(entry.slice(2));
     }
   }
