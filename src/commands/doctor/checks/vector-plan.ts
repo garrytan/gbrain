@@ -132,7 +132,7 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
         return { name: NAME, status: 'ok', details: { ...details, outcome: 'ok' },
           message: `Vector search uses its opt-in halfvec HNSW index (${scans.join(', ')}) on ${column.name} with bounded fp32 rerank (limit ${halfvecRerank.limit}).${staleNote}` };
       }
-      if (usesColumnHnsw) {
+      if (usesColumnHnsw || !hnswIndexExpected(column.type, column.dimensions)) {
         const via = halfvec.via === 'env' ? VECTOR_HALFVEC_INDEX_ENV : VECTOR_HALFVEC_INDEX_KEY;
         const hvReason = halfvecIndexes.length === 0
           ? `no valid ${HALFVEC_CHUNK_INDEX_NAME} expression index exists`

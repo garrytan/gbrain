@@ -893,7 +893,7 @@ async function buildMigrationAnnIndexes(engine: BrainEngine, targetDims: number,
   if (isPg && halfvecValidity === false && hnswIndexExpected('halfvec', targetDims)) expected.push(halfvecChunkAnnIndex(targetDims));
   await buildDeferredAnnIndexes(engine, {
     targetDims,
-    readPending: async () => mergeDeferredAnnIndexes(parseDeferredAnnIndexes((await readMigrationState(engine)).state?.deferred_ann_indexes, DEFERRED_ANN_TABLES), expected),
+    readPending: async () => mergeDeferredAnnIndexes(expected, parseDeferredAnnIndexes((await readMigrationState(engine)).state?.deferred_ann_indexes, DEFERRED_ANN_TABLES)),
     writePending: pending => engine.transaction(async tx => {
       await assertOwned(tx);
       const raw = await tx.getConfig(MIGRATION_STATE_KEY);

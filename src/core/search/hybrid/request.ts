@@ -325,8 +325,9 @@ export async function resolveHybridRequest(
     // #5824 rollback switch, latched once per process from env/config.
     vectorLegacyGuard: resolveVectorLegacyGuard(engine, cfgForColumn),
     hnswIterativeScan: resolveHnswIterativeScan(engine, cfgForColumn),
-    vectorHalfvecIndex: resolveVectorHalfvecIndex(engine, cfgForColumn),
-    vectorHalfvecRerankLimit: resolveVectorHalfvecRerankLimit(engine, cfgForColumn),
+    ...(resolveVectorHalfvecIndex(engine, cfgForColumn)
+      ? { vectorHalfvecIndex: true, vectorHalfvecRerankLimit: resolveVectorHalfvecRerankLimit(engine, cfgForColumn) }
+      : {}),
     // #5989: bound the CJK keyword arm by one deadline; its outcome and wall time ride the meta.
     cjkKeyword: {
       deadlineMs: resolveCjkKeywordDeadlineMs(cfgForColumn),

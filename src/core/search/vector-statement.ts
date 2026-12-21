@@ -411,7 +411,7 @@ function buildHalfvecJoinedCandidates(p: {
         SELECT
           ${p.candidateColumns}${p.relax ? `
           ${p.hashCurrent} AS hash_current,` : ''}
-          ${p.hvDistance} AS ann_distance
+          cc.id AS hv_chunk_id
         ${p.candidateFrom}
         ORDER BY ${p.hvDistance}
         LIMIT ${p.innerLimitParam}
@@ -428,7 +428,7 @@ function buildHalfvecJoinedCandidates(p: {
           hj.chunk_id, hj.chunk_index, hj.chunk_text, hj.chunk_source,
           hj.unverified_stub,${p.relax ? `
           hj.hash_current,` : ''}
-          COALESCE(rr.fp32_score, 1 - hj.ann_distance) AS raw_score
+          COALESCE(rr.fp32_score, 1.0 / (1000000.0 + hj.ann_rank::double precision)) AS raw_score
         FROM halfvec_ranked hj
         -- chunk-visibility-ok: hj already enforced buildVisibilityClause via p.candidateFrom; PK lookup re-reads fp32 vector only
         LEFT JOIN LATERAL (
@@ -449,7 +449,7 @@ function buildHalfvecIndexWalkCandidates(p: {
   return `
       -- chunk-visibility-ok: walk_hits enforces p.walkVisibilityClause (buildVisibilityClause with chunkAlias 'ann') before any row exits
       WITH ann AS NOT MATERIALIZED (
-        SELECT cc.id, cc.page_id, cc.body_generation, ${p.hvDistance} AS distance
+        SELECT cc.id, cc.page_id, cc.body_generation
         FROM content_chunks cc
         WHERE cc.${p.col} IS NOT NULL ${p.modalityFilter}
           ${p.chunkFilters.join('\n          ')}
@@ -458,7 +458,7 @@ function buildHalfvecIndexWalkCandidates(p: {
         LIMIT ${p.innerLimitParam}::int * ${p.overfetch}
       ),
       walk_hits AS NOT MATERIALIZED (
-        SELECT ann.id AS walk_chunk_id, ann.distance AS walk_distance, p.*
+        SELECT ann.id AS walk_chunk_id, p.*
         FROM ann
         CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = ann.page_id OFFSET 0) p
         CROSS JOIN LATERAL (SELECT src.archived FROM sources src WHERE src.id = p.source_id OFFSET 0) s
@@ -466,7 +466,6 @@ function buildHalfvecIndexWalkCandidates(p: {
           ${p.pageFilters.join('\n          ')}
           ${p.hardExcludeClause}
           ${p.walkVisibilityClause}
-        ORDER BY ann.distance, ann.id
         LIMIT ${p.innerLimitParam}::int
       ),
       walk_ranked AS MATERIALIZED (
@@ -482,7 +481,10 @@ function buildHalfvecIndexWalkCandidates(p: {
         -- chunk-visibility-ok: p comes from walk_hits after p.walkVisibilityClause; PK probe only reads surviving chunk columns
         CROSS JOIN LATERAL (
           SELECT ${INDEX_WALK_CHUNK_COLUMNS.map(c => `c.${c}`).join(', ')},
-            CASE WHEN p.walk_rank <= ${p.rerankLimit} THEN 1 - (c.${p.col} <=> ${p.castSql}) ELSE 1 - p.walk_distance END AS rerank_score
+            CASE WHEN p.walk_rank <= ${p.rerankLimit}
+              THEN 1 - (c.${p.col} <=> ${p.castSql})
+              ELSE 1.0 / (1000000.0 + p.walk_rank::double precision)
+            END AS rerank_score
           FROM content_chunks c
           WHERE c.id = p.walk_chunk_id
           OFFSET 0
@@ -500,9 +502,11 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     && Number.isInteger(input.halfvecStage1.dims)
     && input.halfvecStage1.dims >= 1
     && input.halfvecStage1.dims <= PGVECTOR_HNSW_HALFVEC_MAX_DIMS
+    && input.embedding.length === input.halfvecStage1.dims
+    && Number.isFinite(input.halfvecStage1.rerankLimit)
     ? {
         dims: input.halfvecStage1.dims,
-        rerankLimit: Math.max(1, Math.max(Math.floor(input.halfvecStage1.rerankLimit), limit)),
+        rerankLimit: Math.max(1, Math.max(Math.floor(input.halfvecStage1.rerankLimit), offset + limit)),
       }
     : undefined;
   const indexed = Boolean(hv) || hnswIndexExpected(resolvedCol.type, resolvedCol.dimensions);

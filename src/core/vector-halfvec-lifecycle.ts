@@ -26,6 +26,7 @@ import {
   hnswIndexExpected,
   isPostgresEngineKind,
   parseHalfvecChunkIndexDef,
+  stripChunkEmbeddingHnswIndexSql,
   supportsHalfvec,
 } from './vector-index.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
@@ -150,7 +151,10 @@ export async function inspectHalfvecChunkIndexState(
   for (const row of rawIndexes) {
     const parsedHv = parseHalfvecChunkIndexDef(row.def);
     if (parsedHv) {
-      if (!halfvecIndex || row.name === HALFVEC_CHUNK_INDEX_NAME || (row.valid && !halfvecIndex.valid)) {
+      const preferRow = !halfvecIndex
+        || row.name === HALFVEC_CHUNK_INDEX_NAME
+        || (halfvecIndex.name !== HALFVEC_CHUNK_INDEX_NAME && row.valid && !halfvecIndex.valid);
+      if (preferRow) {
         halfvecIndex = {
           name: row.name,
           valid: row.valid === true,
@@ -225,7 +229,68 @@ async function runReservedConcurrentDdl(engine: BrainEngine, sql: string): Promi
         rethrowCapabilityRefusal(err);
       }
     }
-  });
+  }, { selfContained: true });
+}
+
+/**
+ * Schema-replay guard (HALFVEC-289839): when an existing Postgres brain has
+ * intentionally dropped idx_chunks_embedding (Phase 2 --drop-fp32-index) and
+ * maintains a valid, dimension-matched, full-corpus halfvec expression HNSW
+ * index on content_chunks.embedding, strip the canonical fp32 HNSW CREATE INDEX
+ * from the replayed schema SQL so upgrades and forced schema replays never
+ * silently recreate or table-lock content_chunks with the dropped fp32 index.
+ */
+export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
+  conn: { unsafe(sql: string): PromiseLike<unknown> } | (<T>(sql: string) => Promise<T[]>),
+  sqlText: string,
+): Promise<string> {
+  const run = typeof (conn as { unsafe?: unknown })?.unsafe === 'function'
+    ? <T>(sql: string) => Promise.resolve((conn as { unsafe(sql: string): PromiseLike<unknown> }).unsafe(sql)) as Promise<T[]>
+    : (conn as <T>(sql: string) => Promise<T[]>);
+  try {
+    const rows = await run<{
+      col_type: string | null;
+      col_dims: number | null;
+      has_fp32: boolean;
+      indexdef: string | null;
+    }>(
+      `SELECT
+         (SELECT t.typname FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+           WHERE a.attrelid = to_regclass('content_chunks') AND a.attname = 'embedding'
+             AND a.attnum > 0 AND NOT a.attisdropped) AS col_type,
+         (SELECT a.atttypmod FROM pg_attribute a
+           WHERE a.attrelid = to_regclass('content_chunks') AND a.attname = 'embedding'
+             AND a.attnum > 0 AND NOT a.attisdropped) AS col_dims,
+         EXISTS (
+           SELECT 1 FROM pg_index i2
+           JOIN pg_class c2 ON c2.oid = i2.indexrelid
+           WHERE i2.indrelid = to_regclass('content_chunks')
+             AND c2.relname = 'idx_chunks_embedding'
+         ) AS has_fp32,
+         pg_get_indexdef(i.indexrelid) AS indexdef
+       FROM pg_index i
+       JOIN pg_class c ON c.oid = i.indexrelid
+       JOIN pg_am am ON am.oid = c.relam
+       WHERE i.indrelid = to_regclass('content_chunks')
+         AND am.amname = 'hnsw'
+         AND i.indisvalid = true
+         AND i.indisready = true
+       ORDER BY c.relname`,
+    );
+    const first = rows[0];
+    const dims = Number(first?.col_dims);
+    if (!first || first.has_fp32 === true || first.col_type !== 'vector' || !Number.isInteger(dims) || dims < 1) {
+      return sqlText;
+    }
+    const hasReadyHalfvec = rows.some(r => {
+      const parsed = typeof r.indexdef === 'string' ? parseHalfvecChunkIndexDef(r.indexdef) : null;
+      return !!parsed && parsed.dims === dims && isFullCorpusHalfvecWhere(parsed.whereClause);
+    });
+    return hasReadyHalfvec ? stripChunkEmbeddingHnswIndexSql(sqlText) : sqlText;
+  } catch (err) { // silent-read-ok: fresh or restricted DB without content_chunks falls through to canonical schema replay
+    rethrowCapabilityRefusal(err);
+    return sqlText;
+  }
 }
 
 /**
@@ -271,16 +336,33 @@ export async function buildHalfvecChunkIndex(
   let built = false;
   let alreadyValid = false;
   const existing = before.halfvec_index;
-  const needsBuild = !existing
-    || existing.name !== HALFVEC_CHUNK_INDEX_NAME
-    || !existing.valid
-    || !existing.ready
-    || existing.dims !== before.column_dims;
+  const existingParsed = existing ? parseHalfvecChunkIndexDef(existing.def) : null;
+  const existingCanonical = existing?.name === HALFVEC_CHUNK_INDEX_NAME ? existing : null;
+  if (
+    existingCanonical
+    && existingCanonical.valid
+    && existingCanonical.ready
+    && existingCanonical.dims === before.column_dims
+    && existingParsed
+    && !isFullCorpusHalfvecWhere(existingParsed.whereClause)
+  ) {
+    throw opError(
+      'invalid_params',
+      `${HALFVEC_CHUNK_INDEX_NAME} already exists as a partial index (${existingParsed.whereClause}), which cannot serve full-corpus vector search.`,
+      `Drop it explicitly with 'gbrain embeddings halfvec drop' (or DROP INDEX CONCURRENTLY ${HALFVEC_CHUNK_INDEX_NAME}) before running 'gbrain embeddings halfvec build', so search does not stay on fp32 fallback.`,
+    );
+  }
+  const needsBuild = !existingCanonical
+    || !existingCanonical.valid
+    || !existingCanonical.ready
+    || existingCanonical.dims !== before.column_dims
+    || !before.halfvec_ready_for_search;
 
   if (!needsBuild) {
     alreadyValid = true;
   } else {
-    if (existing && (existing.name === HALFVEC_CHUNK_INDEX_NAME) && (!existing.valid || existing.dims !== before.column_dims)) {
+    const canonicalValidity = await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME);
+    if (canonicalValidity === false || (existingCanonical && existingCanonical.dims !== before.column_dims)) {
       await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`);
     }
     const createSql = halfvecChunkIndexSql(before.column_dims, { concurrently: true, ifNotExists: true });
@@ -339,12 +421,30 @@ export async function dropHalfvecChunkIndex(
     };
   }
 
+  if (before.halfvec_index) {
+    const activeHv = await checkActiveBuild(engine, before.halfvec_index.name);
+    if (activeHv.active && !opts.force) {
+      throw opError(
+        'invalid_params',
+        `An active index build for ${before.halfvec_index.name} is already running (pid ${activeHv.pid}).`,
+        `Wait for the in-flight ${before.halfvec_index.name} build to finish before dropping it.`,
+      );
+    }
+  }
+  if (
+    opts.restoreFp32Index
+    && (before.column_type !== 'vector' || before.column_dims === null || !hnswIndexExpected('vector', before.column_dims))
+  ) {
+    throw opError(
+      'invalid_params',
+      `Refusing to drop ${before.halfvec_index?.name ?? HALFVEC_CHUNK_INDEX_NAME} with --restore-fp32-index: content_chunks.embedding is ${before.column_type ?? 'missing'}(${before.column_dims ?? '?'}), which exceeds pgvector's 2000-dimension fp32 HNSW cap so no fp32 HNSW replacement can be built.`,
+      'Keep the halfvec index, or re-run gbrain embeddings halfvec drop without --restore-fp32-index only if you explicitly accept exact vector scans.',
+    );
+  }
+
   let restoredFp32 = false;
   if (
     opts.restoreFp32Index
-    && before.column_type === 'vector'
-    && before.column_dims !== null
-    && hnswIndexExpected('vector', before.column_dims)
     && (!before.fp32_index || !before.fp32_index.valid || !before.fp32_index.ready)
   ) {
     const activeFp32 = await checkActiveBuild(engine, 'idx_chunks_embedding');

@@ -38,6 +38,7 @@ import {
 import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
 import { runReindexVectors } from '../../src/commands/reindex-vectors.ts';
 import { vectorPlanCheck } from '../../src/commands/doctor/checks/vector-plan.ts';
+import { embeddingColumnRegistryEntry } from '../../src/commands/doctor/checks/embedding-health.ts';
 import { withSearchOutcome, withSearchOutcomeObserver, type SearchOutcomeRecord } from '../../src/core/search/outcome-telemetry.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { hasDatabase } from './helpers.ts';
@@ -82,13 +83,19 @@ function toPgVec(v: Float32Array): string {
 }
 
 (hasDatabase() ? describe : describe.skip)('HALFVEC-289839 opt-in Postgres halfvec expression HNSW', () => {
-  const tieQuery = unitVec({ 0: 0.70710678, 1: 0.70710678, 2: 0.001 });
-  // Choose two near-identical unit vectors along the query where fp16 rounding flips cosine order
-  // (asserted directly against PostgreSQL halfvec vs vector operators inside the test).
-  const fp32WinnerVec = unitVec({ 0: 0.70720, 1: 0.70701, 2: 0.0005 });
-  const fp16WinnerVec = unitVec({ 0: 0.70710, 1: 0.70711, 2: 0.0032 });
+  // Genuine IEEE-754 fp16 rounding reversal (verified directly in Postgres):
+  // fp32WinnerVec is strictly closer in fp32 (~5.7e-5 margin), while fp16WinnerVec is strictly closer in halfvec (~4.0e-5 margin).
+  const tieQuery = unitVec({ 0: 0.9, 1: 0.43589, 2: 0.1 });
+  const fp32WinnerVec = unitVec({ 0: 0.50004, 1: 0.866, 2: 0.00005 });
+  const fp16WinnerVec = unitVec({ 0: 0.49984, 1: 0.866, 2: 0.00045 });
+
+  async function ensureHalfvecIndexReady(): Promise<void> {
+    const st = await inspectHalfvecChunkIndexState(seedEngine);
+    if (!st.halfvec_ready_for_search) await buildHalfvecChunkIndex(seedEngine);
+  }
 
   beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(adminUrl);
     assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     admin = postgres(adminUrl, { max: 1, prepare: false });
     await admin.unsafe(`CREATE DATABASE ${dbName}`);
@@ -262,6 +269,7 @@ function toPgVec(v: Float32Array): string {
       [toPgVec(fp32WinnerVec), toPgVec(fp16WinnerVec), toPgVec(tieQuery)],
     );
     expect(tieCheck!.fp32_win_dist).toBeLessThan(tieCheck!.fp16_win_dist);
+    expect(tieCheck!.hv_fp16_win_dist).toBeLessThan(tieCheck!.hv_fp32_win_dist);
 
     // Default OFF baseline: uses idx_chunks_embedding
     const offPlan = await seedEngine.explainVectorSearch(tieQuery, { limit: 10, embeddingColumn: column, vectorHalfvecIndex: false });
@@ -330,6 +338,9 @@ function toPgVec(v: Float32Array): string {
   }, 120_000);
 
   test('3. security, visibility, source isolation, deletion, stale-hash, filters, RLS & supersession parity', async () => {
+    await ensureHalfvecIndexReady();
+    const activePlan = await seedEngine.explainVectorSearch(tieQuery, { limit: 10, embeddingColumn: column, vectorHalfvecIndex: true });
+    expect(planText(activePlan)).toContain(`"Index Name":"${HALFVEC_CHUNK_INDEX_NAME}"`);
     const common = { limit: 20, embeddingColumn: column };
 
     // remote=true / excludePrivate + source isolation: private, other-source, soft-deleted, archived, stale MUST NEVER leak
@@ -388,7 +399,8 @@ function toPgVec(v: Float32Array): string {
     expect(recOn[0]!.arm_statuses).toEqual(recOff[0]!.arm_statuses);
   }, 120_000);
 
-  test('4. interruption recovery at every material transition, reindex --vectors, rollback & schema migration', async () => {
+  test('4. interruption recovery, schema-replay preservation, reindex --vectors, 3072d rollback safety & schema migration', async () => {
+    await ensureHalfvecIndexReady();
     // Transition A: interrupted halfvec build (INVALID) -> silent fallback to fp32 + doctor warn -> recovery
     await seedEngine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = '${HALFVEC_CHUNK_INDEX_NAME}'::regclass`);
     invalidateHalfvecCatalogCache(seedEngine);
@@ -422,6 +434,17 @@ function toPgVec(v: Float32Array): string {
 
     const onlyHvPlan = await seedEngine.explainVectorSearch(tieQuery, { limit: 10, embeddingColumn: column, vectorHalfvecIndex: true });
     expect(planText(onlyHvPlan)).toContain(`"Index Name":"${HALFVEC_CHUNK_INDEX_NAME}"`);
+
+    // Mandatory COO proof #1: forced/normal schema replay at <=2000d retains halfvec-only state
+    // (does NOT recreate idx_chunks_embedding with a blocking CREATE INDEX) and doctor embedding_columns stays clean.
+    await seedEngine.initSchema({ forceReplay: true });
+    expect(await annIndexValidity(seedEngine, 'idx_chunks_embedding')).toBeNull();
+    expect(await annIndexValidity(seedEngine, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+    const colChecks = await embeddingColumnRegistryEntry.run({ engine: seedEngine, progress: { heartbeat: () => {} } } as never);
+    expect(Array.isArray(colChecks)).toBe(true);
+    if (Array.isArray(colChecks)) {
+      expect(colChecks.every(c => !c.message.includes('no HNSW index'))).toBe(true);
+    }
 
     // Simulate interrupted fp32 restore (INVALID idx_chunks_embedding) -> rollback cleans & restores valid fp32 FIRST
     await seedEngine.executeRaw('CREATE INDEX idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops)');
@@ -465,5 +488,27 @@ function toPgVec(v: Float32Array): string {
     expect(postMigrate.halfvec_index?.valid).toBe(true);
     expect(postMigrate.halfvec_index?.dims).toBe(128);
     expect(parseHalfvecChunkIndexDef(postMigrate.halfvec_index!.def)?.dims).toBe(128);
+
+    // Mandatory COO proof #2: 3072d rollback safety on real Postgres —
+    // drop --restore-fp32-index refuses BEFORE dropping anything and keeps idx_chunks_embedding_halfvec valid.
+    const deferred3072 = await runSchemaTransition(seedEngine, 3072);
+    expect(deferred3072.some(d => d.name === 'idx_chunks_embedding')).toBe(false);
+    expect(deferred3072.some(d => d.name === HALFVEC_CHUNK_INDEX_NAME && d.dims === 3072)).toBe(true);
+    let pending3072 = deferred3072;
+    await buildDeferredAnnIndexes(seedEngine, {
+      targetDims: 3072,
+      readPending: async () => pending3072,
+      writePending: async next => { pending3072 = next; },
+      log: () => {},
+    });
+    expect(await annIndexValidity(seedEngine, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+    expect(await annIndexValidity(seedEngine, 'idx_chunks_embedding')).toBeNull();
+    await expect(dropHalfvecChunkIndex(seedEngine, { restoreFp32Index: true })).rejects.toThrow(/2000-dimension/);
+    expect(await annIndexValidity(seedEngine, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+
+    // Real PG16 proof for Capy R1 #3: narrow partial canonical index is refused by build (never falsely reported already valid)
+    await seedEngine.executeRaw(`DROP INDEX IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`);
+    await seedEngine.executeRaw(`CREATE INDEX ${HALFVEC_CHUNK_INDEX_NAME} ON content_chunks USING hnsw (((embedding)::halfvec(3072)) halfvec_cosine_ops) WHERE (chunk_source = 'compiled_truth')`);
+    await expect(buildHalfvecChunkIndex(seedEngine)).rejects.toThrow(/partial index/);
   }, 180_000);
 });

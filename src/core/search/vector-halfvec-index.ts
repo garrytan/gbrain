@@ -104,9 +104,9 @@ export function readVectorHalfvecRerankLimit(
 }
 
 export function vectorHalfvecIndexValueProblem(value: string): string | null {
-  return parseVectorHalfvecFlag(value) === undefined
-    ? `${VECTOR_HALFVEC_INDEX_KEY} must be true or false (got '${value}'). Nothing was written.`
-    : null;
+  return value === 'true' || value === 'false'
+    ? null
+    : `${VECTOR_HALFVEC_INDEX_KEY} must be true or false (got '${value}'). Nothing was written.`;
 }
 
 export function vectorHalfvecRerankLimitValueProblem(value: string): string | null {
@@ -173,17 +173,15 @@ const HALFVEC_CAPABILITY_SQL = `
     (SELECT a.atttypmod FROM pg_attribute a
       WHERE a.attrelid = to_regclass('content_chunks') AND a.attname = 'embedding'
         AND a.attnum > 0 AND NOT a.attisdropped) AS col_dims,
-    COALESCE(
-      (SELECT array_agg(pg_get_indexdef(i.indexrelid) ORDER BY c.relname)
-         FROM pg_index i
-         JOIN pg_class c ON c.oid = i.indexrelid
-         JOIN pg_am am ON am.oid = c.relam
-        WHERE i.indrelid = to_regclass('content_chunks')
-          AND am.amname = 'hnsw'
-          AND i.indisvalid = true
-          AND i.indisready = true),
-      ARRAY[]::text[]
-    ) AS valid_hnsw_defs
+    pg_get_indexdef(i.indexrelid) AS indexdef
+  FROM pg_index i
+  JOIN pg_class c ON c.oid = i.indexrelid
+  JOIN pg_am am ON am.oid = c.relam
+  WHERE i.indrelid = to_regclass('content_chunks')
+    AND am.amname = 'hnsw'
+    AND i.indisvalid = true
+    AND i.indisready = true
+  ORDER BY c.relname
 `;
 
 /** Only accept unconditional or `embedding IS NOT NULL` partial halfvec indexes for full-corpus Stage-1 search. */
@@ -198,13 +196,14 @@ async function probeHalfvecDims(engine: Pick<BrainEngine, 'executeRaw'> & object
   const now = performance.now();
   if (state.catalog && now - state.catalog.at < CATALOG_CACHE_TTL_MS) return state.catalog.dims;
   try {
-    const [row] = await engine.executeRaw<{
+    const rows = await engine.executeRaw<{
       extversion: string | null;
       has_halfvec_type: boolean;
       col_type: string | null;
       col_dims: number | null;
-      valid_hnsw_defs: string[] | null;
+      indexdef: string | null;
     }>(HALFVEC_CAPABILITY_SQL);
+    const row = rows[0];
     const colDims = Number(row?.col_dims);
     let dims: number | null = null;
     if (
@@ -215,10 +214,9 @@ async function probeHalfvecDims(engine: Pick<BrainEngine, 'executeRaw'> & object
       && Number.isInteger(colDims)
       && colDims >= 1
       && colDims <= PGVECTOR_HNSW_HALFVEC_MAX_DIMS
-      && Array.isArray(row.valid_hnsw_defs)
     ) {
-      const matched = row.valid_hnsw_defs.some(def => {
-        const parsed = parseHalfvecChunkIndexDef(def);
+      const matched = rows.some(r => {
+        const parsed = typeof r.indexdef === 'string' ? parseHalfvecChunkIndexDef(r.indexdef) : null;
         return !!parsed && parsed.dims === colDims && isFullCorpusHalfvecWhere(parsed.whereClause);
       });
       if (matched) dims = colDims;
@@ -289,8 +287,9 @@ export async function resolvePostgresHalfvecStage1(
   }
   if (!enabled) return undefined;
 
+  const cachedCatalog = engineState.get(engineKey(engine))?.catalog;
   const dims = options.inTransaction
-    ? (engineState.get(engineKey(engine))?.catalog?.dims ?? null)
+    ? (cachedCatalog && performance.now() - cachedCatalog.at < CATALOG_CACHE_TTL_MS ? cachedCatalog.dims : null)
     : await probeHalfvecDims(engine);
   if (dims === null) return undefined;
 

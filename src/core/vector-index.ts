@@ -63,6 +63,13 @@ export function applyChunkEmbeddingIndexPolicy(sql: string, dims: number): strin
   return sql.replaceAll(CHUNK_EMBEDDING_HNSW_INDEX, chunkEmbeddingIndexSql(dims));
 }
 
+export function stripChunkEmbeddingHnswIndexSql(sql: string): string {
+  return sql.replaceAll(
+    CHUNK_EMBEDDING_HNSW_INDEX,
+    '-- idx_chunks_embedding skipped: halfvec-only Postgres brain keeps canonical fp32 column without fp32 HNSW index.',
+  );
+}
+
 /**
  * PGLite HNSW builds. pglite.wasm caps its heap at 2 GiB; an open brain uses
  * about 184 MB of it (128 MB shared_buffers included) and pgvector keeps the
@@ -241,13 +248,6 @@ export function halfvecChunkIndexSql(
     throw new Error(`halfvecChunkIndexSql: invalid WHERE clause '${opts.whereClause}'`);
   }
   return `CREATE INDEX ${conc}${ine}${name} ON content_chunks USING ${using}${withPart}${wherePart}`;
-}
-
-export function halfvecChunkIndexSpec(dims: number, name: string = HALFVEC_CHUNK_INDEX_NAME): IndexSpec {
-  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
-    throw new Error(`halfvecChunkIndexSpec: invalid index name '${name}'`);
-  }
-  return { name, table: 'content_chunks', column: 'embedding', using: halfvecChunkIndexUsing(dims) };
 }
 
 // ---------------------------------------------------------------------------
