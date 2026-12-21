@@ -510,6 +510,10 @@ export async function runFactsBackstop(
             return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: marked.noopAdvanced ? 'body_unchanged' : 'held' };
           }
         }
+        const contentHash = createHash('sha256')
+          .update(liveBodyForHash)
+          .digest('hex')
+          .slice(0, 16);
         await minions.add(
           'facts-absorb',
           {
@@ -526,7 +530,7 @@ export async function runFactsBackstop(
             queue: 'default',
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${createHash('sha256').update(liveBodyForHash).digest('hex').slice(0, 16)}`,
+            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would
