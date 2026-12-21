@@ -13,7 +13,7 @@
  */
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, renderFactsTable } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable } from '../facts-fence.ts';
 import { locateOutsideCode, repeatsOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { digest } from '../persistence/digest.ts';
@@ -231,11 +231,61 @@ export async function fenceHoldEntries(db: BrainEngine, sources: readonly string
   }
   const holds = allHolds.slice(0, opts.limit ?? 20);
   if (!holds.length) return [];
-  const files = await db.executeRaw<{ source_id: string; slug: string; database_only: boolean }>(
-    `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages
+  const files = await db.executeRaw<{ source_id: string; slug: string; database_only: boolean; compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null; live_rows: Array<{ row_num: number; fact: string; visibility: string }> | string | null }>(
+    `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only, compiled_truth, timeline, body_storage,
+           (SELECT COALESCE(jsonb_agg(jsonb_build_object('row_num', f.row_num, 'fact', f.fact, 'visibility', f.visibility)), '[]'::jsonb) FROM facts f
+             WHERE f.source_id = pages.source_id AND f.source_markdown_slug = pages.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL) AS live_rows
+      FROM pages
       WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [[...new Set(holds.map(hold => hold.source_id))], holds.map(hold => hold.slug)]);
-  const databaseOnly = new Map(files.map(row => [`${row.source_id}\u0000${row.slug}`, row.database_only === true]));
-  return holds.map(hold => ({ ...hold, fix: fenceAbsentFix(hold, { databaseOnly: databaseOnly.get(`${hold.source_id}\u0000${hold.slug}`) ?? false }) }));
+  const pageOf = new Map(files.map(row => [`${row.source_id}\u0000${row.slug}`, row]));
+  return holds.map(hold => {
+    const key = `${hold.source_id}\u0000${hold.slug}`;
+    const page = pageOf.get(key);
+    if (page && hold.kind === 'fact_fence' && hold.reason === 'fence_absent' && hold.read === 'absent') {
+      const read = readFenceBlocks(page, 'facts');
+      if (read.state === 'parsed') {
+        const rows = typeof page.live_rows === 'string' ? JSON.parse(page.live_rows) as Array<{ row_num: number; fact: string; visibility: string }> : page.live_rows ?? [];
+        return { ...hold, fix: staleFenceHoldFix(hold, fenceVsRows(read.blocks, hold.slug, rows)) };
+      }
+    }
+    return { ...hold, fix: fenceAbsentFix(hold, { databaseOnly: page?.database_only === true }) };
+  });
+}
+
+/** How the page's fence compares with the live rows (number, claim, visibility): same (a write retires and inserts nothing), adds (every live row is stated, the fence only adds facts), or retires (a live row is not stated). */
+function fenceVsRows(blocks: FenceBlocks, slug: string, rows: ReadonlyArray<{ row_num: number; fact: string; visibility: string }>): 'same' | 'adds' | 'retires' {
+  const stated = new Set<string>();
+  for (const text of [blocks.body, blocks.timeline]) {
+    if (text === null) continue;
+    for (const f of parseFactsFenceFor(text, { slug }).facts) if (f.active) stated.add(`${f.rowNum}\u0000${f.claim}\u0000${f.visibility}`);
+  }
+  const stored = new Set(rows.map(row => `${Number(row.row_num)}\u0000${row.fact}\u0000${row.visibility}`));
+  if (![...stored].every(k => stated.has(k))) return 'retires';
+  return stated.size === stored.size ? 'same' : 'adds';
+}
+
+/**
+ * A `fence_absent` hold whose page fence reads again, so "the section is gone" would be false. In sync with the live rows,
+ * a reconcile of the source answers the hold; a fence that differs keeps the safeguard (a write would retire rows).
+ */
+function staleFenceHoldFix(hold: Pick<FenceHold, 'source_id' | 'slug' | 'rows'>, state: 'same' | 'adds' | 'retires'): Action {
+  const verify = { argv: ['gbrain', 'doctor', '--only', 'generation_held', '--json'] as ['gbrain', 'doctor', '--only', 'generation_held', '--json'] };
+  if (state !== 'same') {
+    const adds = state === 'adds';
+    return { consent: [], actor: 'user', requires_exclusive: false, ask_user: true,
+      why: `The ## Facts section of ${hold.slug} (source ${hold.source_id}) reads again but differs from its live fact rows, so the recorded fence_absent hold stays and nothing was retired. `
+        + (adds ? 'Every live row is stated in the section and it only adds facts: ask the user to confirm the added facts before a reconcile.'
+          : 'Ask the user whether the page should keep its live rows or the fence as written: a reconcile would retire the rows the fence does not state.'),
+      user_message: `The ## Facts section of ${hold.slug} is present again, but it does not match the page's live fact rows, so gbrain kept them as they were. `
+        + (adds ? 'Every live row is still in the section; it only adds facts. Confirm the added facts before reconciling.' : 'Check the section against the rows you want to keep before any write that reconciles it.'),
+      verify, docs: 'docs/guides/repair.md#fence-absent' };
+  }
+  return { consent: [], actor: 'user', requires_exclusive: false, ask_user: true,
+    why: `The ## Facts section of ${hold.slug} (source ${hold.source_id}) reads again and matches its live fact rows, so the recorded fence_absent hold on ${hold.rows} row(s) looks stale; nothing was retired. `
+      + 'A reconcile of the source (gbrain dream --phase extract_facts) answers the hold.',
+    user_message: `The ## Facts section of ${hold.slug} is present again and matches its rows; the recorded hold looks stale and nothing needs restoring. `
+      + `To clear it, reconcile the source: gbrain dream --phase extract_facts --source ${hold.source_id}`,
+    verify, docs: 'docs/guides/repair.md#fence-absent' };
 }
 
 /** The exact empty fence that retires every row of `fence` on the next write (`fenceParsedEmpty`). */
