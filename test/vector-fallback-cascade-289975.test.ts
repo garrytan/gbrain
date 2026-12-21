@@ -3,13 +3,20 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { hybridSearch } from '../src/core/search/hybrid.ts';
+import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { HybridSearchMeta, VectorPoolMeta } from '../src/core/types.ts';
 import {
+  VECTOR_BOUNDED_FALLBACK_KEY,
   VectorFallbackAdmission,
   createVectorCascadeState,
+  invalidateVectorBoundedFallback,
+  parseVectorBoundedFallback,
+  resolveVectorBoundedFallbackMode,
+  resolveVectorCascadeState,
   searchIndexWalk,
   searchVectorPool,
+  vectorBoundedFallbackValueProblem,
   vectorFallbackAdmissionFor,
   type VectorCascadeEvent,
   type VectorPoolAttempt,
@@ -41,12 +48,15 @@ function makeRow(pageId: number, chunkId: number, score = 0.85, candidatePool = 
 function makeFakePgEngine(
   onAttempt: (attempt: VectorPoolAttempt) => Promise<Record<string, unknown>[]>,
   hasMoreResult = true,
+  configRows: Record<string, string> = {},
 ): PostgresEngine {
   const engine = new PostgresEngine();
   const patch = engine as unknown as Record<string, unknown>;
   patch._pageTransaction = false;
   patch.vectorScope = async () => undefined;
   patch.vectorIterativeScanSupported = async () => true;
+  patch.getConfig = async (key: string) => (Object.hasOwn(configRows, key) ? configRows[key]! : null);
+  patch.getAllConfig = async () => ({ ...configRows });
   patch.runVectorAttempt = async (_statementFor: unknown, attempt: VectorPoolAttempt) => onAttempt(attempt);
   patch.withScopedReadTransaction = async (_sids: unknown, _sid: unknown, fn: (tx: unknown) => Promise<unknown>) =>
     fn({ unsafe: async () => [{ eligible: hasMoreResult ? 9999 : 0 }] });
@@ -470,5 +480,114 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
         pglite.searchVector = original;
       }
     }, 60_000);
+  });
+
+  describe('DEFAULT-290115 default-ON activation (fresh + upgraded) and explicit opt-out', () => {
+    test('parseVectorBoundedFallback and validator accept on/off and refuse invalid values', () => {
+      expect(parseVectorBoundedFallback(undefined)).toBeUndefined();
+      expect(parseVectorBoundedFallback(null)).toBeUndefined();
+      expect(parseVectorBoundedFallback('')).toBeUndefined();
+      expect(parseVectorBoundedFallback('on')).toBe('on');
+      expect(parseVectorBoundedFallback('OFF')).toBe('off');
+      expect(parseVectorBoundedFallback('  On  ')).toBe('on');
+      expect(parseVectorBoundedFallback('true')).toBeUndefined();
+      expect(parseVectorBoundedFallback('maybe')).toBeUndefined();
+      expect(vectorBoundedFallbackValueProblem('on')).toBeNull();
+      expect(vectorBoundedFallbackValueProblem('off')).toBeNull();
+      expect(vectorBoundedFallbackValueProblem('maybe')).toContain("must be 'on' or 'off'");
+    });
+
+    test('fresh and upgraded no-config Postgres installs activate bounded admission and adaptive cooldown automatically', async () => {
+      for (const configRows of [
+        {},
+        { 'search.mode': 'balanced', embedding_model: 'openai:text-embedding-3-small' },
+      ] as Record<string, string>[]) {
+        let activePool = 0;
+        let peakPool = 0;
+        const events: VectorCascadeEvent[] = [];
+        const engine = makeFakePgEngine(async (attempt) => {
+          if (attempt.indexWalk) throw timeout57014();
+          activePool++;
+          peakPool = Math.max(peakPool, activePool);
+          try {
+            await delay(30);
+            return Array.from({ length: 10 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+          } finally {
+            activePool--;
+          }
+        }, true, configRows);
+        vectorFallbackAdmissionFor(engine).onEvent = e => events.push(e);
+
+        expect(await resolveVectorBoundedFallbackMode(engine)).toBe('on');
+        expect(await resolveVectorCascadeState(engine)).toBeDefined();
+
+        const settled = await Promise.all([0, 1, 2, 3].map(() => engine.searchVector(Q, { limit: 10 })));
+        expect(settled.every(r => r.length === 10)).toBe(true);
+        expect(peakPool).toBe(1);
+        expect(events.some(e => e.kind === 'walk_timeout' && e.bypassArmed)).toBe(true);
+        expect(vectorFallbackAdmissionFor(engine).isWalkBypassActive()).toBe(true);
+
+        const bypassed = await engine.searchVector(Q, { limit: 10 });
+        expect(bypassed).toHaveLength(10);
+        expect(events.some(e => e.kind === 'walk_bypassed_pressure')).toBe(true);
+      }
+    });
+
+    test('explicit search.vector_bounded_fallback=off opts out cleanly (direct and request snapshot) and re-enables immediately', async () => {
+      const configRows: Record<string, string> = { [VECTOR_BOUNDED_FALLBACK_KEY]: 'off' };
+      let activePool = 0;
+      let peakPool = 0;
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
+      const events: VectorCascadeEvent[] = [];
+
+      const engine = makeFakePgEngine(async (attempt) => {
+        if (attempt.indexWalk) throw timeout57014();
+        activePool++;
+        peakPool = Math.max(peakPool, activePool);
+        if (activePool === 2) releaseBarrier();
+        try {
+          await Promise.race([barrier, delay(200)]);
+          return Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+        } finally {
+          activePool--;
+        }
+      }, true, configRows);
+      vectorFallbackAdmissionFor(engine).onEvent = e => events.push(e);
+
+      expect(await resolveVectorBoundedFallbackMode(engine)).toBe('off');
+      expect(await resolveVectorCascadeState(engine)).toBeUndefined();
+
+      // Opted-out concurrent post-timeout fallbacks run unbounded (peakPool >= 2) and emit zero cascade admission events.
+      const optedOut = await Promise.all([
+        engine.searchVector(Q, { limit: 5 }),
+        engine.searchVector(Q, { limit: 5 }),
+      ]);
+      expect(optedOut.every(r => r.length === 5)).toBe(true);
+      expect(peakPool).toBe(2);
+      expect(events).toEqual([]);
+
+      // Request snapshot override takes effect immediately without DB re-read.
+      const snapMode = await withRequestConfigSnapshot(
+        engine,
+        () => resolveVectorBoundedFallbackMode(engine),
+        { [VECTOR_BOUNDED_FALLBACK_KEY]: 'on' },
+      );
+      expect(snapMode).toBe('on');
+
+      // Re-enabling via unset + invalidation immediately restores default-ON bounded admission.
+      delete configRows[VECTOR_BOUNDED_FALLBACK_KEY];
+      invalidateVectorBoundedFallback(engine);
+      expect(await resolveVectorBoundedFallbackMode(engine)).toBe('on');
+
+      peakPool = 0;
+      const reEnabled = await Promise.all([
+        engine.searchVector(Q, { limit: 5 }),
+        engine.searchVector(Q, { limit: 5 }),
+      ]);
+      expect(reEnabled.every(r => r.length === 5)).toBe(true);
+      expect(peakPool).toBe(1);
+      expect(events.some(e => e.kind === 'walk_timeout' && e.bypassArmed)).toBe(true);
+    });
   });
 });

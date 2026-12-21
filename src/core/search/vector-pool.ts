@@ -21,6 +21,15 @@ import {
 } from './vector-fallback-admission.ts';
 
 export {
+  VECTOR_BOUNDED_FALLBACK_KEY,
+  VECTOR_BOUNDED_FALLBACK_DEFAULT,
+  VECTOR_BOUNDED_FALLBACK_CACHE_TTL_MS,
+  parseVectorBoundedFallback,
+  vectorBoundedFallbackValueProblem,
+  invalidateVectorBoundedFallback,
+  resolveVectorBoundedFallbackMode,
+  resolveVectorCascadeState,
+  type VectorBoundedFallbackMode,
   VECTOR_TOTAL_DEADLINE_MS,
   VECTOR_POST_TIMEOUT_POOL_MAX_CONCURRENT,
   VECTOR_EXACT_FALLBACK_MAX_CONCURRENT,

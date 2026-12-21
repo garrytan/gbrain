@@ -24,8 +24,28 @@
  *      preserving partial rows, and always disclosing incomplete coverage.
  */
 
+import { peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
 import { readDeadlineSignal } from '../read-deadline.ts';
 import { requestSignal } from '../request-signal.ts';
+
+/** Default-ON switch for bounded vector fallback admission and adaptive walk-pressure cooldown (DEFAULT-290115). */
+export const VECTOR_BOUNDED_FALLBACK_KEY = 'search.vector_bounded_fallback';
+export const VECTOR_BOUNDED_FALLBACK_DEFAULT = 'on' as const;
+export type VectorBoundedFallbackMode = 'on' | 'off';
+export const VECTOR_BOUNDED_FALLBACK_CACHE_TTL_MS = 15_000;
+
+export function parseVectorBoundedFallback(raw: unknown): VectorBoundedFallbackMode | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const v = String(raw).trim().toLowerCase();
+  if (v === 'on' || v === 'off') return v;
+  return undefined;
+}
+
+export function vectorBoundedFallbackValueProblem(value: string): string | null {
+  return parseVectorBoundedFallback(value) !== undefined
+    ? null
+    : `${VECTOR_BOUNDED_FALLBACK_KEY} must be 'on' or 'off' (got '${value}'). Nothing was written.`;
+}
 
 export const VECTOR_TOTAL_DEADLINE_MS = 8_000;
 export const VECTOR_POST_TIMEOUT_POOL_MAX_CONCURRENT = 1;
@@ -341,10 +361,17 @@ export interface VectorCascadeState {
 }
 
 const VECTOR_FALLBACK_ADMISSION = Symbol('gbrain.vectorFallbackAdmission');
+const VECTOR_BOUNDED_FALLBACK_CACHE = Symbol('gbrain.vectorBoundedFallbackCache');
+
+interface CachedBoundedFallbackMode {
+  mode: VectorBoundedFallbackMode;
+  at: number;
+}
 
 interface AdmissionCarrier {
   checkoutGauge?: unknown;
   [VECTOR_FALLBACK_ADMISSION]?: VectorFallbackAdmission;
+  [VECTOR_BOUNDED_FALLBACK_CACHE]?: CachedBoundedFallbackMode;
 }
 
 function admissionKeyFor(engine: object): AdmissionCarrier {
@@ -362,10 +389,70 @@ export function vectorFallbackAdmissionFor(engine: object): VectorFallbackAdmiss
   return admission;
 }
 
+export function invalidateVectorBoundedFallback(engine: object): void {
+  const key = admissionKeyFor(engine);
+  delete key[VECTOR_BOUNDED_FALLBACK_CACHE];
+}
+
+export async function resolveVectorBoundedFallbackMode(
+  engine: object,
+  now: () => number = () => performance.now(),
+): Promise<VectorBoundedFallbackMode> {
+  const peek = peekRequestConfigValue(engine, VECTOR_BOUNDED_FALLBACK_KEY);
+  if (peek !== undefined) {
+    return parseVectorBoundedFallback(peek) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
+  }
+  const inTransaction = (engine as { _pageTransaction?: boolean })._pageTransaction === true;
+  const reader = engine as Partial<BulkConfigReader>;
+  if (!inTransaction && typeof reader.getConfig === 'function') {
+    const snap = await requestConfigValue(reader as BulkConfigReader, VECTOR_BOUNDED_FALLBACK_KEY);
+    if (snap !== undefined) {
+      return parseVectorBoundedFallback(snap) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
+    }
+  }
+  const key = admissionKeyFor(engine);
+  const cached = key[VECTOR_BOUNDED_FALLBACK_CACHE];
+  const ts = now();
+  if (cached && ts - cached.at <= VECTOR_BOUNDED_FALLBACK_CACHE_TTL_MS) {
+    return cached.mode;
+  }
+  if (inTransaction || typeof reader.getConfig !== 'function') {
+    return VECTOR_BOUNDED_FALLBACK_DEFAULT;
+  }
+  try {
+    const raw = await reader.getConfig(VECTOR_BOUNDED_FALLBACK_KEY);
+    const mode = parseVectorBoundedFallback(raw) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
+    Object.defineProperty(key, VECTOR_BOUNDED_FALLBACK_CACHE, {
+      value: { mode, at: ts },
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+    return mode;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (requestSignal()?.aborted || readDeadlineSignal()?.aborted) throw error;
+    return VECTOR_BOUNDED_FALLBACK_DEFAULT;
+  }
+}
+
 export function emitVectorCascadeEvent(cascade: VectorCascadeState | undefined, event: VectorCascadeEvent): void {
   if (!cascade) return;
   cascade.onEvent?.(event);
   cascade.admission.onEvent?.(event);
+}
+
+export async function resolveVectorCascadeState(
+  engine: object,
+  opts?: {
+    totalBudgetMs?: number;
+    admission?: VectorFallbackAdmission;
+    blockExactAfterWalkTimeout?: boolean;
+    onEvent?: (event: VectorCascadeEvent) => void;
+  },
+): Promise<VectorCascadeState | undefined> {
+  const mode = await resolveVectorBoundedFallbackMode(engine);
+  return mode === 'off' ? undefined : createVectorCascadeState(engine, opts);
 }
 
 export function createVectorCascadeState(
