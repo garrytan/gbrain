@@ -11,7 +11,7 @@ import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
+import { authorizedSlug, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
