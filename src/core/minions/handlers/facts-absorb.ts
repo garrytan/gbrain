@@ -171,6 +171,7 @@ async function recordFactsAbsorbCatchCoverage(
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
+      ...(llmDispatched ? { preserveDispatchedAt: true } : {}),
     }).catch(() => undefined);
   } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
     const isWriteRefused = findErrorInChain(
@@ -191,13 +192,16 @@ async function recordFactsAbsorbCatchCoverage(
       errorCode: deferCode, retryDelayMs: 5_000,
     }).catch(() => undefined);
   } else {
+    const isPostDispatchAbort = llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'));
     const errCode = (err as { code?: string; reason?: string } | null)?.code
       ?? (err as { reason?: string } | null)?.reason
       ?? (err instanceof Error ? err.name : 'facts_absorb_error');
     const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-      errorCode: String(errCode), retryDelayMs, budgetDelta: 1,
+      errorCode: isPostDispatchAbort ? 'aborted_post_dispatch' : String(errCode),
+      retryDelayMs, budgetDelta: 1,
+      preserveDispatchedAt: isPostDispatchAbort,
     }).catch(() => undefined);
   }
 }
@@ -249,8 +253,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     let extractionCompleted = false;
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
 
+    const initialBodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
     if (readRevision) {
-      const bodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
+      const bodyGeneration = initialBodyGeneration;
       const claim = await claimAndReconcileFactsAttempt(engine, {
         pageId,
         sourceId,
@@ -298,14 +303,17 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     }
 
     let coverageRecorded = false;
-    const recordCoverageSafe = async (params: Parameters<typeof recordFactsCoverageOutcome>[1]): Promise<void> => {
+    const recordCoverageSafe = async (
+      params: Parameters<typeof recordFactsCoverageOutcome>[1] & { selfFenced?: boolean },
+    ): Promise<void> => {
       if (!readRevision) return;
       coverageRecorded = true;
+      const { selfFenced, ...outcomeParams } = params;
       const canSelfFenceRetry =
-        Boolean(params.extractableHash)
-        && (params.outcome === 'covered_populated' || params.outcome === 'covered_empty' || params.outcome === 'partial_truncated');
+        (Boolean(outcomeParams.extractableHash) || segmented)
+        && (outcomeParams.outcome === 'covered_populated' || outcomeParams.outcome === 'covered_empty' || outcomeParams.outcome === 'partial_truncated');
       const res = await recordFactsCoverageOutcome(engine, {
-        ...params,
+        ...outcomeParams,
         keepLeaseOnRevisionChange: canSelfFenceRetry,
       }).catch(err => {
         coverageRecorded = false;
@@ -321,15 +329,30 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           rethrowCapabilityRefusal(err);
           live = null;
         }
-        if (
-          live
-          && Number(live.page.id) === params.pageId
-          && live.revision !== params.readRevision
-          && !isSegmentedPage(live.page)
-          && computeExtractableContentHash(live.page.compiled_truth) === params.extractableHash
-        ) {
+        let safeSelfFence = false;
+        if (live && Number(live.page.id) === outcomeParams.pageId && live.revision !== outcomeParams.readRevision) {
+          if (!segmented) {
+            safeSelfFence = !isSegmentedPage(live.page)
+              && computeExtractableContentHash(live.page.compiled_truth) === outcomeParams.extractableHash;
+          } else if (isSegmentedPage(live.page)) {
+            if (initialBodyGeneration !== null && live.bodyGeneration === initialBodyGeneration) {
+              safeSelfFence = true;
+            } else if (outcomeParams.attemptId) {
+              const { readDerivedCoverageRowSql } = await import('../../engine-sql/derived-coverage.ts');
+              const cov = await readDerivedCoverageRowSql(engine, outcomeParams.pageId, 'facts_backstop')
+                .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+              if (cov?.in_flight_attempt_id === outcomeParams.attemptId) {
+                const wp = cov.write_policy;
+                const managedAdvanced = wp?.authority_revision === live.revision
+                  && (wp.authority_body_generation == null || wp.authority_body_generation === live.bodyGeneration);
+                safeSelfFence = managedAdvanced || (wp == null && selfFenced === true);
+              }
+            }
+          }
+        }
+        if (safeSelfFence && live) {
           await recordFactsCoverageOutcome(engine, {
-            ...params,
+            ...outcomeParams,
             readRevision: live.revision,
             keepLeaseOnRevisionChange: false,
           }).catch(err => {
@@ -338,8 +361,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           });
           return;
         }
-        if (params.attemptId) {
-          await releaseFactsLease(engine, params.pageId, params.attemptId).catch(err => {
+        if (outcomeParams.attemptId) {
+          await releaseFactsLease(engine, outcomeParams.pageId, outcomeParams.attemptId).catch(err => {
             if (!isMissingDerivedCoverageSchemaError(err)) throw err;
           });
         }
@@ -434,6 +457,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           await recordCoverageSafe({
             pageId, attemptId, readRevision, outcome: classified.outcome,
             extractableHash, policyHash,
+            selfFenced: result.entity_slugs?.includes(slug) === true,
             ...(classified.errorCode ? { errorCode: classified.errorCode } : {}),
             ...(classified.budgetDelta !== undefined ? { budgetDelta: classified.budgetDelta } : {}),
             ...(classified.retryDelayMs !== undefined ? { retryDelayMs: classified.retryDelayMs } : {}),

@@ -46,6 +46,8 @@ import { replaceOrInsertLinksFence, renderLinksFence } from '../src/core/links-f
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
+import { recoverStrandedFactsAbsorb } from '../src/core/facts/stranded-recovery.ts';
+import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
 import { prepareFactsBackstop } from '../src/core/persistence/effect-facts.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 
@@ -942,15 +944,15 @@ for (const backend of testBackends()) {
       expect(afterAdv!.write_policy?.authority_revision).toBe(revInFlight2);
       expect(afterAdv!.last_attempted_revision).toBe(pFast.revision);
 
-      // preserveCovered never promotes a failed row to covered_populated.
+      // preserveCovered never promotes a failed row to covered_populated or corrupts it to skipped_policy.
       const pFail = await seedPage(engine, { slug: 'preserve-covered-failed-page' });
       await recordDerivedCoverageOutcomeSql(engine, {
         pageId: pFail.id, readRevision: pFail.revision, outcome: 'failed', errorCode: 'provider_error', policyHash: 'pol1',
       });
-      await clearStaleFactsAuthorityOnSkipSql(engine, {
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
         pageId: pFail.id, revision: pFail.revision, reason: 'body_unchanged', preserveCovered: true, extractableHash: pFail.hash,
-      });
-      expect((await readDerivedCoverageRowSql(engine, pFail.id))!.outcome).toBe('skipped_policy');
+      })).toBe(false);
+      expect((await readDerivedCoverageRowSql(engine, pFail.id))!.outcome).toBe('failed');
     });
 
     test('C11: pre-v358 25P02 safety, stale null-revision job guard, Cut C across non-body writes, and policy_hash fence on all outcomes', async () => {
@@ -1197,6 +1199,282 @@ for (const backend of testBackends()) {
       const grandRow = await readDerivedCoverageRowSql(engine, pGrand.id);
       expect(grandRow!.outcome).toBe('covered_populated');
       expect(grandRow!.covered_extractable_hash).toBe(pGrand.hash);
+    });
+
+    test('C12: code-quoted fence privacy, lease-less skip/outcome guards, metadata markPending, fenced watermark commit, stranded Cut C guard, and non-array refused', async () => {
+      // 1. stripManagedFencesForExtraction strips real ## Facts/## Takes/## Links even after code-quoted or unclosed fence markers.
+      const quotedProse = [
+        'Fence doc quotes inline `<!--- gbrain:facts:begin -->` in prose.',
+        '```md',
+        '<!--- gbrain:takes:begin -->',
+        '```',
+        'Alice Example leads platform reliability at Acme Example.',
+      ].join('\n');
+      const withFacts = replaceOrInsertFactsFence(
+        quotedProse,
+        renderFactsTable([{
+          rowNum: 1, claim: 'PRIVATE_SECRET_FACT_ROW', kind: 'fact', confidence: 0.95,
+          visibility: 'private', notability: 'high', validFrom: '2026-01-01', active: true, forgotten: false,
+        }]),
+      );
+      const withAllFences = replaceOrInsertLinksFence(
+        `${withFacts}\n\n## Takes\n${TAKES_FENCE_BEGIN}\n- PRIVATE_SECRET_TAKE_ROW\n${TAKES_FENCE_END}`,
+        renderLinksFence([{
+          to: 'companies/acme-example', type: 'works_at', source: 'manual', context: 'PRIVATE_SECRET_LINK_ROW',
+        }]),
+      );
+      const stripped = stripManagedFencesForExtraction(withAllFences);
+      expect(stripped).toContain('Alice Example leads platform reliability at Acme Example.');
+      expect(stripped).toContain('`<!--- gbrain:facts:begin -->`');
+      expect(stripped).not.toContain('PRIVATE_SECRET_FACT_ROW');
+      expect(stripped).not.toContain('PRIVATE_SECRET_TAKE_ROW');
+      expect(stripped).not.toContain('PRIVATE_SECRET_LINK_ROW');
+      expect(computeExtractableContentHash(withAllFences)).toBe(computeExtractableContentHash(quotedProse));
+
+      const unclosedBeforeFence = '```md\nunclosed example\n' + withFacts;
+      expect(stripManagedFencesForExtraction(unclosedBeforeFence)).not.toContain('PRIVATE_SECRET_FACT_ROW');
+
+      // 2. transitionClearAuthorityOnSkip refuses live leases, Cut C markers, held outcomes, covered_populated, and downgrade.
+      const pSkipLive = await seedPage(engine, { slug: 'c12-skip-live' });
+      const clLive = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pSkipLive.id, readRevision: pSkipLive.revision, extractableHash: pSkipLive.hash, policyHash: 'pol1', owner: 'w-live',
+      });
+      if (!clLive.claimed) throw new Error('expected claim');
+      expect(await markDerivedDispatchedSql(engine, pSkipLive.id, clLive.attemptId)).toBe(true);
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pSkipLive.id, revision: pSkipLive.revision, reason: 'guest_source',
+      })).toBe(false);
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pSkipLive.id, revision: pSkipLive.revision, reason: 'body_unchanged', preserveCovered: true, extractableHash: pSkipLive.hash,
+      })).toBe(false);
+      const liveAfterSkip = await readDerivedCoverageRowSql(engine, pSkipLive.id);
+      expect(liveAfterSkip!.in_flight_attempt_id).toBe(clLive.attemptId);
+      expect(liveAfterSkip!.dispatched_at).not.toBeNull();
+
+      const pSkipHeld = await seedPage(engine, { slug: 'c12-skip-held' });
+      const clHeld = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pSkipHeld.id, readRevision: pSkipHeld.revision, policyHash: 'pol1', owner: 'w-held',
+      });
+      if (!clHeld.claimed) throw new Error('expected held claim');
+      expect(await markDerivedDispatchedSql(engine, pSkipHeld.id, clHeld.attemptId)).toBe(true);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pSkipHeld.id, readRevision: pSkipHeld.revision, attemptId: clHeld.attemptId,
+        outcome: 'ambiguous_held', errorCode: 'cut_c_ambiguous', policyHash: 'pol1', preserveDispatchedAt: true,
+      });
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pSkipHeld.id, revision: pSkipHeld.revision, reason: 'extraction_disabled',
+      })).toBe(false);
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pSkipHeld.id, revision: pSkipHeld.revision, reason: 'body_unchanged', preserveCovered: true, extractableHash: pSkipHeld.hash,
+      })).toBe(false);
+      expect((await readDerivedCoverageRowSql(engine, pSkipHeld.id))!.outcome).toBe('ambiguous_held');
+
+      const pSkipCov = await seedPage(engine, { slug: 'c12-skip-cov' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pSkipCov.id, readRevision: pSkipCov.revision, outcome: 'covered_populated',
+        extractableHash: pSkipCov.hash, policyHash: 'pol1',
+      });
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pSkipCov.id, revision: pSkipCov.revision, reason: 'extraction_disabled',
+      })).toBe(false);
+      expect((await readDerivedCoverageRowSql(engine, pSkipCov.id))!.outcome).toBe('covered_populated');
+
+      // 3. Lease-less recordDerivedCoverageOutcomeSql refuses live leases, settled/held rows, policy mismatch, and preserves locked dispatched_at.
+      const deferLive = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pSkipLive.id, readRevision: pSkipLive.revision, outcome: 'deferred', policyHash: 'pol1', errorCode: 'reconcile_err',
+      });
+      expect(deferLive).toEqual({ applied: false, outcome: 'deferred', reason: 'lease_active' });
+      expect((await readDerivedCoverageRowSql(engine, pSkipLive.id))!.in_flight_attempt_id).toBe(clLive.attemptId);
+
+      const deferCov = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pSkipCov.id, readRevision: pSkipCov.revision, outcome: 'deferred', policyHash: 'pol1', errorCode: 'reconcile_err',
+      });
+      expect(deferCov).toEqual({ applied: false, outcome: 'deferred', reason: 'already_settled' });
+      expect((await readDerivedCoverageRowSql(engine, pSkipCov.id))!.outcome).toBe('covered_populated');
+
+      const deferHeld = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pSkipHeld.id, readRevision: pSkipHeld.revision, outcome: 'deferred', policyHash: 'pol1', errorCode: 'reconcile_err',
+      });
+      expect(deferHeld).toEqual({ applied: false, outcome: 'deferred', reason: 'already_settled' });
+
+      const pDispatchedFail = await seedPage(engine, { slug: 'c12-leaseless-preserve-dispatch' });
+      const clDisp = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pDispatchedFail.id, readRevision: pDispatchedFail.revision, policyHash: 'pol1', owner: 'w-disp',
+      });
+      if (!clDisp.claimed) throw new Error('expected disp claim');
+      expect(await markDerivedDispatchedSql(engine, pDispatchedFail.id, clDisp.attemptId)).toBe(true);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pDispatchedFail.id, readRevision: pDispatchedFail.revision, attemptId: clDisp.attemptId,
+        outcome: 'failed', errorCode: 'aborted_post_dispatch', policyHash: 'pol1', preserveDispatchedAt: true, retryDelayMs: 0,
+      });
+      const wrongPol = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pDispatchedFail.id, readRevision: pDispatchedFail.revision, outcome: 'deferred', policyHash: 'pol-OTHER', errorCode: 'reconcile_err',
+      });
+      expect(wrongPol).toEqual({ applied: false, outcome: 'deferred', reason: 'policy_changed' });
+      const okDefer = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pDispatchedFail.id, readRevision: pDispatchedFail.revision, outcome: 'deferred', policyHash: 'pol1',
+        errorCode: 'reconcile_err', preserveDispatchedAt: false, retryDelayMs: 60_000,
+      });
+      expect(okDefer.applied).toBe(true);
+      expect((await readDerivedCoverageRowSql(engine, pDispatchedFail.id))!.dispatched_at).not.toBeNull();
+
+      // 4. transitionMarkPending preserves held / Cut C / live-lease state across metadata-only put_page edits (same hash + policy).
+      const pMeta = await seedPage(engine, { slug: 'c12-meta-preserve' });
+      await markDerivedPendingSql(engine, {
+        pageId: pMeta.id, revision: pMeta.revision, extractableHash: pMeta.hash, policyHash: 'pol1',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: pMeta.revision },
+      });
+      const clMeta = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pMeta.id, readRevision: pMeta.revision, extractableHash: pMeta.hash, policyHash: 'pol1', owner: 'w-meta',
+      });
+      if (!clMeta.claimed) throw new Error('expected meta claim');
+      expect(await markDerivedDispatchedSql(engine, pMeta.id, clMeta.attemptId)).toBe(true);
+      expect(await attachDerivedProviderBatchRefSql(engine, pMeta.id, clMeta.attemptId, 'batch-meta-1')).toBe(true);
+      const { revision: metaRev2 } = await bumpPageRevision(engine, pMeta.id);
+      const metaMark = await markDerivedPendingSql(engine, {
+        pageId: pMeta.id, revision: metaRev2, extractableHash: pMeta.hash, policyHash: 'pol1',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: metaRev2 },
+      });
+      expect(metaMark).toEqual({ noopAdvanced: false, held: false });
+      const afterMeta = await readDerivedCoverageRowSql(engine, pMeta.id);
+      expect(afterMeta!.in_flight_attempt_id).toBe(clMeta.attemptId);
+      expect(afterMeta!.provider_batch_ref).toBe('batch-meta-1');
+      expect(afterMeta!.dispatched_at).not.toBeNull();
+      expect(afterMeta!.write_policy?.authority_revision).toBe(metaRev2);
+      await markDerivedPendingSql(engine, {
+        pageId: pMeta.id, revision: metaRev2, extractableHash: pMeta.hash, policyHash: 'pol2',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: metaRev2 },
+      });
+      const afterPolChange = await readDerivedCoverageRowSql(engine, pMeta.id);
+      expect(afterPolChange!.in_flight_attempt_id).toBeNull();
+      expect(afterPolChange!.provider_batch_ref).toBeNull();
+      expect(afterPolChange!.policy_hash).toBe('pol2');
+
+      // 5. Fenced commitExtractionPlan prevents stale worker from clobbering newer watermark or forging Cut C receipt.
+      const pWm = await seedPage(engine, { slug: 'c12-wm-fence', body: 'Body V1 initial text.' });
+      const clW1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pWm.id, readRevision: pWm.revision, extractableHash: pWm.hash, policyHash: 'pol1', owner: 'w1',
+      });
+      if (!clW1.claimed) throw new Error('expected clW1');
+      const wmOpts = { cap: 8_000, pipeline: 'facts_backstop' as const, emptyTail: 'skip' as const };
+      const planV1 = planExtraction('Body V1 initial text.', null, wmOpts);
+      const bodyV2 = 'Body V2 much longer updated content here.';
+      const { revision: wmRev2, hash: wmHash2 } = await bumpPageRevision(engine, pWm.id, bodyV2);
+      await markDerivedPendingSql(engine, { pageId: pWm.id, revision: wmRev2, extractableHash: wmHash2, policyHash: 'pol1' });
+      const clW2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pWm.id, readRevision: wmRev2, extractableHash: wmHash2, policyHash: 'pol1', owner: 'w2',
+      });
+      if (!clW2.claimed) throw new Error('expected clW2');
+      const planV2 = planExtraction(bodyV2, null, wmOpts);
+      expect(await commitExtractionPlan(engine, pWm.id, planV2, { attemptId: clW2.attemptId, readRevision: wmRev2 })).toBe(true);
+      const staleCommit = await commitExtractionPlan(engine, pWm.id, planV1, { attemptId: clW1.attemptId, readRevision: pWm.revision });
+      expect(staleCommit).toBe(false);
+      const [wmAfter] = await engine.executeRaw<{ watermark_bytes: number; watermark_sha256: string }>(
+        `SELECT watermark_bytes, watermark_sha256 FROM page_extraction_state WHERE page_id = $1 AND pipeline = 'facts_backstop'`,
+        [pWm.id],
+      );
+      expect(Number(wmAfter!.watermark_bytes)).toBe(planV2.next.bytes);
+      expect(wmAfter!.watermark_sha256).toBe(planV2.next.sha256);
+
+      // 6. retryMinionJobWithGuard defaults to transient_budget_only & recoverStrandedFactsAbsorb refuses to wipe Cut C ambiguous_held.
+      const pStrand = await seedPage(engine, { slug: 'c12-stranded-cutc' });
+      const queue = new MinionQueue(engine);
+      const jDead = await queue.add('facts-absorb', {
+        slug: pStrand.slug, sourceId: pStrand.sourceId, page_id: pStrand.id, revision: pStrand.revision,
+      }, { queue: 'default' });
+      const claimedDead = await queue.claim('lock-c12-strand', 60_000, 'default', ['facts-absorb']);
+      expect(claimedDead?.id).toBe(jDead.id);
+      await engine.logIngest({
+        source_id: pStrand.sourceId,
+        source_type: 'facts:absorb',
+        source_ref: pStrand.slug,
+        pages_updated: [],
+        summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`,
+      });
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'dead', attempts_made = 1, attempts_started = 1,
+            error_text = 'The canonical fact writer is busy; extraction has not started.',
+            lock_token = NULL, lock_until = NULL, finished_at = now(), updated_at = now()
+          WHERE id = $1`,
+        [jDead.id],
+      );
+      const clStrand = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pStrand.id, readRevision: pStrand.revision, policyHash: 'pol1', owner: 'job:999',
+      });
+      if (!clStrand.claimed) throw new Error('expected clStrand');
+      expect(await markDerivedDispatchedSql(engine, pStrand.id, clStrand.attemptId)).toBe(true);
+      expect(await attachDerivedProviderBatchRefSql(engine, pStrand.id, clStrand.attemptId, 'batch-cutc-hold')).toBe(true);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pStrand.id, readRevision: pStrand.revision, attemptId: clStrand.attemptId,
+        outcome: 'ambiguous_held', errorCode: 'cut_c_ambiguous', policyHash: 'pol1', preserveDispatchedAt: true,
+      });
+      const strandReport = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId: pStrand.sourceId });
+      expect(strandReport.actions.requeued).toBe(0);
+      const afterStrand = await readDerivedCoverageRowSql(engine, pStrand.id);
+      expect(afterStrand!.outcome).toBe('ambiguous_held');
+      expect(afterStrand!.provider_batch_ref).toBe('batch-cutc-hold');
+      expect(afterStrand!.dispatched_at).not.toBeNull();
+      const retriedDefault = await retryMinionJobWithGuard(engine, jDead.id);
+      expect(retriedDefault).not.toBeNull();
+      expect((await readDerivedCoverageRowSql(engine, pStrand.id))!.outcome).toBe('ambiguous_held');
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead' WHERE id = $1`, [jDead.id]);
+      const retriedOp = await queue.retryJob(jDead.id);
+      expect(retriedOp).not.toBeNull();
+      expect((await readDerivedCoverageRowSql(engine, pStrand.id))!.outcome).toBe('pending');
+      expect((await readDerivedCoverageRowSql(engine, pStrand.id))!.provider_batch_ref).toBeNull();
+
+      // 7. Segmented forceBodyUnchanged advances authority_body_generation alongside authority_revision.
+      const segRev1 = randomUUID();
+      const [segRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, body_storage, body_generation, body_bytes, knowledge_revision)
+         VALUES ('default', 'c12-seg-adv', 'note', 'Seg Adv', NULL, NULL, 'segmented', 1, 100, $1::uuid) RETURNING id`,
+        [segRev1],
+      );
+      const segId = Number(segRow!.id);
+      await markDerivedPendingSql(engine, {
+        pageId: segId, revision: segRev1, extractableHash: null, bodyGeneration: 1, policyHash: 'pol1',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: segRev1 },
+      });
+      const segRev2 = randomUUID();
+      await engine.executeRaw(
+        `UPDATE pages SET knowledge_revision = $2::uuid, body_generation = 2 WHERE id = $1`,
+        [segId, segRev2],
+      );
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: segId, readRevision: segRev2, extractableHash: null, bodyGeneration: 2,
+        forceBodyUnchanged: true, previousRevision: segRev1, previousBodyGeneration: 1,
+      })).toBe(true);
+      const segCov = await readDerivedCoverageRowSql(engine, segId);
+      expect(segCov!.write_policy?.authority_revision).toBe(segRev2);
+      expect(segCov!.write_policy?.authority_body_generation).toBe(2);
+
+      // 8. Non-array result->'refused' in completed minion_jobs does not raise PG 22023 in prepareFactsBackstop.
+      const pRefNull = await seedPage(engine, {
+        slug: 'c12-refused-null',
+        body: 'Alice Example joined Acme Example as chief engineer in December 2026 and shipped durable state.',
+      });
+      await markDerivedPendingSql(engine, {
+        pageId: pRefNull.id, revision: pRefNull.revision, extractableHash: pRefNull.hash, policyHash: 'pol1',
+      });
+      await engine.executeRaw(
+        `INSERT INTO minion_jobs (name, queue, status, data, result, finished_at, submission_authority)
+         VALUES ('facts-absorb', 'default', 'completed', $1::text::jsonb, '{"mode":"inline","inserted":1,"refused":null}'::jsonb, now(), '{"kind":"local_cli"}'::jsonb)`,
+        [JSON.stringify({ slug: pRefNull.slug, sourceId: pRefNull.sourceId, page_id: pRefNull.id, revision: pRefNull.revision })],
+      );
+      const snapRefNull = await engine.readPageSnapshot(pRefNull.slug, { sourceId: pRefNull.sourceId });
+      const backstopStatus = await prepareFactsBackstop(
+        engine,
+        {
+          id: randomUUID(), request_id: randomUUID(), operation: 'put_page', slug: pRefNull.slug,
+          source_id: pRefNull.sourceId, state: 'preparing', authority: { remote: false }, intent: {},
+        } as unknown as WriteRequest,
+        {
+          slug: pRefNull.slug, title: pRefNull.slug, type: 'note', compiled_truth: pRefNull.body,
+          timeline: '', frontmatter: {}, tags: [], links: [],
+        } as unknown as Parameters<typeof prepareFactsBackstop>[2],
+        snapRefNull,
+      );
+      expect(backstopStatus).toEqual({ skipped: 'body_unchanged' });
     });
   });
 }

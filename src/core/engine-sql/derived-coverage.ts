@@ -31,7 +31,7 @@ import {
   type TransitionClock,
   type TransitionDecision,
 } from './derived-coverage-state.ts';
-import { normalizeCoverageRow } from './derived-coverage-queries.ts';
+import { commitExtractionWatermarkLegacySql, normalizeCoverageRow } from './derived-coverage-queries.ts';
 
 export * from './derived-coverage-state.ts';
 export * from './derived-coverage-queries.ts';
@@ -516,4 +516,104 @@ export async function advanceCoveredRevisionNoopSql(
     { pageId: params.pageId, pipeline, allowInsert: false },
     (page, existing, clock) => transitionAdvanceCoveredRevisionNoop(page, existing, params, clock),
   );
+}
+
+export async function commitFencedExtractionWatermarkSql(
+  engine: BrainEngine,
+  params: {
+    pageId: number;
+    pipeline: string;
+    attemptId: string;
+    readRevision?: string | null;
+    allowSelfFenceRevisionDrift?: boolean;
+    args: unknown[];
+  },
+): Promise<boolean> {
+  return engine.transaction(async (tx) => {
+    const [page] = await tx.executeRaw<{ knowledge_revision: string; deleted_at: unknown }>(
+      `SELECT knowledge_revision::text AS knowledge_revision, deleted_at
+         FROM pages WHERE id = $1::integer FOR SHARE`,
+      [params.pageId],
+    );
+    if (!page || page.deleted_at !== null) return false;
+    if (!(await probeDerivedCoverageSchemaSql(tx))) {
+      if (params.readRevision != null && page.knowledge_revision !== params.readRevision && !params.allowSelfFenceRevisionDrift) {
+        return false;
+      }
+      await commitExtractionWatermarkLegacySql(tx, params.args);
+      return true;
+    }
+    const [row] = await tx.executeRaw<{
+      in_flight_attempt_id: string | null;
+      authority_revision: string | null;
+    }>(
+      `SELECT in_flight_attempt_id::text AS in_flight_attempt_id,
+              write_policy->>'authority_revision' AS authority_revision
+         FROM page_extraction_state
+        WHERE page_id = $1::integer AND pipeline = $2::text
+        FOR UPDATE`,
+      [params.pageId, params.pipeline],
+    );
+    if (!row || row.in_flight_attempt_id !== params.attemptId) return false;
+    if (
+      params.readRevision != null
+      && page.knowledge_revision !== params.readRevision
+      && !params.allowSelfFenceRevisionDrift
+      && row.authority_revision !== page.knowledge_revision
+    ) {
+      return false;
+    }
+    await tx.executeRaw(
+      `UPDATE page_extraction_state
+          SET pipeline_version = GREATEST(pipeline_version, $3::integer),
+              watermark_bytes = $4::integer,
+              watermark_sha256 = $5::text,
+              input_truncated = CASE WHEN $7 THEN input_truncated ELSE $6::text::jsonb END,
+              watermark_updated_at = now(),
+              updated_at = now()
+        WHERE page_id = $1::integer
+          AND pipeline = $2::text
+          AND in_flight_attempt_id = $8::uuid`,
+      [...params.args, params.attemptId],
+    );
+    return true;
+  });
+}
+
+export async function hasBlockedDerivedCoverageForStrandedRetrySql(
+  tx: BrainEngine,
+  params: { sourceId: string; slug: string; pageId: number | null; revision: string | null },
+): Promise<boolean> {
+  if (!(await probeDerivedCoverageSchemaSql(tx))) return false;
+  let targetPageId = params.pageId;
+  if (targetPageId === null) {
+    const [p] = await tx.executeRaw<{ id: number }>(
+      `SELECT id FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL FOR SHARE`,
+      [params.sourceId, params.slug],
+    );
+    targetPageId = p ? Number(p.id) : null;
+  } else {
+    await tx.executeRaw(`SELECT id FROM pages WHERE id = $1::integer FOR SHARE`, [targetPageId]);
+  }
+  if (targetPageId === null) return false;
+  const covBlocked = await tx.executeRaw<{ blocked: number }>(
+    `SELECT 1 AS blocked
+       FROM page_extraction_state
+      WHERE page_id = $1::integer
+        AND pipeline = 'facts_backstop'
+        AND (
+          $2::text IS NULL
+          OR covered_revision = $2::text
+          OR COALESCE(last_attempted_revision, covered_revision) = $2::text
+        )
+        AND (
+          outcome IN ('ambiguous_held', 'uncertain_reconciling', 'covered_populated', 'covered_empty', 'partial_truncated')
+          OR dispatched_at IS NOT NULL
+          OR provider_batch_ref IS NOT NULL
+          OR (in_flight_attempt_id IS NOT NULL AND in_flight_lease_expires_at > now())
+        )
+      LIMIT 1`,
+    [targetPageId, params.revision],
+  );
+  return covBlocked.length > 0;
 }

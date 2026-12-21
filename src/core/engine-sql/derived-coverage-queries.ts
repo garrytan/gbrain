@@ -589,23 +589,25 @@ export async function resetHeldDerivedCoverageForRetrySql(
 
   return engine.transaction(async (tx) => {
     let targetPageId = params.pageId ?? null;
-    if (targetPageId == null && params.slug) {
-      const [p] = await tx.executeRaw<{ id: number }>(
-        `SELECT id FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL LIMIT 1`,
-        [params.sourceId ?? 'default', params.slug],
-      );
-      if (!p) return 0;
-      targetPageId = Number(p.id);
-    }
-    if (targetPageId == null) return 0;
-
-    if (expectedRev !== null) {
-      const [live] = await tx.executeRaw<{ rev: string | null }>(
-        `SELECT knowledge_revision::text AS rev FROM pages WHERE id = $1::integer AND deleted_at IS NULL LIMIT 1`,
+    let liveRev: string | null = null;
+    if (targetPageId != null) {
+      const [live] = await tx.executeRaw<{ id: number; rev: string | null }>(
+        `SELECT id, knowledge_revision::text AS rev FROM pages WHERE id = $1::integer AND deleted_at IS NULL FOR SHARE`,
         [targetPageId],
       );
-      if (!live || live.rev !== expectedRev) return 0;
+      if (!live) return 0;
+      liveRev = live.rev;
+    } else if (params.slug) {
+      const [live] = await tx.executeRaw<{ id: number; rev: string | null }>(
+        `SELECT id, knowledge_revision::text AS rev FROM pages WHERE source_id = $1::text AND slug = $2::text AND deleted_at IS NULL FOR SHARE`,
+        [params.sourceId ?? 'default', params.slug],
+      );
+      if (!live) return 0;
+      targetPageId = Number(live.id);
+      liveRev = live.rev;
     }
+    if (targetPageId == null) return 0;
+    if (expectedRev !== null && liveRev !== expectedRev) return 0;
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state
@@ -635,6 +637,8 @@ export async function resetHeldDerivedCoverageForRetrySql(
             OR (
               $3::text = 'transient_budget_only'
               AND outcome = 'budget_exhausted'
+              AND dispatched_at IS NULL
+              AND provider_batch_ref IS NULL
               AND COALESCE(last_error_code, '') NOT IN ('write_refused', 'unrecoverable')
             )
           )

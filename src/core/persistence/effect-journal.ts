@@ -28,13 +28,16 @@ import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
-const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
+const SEGMENTED_FENCE_OR_META_NON_BODY_OPERATIONS = new Set([
   'add_tag', 'remove_tag', 'add_timeline_entry',
   'add_link', 'remove_link',
   'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
   'remember', 'forget', 'forget_fact',
   'loops_close', 'decide_proposal', 'trust_owner_page', 'trust_release',
   'relink_facts', 'retire_connector_facts', 'extract_facts',
+]);
+const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
+  ...SEGMENTED_FENCE_OR_META_NON_BODY_OPERATIONS,
   'restore_page', 'revert_version',
 ]);
 
@@ -48,7 +51,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   /** A grouped publication completes its members after queueing all of them, then calls `reconcileFinishedBatch` itself. */
   opts: { deferBatchReconcile?: boolean; /** G2 (git-door.ts): the file is already committed; its Git effect only pushes. */ pushOnly?: boolean;
     /** GBRA-190 G4 (D2): every page a multi-page publication wrote, sorted by slug; its Git and embedding effects walk them (effect-targets.ts). */
-    pageTargets?: readonly { slug: string; page_id: number; revision: string }[] } = {}): Promise<void> {
+    pageTargets?: readonly { slug: string; page_id: number; revision: string }[];
+    previousRevision?: string | null;
+    previousBodyGeneration?: number | null } = {}): Promise<void> {
   if (prepared?.noop) return;
   if (prepared?.target === 'skill_bundle') {
     if (!prepared.gitCommit || !row.worktree_id || !prepared.files.length) return;
@@ -200,11 +205,23 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
         if (isNonBodyOp) {
           const seg = isSegmentedPage(snapshot.page);
+          const forceBodyUnchanged =
+            seg
+            && opts.previousRevision != null
+            && (
+              SEGMENTED_FENCE_OR_META_NON_BODY_OPERATIONS.has(row.operation ?? '')
+              || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'))
+            );
           await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
             pageId: Number(snapshot.page.id),
             readRevision: snapshot.revision,
             extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
             bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
+            ...(forceBodyUnchanged ? {
+              forceBodyUnchanged: true,
+              previousRevision: opts.previousRevision ?? null,
+              previousBodyGeneration: opts.previousBodyGeneration ?? null,
+            } : {}),
             inTransaction: true,
             lockedPage,
           }).catch(err => {

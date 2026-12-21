@@ -86,7 +86,11 @@ async function extractionCompletedForPage(
                        AND result->>'skipped_reason' IS NULL
                        AND result->>'segmented_stop' IS NULL
                        AND COALESCE((result->>'fence_refused')::int, 0) = 0
-                       AND COALESCE(jsonb_array_length(result->'refused'), 0) = 0) AS done`,
+                       AND (
+                         result->'refused' IS NULL
+                         OR jsonb_typeof(result->'refused') <> 'array'
+                         OR jsonb_array_length(result->'refused') = 0
+                       )) AS done`,
     [String(pageId), revision ?? null, minFinishedAt ?? null]);
   return row?.done === true;
 }

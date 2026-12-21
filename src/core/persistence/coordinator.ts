@@ -803,7 +803,11 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         }
         pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
       }
-      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
+      await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, {
+        pushOnly: !!door,
+        ...(pageTargets ? { pageTargets } : {}),
+        ...(snapshot ? { previousRevision: snapshot.revision, previousBodyGeneration: snapshot.bodyGeneration ?? null } : {}),
+      }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
       const committed = await completeWrite(tx, current, prepared.failure ? 'failed' : 'committed', outcome, prepared.failure, current);

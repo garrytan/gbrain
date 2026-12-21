@@ -277,11 +277,24 @@ export function transitionMarkPending(
   }
 
   const sameAttemptRevision = existing.last_attempted_revision === input.revision;
+  const sameExtractableContent =
+    (extractableHash !== null
+      && existing.write_policy?.authority_extractable_hash != null
+      && existing.write_policy.authority_extractable_hash === extractableHash)
+    || (input.bodyGeneration != null
+      && existing.write_policy?.authority_body_generation != null
+      && existing.write_policy.authority_body_generation === input.bodyGeneration);
+  const sameContentScope = sameAttemptRevision || sameExtractableContent;
+  const liveLease = existing.in_flight_attempt_id !== null && isLiveLease(existing, clock.nowMs);
+  const nextAttemptRevision = liveLease
+    ? existing.last_attempted_revision
+    : (existing.last_attempted_revision !== null ? input.revision : null);
 
-  if (isHeldOutcome(existing.outcome) && sameAttemptRevision && samePolicy) {
+  if (isHeldOutcome(existing.outcome) && sameContentScope && samePolicy) {
     return {
       write: {
         ...existing,
+        last_attempted_revision: nextAttemptRevision,
         authority_request_id: authReqId ?? existing.authority_request_id,
         write_policy: effectivePolicy ?? existing.write_policy,
         updated_at: clock.nowIso,
@@ -290,16 +303,17 @@ export function transitionMarkPending(
     };
   }
 
-  // Preserve Cut C dispatch / remote-batch / uncertain_reconciling rows on the exact same scope
-  // (including 'failed' rows with preserved dispatched_at or provider_batch_ref).
+  // Preserve live leases and Cut C dispatch / remote-batch / uncertain_reconciling rows on the exact same
+  // content and policy scope (including metadata-only put_page edits and 'failed' rows with preserved Cut C state).
   const hasCutCState =
     existing.outcome === 'uncertain_reconciling'
     || existing.dispatched_at !== null
     || existing.provider_batch_ref !== null;
-  if (sameAttemptRevision && samePolicy && hasCutCState) {
+  if (sameContentScope && samePolicy && (hasCutCState || liveLease)) {
     return {
       write: {
         ...existing,
+        last_attempted_revision: nextAttemptRevision,
         authority_request_id: authReqId ?? existing.authority_request_id,
         write_policy: effectivePolicy ?? existing.write_policy,
         updated_at: clock.nowIso,
@@ -308,8 +322,8 @@ export function transitionMarkPending(
     };
   }
 
-  // Same revision & policy without Cut C state: keep failure counters and first_pending_at, clear retry delay.
-  // Unattempted pending rows coalesce only when the stored pending/authority revision matches input.revision.
+  // Same content & policy without Cut C state or live lease: keep failure counters and first_pending_at, clear retry delay.
+  // Unattempted pending rows coalesce when stored pending/authority revision or content scope matches.
   const sameUnattemptedPending =
     existing.outcome === 'pending'
     && existing.last_attempted_revision === null
@@ -317,11 +331,12 @@ export function transitionMarkPending(
       (existing.write_policy?.authority_revision != null && existing.write_policy.authority_revision === input.revision)
       || (existing.write_policy?.pending_revision != null && existing.write_policy.pending_revision === input.revision)
     );
-  if (samePolicy && (sameAttemptRevision || sameUnattemptedPending)) {
+  if (samePolicy && (sameContentScope || sameUnattemptedPending)) {
     return {
       write: {
         ...existing,
         outcome: 'pending',
+        last_attempted_revision: nextAttemptRevision,
         first_pending_at: existing.first_pending_at ?? clock.nowIso,
         next_retry_at: null,
         authority_request_id: authReqId ?? existing.authority_request_id,
@@ -457,18 +472,31 @@ export function transitionClearAuthorityOnSkip(
   if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.revision) {
     return { write: null, result: false };
   }
-  const targetVer = Math.max(
-    existing?.pipeline_version ?? 1,
-    input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
-  );
-
-  if (
-    input.preserveCovered
+  const requestedVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
+  if (existing && requestedVer < existing.pipeline_version) {
+    return { write: null, result: false };
+  }
+  const targetVer = Math.max(existing?.pipeline_version ?? 1, requestedVer);
+  const liveLease = existing !== null && existing.in_flight_attempt_id !== null && isLiveLease(existing, clock.nowMs);
+  const hasCutC =
+    existing !== null
     && (
-      (existing && (existing.outcome === null || existing.outcome === 'pending' || isContentCoveredOutcome(existing.outcome)))
-      || (!existing && input.extractableHash != null)
-    )
-  ) {
+      existing.outcome === 'uncertain_reconciling'
+      || existing.dispatched_at !== null
+      || existing.provider_batch_ref !== null
+    );
+  const held = existing !== null && isHeldOutcome(existing.outcome);
+
+  if (input.preserveCovered) {
+    if (liveLease || hasCutC || held) {
+      return { write: null, result: false };
+    }
+    const canPreserve =
+      (existing !== null && (existing.outcome === null || existing.outcome === 'pending' || isContentCoveredOutcome(existing.outcome)))
+      || (existing === null && input.extractableHash != null);
+    if (!canPreserve) {
+      return { write: null, result: false };
+    }
     const baseCovered = existing ?? blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso);
     return {
       write: {
@@ -482,12 +510,28 @@ export function transitionClearAuthorityOnSkip(
         in_flight_owner: null,
         in_flight_lease_expires_at: null,
         in_flight_attempt_id: null,
+        in_flight_idempotency_key: null,
+        dispatched_at: null,
+        provider_batch_ref: null,
         authority_request_id: null,
         write_policy: null,
         updated_at: clock.nowIso,
       },
       result: true,
     };
+  }
+
+  const sameRevisionScope = existing !== null && (
+    existing.last_attempted_revision === input.revision
+    || existing.covered_revision === input.revision
+    || existing.write_policy?.authority_revision === input.revision
+    || existing.write_policy?.pending_revision === input.revision
+  );
+  if (sameRevisionScope && (liveLease || hasCutC || held)) {
+    return { write: null, result: false };
+  }
+  if (existing !== null && isContentCoveredOutcome(existing.outcome) && existing.covered_revision === input.revision) {
+    return { write: null, result: false };
   }
 
   const base = existing ?? blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso);
@@ -714,7 +758,7 @@ export interface RecordOutcomeInput {
 export interface RecordOutcomeResult {
   applied: boolean;
   outcome: DerivedCoverageOutcome;
-  reason?: 'page_missing' | 'attempt_mismatch' | 'revision_changed' | 'policy_changed';
+  reason?: 'page_missing' | 'attempt_mismatch' | 'revision_changed' | 'policy_changed' | 'lease_active' | 'already_settled';
 }
 
 export function transitionRecordOutcome(
@@ -768,10 +812,29 @@ export function transitionRecordOutcome(
     };
   }
 
-  const targetVer = Math.max(
-    existing?.pipeline_version ?? 1,
-    input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
-  );
+  const requestedVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
+  if (existing && requestedVer < existing.pipeline_version) {
+    return { write: null, result: { applied: false, outcome: input.outcome, reason: 'policy_changed' } };
+  }
+  if (input.attemptId == null && existing !== null) {
+    if (existing.in_flight_attempt_id !== null && isLiveLease(existing, clock.nowMs)) {
+      return { write: null, result: { applied: false, outcome: input.outcome, reason: 'lease_active' } };
+    }
+    if (existing.policy_hash != null && input.policyHash != null && existing.policy_hash !== input.policyHash) {
+      return { write: null, result: { applied: false, outcome: input.outcome, reason: 'policy_changed' } };
+    }
+    if (!isTerminalCoveredOutcome(input.outcome)) {
+      const alreadyCoveredSameRev = isTerminalCoveredOutcome(existing.outcome) && existing.covered_revision === input.readRevision;
+      const alreadyHeldOrReconcilingSameRev =
+        (isHeldOutcome(existing.outcome) || existing.outcome === 'uncertain_reconciling')
+        && existing.last_attempted_revision === input.readRevision;
+      if (alreadyCoveredSameRev || alreadyHeldOrReconcilingSameRev) {
+        return { write: null, result: { applied: false, outcome: input.outcome, reason: 'already_settled' } };
+      }
+    }
+  }
+
+  const targetVer = Math.max(existing?.pipeline_version ?? 1, requestedVer);
   const base = existing ?? blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso);
 
   if (isTerminalCoveredOutcome(input.outcome)) {
@@ -824,8 +887,14 @@ export function transitionRecordOutcome(
   const nextBatchRef = input.clearProviderBatchRef
     ? null
     : (input.providerBatchRef !== undefined ? input.providerBatchRef : base.provider_batch_ref);
+  const lockedSameRevHasDispatch =
+    input.attemptId == null
+    && existing !== null
+    && existing.last_attempted_revision === input.readRevision
+    && (existing.dispatched_at !== null || existing.provider_batch_ref !== null);
   const keepDispatch =
     input.preserveDispatchedAt === true
+    || lockedSameRevHasDispatch
     || finalOutcome === 'uncertain_reconciling'
     || finalOutcome === 'ambiguous_held'
     || nextBatchRef !== null;

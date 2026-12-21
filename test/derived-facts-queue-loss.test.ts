@@ -12,9 +12,9 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -29,6 +29,11 @@ import {
 import { v358 } from '../src/core/schema-migrations/v358-derived-coverage-state.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
+import { autopilotPausedMarkerPath } from '../src/core/autopilot-paths.ts';
+import { stopPersistenceConsumer } from '../src/core/persistence/service.ts';
+import { segmentPage } from './helpers/segmented-chunks-fixture.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { JobDeferredError, UnrecoverableError, type MinionJobContext } from '../src/core/minions/types.ts';
 import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
@@ -53,6 +58,7 @@ import {
   normalizeFactsOriginKind,
   readFactsCoverageHealth,
   reconcileDueFactsPages,
+  reconcileDueFactsPagesInWorker,
   runInProcessQueuedExtractionWithCoverage,
 } from '../src/core/facts/durable-coverage.ts';
 
@@ -176,7 +182,8 @@ for (const backend of testBackends()) {
       await engine.executeRaw(`DELETE FROM config WHERE key IN ($1, 'facts.extraction_enabled', 'facts.extraction_model', 'sync.write_through')`, [FACTS_DURABLE_SINCE_KEY]);
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+      await stopPersistenceConsumer(engine);
       __setChatTransportForTests(null);
       __setEmbedTransportForTests(null);
       resetGateway();
@@ -830,6 +837,136 @@ for (const backend of testBackends()) {
       const afterSegCut = await readDerivedCoverageRowSql(engine, segCutId);
       expect(afterSegCut!.outcome).toBe('ambiguous_held');
       expect(afterSegCut!.dispatched_at).not.toBeNull();
+    });
+
+    test('hardening regressions: worker reconcile pause-marker quiescence, post-dispatch AbortError Cut C preservation, and segmented self-fence CAS retry', async () => {
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+
+      // 1. Pause marker (gbrain migrate / autopilot pause) and non-facts worker scope quiesce reconcileDueFactsPagesInWorker.
+      const pQuiet = await insertPage(engine, { slug: 'quiet-migrate-page' });
+      await markFactsPending(engine, {
+        pageId: pQuiet.id, revision: pQuiet.revision, compiledTruth: pQuiet.body, policyHash,
+      });
+      const tmpHome = mkdtempSync(join(tmpdir(), 'gbrain-reconcile-pause-'));
+      try {
+        await withEnv({ GBRAIN_HOME: tmpHome }, async () => {
+          const markerPath = autopilotPausedMarkerPath();
+          mkdirSync(dirname(markerPath), { recursive: true });
+          writeFileSync(markerPath, 'paused-for-migrate\n');
+          await reconcileDueFactsPagesInWorker(engine, async () => {});
+          const pausedJobs = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'page_id' = $1`,
+            [String(pQuiet.id)],
+          );
+          expect(pausedJobs.length).toBe(0);
+          rmSync(markerPath, { force: true });
+        });
+      } finally {
+        rmSync(tmpHome, { recursive: true, force: true });
+      }
+      const otherWorker = new MinionWorker(engine, { queue: 'default', pollInterval: 30, stalledInterval: 40 });
+      otherWorker.register('noop-other-job', async () => ({ ok: true }));
+      const runPromise = otherWorker.start();
+      await new Promise((r) => setTimeout(r, 140));
+      await otherWorker.stop();
+      await runPromise;
+      const nonFactsWorkerJobs = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'page_id' = $1`,
+        [String(pQuiet.id)],
+      );
+      expect(nonFactsWorkerJobs.length).toBe(0);
+
+      // 2. Post-dispatch thrown AbortError in facts-absorb preserves dispatched_at + idempotency key for Cut C.
+      const pAbort = await insertPage(engine, { slug: 'abort-post-dispatch' });
+      await markFactsPending(engine, {
+        pageId: pAbort.id, revision: pAbort.revision, compiledTruth: pAbort.body, policyHash,
+      });
+      const abortCtrl = new AbortController();
+      let calls = 0;
+      __setChatTransportForTests(async (): Promise<ChatResult> => {
+        calls++;
+        abortCtrl.abort(new DOMException('aborted mid-call', 'AbortError'));
+        throw abortCtrl.signal.reason;
+      });
+      const handler = makeFactsAbsorbHandler(engine);
+      const abortJob: MinionJobContext = {
+        id: 801, name: 'facts-absorb',
+        data: { page_id: pAbort.id, slug: pAbort.slug, sourceId: pAbort.sourceId, source: 'mcp:put_page', revision: pAbort.revision, notabilityFilter: 'all', visibility: 'private' },
+        attempts_made: 0, idempotency_key: null, signal: abortCtrl.signal,
+        deadlineAtMs: null, shutdownSignal: new AbortController().signal,
+        updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {},
+        isActive: async () => true, readInbox: async () => [],
+      };
+      let abortCaught: unknown = null;
+      try {
+        await handler(abortJob);
+      } catch (err) {
+        abortCaught = err;
+      }
+      expect(abortCaught).not.toBeNull();
+      expect(calls).toBe(1);
+      const afterAbort = await readDerivedCoverageRowSql(engine, pAbort.id);
+      expect(afterAbort!.outcome).toBe('failed');
+      expect(afterAbort!.last_error_code).toBe('aborted_post_dispatch');
+      expect(afterAbort!.dispatched_at).not.toBeNull();
+      expect(afterAbort!.in_flight_idempotency_key).not.toBeNull();
+
+      await engine.executeRaw(`UPDATE page_extraction_state SET next_retry_at = now() - interval '1 second' WHERE page_id = $1`, [pAbort.id]);
+      let cutCErr: unknown = null;
+      try {
+        await handler({ ...abortJob, id: 802, signal: new AbortController().signal });
+      } catch (err) {
+        cutCErr = err;
+      }
+      expect(cutCErr).toBeInstanceOf(UnrecoverableError);
+      expect(String((cutCErr as Error).message)).toContain('facts_coverage_ambiguous_held');
+      expect(calls).toBe(1);
+
+      // 3. Handler-level segmented self-fence CAS retry settles as covered_empty when body_generation advances via managed non-body write.
+      const { pageId: segId } = await segmentPage(engine, 'seg-self-fence', {
+        generation: 2,
+        occurrences: [
+          { id: 101, byteStart: 0, genFrom: 2, chunks: [{ text: 'Alice Example leads platform engineering at Acme Example on durable derived coverage.' }] },
+        ],
+      });
+      const [segInit] = await engine.executeRaw<{ knowledge_revision: string }>(
+        `SELECT knowledge_revision::text AS knowledge_revision FROM pages WHERE id = $1`,
+        [segId],
+      );
+      const segRev1 = segInit!.knowledge_revision;
+      await markFactsPending(engine, {
+        pageId: segId, revision: segRev1, compiledTruth: null, segmented: true, bodyGeneration: 2, policyHash,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: segRev1, notability_filter: 'all', visibility: 'private' },
+      });
+      const segRev2 = randomUUID();
+      __setChatTransportForTests(async (): Promise<ChatResult> => {
+        await engine.executeRaw(
+          `UPDATE pages SET knowledge_revision = $2::uuid, body_generation = 3 WHERE id = $1`,
+          [segId, segRev2],
+        );
+        await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+          pageId: segId, readRevision: segRev2, extractableHash: null, bodyGeneration: 3,
+          forceBodyUnchanged: true, previousRevision: segRev1, previousBodyGeneration: 2,
+        });
+        return {
+          text: JSON.stringify({ facts: [] }),
+          model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test',
+          usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        };
+      });
+      const segJob: MinionJobContext = {
+        id: 803, name: 'facts-absorb',
+        data: { page_id: segId, slug: 'seg-self-fence', sourceId: 'default', source: 'mcp:put_page', revision: segRev1, notabilityFilter: 'all', visibility: 'private' },
+        attempts_made: 0, idempotency_key: null, signal: new AbortController().signal,
+        deadlineAtMs: null, shutdownSignal: new AbortController().signal,
+        updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {},
+        isActive: async () => true, readInbox: async () => [],
+      };
+      await handler(segJob);
+      const segFinal = await readDerivedCoverageRowSql(engine, segId);
+      expect(segFinal!.outcome).toBe('covered_empty');
+      expect(segFinal!.covered_revision).toBe(segRev2);
+      expect(segFinal!.in_flight_attempt_id).toBeNull();
     });
   });
 }

@@ -215,6 +215,7 @@ export type FactsBackstopResult =
       duplicate: number;
       superseded: number;
       fact_ids: number[];
+      entity_slugs?: string[];
       write_requests?: WriteReceipt[];
       skipped?: 'extraction_disabled' | 'extraction_unavailable' | `eligibility_failed:${string}`;
       /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
@@ -761,7 +762,14 @@ async function runPipeline(
     ctx,
     abortSignal,
   );
-  if (pageId !== null && !result.skipped_reason && !abortSignal?.aborted && !(result.refused?.length) && !(result.fence_refused)) await commitExtractionPlan(ctx.engine, pageId, plan, { strict: ctx.strictCoverage });
+  if (pageId !== null && !result.skipped_reason && !abortSignal?.aborted && !(result.refused?.length) && !(result.fence_refused)) {
+    await commitExtractionPlan(ctx.engine, pageId, plan, {
+      strict: ctx.strictCoverage,
+      attemptId: ctx.attemptId ?? null,
+      readRevision: ctx.readRevision ?? null,
+      allowSelfFenceRevisionDrift: result.entity_slugs.includes(parsedPage.slug),
+    });
+  }
   return plan.truncated ? { ...result, input_truncated: plan.truncated } : result;
 }
 

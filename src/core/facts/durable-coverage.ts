@@ -23,6 +23,7 @@ import {
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   probeCutCFactsReceiptsSql,
+  readDerivedCoverageRowSql,
   readFactsCoverageHealthSql,
   readPersistenceRequestByIdSql,
   recordDerivedCoverageOutcomeSql,
@@ -43,7 +44,8 @@ import { isMissingSchemaObject } from '../utils.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
-import { protectedRegions } from '../fence-scan.ts';
+import { indexOfOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
+import { autopilotPaused } from '../autopilot-paths.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -82,8 +84,30 @@ export function stripManagedFencesForExtraction(body: string): string {
     || body.includes(TAKES_FENCE_BEGIN) || body.includes(TAKES_FENCE_END)
     || body.includes(LINKS_FENCE_BEGIN) || body.includes(LINKS_FENCE_END);
   if (!hasAny) return body;
-  const { regions } = protectedRegions(body, MANAGED_FENCE_PAIRS);
-  const liveRegions = regions.filter((r) => r.read);
+  const code = scanMarkdownCode(body);
+  const liveRegions: Array<{ pair: number; start: number; end: number }> = [];
+  let scanCursor = 0;
+  while (scanCursor < body.length) {
+    let bestPair = -1;
+    let bestStart = -1;
+    for (let i = 0; i < MANAGED_FENCE_PAIRS.length; i++) {
+      const at = indexOfOutsideCode(body, MANAGED_FENCE_PAIRS[i]!.begin, scanCursor, code);
+      if (at !== -1 && (bestStart === -1 || at < bestStart)) {
+        bestStart = at;
+        bestPair = i;
+      }
+    }
+    if (bestPair === -1) break;
+    const pair = MANAGED_FENCE_PAIRS[bestPair]!;
+    const endAt = indexOfOutsideCode(body, pair.end, bestStart + pair.begin.length, code);
+    if (endAt === -1) {
+      scanCursor = bestStart + pair.begin.length;
+      continue;
+    }
+    const regionEnd = endAt + pair.end.length;
+    liveRegions.push({ pair: bestPair, start: bestStart, end: regionEnd });
+    scanCursor = regionEnd;
+  }
   if (liveRegions.length === 0) return body;
   let out = '';
   let cursor = 0;
@@ -541,6 +565,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     return;
   }
   const readRevision = live.revision;
+  const initialBodyGeneration = params.unmanaged.segmented ? (live.bodyGeneration ?? null) : null;
   const claim = await claimAndReconcileFactsAttempt(engine, {
     pageId: params.unmanaged.pageId,
     sourceId: params.sourceId,
@@ -602,7 +627,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
       return;
     }
     const canSelfFenceRetry =
-      Boolean(params.queuedExtractableHash)
+      (Boolean(params.queuedExtractableHash) || params.unmanaged.segmented)
       && (classified.outcome === 'covered_populated' || classified.outcome === 'covered_empty' || classified.outcome === 'partial_truncated');
     const recRes = await recordFactsCoverageOutcome(engine, {
       pageId: params.unmanaged.pageId,
@@ -619,7 +644,21 @@ export async function runInProcessQueuedExtractionWithCoverage(
     if (recRes && !recRes.applied && recRes.reason === 'revision_changed' && canSelfFenceRetry) {
       // silent-read-ok: self-fence CAS recheck; failure leaves coverage pending for reconcile
       const fresh = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((e) => { rethrowCapabilityRefusal(e); return null; });
-      if (fresh && Number(fresh.page.id) === params.unmanaged.pageId && fresh.revision !== readRevision && params.matchesSnapshot(fresh)) {
+      let safeSelfFence = false;
+      if (fresh && Number(fresh.page.id) === params.unmanaged.pageId && fresh.revision !== readRevision) {
+        if (!params.unmanaged.segmented) {
+          safeSelfFence = params.matchesSnapshot(fresh);
+        } else if (isSegmentedPage(fresh.page)) {
+          if (initialBodyGeneration !== null && fresh.bodyGeneration === initialBodyGeneration) {
+            safeSelfFence = true;
+          } else if (attemptId !== null && res.entity_slugs?.includes(params.slug)) {
+            // silent-read-ok: self-fence CAS check; read failure falls back to lease release
+            const cov = await readDerivedCoverageRowSql(engine, params.unmanaged.pageId, 'facts_backstop').catch((err) => { rethrowCapabilityRefusal(err); return null; });
+            safeSelfFence = cov?.in_flight_attempt_id === attemptId;
+          }
+        }
+      }
+      if (safeSelfFence && fresh) {
         await recordFactsCoverageOutcome(engine, {
           pageId: params.unmanaged.pageId,
           attemptId,
@@ -723,9 +762,10 @@ async function validateManagedAuthorityForDuePage(
 
 export async function reconcileDueFactsPages(
   engine: BrainEngine,
-  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean } = {},
+  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean; shouldStop?: () => boolean } = {},
 ): Promise<ReconcileFactsResult> {
   const res: ReconcileFactsResult = { scanned: 0, enqueued: 0, skippedPolicy: 0, alreadyQueued: 0, errors: 0 };
+  if (opts.shouldStop?.()) return res;
   if (!(await isFactsExtractionEnabled(engine))) return res;
 
   let due: DueDerivedPageRow[];
@@ -750,6 +790,7 @@ export async function reconcileDueFactsPages(
   const defaultVisibility = await resolveDefaultVisibility(engine);
 
   for (const row of due) {
+    if (opts.shouldStop?.()) break;
     try {
       if (await hasLiveFactsWorkForRevisionSql(engine, row.page_id, row.knowledge_revision)) {
         res.alreadyQueued++;
@@ -845,7 +886,7 @@ export async function reconcileDueFactsPages(
         errorCode: `reconcile_${errCode}`,
         retryDelayMs: 60_000,
         budgetDelta: 0,
-        preserveDispatchedAt: row.dispatched_at !== null || row.provider_batch_ref !== null,
+        preserveDispatchedAt: true,
       }).catch(() => undefined);
     }
   }
@@ -853,12 +894,19 @@ export async function reconcileDueFactsPages(
   return res;
 }
 
+export function isWorkerReconcilePaused(): boolean {
+  return autopilotPaused();
+}
+
 export async function reconcileDueFactsPagesInWorker(
   engine: BrainEngine,
   onError: (stage: string, err: unknown) => Promise<void>,
+  isBlocked?: () => boolean,
 ): Promise<void> {
+  const shouldStop = (): boolean => Boolean(isBlocked?.()) || isWorkerReconcilePaused();
+  if (shouldStop()) return;
   try {
-    await reconcileDueFactsPages(engine, { limit: 25 });
+    await reconcileDueFactsPages(engine, { limit: 25, shouldStop });
   } catch (err) {
     await onError('reconcileDueFactsPages', err);
   }
@@ -872,10 +920,10 @@ export function startFactsReconcileTimer(
 ): ReturnType<typeof setInterval> {
   let running = false;
   return setInterval(async () => {
-    if (isBlocked() || running) return;
+    if (isBlocked() || isWorkerReconcilePaused() || running) return;
     running = true;
     try {
-      await reconcileDueFactsPagesInWorker(engine, onError);
+      await reconcileDueFactsPagesInWorker(engine, onError, isBlocked);
     } finally {
       running = false;
     }

@@ -21,6 +21,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { hasBlockedDerivedCoverageForStrandedRetrySql } from '../engine-sql/derived-coverage.ts';
 import { retryMinionJobWithGuard } from '../minions/queue.ts';
 import { OperationError } from '../ops/contract.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
@@ -591,7 +592,8 @@ async function guardStrandedRetryInTx(
       LIMIT 1`,
     [sourceId, jobId, slug, pageIdText, revision, createdAtIso],
   );
-  return blocked.length === 0;
+  if (blocked.length > 0) return false;
+  return !(await hasBlockedDerivedCoverageForStrandedRetrySql(tx, { sourceId, slug, pageId, revision }));
 }
 
 export async function recoverStrandedFactsAbsorb(
@@ -662,6 +664,7 @@ export async function recoverStrandedFactsAbsorb(
               engine,
               info.jobId,
               tx => guardStrandedRetryInTx(tx, info.jobId, info.sourceId, info.slug!, info.pageId, info.revision, createdAtIso),
+              { resetHeldCoverage: 'transient_budget_only' },
             );
             if (retried) {
               plannedTargets.add(tKey);

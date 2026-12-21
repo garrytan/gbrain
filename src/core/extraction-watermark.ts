@@ -24,6 +24,7 @@ import type { BrainEngine } from './engine.ts';
 import { truncateUtf8 } from './text-safe.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { clearExtractionReceiptLegacySql, commitExtractionWatermarkLegacySql } from './engine-sql/derived-coverage-queries.ts';
+import { commitFencedExtractionWatermarkSql } from './engine-sql/derived-coverage.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { openSegmentedBody, readBodyRange } from './page-body/read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './page-body/segment-blocks.ts';
@@ -209,14 +210,29 @@ export async function commitExtractionPlan(
   engine: BrainEngine,
   pageId: number,
   plan: ExtractionPlan,
-  opts: { strict?: boolean } = {},
-): Promise<void> {
+  opts: {
+    strict?: boolean;
+    attemptId?: string | null;
+    readRevision?: string | null;
+    allowSelfFenceRevisionDrift?: boolean;
+  } = {},
+): Promise<boolean> {
   const receipt = plan.truncated ? JSON.stringify(plan.truncated) : null;
   const args = [
     pageId, plan.pipeline, EXTRACTION_PIPELINE_VERSION[plan.pipeline],
     plan.next.bytes, plan.next.sha256, receipt, plan.mode === 'tail' && !plan.truncated,
   ];
   try {
+    if (opts.attemptId != null) {
+      return await commitFencedExtractionWatermarkSql(engine, {
+        pageId,
+        pipeline: plan.pipeline,
+        attemptId: opts.attemptId,
+        readRevision: opts.readRevision,
+        allowSelfFenceRevisionDrift: opts.allowSelfFenceRevisionDrift,
+        args,
+      });
+    }
     try {
       await engine.executeRaw(
         `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, watermark_updated_at, updated_at)
@@ -232,9 +248,12 @@ export async function commitExtractionPlan(
       if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
       await commitExtractionWatermarkLegacySql(engine, args);
     }
+    return true;
   } catch (error) {
+    rethrowCapabilityRefusal(error);
     if (opts.strict) throw error;
     warnStorageOnce('store the extraction watermark', error);
+    return false;
   }
 }
 

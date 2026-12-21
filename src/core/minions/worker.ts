@@ -632,7 +632,7 @@ export class MinionWorker extends EventEmitter {
       }
       } finally { stalledTickRunning = false; }
     }, this.opts.stalledInterval);
-    const reconcileTimer = (await import('../facts/durable-coverage.ts')).startFactsReconcileTimer(this.engine, this.opts.stalledInterval, () => Boolean(this.configurationError), async (s, e) => { if (isLocalConfigurationError(e)) this.blockForConfiguration(e); else if (isRetryableConnError(e)) await this.reconnectAfterConnectionError(s, e); else console.error('[facts-reconcile] error:', e instanceof Error ? e.message : String(e)); });
+    const reconcileTimer = this.opts.queue === 'default' && this.handlers.has('facts-absorb') ? (await import('../facts/durable-coverage.ts')).startFactsReconcileTimer(this.engine, this.opts.stalledInterval, () => !this.running || Boolean(this.configurationError) || autopilotPaused(), async (s, e) => { if (isLocalConfigurationError(e)) this.blockForConfiguration(e); else if (isRetryableConnError(e)) await this.reconnectAfterConnectionError(s, e); else console.error('[facts-reconcile] error:', e instanceof Error ? e.message : String(e)); }) : null;
 
     // Periodic RSS watchdog — closes the production-freeze regression where
     // all concurrency slots are wedged with zero job completions, so the
@@ -939,7 +939,7 @@ export class MinionWorker extends EventEmitter {
     try {
       await Promise.race([runLoop(), blocked]);
     } finally {
-      clearInterval(stalledTimer); clearInterval(reconcileTimer);
+      clearInterval(stalledTimer); if (reconcileTimer) clearInterval(reconcileTimer);
       if (rssTimer) clearInterval(rssTimer);
       if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
       process.removeListener('SIGTERM', shutdown);
