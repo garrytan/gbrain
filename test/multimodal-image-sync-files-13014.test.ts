@@ -31,8 +31,10 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { buildChecks } from '../src/commands/doctor.ts';
 import { executeRawJsonb } from '../src/core/sql-query.ts';
-import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { upsertImageAssetFile } from '../src/core/engine-sql/image-files.ts';
+import { __setEmbedTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { rustStandIn } from './helpers/rust-stand-in.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -155,6 +157,7 @@ for (const backend of testBackends()) {
     afterEach(() => {
       globalThis.fetch = origFetch;
       __setEmbedTransportForTests(null);
+      __setGenerateTextTransportForTests(null);
       resetGateway();
     });
 
@@ -864,16 +867,281 @@ for (const backend of testBackends()) {
           "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
           [protPage.page.id, protPage.revision],
         );
+        let ocrCalls = 0;
+        __setGenerateTextTransportForTests((async () => {
+          ocrCalls++;
+          return { text: 'clean replacement caption', usage: { inputTokens: 1, outputTokens: 1 } };
+        }) as never);
         git(root, 'mv', protA, protB);
         commit(root, 'rename protected-OCR image unchanged');
         const protSync = await withEnv({ ...env(), GBRAIN_EMBEDDING_IMAGE_OCR: 'true' }, () =>
           performManagedSync(engine, { sourceId, noPull: true }),
         );
+        expect(ocrCalls).toBe(0);
         expect(protSync.status).toBe('blocked_by_failures');
         expect(protSync.failures?.[0]?.message).toContain('Image OCR contains protected sections');
         expect(await engine.getPage(protB, { sourceId, includeDeleted: true })).toBeNull();
         const stillProtA = (await engine.getPage(protA, { sourceId }))!;
         expect(stillProtA.compiled_truth).toContain('<!--- gbrain:facts:begin -->');
+      }), 240_000);
+
+    test('non-raw_sql upsertImageAssetFile ownership parity and case-only-then-cross-slug rename cleanup', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 8);
+        const srcA = await setupClassicSource();
+        const srcB = await setupClassicSource();
+        const srcArchived = await setupClassicSource();
+        const standIn = rustStandIn(engine);
+
+        await engine.putPage(`people/alice-${tag}`, { type: 'person', title: 'Alice', compiled_truth: 'Alice note', timeline: '' }, { sourceId: srcA.sourceId });
+        const pageA = (await engine.getPage(`people/alice-${tag}`, { sourceId: srcA.sourceId }))!;
+        await engine.putPage(`people/alice-${tag}/photo.png`, { type: 'image', title: 'photo.png', compiled_truth: '', timeline: '' }, { sourceId: srcB.sourceId });
+        const pageB = (await engine.getPage(`people/alice-${tag}/photo.png`, { sourceId: srcB.sourceId }))!;
+        await engine.putPage(`people/other-${tag}`, { type: 'person', title: 'Other', compiled_truth: 'Other note', timeline: '' }, { sourceId: srcB.sourceId });
+        const pageB2 = (await engine.getPage(`people/other-${tag}`, { sourceId: srcB.sourceId }))!;
+        await engine.putPage(`people/arch-${tag}`, { type: 'person', title: 'Archived', compiled_truth: 'Archived note', timeline: '' }, { sourceId: srcArchived.sourceId });
+        const pageArch = (await engine.getPage(`people/arch-${tag}`, { sourceId: srcArchived.sourceId }))!;
+
+        // 1. Cross-source active owner must never be stolen without raw_sql.
+        const activeCrossPath = `people/alice-${tag}/photo.png`;
+        await engine.upsertFile({
+          source_id: srcA.sourceId,
+          page_slug: pageA.slug,
+          page_id: pageA.id,
+          filename: 'photo.png',
+          storage_path: activeCrossPath,
+          mime_type: 'image/png',
+          size_bytes: 12,
+          content_hash: sha('srcA-attachment'),
+          metadata: { storage: 'local', bucket: 'test-bucket' },
+        });
+        const stealActive = await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: pageB.slug,
+          page_id: pageB.id,
+          filename: 'photo.png',
+          storage_path: activeCrossPath,
+          mime_type: 'image/png',
+          size_bytes: 99,
+          content_hash: sha('srcB-steal'),
+          metadata: {},
+        });
+        expect(stealActive).toBeNull();
+        const stillSrcA = await engine.getFile(srcA.sourceId, activeCrossPath);
+        expect(stillSrcA?.page_id).toBe(pageA.id);
+        expect((stillSrcA?.metadata as Record<string, unknown>)?.storage).toBe('local');
+        expect((await engine.listFilesForPage(pageA.id)).map(f => f.storage_path)).toContain(activeCrossPath);
+
+        // 2. Cross-source archived owner must never be stolen without raw_sql.
+        const archivedCrossPath = `people/arch-${tag}/doc.png`;
+        await engine.upsertFile({
+          source_id: srcArchived.sourceId,
+          page_slug: pageArch.slug,
+          page_id: pageArch.id,
+          filename: 'doc.png',
+          storage_path: archivedCrossPath,
+          mime_type: 'image/png',
+          size_bytes: 14,
+          content_hash: sha('arch-attachment'),
+          metadata: { storage: 'local' },
+        });
+        await engine.executeRaw('UPDATE sources SET archived_at = now() WHERE id = $1', [srcArchived.sourceId]);
+        const stealArchived = await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: `people/arch-${tag}/doc.png`,
+          page_id: pageB.id,
+          filename: 'doc.png',
+          storage_path: archivedCrossPath,
+          mime_type: 'image/png',
+          size_bytes: 77,
+          content_hash: sha('srcB-steal-arch'),
+          metadata: {},
+        });
+        expect(stealArchived).toBeNull();
+        expect((await engine.getFile(srcArchived.sourceId, archivedCrossPath))?.page_id).toBe(pageArch.id);
+
+        // 3. Same-source other-page attachment, storage='local'/'git', and string-scalar JSONB metadata stay untouched.
+        const otherPagePath = `people/other-${tag}/pic.png`;
+        await engine.upsertFile({
+          source_id: srcB.sourceId,
+          page_slug: pageB2.slug,
+          page_id: pageB2.id,
+          filename: 'pic.png',
+          storage_path: otherPagePath,
+          mime_type: 'image/png',
+          size_bytes: 10,
+          content_hash: sha('other-page'),
+          metadata: {},
+        });
+        expect(await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: pageB.slug,
+          page_id: pageB.id,
+          filename: 'pic.png',
+          storage_path: otherPagePath,
+          mime_type: 'image/png',
+          size_bytes: 20,
+          content_hash: sha('overwrite-other'),
+          metadata: {},
+        })).toBeNull();
+        expect((await engine.getFile(srcB.sourceId, otherPagePath))?.page_id).toBe(pageB2.id);
+
+        for (const lane of ['local', 'git'] as const) {
+          const lanePath = `assets/lane-${lane}-${tag}.png`;
+          await engine.upsertFile({
+            source_id: srcB.sourceId,
+            page_slug: pageB.slug,
+            page_id: pageB.id,
+            filename: `lane-${lane}.png`,
+            storage_path: lanePath,
+            mime_type: 'image/png',
+            size_bytes: 11,
+            content_hash: sha(`lane-${lane}`),
+            metadata: { storage: lane },
+          });
+          expect(await upsertImageAssetFile(standIn, {
+            source_id: srcB.sourceId,
+            page_slug: pageB.slug,
+            page_id: pageB.id,
+            filename: `lane-${lane}.png`,
+            storage_path: lanePath,
+            mime_type: 'image/png',
+            size_bytes: 22,
+            content_hash: sha(`steal-${lane}`),
+            metadata: {},
+          })).toBeNull();
+          expect(((await engine.getFile(srcB.sourceId, lanePath))?.metadata as Record<string, unknown>)?.storage).toBe(lane);
+        }
+
+        const scalarPath = `assets/scalar-${tag}.png`;
+        await engine.executeRaw(
+          `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+           VALUES ($1, $2, $3, $4, $5, 'image/png', 15, $6, to_jsonb($7::text))`,
+          [srcB.sourceId, pageB.slug, pageB.id, 'scalar.png', scalarPath, sha('scalar-orig'), '{"note":"corrupt-scalar"}'],
+        );
+        const [{ typeof: scalarType }] = await engine.executeRaw<{ typeof: string }>(
+          'SELECT jsonb_typeof(metadata) AS typeof FROM files WHERE source_id = $1 AND storage_path = $2',
+          [srcB.sourceId, scalarPath],
+        );
+        expect(scalarType).toBe('string');
+        expect(await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: pageB.slug,
+          page_id: pageB.id,
+          filename: 'scalar.png',
+          storage_path: scalarPath,
+          mime_type: 'image/png',
+          size_bytes: 30,
+          content_hash: sha('scalar-overwrite'),
+          metadata: {},
+        })).toBeNull();
+        expect((await engine.getFile(srcB.sourceId, scalarPath))?.content_hash).toBe(sha('scalar-orig'));
+
+        // 4. Legacy page_id=NULL row and own image repo-asset row update cleanly without raw_sql.
+        const legacyPath = `Assets/Legacy-${tag}.png`;
+        const legacySlug = legacyPath.toLowerCase();
+        await engine.putPage(legacySlug, { type: 'image', title: 'legacy', compiled_truth: '', timeline: '' }, { sourceId: srcB.sourceId });
+        const legacyPage = (await engine.getPage(legacySlug, { sourceId: srcB.sourceId }))!;
+        await engine.upsertFile({
+          source_id: srcB.sourceId,
+          page_slug: legacySlug,
+          page_id: null,
+          filename: `Legacy-${tag}.png`,
+          storage_path: legacyPath,
+          mime_type: 'image/png',
+          size_bytes: 12,
+          content_hash: sha('legacy-v1'),
+          metadata: {},
+        });
+        const legacyUpdated = await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: legacySlug,
+          page_id: legacyPage.id,
+          filename: `Legacy-${tag}.png`,
+          storage_path: legacyPath,
+          mime_type: 'image/png',
+          size_bytes: 16,
+          content_hash: sha('legacy-v2'),
+          metadata: {},
+        });
+        expect(legacyUpdated).not.toBeNull();
+        const legacyRow = await engine.getFile(srcB.sourceId, legacyPath);
+        expect(legacyRow?.page_id).toBe(legacyPage.id);
+        expect(legacyRow?.content_hash).toBe(sha('legacy-v2'));
+        expect((legacyRow?.metadata as Record<string, unknown>)?.storage_origin).toBe('image_import');
+
+        const ownUpdated = await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: legacySlug,
+          page_id: legacyPage.id,
+          filename: `Legacy-${tag}.png`,
+          storage_path: legacyPath,
+          mime_type: 'image/png',
+          size_bytes: 18,
+          content_hash: sha('legacy-v3'),
+          metadata: {},
+        });
+        expect(ownUpdated?.id).toBe(legacyUpdated?.id);
+        expect((await engine.getFile(srcB.sourceId, legacyPath))?.content_hash).toBe(sha('legacy-v3'));
+
+        // 5. Missing listAllSources on a non-raw_sql engine fails closed without calling upsertFile.
+        let upsertCalled = false;
+        const minimalNoRaw = {
+          capabilities: new Set<string>(),
+          getFile: async () => null,
+          upsertFile: async () => { upsertCalled = true; return { id: 1, created: true }; },
+        } as unknown as BrainEngine;
+        expect(await upsertImageAssetFile(minimalNoRaw, {
+          source_id: srcB.sourceId,
+          page_slug: legacySlug,
+          page_id: legacyPage.id,
+          filename: 'x.png',
+          storage_path: `assets/fail-closed-${tag}.png`,
+          mime_type: 'image/png',
+          size_bytes: 5,
+          content_hash: sha('fc'),
+          metadata: {},
+        })).toBeNull();
+        expect(upsertCalled).toBe(false);
+
+        // 6. Case-only rename (unchanged bytes) followed by cross-slug rename cleans up prior-case repo-asset row
+        //    while keeping user-uploaded attachments intact.
+        const upperPath = `assets/CaseOnly-${tag}.png`;
+        const lowerPath = `assets/caseonly-${tag}.png`;
+        const movedPath = `archive/caseonly-${tag}.png`;
+        const bytes = pngWithTag(`case-rename-${tag}`);
+        const { sourceId: ms, root: mroot } = await setupManagedSource({ [upperPath]: bytes });
+        expect((await performManagedSync(engine, { sourceId: ms, noPull: true })).added).toBe(1);
+        const origImg = (await engine.getPage(lowerPath, { sourceId: ms }))!;
+        const attPath = `${lowerPath}/keep-note.pdf`;
+        await engine.transaction(tx => withCoordinatedWrite(tx, [ms], async () => {
+          await tx.upsertFile({
+            source_id: ms,
+            page_slug: lowerPath,
+            page_id: origImg.id,
+            filename: 'keep-note.pdf',
+            storage_path: attPath,
+            mime_type: 'application/pdf',
+            size_bytes: 42,
+            content_hash: sha('keep-note'),
+            metadata: { storage: 'local', bucket: 'test-bucket' },
+          });
+        }, TEST_WRITE_ATTRIBUTION));
+
+        git(mroot, 'mv', upperPath, `assets/caseonly-tmp-${tag}.png`);
+        git(mroot, 'mv', `assets/caseonly-tmp-${tag}.png`, lowerPath);
+        commit(mroot, 'case-only rename');
+        expect((await performManagedSync(engine, { sourceId: ms, noPull: true })).status).toBe('synced');
+
+        mkdirSync(join(mroot, 'archive'), { recursive: true });
+        git(mroot, 'mv', lowerPath, movedPath);
+        commit(mroot, 'cross-slug rename after case-only rename');
+        const crossSync = await performManagedSync(engine, { sourceId: ms, noPull: true });
+        expect(crossSync.status).toBe('synced');
+        expect(await engine.getFile(ms, upperPath)).toBeNull();
+        expect(await engine.getFile(ms, lowerPath)).toBeNull();
+        expect((await engine.getFile(ms, movedPath))?.page_id).toBe(origImg.id);
+        expect((await engine.getFile(ms, attPath))?.page_id).toBe(origImg.id);
       }), 240_000);
   });
 }

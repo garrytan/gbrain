@@ -39,12 +39,8 @@ export function normalizeImageStoragePath(relativePath: string): string {
  * (`local` / `s3` / `supabase`) return false.
  */
 export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
-  let meta = metadata;
-  if (typeof meta === 'string') {
-    try { meta = JSON.parse(meta); } catch { return false; }
-  }
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
-  const record = meta as Record<string, unknown>;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+  const record = metadata as Record<string, unknown>;
   if (record.storage === 'git') return true;
   return record.storage == null && record.storage_origin === IMAGE_IMPORT_STORAGE_ORIGIN;
 }
@@ -88,10 +84,7 @@ function isOwnedImageAssetRow(
   storagePath: string,
 ): boolean {
   if (row.source_id !== sourceId) return false;
-  let meta: unknown = row.metadata;
-  if (typeof meta === 'string') {
-    try { meta = JSON.parse(meta); } catch { return false; }
-  }
+  const meta: unknown = row.metadata;
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
   if ((meta as Record<string, unknown>).storage != null) return false;
   if (pageId != null && row.page_id === pageId) return true;
@@ -126,7 +119,25 @@ export async function upsertImageAssetFile(
     if (rows.length === 0) return null;
     return { id: rows[0]!.id, created: !!rows[0]!.created };
   }
-  const existing = await exec.getFile(spec.source_id, storagePath);
+  if (typeof exec.listAllSources !== 'function' || typeof exec.getFile !== 'function') {
+    return null;
+  }
+  const sources = await exec.listAllSources({ includeArchived: true });
+  const sourceIds = new Set<string>([spec.source_id]);
+  for (const s of sources) {
+    if (s?.id) sourceIds.add(s.id);
+  }
+  let existing: FileRow | null = null;
+  for (const sid of sourceIds) {
+    const row = await exec.getFile(sid, storagePath);
+    if (row) {
+      if (sid !== spec.source_id || row.source_id !== spec.source_id) {
+        return null;
+      }
+      existing = row;
+      break;
+    }
+  }
   if (existing && !isOwnedImageAssetRow(existing, spec.source_id, spec.page_id, spec.page_slug, storagePath)) {
     return null;
   }
@@ -136,7 +147,7 @@ export async function upsertImageAssetFile(
 const DELETE_RENAMED_IMAGE_ASSET_FILE_SQL = `
   DELETE FROM files
   WHERE source_id = $1
-    AND storage_path = ANY($3::text[])
+    AND (storage_path = ANY($3::text[]) OR lower(storage_path) = lower($4))
     AND jsonb_typeof(metadata) = 'object'
     AND metadata->>'storage' IS NULL
     AND (
@@ -144,7 +155,7 @@ const DELETE_RENAMED_IMAGE_ASSET_FILE_SQL = `
       OR (
         page_id IS NULL
         AND page_slug = $4
-        AND lower(storage_path) = $4
+        AND lower(storage_path) = lower($4)
       )
     )
   RETURNING id
