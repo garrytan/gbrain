@@ -1189,6 +1189,53 @@ describe('#13005 managed-lint safety, git hardening, and missing-brain guards', 
     expect(res.total_fixed).toBe(0);
     expect(readFileSync(join(repo, 'scratch', 'draft.md'), 'utf8')).toBe(ignoredDoc);
 
+    // Monorepo subdir source (no own .git) with allowlist .gitignore must NOT flip allowIgnoredDirFallback to true
+    const monoBase = makeTempDir('gbrain-lint-13005-mono-allowlist-');
+    const monoRoot = join(monoBase, 'monorepo');
+    const monoBrain = join(monoRoot, 'brain');
+    const monoAllowed = join(monoBrain, 'allowed');
+    const monoScratch = join(monoBrain, 'scratch');
+    const monoIgnoredBrain = join(monoRoot, 'ignored-brain');
+    const monoIgnoredSub = join(monoIgnoredBrain, 'sub');
+    mkdirSync(monoAllowed, { recursive: true });
+    mkdirSync(monoScratch, { recursive: true });
+    mkdirSync(monoIgnoredSub, { recursive: true });
+    initGitRepo(monoRoot);
+    writeFileSync(join(monoRoot, '.gitignore'), 'ignored-brain/\n');
+    writeFileSync(join(monoBrain, '.gitignore'), '*\n!allowed/\n!allowed/**\n');
+    const monoScratchDoc = PREAMBLE_CODE_PAGE('Monorepo Ignored Scratch');
+    const monoAllowedDoc = PREAMBLE_CODE_PAGE('Monorepo Allowed Note');
+    const monoIgnoredSubDoc = PREAMBLE_CODE_PAGE('Ignored Parent Subdir Note');
+    writeFileSync(join(monoScratch, 'draft.md'), monoScratchDoc);
+    writeFileSync(join(monoIgnoredSub, 'note.md'), monoIgnoredSubDoc);
+
+    const monoSrc = `mono-${randomUUID().slice(0, 8)}`;
+    const ignSrc = `ignp-${randomUUID().slice(0, 8)}`;
+    const eng = engines[0]!;
+    try {
+      await eng.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await eng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2),($3,$3,$4)', [monoSrc, monoBrain, ignSrc, monoIgnoredBrain]);
+
+      // 1) Empty allowed/: linting monorepo/brain or monorepo/brain/scratch must skip gitignored scratch/draft.md
+      const rBrainEmpty = await runLintCore({ target: monoBrain, fix: true, engine: eng, sourceId: monoSrc, contentSanity: SANITY_OFF, typePack: null });
+      expect(rBrainEmpty.pages_scanned).toBe(0);
+      expect(readFileSync(join(monoScratch, 'draft.md'), 'utf8')).toBe(monoScratchDoc);
+
+      // 2) Non-empty allowed/: linting monorepo/brain/scratch still skips scratch/draft.md
+      writeFileSync(join(monoAllowed, 'ok.md'), monoAllowedDoc);
+      const rScratch = await runLintCore({ target: monoScratch, fix: true, engine: eng, sourceId: monoSrc, contentSanity: SANITY_OFF, typePack: null });
+      expect(rScratch.pages_scanned).toBe(0);
+      expect(readFileSync(join(monoScratch, 'draft.md'), 'utf8')).toBe(monoScratchDoc);
+
+      // 3) Non-git source inside an enclosing repo that actually ignores ignored-brain/ STILL lints ignored-brain/sub
+      const rIgnSub = await runLintCore({ target: monoIgnoredSub, fix: true, engine: eng, sourceId: ignSrc, contentSanity: SANITY_OFF, typePack: null });
+      expect(rIgnSub.pages_scanned).toBe(1);
+      expect(rIgnSub.total_fixed).toBe(1);
+      expect(readFileSync(join(monoIgnoredSub, 'note.md'), 'utf8')).not.toContain('Sure! Here is');
+    } finally {
+      await eng.executeRaw('DELETE FROM sources WHERE id IN ($1,$2)', [monoSrc, ignSrc]);
+    }
+
     // Blank-line-padded wrapper fence with frontmatter + inner preamble fixes cleanly in one pass
     const padded = [
       '```markdown',
@@ -1387,6 +1434,17 @@ describe('#13005 managed-lint safety, git hardening, and missing-brain guards', 
           // Multi-hop interior symlink to parent directory re-entering root must also reject
           await expect(runLintCore({
             target: join(root, 'up', 'brain', 'other', 'page.md'), fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
+          })).rejects.toMatchObject({ code: 'source_changed' });
+
+          // Lexical symlink/.. traversal (e.g. realdir/escape/.. where escape -> other/sub) must reject
+          mkdirSync(join(root, 'realdir'), { recursive: true });
+          mkdirSync(join(root, 'other', 'sub'), { recursive: true });
+          symlinkSync(join(root, 'other', 'sub'), join(root, 'realdir', 'escape'));
+          await expect(runLintCore({
+            target: `${root}/realdir/escape/..`, fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
+          })).rejects.toMatchObject({ code: 'source_changed' });
+          await expect(runLintCore({
+            target: `${root}/realdir/escape/../page.md`, fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
           })).rejects.toMatchObject({ code: 'source_changed' });
 
           const snap = (await engine.readPageSnapshot('notes/page', { sourceId }))!;

@@ -905,6 +905,22 @@ function resolveManagedPathInsideRoot(
   if (relPath !== '' && lstatIfPresent(absTarget)?.isSymbolicLink()) return null;
   const relDir = dirname(relPath);
   if (relDir !== '.' && relDir !== '' && createSymlinkAncestorGuard(anchor)(relDir)) return null;
+  // Also verify raw targetPath resolves identically via OS realpath so lexical `symlink/..`
+  // collapse in resolve(targetPath) cannot silently alias another directory or file.
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath/relDir were already confined with relativeEscapesRoot and symlink-checked above; comparing against realpathSync.native(targetPath) rejects symlink/.. divergence
+    const expectedReal = relPath ? join(realRoot, relPath) : realRoot;
+    if (lstatIfPresent(targetPath)) {
+      if (realpathSync.native(targetPath) !== expectedReal) return null;
+    } else {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relDir was already confined with relativeEscapesRoot; comparing parent realpath for ENOENT-during-scan leaf
+      const expectedParent = relDir === '.' || relDir === '' ? realRoot : join(realRoot, relDir);
+      if (realpathSync.native(dirname(targetPath)) !== expectedParent) return null;
+    }
+  } catch {
+    // silent-read-ok: unreachable targetPath or parent fails closed on realpath confinement check
+    return null;
+  }
   return { effectiveRoot: anchor, alignedPath: absTarget, relPath };
 }
 
