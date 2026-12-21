@@ -408,3 +408,44 @@ fn a_label_guard_and_a_belief_lifetime_on_one_page_both_read_back() {
         .expect("guard kept");
     assert_eq!(guard.tier, "operator_curated");
 }
+
+#[test]
+fn removing_renamed_private_depth_origin_with_reused_decoy_names_chronicle_event() {
+    let (_dir, store) = brain("label-door-chronicle-rename");
+    let moved_priv = put(
+        &store,
+        "default",
+        "meetings/priv-new",
+        "note",
+        json!({ "visibility": "private" }),
+    );
+    store
+        .record_rename_alias("default", "meetings/priv-old", "meetings/priv-new")
+        .unwrap();
+    put(
+        &store,
+        "default",
+        "meetings/priv-old",
+        "note",
+        json!({ "visibility": "world" }),
+    );
+    let event = put(
+        &store,
+        "default",
+        "life/events/from-priv",
+        "event",
+        json!({
+            "visibility": "world",
+            "captured_via": "life-chronicle:x",
+            "event": { "depth": "meetings/priv-old" },
+        }),
+    );
+
+    let rows = store
+        .list_origin_dependents(&[origin(moved_priv, "default", "meetings/priv-new")], false)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, event);
+    assert_eq!(rows[0].cleared_id, moved_priv);
+    assert_eq!(rows[0].slug, "life/events/from-priv");
+}

@@ -2120,13 +2120,28 @@ fn derived_origin_private(
         let Some(depth) = chronicle_depth(page) else {
             return Ok(true);
         };
-        let visible = match read_page(read, source, &depth)? {
+        let origin = match read_page(read, source, &depth)? {
+            Some(found) => Some(found),
+            None => match read_slug_alias(read, source, &depth)? {
+                Some(alias) if alias.notes.as_deref() == Some("rename") => {
+                    read_page(read, source, &alias.canonical_slug)?
+                }
+                _ => None,
+            },
+        };
+        let visible = match origin {
             Some(origin) => {
                 snapshot_allows(&origin, honor_aliases) && !declared_lineage_private(read, &origin)?
             }
             None => false,
         };
-        return Ok(!visible);
+        if !visible {
+            return Ok(true);
+        }
+        let moved = renamed_to(read, source, &depth)?;
+        return any_page_where(read, source, &moved, |p| {
+            Ok(!snapshot_allows(p, honor_aliases))
+        });
     }
     Ok(false)
 }
@@ -6226,5 +6241,66 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn chronicle_event_privacy_follows_rename_alias_and_blocks_reused_decoy() {
+        let s = store();
+        let put_event = |slug: &str, depth: &str| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "event",
+                "title": slug,
+                "compiled_truth": "event body",
+                "timeline": "",
+                "frontmatter": {
+                    "visibility": "world",
+                    "captured_via": "life-chronicle:test",
+                    "event": { "depth": depth },
+                },
+            }))
+            .unwrap();
+            s.put_page(slug, &input, &PutPageOptions::default())
+                .unwrap();
+        };
+
+        // 1. Renamed world depth page: event pointing at old slug stays visible through rename alias.
+        put_fm(&s, "meetings/world-new", json!({ "visibility": "world" }));
+        s.record_rename_alias("default", "meetings/world-old", "meetings/world-new")
+            .unwrap();
+        put_event("life/events/from-world", "meetings/world-old");
+
+        // 2. Renamed private depth page: event stays hidden.
+        put_fm(&s, "meetings/priv-new", json!({ "visibility": "private" }));
+        s.record_rename_alias("default", "meetings/priv-old", "meetings/priv-new")
+            .unwrap();
+        put_event("life/events/from-priv", "meetings/priv-old");
+
+        // 3. #8920 decoy reuse: private depth moved to priv-moved, then world decoy occupies old slug.
+        put_fm(&s, "meetings/decoy-new", json!({ "visibility": "private" }));
+        s.record_rename_alias("default", "meetings/decoy-old", "meetings/decoy-new")
+            .unwrap();
+        put_fm(&s, "meetings/decoy-old", json!({ "visibility": "world" }));
+        put_event("life/events/from-decoy", "meetings/decoy-old");
+
+        // 4. Reused private page at old slug when alias still points at world target: old slug wins.
+        put_fm(&s, "meetings/reused-new", json!({ "visibility": "world" }));
+        s.record_rename_alias("default", "meetings/reused-old", "meetings/reused-new")
+            .unwrap();
+        put_fm(
+            &s,
+            "meetings/reused-old",
+            json!({ "visibility": "private" }),
+        );
+        put_event("life/events/from-reused-priv", "meetings/reused-old");
+
+        let read = s.read().unwrap();
+        let allowed = |slug: &str| {
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            privacy_allows(&*read, &page, true).unwrap()
+        };
+        assert!(allowed("life/events/from-world"));
+        assert!(!allowed("life/events/from-priv"));
+        assert!(!allowed("life/events/from-decoy"));
+        assert!(!allowed("life/events/from-reused-priv"));
     }
 }

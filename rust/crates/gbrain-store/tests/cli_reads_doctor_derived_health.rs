@@ -169,9 +169,48 @@ fn derived_visibility_counts_unstamped_and_looser_derived_pages() {
         "event",
         json!({ "frontmatter": { "captured_via": "life-chronicle:x", "event": { "depth": "notes/closed" } } }),
     );
+    // Renamed private depth page and #8920 decoy reuse both count as looser_events.
+    put(
+        &b,
+        "notes/renamed-priv-new",
+        "note",
+        json!({ "frontmatter": { "visibility": "private" } }),
+    );
+    b.record_rename_alias(
+        "default",
+        "notes/renamed-priv-old",
+        "notes/renamed-priv-new",
+    )
+    .unwrap();
+    put(
+        &b,
+        "events/chronicle-renamed-priv",
+        "event",
+        json!({ "frontmatter": { "captured_via": "life-chronicle:x", "event": { "depth": "notes/renamed-priv-old" } } }),
+    );
+    put(
+        &b,
+        "notes/decoy-priv-new",
+        "note",
+        json!({ "frontmatter": { "visibility": "private" } }),
+    );
+    b.record_rename_alias("default", "notes/decoy-priv-old", "notes/decoy-priv-new")
+        .unwrap();
+    put(
+        &b,
+        "notes/decoy-priv-old",
+        "note",
+        json!({ "frontmatter": { "visibility": "world" } }),
+    );
+    put(
+        &b,
+        "events/chronicle-decoy",
+        "event",
+        json!({ "frontmatter": { "captured_via": "life-chronicle:x", "event": { "depth": "notes/decoy-priv-old" } } }),
+    );
     assert_eq!(
         b.count_derived_visibility(&sources).unwrap(),
-        json!({ "unstamped_atoms": 1, "unstamped_concepts": 1, "looser_atoms": 2, "looser_concepts": 0, "looser_events": 1, "alias_pages_without_visibility": 1 })
+        json!({ "unstamped_atoms": 1, "unstamped_concepts": 1, "looser_atoms": 2, "looser_concepts": 0, "looser_events": 3, "alias_pages_without_visibility": 1 })
     );
     assert_eq!(
         b.count_derived_visibility(&strings(&["nowhere"])).unwrap(),

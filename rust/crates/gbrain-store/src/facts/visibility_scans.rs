@@ -253,7 +253,8 @@ impl Store {
     }
 
     /// `listChronicleEventVisibilityRows({ sourceIds, ids })`: the live Life Chronicle events not already private, each
-    /// with the live page its `event.depth` names.
+    /// with the live page its `event.depth` names (following a `rename` alias when no page sits at `depth`) and whether
+    /// `slug_rename_history` moved `depth` to a private or restricted page.
     pub fn list_chronicle_event_visibility_rows(
         &self,
         a: &VisibilityScanArgs,
@@ -273,13 +274,31 @@ impl Store {
                 .get("event")
                 .and_then(|e| e.get("depth"))
                 .and_then(jsonb_field_text);
+            let origin = match depth.as_deref() {
+                Some(slug) => atom_origin_slug(&*read, &event.source_id, slug)?,
+                None => None,
+            };
             let row = base_row(&event, json!(visibility));
-            out.push(with_origin(
-                &*read,
-                row,
-                &event.source_id,
-                depth.as_deref(),
-            )?);
+            let mut row = with_origin(&*read, row, &event.source_id, origin.as_deref())?;
+            let mut moved_private = false;
+            if let Some(slug) = depth.as_deref() {
+                for new in renamed_to(&*read, &event.source_id, slug)? {
+                    if let Some(page) = read_page(&*read, &event.source_id, &new)?
+                        && (!super::privacy::snapshot_fields_allow(
+                            &page.page_type,
+                            &page.frontmatter,
+                            true,
+                        ) || alias_private(&page.frontmatter)
+                            || page.frontmatter.contains_key("readable_by")
+                            || folder_restricted(&*read, &page)?)
+                    {
+                        moved_private = true;
+                        break;
+                    }
+                }
+            }
+            row["origin_moved_private"] = json!(moved_private);
+            out.push(row);
         }
         Ok(out)
     }

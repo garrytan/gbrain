@@ -288,7 +288,11 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
         UNION ALL SELECT 'source_slug', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
           AND renamed.alias_slug = p.frontmatter->>'source_slug' AND renamed.notes = 'rename'
         UNION ALL SELECT 'source_slug', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
-          AND moved.old_slug = p.frontmatter->>'source_slug'` : ''}) r
+          AND moved.old_slug = p.frontmatter->>'source_slug'
+        UNION ALL SELECT 'depth', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
+          AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
+        UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
+          AND moved.old_slug = p.frontmatter->'event'->>'depth'` : ''}) r
       WHERE p.source_id = ANY($2::text[]) AND r.ref IS NOT NULL),
     hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.deleted_at, r.kind, c.id AS cleared_id
       FROM refs r JOIN cleared c ON c.source_id = r.source_id AND c.slug = r.ref),

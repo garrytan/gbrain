@@ -168,12 +168,15 @@ fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
         return Err(e);
     }
     let mut moved = Vec::new();
-    for r in out.iter().filter(|r| r.kind == Kind::SourceSlug) {
+    for r in out
+        .iter()
+        .filter(|r| matches!(r.kind, Kind::SourceSlug | Kind::Depth))
+    {
         let also = |target| PageRef {
             id: r.id,
             source_id: r.source_id.clone(),
             slug: r.slug.clone(),
-            kind: Kind::SourceSlug,
+            kind: r.kind,
             target,
         };
         if let Some(alias) = read_slug_alias(read, &r.source_id, &r.target)?

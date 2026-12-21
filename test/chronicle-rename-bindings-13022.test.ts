@@ -43,6 +43,7 @@ import { generationsRepair } from '../src/core/generations/repair.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { rebuildPendingPageProjections } from '../src/core/page-state/projections.ts';
 import { movePageIdReferences, moveSlugBindings } from '../src/core/page-state/rename-alias.ts';
+import { dependentsSql } from '../src/core/repair/private-labels.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -927,6 +928,17 @@ for (const backend of testBackends()) {
         expect(((await derivedVisibilityCheck(engine, 'default')).details as { looser_events: number }).looser_events).toBe(1);
         const visPlan = await visibilityRepair.plan(engine, { brain_id: 'test', source_ids: ['default'] }, null, { apply: false, driftClass: 'events' });
         expect(visPlan.items.map(i => i.slug)).toContain(worldEv.slug);
+
+        // #8920 purge-carry check: if a world decoy reuses WORLD_OLD while WORLD_NEW is private,
+        // dependentsSql('remove') for purging WORLD_NEW must still catch worldEv so origin-carry stamps it private.
+        await operationsByName.put_page.handler(ctx, { slug: WORLD_OLD, content: meetingMarkdown('Decoy Roadmap', 'Public decoy at reused slug.', 'visibility: world\n') });
+        await settleManagedGitEffects(engine);
+        await expect(operationsByName.get_page.handler(remoteCtx, { slug: worldEv.slug })).rejects.toThrow();
+        const purgeDeps = await engine.executeRaw<{ id: number; cleared_id: number; category: string }>(
+          dependentsSql('remove'),
+          [[Number(worldNewSnap.page.id)], ['default'], [WORLD_NEW], ['']],
+        );
+        expect(purgeDeps).toContainEqual({ id: Number(worldEv.id), cleared_id: Number(worldNewSnap.page.id), category: 'life_chronicle' });
       }), 180_000);
 
     describe('pre-v248 schema compatibility', () => {

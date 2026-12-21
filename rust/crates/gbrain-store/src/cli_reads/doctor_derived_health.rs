@@ -327,19 +327,29 @@ fn looser_concept(read: &dyn KvRead, concept: &PageRecord) -> Result<bool> {
     Ok(false)
 }
 
-/// The `looser_events` term for one event: the page at the event's `depth` slug is not visible,
-/// carries an ignored privacy label, or names readers.
+/// The `looser_events` term for one event: the live page at the event's `depth` slug (following its
+/// `rename` alias when no page sits at `depth`) or a live page `slug_rename_history` moved it to is
+/// not visible, carries an ignored privacy label, or names readers.
 fn looser_event(read: &dyn KvRead, event: &PageRecord) -> Result<bool> {
     let Some(depth) = nested_text(&event.frontmatter, "event", "depth") else {
         return Ok(false);
     };
-    Ok(
-        live(read_page(read, &event.source_id, &depth)?).is_some_and(|o| {
-            !snapshot_fields_allow(&o.page_type, &o.frontmatter, true)
-                || alias_private(&o.frontmatter)
-                || o.frontmatter.contains_key("readable_by")
-        }),
-    )
+    let source = event.source_id.as_str();
+    let restricts = |o: &PageRecord| {
+        !snapshot_fields_allow(&o.page_type, &o.frontmatter, true)
+            || alias_private(&o.frontmatter)
+            || o.frontmatter.contains_key("readable_by")
+    };
+    let at = atom_origin_slug(read, source, &depth)?;
+    if live(read_page(read, source, &at)?).is_some_and(|o| restricts(&o)) {
+        return Ok(true);
+    }
+    for new in renamed_to(read, source, &depth)? {
+        if live(read_page(read, source, &new)?).is_some_and(|o| restricts(&o)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Store {
