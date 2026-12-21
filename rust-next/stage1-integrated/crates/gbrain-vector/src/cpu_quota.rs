@@ -121,16 +121,22 @@ pub fn bounded_scan_threads(
 mod tests {
     use super::*;
 
+    fn cpu_max(quota_us: u64, period_us: u64, newline: bool) -> String {
+        if newline {
+            format!("{quota_us} {period_us}\n")
+        } else {
+            format!("{quota_us} {period_us}")
+        }
+    }
+
     #[test]
     fn parses_cgroup_v2_cpu_max_variants() {
-        assert_eq!(parse_cgroup_v2_cpu_max("400000 100000
-"), Some(4));
-        assert_eq!(parse_cgroup_v2_cpu_max("200000 100000"), Some(2));
-        assert_eq!(parse_cgroup_v2_cpu_max("350000 100000"), Some(3));
-        assert_eq!(parse_cgroup_v2_cpu_max("50000 100000"), Some(1));
-        assert_eq!(parse_cgroup_v2_cpu_max("max 100000
-"), None);
-        assert_eq!(parse_cgroup_v2_cpu_max("0 100000"), None);
+        assert_eq!(parse_cgroup_v2_cpu_max(&cpu_max(400_000, 100_000, true)), Some(4));
+        assert_eq!(parse_cgroup_v2_cpu_max(&cpu_max(200_000, 100_000, false)), Some(2));
+        assert_eq!(parse_cgroup_v2_cpu_max(&cpu_max(350_000, 100_000, false)), Some(3));
+        assert_eq!(parse_cgroup_v2_cpu_max(&cpu_max(50_000, 100_000, false)), Some(1));
+        assert_eq!(parse_cgroup_v2_cpu_max("max 100000\n"), None);
+        assert_eq!(parse_cgroup_v2_cpu_max(&cpu_max(0, 100_000, false)), None);
         assert_eq!(parse_cgroup_v2_cpu_max("garbage"), None);
     }
 
@@ -140,13 +146,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let child = base.join("parent_slice").join("worker_sut");
         std::fs::create_dir_all(&child).unwrap();
-        std::fs::write(base.join("parent_slice").join("cpu.max"), "600000 100000
-").unwrap();
-        std::fs::write(child.join("cpu.max"), "400000 100000
-").unwrap();
+        std::fs::write(base.join("parent_slice").join("cpu.max"), cpu_max(600_000, 100_000, true)).unwrap();
+        std::fs::write(child.join("cpu.max"), cpu_max(400_000, 100_000, true)).unwrap();
 
-        let eff = detect_effective_vcpus_with_paths(16, Some("0::/parent_slice/worker_sut
-"), &base);
+        let eff = detect_effective_vcpus_with_paths(16, Some("0::/parent_slice/worker_sut\n"), &base);
         assert_eq!(eff, 4);
         // 4 vCPU -> max_scan_threads <= 4 - 1 = 3 (1 BM25 + 3 IVF-PQ = 4 <= 4 vCPU!)
         assert_eq!(bounded_scan_threads(eff, 1, 0), 3);
@@ -155,12 +158,9 @@ mod tests {
         assert_eq!(bounded_scan_threads(eff, 3, 1), 1);
 
         // Tighter parent quota wins over unlimited child
-        std::fs::write(child.join("cpu.max"), "max 100000
-").unwrap();
-        std::fs::write(base.join("parent_slice").join("cpu.max"), "200000 100000
-").unwrap();
-        let eff2 = detect_effective_vcpus_with_paths(16, Some("0::/parent_slice/worker_sut
-"), &base);
+        std::fs::write(child.join("cpu.max"), "max 100000\n").unwrap();
+        std::fs::write(base.join("parent_slice").join("cpu.max"), cpu_max(200_000, 100_000, true)).unwrap();
+        let eff2 = detect_effective_vcpus_with_paths(16, Some("0::/parent_slice/worker_sut\n"), &base);
         assert_eq!(eff2, 2);
         assert_eq!(bounded_scan_threads(eff2, 1, 1), 1);
 
