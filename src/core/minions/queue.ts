@@ -933,7 +933,7 @@ export class MinionQueue {
    * killed by 3 stalls doesn't get a fresh stall budget, contradicting
    * "run this fresh" the same way the unreset attempt counters did.
    */
-  async retryJob(id: number): Promise<MinionJob | null> { return retryMinionJobWithGuard(this.engine, id); }
+  async retryJob(id: number): Promise<MinionJob | null> { return retryMinionJobWithGuard(this.engine, id, undefined, { resetHeldCoverage: 'transient_budget_only' }); }
 
   /** Prune old jobs in terminal statuses. Returns count of deleted rows. */
   async prune(opts?: { olderThan?: Date; status?: MinionJobStatus[]; dryRun?: boolean }): Promise<number> {
@@ -2239,7 +2239,7 @@ export class MinionQueue {
   }
 }
 
-export async function retryMinionJobWithGuard(engine: BrainEngine, id: number, beforeRetry?: (tx: BrainEngine) => Promise<boolean>): Promise<MinionJob | null> {
+export async function retryMinionJobWithGuard(engine: BrainEngine, id: number, beforeRetry?: (tx: BrainEngine) => Promise<boolean>, opts?: { resetHeldCoverage?: boolean | 'transient_budget_only' }): Promise<MinionJob | null> {
   return engine.transaction(async tx => {
     if (beforeRetry && !await beforeRetry(tx)) return null;
     const [prior] = await tx.executeRaw<Record<string, unknown>>('SELECT * FROM minion_jobs WHERE id = $1', [id]);
@@ -2251,6 +2251,7 @@ export async function retryMinionJobWithGuard(engine: BrainEngine, id: number, b
       `UPDATE minion_jobs SET status = 'waiting', error_text = NULL, result = NULL, lock_token = NULL, lock_until = NULL, delay_until = NULL, finished_at = NULL, started_at = NULL, attempts_made = 0, attempts_started = 0, stalled_counter = 0, updated_at = now() WHERE id = $1 AND status IN ('failed', 'dead') RETURNING *`,
       [id],
     );
+    if (rows.length > 0 && prior.name === 'facts-absorb' && opts?.resetHeldCoverage) await (await import('../facts/durable-coverage.ts')).resetHeldDerivedCoverageForJobRetry(tx, prior, opts.resetHeldCoverage === true ? 'all' : 'transient_budget_only');
     return rows.length > 0 ? rowToMinionJob(rows[0]) : null;
   });
 }
