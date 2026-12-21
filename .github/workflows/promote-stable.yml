@@ -98,6 +98,9 @@ concurrency:
 
 jobs:
   promote:
+    outputs:
+      plugin_tag: ${{ steps.plugin.outputs.tag }}
+      plugin_sha: ${{ steps.plugin.outputs.sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -110,6 +113,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Promote the release to stable
+        id: stable
         env:
           GH_TOKEN: ${{ github.token }}
           STABLE_SOAK_WORKFLOW: ${{ vars.STABLE_SOAK_WORKFLOW }}
@@ -129,4 +133,26 @@ jobs:
         run: |
           git config user.name "gbrain-release-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "previous=$(git rev-parse -q --verify 'refs/tags/stable^{commit}' || :)" >> "$GITHUB_OUTPUT"
           bun run scripts/promote-stable.ts
+      - name: Identify a newly promoted plugin release
+        id: plugin
+        if: github.repository == 'garrytan/gbrain' && github.ref == 'refs/heads/master' && (!inputs.rollback)
+        env:
+          PREVIOUS: ${{ steps.stable.outputs.previous }}
+        run: node scripts/openclaw-release.mjs promotion "$PREVIOUS"
+
+  openclaw:
+    needs: promote
+    if: needs.promote.outputs.plugin_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write # GITHUB_TOKEN can dispatch; the promotion job needs no new privileges
+    steps:
+      - name: Dispatch the publisher on the immutable stable record tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.promote.outputs.plugin_tag }}
+          SHA: ${{ needs.promote.outputs.plugin_sha }}
+        run: gh workflow run publish-openclaw.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f expected_sha="$SHA" -f dry_run=false

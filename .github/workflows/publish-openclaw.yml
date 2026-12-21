@@ -1,0 +1,103 @@
+name: Publish GBrain for OpenClaw
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview without publishing (also permitted on forks)
+        type: boolean
+        required: true
+        default: true
+      expected_sha:
+        description: Approved 40-character commit (required for real publishes)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gbrain-openclaw-${{ inputs.dry_run && format('preview-{0}', github.ref) || 'stable' }}
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    if: inputs.dry_run || (github.repository == 'garrytan/gbrain' && startsWith(github.ref, 'refs/tags/stable-v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      exists: ${{ steps.registry.outputs.exists }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the dispatched revision and live stable promotion
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          if [[ -n "$EXPECTED_SHA" || "$DRY_RUN" != true ]]; then
+            [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$sha" ]]
+          fi
+          if [[ "$DRY_RUN" == true ]]; then exit 0; fi
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$ && "$GITHUB_REF" == "refs/tags/stable-v$version" ]]
+          git fetch --no-tags --depth=1 origin \
+            "$GITHUB_REF:refs/openclaw/approved" "refs/tags/v$version:refs/openclaw/release" \
+            refs/tags/stable:refs/openclaw/stable refs/heads/stable-record:refs/openclaw/record
+          for ref in approved release stable; do
+            [[ "$(git rev-parse "refs/openclaw/$ref^{commit}")" == "$sha" ]]
+          done
+          git show refs/openclaw/record:stable.json | jq -e --arg v "$version" --arg s "$sha" \
+            '.channel == "stable" and .rollback == false and .version == $v and .commit == $s'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check for an already published version
+        if: '!inputs.dry_run'
+        id: registry
+        run: node scripts/openclaw-release.mjs check-registry
+      - name: Build and pack the standalone plugin only
+        if: steps.registry.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/openclaw-package"
+          tools="$RUNNER_TEMP/openclaw-build"
+          mkdir -p "$stage" "$tools" "$RUNNER_TEMP/release"
+          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund --no-save typescript@5.9.3 @types/node@25.5.2
+          cp -R packages/openclaw-plugin/{src,assets,tsconfig.json,package.json,openclaw.plugin.json,README.md,LICENSE} "$stage/"
+          node scripts/openclaw-release.mjs stamp "$stage"
+          cd "$stage"
+          "$tools/node_modules/.bin/tsc" -p tsconfig.json --typeRoots "$tools/node_modules/@types"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release"
+          sha256sum "$RUNNER_TEMP"/release/*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.registry.outputs.exists != 'true'
+        with:
+          name: gbrain-openclaw-package
+          path: ${{ runner.temp }}/release/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: pack
+    if: needs.pack.outputs.exists != 'true' && (inputs.dry_run || (github.repository == 'garrytan/gbrain' && startsWith(github.ref, 'refs/tags/stable-v')))
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: openclaw/clawhub/.github/workflows/package-publish.yml@99970261f6b7e1a430bec7c1d36c699bab7c758c
+    with:
+      package_artifact_name: gbrain-openclaw-package
+      owner: gbrain
+      name: '@gbrain/gbrain'
+      display_name: GBrain
+      source_repo: ${{ github.repository }}
+      source_commit: ${{ github.sha }}
+      source_ref: ${{ github.ref }}
+      source_path: packages/openclaw-plugin
+      dry_run: ${{ inputs.dry_run }}

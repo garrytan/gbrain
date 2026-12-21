@@ -1037,6 +1037,28 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
 
+### OpenClaw plugin publication
+
+A forward stable promotion from master (scheduled or manual) dispatches
+`publish-openclaw.yml` on the immutable `stable-v<VERSION>` tag, with its exact
+commit. It publishes **only** the standalone plugin to ClawHub, never npm. A dry
+run, rollback, unchanged tag or promotion predating the publisher does not dispatch.
+The ClawHub owner configures GitHub trusted publishing for `garrytan/gbrain` and
+`publish-openclaw.yml` once; no repository secret or per-release approval is needed.
+
+Only the staged package is named `@gbrain/gbrain`; the runtime id stays `gbrain`.
+Both staged versions use `A.B.(1000*C+D)` for GBrain `A.B.C.D`: for example,
+`0.60.851.2` becomes `0.60.851002`. A revision above 999 fails instead of colliding.
+To retry while that release is stable, dispatch the same tag and commit:
+
+```sh
+gh workflow run publish-openclaw.yml --ref "stable-v$VERSION" -f expected_sha="$SHA" -f dry_run=false
+```
+
+An exact published version from that source is skipped; a mismatch fails closed.
+For a fork preview, dispatch on the branch to inspect with `dry_run=true` (the
+default) and optionally supply its `expected_sha`. Forks cannot publish.
+
 <a id="daily-stable-check"></a>
 ### Daily stable check
 
