@@ -37,7 +37,7 @@ export async function clearConnectorLocalPath(engine: BrainEngine, sourceId: str
     }
     if (source.local_path === null) return { prior: null, connector };
     const managed = await readManagedMode(tx);
-    const clear = () => tx.executeRaw(`UPDATE sources SET local_path=NULL, config=${SOURCE_CONFIG_OBJECT_SQL} - $3::text[] WHERE id=$1 AND incarnation=$2::uuid`, [sourceId, source.incarnation, ['managed_clone', 'gh_managed', 'g_managed']]);
+    const clear = () => tx.executeRaw(`UPDATE sources SET local_path=NULL, config=${SOURCE_CONFIG_OBJECT_SQL} - $3::text[] WHERE id=$1 AND incarnation=$2::uuid`, [sourceId, source.incarnation, ['managed_clone', 'url_clone', 'gh_managed', 'g_managed']]);
     if (managed) await withCoordinatedWrite(tx, [sourceId], clear, await maintenanceAttribution(tx));
     else await clear();
     return { prior: source.local_path, connector };

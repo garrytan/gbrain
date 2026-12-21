@@ -11,6 +11,7 @@
  * No engine; queue + engine are stubbed.
  */
 import { describe, test, expect } from 'bun:test';
+import { gbrainPath } from '../src/core/config.ts';
 import {
   readLastFullCycleAt,
   isSourceStale,
@@ -336,7 +337,7 @@ describe('dispatchPerSource — integration with stubbed engine + queue', () => 
       remote_url: 'https://github.com/example/repo',
       managed_clone: true,
     });
-    managed.local_path = '/missing/managed';
+    managed.local_path = gbrainPath('clones', 'managed');
     const { engine, queue, added, fanoutOpts } = makeStubs([managed]);
     fanoutOpts.pathExists = () => false;
 

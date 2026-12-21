@@ -40,7 +40,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
 
 import { existsSync, mkdirSync, renameSync, rmSync, lstatSync, realpathSync } from 'fs';
 import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'path';
-import { isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
+import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
 import { randomBytes } from 'crypto';
 import type { BrainEngine } from './engine.ts';
@@ -638,7 +638,7 @@ export async function addSource(
     // GBrain's managed clones dir ($GBRAIN_HOME/.gbrain/clones/). A custom
     // --clone-dir outside clones/ is user-chosen storage and must never be
     // eligible for destructive re-clone replacement.
-    const config: Record<string, unknown> = { remote_url: parsedUrl.url, ...(isInsideManagedClonesDir(finalPath!) ? { managed_clone: true } : {}) };
+    const config: Record<string, unknown> = { remote_url: parsedUrl.url, url_clone: true, ...(isInsideManagedClonesDir(finalPath!) ? { managed_clone: true } : {}) };
     config.added_by_remote_caller = opts.addedByRemoteCaller === true;
     if (opts.federated !== null && opts.federated !== undefined) {
       config.federated = opts.federated;
@@ -807,8 +807,8 @@ export async function addSource(
         `UPDATE sources
             SET local_path = $2,
                 name = COALESCE($3, name),
-                config = CASE WHEN $4::boolean IS NULL THEN ${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone'
-                              ELSE (${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone')
+                config = CASE WHEN $4::boolean IS NULL THEN ${SOURCE_CONFIG_OBJECT_SQL} - ARRAY['managed_clone', 'url_clone']::text[]
+                              ELSE (${SOURCE_CONFIG_OBJECT_SQL} - ARRAY['managed_clone', 'url_clone']::text[])
                                    || jsonb_build_object('federated', $4::boolean) END
           WHERE id = $1`,
         [opts.id, finalPath, opts.name ?? null, opts.federated ?? null],
@@ -1077,32 +1077,25 @@ export async function removeSource(
   const ghManaged = ghCfg.kind === 'github' && ghCfg.gh_managed === true;
   const gManaged = ghCfg.kind === 'google' && ghCfg.g_managed === true;
   const cloneRoot = gbrainPath('clones');
+  const targetPath = src.local_path && isHostAbsolutePath(src.local_path) ? resolvePath(src.local_path) : null;
+  const isOwnedConnectorClone = targetPath !== null && (
+    (ghManaged && canonicalizePathWithAncestors(targetPath) === canonicalizePathWithAncestors(defaultCloneDir(`${opts.id}-github`)))
+    || (gManaged && canonicalizePathWithAncestors(targetPath) === canonicalizePathWithAncestors(defaultCloneDir(`${opts.id}-google`)))
+  );
   let cloneRemoved = false;
   let cloneSkippedReason: RemoveResult['clone_skipped_reason'];
   let cleanManagedClone = false;
   if (!opts.keepStorage && src.local_path && (remoteUrl || ghManaged || gManaged) && !isHostAbsolutePath(src.local_path)) {
     cloneSkippedReason = 'relative_path';
-  } else if (
-    !opts.keepStorage &&
-    src.local_path &&
-    (remoteUrl || ghManaged || gManaged) &&
-    isPathContained(src.local_path, cloneRoot) &&
-    realpathSync(src.local_path) !== realpathSync(cloneRoot)
-  ) {
-    try {
-      const lst = lstatSync(src.local_path);
-      if (lst.isSymbolicLink()) {
-        throw new SourceOpError(
-          'symlink_escape',
-          `Refusing to delete clone at ${src.local_path}: path is a symlink.`,
-        );
-      }
-      cleanManagedClone = true;
-    } catch (e) {
-      if (e instanceof SourceOpError) throw e;
-      console.error(
-        `[gbrain] WARN: clone cleanup at ${src.local_path} failed: ${(e as Error).message}`,
+  } else if (!opts.keepStorage && targetPath && (remoteUrl || ghManaged || gManaged)) {
+    if (isSymlinkLeaf(targetPath) && isPathContained(targetPath, cloneRoot)) {
+      throw new SourceOpError(
+        'symlink_escape',
+        `Refusing to delete clone at ${src.local_path}: path is a symlink.`,
       );
+    }
+    if (isInsideManagedClonesDir(targetPath) && ((Boolean(remoteUrl) && isOwnedClone(src)) || isOwnedConnectorClone)) {
+      cleanManagedClone = true;
     }
   }
 
@@ -1124,17 +1117,22 @@ export async function removeSource(
       `[gbrain] WARN: clone cleanup skipped for "${opts.id}": its stored local_path "${src.local_path}" is not absolute on this host, so it would name the current directory. ` +
       (existsSync(cloneDir) ? `gbrain's clone directory for this source is ${cloneDir}; delete it by hand if you still want it gone (a later sources add ${opts.id} --url refuses while it holds files).` : 'Delete the clone by hand if you still want it gone.'),
     );
-  } else if (deleted && cleanManagedClone && src.local_path) {
+  } else if (deleted && cleanManagedClone && targetPath) {
     try {
-      const lst = lstatSync(src.local_path);
-      if (lst.isSymbolicLink()) {
+      if (isSymlinkLeaf(targetPath)) {
         throw new SourceOpError(
           'symlink_escape',
           `Refusing to delete clone at ${src.local_path}: path is a symlink.`,
         );
       }
-      rmSync(src.local_path, { recursive: true, force: true });
-      cloneRemoved = true;
+      if (!isInsideManagedClonesDir(targetPath)) {
+        console.error(
+          `[gbrain] WARN: clone cleanup skipped at ${src.local_path}: path is no longer strictly inside managed clones directory.`,
+        );
+      } else {
+        rmSync(targetPath, { recursive: true, force: true });
+        cloneRemoved = true;
+      }
     } catch (e) {
       if (e instanceof SourceOpError) throw e;
       console.error(
@@ -1331,8 +1329,12 @@ export async function recloneIfMissing(
   }
   // Final defense-in-depth containment check before recursive deletion:
   // recloneIfMissing must NEVER rmSync outside GBrain's managed clones dir.
-  if (aside && isInsideManagedClonesDir(aside) && !isSymlinkLeaf(aside)) {
-    rmSync(aside, { recursive: true, force: true });
+  if (aside) {
+    if (isInsideManagedClonesDir(aside) && !isSymlinkLeaf(aside)) {
+      rmSync(aside, { recursive: true, force: true });
+    } else {
+      console.warn(`[gbrain] WARN: retained old checkout at ${aside}: failed post-swap managed-clones containment check.`);
+    }
   }
   return true;
 }

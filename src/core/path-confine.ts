@@ -300,6 +300,13 @@ export function isStrictlyContainedNoSymlinks(
 ): boolean {
   if (!target || target.includes('\0') || !isHostAbsolutePath(target)) return false;
   const lexicalRoot = resolvePath(root);
+  try {
+    if (lstatSync(lexicalRoot).isSymbolicLink()) return false;
+  } catch (err) {
+    // silent-read-ok: ENOENT/ENOTDIR means managed root does not exist yet; other errors fail closed
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
+  }
   const resolvedRoot = canonicalizePathWithAncestors(root);
   const resolvedTarget = canonicalizePathWithAncestors(target);
   if (resolvedTarget === resolvedRoot) return false;
@@ -318,7 +325,6 @@ export function isStrictlyContainedNoSymlinks(
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
     }
-    if (canonicalizePathWithAncestors(cur) === resolvedRoot) return true;
     const parent = dirname(cur);
     if (parent === cur) break;
     cur = parent;

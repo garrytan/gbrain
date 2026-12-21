@@ -558,7 +558,7 @@ export async function provisionSkillSource(
         });
       } else {
         await engine.executeRaw(
-          `UPDATE sources SET local_path=$1, config=${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone' WHERE id=$2 AND incarnation=$3::uuid AND local_path IS NULL`,
+          `UPDATE sources SET local_path=$1, config=${SOURCE_CONFIG_OBJECT_SQL} - ARRAY['managed_clone', 'url_clone']::text[] WHERE id=$2 AND incarnation=$3::uuid AND local_path IS NULL`,
           [root, sourceId, incarnation],
         );
       }

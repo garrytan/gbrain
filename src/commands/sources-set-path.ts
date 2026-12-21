@@ -100,11 +100,14 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   // clear stale gh_managed / g_managed flags when leaving their default dirs.
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compares normalized prior local_path against already-resolved target path
   const pathChanged = priorPath === null || resolvePath(priorPath) !== path;
+  const hasRemoteUrl = typeof existingConfig.remote_url === 'string' && existingConfig.remote_url.trim().length > 0;
   const clearManagedClone = existingConfig.managed_clone === true && (pathChanged || !isInsideManagedClonesDir(path));
+  const clearUrlClone = existingConfig.url_clone === true && (pathChanged || !hasRemoteUrl);
   const clearGhManaged = existingConfig.gh_managed === true && path !== resolvePath(defaultCloneDir(`${id}-github`));
   const clearGManaged = existingConfig.g_managed === true && path !== resolvePath(defaultCloneDir(`${id}-google`));
   const stripKeys = [
     clearManagedClone ? 'managed_clone' : null,
+    clearUrlClone ? 'url_clone' : null,
     clearGhManaged ? 'gh_managed' : null,
     clearGManaged ? 'g_managed' : null,
   ].filter((k): k is string => k !== null);

@@ -31,18 +31,21 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { defaultCloneDir, isOwnedClone } from '../src/core/url-clone.ts';
-import { addSource, recloneIfMissing, SourceOpError } from '../src/core/sources-ops.ts';
+import { defaultCloneDir, isInsideManagedClonesDir, isOwnedClone, isUrlCloneRecord, urlCloneReadOnly } from '../src/core/url-clone.ts';
+import { addSource, recloneIfMissing, removeSource, SourceOpError } from '../src/core/sources-ops.ts';
 import { runSetPath } from '../src/commands/sources-set-path.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { gbrainPath } from '../src/core/config.ts';
 import { parseSourceConfig } from '../src/core/sources-load.ts';
 import { operations } from '../src/core/operations.ts';
-import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { hostIdFor, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { recordTopologyChange } from '../src/core/persistence/topology-receipts.ts';
+import { claimWorktree, getWorktreeBinding, worktreeManifest } from '../src/core/persistence/ownership.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { runManagedSourceClone } from '../src/core/persistence/topology-clone.ts';
+import { finishTopologyClone } from '../src/core/persistence/topology-recovery.ts';
+import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
 import { topologyPrincipal } from '../src/core/persistence/topology-locks.ts';
 import { isPhysicalRootMetadata } from '../src/core/persistence/physical-root.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -51,7 +54,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
-const REAL_GIT = Bun.which('git')!;
+const REAL_GIT = existsSync('/usr/bin/git') ? '/usr/bin/git' : Bun.which('git')!;
 const REMOTE_URL = 'https://git.example.invalid/acme-example/team-notes.git';
 
 function runGit(cwd: string, ...args: string[]): string {
@@ -82,6 +85,17 @@ function makeLocalGitShim(scratchRoot: string, upstreamDir: string): string {
   const script = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
+    'CLEAN_PATH=""',
+    'IFS=":" read -ra _parts <<< "${PATH:-}"',
+    'for _p in "${_parts[@]}"; do',
+    `  [ "$_p" = '${binDir}' ] && continue`,
+    '  CLEAN_PATH="${CLEAN_PATH:+${CLEAN_PATH}:}${_p}"',
+    'done',
+    'export PATH="${CLEAN_PATH:-/usr/bin:/bin}"',
+    'if [ "${GBRAIN_TEST_GIT_SHIM_ACTIVE:-0}" = "1" ]; then',
+    `  exec '${REAL_GIT}' "$@"`,
+    'fi',
+    'export GBRAIN_TEST_GIT_SHIM_ACTIVE=1',
     'args=()',
     'is_clone=0',
     'for a in "$@"; do',
@@ -193,6 +207,29 @@ describe('isOwnedClone strict managed-clones containment (#13013)', () => {
       expect(isOwnedClone({ id: 'mid-out', local_path: join(midOutside, 'nested'), config: cfg })).toBe(false);
       expect(isOwnedClone({ id: 'mid-in', local_path: join(midInside, 'nested'), config: cfg })).toBe(false);
       expect(isOwnedClone({ id: 'real-one', local_path: join(aliasParent, 'real-one'), config: cfg })).toBe(false);
+
+      // External symlink pointing to $GBRAIN_HOME/.gbrain -> must fail closed
+      const extGbrainLink = join(root, 'ext-gbrain-link');
+      symlinkSync(join(home, '.gbrain'), extGbrainLink);
+      const realRepo = join(clonesRoot, 'real-repo');
+      mkdirSync(realRepo, { recursive: true });
+      expect(isInsideManagedClonesDir(join(extGbrainLink, 'clones', 'real-repo'))).toBe(false);
+      expect(isOwnedClone({ id: 'real-repo', local_path: join(extGbrainLink, 'clones', 'real-repo'), config: cfg })).toBe(false);
+    });
+
+    // Symlinked $GBRAIN_HOME/.gbrain/clones root itself -> must fail closed
+    const root2 = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13013-symroot-')));
+    scratchDirs.push(root2);
+    const home2 = join(root2, 'home');
+    const outsideProjects = join(root2, 'victim-projects');
+    mkdirSync(join(home2, '.gbrain'), { recursive: true });
+    mkdirSync(join(outsideProjects, 'important-app'), { recursive: true });
+    symlinkSync(outsideProjects, join(home2, '.gbrain', 'clones'));
+    await withEnv({ GBRAIN_HOME: home2 }, async () => {
+      const cfg = { remote_url: REMOTE_URL, managed_clone: true };
+      expect(isInsideManagedClonesDir(join(home2, '.gbrain', 'clones', 'important-app'))).toBe(false);
+      expect(isInsideManagedClonesDir(join(outsideProjects, 'important-app'))).toBe(false);
+      expect(isOwnedClone({ id: 'important-app', local_path: join(home2, '.gbrain', 'clones', 'important-app'), config: cfg })).toBe(false);
     });
   });
 
@@ -550,15 +587,26 @@ for (const backend of testBackends()) {
         expect(afterClear.local_path).toBeNull();
         expect(afterClear.config.managed_clone).toBeUndefined();
 
-        // 3) sources add --url --clone-dir <external> does NOT set managed_clone:true and refuses recloneIfMissing
+        // 3) sources add --url --clone-dir <external> does NOT set managed_clone:true, refuses recloneIfMissing,
+        //    AND still stamps url_clone:true so #6946 non-destructive read-only write guards stay intact
         const externalCloneDir = join(fx.scratch, 'custom-external-clone');
         const extRow = await addSource(engine, { id: 'ext-clone', remoteUrl: REMOTE_URL, cloneDir: externalCloneDir });
         expect(extRow.local_path).toBe(externalCloneDir);
-        expect(parseSourceConfig(extRow.config).managed_clone).toBeUndefined();
+        const extCfg = parseSourceConfig(extRow.config);
+        expect(extCfg.managed_clone).toBeUndefined();
+        expect(extCfg.url_clone).toBe(true);
+        expect(isOwnedClone({ id: 'ext-clone', local_path: extRow.local_path, config: extCfg })).toBe(false);
+        expect(isUrlCloneRecord({ id: 'ext-clone', local_path: extRow.local_path, config: extCfg })).toBe(true);
+        expect(await urlCloneReadOnly(engine, 'ext-clone')).toBe(true);
+        // Idempotent set-path to same external clone dir keeps url_clone; repointing clears it
+        await runSetPath(engine, ['ext-clone', externalCloneDir]);
+        expect((await readSourceRow('ext-clone')).config.url_clone).toBe(true);
         rmSync(join(externalCloneDir, '.git'), { recursive: true, force: true });
         writeFileSync(join(externalCloneDir, 'user-added.md'), 'keep external');
         await expect(recloneIfMissing(engine, 'ext-clone')).rejects.toMatchObject({ code: 'unmanaged_path' });
         expect(existsSync(join(externalCloneDir, 'user-added.md'))).toBe(true);
+        await runSetPath(engine, ['ext-clone', fx.plainUserDir, '--force']);
+        expect((await readSourceRow('ext-clone')).config.url_clone).toBeUndefined();
 
         // 4) remote=true MCP sources_add ignores clone_dir, clones inside managed clones dir, and sets managed_clone:true
         const sourcesAddOp = operations.find(op => op.name === 'sources_add')!;
@@ -620,6 +668,173 @@ for (const backend of testBackends()) {
         rmSync(clonePath, { recursive: true, force: true });
         expect(await recloneIfMissing(engine, 'legit-clone')).toBe(true);
         expect(existsSync(join(clonePath, '.git'))).toBe(true);
+      });
+    }, 120_000);
+
+    test('removeSource, set-path connector flags, backup quarantine, and managed add-attach/recovery enforce #13013 boundaries', async () => {
+      const fx = createFixture();
+      await withEnv({ GBRAIN_HOME: fx.home, PATH: `${fx.binDir}:${process.env.PATH ?? ''}` }, async () => {
+        const clonesRoot = gbrainPath('clones');
+        mkdirSync(clonesRoot, { recursive: true });
+
+        // 1) removeSource must NOT delete a directory inside clones/ after set-path cleared managed_clone
+        const unownedInside = join(clonesRoot, 'other-team-dir');
+        mkdirSync(unownedInside, { recursive: true });
+        writeFileSync(join(unownedInside, 'keep.md'), 'keep me');
+        await addSource(engine, { id: 'repointed-rm', remoteUrl: REMOTE_URL });
+        await runSetPath(engine, ['repointed-rm', unownedInside]);
+        expect((await readSourceRow('repointed-rm')).config.managed_clone).toBeUndefined();
+        const rmRepointed = await removeSource(engine, { id: 'repointed-rm', confirmDestructive: true });
+        expect(rmRepointed.clone_removed).toBe(false);
+        expect(existsSync(join(unownedInside, 'keep.md'))).toBe(true);
+
+        // 2) removeSource must NOT delete clones/.tmp or traverse intermediate/trailing-slash symlinks
+        const tmpDir = join(clonesRoot, '.tmp');
+        mkdirSync(tmpDir, { recursive: true });
+        writeFileSync(join(tmpDir, 'keep-tmp'), 'tmp');
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+          ['rm-dot-tmp', tmpDir, JSON.stringify({ remote_url: REMOTE_URL, managed_clone: true })],
+        );
+        const rmTmp = await removeSource(engine, { id: 'rm-dot-tmp', confirmDestructive: true });
+        expect(rmTmp.clone_removed).toBe(false);
+        expect(existsSync(join(tmpDir, 'keep-tmp'))).toBe(true);
+
+        const targetInside = join(clonesRoot, 'real-other', 'nested');
+        mkdirSync(targetInside, { recursive: true });
+        writeFileSync(join(targetInside, 'keep.md'), 'keep nested');
+        const midLink = join(clonesRoot, 'mid-link');
+        symlinkSync(join(clonesRoot, 'real-other'), midLink);
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+          ['rm-mid-sym', join(midLink, 'nested'), JSON.stringify({ remote_url: REMOTE_URL, managed_clone: true })],
+        );
+        const rmMid = await removeSource(engine, { id: 'rm-mid-sym', confirmDestructive: true });
+        expect(rmMid.clone_removed).toBe(false);
+        expect(existsSync(join(targetInside, 'keep.md'))).toBe(true);
+
+        const slashLink = join(clonesRoot, 'slash-link');
+        symlinkSync(join(clonesRoot, 'real-other'), slashLink);
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+          ['rm-slash-sym', `${slashLink}/`, JSON.stringify({ remote_url: REMOTE_URL, managed_clone: true })],
+        );
+        await expect(removeSource(engine, { id: 'rm-slash-sym', confirmDestructive: true }))
+          .rejects.toMatchObject({ code: 'symlink_escape' });
+        expect(existsSync(join(targetInside, 'keep.md'))).toBe(true);
+        expect((await engine.executeRaw('SELECT id FROM sources WHERE id = $1', ['rm-slash-sym'])).length).toBe(1);
+
+        // 3) set-path clears stale gh_managed / g_managed when repointed outside their default dirs
+        const ghDefault = defaultCloneDir('gh-src-github');
+        mkdirSync(ghDefault, { recursive: true });
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+          ['gh-src', ghDefault, JSON.stringify({ kind: 'github', gh_managed: true })],
+        );
+        await runSetPath(engine, ['gh-src', fx.plainUserDir, '--force']);
+        expect((await readSourceRow('gh-src')).config.gh_managed).toBeUndefined();
+
+        // 4) backup quarantine detaches rows whose only external marker is managed_clone:true
+        const qRoot = join(fx.scratch, 'q-root');
+        mkdirSync(qRoot, { recursive: true });
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+          ['q-managed', null, JSON.stringify({ managed_clone: true })],
+        );
+        const allSources = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
+        const qInv = await engine.transaction(tx => quarantineRestoredExecution(tx, {
+          originalRoot: qRoot,
+          root: qRoot,
+          managedPaths: [],
+          restoreId: 'restore-13013',
+          sources: allSources.map(s => ({ id: s.id, local_path: s.local_path, managed_relative_path: null })),
+        }));
+        expect(qInv.sources.some(s => s.id === 'q-managed')).toBe(true);
+        const qRow = await readSourceRow('q-managed');
+        expect(qRow.config.managed_clone).toBeUndefined();
+        expect(qRow.config.restore_detached).toBe('restore-13013');
+
+        // 5) Managed add-attach clears managed_clone in BOTH DB row and returned topology receipt
+        await registerLocalWriter(engine, 'cli');
+        const hostId = hostIdFor(engine);
+        const principal = await topologyPrincipal(engine);
+        const attachDir = join(fx.scratch, 'managed-attach-dir');
+        mkdirSync(attachDir, { recursive: true });
+        writeFileSync(join(attachDir, 'note.md'), '# Note\n');
+        const externalTarget = realpathSync(fx.plainUserDir);
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, NULL, $2::text::jsonb)',
+          ['managed-attach', JSON.stringify({ managed_clone: true, url_clone: true })],
+        );
+        await engine.executeRaw(
+          'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+          ['pre-upgrade-rec', externalTarget, JSON.stringify({ remote_url: REMOTE_URL, managed_clone: true })],
+        );
+        const binding = await claimWorktree(engine, 'pre-upgrade-rec', externalTarget);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+
+        const attachReceipt = await runManagedSourceLifecycle(engine, {
+          operation: 'add',
+          sourceId: 'managed-attach',
+          path: attachDir,
+          requestId: randomUUID(),
+        });
+        expect((attachReceipt.config as Record<string, unknown> | undefined)?.managed_clone).toBeUndefined();
+        expect((attachReceipt.config as Record<string, unknown> | undefined)?.url_clone).toBeUndefined();
+        expect((await readSourceRow('managed-attach')).config.managed_clone).toBeUndefined();
+
+        // 6) Pre-upgrade recovering reclone targeting an external user dir aborts cleanly without touching disk
+        const [{ incarnation: incId }] = await engine.executeRaw<{ incarnation: string }>(
+          'SELECT incarnation FROM sources WHERE id = $1',
+          ['pre-upgrade-rec'],
+        );
+        const tok = randomUUID();
+        const fakeStage = join(fx.scratch, `.gbrain-clone-${basename(externalTarget)}-${tok}`);
+        const fakeAside = `${externalTarget}.gbrain-old-${tok}`;
+        const recoveryPayload = {
+          version: 1,
+          kind: 'clone',
+          phase: 'staged',
+          operation: 'reclone',
+          sourceId: 'pre-upgrade-rec',
+          incarnation: incId,
+          worktreeId: binding.worktree_id,
+          ownerHostId: hostId,
+          ownerEpoch: String(binding.owner_epoch),
+          target: externalTarget,
+          stage: fakeStage,
+          aside: fakeAside,
+          beforeHash: worktreeManifest(externalTarget, { scope: 'tree' }).digest,
+          afterHash: 'def',
+          manifest: null,
+          canonicalStamp: '0',
+          checkpoint: null,
+          sourceRemoteUrl: REMOTE_URL,
+          input: { operation: 'reclone', sourceId: 'pre-upgrade-rec' },
+          cloneBudget: 100000,
+        };
+        const recorded = await engine.transaction(async tx => {
+          await tx.executeRaw("UPDATE persistence_worktrees SET state = 'recovering' WHERE id = $1::uuid", [binding.worktree_id]);
+          return recordTopologyChange(
+            tx,
+            {
+              principal,
+              requestId: randomUUID(),
+              intent: { operation: 'reclone', sourceId: 'pre-upgrade-rec' },
+              operation: 'reclone',
+              sourceId: 'pre-upgrade-rec',
+              incarnation: incId,
+              worktrees: [binding.worktree_id],
+            },
+            { operation: 'reclone', source_id: 'pre-upgrade-rec', source_incarnation: incId },
+            recoveryPayload,
+            1024,
+          );
+        });
+        const aborted = await finishTopologyClone(engine, recorded.id);
+        expect(aborted.state).toBe('failed');
+        expect(existsSync(join(externalTarget, 'precious.md'))).toBe(true);
+        expect(existsSync(fakeAside)).toBe(false);
       });
     }, 120_000);
   });

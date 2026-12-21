@@ -18,7 +18,7 @@ import { isTruthy } from '../core/connectors/config-keys.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { classifyGitCheckout } from '../core/git-checkout.ts';
 import { gitTopLevel } from '../core/persistence/git-gap.ts';
-import { isUrlCloneRecord } from '../core/url-clone.ts';
+import { isOwnedClone } from '../core/url-clone.ts';
 import { isSyncDisabledConfig } from '../core/sync-policy.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { classifyItemFailure, type ClassifiedItemFailure } from '../core/item-failure.ts';
@@ -106,7 +106,7 @@ export async function reconcileSources(engine: BrainEngine, opts: ReconcileOptio
     sharers.set(top, [...(sharers.get(top) ?? []), source.id]);
     if (!listed.includes(source) || (!explicit && isSyncDisabledConfig(configs.get(source.id)))) continue;
     const key = binding ? `worktree:${binding.worktree_id}` : `path:${root}`;
-    const cloned = isUrlCloneRecord({ id: source.id, local_path: source.local_path, config: configs.get(source.id) }) && top === realpathSync(root);
+    const cloned = isOwnedClone({ id: source.id, local_path: source.local_path, config: configs.get(source.id) }) && top === realpathSync(root);
     const group = groups.get(key) ?? { sources: [], root, top, managed: !!binding, cloned };
     group.sources.push(source.id);
     group.cloned &&= cloned;

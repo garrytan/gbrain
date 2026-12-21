@@ -115,9 +115,10 @@ export function isOwnedClone(src: {
 
 /**
  * Non-destructive URL-clone classification for read-only write guards, fence
- * repair, origin reporting, and git-reconcile publish defaults. Includes
- * custom `--clone-dir` records marked `managed_clone: true` without ever
- * authorizing destructive reclone/deletion outside the managed clones root.
+ * repair, and origin reporting. Recognizes `config.url_clone === true`
+ * (stamped on all `sources add --url` clones, including custom `--clone-dir`
+ * outside `clones/`), pre-#13013 `managed_clone: true` rows, and owned clones
+ * inside `clones/` without ever authorizing destructive reclone/deletion.
  */
 export function isUrlCloneRecord(src: {
   id: string;
@@ -125,7 +126,8 @@ export function isUrlCloneRecord(src: {
   config: unknown;
 }): boolean {
   if (!src.local_path) return false;
-  if (parseSourceConfig(src.config).managed_clone === true) return true;
+  const cfg = parseSourceConfig(src.config);
+  if (cfg.url_clone === true || cfg.managed_clone === true) return true;
   return isOwnedClone(src);
 }
 

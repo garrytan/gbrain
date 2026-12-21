@@ -441,10 +441,11 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     const result=await withCoordinatedWrite(tx,sources,async()=>{
       let incarnation=source?.incarnation??randomUUID();
       let pagesDeleted=retiredPages;
+      let persistedAttachConfig:Record<string,unknown>|null=null;
       if(input.operation==='add'||input.operation==='claim'){
         if(root&&input.createDirectory&&!existsSync(root.source)){mkdirSync(root.source,{recursive:true});flushTopologyDirectory(dirname(root.source));}
-        if(source) await tx.executeRaw("UPDATE sources SET local_path=$2,name=COALESCE($3,name),config=$4::text::jsonb WHERE id=$1",
-          [input.sourceId,root!.source,input.name??null,JSON.stringify(mergeAttachSourceConfig(input.operation,source,input.config))]);
+        if(source){persistedAttachConfig=mergeAttachSourceConfig(input.operation,source,input.config,root?.source??null);await tx.executeRaw("UPDATE sources SET local_path=$2,name=COALESCE($3,name),config=$4::text::jsonb WHERE id=$1",
+          [input.sourceId,root!.source,input.name??null,JSON.stringify(persistedAttachConfig)]);}
         else await tx.executeRaw('INSERT INTO sources(id,name,local_path,config,incarnation) VALUES($1,$2,$3,$4::text::jsonb,$5::uuid)',
           [input.sourceId,input.name??input.sourceId,root?.source??null,JSON.stringify(input.config??{}),incarnation]);
         if(root){const id=await installTopologyBinding(tx,input.sourceId,incarnation,root,bindings);if(!worktrees.includes(id))worktrees.push(id);}
@@ -493,7 +494,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       return {operation:input.operation,source_id:input.sourceId,source_incarnation:incarnation,invalidated_requests:invalidated,
         ...(missingCheckout?{retired_without_checkout:missingCheckout}:{}),...(contentReceipts.length?{content_receipts:contentReceipts}:{}),
         ...(root?{local_path:root.source}:{}),...(input.operation==='rebind'&&currentBinding?.local_path?{previous_worktree_path:currentBinding.local_path}:{}),...(['remove','purge'].includes(input.operation)?{storage_retained:true,local_path:ownedSourcePath??null,pages_deleted:pagesDeleted}:{}),
-        ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig({...source?.config,...input.config}),id:input.sourceId,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})}: {})};
+        ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig(persistedAttachConfig??{...source?.config,...input.config}),id:input.sourceId,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})}: {})};
     },principalAttribution({kind:'local_cli',id:principal}));
     if(admission) await admission.after(tx,String(result.source_incarnation));
     const row=await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:source?.incarnation??String(result.source_incarnation),worktrees},result);
@@ -522,11 +523,13 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
 function configWithoutStaleManagedFlags(config: Record<string, unknown> | undefined, sourceId: string, newPath: string): Record<string, unknown> | null {
   if (!config) return null;
   const dropManagedClone = config.managed_clone === true;
+  const dropUrlClone = config.url_clone === true;
   const dropGh = config.gh_managed === true && resolve(newPath) !== resolve(defaultCloneDir(`${sourceId}-github`));
   const dropG = config.g_managed === true && resolve(newPath) !== resolve(defaultCloneDir(`${sourceId}-google`));
-  if (!dropManagedClone && !dropGh && !dropG) return null;
+  if (!dropManagedClone && !dropUrlClone && !dropGh && !dropG) return null;
   const next = { ...config };
   if (dropManagedClone) delete next.managed_clone;
+  if (dropUrlClone) delete next.url_clone;
   if (dropGh) delete next.gh_managed;
   if (dropG) delete next.g_managed;
   return next;
@@ -536,9 +539,14 @@ async function updateReboundSourceRow(tx: BrainEngine, sourceId: string, newPath
   if (cleaned) await tx.executeRaw('UPDATE sources SET local_path=$2,config=$3::text::jsonb WHERE id=$1', [sourceId, newPath, JSON.stringify(cleaned)]);
   else await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1', [sourceId, newPath]);
 }
-function mergeAttachSourceConfig(operation: 'add' | 'claim', source: SourceState, incoming: Record<string, unknown> | undefined): Record<string, unknown> {
+function mergeAttachSourceConfig(operation: 'add' | 'claim', source: SourceState, incoming: Record<string, unknown> | undefined, targetPath: string | null): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...source.config, ...incoming };
-  if (operation === 'add' || (operation === 'claim' && source.local_path === null)) delete merged.managed_clone;
+  if (operation === 'add' || (operation === 'claim' && source.local_path === null)) {
+    delete merged.managed_clone;
+    delete merged.url_clone;
+  } else if (operation === 'claim' && targetPath && !isInsideManagedClonesDir(targetPath)) {
+    delete merged.managed_clone;
+  }
   return merged;
 }
 
