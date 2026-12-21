@@ -831,10 +831,11 @@ for (const backend of testBackends()) {
       }
     }, 60_000);
 
-    test('managed brain + real CLI gbrain call remove_link / gbrain unlink and household_replace null guards', async () => {
-      const home = mkdtempSync(join(tmpdir(), `gbrain-13044-cli-${backend}-`));
+    describe('managed brain + real CLI gbrain call remove_link / gbrain unlink and household_replace null guards', () => {
+      let home = '';
       let pgIsolated: Awaited<ReturnType<typeof isolatedPersistencePostgres>> | undefined;
-      let pgliteLocal: PGLiteEngine | undefined;
+      let activePglite: PGLiteEngine | undefined;
+      let createLocalPglite: () => PGLiteEngine;
 
       const runCli = async (args: string[]) => {
         const child = Bun.spawn([process.execPath, '--no-env-file', CLI, ...args], {
@@ -862,16 +863,19 @@ for (const backend of testBackends()) {
       const withLocalEngine = async <T>(fn: (e: BrainEngine) => Promise<T>): Promise<T> => withEnv({ GBRAIN_HOME: home }, async () => {
         if (pgIsolated) return fn(pgIsolated.engine);
         const { database_path } = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string };
-        pgliteLocal = new PGLiteEngine();
-        await pgliteLocal.connect({ database_path });
+        activePglite = createLocalPglite();
+        await activePglite.connect({ database_path });
         try {
-          return await fn(pgliteLocal);
+          return await fn(activePglite);
         } finally {
-          await pgliteLocal.disconnect();
+          await activePglite.disconnect();
+          activePglite = undefined;
         }
       });
 
-      try {
+      beforeAll(async () => {
+        home = mkdtempSync(join(tmpdir(), `gbrain-13044-cli-${backend}-`));
+        createLocalPglite = () => new PGLiteEngine();
         if (backend === 'postgres') {
           pgIsolated = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
           const init = await runCli(['init', '--url', pgIsolated.databaseUrl, '--non-interactive', '--no-embedding']);
@@ -881,6 +885,15 @@ for (const backend of testBackends()) {
           const init = await runCli(['init', '--pglite', '--no-embedding']);
           expect(init.code, init.stderr).toBe(0);
         }
+      }, 120_000);
+
+      afterAll(async () => {
+        if (activePglite) await activePglite.disconnect();
+        await pgIsolated?.close();
+        if (home) rmSync(home, { recursive: true, force: true });
+      });
+
+      test('preserves independent link_type and link_source selectors across managed fence, CLI, and household_replace', async () => {
 
         const from = 'people/alice-example';
         const to = 'companies/acme-example';
@@ -1108,10 +1121,7 @@ for (const backend of testBackends()) {
           const hhPage = await e.getPage('household/supplies/alice-tea', { sourceId: 'default' });
           expect((hhPage?.frontmatter as Record<string, unknown> | undefined)?.readable_by).toBeUndefined();
         });
-      } finally {
-        await pgIsolated?.close();
-        rmSync(home, { recursive: true, force: true });
-      }
-    }, 180_000);
+      }, 180_000);
+    });
   });
 }
