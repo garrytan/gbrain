@@ -237,7 +237,7 @@ applies to `search`, `query`, `recall`, `think` and `assemble_evidence`.
 ### Tail trim
 
 With `search.evidence_tail_trim` on (default off), an `auto` delivery for
-`search` or `query` drops whole-conversation blocks past the top 3 whose
+`search`, `query`, or `recall` drops whole-conversation blocks past the top 3 whose
 search score is under half of rank one's, while retaining non-redundant
 contradictory, superseding, or semantically matching evidence. A tail block is
 kept when it holds at least 80% of rank one's share of query terms
@@ -251,8 +251,9 @@ evidence (`superseded`, `superseded_by`, `supersession_*`, `alias_hit`,
 (non-rubric `rerank_score` or unrejected `cosine`), standalone declarative
 epistemic retraction/contradiction/factual-negation cues, or cross-evidence
 topical grounding against query-matched head anchors paired with sentence-local
-update cues, same-unit quantity divergence, calendar divergence, negation
-polarity flip, or distinct dates (all heuristic guards gated by neural
+update cues, same-unit quantity divergence, calendar divergence, multi-term
+negation polarity flip, or distinct dates on temporal/update queries (all
+heuristic guards exclude pure question-only blocks and are gated by neural
 rejection when embeddings or cross-encoder reranking ran). Rows flagged
 `injection_suspected` or `content_flag.reason === 'instruction_like'` are never
 rescued by the semantic guard. Ranked chunks, saved facts and long pages are
@@ -573,6 +574,7 @@ delivered text and each result gains `delivered` (lean remote MCP keeps citation
 | drop `budget_note` | Explicit `auto` budget: a non-conversation chunk after rank one did not fit, or came after one that did not. | Result removed. |
 | drop `breadth_cap` | `breadth_capped`: the conversation is past the prefix whose target windows fit. | Result removed. |
 | drop `budget_recount` | Explicit `auto` budget: the final recount (after redaction and snippet markers) left no room for the row's title and a body. | Result removed. |
+| drop `tail_trim` | `search.evidence_tail_trim`: whole-conversation block past the top 3 under half of rank one's score, not kept by query-term or semantic/contradiction/supersession guards (or a same-day exact verbatim echo of a head anchor). | Result removed; counted in `delivery.tail_trim.dropped`. |
 | drop `weak_keyword_tail` | Keyword-only search page 1: low-score (`< 0.15`) OR-relaxed `weak_keyword` rows past the 5-row cap (skipped on explicit `match: "keyword"`). | Tail noise rows removed and delivery counters reconciled; remaining low-score OR-relaxed `weak_keyword` blocks cap at 300 characters unless `snippet_chars`, `return_unit`, or `match: "keyword"` is passed (`long_page` rows exempt). |
 
 ## Errors
