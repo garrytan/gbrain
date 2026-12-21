@@ -1,4 +1,3 @@
-import { alsoPrefixes } from './slug-params.ts';
 import { funnelPassThrough } from '../funnel.ts';
 import { suffixedSlugDryRun } from '../persistence/suffixed-slug.ts';
 import { AGENT_CONTENT_PARAMS, PAGE_MUTATION_PARAMS, CAPTURE_EVENT_PARAMS, CAPTURE_CLI_PROVENANCE_PARAMS, REASON_PARAM, REFUSE_LOWERING_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
@@ -12,7 +11,7 @@ import { assertPurgeParams } from '../persistence/purge-params.ts';
  * (cycle); shared contract/context helpers come from the ops/ foundation.
  */
 
-import { clampSearchLimit, type BrainEngine } from '../engine.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } from '../deep-research-id.ts';
 import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
@@ -40,13 +39,10 @@ import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
 import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
-import { LIST_PAGES_DESCRIPTION, CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
-import { listPagesPagination, listingTruncatedNotice, unusedTypeNotice } from './list-pages-pagination.ts';
+import { CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
-import { WHERE_PARAM, whereOpParam } from './where-param.ts';
-import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
-import { isDatetimeInputError, normalizeSlug } from '../utils.ts';
+import { normalizeSlug } from '../utils.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
 import { guardUnsourcedPutEarly, noteSuppressedSourceFlip } from '../persistence/unsourced-put-fork.ts';
 import {
@@ -516,182 +512,6 @@ const purge_deleted_pages: Operation = {
   cliHints: { name: 'purge-deleted', hidden: true },
 };
 
-const LIST_PAGES_SORT_VALUES = ['updated_desc', 'updated_asc', 'created_desc', 'slug'] as const;
-type ListPagesSort = typeof LIST_PAGES_SORT_VALUES[number];
-
-const list_pages: Operation = {
-  name: 'list_pages',
-  idempotent: true,
-  outputRedaction: 'retrieval',
-  description: LIST_PAGES_DESCRIPTION,
-  params: {
-    type: { type: 'string', description: 'Page type.' },
-    tag: { type: 'string', description: 'Tag.' },
-    limit: { type: 'number', description: 'Remote max 100.' },
-    offset: {
-      type: 'number', description: 'Rows to skip.', fullSurfaceOnly: true,
-    },
-    // v0.29 — surface filter that already exists on PageFilters.
-    updated_after: {
-      type: 'string',
-      description: 'ISO time.',
-    },
-    updated_after_slug: {
-      type: 'string',
-      description: "Last row's slug (with updated_after).",
-    },
-    sort: {
-      type: 'string', description: 'Default updated_desc.',
-      enum: [...LIST_PAGES_SORT_VALUES],
-    },
-    include_deleted: { type: 'boolean', description: 'Include soft-deleted pages.', fullSurfaceOnly: true },
-    slug_prefix: { type: 'string', description: "Literal slug prefix, e.g. 'deals/'.", fullSurfaceOnly: true },
-    where: WHERE_PARAM,
-    // #4400 — list_pages had no source-scoping param at all: unlike
-    // search/query it silently ignored any caller-supplied source and always
-    // fell back to whatever federatedSearchScope() resolved from ctx alone,
-    // so a non-federated source's pages could never be enumerated remotely
-    // (get_stats counts them; list_pages could not list them). Mirrors the
-    // `source_id` param already on search/query, same '__all__' semantics.
-    source_id: {
-      type: 'string',
-      description: "One source, or '__all__'.",
-    },
-    source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
-  },
-  handler: async (ctx, p) => {
-    // Whitelist the sort enum at the handler before passing to the engine.
-    // Engines also whitelist via PAGE_SORT_SQL but defending here keeps
-    // unsupported strings from reaching the SQL layer.
-    const rawSort = p.sort as string | undefined;
-    let sort = rawSort && (LIST_PAGES_SORT_VALUES as readonly string[]).includes(rawSort)
-      ? (rawSort as ListPagesSort)
-      : undefined;
-    // The keyset is only coherent under updated_asc's (updated_at, slug) total order.
-    const updatedAfter = typeof p.updated_after === 'string' ? p.updated_after : undefined;
-    const updatedAfterSlug = typeof p.updated_after_slug === 'string' ? p.updated_after_slug : undefined;
-    if (updatedAfterSlug !== undefined && updatedAfter === undefined) {
-      throw invalidParam(ctx, 'list_pages', 'updated_after', "list_pages: updated_after_slug requires updated_after (the cursor row's updated_at_iso).", { def: list_pages.params.updated_after, example: '2026-08-11T00:00:00.000000Z' });
-    }
-    const updatedAfterKeyset = updatedAfter !== undefined && updatedAfterSlug !== undefined
-      ? { updatedAt: updatedAfter, slug: updatedAfterSlug }
-      : undefined;
-    if (updatedAfterKeyset) sort = 'updated_asc';
-    // v0.34.1 (#861 — P0 leak seal): thread the auth'd client's source scope
-    // into the listPages filter so an OAuth client scoped to src-A cannot
-    // enumerate src-B pages. Pre-fix, ctx.sourceId / ctx.auth?.allowedSources
-    // were ignored at this op handler and the engine returned every source's
-    // pages indiscriminately.
-    // #3242 / #4400: federatedSearchScope so unqualified listing spans
-    // federated sources (same visibility set as search / get_page); an
-    // explicit per-call source_id (including '__all__') wins, same contract
-    // as search/query's sourceIdParam. parseSourceIdParam (same as get_page)
-    // rejects whitespace/malformed/non-string ids loudly instead of letting
-    // them silently return [] or, for the CLI's `--source-id ""`, widen to
-    // every source.
-    const sourceIdParam = parseSourceIdParam(p.source_id, 'list_pages', { allowAll: true });
-    const scope = await requestSourceScope(ctx, sourceIdParam, parseSourceIdsParam(ctx, 'list_pages', p.source_ids));
-    // #4352 remediation: untrusted listing never enumerates
-    // `visibility: private` pages (slugs + titles are the leak surface here).
-    // Composes with the #4400 per-call source_id and the v0.34.1 grant scope
-    // above — an ADDITIONAL predicate threaded into PageFilters, never a
-    // replacement for the source filter. Trusted local enumeration unchanged.
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-    // The 100-row cap exists to protect remote MCP/OAuth transports from
-    // unbounded result dumps. Local CLI callers (ctx.remote === false — the
-    // same trust boundary that already bypasses scope enforcement, see the
-    // Operation.scope doc above) own the machine, and a full enumeration is a
-    // legitimate local operation, so an explicit limit above 100 is honored.
-    // Anything that is not strictly `false` stays remote/untrusted (defense
-    // in depth, matching the ctx.remote contract).
-    const requestedLimit = p.limit as number | undefined;
-    const isLocal = ctx.remote === false;
-    const limit = isLocal
-      ? clampSearchLimit(requestedLimit, 50, Number.MAX_SAFE_INTEGER)
-      : clampSearchLimit(requestedLimit, 50, 100);
-    if (!isLocal && requestedLimit !== undefined && Number.isFinite(requestedLimit) && requestedLimit > limit) {
-      // Loud clamp, parity with the three search paths ("search limit clamped
-      // from N to 100"). logger.warn goes to stderr — `list` stdout is
-      // tab-separated and consumed by scripts, so it must stay clean.
-      ctx.logger.warn(`[gbrain] Warning: list limit clamped from ${requestedLimit} to ${limit}; use offset to paginate`);
-    }
-    // Thread offset through — PageFilters has supported it all along; the op
-    // layer just never passed it, so `--offset` was accepted and ignored.
-    const requestedOffset = p.offset as number | undefined;
-    const offset =
-      requestedOffset !== undefined && Number.isFinite(requestedOffset) && requestedOffset > 0
-        ? Math.floor(requestedOffset)
-        : undefined;
-    // Probe one row past the effective limit so truncation is detectable
-    // without a COUNT query. The bug class sealed here is SILENT truncation
-    // — an exhaustive consumer (audit, scan, backfill) gets a full-looking
-    // list and never learns rows were dropped, and with the default
-    // updated_desc sort the dropped rows are always the OLDEST, i.e. exactly
-    // the pages such consumers exist to find.
-    const rows = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
-      type: p.type as any,
-      tag: typeof p.tag === 'string' && ctx.remote !== false ? unquoteAnyTranscriptText(p.tag) : p.tag as string,
-      limit: limit + 1,
-      offset,
-      includeDeleted: (p.include_deleted as boolean) === true,
-      updated_after: updatedAfterKeyset ? undefined : updatedAfter,
-      updatedAfterKeyset,
-      sort,
-      excludePrivate,
-      listColumnsOnly: true,
-      where: whereOpParam(ctx, 'list_pages', p.where),
-      ...(typeof p.slug_prefix === 'string' && p.slug_prefix ? { slugPrefix: p.slug_prefix, ...alsoPrefixes('slugPrefixAlso', p.slug_prefix) } : {}),
-      ...scope,
-    }).catch((e: unknown) => {
-      // #6103: an updated_after the database cannot parse is the caller's input, not a server fault.
-      if (updatedAfter === undefined || !isDatetimeInputError(e)) throw e;
-      throw invalidParam(ctx, 'list_pages', 'updated_after', 'list_pages: updated_after is not a date or timestamp the database can read.', {
-        def: list_pages.params.updated_after, example: '2026-08-11T00:00:00Z',
-        fix: readFix('Lists pages updated after a well-formed ISO timestamp.', { argv: ['gbrain', 'list', '--updated-after', '2026-08-11T00:00:00Z', '--limit', '1'],
-          mcp: { tool: 'list_pages', arguments: { updated_after: '2026-08-11T00:00:00Z', limit: 1 } } }),
-      });
-    });
-    const truncated = rows.length > limit;
-    const pages = truncated ? rows.slice(0, limit) : rows;
-    // Warn only when the caller's limit was NOT honored (unset → default 50):
-    // an explicit honored limit that happens to land on more rows is ordinary
-    // pagination, not a trap. Local (CLI) only — same operator-facing stderr
-    // channel as the put_page unknown-type hint above — but with no isTTY
-    // gate: scripted callers are precisely the consumers that cannot detect
-    // truncation any other way, and stderr keeps stdout parseable for them.
-    // (Local explicit limits are honored unbounded since #3322, so the
-    // requestedLimit > limit arm is defense in depth only.)
-    if (truncated && isLocal && (requestedLimit === undefined || requestedLimit > limit)) {
-      console.error(
-        `[list_pages] output truncated at ${limit} rows (default 50). ` +
-        `Pass an explicit limit, page through with ` +
-        `updated_after=<last row's updated_at_iso> + ` +
-        `updated_after_slug=<last row's slug>, or narrow with type/tag.`,
-      );
-    }
-    // MCP callers see neither that notice nor the clamp warning (server log):
-    // `_meta.pagination` carries the data, the listing_truncated notice tells the model.
-    const pagination = listPagesPagination({ truncated, limit, requestedLimit, offset, sort, last: pages[pages.length - 1] });
-    ctx.emitResponseMeta?.('pagination', pagination);
-    const truncatedNotice = isLocal ? null : listingTruncatedNotice(pagination, p);
-    if (truncatedNotice) ctx.emitNotice?.(truncatedNotice);
-    if (pages.length === 0 && typeof p.type === 'string' && p.type) {
-      const notice = unusedTypeNotice(p.type, await (await import('./stats-by.ts')).visiblePageTypes(ctx, scope).catch(() => null));
-      if (notice) ctx.emitNotice?.(notice);
-    }
-    return pages.map(pg => ({
-      slug: pg.slug,
-      source_id: pg.source_id,
-      type: pg.type,
-      title: pg.title,
-      updated_at: pg.updated_at,
-      updated_at_iso: pg.updated_at_iso,
-      ...(pg.deleted_at ? { deleted_at: pg.deleted_at } : {}),
-    }));
-  },
-  scope: 'read', mutating: false,
-  cliHints: { name: 'list' },
-};
 
 
 // Ops in EXACTLY the order they appear in the canonical `operations` array
@@ -745,8 +565,11 @@ const capture: Operation = {
 
 // (Page CRUD quartet first, then the v0.26.5 destructive-guard ops:
 // page-level soft-delete recovery + admin purge, then capture.)
-export const pagesOperations: Operation[] = [
-  get_page, put_page, delete_page, list_pages,
+export const pagesCoreOperations: Operation[] = [
+  get_page, put_page, delete_page,
+];
+
+export const pagesLifecycleOperations: Operation[] = [
   restore_page, purge_deleted_pages, capture,
   fetch_page,
 ];

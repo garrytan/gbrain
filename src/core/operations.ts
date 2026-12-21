@@ -55,7 +55,7 @@ export {
 // `operations` array below at the clusters' original positions (order is
 // contractual — docs/TOOL_CATALOG.md is generated from it).
 
-import { pagesOperations } from './ops/pages.ts';
+import { pagesCoreOperations, pagesLifecycleOperations } from './ops/pages.ts'; import { listPagesOperations } from './ops/list-pages.ts';
 import { persistenceOperations } from './ops/persistence.ts';
 import { searchOperations } from './ops/search.ts';
 import { searchExactOperations } from './ops/search-exact.ts';
@@ -79,7 +79,7 @@ export { MANAGED_LINK_SOURCES } from './ops/links.ts';
 // `operations` array below at the clusters' original positions (order is
 // contractual — docs/TOOL_CATALOG.md is generated from it).
 
-import { adminOperations } from './ops/admin.ts';
+import { statsOperations } from './ops/stats.ts'; import { adminOperations } from './ops/admin.ts';
 import { attributionOperations } from './ops/attribution.ts';
 import { skillsCatalogOperations } from './ops/skills-catalog.ts';
 import { brainMembershipOperations } from './ops/brain-membership.ts';
@@ -162,7 +162,7 @@ export const operations: Operation[] = [
   ...verbOperations,
   // Page CRUD (get_page, put_page, delete_page, list_pages + the v0.26.5
   // destructive-guard ops restore_page, purge_deleted_pages) — ops/pages.ts
-  ...pagesOperations, ...findPagesOperations, ...pageEditOperations, ...pageAppendOperations, ...pageBatchOperations, ...pageUploadOperations,
+  ...pagesCoreOperations, ...listPagesOperations, ...pagesLifecycleOperations, ...findPagesOperations, ...pageEditOperations, ...pageAppendOperations, ...pageBatchOperations, ...pageUploadOperations,
   ...persistenceOperations,
   // Search (search, query) — ops/search.ts; search_exact — ops/search-exact.ts
   ...searchOperations, ...searchExactOperations,
@@ -179,7 +179,7 @@ export const operations: Operation[] = [
   ...viewsOperations,
   // Admin (get_stats, get_health, run_doctor, get_versions, revert_version
   // + get_brain_identity) — ops/admin.ts; get_write_attribution — ops/attribution.ts; confirm_memory — ops/trust.ts
-  ...adminOperations, ...attributionOperations, ...trustOperations,
+  ...statsOperations, ...adminOperations, ...attributionOperations, ...trustOperations,
   // PR1: skill catalog over MCP (list_skills, get_skill, list_brain_skillpack,
   // advisor) + v0.41.19.0 get_status_snapshot — ops/skills-catalog.ts
   ...skillsCatalogOperations,
