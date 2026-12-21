@@ -296,17 +296,17 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       collides,
       contactsDir,
     ),
-    write: async (relPath, markdown) => {
+    write: async (relPath, markdown, movedFrom) => {
       const affectedBefore = sweep.summary.pagesAffected.length;
-      let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
+      let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs, {}, undefined, { movedFrom });
       const renamed = landed !== null && existing !== null && landed !== slugifyPath(existing);
       if (renamed) landed = await storedSlug(deps, landed);
       if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
       return landed;
     },
-    remove: async (relPath) => {
+    remove: async (relPath, movedTo) => {
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
-      await deletePageByRelPath(deps, relPath, sweep.summary);
+      await deletePageByRelPath(deps, relPath, sweep.summary, { movedTo });
     },
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),
@@ -336,8 +336,8 @@ async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<stri
   }
   const filePath = join(deps.cfg.dir, relPath);
   if (!existsSync(filePath)) return null;
-  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*"([^"]+)"/m);
-  return m ? m[1] : 'hand-authored';
+  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(?:"([^"]+)"|'([^']+)'|([^\s#]+))/m);
+  return m ? (m[1] ?? m[2] ?? m[3]!) : 'hand-authored';
 }
 
 /**
@@ -415,7 +415,7 @@ async function contactPageRelPathByContactId(
 ): Promise<string | null> {
   try {
     const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
+      `SELECT COALESCE(source_path, slug || '.md') AS source_path FROM pages
        WHERE source_id = $1 AND deleted_at IS NULL
          AND frontmatter->>'google_contact_id' = $2
        LIMIT 1`,
@@ -434,7 +434,7 @@ async function calendarPageRelPathByEventId(
 ): Promise<string | null> {
   try {
     const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
+      `SELECT COALESCE(source_path, slug || '.md') AS source_path FROM pages
        WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
          AND frontmatter->>'event_id' = $2
        LIMIT 1`,
@@ -577,9 +577,10 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   if (change.kind === 'remove') await deletePageByRelPath(deps, change.relPath, ctx.summary);
   if (change.kind !== 'write' || !page) return;
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
-  const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
+  const movedFrom = change.retireAfter ? slugifyPath(change.retireAfter) : undefined;
+  const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown, { movedFrom });
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
-    await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
+    await deletePageByRelPath(deps, change.retireAfter, ctx.summary, { movedTo: landed });
   }
   deps.tick(`event ${ev.id}`);
 }

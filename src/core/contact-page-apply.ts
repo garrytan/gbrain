@@ -29,8 +29,8 @@ export interface ContactPageIO {
   tombstoneSlugs(): Array<string | null>;
   render(disambiguate: boolean): { relPath: string; markdown: string } | null;
   /** Imports the page; returns the slug that landed, or null when the import was skipped and landed nothing. */
-  write(relPath: string, markdown: string): Promise<string | null>;
-  remove(relPath: string): Promise<void>;
+  write(relPath: string, markdown: string, movedFrom?: string): Promise<string | null>;
+  remove(relPath: string, movedTo?: string): Promise<void>;
   skippedHandAuthored(relPath: string): void;
   applied(): void;
 }
@@ -63,10 +63,13 @@ export async function applyContactPage(contactId: string, deleted: boolean, io: 
     throw opError('contact_page_owned', `Contact page ${rendered.relPath} belongs to another contact.`,
       `Contact ${contactId} was not written and its existing page was kept; it is retried on the next sync and held after repeated refusals. Rename one of the two contacts, or remove the other page, to clear it.`);
   }
-  const landed = await io.write(rendered.relPath, rendered.markdown);
+  const existingSlug = existingPath ? slugifyPath(existingPath) : null;
+  const targetSlug = slugifyPath(rendered.relPath);
+  const movedFrom = existingSlug && existingSlug !== targetSlug ? existingSlug : undefined;
+  const landed = await io.write(rendered.relPath, rendered.markdown, movedFrom);
   if (landed === null) return false;
   if (existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
-    await io.remove(existingPath);
+    await io.remove(existingPath, landed);
   }
   io.applied();
   return true;

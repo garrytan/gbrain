@@ -1,0 +1,8 @@
+---
+important: data-loss
+---
+**Preserve brain-added facts, tags, timeline entries, typed links, open loops, rename aliases, and private visibility when Calendar, Contacts, or Gmail sync moves a page to a new slug (#13087).**
+
+### Fixed
+- Calendar event reschedules and renames, Google Contacts and Apple Contacts renames, and Gmail thread subject changes now preserve brain-added `remember` facts (keeping their original trust tier, write origin, and `valid_from` date), manual tags and tag sources, timeline entries, `## Links` fences, dated link transitions and relationships, open loops, takes, rename aliases, and private visibility frontmatter across both unmanaged and managed brains (contributed by @DaCal90).
+- Private pages stored without a git `source_path` under strict canonical-git mode are now located and carried across contact and calendar moves, while purge tombstones continue to block re-creation of purged content and true contact deletions still retire extracted facts.

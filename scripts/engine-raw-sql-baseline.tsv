@@ -381,6 +381,7 @@ src/core/connectors/api-source.ts	execute_raw	2
 src/core/connectors/connector-hold-session.ts	execute_raw	1
 src/core/connectors/db-cursor.ts	execute_raw	2
 src/core/connectors/item-holds-store.ts	execute_raw	12
+src/core/connectors/page-move.ts	execute_raw	6	#13087: shared connector page-move helper (replaces 1 sweep-shared.ts executeRaw); delegates core alias/binding/page-id moves to page-state/rename-alias.ts and idempotently moves added tags, takes, link_transitions, open_loops, and take_proposals inside the publication/retire transaction until those move behind typed engine methods
 src/core/content-drift-sweep.ts	execute_raw	2
 src/core/context/compile-view.ts	execute_raw	1
 src/core/context/compiled-withdrawal-digest.ts	execute_raw	9	GST-5458 sb2-01 pure-TS compiled summary withdrawal/purge digest, doctor Stage-1/2 scoped confirmation, and empty-manifest restored-file fallback (zero disk text sent to DB; zero Rust/engine edits)
@@ -564,7 +565,7 @@ src/core/google/loops-extract.ts	execute_raw	1
 src/core/google/loops-reciprocity.ts	execute_raw	1
 src/core/google/people-calendar-sweep.ts	execute_raw	3
 src/core/google/provenance.ts	execute_raw	1	GST-3849: which pages came from Google (one read of pages keyed by Google source ids, for purge and eval suppression, until the Google connector moves behind engine methods)
-src/core/google/sweep-shared.ts	execute_raw	2
+src/core/google/sweep-shared.ts	execute_raw	1
 src/core/grants/legacy-token.ts	execute_raw	10	+1: rescope stamps access_tokens.read_shared_revision at the new grant_revision or clears it (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
 src/core/grants/legacy-token.ts	sql_template	3
 src/core/grants/lifecycle.ts	sql_template	8	+1: invalidate-tokens re-stamps oauth_clients.read_shared_revision at the new grant_revision so the switch survives (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet

@@ -61,6 +61,8 @@ import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
+import { slugifyPath } from '../sync.ts';
+import { retireMovedUnmanagedPage } from '../connectors/page-move.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -306,8 +308,14 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
+  const rawMarkdown = markdown;
   if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
-  const importOut: { pendingWriteId?: string } = {};
+  const targetSlug = slugifyPath(rendered.relPath);
+  const movedFrom = priorPages.map((p) => p.slug).filter((s) => s !== targetSlug).sort()[0];
+  const importOut: { pendingWriteId?: string; movedFrom?: string; rawPurgeCheckMarkdown?: string } = {
+    ...(movedFrom ? { movedFrom } : {}),
+    ...(rawMarkdown !== markdown ? { rawPurgeCheckMarkdown: rawMarkdown } : {}),
+  };
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
   seen.slug = slug;
@@ -326,7 +334,7 @@ async function processThread(
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
         await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-        summary.deleted += await deleteEmailPages(deps, movedPages);
+        summary.deleted += await deleteEmailPages(deps, movedPages, slug);
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
@@ -339,7 +347,7 @@ async function processThread(
       }
     } else {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-      summary.deleted += await deleteEmailPages(deps, movedPages);
+      summary.deleted += await deleteEmailPages(deps, movedPages, slug);
       seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
     }
   }
@@ -836,7 +844,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     rewritten++;
     if (moved.length > 0) {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
-      g.summary.deleted += await deleteEmailPages(deps, moved);
+      g.summary.deleted += await deleteEmailPages(deps, moved, seen.slug);
     }
   }
   if (rewritten > 0) {
@@ -1027,20 +1035,33 @@ async function reconcileGmailDeletes(
   summary.deleted += await deleteEmailPages(deps, stale);
 }
 
-async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>): Promise<number> {
+async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>, movedTo?: string): Promise<number> {
   if (deps.managed) {
     let deleted = 0;
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
     return deleted;
   }
-  await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
+  let deleted = 0;
+  const retiredSlugs = new Set<string>();
+  if (movedTo) {
+    for (const p of pages) {
+      if (p.slug !== movedTo && await retireMovedUnmanagedPage(deps.engine, deps.sourceId, p.slug, movedTo)) {
+        deleted++;
+        retiredSlugs.add(p.slug);
+      }
+    }
+  } else {
+    await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
+    deleted = pages.length;
+    for (const p of pages) retiredSlugs.add(p.slug);
+  }
   for (const p of pages) {
-    if (!p.source_path) continue;
+    if (!p.source_path || !retiredSlugs.has(p.slug)) continue;
     // Containment guard mirrors the write path (defense-in-depth on DB rows).
     const target = join(deps.cfg.dir, p.source_path);
     if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
   }
-  return pages.length;
+  return deleted;
 }
 
 // ── Extract + embed (mirrors github-source's size-gated tail) ───────────────

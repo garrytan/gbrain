@@ -1,0 +1,325 @@
+/**
+ * Connector sync page-move preservation (#13087).
+ *
+ * When a connector item (Google Calendar event, Google Contact, Apple Contact,
+ * or Gmail thread) derives a new slug on update, the replacement lands at the
+ * new slug before the old page is retired. This module carries privacy labels
+ * and migrates brain-added state (facts with intact trust tiers, added tags,
+ * timeline rows, manual/typed links + dated transitions, takes, open loops,
+ * and rename aliases) onto the replacement page via the shared rename-alias
+ * seam (src/core/page-state/rename-alias.ts), without duplicating its table
+ * list.
+ */
+import yaml from 'js-yaml';
+import type { BrainEngine } from '../engine.ts';
+import { isMissingSchemaObject } from '../utils.ts';
+import { recordRenameAlias, moveSlugBindings, movePageIdReferences } from '../page-state/rename-alias.ts';
+import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { isPrivatePage } from '../search/private-visibility.ts';
+import { withPrivateVisibility } from '../google/google-render.ts';
+
+export const CARRIED_PRIVACY_KEYS = [
+  'readable_by',
+  'readers',
+  'private_reason',
+  'access',
+  'confidentiality',
+  'pinned_question',
+] as const;
+
+type PrivacyPageLike = { type: string; frontmatter?: unknown } | null | undefined;
+
+/** Tighten target frontmatter to carry privacy labels from a prior or moved page. */
+export function applyCarriedPrivacyFrontmatter(source: PrivacyPageLike, target: Record<string, unknown>): void {
+  if (!source || !isPrivatePage(source)) return;
+  target.visibility = 'private';
+  const fm = (source.frontmatter ?? {}) as Record<string, unknown>;
+  for (const key of CARRIED_PRIVACY_KEYS) {
+    if (fm[key] !== undefined && target[key] === undefined) {
+      target[key] = fm[key];
+    }
+  }
+}
+
+/**
+ * Carry visibility: private and access-label frontmatter keys from source
+ * into markdown without touching the body text.
+ */
+export function carryPrivacyIntoMarkdown(source: PrivacyPageLike, markdown: string): string {
+  if (!source || !isPrivatePage(source)) return markdown;
+  const out = withPrivateVisibility(markdown);
+  const fm = (source.frontmatter ?? {}) as Record<string, unknown>;
+  const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(out);
+  if (!match) return out;
+  const existingBlock = match[1]!;
+  const extra: Record<string, unknown> = {};
+  for (const key of CARRIED_PRIVACY_KEYS) {
+    if (fm[key] === undefined) continue;
+    const keyRe = new RegExp(`^${key}\\s*:`, 'm');
+    if (!keyRe.test(existingBlock)) extra[key] = fm[key];
+  }
+  if (Object.keys(extra).length === 0) return out;
+  const dumped = yaml.dump(extra, { lineWidth: -1, noRefs: true }).trimEnd();
+  return `---\n${existingBlock}\n${dumped}\n---${out.slice(match[0].length - match[2]!.length)}`;
+}
+
+/** Carry brain-added tags into markdown frontmatter without rewriting the body text. */
+export function carryTagsIntoMarkdown(extraTags: readonly string[], markdown: string): string {
+  if (extraTags.length === 0) return markdown;
+  const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
+  if (!match) {
+    const dumped = yaml.dump({ tags: [...new Set(extraTags)].sort() }, { lineWidth: -1, noRefs: true }).trimEnd();
+    return `---\n${dumped}\n---\n${markdown}`;
+  }
+  const fmText = match[1]!;
+  let parsedFm: Record<string, unknown>;
+  try {
+    const loaded = yaml.load(fmText);
+    parsedFm = loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? (loaded as Record<string, unknown>) : {};
+  } catch {
+    return markdown;
+  }
+  const existing = Array.isArray(parsedFm.tags) ? parsedFm.tags.map(String) : [];
+  const merged = [...new Set([...existing, ...extraTags])].sort();
+  if (merged.length === existing.length && merged.every((t, i) => existing[i] === t)) return markdown;
+  const updated = yaml.dump({ ...parsedFm, tags: merged }, { lineWidth: -1, noRefs: true }).trimEnd();
+  return `---\n${updated}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
+}
+
+type MoveTx = Pick<BrainEngine, 'executeRaw' | 'transaction' | 'readTransactionSettings' | 'applyTransactionSettings'>;
+
+async function runMoveStatements(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  statements: ReadonlyArray<readonly [sql: string, params: readonly unknown[]]>,
+): Promise<void> {
+  for (const [sql, params] of statements) {
+    await tx.executeRaw(sql, [...params]);
+  }
+}
+
+async function runOptionalSavepoint(
+  tx: MoveTx,
+  tables: readonly string[],
+  columns: readonly string[],
+  fn: (sp: Pick<BrainEngine, 'executeRaw'>) => Promise<void>,
+): Promise<void> {
+  try {
+    await tx.transaction(async (sp) => fn(sp));
+  } catch (error) {
+    if (
+      !isMissingSchemaObject(error, 'table', [...tables]) &&
+      !(columns.length > 0 && isMissingSchemaObject(error, 'column', [...columns]))
+    ) {
+      throw error;
+    }
+  }
+}
+
+/** Read brain-added (non-frontmatter) tags on a page id, for canonical file carry on move. */
+export async function readNonFrontmatterTags(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  pageId: number,
+): Promise<string[]> {
+  const rows = await engine.executeRaw<{ tag: string }>(
+    "SELECT tag FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter' ORDER BY tag",
+    [pageId],
+  );
+  return rows.map((r) => r.tag);
+}
+
+/**
+ * Read privacy label rows for slug (and optionally movedFrom) in a single query.
+ * Prefers the live page at slug; falls back to movedFrom when slug has no live row.
+ */
+export async function readPrivacySourceForMove(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  slug: string,
+  movedFrom?: string,
+): Promise<{ type: string; frontmatter: unknown } | null> {
+  const slugs = movedFrom && movedFrom !== slug ? [slug, movedFrom] : [slug];
+  const rows = await engine.executeRaw<{ slug: string; type: string; frontmatter: unknown }>(
+    'SELECT slug, type, frontmatter FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+    [sourceId, slugs],
+  );
+  return rows.find((r) => r.slug === slug) ?? (movedFrom ? rows.find((r) => r.slug === movedFrom) : undefined) ?? null;
+}
+
+/**
+ * Migrate all brain-added state and rename lineage from fromSlug to toSlug
+ * inside the caller's transaction. Delegates core rename aliases, slug-keyed
+ * bindings (facts with withTrustKeep, withdrawals, page_aliases, secrets,
+ * files), and page-id references (links, timeline_entries, page_versions,
+ * holds, files, secrets) to src/core/page-state/rename-alias.ts, then
+ * idempotently carries connector-relevant additions (tags preserving
+ * tag_source, takes, link_transitions + link_relationships, open_loops, and
+ * take_proposals).
+ */
+export async function migrateMovedConnectorPage(
+  tx: MoveTx,
+  sourceId: string,
+  fromSlug: string,
+  toSlug: string,
+  ids?: { fromPageId?: number; toPageId?: number; preserveSourceTags?: boolean; clearStaleTargetTags?: boolean },
+): Promise<void> {
+  if (!fromSlug || !toSlug || fromSlug === toSlug) return;
+
+  await recordRenameAlias(tx, sourceId, fromSlug, toSlug);
+  await moveSlugBindings(tx, sourceId, fromSlug, toSlug);
+
+  let fromPageId = ids?.fromPageId;
+  let toPageId = ids?.toPageId;
+  if (fromPageId == null || toPageId == null) {
+    const rows = await tx.executeRaw<{ id: number; slug: string }>(
+      'SELECT id, slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+      [sourceId, [fromSlug, toSlug]],
+    );
+    fromPageId ??= rows.find((r) => r.slug === fromSlug)?.id;
+    toPageId ??= rows.find((r) => r.slug === toSlug)?.id;
+  }
+
+  if (fromPageId != null && toPageId != null && Number(fromPageId) !== Number(toPageId)) {
+    const srcId = Number(fromPageId);
+    const dstId = Number(toPageId);
+
+    let relationshipKeys: RelationshipKey[] = [];
+    await runOptionalSavepoint(tx, ['links', 'link_transitions', 'link_relationships'], [], async (sp) => {
+      const linkKeys = await sp.executeRaw<{ from_page_id: number; to_page_id: number; link_type: string }>(
+        `SELECT from_page_id, to_page_id, link_type FROM links
+          WHERE from_page_id = $1 OR to_page_id = $1 OR origin_page_id = $1
+         UNION
+         SELECT from_page_id, to_page_id, link_type FROM link_transitions
+          WHERE from_page_id = $1 OR to_page_id = $1 OR origin_page_id = $1`,
+        [srcId],
+      );
+      relationshipKeys = linkKeys.map((k) => ({
+        from_page_id: Number(k.from_page_id) === srcId ? dstId : Number(k.from_page_id),
+        to_page_id: Number(k.to_page_id) === srcId ? dstId : Number(k.to_page_id),
+        link_type: k.link_type,
+      }));
+    });
+
+    await movePageIdReferences(tx, srcId, dstId);
+
+    await runMoveStatements(tx, [
+      ...(ids?.clearStaleTargetTags
+        ? [["DELETE FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter'", [dstId]] as const]
+        : []),
+      [
+        `INSERT INTO tags (page_id, tag, tag_source)
+         SELECT $2, tag, tag_source FROM tags
+          WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter'
+         ON CONFLICT (page_id, tag) DO UPDATE
+           SET tag_source = CASE
+             WHEN tags.tag_source = 'added' OR EXCLUDED.tag_source = 'added' THEN 'added'
+             WHEN tags.tag_source IS NULL OR EXCLUDED.tag_source IS NULL THEN COALESCE(tags.tag_source, EXCLUDED.tag_source)
+             ELSE tags.tag_source
+           END`,
+        [srcId, dstId],
+      ],
+      ...(ids?.preserveSourceTags
+        ? []
+        : [["DELETE FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter'", [srcId]] as const]),
+      [
+        `DELETE FROM takes s WHERE s.page_id = $1
+           AND EXISTS (SELECT 1 FROM takes o WHERE o.page_id = $2 AND o.row_num = s.row_num)`,
+        [srcId, dstId],
+      ],
+      ['UPDATE takes SET page_id = $2 WHERE page_id = $1', [srcId, dstId]],
+    ]);
+
+    await runOptionalSavepoint(tx, ['link_transitions', 'link_relationships'], ['link_source'], async (sp) => {
+      await runMoveStatements(sp, [
+        [
+          `DELETE FROM link_transitions s WHERE s.from_page_id = $1
+             AND EXISTS (SELECT 1 FROM link_transitions o
+               WHERE o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id
+                 AND o.from_page_id = $2 AND o.to_page_id = s.to_page_id
+                 AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source
+                 AND o.kind = s.kind AND o.occurred_on = s.occurred_on AND o.producer = s.producer)`,
+          [srcId, dstId],
+        ],
+        ['UPDATE link_transitions SET from_page_id = $2 WHERE from_page_id = $1', [srcId, dstId]],
+        [
+          `DELETE FROM link_transitions s WHERE s.to_page_id = $1
+             AND EXISTS (SELECT 1 FROM link_transitions o
+               WHERE o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id
+                 AND o.from_page_id = s.from_page_id AND o.to_page_id = $2
+                 AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source
+                 AND o.kind = s.kind AND o.occurred_on = s.occurred_on AND o.producer = s.producer)`,
+          [srcId, dstId],
+        ],
+        ['UPDATE link_transitions SET to_page_id = $2 WHERE to_page_id = $1', [srcId, dstId]],
+        [
+          `DELETE FROM link_transitions s WHERE s.origin_page_id = $1
+             AND EXISTS (SELECT 1 FROM link_transitions o
+               WHERE o.origin_page_id = $2
+                 AND o.from_page_id = s.from_page_id AND o.to_page_id = s.to_page_id
+                 AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source
+                 AND o.kind = s.kind AND o.occurred_on = s.occurred_on AND o.producer = s.producer)`,
+          [srcId, dstId],
+        ],
+        ['UPDATE link_transitions SET origin_page_id = $2 WHERE origin_page_id = $1', [srcId, dstId]],
+      ]);
+      if (relationshipKeys.length > 0) {
+        await refreshRelationships(sp, relationshipKeys);
+      }
+    });
+  }
+
+  await runOptionalSavepoint(tx, ['open_loops'], [], async (sp) => {
+    await runMoveStatements(sp, [
+      ['UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, fromSlug, toSlug]],
+      ['UPDATE open_loops SET counterparty_slug = $3 WHERE source_id = $1 AND counterparty_slug = $2', [sourceId, fromSlug, toSlug]],
+    ]);
+  });
+  await runOptionalSavepoint(tx, ['open_loops'], ['counterparty_source_id'], async (sp) => {
+    await runMoveStatements(sp, [
+      ['UPDATE open_loops SET counterparty_slug = $3 WHERE counterparty_source_id = $1 AND counterparty_slug = $2', [sourceId, fromSlug, toSlug]],
+    ]);
+  });
+  await runOptionalSavepoint(tx, ['take_proposals'], [], async (sp) => {
+    await runMoveStatements(sp, [
+      ['UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, fromSlug, toSlug]],
+    ]);
+  });
+}
+
+/**
+ * Atomically migrate brain-added memory and retire the superseded unmanaged page
+ * in one transaction under both page keys' advisory locks. Refuses to delete if
+ * toSlug is not live inside the transaction.
+ */
+export async function retireMovedUnmanagedPage(
+  engine: BrainEngine,
+  sourceId: string,
+  fromSlug: string,
+  toSlug: string,
+  opts: { soft?: boolean } = {},
+): Promise<boolean> {
+  if (!fromSlug || !toSlug || fromSlug === toSlug) return false;
+  return maintenanceTransaction(engine, async (tx) => {
+    await tx.lockPageKeys([
+      { sourceId, slug: fromSlug },
+      { sourceId, slug: toSlug },
+    ]);
+    const rows = await tx.executeRaw<{ id: number; slug: string }>(
+      'SELECT id, slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+      [sourceId, [fromSlug, toSlug]],
+    );
+    const fromRow = rows.find((r) => r.slug === fromSlug);
+    const toRow = rows.find((r) => r.slug === toSlug);
+    if (!fromRow || !toRow) return false;
+    await migrateMovedConnectorPage(tx, sourceId, fromSlug, toSlug, {
+      fromPageId: Number(fromRow.id),
+      toPageId: Number(toRow.id),
+    });
+    if (opts.soft) {
+      await tx.softDeletePages([fromSlug], { sourceId });
+    } else {
+      await tx.deletePages([fromSlug], { sourceId });
+    }
+    return true;
+  });
+}
