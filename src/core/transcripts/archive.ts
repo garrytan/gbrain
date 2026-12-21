@@ -52,8 +52,8 @@ import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import {
-  applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs, isShrunkAgainstLedger, ledgerSlugs,
-  readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
+  allPagesExist, applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs, isShrunkAgainstLedger,
+  ledgerSlugs, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ArchivePendingLedger,
 } from './archive-pending.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
@@ -647,6 +647,8 @@ interface DayWrite {
   pending?: string[];
   /** True when at least one part already committed inline or in a prior partial commit. */
   partialCommit?: boolean;
+  /** True when flushWrites aborted mid-day before finishing every part and stale delete. */
+  incomplete?: boolean;
   /** True when this flushWrites attempt committed or accepted at least one part before finishing or throwing. */
   hasProgress?: boolean;
 }
@@ -999,7 +1001,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (dryRun) { outcome.status = 'planned'; continue; }
       if (pendingState === 'in_flight') { outcome.status = 'accepted'; continue; }
       const pendingSettled = (pendingState === 'committed' || pendingState === 'failed') && Boolean(effectiveBefore);
-      if (pendingState !== 'partial_commit' && effectiveBefore?.hash === contentHash && !effectiveBefore.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
+      if (pendingState !== 'partial_commit' && effectiveBefore?.hash === contentHash && !effectiveBefore.held && await allPagesExist(engine, sourceId, rendered.parts, pageExists)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         if (pendingSettled || effectiveBefore.redaction !== redactionVersion) {
           const updated = effectiveBefore.redaction !== redactionVersion ? { ...effectiveBefore, redaction: redactionVersion } : effectiveBefore;
@@ -1321,6 +1323,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
           if (w.ledger && (accepted.length > 0 || committedPart)) {
             w.pending = accepted;
             if (committedPart) w.partialCommit = true;
+            w.incomplete = true;
             w.hasProgress = true;
           }
           if (classifyItemFailure(err).scope === 'run') throw err;
@@ -1336,7 +1339,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   for (const w of writes) {
     const persistOne = async () => {
       if (w.ledger && w.hasProgress && w.outcome.status !== 'written') {
-        w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit);
+        w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit, w.incomplete);
         await writeLedger(engine, w.persistedLedger);
       }
       if (w.outcome.status !== 'written') return;

@@ -32,7 +32,7 @@ import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { randomUUID } from 'node:crypto';
 import { planPageEmbedding } from '../src/core/page-embedding-budget.ts';
-import { classifyPendingReceipt, computeStaleArchiveSlugs } from '../src/core/transcripts/archive-pending.ts';
+import { allPagesExist, classifyPendingReceipt, computeStaleArchiveSlugs } from '../src/core/transcripts/archive-pending.ts';
 import {
   ARCHIVE_TIMEZONE_KEY,
   archiveStatus,
@@ -909,6 +909,76 @@ for (const kind of testBackends()) {
         { hash: 'h', complete: false, slug: 'conversations/codex/2026-11-10/a', parts: 3 },
       );
       expect(stale).toEqual(['conversations/codex/2026-11-10/a-p2', 'conversations/codex/2026-11-10/a-p3']);
+    }, 180_000);
+
+    test('(n) mid-day failure after an accepted part marks pending.incomplete so committed subset stays partial_commit and retries', async () => {
+      // Seed [M1] and a stale -p2 page, with ledger parts: 2 so [M1, M2] writes Part 1 and then deletes -p2
+      expect((await runArchive([M1])).errors).toEqual([]);
+      const baseSlug = (await conversationDayPage())!.slug;
+      const staleSlug = baseSlug + '-p2';
+      await putManagedPage(staleSlug, 'Stale Part 2', 'stale part 2 body');
+      const seeded = (await ledgerEntry())!;
+      const cfgKey = 'transcripts.archive.ledger.conversations.codex.' + seeded.conversation_key_hash + '.' + DAY;
+      await engine.setConfig(cfgKey, JSON.stringify({
+        hash: seeded.hash,
+        complete: seeded.complete,
+        slug: baseSlug,
+        parts: 2,
+        messages: seeded.messages,
+        ids: seeded.ids,
+        source: seeded.source,
+        redaction: seeded.redaction,
+      }));
+
+      // Stall coordinator so Part 1 returns write_pending (accepted=[req1]), and make deleteStaleTranscriptPart throw an item error
+      const restore = stallCoordinator();
+      const origReadSnap = engine.readPageSnapshot;
+      let threwStale = false;
+      engine.readPageSnapshot = (async function (this: BrainEngine, slugArg: string, optsArg?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+        if (!threwStale && slugArg === staleSlug && (new Error().stack ?? '').includes('deleteStaleTranscriptPart')) {
+          threwStale = true;
+          throw new Error('stale part ' + staleSlug + ' was not deleted: simulated owner_unavailable');
+        }
+        return origReadSnap.call(this, slugArg, optsArg);
+      }) as typeof engine.readPageSnapshot;
+      try {
+        const failedMidDay = await runArchive([M1, M2], { deadlineAtMs: Date.now() + 800 });
+        expect(failedMidDay.days.map(d => [d.day, d.status])).toEqual([[DAY, 'error']]);
+      } finally {
+        engine.readPageSnapshot = origReadSnap;
+        restore();
+      }
+      expect(threwStale).toBe(true);
+
+      // Persisted pending entry must carry accepted req1 AND incomplete: true
+      const afterErr = (await ledgerEntry())!;
+      expect(afterErr.pending?.requests.length).toBe(1);
+      expect(afterErr.pending?.incomplete).toBe(true);
+
+      // Let req1 commit asynchronously
+      await waitAllPublished();
+
+      // Even though req1 committed, pending.incomplete prevents classifying as fully committed!
+      expect(await classifyPendingReceipt(engine, 'conversations', afterErr.pending!)).toBe('partial_commit');
+      expect((await conversationDayPage())!.body).toContain(M2[2]);
+
+      // Shrunk source [M1] -> kept (protects M2)
+      const kept = await runArchive([M1]);
+      expect(kept.errors).toEqual([]);
+      expect(kept.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+      expect((await conversationDayPage())!.body).toContain(M2[2]);
+
+      // Unshrunk source [M1, M2] -> must NOT report unchanged; must re-write, delete staleSlug, and clear pending!
+      const retry = await runArchive([M1, M2]);
+      expect(retry.errors).toEqual([]);
+      expect(retry.days.map(d => [d.day, d.status])).toEqual([[DAY, 'written']]);
+      expect((await ledgerEntry())?.pending).toBeUndefined();
+      expect((await archivedPages(engine)).some(pg => pg.slug === staleSlug)).toBe(false);
+
+      // Defense in depth: allPagesExist returns false if any part is absent
+      const existsFn = async (_e: BrainEngine, _s: string, slug: string) => slug === baseSlug;
+      expect(await allPagesExist(engine, 'conversations', [{ slug: baseSlug }, { slug: staleSlug }], existsFn)).toBe(false);
+      expect(await allPagesExist(engine, 'conversations', [{ slug: baseSlug }], existsFn)).toBe(true);
     }, 180_000);
   });
 }

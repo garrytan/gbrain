@@ -25,6 +25,8 @@ export interface ArchivePendingLedger {
   redaction?: string;
   /** True when at least one part of this write committed inline before a later part or stale delete returned accepted. */
   partial_commit?: boolean;
+  /** True when flushWrites aborted mid-day before submitting every part and stale delete; a committed subset stays partial_commit. */
+  incomplete?: boolean;
 }
 
 export interface ArchiveLedgerEntry {
@@ -74,7 +76,7 @@ export async function writeArchiveLedger(engine: BrainEngine, entry: ArchiveLedg
 
 export type PendingReceiptState = 'committed' | 'in_flight' | 'partial_commit' | 'failed';
 
-export type ArchivePendingSnapshot = Omit<ArchivePendingLedger, 'requests' | 'partial_commit'>;
+export type ArchivePendingSnapshot = Omit<ArchivePendingLedger, 'requests' | 'partial_commit' | 'incomplete'>;
 
 export interface ResolvedPendingDay {
   pendingState: PendingReceiptState | null;
@@ -165,7 +167,7 @@ export async function classifyPendingReceipt(engine: BrainEngine, sourceId: stri
     if (states.some(s => s === 'committed')) anyCommitted = true;
     else allCommitted = false;
   }
-  if (allCommitted && !anyInFlight) return 'committed';
+  if (allCommitted && !anyInFlight && !pending.incomplete) return 'committed';
   if (anyInFlight) return 'in_flight';
   if (pending.partial_commit || anyCommitted) return 'partial_commit';
   return 'failed';
@@ -270,11 +272,24 @@ export function applyFlushedBatchOutcomes(
   }
 }
 
+export async function allPagesExist(
+  engine: BrainEngine,
+  sourceId: string,
+  parts: readonly { slug: string }[],
+  pageExistsFn: (engine: BrainEngine, sourceId: string, slug: string) => Promise<boolean>,
+): Promise<boolean> {
+  for (const part of parts) {
+    if (!(await pageExistsFn(engine, sourceId, part.slug))) return false;
+  }
+  return true;
+}
+
 export function buildAcceptedLedgerEntry(
   ledger: ArchiveLedgerEntry,
   pendingIds: string[] | undefined,
   priorLedger: ArchiveLedgerEntry | undefined,
   partialCommit: boolean | undefined,
+  incomplete?: boolean,
 ): ArchiveLedgerEntry {
   const pendingEntry: ArchivePendingLedger = {
     requests: pendingIds ?? [],
@@ -287,6 +302,7 @@ export function buildAcceptedLedgerEntry(
     ...(ledger.source !== undefined ? { source: ledger.source } : {}),
     ...(ledger.redaction !== undefined ? { redaction: ledger.redaction } : {}),
     ...(partialCommit ? { partial_commit: true } : {}),
+    ...(incomplete ? { incomplete: true } : {}),
   };
   const base: ArchiveLedgerEntry = priorLedger?.hash
     ? (({ pending: _p, held: _h, updated_at: _u, ...confirmed }) => confirmed)(priorLedger)
