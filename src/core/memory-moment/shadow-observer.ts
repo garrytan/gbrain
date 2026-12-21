@@ -264,6 +264,18 @@ export const EXPLICIT_SEND_SIGNAL_TERMS = new Set([
   'send', 'sending', 'sent', 'autosend', 'email', 'emails', 'message', 'messages', 'post', 'posts', 'reply', 'replies', 'outbound',
 ]);
 
+export function hasExplicitSendSignal(text: string): boolean {
+  const rawTokens = text
+    .toLowerCase()
+    .replace(/['\u2019]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+  return rawTokens.some((t) => {
+    const s = stemToken(t);
+    return EXPLICIT_SEND_SIGNAL_TERMS.has(t) || EXPLICIT_SEND_SIGNAL_TERMS.has(s) || EXPLICIT_SEND_SIGNAL_TERMS.has(`${s}e`);
+  });
+}
+
 export function matchesScopedIdentifier(text: string, identifier: string): boolean {
   const clean = text.trim();
   if (!clean) return false;

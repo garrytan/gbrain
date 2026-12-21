@@ -43,7 +43,8 @@ import {
   type VolunteeredPage,
 } from './volunteer.ts';
 import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
-import { filterRuleMetaCardFacts, getCorrectionMode, isHotMemoryRuleSuppressionActive, isRuleMetaFact } from '../memory-moment/correction-mode.ts';
+import { filterRuleMetaCardFacts, isRuleMetaFact, shouldSuppressRuleMetaInHotMemory } from '../memory-moment/correction-mode.ts';
+import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes, resolveDraftOnlyCorrectionLines, type OwnerTurnSessionContext } from '../memory-moment/draft-only-citation.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
@@ -304,6 +305,7 @@ export interface AssembleTurnContextOpts {
   priorContextText?: string;
   /** Opaque session identity — keys the hot-memory cache (CX2-11). */
   sessionId?: string;
+  ownerSession?: OwnerTurnSessionContext;
   /**
    * `context.hot_memory.session_only`, read by the IPC handlers: hot facts
    * come from this session only, never from the source's newest 24h facts
@@ -515,7 +517,7 @@ export async function assembleTurnContext(
       // whether priorContextText is empty, unrelated, or matches prior facts.
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
-      const suppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+      const suppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine);
       const isExcluded = matchesPrior || suppressRuleMeta
         ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
         : undefined;
@@ -539,51 +541,45 @@ export async function assembleTurnContext(
   const turnDeadlineAt = opts.deadlineAt ?? (opts.deadlineMs ? startedAt + opts.deadlineMs : undefined);
   let reflex: { pointers: ReflexPointer[]; volunteered: VolunteeredPage[] } = { pointers: [], volunteered: [] };
   let rawFacts: TurnContextFact[] = [];
+  const lastTurn = window.at(-1);
+  let correctionLines: string[] = [];
+  const correctionsArm = opts.ownerSession && lastTurn?.role === 'user' && lastTurn.text?.trim() && (turnDeadlineAt === undefined || turnDeadlineAt - Date.now() > 25)
+    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn.text).catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
+    : Promise.resolve([] as string[]);
   if (turnDeadlineAt !== undefined) {
-    const remainingMs = Math.max(1, turnDeadlineAt - Date.now());
-    const timed = await raceDeadline(
-      Promise.all([
-        pointersVolunteerArm.then((r) => { reflex = r; }),
-        factsArm.then((f) => { rawFacts = f; }),
-      ]).then(() => {}),
-      remainingMs,
-    );
-    if (timed === 'deadline') {
-      armFailures.push({
-        code: 'deadline_exceeded',
-        stage: 'turn_context_arms',
-        reason: 'timeout',
-        observable: true,
-        affects_completeness: true,
-      });
-    }
+    const timed = await raceDeadline(Promise.all([pointersVolunteerArm.then((r) => { reflex = r; }), factsArm.then((f) => { rawFacts = f; }), correctionsArm.then((c) => { correctionLines = c; })]).then(() => {}), Math.max(1, turnDeadlineAt - Date.now()));
+    if (timed === 'deadline') armFailures.push({ code: 'deadline_exceeded', stage: 'turn_context_arms', reason: 'timeout', observable: true, affects_completeness: true });
   } else {
-    [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+    [reflex, rawFacts, correctionLines] = await Promise.all([pointersVolunteerArm, factsArm, correctionsArm]);
   }
-  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, maxBytes);
+  const snappedCorrections = [...correctionLines];
+  const contentBudget = Math.max(0, maxBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, maxBytes));
+  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget);
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
     : await s6Module.then((m) => withStrictWorldAccess(() => m.applyRecallNeeded(engine, recall, {
-      startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
+      startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
     }))).catch(() => null);
   if (s6?.window) {
     budget = renderWithinBudget(
       s6.window.pointers.map((p) => tagRecordVisibility(p, 'world')),
       s6.window.volunteered.map((v) => tagRecordVisibility(v, 'world')),
       rawFacts,
-      maxBytes,
+      contentBudget,
     );
   }
+  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
+  const degradedReason = budget.degradedReason ?? (mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {
-    text: budget.text,
+    text: mergedCorrections.text,
     pointers: budget.pointers,
     // Post-trim survivors: exactly the set present in `text` — never the
     // pre-budget pool (logging a trimmed-out page would corrupt precision stats).
     volunteered: budget.volunteered,
     factsCount: budget.facts.length,
-    ...(budget.degradedReason ? { degradedReason: budget.degradedReason } : {}),
+    ...(degradedReason ? { degradedReason } : {}),
     ...(s6 ? { decide: { recall_needed: s6.meta } } : {}),
     ...(withheldPages.size + withheldFacts ? { suppressed: suppressionSummary(withheldPages.size + withheldFacts) } : {}),
   };
@@ -795,7 +791,7 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
-    const suppressRuleMeta = suppressRuleMetaOverride ?? isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+    const suppressRuleMeta = suppressRuleMetaOverride ?? await shouldSuppressRuleMetaInHotMemory(engine);
     const excludeRuleMeta = (f: { context?: string | null }) => suppressRuleMeta && isRuleMetaFact(f);
     const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
@@ -872,7 +868,7 @@ async function assemblePack(
   // query is issued after the deadline fires.
   const build = (async () => {
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
-    packSuppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine, { timeoutMs: modeMs }));
+    packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
     const missed: Array<{ name: string; sources: readonly string[] }> = [];
     for (const { name, sources: nameSources, isRef } of entities) {
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
@@ -1251,7 +1247,7 @@ async function assembleDelta(
           : await engine.listFactsKeyset(opts.sourceId, keysetAfter, keysetOpts);
         const kept = rows.slice(0, DELTA_FACT_FETCH_LIMIT);
         const probe = rows.length > DELTA_FACT_FETCH_LIMIT ? rows[DELTA_FACT_FETCH_LIMIT] : null;
-        const suppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+        const suppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine);
         const suppressedIds = suppressRuleMeta ? new Set(kept.filter(isRuleMetaFact).map((r) => r.id)) : null;
         const keptVisible = suppressedIds && suppressedIds.size > 0 ? kept.filter((r) => !suppressedIds.has(r.id)) : kept;
         const members = new Map<number, number>();
