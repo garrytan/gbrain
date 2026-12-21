@@ -38,6 +38,13 @@ export const VECTOR_HALFVEC_INDEX_KEY = 'search.vector_halfvec_index';
 export const VECTOR_HALFVEC_INDEX_DEFAULT = true;
 /** Internal Postgres upgrade state ('pending' | 'ready' | 'deferred_disk' | 'deferred_dsm' | 'retry:N' | 'failed_exhausted' | 'opted_out'). */
 export const VECTOR_HALFVEC_STATE_KEY = 'search.vector_halfvec_state';
+/** Config keys v359/initSchema may seed on an empty Postgres target (excluded from graduation empty-target checks and config-copy deletion). */
+export const VECTOR_HALFVEC_SEED_CONFIG_KEYS = [VECTOR_HALFVEC_STATE_KEY] as const;
+/** Halfvec index/state keys under `search.` that are not search-mode knobs (excluded from doctor search_mode drift and `search modes --reset`). */
+export const VECTOR_HALFVEC_NON_MODE_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  VECTOR_HALFVEC_INDEX_KEY,
+  VECTOR_HALFVEC_STATE_KEY,
+]);
 
 const CATALOG_CACHE_TTL_MS = 60_000;
 

@@ -149,6 +149,7 @@ export interface HalfvecIndexStatus {
   column_dims: number | null;
   embedded_chunks_estimate: number;
   table_bytes: number;
+  row_security_active?: boolean | null;
   shared_buffers_bytes: number | null;
   maintenance_work_mem_bytes: number | null;
   max_parallel_maintenance_workers: number | null;
@@ -480,6 +481,10 @@ export async function inspectHalfvecChunkIndexState(
          ELSE false
        END AS has_rows,
        CASE WHEN to_regclass('content_chunks') IS NOT NULL
+         THEN pg_catalog.row_security_active(to_regclass('content_chunks'))
+         ELSE NULL
+       END AS row_security_active,
+       CASE WHEN to_regclass('content_chunks') IS NOT NULL
          THEN pg_table_size(to_regclass('content_chunks'))::bigint
          ELSE 0
        END AS table_bytes,
@@ -557,6 +562,8 @@ export async function inspectHalfvecChunkIndexState(
     && isFullCorpusHalfvecWhere(parsedExistingHv.whereClause),
   );
 
+  const rawRlsActive = (meta as { row_security_active?: boolean | null } | undefined)?.row_security_active;
+  const rowSecurityActive: boolean | null = rawRlsActive === true ? true : rawRlsActive === false ? false : null;
   const rowEst = Math.max(Number(meta?.row_est ?? 0), meta?.has_rows ? 1 : 0);
   const tableBytes = meta?.table_bytes !== null && meta?.table_bytes !== undefined && Number.isFinite(Number(meta.table_bytes))
     ? Math.max(0, Number(meta.table_bytes))
@@ -574,7 +581,7 @@ export async function inspectHalfvecChunkIndexState(
   // Never trust stale reltuples alone: prefer exact fp32_index bytes / 2 when present (measured 0.50x on pgvector 0.8 PG16 at 1536d),
   // otherwise take max(reltuples heuristic, pg_table_size * 0.6) so bulk-loaded un-ANALYZEd tables stay safe.
   const estFromReltuples = colDims !== null && rowEst > 0 ? Math.ceil(rowEst * (colDims * 2 + 640)) : 0;
-  const estFromTable = tableBytes > 0 && rowEst > 0 ? Math.ceil(tableBytes * 0.6) : 0;
+  const estFromTable = tableBytes > 0 && (rowEst > 0 || rowSecurityActive !== false) ? Math.ceil(tableBytes * 0.6) : 0;
   // Never trust bytes from an INVALID/partial/dim-mismatched index stub (interrupted
   // CONCURRENTLY build can leave a 0-byte or tiny stub that would collapse disk & 16 GiB cap guards).
   const validHalfvecBytes = halfvecReady && halfvecIndex && halfvecIndex.bytes > 0
@@ -614,6 +621,7 @@ export async function inspectHalfvecChunkIndexState(
     column_dims: colDims,
     embedded_chunks_estimate: rowEst,
     table_bytes: tableBytes,
+    row_security_active: rowSecurityActive,
     shared_buffers_bytes: sharedBuffersBytes,
     maintenance_work_mem_bytes: mwmBytes,
     max_parallel_maintenance_workers: maxParallelWorkers,
@@ -792,13 +800,24 @@ export async function checkHalfvecDsmHeadroom(
     };
   }
 
+  // Fail closed when maintenance_work_mem is unreadable (never guess 64 MiB even with --shm-mb).
+  if (mwmBytes === null) {
+    return {
+      ok: false,
+      maintenance_work_mem_bytes: 64 * 1024 * 1024,
+      shm_available_bytes: null,
+      max_parallel_maintenance_workers: workers ?? 2,
+      source: 'unverified',
+      reason: 'dsm_shm_unverified',
+    };
+  }
+
   if (typeof opts.shmAvailableBytes === 'number' && Number.isFinite(opts.shmAvailableBytes)) {
     const shm = Math.max(0, Math.floor(opts.shmAvailableBytes));
-    const effMwm = mwmBytes ?? (64 * 1024 * 1024);
-    const ok = effMwm < shm;
+    const ok = mwmBytes < shm;
     return {
       ok,
-      maintenance_work_mem_bytes: effMwm,
+      maintenance_work_mem_bytes: mwmBytes,
       shm_available_bytes: shm,
       max_parallel_maintenance_workers: workers ?? 2,
       source: 'override',
@@ -806,13 +825,13 @@ export async function checkHalfvecDsmHeadroom(
     };
   }
 
-  // Fail closed when mwm or max_parallel_maintenance_workers could not be read (never default unknown workers to 0).
-  if (mwmBytes === null || workers === null) {
+  // Fail closed when max_parallel_maintenance_workers could not be read (never default unknown workers to 0).
+  if (workers === null) {
     return {
       ok: false,
-      maintenance_work_mem_bytes: mwmBytes ?? (64 * 1024 * 1024),
+      maintenance_work_mem_bytes: mwmBytes,
       shm_available_bytes: null,
-      max_parallel_maintenance_workers: workers ?? 2,
+      max_parallel_maintenance_workers: 2,
       source: 'unverified',
       reason: 'dsm_shm_unverified',
     };
@@ -998,8 +1017,17 @@ export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
          ) AS has_fp32,
          CASE WHEN to_regclass('content_chunks') IS NOT NULL
            THEN EXISTS (SELECT 1 FROM content_chunks LIMIT 1)
-           ELSE false
+           ELSE NULL
          END AS has_rows,
+         CASE WHEN to_regclass('content_chunks') IS NOT NULL
+           THEN pg_catalog.row_security_active(to_regclass('content_chunks'))
+           ELSE NULL
+         END AS row_security_active,
+         CASE WHEN to_regclass('content_chunks') IS NOT NULL
+           THEN pg_relation_size(to_regclass('content_chunks'), 'main')::bigint
+           ELSE NULL
+         END AS heap_bytes,
+         (SELECT GREATEST(c.reltuples, 0)::bigint FROM pg_class c WHERE c.oid = to_regclass('content_chunks')) AS row_est,
          CASE WHEN to_regclass('config') IS NOT NULL
            THEN (SELECT value FROM config WHERE key = '${VECTOR_HALFVEC_STATE_KEY}' LIMIT 1)
            ELSE NULL
@@ -1025,8 +1053,16 @@ export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
       const parsed = typeof r.indexdef === 'string' ? parseHalfvecChunkIndexDef(r.indexdef) : null;
       return !!parsed && parsed.dims === dims && isFullCorpusHalfvecWhere(parsed.whereClause);
     });
+    const rlsMeta = first as { row_security_active?: boolean | null; heap_bytes?: string | number | null; row_est?: string | number | null };
+    const tablePopulated = first.has_rows !== false
+      || rlsMeta.row_security_active !== false
+      || rlsMeta.heap_bytes === null
+      || rlsMeta.heap_bytes === undefined
+      || !Number.isFinite(Number(rlsMeta.heap_bytes))
+      || Number(rlsMeta.heap_bytes) > 0
+      || Number(rlsMeta.row_est ?? 0) > 0;
     const isHalfvecStateOnPopulated = Boolean(
-      first.has_rows === true
+      tablePopulated
       && typeof first.upgrade_state === 'string'
       && (first.upgrade_state === 'ready' || first.upgrade_state.startsWith('retry:')),
     );

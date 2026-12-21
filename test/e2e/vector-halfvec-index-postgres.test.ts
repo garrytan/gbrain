@@ -39,6 +39,7 @@ import {
   buildHalfvecChunkIndex,
   dropHalfvecChunkIndex,
   inspectHalfvecChunkIndexState,
+  stripCanonicalChunkEmbeddingIndexIfHalfvecOnly,
 } from '../../src/core/vector-halfvec-lifecycle.ts';
 import {
   VECTOR_HALFVEC_INDEX_ENV,
@@ -1187,6 +1188,135 @@ function toPgVec(v: Float32Array): string {
       await locker.end({ timeout: 2 }).catch(() => {});
       await setupEng.disconnect().catch(() => {});
       await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbLock} WITH (FORCE)`).catch(() => {});
+    }
+  }, 120_000);
+
+  test('8. Real Postgres FORCE ROW LEVEL SECURITY: v359 treats populated table as populated (never runs unguarded CREATE or drops idx_chunks_embedding)', async () => {
+    const dbRls = `gbrain_test_hv_rls_${randomUUID().slice(0, 8)}`;
+    const roleName = `hv_rls_owner_${randomUUID().slice(0, 8)}`;
+    await admin!.unsafe(`CREATE DATABASE ${dbRls}`);
+    const suUrl = dbUrlFor(dbRls);
+    const suEng = new PostgresEngine();
+    const roleUrlObj = new URL(suUrl);
+    roleUrlObj.username = roleName;
+    roleUrlObj.password = 'rls_test_pw';
+    let roleEng: PostgresEngine | null = null;
+    try {
+      await suEng.connect({ engine: 'postgres', database_url: suUrl, poolSize: 2 });
+      await suEng.initSchema();
+      await suEng.executeRaw(`
+        INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+        VALUES ('rls/p-1', 'default', 'note', 'RLS P1', 'rls test body',
+                '00000000-0000-4000-8000-000000000001'::uuid,
+                '00000000-0000-4000-8000-000000000001'::uuid, 4)
+      `);
+      const qVec = unitVec({ 0: 1, 1: 0.5, 2: 0.25 });
+      await suEng.executeRaw(
+        `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_text_hash, embedding)
+         SELECT id, 0, 'rls test body', 'compiled_truth', $1, md5('rls test body'), $2::text::vector FROM pages WHERE slug = 'rls/p-1'`,
+        [MODEL, toPgVec(qVec)],
+      );
+      expect(await annIndexValidity(suEng, 'idx_chunks_embedding')).toBe(true);
+      expect(await annIndexValidity(suEng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+
+      // Create a non-superuser role that owns content_chunks & config (docs/reference/engines-internals.md:283 topology)
+      await suEng.executeRaw(`CREATE ROLE ${roleName} LOGIN PASSWORD 'rls_test_pw' NOSUPERUSER NOBYPASSRLS`);
+      await suEng.executeRaw(`GRANT USAGE, CREATE ON SCHEMA public TO ${roleName}`);
+      await suEng.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${roleName}`);
+      await suEng.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${roleName}`);
+      await suEng.executeRaw(`ALTER TABLE content_chunks OWNER TO ${roleName}`);
+      await suEng.executeRaw(`ALTER TABLE config OWNER TO ${roleName}`);
+      await suEng.executeRaw(`ALTER TABLE content_chunks ENABLE ROW LEVEL SECURITY`);
+      await suEng.executeRaw(`ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY`);
+      await suEng.executeRaw(
+        `CREATE POLICY hv_scope_gate ON content_chunks FOR ALL USING (EXISTS (SELECT 1 FROM pages p WHERE p.id = content_chunks.page_id AND p.source_id = ANY(string_to_array(coalesce(current_setting('app.scopes', true), ''), ','))))`,
+      );
+
+      roleEng = new PostgresEngine();
+      await roleEng.connect({ engine: 'postgres', database_url: roleUrlObj.toString(), poolSize: 2 });
+
+      // Non-vacuous proof: with app.scopes unset, EXISTS returns false while row_security_active is true
+      const [vis] = await roleEng.executeRaw<{ has_rows: boolean; rls_active: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM content_chunks LIMIT 1) AS has_rows,
+                pg_catalog.row_security_active(to_regclass('content_chunks')) AS rls_active`,
+      );
+      expect(vis?.has_rows).toBe(false);
+      expect(vis?.rls_active).toBe(true);
+
+      // Run v359 migration with explicit opt-in under FORCE RLS: must NOT enter fresh-install branch or drop idx_chunks_embedding
+      await applyHalfvecChunkIndexMigration(roleEng, {
+        env: { [VECTOR_HALFVEC_INDEX_ENV]: '1' },
+        autoThresholdBytes: 1,
+      });
+      expect(await annIndexValidity(suEng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+      expect(await annIndexValidity(suEng, 'idx_chunks_embedding')).toBe(true);
+      expect(await suEng.getConfig(VECTOR_HALFVEC_STATE_KEY)).toBe('pending');
+
+      // Requirement 4: No permission broadening or RLS disablement was introduced
+      const [roleAfter] = await suEng.executeRaw<{ rolsuper: boolean; rolbypassrls: boolean }>(
+        `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1`,
+        [roleName],
+      );
+      expect(roleAfter).toEqual({ rolsuper: false, rolbypassrls: false });
+      const [tblRls] = await suEng.executeRaw<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+        `SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass('public.content_chunks')`,
+      );
+      expect(tblRls).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
+      const [visAfter] = await roleEng.executeRaw<{ cnt: number; rls_active: boolean }>(
+        `SELECT COUNT(*)::int AS cnt, pg_catalog.row_security_active(to_regclass('content_chunks')) AS rls_active FROM content_chunks`,
+      );
+      expect(visAfter).toEqual({ cnt: 0, rls_active: true });
+
+      // Requirement 2 (real PG16): Missing/ambiguous visibility evidence fails closed (never assumes physical emptiness)
+      const ambiguousRoleProxy = {
+        kind: roleEng.kind,
+        getConfig: (k: string) => roleEng!.getConfig(k),
+        withReservedConnection: roleEng.withReservedConnection.bind(roleEng),
+        executeRaw: async <T>(sql: string, params?: unknown[]): Promise<T[]> => {
+          if (sql.includes('AS has_rows') && sql.includes('AS heap_bytes')) {
+            // Simulate missing/ambiguous visibility evidence (NULL from hidden/unresolved relation)
+            return [{ has_rows: null, row_security_active: null, heap_bytes: null } as T];
+          }
+          return roleEng!.executeRaw<T>(sql, params);
+        },
+      };
+      await applyHalfvecChunkIndexMigration(ambiguousRoleProxy as never, {
+        env: { [VECTOR_HALFVEC_INDEX_ENV]: '1' },
+        autoThresholdBytes: 1,
+      });
+      expect(await annIndexValidity(suEng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+      expect(await annIndexValidity(suEng, 'idx_chunks_embedding')).toBe(true);
+
+      // Sibling guard: stripCanonicalChunkEmbeddingIndexIfHalfvecOnly strips idx_chunks_embedding on populated compact-only brain under FORCE RLS
+      await suEng.executeRaw('DROP INDEX CONCURRENTLY IF EXISTS idx_chunks_embedding');
+      await suEng.setConfig(VECTOR_HALFVEC_STATE_KEY, 'ready');
+      const canonicalSql = 'CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops);';
+      const stripped = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly((sql) => roleEng!.executeRaw(sql), canonicalSql);
+      expect(stripped).not.toContain('CREATE INDEX');
+      expect(stripped).toContain('idx_chunks_embedding skipped');
+
+      // Requirement 3 (real PG16): Genuinely empty non-RLS table path still works end-to-end
+      const dbEmpty = `gbrain_test_hv_empty_${randomUUID().slice(0, 8)}`;
+      await admin!.unsafe(`CREATE DATABASE ${dbEmpty}`);
+      const emptyEng = new PostgresEngine();
+      try {
+        await emptyEng.connect({ engine: 'postgres', database_url: dbUrlFor(dbEmpty), poolSize: 2 });
+        await emptyEng.initSchema();
+        expect(await annIndexValidity(emptyEng, 'idx_chunks_embedding')).toBe(true);
+        expect(await annIndexValidity(emptyEng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+        await applyHalfvecChunkIndexMigration(emptyEng, { env: { [VECTOR_HALFVEC_INDEX_ENV]: '1' } });
+        expect(await annIndexValidity(emptyEng, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+        expect(await annIndexValidity(emptyEng, 'idx_chunks_embedding')).toBeNull();
+        expect(await emptyEng.getConfig(VECTOR_HALFVEC_STATE_KEY)).toBe('ready');
+      } finally {
+        await emptyEng.disconnect().catch(() => {});
+        await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbEmpty} WITH (FORCE)`).catch(() => {});
+      }
+    } finally {
+      await roleEng?.disconnect().catch(() => {});
+      await suEng.disconnect().catch(() => {});
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbRls} WITH (FORCE)`).catch(() => {});
+      await admin!.unsafe(`DROP ROLE IF EXISTS ${roleName}`).catch(() => {});
     }
   }, 120_000);
 });

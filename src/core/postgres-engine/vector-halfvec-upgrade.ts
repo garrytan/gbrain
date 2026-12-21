@@ -239,14 +239,45 @@ export async function applyHalfvecChunkIndexMigration(
     return;
   }
 
-  const [probe] = await engine.executeRaw<{ has_rows: boolean }>(
+  const [probe] = await engine.executeRaw<{
+    has_rows?: boolean | null;
+    row_security_active?: boolean | null;
+    heap_bytes?: string | number | null;
+  }>(
     `-- chunk-visibility-ok: empty-table check only; returns boolean existence, never chunk rows
-     SELECT EXISTS (SELECT 1 FROM content_chunks LIMIT 1) AS has_rows`,
+     SELECT CASE WHEN to_regclass('content_chunks') IS NOT NULL
+              THEN EXISTS (SELECT 1 FROM content_chunks LIMIT 1)
+              ELSE NULL
+            END AS has_rows,
+            CASE WHEN to_regclass('content_chunks') IS NOT NULL
+              THEN pg_catalog.row_security_active(to_regclass('content_chunks'))
+              ELSE NULL
+            END AS row_security_active,
+            CASE WHEN to_regclass('content_chunks') IS NOT NULL
+              THEN pg_relation_size(to_regclass('content_chunks'), 'main')::bigint
+              ELSE NULL
+            END AS heap_bytes`,
+  );
+
+  // Fail closed: treat content_chunks as empty ONLY when every visibility, RLS,
+  // and main-heap physical-size signal explicitly proves zero rows with RLS inactive.
+  // Note: pg_relation_size(..., 'main') is 0 on a fresh empty table (whereas
+  // pg_table_size includes the 8 KiB empty TOAST index root page) and >= 8192 once any row is written.
+  const tableVerifiedEmpty = Boolean(
+    probe
+    && probe.has_rows === false
+    && probe.row_security_active === false
+    && status.row_security_active === false
+    && probe.heap_bytes !== null
+    && probe.heap_bytes !== undefined
+    && Number.isFinite(Number(probe.heap_bytes))
+    && Number(probe.heap_bytes) === 0
+    && status.embedded_chunks_estimate === 0,
   );
 
   const eligibility = evaluateHalfvecAutoEligibility(status, setting, { autoThresholdBytes: opts.autoThresholdBytes });
 
-  if (!probe?.has_rows) {
+  if (tableVerifiedEmpty) {
     // Fresh empty Postgres install:
     // - For 2,001..4,000 dims (halfvec is the only ANN index) OR explicit opt-in,
     //   build idx_chunks_embedding_halfvec CONCURRENTLY in < 3 ms.
@@ -287,11 +318,35 @@ export async function applyHalfvecChunkIndexMigration(
       const exec = makeConnBackedEngine(engine, conn);
       if (await annIndexValidity(exec, HALFVEC_CHUNK_INDEX_NAME) === true) {
         // Only drop an empty idx_chunks_embedding on explicit opt-in (dims > 2000 has none).
-        const [stillEmpty] = await exec.executeRaw<{ has_rows: boolean }>(
+        const [stillEmpty] = await exec.executeRaw<{
+          has_rows?: boolean | null;
+          row_security_active?: boolean | null;
+          heap_bytes?: string | number | null;
+        }>(
           `-- chunk-visibility-ok: empty-table guard before dropping empty fp32 index
-           SELECT EXISTS (SELECT 1 FROM content_chunks LIMIT 1) AS has_rows`,
+           SELECT CASE WHEN to_regclass('content_chunks') IS NOT NULL
+                    THEN EXISTS (SELECT 1 FROM content_chunks LIMIT 1)
+                    ELSE NULL
+                  END AS has_rows,
+                  CASE WHEN to_regclass('content_chunks') IS NOT NULL
+                    THEN pg_catalog.row_security_active(to_regclass('content_chunks'))
+                    ELSE NULL
+                  END AS row_security_active,
+                  CASE WHEN to_regclass('content_chunks') IS NOT NULL
+                    THEN pg_relation_size(to_regclass('content_chunks'), 'main')::bigint
+                    ELSE NULL
+                  END AS heap_bytes`,
         );
-        if (!stillEmpty?.has_rows && status.fp32_index?.name === 'idx_chunks_embedding') {
+        const stillVerifiedEmpty = Boolean(
+          stillEmpty
+          && stillEmpty.has_rows === false
+          && stillEmpty.row_security_active === false
+          && stillEmpty.heap_bytes !== null
+          && stillEmpty.heap_bytes !== undefined
+          && Number.isFinite(Number(stillEmpty.heap_bytes))
+          && Number(stillEmpty.heap_bytes) === 0,
+        );
+        if (stillVerifiedEmpty && status.fp32_index?.name === 'idx_chunks_embedding') {
           await runReservedConcurrentDdl(engine, 'DROP INDEX CONCURRENTLY IF EXISTS idx_chunks_embedding', conn);
         }
         await exec.executeRaw(

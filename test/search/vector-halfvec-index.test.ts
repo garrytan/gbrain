@@ -1509,4 +1509,144 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     expect(oldRes.skipped_unsupported).toEqual([HALFVEC_CHUNK_INDEX_NAME]);
     expect(pendingOld).toEqual([]);
   });
+
+  test('FORCE RLS disk cap, unreadable mwm DSM override, graduation seed config, and search modes --reset exclusions', async () => {
+    // 1) inspectHalfvecChunkIndexState computes estFromTable under FORCE RLS (row_security_active=true, reltuples=0, has_rows=false)
+    const rls40GiB = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_extension')) {
+          return [{
+            extversion: '0.8.0',
+            has_halfvec_type: true,
+            col_type: 'vector',
+            col_dims: 3072,
+            row_est: 0,
+            has_rows: false,
+            row_security_active: true,
+            table_bytes: 40 * 1024 ** 3,
+            shared_buffers_bytes: 512 * 1024 ** 2,
+            maintenance_work_mem_bytes: 64 * 1024 ** 2,
+            max_parallel_maintenance_workers: 2,
+            upgrade_state: 'pending',
+          }];
+        }
+        return [];
+      },
+    };
+    const rlsStatus = await inspectHalfvecChunkIndexState(rls40GiB as never);
+    expect(rlsStatus.estimated_halfvec_bytes).toBeGreaterThan(16 * 1024 ** 3);
+    const rlsDisk = await checkHalfvecDiskHeadroom(rls40GiB as never, rlsStatus, {
+      availableDiskBytes: 200 * 1024 ** 3,
+      maxAutoIndexBytes: 16 * 1024 ** 3,
+    });
+    expect(rlsDisk.ok).toBe(false);
+    expect(rlsDisk.source).toBe('size_cap');
+    expect(rlsDisk.reason).toBe('exceeds_auto_size_cap');
+
+    // 2) checkHalfvecDsmHeadroom fails closed when mwmBytes is unreadable even with shmAvailableBytes (--shm-mb)
+    const unreadableMwmPg = {
+      kind: 'postgres' as const,
+      executeRaw: async () => { throw new Error('permission denied for setting'); },
+    };
+    const dsmNullMwm = await checkHalfvecDsmHeadroom(
+      unreadableMwmPg as never,
+      { embedded_chunks_estimate: 50_000, maintenance_work_mem_bytes: null, max_parallel_maintenance_workers: 2 },
+      { shmAvailableBytes: 128 * 1024 * 1024 },
+    );
+    expect(dsmNullMwm.ok).toBe(false);
+    expect(dsmNullMwm.reason).toBe('dsm_shm_unverified');
+
+    // 3) GRADUATION_INVENTORY config rowFilter & SEED_CONFIG_KEYS exclude search.vector_halfvec_state
+    const { GRADUATION_INVENTORY } = await import('../../src/core/persistence/graduation-inventory.ts');
+    const configEntry = GRADUATION_INVENTORY.entries.find(e => e.relation === 'config');
+    expect(configEntry?.rowFilter).toContain(VECTOR_HALFVEC_STATE_KEY);
+
+    // 4) checkSearchMode and search modes --reset ignore search.vector_halfvec_index and search.vector_halfvec_state
+    const { checkSearchMode } = await import('../../src/commands/doctor/checks/search-eval.ts');
+    const { runSearch } = await import('../../src/commands/search.ts');
+    const cfg = new Map<string, string>([
+      ['search.mode', 'balanced'],
+      [VECTOR_HALFVEC_INDEX_KEY, 'false'],
+      [VECTOR_HALFVEC_STATE_KEY, 'opted_out'],
+      ['search.rrf_k', '42'],
+    ]);
+    const modeEngine = {
+      kind: 'pglite' as const,
+      getConfig: async (k: string) => cfg.get(k) ?? null,
+      listConfigKeys: async (prefix: string) => [...cfg.keys()].filter(k => k.startsWith(prefix)),
+      unsetConfig: async (k: string) => (cfg.delete(k) ? 1 : 0),
+    };
+    const docBefore = await checkSearchMode(modeEngine as never);
+    expect(docBefore.message).toContain('search.rrf_k');
+    expect(docBefore.message).not.toContain(VECTOR_HALFVEC_INDEX_KEY);
+    expect(docBefore.message).not.toContain(VECTOR_HALFVEC_STATE_KEY);
+
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      await runSearch(modeEngine as never, ['modes', '--reset']);
+    } finally {
+      console.log = origLog;
+    }
+    expect(cfg.has('search.rrf_k')).toBe(false);
+    expect(cfg.get(VECTOR_HALFVEC_INDEX_KEY)).toBe('false');
+    expect(cfg.get(VECTOR_HALFVEC_STATE_KEY)).toBe('opted_out');
+
+    const docAfter = await checkSearchMode(modeEngine as never);
+    expect(docAfter.message).toContain('no per-key overrides');
+
+    // 5) Missing or ambiguous visibility evidence fails closed in applyHalfvecChunkIndexMigration (zero CREATE/DROP DDL)
+    for (const badProbe of [
+      [],
+      [{ has_rows: false, row_security_active: null, heap_bytes: 0 }],
+      [{ has_rows: false, row_security_active: false, heap_bytes: null }],
+      [{ has_rows: null, row_security_active: false, heap_bytes: 0 }],
+    ]) {
+      const ddlIssued: string[] = [];
+      const ambiguousEng = {
+        kind: 'postgres' as const,
+        getConfig: async () => null,
+        executeRaw: async (sql: string) => {
+          if (sql.includes('CREATE INDEX') || sql.includes('DROP INDEX')) { ddlIssued.push(sql); return []; }
+          if (sql.includes('pg_extension')) {
+            return [{
+              extversion: '0.8.7', has_halfvec_type: true, col_type: 'vector', col_dims: 3072,
+              row_est: 0, has_rows: false, row_security_active: false, table_bytes: 0,
+              shared_buffers_bytes: 128 * 1024 * 1024, maintenance_work_mem_bytes: 64 * 1024 * 1024,
+              max_parallel_maintenance_workers: 0, upgrade_state: null,
+            }];
+          }
+          if (sql.includes('AS has_rows')) return badProbe;
+          return [];
+        },
+        withReservedConnection: async () => { ddlIssued.push('reserved_ddl'); },
+      };
+      await applyHalfvecChunkIndexMigration(ambiguousEng as never, { env: { [VECTOR_HALFVEC_INDEX_ENV]: '1' } });
+      expect(ddlIssued).toEqual([]);
+    }
+
+    // Ambiguous status.row_security_active (null) also fails closed even when probe reports false/0
+    const statusAmbDdl: string[] = [];
+    const statusAmbEng = {
+      kind: 'postgres' as const,
+      getConfig: async () => null,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('CREATE INDEX') || sql.includes('DROP INDEX')) { statusAmbDdl.push(sql); return []; }
+        if (sql.includes('pg_extension')) {
+          return [{
+            extversion: '0.8.7', has_halfvec_type: true, col_type: 'vector', col_dims: 3072,
+            row_est: 0, has_rows: false, row_security_active: null, table_bytes: 0,
+            shared_buffers_bytes: 128 * 1024 * 1024, maintenance_work_mem_bytes: 64 * 1024 * 1024,
+            max_parallel_maintenance_workers: 0, upgrade_state: null,
+          }];
+        }
+        if (sql.includes('AS has_rows')) return [{ has_rows: false, row_security_active: false, heap_bytes: 0 }];
+        return [];
+      },
+      withReservedConnection: async () => { statusAmbDdl.push('reserved_ddl'); },
+    };
+    await applyHalfvecChunkIndexMigration(statusAmbEng as never, { env: { [VECTOR_HALFVEC_INDEX_ENV]: '1' } });
+    expect(statusAmbDdl).toEqual([]);
+  });
 });
