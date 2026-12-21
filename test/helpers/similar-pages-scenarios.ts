@@ -5,8 +5,12 @@
 import { expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { addMember } from '../../src/core/access/members.ts';
+import { setMemberLabelledOnly } from '../../src/core/access/labelled-only.ts';
 import { initializeLocalPersistence, submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
+import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { managedBrain } from './managed-brain.ts';
+import { withEnv } from './with-env.ts';
 
 const put = async (ctx: OperationContext, slug: string, title: string, extra = '', expectedRevision?: string, type = 'note', body?: string) => {
   const written = await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: randomUUID(),
@@ -96,9 +100,13 @@ export async function similarPagesSuppressRecurringSimilarTitle(databaseUrl?: st
     const upperReport = await put(ctx, 'reports/2026-12-21-daily-ops', 'Daily Ops Report 2026-12-21', '', undefined, 'Report');
     expect(upperReport.similar_pages).toBeUndefined();
 
-    // Mixed-type candidate guard: an untyped/note create in reports/ does not get similar_title noise from existing type: report pages
+    // Mixed-type candidate guard: plain note creates in reports/ do not get similar_title noise from existing type: report, report_type, or legacy_type pages
     const untypedNoteInReports = await put(ctx, 'reports/2026-12-22-daily-ops', 'Daily Ops Report 2026-12-22', '', undefined, 'note');
     expect(untypedNoteInReports.similar_pages).toBeUndefined();
+    const plainNoteMatchingReportType = await put(ctx, 'reports/2026-12-22-brief', 'Morning Briefing -- 2026-12-22', '', undefined, 'note');
+    expect(plainNoteMatchingReportType.similar_pages).toBeUndefined();
+    const plainNoteMatchingLegacyType = await put(ctx, 'reports/2026-12-22-legacy', 'Legacy Ops Summary -- 2026-12-22', '', undefined, 'note');
+    expect(plainNoteMatchingLegacyType.similar_pages).toBeUndefined();
 
     // Direct findSimilarPages omits similar_title from checks_ran for recurring types
     const { findSimilarPages } = await import('../../src/core/similar-pages.ts');
@@ -177,9 +185,7 @@ export async function similarPagesPreserveStrongAndDurable(databaseUrl?: string)
       expect(dup.similar_pages?.checks_ran).toEqual(['exact_title', 'alias', 'same_name_other_directory', 'similar_title']);
     }
 
-    // 5. Global TITLE_SIMILARITY_FLOOR (0.55) is NOT raised: constant stays 0.55 and a ~0.60 similarity durable entity pair still fires
-    const { TITLE_SIMILARITY_FLOOR } = await import('../../src/core/similar-pages.ts');
-    expect(TITLE_SIMILARITY_FLOOR).toBe(0.55);
+    // 5. Global 0.55 similarity floor is preserved behaviorally: ~0.60 durable entity pair fires, while a < 0.55 pair does not
     await put(ctx, 'companies/acme-analytics-platform', 'Acme Analytics Platform', '', undefined, 'company');
     const midSim = await put(ctx, 'companies/acme-analytics', 'Acme Analytics', '', undefined, 'company');
     expect(midSim.similar_pages?.candidates).toContainEqual({
@@ -187,6 +193,8 @@ export async function similarPagesPreserveStrongAndDurable(databaseUrl?: string)
       source_id: 'default',
       evidence: 'similar_title',
     });
+    const belowFloor = await put(ctx, 'companies/acme-cloud-billing', 'Acme Cloud Billing Suite', '', undefined, 'company');
+    expect(belowFloor.similar_pages).toBeUndefined();
   }, { databaseUrl });
 }
 
@@ -269,6 +277,41 @@ export async function similarPagesVisibilityAndFailClosed(databaseUrl?: string) 
     const relaxedRestr = await put(remoteCtx, 'people/restricted-canary-relaxed', 'Restricted Canary Profile', '', undefined, 'person');
     expect(relaxedRestr.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/restricted-canary');
     expect(JSON.stringify(relaxedRestr.similar_pages ?? {})).not.toContain('SECRET_BODY_CANARY_RESTRICTED');
+
+    // Non-relaxable remote audience (guest / hidePrivate=true) + direct findSimilarPages stay fail-closed even when GBRAIN_REMOTE_PRIVATE_PAGES=1
+    await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
+      __resetPrivateVisibilityCacheForTests();
+      const directUnderEnv = await findSimilarPages(engine, {
+        sourceId: 'default',
+        slug: 'people/private-canary-env-direct',
+        title: 'Private Canary Profile',
+        excludePrivate: true,
+      });
+      expect(directUnderEnv!.candidates.map(c => c.slug)).not.toContain('people/private-canary');
+
+      const guestWrite = await withCallerAccess(
+        { identity: [], audienceIdentities: [[]], satisfiedRuleIds: [], folderCoverage: [], owner: false, restricted: true, hidePrivate: true, labelledOnly: false, audience: ['guest'] },
+        () => put(remoteCtx, 'people/private-canary-guest', 'Private Canary Profile', '', undefined, 'person'),
+      );
+      expect(guestWrite.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/private-canary');
+      expect(JSON.stringify(guestWrite.similar_pages ?? {})).not.toContain('SECRET_BODY_CANARY_PRIVATE');
+    });
+    __resetPrivateVisibilityCacheForTests();
+    await engine.setConfig('search.remote_private_pages', 'false');
+
+    // labelled_only remote writer creating a page labelled for itself never sees unlabelled shared pages
+    await addMember(engine, 'bot-example', { remote: false });
+    await setMemberLabelledOnly(engine, 'bot-example', true, { remote: false });
+    await put(ctx, 'people/bot-own-canary', 'Bot Own Canary', 'readable_by: [member:bot-example]\n', undefined, 'person');
+    const botCtx: OperationContext = { ...remoteCtx, stdioMember: 'bot-example' };
+    const botSharedProbe = await put(botCtx, 'people/public-canary-bot', 'Public Canary Profile', 'readable_by: [member:bot-example]\n', undefined, 'person');
+    expect(botSharedProbe.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/public-canary');
+    const botOwnProbe = await put(botCtx, 'people/bot-own-canary-2', 'Bot Own Canary', 'readable_by: [member:bot-example]\n', undefined, 'person');
+    expect(botOwnProbe.similar_pages?.candidates).toContainEqual({
+      slug: 'people/bot-own-canary',
+      source_id: 'default',
+      evidence: 'exact_title',
+    });
   }, {
     databaseUrl,
     setup: async ({ engine }) => {

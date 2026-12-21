@@ -19,6 +19,7 @@ import type { WriteRequest } from './model.ts';
 import type { TimelineRowsRemoved } from './canonical-projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { prepareFactsBackstop } from './effect-facts.ts';
+import { excludesPrivateWrites, writerReadPolicy } from './page-visibility.ts';
 import { parseLineGrammar } from '../line-grammar.ts';
 import { lineGrammarReport } from '../line-grammar-report.ts';
 import { isAutoLinkEnabled, isGlobalBasenameEnabled, normalizeBasename } from '../link-extraction.ts';
@@ -1380,8 +1381,9 @@ async function similarPagesAdvisory(engine: BrainEngine, row: WriteRequest, page
   // correlated visibility subplans cross the JIT cost threshold on larger brains and compile on every call).
   if (!/^(true|1|yes|on)$/i.test((await engine.getConfig('put_page.similar_pages').catch(() => null))?.trim() ?? '')) return undefined;
   const remote = row.authority.remote !== false;
-  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', pageType: page.type, frontmatter: page.frontmatter,
-    excludePrivate: row.authority.excludePrivate ?? remote, enforceMemberAccess: remote };
+  const excludePrivate = remote ? ((row.authority.excludePrivate ?? true) || await excludesPrivateWrites(engine, true)) : false;
+  const writerPolicy = remote ? await writerReadPolicy(engine, row.authority) : undefined;
+  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', pageType: page.type, frontmatter: page.frontmatter, excludePrivate, writerPolicy };
   const found = engine.kind === 'postgres'
     ? await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL jit = off'); return findSimilarPages(tx, input); })
     : await findSimilarPages(engine, input);

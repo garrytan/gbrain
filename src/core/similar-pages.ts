@@ -18,8 +18,9 @@
  * time.
  */
 import type { BrainEngine } from './engine.ts';
+import { renderWriterReadPolicy, type WriterReadPolicy } from './engine-sql/remote-links.ts';
 import { normalizeAlias } from './search/alias-normalize.ts';
-import { callerAccessAllowedSql, privatePagesFilterForCaller } from './search/private-visibility.ts';
+import { callerAccessRecord, privatePagesFilterForCaller, privatePagesFilterFragment } from './search/private-visibility.ts';
 
 export type SimilarPageEvidence = 'exact_title' | 'alias' | 'same_name_other_directory' | 'similar_title';
 
@@ -27,7 +28,7 @@ export interface SimilarPageCandidate { slug: string; source_id: string; evidenc
 
 const STRUCTURAL_CHECKS = ['exact_title', 'alias', 'same_name_other_directory'] as const;
 const CHECKS = [...STRUCTURAL_CHECKS, 'similar_title'] as const;
-export const TITLE_SIMILARITY_FLOOR = 0.55;
+const TITLE_SIMILARITY_FLOOR = 0.55;
 const MAX_CANDIDATES = 3;
 
 /**
@@ -76,19 +77,22 @@ export function isRecurringSimilarTitlePage(page: { type?: string | null; frontm
 
 /**
  * Existing pages in `sourceId` that a newly created `slug` probably
- * duplicates. `excludePrivate` (fail-closed when omitted) keeps private and
- * restricted pages out for callers that may not read them; `enforceMemberAccess`
- * keeps `readable_by`/folder/owner-only restrictions active even when an
- * operator relaxed `search.remote_private_pages`. Returns null when `slug`
- * already existed (not a create) or when `put_page.similar_pages` is not
- * turned on (default off).
+ * duplicates. When `writerPolicy` is provided (remote persistence writes,
+ * re-resolved live from stored `WriteAuthority`), `renderWriterReadPolicy`
+ * enforces member access, folder rules, owner-only sources, `labelled_only`
+ * isolation, and (when `excludePrivate` is true) privacy rules regardless of
+ * async-local caller context. Without `writerPolicy`, `excludePrivate`
+ * (fail-closed when omitted) uses the active caller record when present and
+ * falls back to `privatePagesFilterFragment` outside one. Returns null when
+ * `slug` already existed (not a create) or when `put_page.similar_pages` is
+ * not turned on (default off).
  */
 export async function findSimilarPages(engine: Pick<BrainEngine, 'executeRaw'>, input: {
   sourceId: string;
   slug: string;
   title: string;
   excludePrivate?: boolean;
-  enforceMemberAccess?: boolean;
+  writerPolicy?: WriterReadPolicy;
   pageType?: string | null;
   frontmatter?: Record<string, unknown> | null;
 }): Promise<{ candidates: SimilarPageCandidate[]; checks_ran: readonly string[] } | null> {
@@ -96,10 +100,10 @@ export async function findSimilarPages(engine: Pick<BrainEngine, 'executeRaw'>, 
   const basename = input.slug.slice(input.slug.lastIndexOf('/') + 1);
   const dir = input.slug.includes('/') ? input.slug.slice(0, input.slug.indexOf('/')) : '';
   const excludePrivate = input.excludePrivate !== false;
-  const privacy = excludePrivate
-    ? ` AND ${privatePagesFilterForCaller('p')}`
-    : input.enforceMemberAccess === true
-      ? ` AND ${callerAccessAllowedSql('p')}`
+  const privacy = input.writerPolicy
+    ? ` AND ${renderWriterReadPolicy(input.writerPolicy, 'p', excludePrivate)}`
+    : excludePrivate
+      ? ` AND ${callerAccessRecord() !== null ? privatePagesFilterForCaller('p') : privatePagesFilterFragment('p')}`
       : '';
   const suppressSimilarTitle = isRecurringSimilarTitlePage({ type: input.pageType, frontmatter: input.frontmatter });
   const checksRan = suppressSimilarTitle ? STRUCTURAL_CHECKS : CHECKS;
