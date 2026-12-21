@@ -456,7 +456,7 @@ async function readStoredMarker(exec: Pick<BrainEngine, 'executeRaw'>, level: Sh
 async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, confirmedRenameOrigins: ReadonlySet<string> = new Set()): Promise<void> {
   const arriving = new Map<string, number>();
   for (const entry of await filterYielding(level.paths, entry => {
-    if (entry.result.action !== 'import' || !entry.state.level) return false;
+    if (entry.result.action !== 'import' || !entry.state.level || state.promotedTombstones.has(entry.path)) return false;
     if (!entry.state.page) return true;
     if (entry.state.page.live) return false;
     const { sourcePath } = passEntryPaths(level, entry.path);

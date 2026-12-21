@@ -1129,6 +1129,35 @@ for (const backend of testBackends()) {
       expect((await pageRow(engine, 'notes/mover-sync-safe'))?.compiled_truth).toContain('Edited on move.');
       expect((await pageRow(engine, 'notes/sync-secret'))?.id).toBe(syncSecretTomb.id);
       expect((await pageRow(engine, 'notes/sync-secret'))?.deleted_at).not.toBeNull();
+
+      // 6. Shared-blob delete-valve check: with two byte-identical live files, renaming one onto a tombstone
+      // and deleting the other under sync.max_deletes='0' MUST NOT let the second delete consume the confirmed rename's allowance!
+      const sharedBody = note('Shared Blob', 'Identical body shared by mover and victim.');
+      writeFileSync(join(root, 'notes/dup-tomb.md'), note('Dup Tomb', 'Tombstone to be replaced by dup-mover.'));
+      writeFileSync(join(root, 'notes/dup-mover.md'), sharedBody);
+      writeFileSync(join(root, 'notes/dup-victim.md'), sharedBody);
+      await commitAll(root, 'seed shared-blob delete-valve fixture');
+      await performManagedSync(engine, SYNC_OPTS);
+      const dupMover = (await pageRow(engine, 'notes/dup-mover'))!;
+      const dupVictim = (await pageRow(engine, 'notes/dup-victim'))!;
+      await gitAsync(root, 'rm', '-q', 'notes/dup-tomb.md');
+      await commitAll(root, 'delete dup-tomb');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      await gitAsync(root, 'mv', 'notes/dup-mover.md', 'notes/dup-tomb.md');
+      await gitAsync(root, 'rm', '-q', 'notes/dup-victim.md');
+      await commitAll(root, 'rename dup-mover onto dup-tomb and rm byte-identical dup-victim');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const dupRes = await performManagedSync(engine, SYNC_OPTS);
+        expect(dupRes).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+        expect(dupRes.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/dup-tomb'))?.id).toBe(dupMover.id);
+        expect((await pageRow(engine, 'notes/dup-victim'))?.id).toBe(dupVictim.id);
+        expect((await pageRow(engine, 'notes/dup-victim'))?.deleted_at).toBeNull();
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('in-flight protection: queued restore_page on deleted_same tombstone defers live origin delete and renameFrom open work reports writer_pending', () => managedBrain(async ({ engine, ctx, root }) => {
