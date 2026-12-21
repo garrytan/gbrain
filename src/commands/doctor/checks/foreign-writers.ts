@@ -145,7 +145,10 @@ async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipp
   const skipped: string[] = [];
   if (roots.size > MAX_ROOTS) skipped.push(`${roots.size - MAX_ROOTS} source root(s) past the ${MAX_ROOTS}-root scan cap were not scanned`);
   for (const [root, ids] of [...roots].slice(0, MAX_ROOTS)) {
-    if (!existsSync(root)) continue;
+    if (!existsSync(root)) {
+      skipped.push(`${root} is missing or inaccessible`);
+      continue;
+    }
     const probe = gitRun(root, ['rev-parse', '--show-toplevel', '--absolute-git-dir']);
     const out = probe.out?.split('\n');
     if (!out?.[0] || !out[1]) {
