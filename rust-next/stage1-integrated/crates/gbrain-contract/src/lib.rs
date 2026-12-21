@@ -1186,11 +1186,10 @@ impl WalTailMask {
     ) -> Option<(u32, bool, Option<&str>)> {
         let slot_ov = self.policy_overrides.get(&dense_slot);
         let effective_acl_ref = slot_ov.map_or(checkpoint_acl_ref, |ov| ov.acl_ref);
-        let acl_ov = if effective_acl_ref != 0 {
-            self.acl_policy_overrides.get(&effective_acl_ref)
-        } else {
-            None
-        };
+        let acl_ov = self
+            .acl_policy_overrides
+            .get(&effective_acl_ref)
+            .filter(|a| effective_acl_ref != 0 || !a.is_public_world);
         match (slot_ov, acl_ov) {
             (Some(s), Some(a)) => {
                 let effective_public = if a.lsn >= s.lsn {
@@ -1793,5 +1792,29 @@ mod tests {
             mask.resolve_policy_override(99, 42),
             Some((42, false, Some(r#"{"scope":"private"}"#)))
         );
+
+        // acl_ref == 0 honors restrictive policy-wide demotions (is_public_world == false)
+        // and never applies policy-wide promotion (is_public_world == true).
+        mask.acl_policy_overrides.insert(
+            0,
+            WalAclPolicyOverride {
+                policy_json: r#"{"scope":"private-default"}"#.into(),
+                is_public_world: false,
+                lsn: Lsn(13),
+            },
+        );
+        assert_eq!(
+            mask.resolve_policy_override(55, 0),
+            Some((0, false, Some(r#"{"scope":"private-default"}"#)))
+        );
+        mask.acl_policy_overrides.insert(
+            0,
+            WalAclPolicyOverride {
+                policy_json: r#"{"scope":"public-default"}"#.into(),
+                is_public_world: true,
+                lsn: Lsn(14),
+            },
+        );
+        assert_eq!(mask.resolve_policy_override(55, 0), None);
     }
 }

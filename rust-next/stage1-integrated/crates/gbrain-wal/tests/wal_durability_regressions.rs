@@ -1829,3 +1829,288 @@ fn group_commit_leader_handoff_prevents_starvation_under_sustained_load() {
     let (_, rec) = WalEngine::open_or_create(sim, cfg, [0xE7; 16]).unwrap();
     assert!(rec.durable_lsn >= Lsn(1));
 }
+
+#[test]
+fn acl_policy_clamp_persists_across_partial_checkpoint_reclamation_and_reopen() {
+    let sim = Arc::new(SimDiskFs::new());
+    // Small segment_bytes + tight retention cap forces segment 1 (containing UpdatePolicy) to be
+    // reclaimed when mark_checkpointed(r_policy.lsn) runs while segment 2 still holds PutPage!
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 2048,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xE8; 16]).unwrap();
+
+    // LSN 1 in seg 1: restrict acl_ref = 42 to private (empty affected_slots).
+    let r_policy = wal
+        .commit_op(WalOp::UpdatePolicy {
+            acl_ref: 42,
+            policy_json: r#"{"scope":"private-42"}"#.into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 0,
+        })
+        .unwrap();
+    // Pad segment 1 so the stale PutPage rolls over onto segment 2.
+    let r_pad = wal.commit_op(sample_put(1, None, 1500)).unwrap();
+    let mut stale_put = sample_put(11, Some("stale-put-42"), 1500);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut stale_put
+    {
+        *acl_ref = 42;
+        *is_public_world = true;
+    }
+    let r_put = wal.commit_op(stale_put).unwrap();
+    assert!(r_put.lsn > r_pad.lsn && r_pad.lsn > r_policy.lsn);
+
+    // Before checkpoint: stale PutPage is clamped to non-public.
+    let (_, _, _, _, mask_before, _) = wal.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_before.resolve_policy_override(11, 0).map(|(a, p, _)| (a, p)),
+        Some((42, false))
+    );
+
+    // Partial checkpoint covering seg 1 (UpdatePolicy + pad) while stale PutPage stays in tail_ops
+    // on seg 2; retention cap reclaims seg 1 from disk!
+    let reclaimed = wal.mark_checkpointed(r_pad.lsn, 1).unwrap();
+    assert!(
+        !reclaimed.is_empty(),
+        "segment 1 holding UpdatePolicy must be reclaimed to prove cross-reclamation persistence"
+    );
+
+    // In-memory after partial checkpoint: slot 11 MUST remain non-public!
+    let (_, _, _, _, mask_after_cp, _) = wal.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_after_cp.resolve_policy_override(11, 0).map(|(a, p, _)| (a, p)),
+        Some((42, false)),
+        "mark_checkpointed must not flip stale PutPage back to public after UpdatePolicy is pruned"
+    );
+
+    // Reopen AFTER segment 1 was unlinked from disk: slot 11 MUST STILL be clamped non-public!
+    drop(wal);
+    let (wal2, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xE8; 16]).unwrap();
+    let (_, _, _, _, mask_reopen, _) = wal2.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_reopen.resolve_policy_override(11, 0).map(|(a, p, _)| (a, p)),
+        Some((42, false)),
+        "reopen after UpdatePolicy segment reclamation must still clamp surviving stale PutPage"
+    );
+
+    // A subsequent stale PutPage committed AFTER reopen must also remain clamped non-public,
+    // until an explicit UpdatePolicy(42, is_public_world=true) reopens acl_ref=42.
+    let mut stale_put_after_reopen = sample_put(12, Some("stale-put-42-after-reopen"), 64);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut stale_put_after_reopen
+    {
+        *acl_ref = 42;
+        *is_public_world = true;
+    }
+    wal2.commit_op(stale_put_after_reopen).unwrap();
+    let (_, _, _, _, mask_post, _) = wal2.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_post.resolve_policy_override(12, 0).map(|(a, p, _)| (a, p)),
+        Some((42, false))
+    );
+
+    wal2.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 42,
+        policy_json: r#"{"scope":"public-42"}"#.into(),
+        is_public_world: true,
+        affected_slots: vec![],
+        new_policy_epoch: 0,
+    })
+    .unwrap();
+    let (_, _, _, _, mask_reopened_pub, _) = wal2.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_reopened_pub.resolve_policy_override(11, 0).map(|(a, p, _)| (a, p)),
+        Some((42, true))
+    );
+    assert_eq!(
+        mask_reopened_pub.resolve_policy_override(12, 0).map(|(a, p, _)| (a, p)),
+        Some((42, true))
+    );
+}
+
+#[test]
+fn missing_uncheckpointed_prefix_regressive_checkpoint_and_missing_wal_fail_closed() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 64 * 1024 * 1024,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xE9; 16]).unwrap();
+
+    // Commit uncheckpointed ops across two segments with NO request_ids (no idempotency_receipts.json).
+    let r1 = wal.commit_op(sample_put(1, None, 1500)).unwrap();
+    let r2 = wal.commit_op(sample_put(2, None, 1500)).unwrap();
+    assert!(r2.lsn > r1.lsn);
+    let seg_count = sim
+        .list_dir(Path::new("wal"))
+        .unwrap()
+        .iter()
+        .filter(|n| n.starts_with("wal-") && n.ends_with(".log"))
+        .count();
+    assert!(seg_count >= 2, "expected at least 2 segments, got {seg_count}");
+
+    // 1. Regressive mark_checkpointed (< current checkpoint_lsn) must be rejected fail-closed.
+    wal.mark_checkpointed(r2.lsn, 1).unwrap();
+    assert!(
+        matches!(wal.mark_checkpointed(r1.lsn, 2), Err(WalError::InvalidOp(_))),
+        "mark_checkpointed must reject regressive applied_lsn < checkpoint_lsn"
+    );
+    // Equal applied_lsn retry remains permitted.
+    wal.mark_checkpointed(r2.lsn, 2).unwrap();
+    drop(wal);
+
+    // 2. Missing uncheckpointed prefix segment (segment 1 gone while segment 2 survives with checkpoint_lsn=0)
+    //    must fail closed with LsnDiscontinuity instead of silently dropping segment 1's ops.
+    let sim_prefix = Arc::new(SimDiskFs::new());
+    let (wal_p, _) = WalEngine::open_or_create(sim_prefix.clone(), cfg.clone(), [0xEA; 16]).unwrap();
+    wal_p.commit_op(sample_put(1, None, 1500)).unwrap();
+    wal_p.commit_op(sample_put(2, None, 1500)).unwrap();
+    let seg_count_p = sim_prefix
+        .list_dir(Path::new("wal"))
+        .unwrap()
+        .iter()
+        .filter(|n| n.starts_with("wal-") && n.ends_with(".log"))
+        .count();
+    assert!(seg_count_p >= 2, "expected at least 2 segments, got {seg_count_p}");
+    drop(wal_p);
+    sim_prefix
+        .remove_file(Path::new("wal/wal-00000000000000000001.log"))
+        .unwrap();
+    sim_prefix.sync_dir(Path::new("wal")).unwrap();
+    let err_prefix = WalEngine::open_or_create(sim_prefix, cfg.clone(), [0xEA; 16])
+        .err()
+        .expect("missing uncheckpointed prefix segment must fail closed");
+    assert!(
+        matches!(err_prefix, WalError::Contract(ContractError::LsnDiscontinuity { .. })),
+        "expected LsnDiscontinuity on missing uncheckpointed prefix, got {err_prefix:?}"
+    );
+
+    // 3. Existing format.meta with zero WAL segments (even with zero receipts) must fail closed.
+    let sim_empty = Arc::new(SimDiskFs::new());
+    let (wal_e, _) = WalEngine::open_or_create(sim_empty.clone(), cfg.clone(), [0xEB; 16]).unwrap();
+    wal_e.commit_op(sample_put(1, None, 64)).unwrap();
+    drop(wal_e);
+    for name in sim_empty.list_dir(Path::new("wal")).unwrap() {
+        sim_empty.remove_file(&Path::new("wal").join(name)).unwrap();
+    }
+    sim_empty.sync_dir(Path::new("wal")).unwrap();
+    let err_empty = WalEngine::open_or_create(sim_empty, cfg, [0xEB; 16])
+        .err()
+        .expect("existing format.meta with zero WAL segments must fail closed");
+    assert!(
+        matches!(err_empty, WalError::Contract(ContractError::CorruptHeader(_))),
+        "expected CorruptHeader on existing format.meta with zero WAL segments, got {err_empty:?}"
+    );
+}
+
+#[test]
+fn acl_ref_zero_demotions_propagate_without_promoting_private_default_slots() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 2048,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xEC; 16]).unwrap();
+
+    // Private default-ACL page (acl_ref=0, is_public_world=false) on slot 8.
+    let mut priv_put = sample_put(8, None, 64);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut priv_put
+    {
+        *acl_ref = 0;
+        *is_public_world = false;
+    }
+    wal.commit_op(priv_put).unwrap();
+
+    // UpdatePolicy(acl_ref=0, is_public_world=true, affected_slots=[9]) must promote ONLY slot 9
+    // and NEVER flip private slot 8 public!
+    wal.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 0,
+        policy_json: r#"{"scope":"promote-slot-9"}"#.into(),
+        is_public_world: true,
+        affected_slots: vec![9],
+        new_policy_epoch: 0,
+    })
+    .unwrap();
+    let (_, _, _, _, mask_prom, _) = wal.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_prom.resolve_policy_override(8, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false)),
+        "acl_ref=0 promotion must never flip private acl_ref=0 pages public"
+    );
+    assert_eq!(
+        mask_prom.resolve_policy_override(9, 0).map(|(a, p, _)| (a, p)),
+        Some((0, true))
+    );
+    assert_eq!(mask_prom.resolve_policy_override(99, 0), None);
+
+    // Restrictive UpdatePolicy(acl_ref=0, is_public_world=false, affected_slots=[]) MUST
+    // restrict checkpointed slot 99, existing tail slot 9, AND a subsequent stale PutPage on slot 10,
+    // even across partial checkpoint + segment reclamation + reopen!
+    let r_demote = wal
+        .commit_op(WalOp::UpdatePolicy {
+            acl_ref: 0,
+            policy_json: r#"{"scope":"restrict-all-0"}"#.into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 0,
+        })
+        .unwrap();
+    let r_pad = wal.commit_op(sample_put(20, None, 1500)).unwrap();
+    let mut stale_put_0 = sample_put(10, None, 1500);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut stale_put_0
+    {
+        *acl_ref = 0;
+        *is_public_world = true;
+    }
+    wal.commit_op(stale_put_0).unwrap();
+
+    let (_, _, _, _, mask_dem, _) = wal.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_dem.resolve_policy_override(99, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+    assert_eq!(
+        mask_dem.resolve_policy_override(9, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+    assert_eq!(
+        mask_dem.resolve_policy_override(10, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+
+    assert!(r_pad.lsn > r_demote.lsn);
+    let reclaimed = wal.mark_checkpointed(r_pad.lsn, 1).unwrap();
+    assert!(!reclaimed.is_empty());
+    drop(wal);
+
+    let (wal2, _) = WalEngine::open_or_create(sim, cfg, [0xEC; 16]).unwrap();
+    let (_, _, _, _, mask_reopen, _) = wal2.snapshot_with_tail_ops();
+    assert_eq!(
+        mask_reopen.resolve_policy_override(10, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false)),
+        "acl_ref=0 demotion clamp must persist across reclamation and reopen"
+    );
+}
