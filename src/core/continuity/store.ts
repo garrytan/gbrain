@@ -61,6 +61,7 @@ import {
   assertOwnerCaller,
   assertValidId,
   computeEffectSlot,
+  computeLegacyJsonEffectSlot,
   computePayloadSha256,
   type ActionIntent,
   type ActionIntentState,
@@ -638,6 +639,7 @@ export async function proposeAction(
     throw new ContinuityError('INVALID_REQUEST', 'payload must be a JSON object.', { taskId });
   }
   const slot = computeEffectSlot(input.channel, input.audience, input.intent_kind);
+  const legacyEffectSlot = computeLegacyJsonEffectSlot(slot.channel, slot.canonicalAudience, slot.intentKind);
   const payloadSha = computePayloadSha256(input.payload);
   const nowIso = (opts.now ?? (() => new Date()))().toISOString();
 
@@ -673,7 +675,8 @@ export async function proposeAction(
           { taskId },
         );
       }
-      if (existing.state === 'proposed' && existing.payload_sha256 === payloadSha && existing.effect_slot === slot.effectSlot) {
+      const slotMatches = existing.effect_slot === slot.effectSlot || existing.effect_slot === legacyEffectSlot;
+      if (existing.state === 'proposed' && existing.payload_sha256 === payloadSha && slotMatches) {
         return { intent: existing, idempotent_replay: true, task };
       }
       throw new ContinuityError(
@@ -685,11 +688,15 @@ export async function proposeAction(
 
     await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
     const occupied = await selectOccupiedEffectSlot(tx, ownerId, taskId, slot.effectSlot);
-    if (occupied.length > 0) {
+    const occupiedLegacy = occupied.length === 0 && legacyEffectSlot !== slot.effectSlot
+      ? await selectOccupiedEffectSlot(tx, ownerId, taskId, legacyEffectSlot)
+      : [];
+    const conflict = occupied[0] ?? occupiedLegacy[0];
+    if (conflict) {
       throw new ContinuityError(
         'EFFECT_SLOT_OCCUPIED',
-        `Effect slot "${slot.effectSlot}" is already occupied by intent "${occupied[0]!.intent_id}" (${occupied[0]!.state}) (NC-6).`,
-        { taskId, intentId: occupied[0]!.intent_id, effectSlot: slot.effectSlot },
+        `Effect slot "${slot.effectSlot}" is already occupied by intent "${conflict.intent_id}" (${conflict.state}) (NC-6).`,
+        { taskId, intentId: conflict.intent_id, effectSlot: slot.effectSlot },
       );
     }
 
@@ -744,6 +751,7 @@ export interface ApproveActionInput {
   approved_by: string;
   approval_signature_ref?: string | null;
   ttl_ms?: number;
+  approval_expires_at?: string | null;
   signed_mail_v1?: boolean;
   expected_correction_seq?: number;
   expected_lease_epoch?: number;
@@ -761,14 +769,33 @@ export async function approveAction(
   const approvedBy = (input.approved_by ?? '').trim();
   if (!approvedBy) throw new ContinuityError('INVALID_REQUEST', 'approved_by is required.', { taskId });
 
-  const requestedTtl = input.ttl_ms ?? DEFAULT_APPROVAL_TTL_MS;
   const maxTtl = input.signed_mail_v1 ? SIGNED_MAIL_V1_MAX_TTL_MS : MAX_APPROVAL_TTL_MS;
+  const hasExplicitTtl = input.ttl_ms !== undefined && input.ttl_ms !== null;
+  const requestedTtl = hasExplicitTtl ? input.ttl_ms! : DEFAULT_APPROVAL_TTL_MS;
   if (!Number.isFinite(requestedTtl) || requestedTtl <= 0 || requestedTtl > maxTtl) {
     throw new ContinuityError('INVALID_REQUEST', `ttl_ms must be between 1 and ${maxTtl} ms.`, { taskId });
   }
   const nowDate = (opts.now ?? (() => new Date()))();
   const nowIso = nowDate.toISOString();
-  const expiresIso = new Date(nowDate.getTime() + requestedTtl).toISOString();
+  let expiresAtMs = nowDate.getTime() + requestedTtl;
+  if (input.approval_expires_at !== undefined && input.approval_expires_at !== null) {
+    const isoRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+    if (typeof input.approval_expires_at !== 'string' || !isoRe.test(input.approval_expires_at.trim())) {
+      throw new ContinuityError('INVALID_REQUEST', 'approval_expires_at must be a valid ISO-8601 timestamp with timezone.', { taskId });
+    }
+    const parsedExp = Date.parse(input.approval_expires_at);
+    if (!Number.isFinite(parsedExp)) {
+      throw new ContinuityError('INVALID_REQUEST', 'approval_expires_at must be a valid ISO-8601 timestamp.', { taskId });
+    }
+    if (parsedExp <= nowDate.getTime()) {
+      throw new ContinuityError('APPROVAL_EXPIRED', 'approval_expires_at is already in the past (CF-7).', { taskId });
+    }
+    if (parsedExp - nowDate.getTime() > maxTtl) {
+      throw new ContinuityError('INVALID_REQUEST', `approval_expires_at exceeds max TTL (${maxTtl} ms).`, { taskId });
+    }
+    expiresAtMs = hasExplicitTtl ? Math.min(expiresAtMs, parsedExp) : parsedExp;
+  }
+  const expiresIso = new Date(expiresAtMs).toISOString();
 
   try {
     const out = await engine.transaction(async (tx) => {
@@ -827,6 +854,22 @@ export async function approveAction(
       });
 
       await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
+      const legacySlot = computeLegacyJsonEffectSlot(intent.channel, intent.audience, intent.intent_kind);
+      const altSlots = new Set<string>([legacySlot]);
+      if (!intent.audience.some((entry) => entry.includes(','))) {
+        altSlots.add(computeEffectSlot(intent.channel, intent.audience, intent.intent_kind).effectSlot);
+      }
+      altSlots.delete(intent.effect_slot);
+      for (const altSlot of altSlots) {
+        const altOccupied = await selectOccupiedEffectSlot(tx, ownerId, taskId, altSlot);
+        if (altOccupied.length > 0 && altOccupied[0]!.intent_id !== intent.intent_id) {
+          throw new ContinuityError(
+            'EFFECT_SLOT_OCCUPIED',
+            `Effect slot "${intent.effect_slot}" is already occupied by intent "${altOccupied[0]!.intent_id}" (${altOccupied[0]!.state}) (NC-6).`,
+            { taskId, intentId: altOccupied[0]!.intent_id, effectSlot: intent.effect_slot },
+          );
+        }
+      }
       const policy = await evaluateContinuityPolicyInTx(tx, {
         sourceId: task.source_id,
         remote: false,
