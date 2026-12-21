@@ -1231,7 +1231,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
-    const compiled_truth=preserveProtectedTakes(parsed.compiled_truth,snapshot?.page.compiled_truth??'',{ allowAppend: row.operation === 'append_page' }), timeline=preserveProtectedTakes(parsed.timeline??'',snapshot?.page.timeline??'',{ allowAppend: row.operation === 'append_page' });
+    const compiled_truth=preserveProtectedTakes(parsed.compiled_truth,snapshot?.page.compiled_truth??'',{ allowAppend: row.operation === 'append_page', slug: row.slug }), timeline=preserveProtectedTakes(parsed.timeline??'',snapshot?.page.timeline??'',{ allowAppend: row.operation === 'append_page', slug: row.slug });
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);
   }

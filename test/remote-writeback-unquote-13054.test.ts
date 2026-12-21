@@ -21,6 +21,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { dumpFrontmatterYaml } from '../src/core/data-frontmatter.ts';
 import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../src/core/takes-fence.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -846,6 +847,34 @@ for (const backend of testBackends()) {
       };
       await expect(prepareStreamedUpload(engine, indentedRow as never, indentedRef))
         .rejects.toThrow(/read-quote fence|quote fence/i);
+      await engine.executeRaw(`UPDATE page_body_stagings SET state = 'aborted' WHERE id = $1::uuid`, [indentedUploadId]);
+
+      // Red-Team P2 #3: folded YAML (>-) frontmatter produced by dumpFrontmatterYaml with a quoted title MUST also refuse on streamed upload.
+      const foldedHead = `---\n${dumpFrontmatterYaml({ type: 'conversation', title: fenceTranscriptText('Folded Quoted Title', slug) }).trimEnd()}\n---\n\nUnquoted body.\n`;
+      const foldedBytes = Buffer.byteLength(foldedHead, 'utf8');
+      const foldedHash = sha256Hex(foldedHead);
+      const foldedBegin = await call('begin_page_upload', {
+        slug,
+        mode: 'replace',
+        total_bytes: foldedBytes,
+        sha256: foldedHash,
+        expected_revision: indentedSnap.revision,
+        request_id: randomUUID(),
+      }, true);
+      expect(foldedBegin.isError).toBe(false);
+      const foldedUploadId = String(foldedBegin.json.upload_id);
+      expect((await call('upload_page_part', {
+        upload_id: foldedUploadId,
+        part: 0,
+        text: foldedHead,
+        part_sha256: foldedHash,
+      }, true)).isError).toBe(false);
+      await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [foldedUploadId]);
+      const foldedRef = { kind: 'staging' as const, staging_id: foldedUploadId, sha256: foldedHash, bytes: foldedBytes };
+      const foldedRow = { ...indentedRow, id: randomUUID(), intent: { slug, expected_revision: indentedSnap.revision, body_ref: foldedRef } };
+      await expect(prepareStreamedUpload(engine, foldedRow as never, foldedRef))
+        .rejects.toThrow(/read-quote fence|quote fence/i);
+      await engine.executeRaw(`UPDATE page_body_stagings SET state = 'aborted' WHERE id = $1::uuid`, [foldedUploadId]);
 
       // R4 (Red-Team #4): secrets.on_write = block catches secrets split across concatenated target-slug quote fences
       // across put_page, staged commit_page_upload, edit_page, direct append_page, and upload mode: 'append'.
@@ -898,6 +927,30 @@ for (const backend of testBackends()) {
           const appUploadSec = await upload(secSlug, splitSecret, { mode: 'append', remote: true });
           expect(appUploadSec.isError).toBe(true);
           expect(appUploadSec.code).toBe('secret_in_write');
+          expect(appUploadSec.text).not.toContain('storage_error');
+
+          // Red-Team P2 #4: async commit (wait_ms: 0) refuses synchronously with secret_in_write and deletes staging parts.
+          const asyncBegin = await call('begin_page_upload', {
+            slug: secSlug,
+            mode: 'append',
+            total_bytes: Buffer.byteLength(splitSecret, 'utf8'),
+            sha256: sha256Hex(splitSecret),
+            request_id: randomUUID(),
+          }, true);
+          expect(asyncBegin.isError).toBe(false);
+          const asyncUploadId = String(asyncBegin.json.upload_id);
+          expect((await call('upload_page_part', {
+            upload_id: asyncUploadId,
+            part: 0,
+            text: splitSecret,
+            part_sha256: sha256Hex(splitSecret),
+          }, true)).isError).toBe(false);
+          const asyncCommit = await call('commit_page_upload', { upload_id: asyncUploadId, wait_ms: 0 }, true);
+          expect(asyncCommit.isError).toBe(true);
+          expect(asyncCommit.code).toBe('secret_in_write');
+          expect(asyncCommit.text).not.toContain('storage_error');
+          const leftoverParts = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM page_body_staging_parts WHERE staging_id = $1::uuid', [asyncUploadId]);
+          expect(Number(leftoverParts[0]?.n ?? 0)).toBe(0);
 
           expect((await readPage(secSlug)).truth).not.toContain(fakeTok);
         });

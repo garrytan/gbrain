@@ -54,6 +54,15 @@ import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSour
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
+function hasQuotedScalar(value: unknown, slug: string): boolean {
+  if (typeof value === 'string') return unquoteTranscriptText(value, slug) !== value;
+  if (Array.isArray(value)) return value.some(v => hasQuotedScalar(v, slug));
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    return Object.values(value).some(v => hasQuotedScalar(v, slug));
+  }
+  return false;
+}
+
 /**
  * put_page keeps, for a remote writer, the takes fence and the non-world facts rows remote reads hide
  * (preserveProtectedTakes, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
@@ -218,6 +227,13 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
       }
     } finally { await spool.close(); }
     headText = Buffer.concat(head).toString('utf8');
+    if (remote && !sawTargetQuote && headText) {
+      try {
+        if (hasQuotedScalar(parseMarkdownHead(headText).frontmatter, row.slug)) sawTargetQuote = true;
+      } catch {
+        // Malformed frontmatter is handled by importStreamedMarkdownFile.
+      }
+    }
     if (sawSummarized && snapshot) {
       let losesCalls = true;
       if (!isSegmentedPage(snapshot.page)) {

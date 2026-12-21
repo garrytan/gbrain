@@ -324,10 +324,12 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
     for (const region of regions) {
       if (region.start > cursor) segments.push(text(slice.slice(cursor, region.start)));
       const chunk = slice.slice(region.start, region.end);
-      if (!remote && !region.read) {
+      const regionRead = offset === 0 ? region.read
+        : (codeEndAt(codeMap!, offset + region.start) === -1 && (codeMap!.unclosedAt === -1 || offset + region.start < codeMap!.unclosedAt));
+      if (!remote && !regionRead) {
         segments.push(text(chunk));
       } else {
-        segments.push({ canonical: chunk, view: !remote ? chunk : !region.read ? '' : sanitizeRemoteBody(chunk, viewOpts), editable: false });
+        segments.push({ canonical: chunk, view: !remote ? chunk : !regionRead ? '' : sanitizeRemoteBody(chunk, viewOpts), editable: false });
       }
       cursor = region.end;
     }

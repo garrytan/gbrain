@@ -816,6 +816,49 @@ for (const backend of testBackends()) {
       expect(parseTakesFence(inlineOut).takes).toHaveLength(1);
       expect(inlineOut).toContain(`Quote \`${FACTS_FENCE_BEGIN}\` inline.`);
 
+      // Red-Team P2 #1: prepending a mispaired code fence above a quoted facts tail MUST refuse instead of
+      // splicing live takes inside a code block where a follow-up edit could neutralize them.
+      const mispairedStored = `## Docs\n\n${takesFence('Protected take')}\n\n\`\`\`markdown\nExample: \`${FACTS_FENCE_BEGIN}\`\n\`\`\``;
+      const mispairedIncoming = `## Docs\n\n\`\`\`markdown\nouter\n\`\`\`ts\ninner\n\`\`\`\n\n\`\`\`markdown\nExample: \`${FACTS_FENCE_BEGIN}\`\n\`\`\``;
+      expect(() => preserveProtectedTakes(mispairedIncoming, mispairedStored)).toThrow(/quotes a facts fence marker/i);
+
+      // Red-Team P2 #2: holding page (memory/unattributed) with entity column and legacy second fence holding
+      // an inline-quoted facts begin marker must pass { slug } so preserveProtectedTakes does not falsely delegate.
+      const holdingSlug = 'memory/unattributed';
+      const holdingDoc = [
+        '---',
+        'title: Unattributed',
+        'type: note',
+        '---',
+        '',
+        '# Unattributed',
+        '',
+        FACTS_FENCE_BEGIN,
+        '| # | Entity | Claim | Visibility | Recorded | Source |',
+        '|---|---|---|---|---|---|',
+        '| 1 | people/alice-example | First holding row | world | 2026-01-01 | test |',
+        FACTS_FENCE_END,
+        '',
+        FACTS_FENCE_BEGIN,
+        '| # | Entity | Claim | Visibility | Recorded | Source |',
+        '|---|---|---|---|---|---|',
+        `| 2 | people/alice-example | Quoted \`${FACTS_FENCE_BEGIN}\` row | world | 2026-01-01 | test |`,
+        FACTS_FENCE_END,
+        '',
+        'Hidden holding tail prose.',
+        '',
+      ].join('\n');
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        await importFromContent(engine, holdingSlug, holdingDoc, { sourceId: 'default', noEmbed: true });
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+      const holdingBefore = await readBody(holdingSlug);
+      const holdingPut = await remoteRoundTripPut(holdingSlug, c => c.replace('# Unattributed', '# Unattributed Edited'));
+      expect(holdingPut.isError).toBe(true);
+      expect((await readBody(holdingSlug)).truth).toBe(holdingBefore.truth);
+
       // 12b (Red-Team #2): legacy multi-facts-fence page where Fence #1 contains a backtick-quoted facts begin
       // or a stray takes:end marker — parseAllFactsFencesFor emits warnings: [], so preserveProtectedTakes MUST
       // NOT delegate away refusal and silently drop hidden prose and Fence #2.
@@ -855,13 +898,14 @@ for (const backend of testBackends()) {
         expect((await readBody(slug)).truth).toBe(before.truth);
       }
 
-      // 12c (Red-Team #3): local (remote=false) edit_page on a page with a quoted facts marker inside markdown code
-      // above live facts and takes fences MUST still refuse mutating/wiping the downstream live fences.
+      // 12c (Red-Team #3 + Specialist P2 #1/#2): local (remote=false) edit_page on a page with an UNPAIRED
+      // quoted facts begin marker (including mid-line backticks on the same line) above live facts and takes
+      // fences MUST still refuse mutating/wiping the downstream live fences.
       const localEditSlug = 'notes/local-edit-past-quoted-example';
       const localBody = [
         '## Docs',
         '',
-        `Example: \`${FACTS_FENCE_BEGIN}\` and \`${FACTS_FENCE_END}\`.`,
+        `Example: \`${FACTS_FENCE_BEGIN}\` \`\`\``,
         '',
         '## Live Section',
         '',
@@ -873,6 +917,8 @@ for (const backend of testBackends()) {
         ]),
         '',
         takesFence('Local protected take'),
+        '',
+        '```',
       ].join('\n');
       await seedLocal(localEditSlug, localBody);
       const rev = (await engine.readPageSnapshot(localEditSlug, { sourceId: 'default' }))!.revision;
@@ -885,14 +931,6 @@ for (const backend of testBackends()) {
       expect(badLocalEdit.isError).toBe(true);
       expect(badLocalEdit.text).toMatch(/edit_protected_span|protected/i);
 
-      const badLocalSection = await call('edit_page', {
-        slug: localEditSlug,
-        expected_revision: rev,
-        section: { heading: '## Live Section', mode: 'replace', content: 'Wiped section body.' },
-      }, false);
-      expect(badLocalSection.isError).toBe(true);
-      expect(badLocalSection.text).toMatch(/protected_fence_in_section|protected/i);
-
       const goodLocalEdit = await call('edit_page', {
         slug: localEditSlug,
         expected_revision: rev,
@@ -903,6 +941,28 @@ for (const backend of testBackends()) {
       expect(afterLocal.truth).toContain('Updated prose above live fences.');
       expect(afterLocal.truth).toContain('Local private claim');
       expect(parseTakesFence(afterLocal.truth).takes).toHaveLength(1);
+
+      // Paired quoted markers above a section holding live fences: local section replace MUST refuse protected_fence_in_section.
+      const localSecSlug = 'notes/local-section-past-quoted-example';
+      await seedLocal(localSecSlug, [
+        '## Docs',
+        '',
+        `Example: \`${FACTS_FENCE_BEGIN}\` and \`${FACTS_FENCE_END}\`.`,
+        '',
+        '## Live Section',
+        '',
+        'Section body.',
+        '',
+        takesFence('Protected section take'),
+      ].join('\n'));
+      const secRev = (await engine.readPageSnapshot(localSecSlug, { sourceId: 'default' }))!.revision;
+      const badLocalSection = await call('edit_page', {
+        slug: localSecSlug,
+        expected_revision: secRev,
+        section: { heading: '## Live Section', mode: 'replace', content: 'Wiped section body.' },
+      }, false);
+      expect(badLocalSection.isError).toBe(true);
+      expect(badLocalSection.text).toMatch(/protected_fence_in_section|protected/i);
     }, 90_000);
   });
 }

@@ -1,7 +1,7 @@
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, hasRepeatedFactsFenceMarker, parseAllFactsFencesFor } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { opError } from '../ops/contract.ts';
-import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
+import { codeEndAt, markdownFenceTrusted, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 import { sanitizeText } from '../batch-rows.ts';
 
 const TAKES_PAIR = [{ begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END }] as const;
@@ -15,6 +15,14 @@ export interface PreserveProtectedOptions {
   allowAppend?: boolean;
   /** Local trusted reconcile: preserve DB takes only, letting local operators edit or remove quoted facts markers. */
   takesOnly?: boolean;
+  /** Page slug, passed to parseAllFactsFencesFor so holding-page entity columns validate identically to mergeHiddenFactRows. */
+  slug?: string;
+}
+
+function lineStartAt(text: string, pos: number): number {
+  let i = pos - 1;
+  while (i >= 0 && text[i] !== '\n' && text[i] !== '\r') i--;
+  return i + 1;
 }
 
 function hasAnyProtectedMarker(text: string): boolean {
@@ -52,14 +60,14 @@ function quotedFactsProtectedError() {
 }
 
 /** The takes fence remote reads hide in `body`; read=false when readers see it as code. */
-function takesFenceOf(body: string, isIncoming = false): { text: string; read: boolean } | null {
+function takesFenceOf(body: string, isIncoming = false): { text: string; start: number; read: boolean } | null {
   const { regions, truncatedAt } = protectedRegions(body, TAKES_PAIR);
   if (regions.length === 0 && truncatedAt === -1) return null;
   if (truncatedAt !== -1 || regions.length > 1) {
     throw isIncoming ? takesMutationDeniedError() : takesMustBeRepairedError();
   }
   const region = regions[0]!;
-  return { text: body.slice(region.start, region.end), read: region.read };
+  return { text: body.slice(region.start, region.end), start: region.start, read: region.read };
 }
 
 function preserveTakesOnly(incoming: string, stored: string): string {
@@ -111,7 +119,7 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
       storedTailPreserved = true;
       preservedTailQuoted = incomingTailQuoted;
     } else if (!tailIsTakes && !storedTailQuoted && !tailBuriesTakes
-      && hasRepeatedFactsFenceMarker(cleanStored) && parseAllFactsFencesFor(cleanStored).warnings.length > 0) {
+      && hasRepeatedFactsFenceMarker(cleanStored) && parseAllFactsFencesFor(cleanStored, opts?.slug ? { slug: opts.slug } : undefined).warnings.length > 0) {
       // Legacy multi-fence page with an unclosed live Fence #2 (no buried takes) that
       // parseAllFactsFencesFor flags with warnings: delegate to mergeHiddenFactRows so
       // callers keep typed target_fence_malformed (#11003).
@@ -157,23 +165,41 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
   if (afterTakes !== null && afterTakes.text !== beforeTakes?.text) {
     throw takesMutationDeniedError();
   }
-  if (beforeTakes === null || afterTakes !== null) return incoming;
+  if (beforeTakes === null) return incoming;
+  if (afterTakes !== null) {
+    if (storedTailPreserved && beforeTakes.read) {
+      const fullCode = incomingCode ?? scanMarkdownCode(cleanIncoming);
+      const hiddenInFull = !markdownFenceTrusted(cleanIncoming)
+        || codeEndAt(fullCode, afterTakes.start) !== -1
+        || (fullCode.unclosedAt !== -1 && afterTakes.start >= fullCode.unclosedAt);
+      if (hiddenInFull) throw takesMutationDeniedError();
+    }
+    return incoming;
+  }
   if (!beforeTakes.read) throw quotedTakesProtectedError();
 
   if (storedTailPreserved) {
+    const code = incomingCode ?? scanMarkdownCode(cleanIncoming);
+    const failTail = () => (preservedTailQuoted ? quotedFactsProtectedError() : factsMustBeRepairedError());
+    if (!markdownFenceTrusted(cleanIncoming)) throw failTail();
     let insertAt = after.truncatedAt;
     if (preservedTailQuoted) {
-      const code = incomingCode ?? scanMarkdownCode(cleanIncoming);
       const enclosingFence = code.fenced.find(([s, e]) => after.truncatedAt >= s && after.truncatedAt < e);
-      insertAt = enclosingFence ? enclosingFence[0] : cleanIncoming.lastIndexOf('\n', after.truncatedAt - 1) + 1;
-      const strictlyInsideFence = code.fenced.some(([s, e]) => insertAt > s && insertAt < e);
-      if (strictlyInsideFence || (code.unclosedAt !== -1 && insertAt >= code.unclosedAt)) {
-        throw quotedFactsProtectedError();
-      }
+      insertAt = enclosingFence ? enclosingFence[0] : lineStartAt(cleanIncoming, after.truncatedAt);
+    }
+    const strictlyInsideFence = code.fenced.some(([s, e]) => insertAt > s && insertAt < e);
+    if (strictlyInsideFence || (code.unclosedAt !== -1 && insertAt >= code.unclosedAt)) {
+      throw failTail();
     }
     const beforePart = cleanIncoming.slice(0, insertAt).trimEnd();
     const afterPart = cleanIncoming.slice(insertAt);
-    return beforePart ? `${beforePart}\n\n${beforeTakes.text}\n\n${afterPart}` : `${beforeTakes.text}\n\n${afterPart}`;
+    const out = beforePart ? `${beforePart}\n\n${beforeTakes.text}\n\n${afterPart}` : `${beforeTakes.text}\n\n${afterPart}`;
+    const takesPos = beforePart ? beforePart.length + 2 : 0;
+    const outCode = scanMarkdownCode(out);
+    if (!markdownFenceTrusted(out) || codeEndAt(outCode, takesPos) !== -1 || (outCode.unclosedAt !== -1 && takesPos >= outCode.unclosedAt)) {
+      throw failTail();
+    }
+    return out;
   }
   return `${incoming.trimEnd()}\n\n${beforeTakes.text}`;
 }

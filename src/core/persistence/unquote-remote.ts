@@ -132,12 +132,12 @@ export async function unquotedPutContent(
   sourceId: string,
   slug: string,
   content: string,
-  opts: { operation?: string } = {},
+  opts: { operation?: string; checkSummarized?: boolean } = {},
 ): Promise<string> {
   const operation = opts.operation ?? 'put_page';
   const bodyUnquoted = unquoteTranscriptText(content, slug, true);
   const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
-  const summarized = /, arguments omitted\]/.test(unquoted);
+  const summarized = opts.checkSummarized !== false && /, arguments omitted\]/.test(unquoted);
   if (!summarized && unquoted === content) return unquoted;
   const cache = createStoredQuoteCache(engine, sourceId, slug);
   const stored = await cache.head();

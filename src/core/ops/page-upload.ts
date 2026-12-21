@@ -32,10 +32,11 @@ import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { admitPageAppend } from '../persistence/page-append.ts';
-import { screenUploadedSecrets } from '../persistence/write-secrets.ts';
+import { onWriteMode, screenUploadedSecrets } from '../persistence/write-secrets.ts';
+import { unquotedBodyFragment, unquotedPutContent } from '../persistence/unquote-remote.ts';
 import {
   abortUpload, appendPart, expireIfLapsed, partBytes, partMaxFrameBytes, partSha256, readUpload, readUploadByRequest, reserveUpload,
-  isStagingBodyRef, sealUpload, stagedSha256, stagedUploadParts, transitionUploads, uploadExpired, uploadNotFound, uploadPartFrameBytes, uploadPartLimit, type StagingBodyRef, type UploadMode, type UploadRow,
+  isStagingBodyRef, sealUpload, stagedSha256, stagedUploadParts, stagedUploadText, transitionUploads, uploadExpired, uploadNotFound, uploadPartFrameBytes, uploadPartLimit, type StagingBodyRef, type UploadMode, type UploadRow,
 } from '../persistence/page-upload.ts';
 
 const MODES: readonly UploadMode[] = ['create', 'replace', 'append'];
@@ -376,7 +377,18 @@ const commit_page_upload: Operation = {
     // secrets.on_write: every call that would submit a sealed body screens it whole, including one that lost the seal
     // race or resumes after a crash, so a secret split across parts is found; a refused upload is discarded.
     if (!submitted) {
-      const secret = await screenUploadedSecrets(ctx, () => stagedUploadParts(ctx.engine, bodyRef));
+      let secret = await screenUploadedSecrets(ctx, () => stagedUploadParts(ctx.engine, bodyRef));
+      if (!secret && ctx.remote !== false && onWriteMode() !== 'off' && bodyRef.bytes <= PAGE_MAX_BYTES) {
+        const staged = await stagedUploadText(ctx.engine, bodyRef);
+        if (staged !== null) {
+          const unquoted = row.mode === 'append'
+            ? await unquotedBodyFragment(ctx.engine, row.source_id, row.slug, staged, { operation: 'commit_page_upload', checkSummarized: false })
+            : await unquotedPutContent(ctx.engine, row.source_id, row.slug, staged, { operation: 'commit_page_upload', checkSummarized: false });
+          if (unquoted !== staged) {
+            secret = await screenUploadedSecrets(ctx, async function* () { yield Buffer.from(unquoted, 'utf8'); });
+          }
+        }
+      }
       if (secret) {
         await abortUpload(ctx.engine, row.id);
         throw secret;
