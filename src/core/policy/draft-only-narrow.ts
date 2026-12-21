@@ -37,6 +37,7 @@ const DEGRADED_DIAGNOSTICS = new Set([
   'personal_tenancy_lookup_failed',
   'degraded_empty',
   'aborted',
+  'invalid_now_timestamp',
 ]);
 const CAP_EXCEEDED_DIAGNOSTICS = new Set([
   'scan_cap_exceeded',
@@ -139,7 +140,8 @@ function buildSendContextText(req: PolicyHookRequest, m: MappedCall): { text: st
 }
 
 export function matchesSingleTargetSendRule(text: string, item: ActiveScopedRuleItem): boolean {
-  if (item.action_class !== 'send' || item.entity_slug || item.project_id) return false;
+  if ((item.action_class !== 'send' && item.action_class !== '*') || item.entity_slug || item.project_id) return false;
+  if (item.action_class === '*' && !hasExplicitSendSignalInClaim(item.claim)) return false;
   const specificClaimStems = [...extractSalientStems(item.claim)].filter((t) => !GENERIC_SEND_TERMS.has(t));
   if (specificClaimStems.length !== 1) return false;
   const target = specificClaimStems[0]!;
@@ -320,7 +322,7 @@ export async function evaluateDraftOnlySendNarrow(
   sourceId: string,
   req: PolicyHookRequest,
   m: MappedCall,
-  opts?: { totalBudgetMs?: number },
+  opts?: { totalBudgetMs?: number; now?: Date },
 ): Promise<DraftOnlyNarrowResult> {
   if (m.effect.verb !== 'send') return { narrowed: false };
 
@@ -365,6 +367,7 @@ export async function evaluateDraftOnlySendNarrow(
       include_unfiltered_entity_and_project: true,
       skip_tenancy_when_no_rules: true,
       signal: ac.signal,
+      ...(opts?.now ? { now: opts.now } : {}),
       ...(req.session_scope?.room_key ? { room_key: req.session_scope.room_key } : {}),
       ...(req.session_scope?.project_id ? { project_id: req.session_scope.project_id } : {}),
     });
