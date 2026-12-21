@@ -212,7 +212,17 @@ async function windowCoversLiveEvents(engine: BrainEngine, row: ChronicleLedgerR
     `SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type='event'
         AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%'
         AND (
-          p.frontmatter->'event'->>'depth' = $2
+          (p.frontmatter->'event'->>'depth' = $2
+            AND NOT EXISTS (
+              SELECT 1 FROM derived_generations og
+              JOIN derived_generation_items ogi ON ogi.generation_id = og.id
+              WHERE og.source_id = $1 AND og.kind = 'chronicle_event' AND og.state = 'live'
+                AND og.owner_key <> ('depth:' || $2) AND ogi.action <> 'retired' AND ogi.item_key = p.slug
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM chronicle_page_state oc
+              WHERE oc.source_id = $1 AND oc.page_id <> $3 AND p.slug = ANY(oc.event_slugs)
+            ))
           OR p.slug IN (
             SELECT i.item_key FROM derived_generations g
             JOIN derived_generation_items i ON i.generation_id = g.id

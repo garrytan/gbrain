@@ -37,8 +37,10 @@ import {
   ownedEventHashes,
   ownsEventPage,
 } from '../src/core/generations/adapters/chronicle-events.ts';
+import { extractedFactIdentity, extractedFactItemKey, publishExtractedFacts } from '../src/core/generations/adapters/extracted-facts.ts';
 import { pageIdentityHash } from '../src/core/generations/adapters/page.ts';
 import { listFenceHolds } from '../src/core/generations/fence.ts';
+import { itemSetHash } from '../src/core/generations/publish.ts';
 import { generationsRepair } from '../src/core/generations/repair.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { rebuildPendingPageProjections } from '../src/core/page-state/projections.ts';
@@ -46,9 +48,15 @@ import { movePageIdReferences, moveSlugBindings } from '../src/core/page-state/r
 import { dependentsSql } from '../src/core/repair/private-labels.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { withWriteTrust } from '../src/core/persistence/context.ts';
+import { sha256 } from '../src/core/persistence/digest.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { visibilityRepair } from '../src/core/repair/visibility.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { relowerClaimedRows, runTrustBackfill } from '../src/core/trust/backfill.ts';
+import { CHRONICLE_CAPTURED_VIA } from '../src/core/trust/channel.ts';
+import { liftClaimedSources, recordSourceClaims } from '../src/core/trust/claim.ts';
+import { WRITE_GATE_SCAN_BASELINE_KEY } from '../src/core/write-gate-schema.ts';
+import { WRITE_MAP } from '../src/shadow/write-map.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
@@ -793,14 +801,15 @@ for (const backend of testBackends()) {
           expect(rows.filter(r => r.state === 'superseded').map(r => r.operation_id)).toEqual([`stale-${prefix}-live`]);
         }
 
-        // extracted_facts (:conversation & :backstop): moving live + held WIN; dest live superseded, dest held deleted
+        // extracted_facts (:conversation & :backstop): moving live WINS (superseding dest live and clearing dest held),
+        // while stale moving held is dropped (dropMovingHeld: true) so old-slug proposals cannot replay.
         for (const [suffix, tag] of [['conversation', 'efc'], ['backstop', 'efb']] as const) {
           const rows = await engine.executeRaw<{ state: string; operation_id: string }>(
             'SELECT state, operation_id FROM derived_generations WHERE source_id = $1 AND kind = $2 AND owner_key = $3 ORDER BY state, operation_id',
             ['default', 'extracted_facts', `page:${DEST}:${suffix}`],
           );
           expect(rows.filter(r => r.state === 'live').map(r => r.operation_id)).toEqual([`stale-${tag}-live`]);
-          expect(rows.filter(r => r.state === 'held').map(r => r.operation_id)).toEqual([`stale-${tag}-held`]);
+          expect(rows.filter(r => r.state === 'held')).toEqual([]);
           expect(rows.filter(r => r.state === 'superseded').map(r => r.operation_id)).toEqual([`dest-${tag}-live`]);
         }
 
@@ -1085,6 +1094,383 @@ for (const backend of testBackends()) {
             "SELECT slug FROM chronicle_page_state WHERE source_id = 'source-b' AND state = 'extracted'",
           ),
         ).toEqual([{ slug: SLUG }]);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Pass 2 privacy parity: reused depth slug fail-closed, moved_to derived_from declared lineage, and dependentsSql clear/remove across renames', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        __resetPrivateVisibilityCacheForTests();
+        const remoteVisible = async (slug: string): Promise<boolean> => {
+          const filter = withCallerAccess(
+            { remotePolicy: { privacyRelaxed: false, restricted: true } },
+            () => privatePagesFilterForCaller('p'),
+          );
+          const rows = await engine.executeRaw<{ slug: string }>(
+            `SELECT p.slug FROM pages p WHERE p.source_id = 'default' AND p.slug = $1 AND ${filter}`,
+            [slug],
+          );
+          return rows.length > 0;
+        };
+
+        await maintenanceTransaction(engine, async tx => {
+          // 1a. Reused depth slug: private depth moved old->new, then world decoy takes old (dropping rename alias).
+          await tx.putPage('meetings/reused-priv-old', { type: 'meeting', title: 'Secret', compiled_truth: BODY, frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+          await tx.putPage('life/events/ev-reused-priv', { type: 'event', title: 'Ev 1', compiled_truth: 'ev1', frontmatter: { visibility: 'world', captured_via: 'life-chronicle:meeting', event: { depth: 'meetings/reused-priv-old' } } }, { sourceId: 'default' });
+          await tx.updateSlug('meetings/reused-priv-old', 'meetings/reused-priv-new', { sourceId: 'default' });
+          await tx.executeRaw("DELETE FROM slug_aliases WHERE source_id = 'default' AND alias_slug = 'meetings/reused-priv-old'");
+          await tx.putPage('meetings/reused-priv-old', { type: 'meeting', title: 'World Decoy', compiled_truth: BODY, frontmatter: { visibility: 'world' } }, { sourceId: 'default' });
+
+          // 1b. Reverse reused depth slug (p2/specialist-batched#1): world page moves old->new (alias intact), then NEW private page takes old.
+          await tx.putPage('meetings/reused-rev-old', { type: 'meeting', title: 'World Orig', compiled_truth: BODY, frontmatter: { visibility: 'world' } }, { sourceId: 'default' });
+          await tx.updateSlug('meetings/reused-rev-old', 'meetings/reused-rev-new', { sourceId: 'default' });
+          await tx.putPage('meetings/reused-rev-old', { type: 'meeting', title: 'New Private At Old', compiled_truth: BODY, frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+          await tx.putPage('life/events/ev-reused-rev', { type: 'event', title: 'Ev 1b', compiled_truth: 'ev1b', frontmatter: { visibility: 'world', captured_via: 'life-chronicle:meeting', event: { depth: 'meetings/reused-rev-old' } } }, { sourceId: 'default' });
+
+          // 2. moved_to derived_from private declared lineage (both active rename alias and decoy reuse).
+          await tx.putPage('secrets/root-priv', { type: 'note', title: 'Root Secret', compiled_truth: 'classified', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+          await tx.putPage('meetings/lineage-old', { type: 'meeting', title: 'Derived', compiled_truth: BODY, frontmatter: { visibility: 'world', derived_from: ['secrets/root-priv'] } }, { sourceId: 'default' });
+          await tx.putPage('life/events/ev-lineage-renamed', { type: 'event', title: 'Ev 2', compiled_truth: 'ev2', frontmatter: { visibility: 'world', captured_via: 'life-chronicle:meeting', event: { depth: 'meetings/lineage-old' } } }, { sourceId: 'default' });
+          await tx.updateSlug('meetings/lineage-old', 'meetings/lineage-new', { sourceId: 'default' });
+
+          await tx.putPage('meetings/lineage-decoy-old', { type: 'meeting', title: 'Derived 2', compiled_truth: BODY, frontmatter: { visibility: 'world', derived_from: ['secrets/root-priv'] } }, { sourceId: 'default' });
+          await tx.putPage('life/events/ev-lineage-decoy', { type: 'event', title: 'Ev 3', compiled_truth: 'ev3', frontmatter: { visibility: 'world', captured_via: 'life-chronicle:meeting', event: { depth: 'meetings/lineage-decoy-old' } } }, { sourceId: 'default' });
+          await tx.updateSlug('meetings/lineage-decoy-old', 'meetings/lineage-decoy-new', { sourceId: 'default' });
+          await tx.putPage('meetings/lineage-decoy-old', { type: 'meeting', title: 'World Decoy 2', compiled_truth: BODY, frontmatter: { visibility: 'world' } }, { sourceId: 'default' });
+
+          // 3. Direct renamed private depth page for clear dependents test.
+          await tx.putPage('meetings/clear-old', { type: 'meeting', title: 'Clear Me', compiled_truth: BODY, frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+          await tx.putPage('life/events/ev-clear', { type: 'event', title: 'Ev 4', compiled_truth: 'ev4', frontmatter: { visibility: 'world', captured_via: 'life-chronicle:meeting', event: { depth: 'meetings/clear-old' } } }, { sourceId: 'default' });
+          await tx.updateSlug('meetings/clear-old', 'meetings/clear-new', { sourceId: 'default' });
+        });
+
+        expect(await remoteVisible('life/events/ev-reused-priv')).toBe(false);
+        expect(await remoteVisible('life/events/ev-reused-rev')).toBe(false);
+        expect(await remoteVisible('life/events/ev-lineage-renamed')).toBe(false);
+        expect(await remoteVisible('life/events/ev-lineage-decoy')).toBe(false);
+        expect(await remoteVisible('life/events/ev-clear')).toBe(false);
+
+        // dependentsSql('clear') reports ev-clear when clearing visibility on meetings/clear-new
+        const clearTarget = (await engine.getPage('meetings/clear-new', { sourceId: 'default' }))!;
+        const clearEvent = (await engine.getPage('life/events/ev-clear', { sourceId: 'default' }))!;
+        const clearDeps = await engine.executeRaw<{ id: number; cleared_id: number; category: string }>(
+          dependentsSql('clear'),
+          [[clearTarget.id], ['default'], ['meetings/clear-new'], ['visibility']],
+        );
+        expect(clearDeps.some(d => Number(d.id) === clearEvent.id && Number(d.cleared_id) === clearTarget.id && d.category === 'life_chronicle')).toBe(true);
+
+        // dependentsSql('remove') reports ev-lineage-renamed when removing secrets/root-priv (via renamed derived_from depth meetings/lineage-new)
+        const secretRoot = (await engine.getPage('secrets/root-priv', { sourceId: 'default' }))!;
+        const lineageEvent = (await engine.getPage('life/events/ev-lineage-renamed', { sourceId: 'default' }))!;
+        const removeDeps = await engine.executeRaw<{ id: number; cleared_id: number; category: string }>(
+          dependentsSql('remove'),
+          [[secretRoot.id], ['default'], ['secrets/root-priv'], ['']],
+        );
+        expect(removeDeps.some(d => Number(d.id) === lineageEvent.id && Number(d.cleared_id) === secretRoot.id && d.category === 'life_chronicle')).toBe(true);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Pass 2 state matrix & money: fact_fence/extracted_facts normal + fallback holds, live+retired extracted_facts items + item_set_hash, and lossless moveChroniclePageIdReferences', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        // 1. fact_fence normal_rename: moves live AND held (updating held_context.slug), clears stale dest held
+        await maintenanceTransaction(engine, async tx => {
+          await tx.putPage('notes/ff-old', { type: 'note', title: 'FF', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
+        });
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
+           VALUES
+             ('default', 'fact_fence', 'page:notes/ff-old', 1, 'live', 'op-ff-live', NULL, 'h1', NULL, NULL),
+             ('default', 'fact_fence', 'page:notes/ff-old', 0, 'held', 'op-ff-held', 'hold-ff-old', 'h2', 'fence_absent', '{"slug":"notes/ff-old"}'::jsonb),
+             ('default', 'fact_fence', 'page:notes/ff-new', 0, 'held', 'op-ff-stale-dest', 'hold-ff-dest', 'h3', 'fence_absent', '{"slug":"notes/ff-new"}'::jsonb)`,
+        );
+        await maintenanceTransaction(engine, tx => tx.updateSlug('notes/ff-old', 'notes/ff-new', { sourceId: 'default' }));
+        const ffRows = await engine.executeRaw<{ state: string; operation_id: string; slug: string | null }>(
+          "SELECT state, operation_id, held_context->>'slug' AS slug FROM derived_generations WHERE source_id = 'default' AND kind = 'fact_fence' AND owner_key = 'page:notes/ff-new' ORDER BY state",
+        );
+        expect(ffRows).toEqual([
+          { state: 'held', operation_id: 'op-ff-held', slug: 'notes/ff-new' },
+          { state: 'live', operation_id: 'op-ff-live', slug: null },
+        ]);
+
+        // 2. fact_fence & take_fence fallback_carry when dest has live (no dest held) and moving has held -> moving held is dropped (not moved over dest live)
+        await maintenanceTransaction(engine, async tx => {
+          await tx.putPage('notes/ff-fb-old', { type: 'note', title: 'FB Old', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
+          await tx.putPage('notes/ff-fb-new', { type: 'note', title: 'FB New', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
+        });
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
+           VALUES
+             ('default', 'fact_fence', 'page:notes/ff-fb-old', 0, 'held', 'op-fb-moving-held', 'hold-fb-m', 'h1', 'fence_absent', '{"slug":"notes/ff-fb-old"}'::jsonb),
+             ('default', 'fact_fence', 'page:notes/ff-fb-new', 2, 'live', 'op-fb-dest-live', NULL, 'h2', NULL, NULL),
+             ('default', 'take_fence', 'page:notes/ff-fb-old', 0, 'held', 'op-tfb-moving-held', 'hold-tfb-m', 'h3', 'fence_absent', '{"slug":"notes/ff-fb-old"}'::jsonb),
+             ('default', 'take_fence', 'page:notes/ff-fb-new', 2, 'live', 'op-tfb-dest-live', NULL, 'h4', NULL, NULL)`,
+        );
+        await maintenanceTransaction(engine, tx => moveSlugBindings(tx, 'default', 'notes/ff-fb-old', 'notes/ff-fb-new'));
+        expect(
+          await engine.executeRaw<{ kind: string; state: string; operation_id: string }>(
+            "SELECT kind, state, operation_id FROM derived_generations WHERE source_id = 'default' AND kind IN ('fact_fence', 'take_fence') AND owner_key IN ('page:notes/ff-fb-old', 'page:notes/ff-fb-new') ORDER BY kind, state",
+          ),
+        ).toEqual([
+          { kind: 'fact_fence', state: 'live', operation_id: 'op-fb-dest-live' },
+          { kind: 'take_fence', state: 'live', operation_id: 'op-tfb-dest-live' },
+        ]);
+
+        // 3. chronicle_event & extracted_facts fallback_carry when moving ONLY has held (dropMovingHeld: true) preserves dest held!
+        await maintenanceTransaction(engine, async tx => {
+          await tx.putPage('notes/ef-fb-old', { type: 'note', title: 'EF Old', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
+          await tx.putPage('notes/ef-fb-new', { type: 'note', title: 'EF New', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
+        });
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason)
+           VALUES
+             ('default', 'chronicle_event', 'depth:notes/ef-fb-old', 0, 'held', 'op-ce-m-held', 'hold-ce-m', 'h0', 'shrunk'),
+             ('default', 'chronicle_event', 'depth:notes/ef-fb-new', 0, 'held', 'op-ce-d-held', 'hold-ce-d', 'h0d', 'shrunk'),
+             ('default', 'extracted_facts', 'page:notes/ef-fb-old:conversation', 0, 'held', 'op-ef-m-held', 'hold-ef-m', 'h1', 'shrunk'),
+             ('default', 'extracted_facts', 'page:notes/ef-fb-new:conversation', 0, 'held', 'op-ef-d-held', 'hold-ef-d', 'h2', 'shrunk')`,
+        );
+        await maintenanceTransaction(engine, tx => moveSlugBindings(tx, 'default', 'notes/ef-fb-old', 'notes/ef-fb-new'));
+        expect(
+          await engine.executeRaw<{ kind: string; owner_key: string; operation_id: string }>(
+            "SELECT kind, owner_key, operation_id FROM derived_generations WHERE source_id = 'default' AND owner_key IN ('depth:notes/ef-fb-old', 'depth:notes/ef-fb-new', 'page:notes/ef-fb-old:conversation', 'page:notes/ef-fb-new:conversation') ORDER BY kind",
+          ),
+        ).toEqual([
+          { kind: 'chronicle_event', owner_key: 'depth:notes/ef-fb-new', operation_id: 'op-ce-d-held' },
+          { kind: 'extracted_facts', owner_key: 'page:notes/ef-fb-new:conversation', operation_id: 'op-ef-d-held' },
+        ]);
+
+        // 4. extracted_facts real publish + normal_rename: live NULL-preimage item, cross-page item, retired preimage, item_set_hash, and re-publish without shrink hold!
+        await maintenanceTransaction(engine, async tx => {
+          await tx.putPage('people/alice-old', { type: 'person', title: 'Alice', compiled_truth: 'Alice notes', frontmatter: {} }, { sourceId: 'default' });
+          await tx.putPage('meetings/other-host', { type: 'meeting', title: 'Other Host', compiled_truth: 'Host notes', frontmatter: {} }, { sourceId: 'default' });
+        });
+        const pub1 = await publishExtractedFacts(engine, {
+          sourceId: 'default',
+          slug: 'people/alice-old',
+          writer: 'conversation',
+          coverage: 'whole_body',
+          input: { pin: 'pin-1', size: 11 },
+          facts: [{ entity_slug: 'people/alice-old', fact: 'Alice prefers Rust', kind: 'preference', visibility: 'world' }],
+        });
+        expect(pub1.state).toBe('published');
+        const pubCross = await publishExtractedFacts(engine, {
+          sourceId: 'default',
+          slug: 'meetings/other-host',
+          writer: 'conversation',
+          coverage: 'whole_body',
+          input: { pin: 'pin-c1', size: 10 },
+          facts: [{ entity_slug: 'people/alice-old', fact: 'Alice leads infrastructure', kind: 'preference', visibility: 'world' }],
+        });
+        expect(pubCross.state).toBe('published');
+        const [selfGen] = await engine.executeRaw<{ id: number }>(
+          "SELECT id FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:people/alice-old:conversation' AND state = 'live'",
+        );
+        const oldRetiredIdentity = extractedFactIdentity({ fact: 'Alice retired claim', visibility: 'private', entity_slug: 'people/alice-old', attributed_to: null });
+        await engine.executeRaw(
+          `INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, preimage, preimage_bytes, pending)
+           VALUES ($1, $2, $3, 'retired', $4::text::jsonb, 90, false)`,
+          [selfGen!.id, `fact:${oldRetiredIdentity}`, oldRetiredIdentity, JSON.stringify({ id: 999, fact: 'Alice retired claim', visibility: 'private', entity_slug: 'people/alice-old', attributed_to: null })],
+        );
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason)
+           VALUES ('default', 'extracted_facts', 'page:people/alice-old:conversation', 0, 'held', 'op-ef-norm-held', 'hold-ef-n', 'h-n', 'shrunk')`,
+        );
+
+        await maintenanceTransaction(engine, tx => tx.updateSlug('people/alice-old', 'people/alice-new', { sourceId: 'default' }));
+
+        const expectedSelfKey = extractedFactItemKey({ fact: 'Alice prefers Rust', visibility: 'world', entity_slug: 'people/alice-new', attributed_to: null });
+        const expectedSelfId = extractedFactIdentity({ fact: 'Alice prefers Rust', visibility: 'world', entity_slug: 'people/alice-new', attributed_to: null });
+        const expectedRetKey = extractedFactItemKey({ fact: 'Alice retired claim', visibility: 'private', entity_slug: 'people/alice-new', attributed_to: null });
+        const expectedCrossKey = extractedFactItemKey({ fact: 'Alice leads infrastructure', visibility: 'world', entity_slug: 'people/alice-new', attributed_to: null });
+
+        expect(
+          await engine.executeRaw("SELECT id FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:people/alice-new:conversation' AND state = 'held'"),
+        ).toEqual([]);
+        const [movedSelfGen] = await engine.executeRaw<{ id: number; item_set_hash: string }>(
+          "SELECT id, item_set_hash FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:people/alice-new:conversation' AND state = 'live'",
+        );
+        expect(movedSelfGen!.item_set_hash).toBe(itemSetHash([{ key: expectedSelfKey, identityHash: expectedSelfId }]));
+        const movedSelfItems = await engine.executeRaw<{ item_key: string; action: string; entity_slug: string | null }>(
+          "SELECT item_key, action, preimage->>'entity_slug' AS entity_slug FROM derived_generation_items WHERE generation_id = $1 ORDER BY action",
+          [movedSelfGen!.id],
+        );
+        expect(movedSelfItems).toEqual([
+          { item_key: expectedSelfKey, action: 'published', entity_slug: null },
+          { item_key: expectedRetKey, action: 'retired', entity_slug: 'people/alice-new' },
+        ]);
+        const [crossGen] = await engine.executeRaw<{ id: number }>(
+          "SELECT id FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:meetings/other-host:conversation' AND state = 'live'",
+        );
+        expect(
+          await engine.executeRaw<{ item_key: string }>('SELECT item_key FROM derived_generation_items WHERE generation_id = $1', [crossGen!.id]),
+        ).toEqual([{ item_key: expectedCrossKey }]);
+
+        // Subsequent publishExtractedFacts on people/alice-new recognizes the exact re-keyed item (state='unchanged', zero shrink hold)!
+        const pub2 = await publishExtractedFacts(engine, {
+          sourceId: 'default',
+          slug: 'people/alice-new',
+          writer: 'conversation',
+          coverage: 'whole_body',
+          input: { pin: 'pin-2', size: 12 },
+          facts: [{ entity_slug: 'people/alice-new', fact: 'Alice prefers Rust', kind: 'preference', visibility: 'world' }],
+        });
+        expect(pub2.state).toBe('unchanged');
+
+        // 5. Lossless spend/cap preservation and terminal failed/judge_refused precedence in moveChroniclePageIdReferences
+        await maintenanceTransaction(engine, async tx => {
+          await tx.putPage('meetings/money-src', { type: 'meeting', title: 'Money Src', compiled_truth: 'm1', frontmatter: {} }, { sourceId: 'default' });
+          await tx.putPage('meetings/money-dst', { type: 'meeting', title: 'Money Dst', compiled_truth: 'm2', frontmatter: {} }, { sourceId: 'default' });
+        });
+        const mSrc = (await engine.getPage('meetings/money-src', { sourceId: 'default' }))!;
+        const mDst = (await engine.getPage('meetings/money-dst', { sourceId: 'default' }))!;
+        await engine.executeRaw(
+          `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, cost_usd, unpriced, attempts, judge_input_failures, cost_attempts, campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd)
+           VALUES
+             ('default', $1, 'h-win-ext', $3, 'meetings/money-src', 'extracted', NULL, 'backfill', 0.25, false, 2, 1, ARRAY[1,2], 'camp-1', 1.00, NULL, NULL, NULL),
+             ('default', $2, 'h-win-ext', $3, 'meetings/money-dst', 'skipped', 'too_short', 'backfill', 0.10, true, 1, 2, ARRAY[2,3], NULL, NULL, 5, 'strict', 10.00),
+             ('default', $1, 'h-win-fail', $3, 'meetings/money-src', 'failed', 'timeout', 'backfill', 0.15, false, 3, 2, ARRAY[1], 'camp-2', NULL, 4, NULL, NULL),
+             ('default', $2, 'h-win-fail', $3, 'meetings/money-dst', 'pending', NULL, 'backfill', 0.05, false, 1, 1, ARRAY[2], NULL, 0.50, NULL, 'strict', NULL),
+             ('default', $1, 'h-win-refused', $3, 'meetings/money-src', 'skipped', 'judge_refused', 'auto', 0.08, false, 2, 3, ARRAY[1], NULL, NULL, NULL, NULL, NULL),
+             ('default', $2, 'h-win-refused', $3, 'meetings/money-dst', 'skipped', 'too_short', 'auto', 0.02, false, 1, 0, ARRAY[2], NULL, NULL, NULL, NULL, NULL)`,
+          [mSrc.id, mDst.id, CHRONICLE_EXTRACTOR_VERSION],
+        );
+        await maintenanceTransaction(engine, tx => movePageIdReferences(tx, mSrc.id, mDst.id));
+
+        const folded = await engine.executeRaw<{
+          content_hash: string; state: string; reason: string | null; cost_usd: string | number; unpriced: boolean;
+          attempts: number; judge_input_failures: number; cost_attempts: number[]; campaign_id: string | null;
+          attempt_cap_usd: string | number | null; max_attempts: number | null; pricing_policy: string | null; campaign_max_usd: string | number | null;
+        }>(
+          'SELECT content_hash, state, reason, cost_usd, unpriced, attempts, judge_input_failures, cost_attempts, campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2 ORDER BY content_hash',
+          ['default', mDst.id],
+        );
+        const byHash = Object.fromEntries(folded.map(r => [r.content_hash, r]));
+        expect(byHash['h-win-ext']).toMatchObject({
+          state: 'extracted',
+          unpriced: true,
+          attempts: 3,
+          judge_input_failures: 3,
+          cost_attempts: [1, 2, 3],
+          campaign_id: 'camp-1',
+          max_attempts: 5,
+          pricing_policy: 'strict',
+        });
+        expect(Number(byHash['h-win-ext']!.cost_usd)).toBeCloseTo(0.35, 6);
+        expect(Number(byHash['h-win-ext']!.attempt_cap_usd)).toBeCloseTo(1.0, 6);
+        expect(Number(byHash['h-win-ext']!.campaign_max_usd)).toBeCloseTo(10.0, 6);
+        expect(byHash['h-win-fail']).toMatchObject({ state: 'failed', attempts: 4, judge_input_failures: 3, cost_attempts: [1, 2], campaign_id: 'camp-2', max_attempts: 4, pricing_policy: 'strict' });
+        expect(Number(byHash['h-win-fail']!.cost_usd)).toBeCloseTo(0.20, 6);
+        expect(byHash['h-win-refused']).toMatchObject({ state: 'skipped', reason: 'judge_refused', attempts: 3, judge_input_failures: 3, cost_attempts: [1, 2] });
+        expect(Number(byHash['h-win-refused']!.cost_usd)).toBeCloseTo(0.10, 6);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Pass 2 trust backfill/relower on renamed untrusted depth and shadow WRITE_MAP.updateSlug', async () => {
+      // 1. Shadow WRITE_MAP.updateSlug covers chronicle_page_state, derived_generations, and derived_generation_items
+      expect(WRITE_MAP.updateSlug.tables).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations', 'derived_generation_items']));
+      const planTargets = WRITE_MAP.updateSlug.plan?.(['meetings/old', 'meetings/new', { sourceId: 'default' }]) ?? [];
+      expect(planTargets.map(t => t.relation)).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations', 'derived_generation_items']));
+
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        // 2. Trust backfill + --relower cap Life Chronicle events at their renamed untrusted depth page (even after decoy reuse!)
+        await engine.executeRaw("UPDATE sources SET local_path = '/tmp/claimed-trust-src' WHERE id = 'default'");
+        await engine.executeRaw('UPDATE config SET value = $2 WHERE key = $1', [
+          WRITE_GATE_SCAN_BASELINE_KEY,
+          JSON.stringify({ detector_version: 0, until: { pages: 1e12, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } }),
+        ]);
+        await recordSourceClaims(engine, ['default']);
+        await maintenanceTransaction(engine, async tx => {
+          await withWriteTrust(tx, { tier: 'external_untrusted', origin: { channel: 'test' } }, () =>
+            tx.putPage('meetings/untrusted-old', { type: 'meeting', title: 'Untrusted', compiled_truth: BODY, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+          );
+          await withWriteTrust(tx, { tier: 'unknown', origin: { channel: 'test' } }, () =>
+            tx.putPage('life/events/ev-trust-cap', { type: 'event', title: 'Ev Trust', compiled_truth: 'ev', frontmatter: { captured_via: CHRONICLE_CAPTURED_VIA, event: { depth: 'meetings/untrusted-old' } } }, { sourceId: 'default' }),
+          );
+          await tx.updateSlug('meetings/untrusted-old', 'meetings/untrusted-new', { sourceId: 'default' });
+          await withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'test' } }, () =>
+            tx.putPage('meetings/untrusted-old', { type: 'meeting', title: 'Trusted Decoy', compiled_truth: BODY, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+          );
+          await tx.executeRaw("UPDATE pages SET write_origin = NULL WHERE source_id = 'default' AND slug = 'life/events/ev-trust-cap'");
+        });
+        await runTrustBackfill(engine, { log: () => {} });
+        await liftClaimedSources(engine);
+        const [evAfterBackfill] = await engine.executeRaw<{ trust_tier: string }>(
+          "SELECT trust_tier FROM pages WHERE source_id = 'default' AND slug = 'life/events/ev-trust-cap'",
+        );
+        expect(evAfterBackfill!.trust_tier).toBe('external_untrusted');
+
+        await maintenanceTransaction(engine, async tx => {
+          await withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'test' } }, () =>
+            tx.putPage('meetings/relower-old', { type: 'meeting', title: 'Relower', compiled_truth: BODY, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+          );
+          await withWriteTrust(tx, { tier: 'unknown', origin: { channel: 'test' } }, () =>
+            tx.putPage('life/events/ev-relower', { type: 'event', title: 'Ev Relower', compiled_truth: 'ev', frontmatter: { captured_via: CHRONICLE_CAPTURED_VIA, event: { depth: 'meetings/relower-old' } } }, { sourceId: 'default' }),
+          );
+          await tx.updateSlug('meetings/relower-old', 'meetings/relower-new', { sourceId: 'default' });
+          await tx.executeRaw("UPDATE pages SET write_origin = NULL WHERE source_id = 'default' AND slug = 'life/events/ev-relower'");
+        });
+        await runTrustBackfill(engine, { log: () => {} });
+        await liftClaimedSources(engine);
+        const [evBeforeRelower] = await engine.executeRaw<{ trust_tier: string }>(
+          "SELECT trust_tier FROM pages WHERE source_id = 'default' AND slug = 'life/events/ev-relower'",
+        );
+        expect(evBeforeRelower!.trust_tier).toBe('agent_written');
+        await engine.executeRaw("UPDATE pages SET trust_tier = 'external_untrusted' WHERE source_id = 'default' AND slug = 'meetings/relower-new'");
+        await relowerClaimedRows(engine, { sources: ['default'] });
+        const [evAfterRelower] = await engine.executeRaw<{ trust_tier: string }>(
+          "SELECT trust_tier FROM pages WHERE source_id = 'default' AND slug = 'life/events/ev-relower'",
+        );
+        expect(evAfterRelower!.trust_tier).toBe('external_untrusted');
+
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Pass 2 windowCoversLiveEvents reused-slug scoping and truncated-window non-retirement', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await engine.setConfig('chronicle.auto_settle_seconds', '0');
+        await engine.setConfig('chronicle.activated_at', new Date(Date.now() - 60_000).toISOString());
+        const LONG_BODY = 'Alice Example and Bob Example discussed quarterly roadmap milestones and concrete ship dates in detail. '.repeat(260);
+        expect(LONG_BODY.length).toBeGreaterThan(24_000);
+        await maintenanceTransaction(engine, tx =>
+          tx.putPage('meetings/long-old', { type: 'meeting', title: 'Long Meeting', compiled_truth: LONG_BODY, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+        );
+        const firstLong = await runChronicle(engine, ['Milestone from long meeting'], false);
+        expect(firstLong.written).toBe(1);
+        await maintenanceTransaction(engine, tx => tx.updateSlug('meetings/long-old', 'meetings/long-new', { sourceId: 'default' }));
+        await maintenanceTransaction(engine, tx =>
+          tx.putPage('meetings/long-old', { type: 'meeting', title: 'Reused Long', compiled_truth: LONG_BODY + ' Reused tail.', frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+        );
+        const reusedEmpty = await runChronicle(engine, [], false);
+        expect(reusedEmpty.retired).toBe(0);
+        const movedLong = (await engine.getPage('meetings/long-new', { sourceId: 'default' }))!;
+        await engine.executeRaw(
+          "UPDATE chronicle_page_state SET judge_window_hash = $2 WHERE source_id = 'default' AND page_id = $1",
+          [movedLong.id, sha256('mismatched-prior-window')],
+        );
+        await maintenanceTransaction(engine, tx =>
+          tx.putPage('meetings/long-new', { type: 'meeting', title: 'Long Meeting Edited', compiled_truth: LONG_BODY + ' Updated section.', frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+        );
+        const editedEmpty = await runChronicle(engine, [], false);
+        expect(editedEmpty.retired).toBe(0);
+        expect((await liveEventRows(engine)).some(e => e.what === 'Milestone from long meeting')).toBe(true);
+
+        // When the renamed depth page is edited to a short (untruncated) body with zero events, verifiedChronicleRetirement DOES retire the owned event cleanly
+        await maintenanceTransaction(engine, tx =>
+          tx.putPage('meetings/long-new', { type: 'meeting', title: 'Long Meeting Cleared', compiled_truth: 'Brief status check with no decisions or commitments recorded today.', frontmatter: { date: TODAY } }, { sourceId: 'default' }),
+        );
+        const retiredEmpty = await runChronicle(engine, [], false);
+        expect(retiredEmpty.retired).toBe(1);
+        expect((await liveEventRows(engine)).some(e => e.what === 'Milestone from long meeting')).toBe(false);
       } finally {
         await close();
       }

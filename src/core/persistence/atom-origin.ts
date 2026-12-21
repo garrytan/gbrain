@@ -44,10 +44,34 @@ export function chronicleOriginSlugSql(e: string): string {
       AND live_origin.slug=${slug}) THEN ${renamedSlugSql(`${e}.source_id`, slug)} END, ${slug})`;
 }
 
-/** SQL array of every slug that may name chronicle event `e`'s depth origin (its `event.depth` and that slug's rename target), matching `atomOriginSlugsSql` so the hot-path visibility read stays under Postgres `jit_above_cost`. */
+/** SQL array of a chronicle event's depth slug and any active `rename` alias target (#13022). Fixed 2-element array so Postgres plans an index lookup without crossing `jit_above_cost`. */
 export function chronicleOriginSlugsSql(e: string): string {
   const slug = `(${e}.frontmatter->'event'->>'depth')`;
   return `ARRAY[${slug}, ${renamedSlugSql(`${e}.source_id`, slug)}]`;
+}
+
+/**
+ * #5876 / #13022 — SQL: true when a Life Chronicle event's depth origin (at `event.depth`, its `rename` alias
+ * target, or any `slug_rename_history` target) is missing, private by snapshot, or private by declared lineage.
+ * Single `UNION ALL` keeps `declaredLineagePrivateSql` to one AST occurrence so Postgres stays under `jit_above_cost`.
+ */
+export function chronicleOriginNotVisibleSql(
+  p: string,
+  snapshotFilterSql: (alias: string) => string,
+  declaredLineageSql: (alias: string) => string,
+): string {
+  const depth = `(${p}.frontmatter->'event'->>'depth')`;
+  return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
+      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}))
+    OR EXISTS (SELECT 1 FROM (
+      SELECT co.source_id, co.type, co.frontmatter FROM pages co
+      WHERE co.source_id = ${p}.source_id AND co.slug = ANY(${chronicleOriginSlugsSql(p)})
+      UNION ALL
+      SELECT mo.source_id, mo.type, mo.frontmatter FROM slug_rename_history moved
+      JOIN pages mo ON mo.source_id = moved.source_id AND mo.slug = moved.new_slug
+      WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${depth}
+    ) chronicle_origin
+    WHERE NOT ${snapshotFilterSql('chronicle_origin')} OR ${declaredLineageSql('chronicle_origin')}))`;
 }
 
 /**

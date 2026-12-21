@@ -2120,27 +2120,30 @@ fn derived_origin_private(
         let Some(depth) = chronicle_depth(page) else {
             return Ok(true);
         };
-        let origin = match read_page(read, source, &depth)? {
-            Some(found) => Some(found),
-            None => match read_slug_alias(read, source, &depth)? {
-                Some(alias) if alias.notes.as_deref() == Some("rename") => {
-                    read_page(read, source, &alias.canonical_slug)?
+        let mut slugs = vec![depth.clone()];
+        if let Some(alias) = read_slug_alias(read, source, &depth)?
+            && alias.notes.as_deref() == Some("rename")
+            && alias.canonical_slug != depth
+        {
+            slugs.push(alias.canonical_slug);
+        }
+        let mut has_origin = false;
+        for slug in &slugs {
+            if let Some(origin) = read_page(read, source, slug)? {
+                has_origin = true;
+                if !snapshot_allows(&origin, honor_aliases)
+                    || declared_lineage_private(read, &origin)?
+                {
+                    return Ok(true);
                 }
-                _ => None,
-            },
-        };
-        let visible = match origin {
-            Some(origin) => {
-                snapshot_allows(&origin, honor_aliases) && !declared_lineage_private(read, &origin)?
             }
-            None => false,
-        };
-        if !visible {
+        }
+        if !has_origin {
             return Ok(true);
         }
         let moved = renamed_to(read, source, &depth)?;
         return any_page_where(read, source, &moved, |p| {
-            Ok(!snapshot_allows(p, honor_aliases))
+            Ok(!snapshot_allows(p, honor_aliases) || declared_lineage_private(read, p)?)
         });
     }
     Ok(false)
@@ -6293,6 +6296,39 @@ mod tests {
         );
         put_event("life/events/from-reused-priv", "meetings/reused-old");
 
+        // 5. Renamed world depth page with private derived_from declared lineage stays hidden.
+        put_fm(&s, "secrets/root", json!({ "visibility": "private" }));
+        put_fm(
+            &s,
+            "meetings/lineage-new",
+            json!({ "visibility": "world", "derived_from": ["secrets/root"] }),
+        );
+        s.record_rename_alias("default", "meetings/lineage-old", "meetings/lineage-new")
+            .unwrap();
+        put_event("life/events/from-lineage-renamed", "meetings/lineage-old");
+
+        // 6. Decoy reuse over renamed depth page whose moved target has private derived_from stays hidden.
+        put_fm(
+            &s,
+            "meetings/lineage-decoy-new",
+            json!({ "visibility": "world", "derived_from": ["secrets/root"] }),
+        );
+        s.record_rename_alias(
+            "default",
+            "meetings/lineage-decoy-old",
+            "meetings/lineage-decoy-new",
+        )
+        .unwrap();
+        put_fm(
+            &s,
+            "meetings/lineage-decoy-old",
+            json!({ "visibility": "world" }),
+        );
+        put_event(
+            "life/events/from-lineage-decoy",
+            "meetings/lineage-decoy-old",
+        );
+
         let read = s.read().unwrap();
         let allowed = |slug: &str| {
             let page = read_page(&*read, "default", slug).unwrap().unwrap();
@@ -6302,5 +6338,7 @@ mod tests {
         assert!(!allowed("life/events/from-priv"));
         assert!(!allowed("life/events/from-decoy"));
         assert!(!allowed("life/events/from-reused-priv"));
+        assert!(!allowed("life/events/from-lineage-renamed"));
+        assert!(!allowed("life/events/from-lineage-decoy"));
     }
 }

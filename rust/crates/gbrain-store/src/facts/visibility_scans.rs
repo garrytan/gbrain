@@ -418,3 +418,112 @@ impl Store {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::{PageInput, PutPageOptions};
+    use crate::test_support::store;
+
+    fn put_page(s: &Store, slug: &str, page_type: &str, frontmatter: Value) {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": page_type,
+            "title": slug,
+            "compiled_truth": "body",
+            "timeline": "",
+            "frontmatter": frontmatter,
+        }))
+        .unwrap();
+        s.put_page(slug, &input, &PutPageOptions::default())
+            .unwrap();
+    }
+
+    #[test]
+    fn chronicle_event_visibility_rows_follow_renamed_and_decoy_depth_origins() {
+        let s = store();
+        // 1. Renamed private depth page (alias active).
+        put_page(
+            &s,
+            "meetings/priv-new",
+            "meeting",
+            json!({ "visibility": "private" }),
+        );
+        s.record_rename_alias("default", "meetings/priv-old", "meetings/priv-new")
+            .unwrap();
+        put_page(
+            &s,
+            "life/events/e1",
+            "event",
+            json!({ "visibility": "world", "captured_via": "life-chronicle:test", "event": { "depth": "meetings/priv-old" } }),
+        );
+        // 2. Decoy reuse: private depth moved, then world page created at old slug.
+        put_page(
+            &s,
+            "meetings/decoy-new",
+            "meeting",
+            json!({ "visibility": "private" }),
+        );
+        s.record_rename_alias("default", "meetings/decoy-old", "meetings/decoy-new")
+            .unwrap();
+        put_page(
+            &s,
+            "meetings/decoy-old",
+            "meeting",
+            json!({ "visibility": "world" }),
+        );
+        put_page(
+            &s,
+            "life/events/e2",
+            "event",
+            json!({ "visibility": "world", "captured_via": "life-chronicle:test", "event": { "depth": "meetings/decoy-old" } }),
+        );
+        // 3. Soft-deleted private moved target still marks origin_moved_private = true.
+        put_page(
+            &s,
+            "meetings/soft-new",
+            "meeting",
+            json!({ "visibility": "private" }),
+        );
+        s.record_rename_alias("default", "meetings/soft-old", "meetings/soft-new")
+            .unwrap();
+        s.soft_delete_page("meetings/soft-new", Some("default"))
+            .unwrap();
+        put_page(
+            &s,
+            "meetings/soft-old",
+            "meeting",
+            json!({ "visibility": "world" }),
+        );
+        put_page(
+            &s,
+            "life/events/e3",
+            "event",
+            json!({ "visibility": "world", "captured_via": "life-chronicle:test", "event": { "depth": "meetings/soft-old" } }),
+        );
+
+        let rows = s
+            .list_chronicle_event_visibility_rows(&VisibilityScanArgs {
+                source_ids: vec!["default".into()],
+                ids: None,
+                slugs: None,
+            })
+            .unwrap();
+        let by_slug: BTreeMap<String, Value> = rows
+            .into_iter()
+            .map(|r| (r["slug"].as_str().unwrap().to_owned(), r))
+            .collect();
+        assert_eq!(
+            by_slug["life/events/e1"]["origin_moved_private"],
+            json!(true)
+        );
+        assert!(by_slug["life/events/e1"]["origin_id"].is_number());
+        assert_eq!(
+            by_slug["life/events/e2"]["origin_moved_private"],
+            json!(true)
+        );
+        assert_eq!(
+            by_slug["life/events/e3"]["origin_moved_private"],
+            json!(true)
+        );
+    }
+}

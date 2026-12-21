@@ -122,7 +122,7 @@ async function readColumns(engine: BrainEngine): Promise<Columns> {
   const rows = await engine.executeRaw<{ table_name: string; column_name: string }>(
     `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs']]);
+    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs', 'slug_aliases', 'slug_rename_history']]);
   const set = new Set(rows.map(r => `${r.table_name}.${r.column_name}`));
   const tables = new Set(rows.map(r => r.table_name));
   return { has: (table, column) => set.has(`${table}.${column}`), table: name => tables.has(name) };
@@ -268,12 +268,19 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const classified = relower
       ? `CASE WHEN ${relowerableSql(d)} THEN LEAST(${storedCap}, COALESCE(${projected}, ${trustRankSql(`${d}.trust_tier`)})) ELSE ${storedCap} END`
       : storedCap;
+    const depthSlug = `(${p}.frontmatter->'event'->>'depth')`;
+    const primarySlug = cols.has('slug_aliases', 'canonical_slug')
+      ? `COALESCE(CASE WHEN NOT EXISTS (SELECT 1 FROM pages ${d}_lo WHERE ${d}_lo.source_id = ${p}.source_id AND ${d}_lo.slug = ${depthSlug}) THEN (SELECT ${d}_ra.canonical_slug FROM slug_aliases ${d}_ra WHERE ${d}_ra.source_id = ${p}.source_id AND ${d}_ra.alias_slug = ${depthSlug} AND ${d}_ra.notes = 'rename') END, ${depthSlug})`
+      : depthSlug;
+    const movedMatch = cols.has('slug_rename_history', 'new_slug')
+      ? ` OR EXISTS (SELECT 1 FROM slug_rename_history ${d}_mh WHERE ${d}_mh.source_id = ${p}.source_id AND ${d}_mh.old_slug = ${depthSlug} AND ${d}_mh.new_slug = ${d}.slug)`
+      : '';
+    const tierExpr = cols.has('pages', 'trust_tier') ? `CASE WHEN ${recorded} THEN ${classified} ELSE ${projected} END` : projected;
     return `CASE WHEN ${p}.type = 'event' AND jsonb_typeof(${p}.frontmatter->'captured_via') = 'string'
         AND ${edgeTrimSql(`${p}.frontmatter->>'captured_via'`)} = '${CHRONICLE_CAPTURED_VIA}'
         AND jsonb_typeof(${p}.frontmatter->'event') = 'object' AND jsonb_typeof(${p}.frontmatter->'event'->'depth') = 'string'
-      THEN (SELECT ${cols.has('pages', 'trust_tier') ? `CASE WHEN ${recorded} THEN ${classified} ELSE ${projected} END` : projected}
-        FROM pages ${d} ${requestJoin('pages', 'revision_write_request_id', dr, d)} WHERE ${d}.source_id = ${p}.source_id AND ${d}.slug = ${p}.frontmatter->'event'->>'depth'${cols.has('pages', 'deleted_at') ? ` AND ${d}.deleted_at IS NULL` : ''}
-        LIMIT 1) END`;
+      THEN (SELECT MIN(${tierExpr})
+        FROM pages ${d} ${requestJoin('pages', 'revision_write_request_id', dr, d)} WHERE ${d}.source_id = ${p}.source_id AND (${d}.slug = ${primarySlug}${movedMatch})${cols.has('pages', 'deleted_at') ? ` AND ${d}.deleted_at IS NULL` : ''}) END`;
   };
   /**
    * A page's rule: its signals, and on a claimed source operator_curated lowered by every frontmatter signal
@@ -669,11 +676,22 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
               AND lp.page_rank IS NOT NULL THEN LEAST(${rank('agent_written')}, lp.page_rank) END`
           : 'NULL::int';
         const effRule = `LEAST(${rule}, ${depthCap})`;
+        const relDepth = `(x.frontmatter->'event'->>'depth')`;
+        const relPrimary = cols.has('slug_aliases', 'canonical_slug')
+          ? `COALESCE(CASE WHEN NOT EXISTS (SELECT 1 FROM pages lp_lo WHERE lp_lo.source_id = x.source_id AND lp_lo.slug = ${relDepth}) THEN (SELECT lp_ra.canonical_slug FROM slug_aliases lp_ra WHERE lp_ra.source_id = x.source_id AND lp_ra.alias_slug = ${relDepth} AND lp_ra.notes = 'rename') END, ${relDepth})`
+          : relDepth;
+        const relMoved = cols.has('slug_rename_history', 'new_slug')
+          ? ` OR EXISTS (SELECT 1 FROM slug_rename_history lp_mh WHERE lp_mh.source_id = x.source_id AND lp_mh.old_slug = ${relDepth} AND lp_mh.new_slug = lp_page.slug)`
+          : '';
         query = `SELECT x.id, ${src} AS source_id, x.slug, x.trust_tier AS from_tier, ${trustTierFromRankSql(effRule)} AS to_tier
           FROM ${from}
-          JOIN pages lp_page ON lp_page.source_id = x.source_id AND lp_page.slug = x.frontmatter->'event'->>'depth'${cols.has('pages', 'deleted_at') ? ' AND lp_page.deleted_at IS NULL' : ''}
-          JOIN jsonb_to_recordset($2::text::jsonb) AS lp(page_id bigint, page_rank int) ON lp.page_id = lp_page.id
-         WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[]) AND (${effRule}) IS NOT NULL
+          CROSS JOIN LATERAL (
+            SELECT MIN(lp_row.page_rank) AS page_rank
+              FROM pages lp_page
+              JOIN jsonb_to_recordset($2::text::jsonb) AS lp_row(page_id bigint, page_rank int) ON lp_row.page_id = lp_page.id
+             WHERE lp_page.source_id = x.source_id AND (lp_page.slug = ${relPrimary}${relMoved})${cols.has('pages', 'deleted_at') ? ' AND lp_page.deleted_at IS NULL' : ''}
+          ) lp
+         WHERE lp.page_rank IS NOT NULL AND ${relowerableSql('x')} AND ${src} = ANY($1::text[]) AND (${effRule}) IS NOT NULL
          ORDER BY x.id`;
         params = [claimed, JSON.stringify([...loweredPages.entries()].map(([page_id, page_rank]) => ({ page_id, page_rank })))];
       } else {

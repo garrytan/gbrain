@@ -54,7 +54,7 @@ describe('rename write paths rethrow an unrelated schema error (1.1)', () => {
     const seen: string[] = [];
     const bare = { executeRaw: async (sql: string) => { seen.push(sql); return []; } };
     await expect(moveChroniclePageIdReferences(bare, 1, 2)).resolves.toBeUndefined();
-    expect(seen).toHaveLength(4);
+    expect(seen).toHaveLength(5);
     expect(seen.every(s => s.includes('chronicle_page_state'))).toBe(true);
 
     // Through movePageIdReferences: chronicle_page_state missing table is skipped after earlier statements succeed

@@ -99,6 +99,8 @@ pub(crate) fn rename_slug_rows(
 ) -> Result<()> {
     crate::facts::rename_slug_rows(tx, trust, source_id, old_slug, new_slug)?;
     crate::secret_store::rename_slug_rows(tx, source_id, old_slug, new_slug)?;
+    crate::chronicle_ledger::rename_slug_rows(tx, source_id, old_slug, new_slug)?;
+    crate::generations::rename_slug_rows(tx, source_id, old_slug, new_slug)?;
     Ok(())
 }
 

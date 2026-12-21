@@ -45,9 +45,11 @@ const parseOwner = (key: GenerationKey) => {
   const writer = key.ownerKey.slice(key.ownerKey.lastIndexOf(':') + 1) as ExtractedFactsWriter;
   return { slug: key.ownerKey.slice('page:'.length, key.ownerKey.lastIndexOf(':')), writer, prefix: SOURCE_PREFIX[writer] };
 };
-const identityOf = (row: { fact: string; visibility?: string | null; entity_slug?: string | null; attributed_to?: string | null }) =>
+export const extractedFactIdentity = (row: { fact: string; visibility?: string | null; entity_slug?: string | null; attributed_to?: string | null }) =>
   digest(['extracted-fact-v1', row.fact, row.visibility ?? 'private', row.entity_slug ?? null, row.attributed_to ?? null]).slice(0, 32);
-const itemKeyOf = (row: Parameters<typeof identityOf>[0]) => `fact:${identityOf(row)}`;
+export const extractedFactItemKey = (row: Parameters<typeof extractedFactIdentity>[0]) => `fact:${extractedFactIdentity(row)}`;
+const identityOf = extractedFactIdentity;
+const itemKeyOf = extractedFactItemKey;
 
 /** The ownership rule, applied before anything is keyed or written. */
 function placeFacts(request: ExtractedFactsRequest): { rows: StoredFact[]; detached: ExtractedFactsOutcome['detached'] } {

@@ -772,22 +772,29 @@ impl Store {
         Ok(json!({ "attempts": attempts, "refused": refused }))
     }
 
-    /// `liveEventSlugs(sourceId, depthSlug)`: the live chronicle event pages of one depth page.
+    /// `liveEventSlugs(sourceId, depthSlug)`: the live chronicle event pages of one depth page,
+    /// following `derived_generations` ownership across renames while excluding events owned by a
+    /// different live `chronicle_event` owner when an old slug is reused (#13022).
     pub fn chronicle_live_event_slugs(
         &self,
         source_id: &str,
         depth_slug: &str,
     ) -> Result<Vec<Value>> {
         let read = self.read()?;
+        let (owned_by_depth, owned_by_other) =
+            crate::generations::live_chronicle_event_owners(&*read, source_id, depth_slug)?;
         let mut slugs: Vec<String> = all_pages(&*read)?
             .into_iter()
             .filter(|p| p.source_id == source_id && live(p) && p.page_type == "event")
             .filter(|p| {
-                frontmatter_text(&p.frontmatter, &["event", "depth"]).as_deref() == Some(depth_slug)
-            })
-            .filter(|p| {
                 frontmatter_text(&p.frontmatter, &["captured_via"])
                     .is_some_and(|v| v.starts_with("life-chronicle:"))
+            })
+            .filter(|p| {
+                owned_by_depth.contains(&p.slug)
+                    || (frontmatter_text(&p.frontmatter, &["event", "depth"]).as_deref()
+                        == Some(depth_slug)
+                        && !owned_by_other.contains(&p.slug))
             })
             .map(|p| p.slug)
             .collect();

@@ -328,7 +328,7 @@ fn looser_concept(read: &dyn KvRead, concept: &PageRecord) -> Result<bool> {
 }
 
 /// The `looser_events` term for one event: the live page at the event's `depth` slug (following its
-/// `rename` alias when no page sits at `depth`) or a live page `slug_rename_history` moved it to is
+/// `rename` alias when no page sits at `depth`) or any page `slug_rename_history` moved it to is
 /// not visible, carries an ignored privacy label, or names readers.
 fn looser_event(read: &dyn KvRead, event: &PageRecord) -> Result<bool> {
     let Some(depth) = nested_text(&event.frontmatter, "event", "depth") else {
@@ -345,7 +345,7 @@ fn looser_event(read: &dyn KvRead, event: &PageRecord) -> Result<bool> {
         return Ok(true);
     }
     for new in renamed_to(read, source, &depth)? {
-        if live(read_page(read, source, &new)?).is_some_and(|o| restricts(&o)) {
+        if read_page(read, source, &new)?.is_some_and(|o| restricts(&o)) {
             return Ok(true);
         }
     }
