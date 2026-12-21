@@ -539,7 +539,7 @@ export function abortDelegatedSync(jobId: string, reason: 'client' | 'yield' = '
     job.abortReason ??= reason;
     job.state = 'aborting';
     if (reason === 'yield') {
-      job.yieldController.abort(new Error('notifier yield'));
+      job.yieldController.abort(new DOMException('notifier yield', 'AbortError'));
       if (job.managedDrain === false || !job.managed) {
         job.controller.abort();
       } else if (!job.yieldGraceTimer) {

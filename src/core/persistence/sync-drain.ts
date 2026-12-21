@@ -309,7 +309,7 @@ function cooperativeDeadline(callerAtMs?: number, yieldSignal?: AbortSignal): { 
   // A past stop instant aborts now; a far one re-arms in steps, because setTimeout fires at once past 2^31-1 ms.
   const arm = () => {
     const wait = stopAt - Date.now();
-    if (wait <= 0) { controller.abort(new Error('run deadline')); return; }
+    if (wait <= 0) { controller.abort(new DOMException('run deadline', 'AbortError')); return; }
     timer = setTimeout(arm, Math.min(wait, MAX_TIMER_MS));
     timer.unref?.();
   };
@@ -879,9 +879,8 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
         deadlineTimer = setTimeout(() => deadlineCtrl!.abort(new DOMException('deadline', 'AbortError')), Math.max(0, opts.deadlineAtMs - Date.now()));
         deadlineTimer.unref?.();
       }
-      const closeSignal = opts.signal && deadlineCtrl
-        ? AbortSignal.any([opts.signal, deadlineCtrl.signal])
-        : opts.signal ?? deadlineCtrl?.signal;
+      const closeSignals = [opts.signal, opts.yieldSignal, deadlineCtrl?.signal].filter((s): s is AbortSignal => !!s);
+      const closeSignal = closeSignals.length > 1 ? AbortSignal.any(closeSignals) : closeSignals[0];
       try {
         const left = abortedAtEntry
           ? Math.min(opts.deadlineAtMs === undefined ? 2_000 : Math.max(200, opts.deadlineAtMs - Date.now()), 2_000)

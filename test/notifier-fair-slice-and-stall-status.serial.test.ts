@@ -880,9 +880,14 @@ describe('review regression guards: drainHeld deferral, drain_lease_held settle,
         const yieldedStatus = await waitForJob(fullStart.jobId!, 20_000);
         expect(yieldedStatus.state).toBe('done');
         expect(yieldedStatus.drain?.outcome).toBe('resumable');
-        // Pending full marker MUST still exist because the yielded run did not complete!
+        // Pending full marker MUST still exist because the yielded run did not complete, and cooperative yield must NOT persist a bogus managed-sync-failure row!
         const remainingMarkers = await readDueMarkers(engine, [f.id]);
         expect(remainingMarkers.some(m => m.intent === 'full')).toBe(true);
+        const bogusFailures = await engine.executeRaw<{ fingerprint: string }>(
+          `SELECT fingerprint FROM op_checkpoints WHERE op = 'managed-sync-failure' AND fingerprint LIKE $1`,
+          [`${f.id}:%`],
+        );
+        expect(bogusFailures).toEqual([]);
       } finally {
         releaseHold?.();
         installFaultHook(undefined);
