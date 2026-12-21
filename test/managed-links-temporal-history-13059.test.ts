@@ -477,19 +477,20 @@ for (const backend of testBackends()) {
         { to: ACME, type: 'works_at', source: 'manual', validFrom: '2025-03-01', validUntil: '2025-03-01', context: 'canceled same day' },
       ]);
 
-      // Dropped-fence reconstruction of a same-day rejoin ([, D) + [D, )) preserves both rows so closing
-      // the rejoin later with valid_until: D2 keeps the pre-D stint intact.
+      // Dropped-fence reconstruction of a bijective touching rejoin ([, D) + [D, D2)) preserves both rows cleanly.
       await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2023-01-01', context: 'prior stint' });
-      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-01-01', context: 'same-day rejoin' });
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-01-01', valid_until: '2025-01-01', context: 'same-day rejoin' });
       await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Rewritten without links section.'));
-      await op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' });
-      expect(readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
-        .filter(r => r.to === BETA && r.type === 'works_at')
-        .map(r => [r.validFrom, r.validUntil])).toEqual([
-        [undefined, '2023-01-01'],
-        ['2023-01-01', undefined],
+      // BOB also holds a closed+same-day ACME row ([2020..2022] + [2025-03-01..2025-03-01]) whose transitions
+      // cannot round-trip unambiguously, so rebuilding BOB's dropped fence MUST refuse link_dates_unattributed without losing end:2025-03-01.
+      await expect(op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, ACME, 'works_at')).transitions).toEqual([
+        'start 2020-01-01', 'end 2022-01-01', 'end 2025-03-01', 'start 2025-03-01',
       ]);
-      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2025-01-01' });
+      // Once the non-round-trippable ACME edge is removed, BOB's bijective BETA touching rejoin rebuilds cleanly.
+      await op(ctx, 'remove_link', { from: BOB, to: ACME, link_type: 'works_at' });
+      await op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' });
       expect(readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
         .filter(r => r.to === BETA && r.type === 'works_at')
         .map(r => [r.validFrom, r.validUntil])).toEqual([
@@ -498,8 +499,58 @@ for (const backend of testBackends()) {
       ]);
       const bobBeta = await readRelState(engine, BOB, BETA, 'works_at');
       expect(bobBeta.transitions).toEqual(['end 2023-01-01', 'start 2023-01-01', 'end 2025-01-01']);
-      // Postgres datemultirange coalesces touching [,2023-01-01) and [2023-01-01,2025-01-01) to [,2025-01-01), preserving the pre-2023 stint.
       expect(bobBeta.stints).toEqual([{ from: null, until: '2025-01-01' }]);
+
+      // Dropped-fence round-trip guard: ambiguous { start: D, end: D } (lone [D, D] vs [, D)+[D, )),
+      // mixed event start + dated range, and hand-edited overlapping rows ALL refuse link_dates_unattributed
+      // instead of inventing ranges or deleting stored transitions.
+      // (a) Lone same-day [D, D] refuses rather than mutating into [, D) + [D, ).
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2020-01-01', context: 'same day' });
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence with lone same-day row.'));
+      await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['end 2020-01-01', 'start 2020-01-01']);
+
+      // (b) Event with mixed open start + dated range (via page body) refuses rather than inventing a span and dropping start 2024-05-01.
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+      const mixedEventFence = [
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | attended | manual | 2023-01-10 |  | day 1 |`,
+        `| ${BETA} | attended | manual | 2024-05-01 | 2024-05-03 | conf |`,
+        '<!--- gbrain:links:end -->',
+      ].join('\n');
+      await putManaged(ctx, BOB, `${PERSON_MD('Bob Example', 'Events.')}\n## Links\n\n${mixedEventFence}\n`);
+      expect((await readRelState(engine, BOB, BETA, 'attended')).transitions).toEqual([
+        'start 2023-01-10', 'start 2024-05-01', 'end 2024-05-03',
+      ]);
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence with mixed event rows.'));
+      await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, BETA, 'attended')).transitions).toEqual([
+        'start 2023-01-10', 'start 2024-05-01', 'end 2024-05-03',
+      ]);
+
+      // (c) Hand-edited overlapping state rows [2020..2023] + [2021..2024] refuse rather than dropping 2021/2024.
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'attended' });
+      const overlapFence = [
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual | 2020-01-01 | 2023-01-01 | r1 |`,
+        `| ${BETA} | works_at | manual | 2021-01-01 | 2024-01-01 | r2 |`,
+        '<!--- gbrain:links:end -->',
+      ].join('\n');
+      await putManaged(ctx, BOB, `${PERSON_MD('Bob Example', 'Overlap.')}\n## Links\n\n${overlapFence}\n`);
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence with overlapping rows.'));
+      await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual([
+        'start 2020-01-01', 'start 2021-01-01', 'end 2023-01-01', 'end 2024-01-01',
+      ]);
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
 
       // Direct worker preparation with inverted dates throws LinksFenceInvalidRowError mapped to invalid_params
       // without blaming the stored fence.

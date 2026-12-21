@@ -211,7 +211,7 @@ export class LinksFencePeriodConflictError extends Error {
       `${r.validFrom ?? 'open start'}..${r.validUntil ?? 'open end'}`;
     super(
       `The dates (${fmt(incoming)}) for ${incoming.to} (${incoming.type || 'untyped'}, link_source ${incoming.source}) `
-      + `overlap ${conflicting.length} stored periods (${conflicting.map(fmt).join(', ')}) and cannot be merged without losing period boundaries.`,
+      + `overlap ${conflicting.length === 1 ? 'a stored period' : `${conflicting.length} stored periods`} (${conflicting.map(fmt).join(', ')}) and cannot be merged without losing period boundaries.`,
     );
     this.name = 'LinksFencePeriodConflictError';
   }
@@ -227,11 +227,23 @@ function rewritableRows(body: string): LinksFenceRow[] {
   return parsed.rows;
 }
 
-/** Whether two dated half-open periods [from, until) strictly overlap (touching [a, b) and [b, c) do not). */
+/**
+ * Whether two dated half-open periods [from, until) overlap.
+ * Touching non-degenerate intervals [a, b) and [b, c) do not overlap, while a
+ * degenerate same-day period [d, d] overlaps any period starting on d so left-
+ * boundary updates modify it in place instead of appending a duplicate start.
+ */
 function periodsOverlap(a: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>, b: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>): boolean {
   const bStartsBeforeAEnds = a.validUntil === undefined || b.validFrom === undefined || b.validFrom < a.validUntil;
   const aStartsBeforeBEnds = b.validUntil === undefined || a.validFrom === undefined || a.validFrom < b.validUntil;
-  return bStartsBeforeAEnds && aStartsBeforeBEnds;
+  if (bStartsBeforeAEnds && aStartsBeforeBEnds) return true;
+  return a.validFrom !== undefined && a.validFrom === b.validFrom && (a.validFrom === a.validUntil || b.validFrom === b.validUntil);
+}
+
+/** Whether one period is same-day [d, d] and the other ends on d ([a, d)), which would share end:d and reopen d on projection. */
+function degenerateBoundaryCollision(a: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>, b: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>): boolean {
+  return (a.validFrom !== undefined && a.validFrom === a.validUntil && b.validUntil === a.validUntil)
+    || (b.validFrom !== undefined && b.validFrom === b.validUntil && a.validUntil === b.validUntil);
 }
 
 function replaceFenceRow(body: string, rows: LinksFenceRow[], target: LinksFenceRow, next: LinksFenceRow) {
@@ -248,10 +260,19 @@ function appendFenceRow(body: string, rows: LinksFenceRow[], next: LinksFenceRow
   return { body: replaceOrInsertLinksFence(body, renderLinksFence([...rows, next])), changed: true, row: next };
 }
 
-function assertNoSiblingCollision(incoming: LinksFenceRow, dated: readonly LinksFenceRow[], target: LinksFenceRow, next: LinksFenceRow): void {
-  if (next.validFrom === target.validFrom && next.validUntil === target.validUntil) return;
-  const extra = dated.filter(r => r !== target && (linksFenceRowKey(r) === linksFenceRowKey(next) || periodsOverlap(r, next)));
-  if (extra.length) throw new LinksFencePeriodConflictError(incoming, [target, ...extra]);
+function assertNoSiblingCollision(
+  incoming: LinksFenceRow,
+  dated: readonly LinksFenceRow[],
+  target: LinksFenceRow | undefined,
+  next: LinksFenceRow,
+): void {
+  if (target && next.validFrom === target.validFrom && next.validUntil === target.validUntil) return;
+  const extra = dated.filter(r => r !== target && (
+    linksFenceRowKey(r) === linksFenceRowKey(next)
+    || periodsOverlap(r, next)
+    || degenerateBoundaryCollision(r, next)
+  ));
+  if (extra.length) throw new LinksFencePeriodConflictError(incoming, target ? [target, ...extra] : extra);
 }
 
 /**
@@ -307,6 +328,7 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, opts: Upse
         const touchingEnd = dated.find(r => r.validUntil === row.validUntil);
         if (touchingEnd) return replaceFenceRow(body, rows, touchingEnd, { ...touchingEnd, context: row.context || touchingEnd.context });
       }
+      assertNoSiblingCollision(row, dated, undefined, row);
       return appendFenceRow(body, rows, row);
     }
     if (overlapping.length > 1) throw new LinksFencePeriodConflictError(row, overlapping);
@@ -319,7 +341,7 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, opts: Upse
 
   if (row.validFrom) {
     const inFrom = row.validFrom;
-    const target = dated.find(r => r.validUntil === undefined || inFrom < r.validUntil);
+    const target = dated.find(r => r.validUntil === undefined || inFrom < r.validUntil || (r.validFrom === r.validUntil && inFrom === r.validFrom));
     if (!target) return appendFenceRow(body, rows, row);
     const nextFrom = target.validFrom !== undefined && target.validFrom <= inFrom ? target.validFrom : inFrom;
     const next: LinksFenceRow = { ...target, context: row.context || target.context, validFrom: nextFrom };
@@ -334,7 +356,10 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, opts: Upse
       target = r;
     }
   }
-  if (!target) return appendFenceRow(body, rows, row);
+  if (!target) {
+    assertNoSiblingCollision(row, dated, undefined, row);
+    return appendFenceRow(body, rows, row);
+  }
   const next: LinksFenceRow = { ...target, context: row.context || target.context, validUntil: inUntil };
   assertNoSiblingCollision(row, dated, target, next);
   return replaceFenceRow(body, rows, target, next);

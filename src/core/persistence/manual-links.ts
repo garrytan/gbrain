@@ -43,12 +43,14 @@ async function storedFenceState(engine: BrainEngine, pageId: number): Promise<{ 
   return { edges, statements };
 }
 
-/** A relationship whose dated statements predate per-row sources and cannot be given to its kept rows exactly. */
-function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string, reason: 'several_rows' | 'dates_do_not_fit') {
+/** A relationship whose dated statements cannot be attributed or reconstructed unambiguously for its kept rows. */
+function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string, reason: 'several_rows' | 'dates_do_not_fit', attributed = false) {
   const link = `${edge.to} (${edge.type || 'untyped'})`;
   const why = reason === 'several_rows'
     ? `The link to ${link} has ${rows} rows on this page and dated statements stored before each row kept its own dates, so gbrain cannot tell which row each date belongs to.`
-    : `The link to ${link} has dated statements stored before each row kept its own dates, and they do not fit its one row (more than one start or end, or an end before the start).`;
+    : attributed
+      ? `The link to ${link} (link_source ${edge.source}) has stored dated statements that cannot be reconstructed unambiguously into ## Links rows without losing or altering dates.`
+      : `The link to ${link} has dated statements stored before each row kept its own dates, and they do not fit its one row (more than one start or end, or an end before the start).`;
   const fix = `Add the page's ## Links section with edit_page, one row per source of ${edge.to} with that row's own valid_from and valid_until, then submit ${operation} again.`;
   return opError('link_dates_unattributed', `${why} Nothing was changed. ${fix}`, fix, { reason });
 }
@@ -59,36 +61,55 @@ function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string
  * withdrew (remove_link, an empty section, a row deleted from the section) has no edge any more and is not among them.
  * Each row gets the statements stored with its source. Statements stored before rows had sources (link_source NULL)
  * belong to the row when it is the relationship's only row and they fit it; otherwise the write refuses
- * `link_dates_unattributed` instead of guessing. Statements of a source with no kept row belonged to a removed row and
- * are not rendered.
+ * `link_dates_unattributed` instead of guessing. Attributed statements are reconstructed only when the derived fence
+ * rows round-trip back to the exact stored transition set without ambiguity; otherwise `link_dates_unattributed` is
+ * thrown so no dates are lost or rewritten silently. Statements of a source with no kept row belonged to a removed row
+ * and are not rendered.
  */
 function reconstructAttributedRows(edge: FencedEdge, own: Statement[]): LinksFenceRow[] {
   const base = { to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' };
   const starts = [...new Set(own.filter(s => s.kind === 'start').map(s => s.on))].sort();
   const ends = [...new Set(own.filter(s => s.kind === 'end').map(s => s.on))].sort();
+  // { start: D, end: D } is indistinguishable in link_transitions between a single same-day row [D, D]
+  // and a two-row same-day rejoin [, D) + [D, ); refuse instead of guessing and corrupting either shape.
+  if (starts.length === 1 && ends.length === 1 && starts[0] === ends[0]) {
+    throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', true);
+  }
+  const semantics = relationSemantics(edge.type);
+  let rows: LinksFenceRow[];
   if (starts.length <= 1 && ends.length <= 1 && (!starts[0] || !ends[0] || starts[0] < ends[0])) {
-    return [{ ...base, ...(starts[0] ? { validFrom: starts[0] } : {}), ...(ends[0] ? { validUntil: ends[0] } : {}) }];
-  }
-  if (relationSemantics(edge.type) === 'event' && ends.length === 0) {
-    return starts.map(validFrom => ({ ...base, validFrom }));
-  }
-  const events = [
-    ...starts.map(on => ({ kind: 'start' as const, on })),
-    ...ends.map(on => ({ kind: 'end' as const, on })),
-  ].sort((a, b) => a.on < b.on ? -1 : a.on > b.on ? 1 : a.kind === b.kind ? 0 : a.kind === 'end' ? -1 : 1);
-  const periods: Array<{ validFrom?: string; validUntil?: string }> = [];
-  let open: { validFrom?: string; validUntil?: string } | null = null;
-  for (const e of events) {
-    if (e.kind === 'start') {
-      if (!open) { open = { validFrom: e.on }; periods.push(open); }
-    } else if (open) {
-      open.validUntil = e.on;
-      open = null;
-    } else if (periods.length === 0) {
-      periods.push({ validUntil: e.on });
+    rows = [{ ...base, ...(starts[0] ? { validFrom: starts[0] } : {}), ...(ends[0] ? { validUntil: ends[0] } : {}) }];
+  } else if (semantics === 'event') {
+    if (ends.length > 0) throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', true);
+    rows = starts.map(validFrom => ({ ...base, validFrom }));
+  } else {
+    const events = [
+      ...starts.map(on => ({ kind: 'start' as const, on })),
+      ...ends.map(on => ({ kind: 'end' as const, on })),
+    ].sort((a, b) => a.on < b.on ? -1 : a.on > b.on ? 1 : a.kind === b.kind ? 0 : a.kind === 'end' ? -1 : 1);
+    const periods: Array<{ validFrom?: string; validUntil?: string }> = [];
+    let open: { validFrom?: string; validUntil?: string } | null = null;
+    for (const e of events) {
+      if (e.kind === 'start') {
+        if (!open) { open = { validFrom: e.on }; periods.push(open); }
+      } else if (open) {
+        open.validUntil = e.on;
+        open = null;
+      } else if (periods.length === 0) {
+        periods.push({ validUntil: e.on });
+      }
     }
+    rows = periods.map(period => ({ ...base, ...period }));
   }
-  return periods.length ? periods.map(period => ({ ...base, ...period })) : [base];
+  const ownKeys = new Set(own.map(s => `${s.kind}\u0000${s.on}`));
+  const projectedKeys = new Set(rows.flatMap(r => [
+    ...(r.validFrom ? [`start\u0000${r.validFrom}`] : []),
+    ...(r.validUntil ? [`end\u0000${r.validUntil}`] : []),
+  ]));
+  if (rows.length === 0 || projectedKeys.size !== ownKeys.size || [...ownKeys].some(key => !projectedKeys.has(key))) {
+    throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', true);
+  }
+  return rows;
 }
 
 async function keptLinksFenceRows(engine: BrainEngine, pageId: number): Promise<LinksFenceRow[]> {
@@ -193,7 +214,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     }
     if (error instanceof LinksFenceInvalidRowError) {
       throw opError('invalid_params', error.message,
-        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. Pass valid calendar dates (YYYY-MM-DD, with valid_until >= valid_from) and try ${row.operation} again.`);
+        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. Pass a valid target slug, link type without whitespace, kebab-case link_source, and valid calendar dates (YYYY-MM-DD, with valid_until >= valid_from) and try ${row.operation} again.`);
     }
     if (!(error instanceof LinksFenceRewriteRefusal)) throw error;
     throw opError('invalid_params', error.message,

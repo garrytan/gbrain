@@ -88,8 +88,9 @@ the page states:
   that overlaps several stored periods (`invalid_params`); event relations keep
   one row per distinct date so follow-on events never overwrite the earliest date.
   Each (target, type, source) keeps its own dated rows: if a rewrite drops the section,
-  the next `add_link` rebuilds every kept row with its dated periods, and `remove_link`
-  with a `link_source` removes that source's dates only. Dates stored before rows kept
+  the next `add_link` rebuilds every kept row whose stored dates round-trip unambiguously
+  (refusing `link_dates_unattributed` instead of guessing when dates overlap or are ambiguous),
+  and `remove_link` with a `link_source` removes that source's dates only. Dates stored before rows kept
   their source have none; when such dates sit on a target and type with several rows and the section
   is gone, `add_link` and `remove_link` refuse `link_dates_unattributed` and ask you to
   add the section back with `edit_page`, one row per source with its own dates.

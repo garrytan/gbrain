@@ -179,12 +179,39 @@ describe('links fence', () => {
       { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2023-01-01', validUntil: '2024-01-01', context: 'v3-updated' },
     ]);
 
-    // Backdating stint 2's start across stint 1 triggers assertNoSiblingCollision (LinksFencePeriodConflictError).
-    const gapped = upsertLinksFenceRow(
+    // Same-day [D, D] left-boundary matching: correcting [D, D] -> [D, u), closing [D, open) -> [D, D],
+    // and valid_from: D with a later stint all target [D, D] in place without leaving orphans or losing later starts.
+    const sameDayOnly = upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2024-01-01', context: 'day' }).body;
+    const expanded = upsertLinksFenceRow(sameDayOnly, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2024-06-01', context: 'extended' });
+    expect(parseLinksFence(expanded.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2024-06-01', context: 'extended' },
+    ]);
+    const openDay = upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'started' }).body;
+    const closedBothDates = upsertLinksFenceRow(openDay, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2024-01-01', context: 'closed same day' });
+    expect(parseLinksFence(closedBothDates.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2024-01-01', context: 'closed same day' },
+    ]);
+    const sameDayPlusLater = upsertLinksFenceRow(sameDayOnly, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-03-01', validUntil: '2024-04-01', context: 'later' }).body;
+    const resightedSameDay = upsertLinksFenceRow(sameDayPlusLater, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'confirmed' });
+    expect(parseLinksFence(resightedSameDay.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2024-01-01', context: 'confirmed' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-03-01', validUntil: '2024-04-01', context: 'later' },
+    ]);
+
+    // assertNoSiblingCollision refuses shortening a touching rejoin to [D, D] (both two-date and valid_until-only)
+    // and refuses extending/appending an earlier stint to end on an existing [D, D] sibling.
+    const touchingRejoin = upsertLinksFenceRow(
       upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 's1' }).body,
-      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2025-01-01', context: 's2' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2022-01-01', context: 's2' },
     ).body;
-    expect(() => upsertLinksFenceRow(gapped, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2021-06-01', validUntil: '2025-01-01', context: '' }))
+    expect(() => upsertLinksFenceRow(touchingRejoin, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2022-01-01', validUntil: '2022-01-01', context: 'cancel' }))
+      .toThrow(LinksFencePeriodConflictError);
+    expect(() => upsertLinksFenceRow(touchingRejoin, { to: acme.to, type: 'works_at', source: 'manual', validUntil: '2022-01-01', context: 'cancel' }))
+      .toThrow(LinksFencePeriodConflictError);
+    expect(() => upsertLinksFenceRow(sameDayOnly, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2024-01-01', context: 'touch-same-day' }))
+      .toThrow(LinksFencePeriodConflictError);
+    const earlierPlusSameDay = upsertLinksFenceRow(sameDayOnly, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 's1' }).body;
+    expect(() => upsertLinksFenceRow(earlierPlusSameDay, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2024-01-01', context: 'extend-into-same-day' }))
       .toThrow(LinksFencePeriodConflictError);
 
     // Same-day close replay (valid_until === valid_from) is idempotent and never corrupts an earlier stint or spawns a phantom row.
