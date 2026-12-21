@@ -25,6 +25,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { FactVisibility } from './visibility.ts';
 import { followRetirement, isFactEntityPage, retiredPageSql } from '../entities/resolve.ts';
+import { isHoldingSlug } from '../facts-fence.ts';
+import { loadLinkableTypes } from '../mentions/policy.ts';
 import { folderRestrictedSql, isPrivatePage } from '../search/private-visibility.ts';
 
 /** Hints a conversation page forwards: a meeting's attendees plus what it links run to a few dozen (extract_facts keeps ENTITY_HINTS_CAP). */
@@ -61,11 +63,20 @@ export async function conversationEntityHints(engine: BrainEngine, sourceId: str
   }
   const targets = [...new Set(canonical.values())].filter((slug): slug is string => slug !== null && !pages.has(slug));
   if (targets.length) for (const row of await read(targets)) pages.set(row.slug, row);
+  // The source pack's linkable types (accounts, CRM records, ...) are entities too; loaded once, only when needed.
+  let linkable: Set<string> | null = null;
   const hints = new Set<string>();
   for (const linked of ordered) {
     const slug = canonical.has(linked) ? canonical.get(linked) : linked;
     const page = slug ? pages.get(slug) : undefined;
-    if (page && !page.retired && isFactEntityPage(page.slug, page.type) && (factVisibility === 'private' || !(isPrivatePage(page) || page.folder_restricted))) hints.add(page.slug);
+    if (!page || page.retired) continue;
+    if (factVisibility !== 'private' && (isPrivatePage(page) || page.folder_restricted)) continue;
+    let entity = isFactEntityPage(page.slug, page.type);
+    if (!entity && page.type != null && !isHoldingSlug(page.slug)) {
+      linkable ??= new Set((await loadLinkableTypes(engine, sourceId).catch(() => ({ types: [] as string[] }))).types);
+      entity = linkable.has(page.type);
+    }
+    if (entity) hints.add(page.slug);
   }
   return [...hints].slice(0, CONVERSATION_ENTITY_HINTS_CAP);
 }
