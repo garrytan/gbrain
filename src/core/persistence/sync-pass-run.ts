@@ -736,16 +736,14 @@ function addCounts(counts: Record<string, number>, add: Record<string, number | 
 }
 
 /** A round's candidates its batches will not carry, settled for the pass: identity holds (and the origin each keeps) and skipped slug collisions. */
-function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof batchEntries>>, imports: ShadowPath[], S: Map<string, string>, counts: { collisions: number }): string[] {
+function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof batchEntries>>, imports: ShadowPath[], S: Map<string, string>, counts: { collisions: number }, unmatchedPromoted: Set<string>): string[] {
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
   const handled: string[] = [];
   for (const { entry, origin } of built.identity) {
     S.set(settledKey(entry.path, entry.state.level), 'identity_hold'); handled.push(entryPaths(level, entry.path).path);
     if (origin) S.set(settledKey(origin.path, origin.state.level), 'identity_origin');
   }
-  for (const entry of built.unmatchedPromoted) {
-    S.set(settledKey(entry.path, entry.state.level), 'identity_hold'); handled.push(entryPaths(level, entry.path).path);
-  }
+  for (const entry of built.unmatchedPromoted) unmatchedPromoted.add(settledKey(entry.path, entry.state.level));
   for (const entry of [...built.skipped, ...built.collisions.flatMap(c => c.skipped.map(sourcePath => imports.find(i => entryPaths(level, i.path).sourcePath === sourcePath)!))].filter(Boolean)) {
     S.set(settledKey(entry.path, entry.state.level), 'collision'); handled.push(entryPaths(level, entry.path).path); counts.collisions++;
   }
@@ -1148,7 +1146,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       });
       collisions.push(...built.collisions);
       if (!remote && built.identity.length) await holdPassIdentities(engine, level, { passId, observedAt: startedAt }, applied, built.identity);
-      await consumeRetry(settleUnbatched(level, built, imports, S, counts));
+      await consumeRetry(settleUnbatched(level, built, imports, S, counts, applied.unmatchedPromoted));
       identityDowngrades.push(...built.downgrades.filter(pair => !identityDowngrades.some(seen => seen.from === pair.from && seen.to === pair.to)));
       if (optOutEpisode && !value.obligations.episode && built.entries.length) value.obligations.episode = episode = optOutEpisode;
       // #6694: the mode this pass publishes pages under is recorded before the first of them, so a pin changed before the stamp refuses there.
@@ -1168,7 +1166,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       }
       // Every candidate of the round settled: committed, waived, held, deferred to a hold, a collision, or (a rename's
       // deletion) carried by its import.
-      for (const entry of [...deletes, ...imports]) if (!S.has(settledKey(entry.path, entry.state.level))) S.set(settledKey(entry.path, entry.state.level), 'settled');
+      for (const entry of [...deletes, ...imports]) if (!S.has(settledKey(entry.path, entry.state.level)) && !applied.unmatchedPromoted.has(settledKey(entry.path, entry.state.level))) S.set(settledKey(entry.path, entry.state.level), 'settled');
       if (!remote) await sweepLegacy(engine, level, roundInput, applied);
       roundSettled = 0;
       lastMismatch = [];

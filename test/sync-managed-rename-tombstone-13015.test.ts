@@ -1238,6 +1238,97 @@ for (const backend of testBackends()) {
       expect((await pageRow(engine, 'notes/q-mover'))).toBeNull();
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('red-team regressions: dirty committed-mode tombstone rename preserves live source, dirty-twin unmatchedPromoted keeps tombstone_edited hold, and imports_only writes no spurious deletes_withheld', () => managedBrain(async ({ engine, ctx, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const twinBody = note('Twin Shared', 'Shared bytes across leaving origin, tombstone, and dirty twin.');
+      writeFileSync(join(root, 'notes/dirty-tomb.md'), note('Dirty Tomb', 'User-deleted tombstone target for staged dirty rename.'));
+      writeFileSync(join(root, 'notes/dirty-src.md'), note('Dirty Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive page renamed onto dirty tombstone.', 'dirty-src-id'));
+      writeFileSync(join(root, 'notes/twin-tomb.md'), twinBody);
+      writeFileSync(join(root, 'notes/twin-src.md'), twinBody);
+      writeFileSync(join(root, 'notes/imp-tomb.md'), note('Imp Tomb', 'Tombstone for imports_only valve check.'));
+      writeFileSync(join(root, 'notes/imp-src.md'), note('Imp Src', 'Live page renamed under imports_only with max_deletes=0.'));
+      await commitAll(root, 'seed red-team regression fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 6 });
+
+      const dirtyTomb = (await pageRow(engine, 'notes/dirty-tomb'))!;
+      const dirtySrc = (await pageRow(engine, 'notes/dirty-src'))!;
+      const twinTomb = (await pageRow(engine, 'notes/twin-tomb'))!;
+      const impTomb = (await pageRow(engine, 'notes/imp-tomb'))!;
+      const impSrc = (await pageRow(engine, 'notes/imp-src'))!;
+
+      // Delete user-deleted tombstones via delete_page (syncDeleted !== true) and sync cleanly.
+      for (const slug of ['notes/dirty-tomb', 'notes/twin-tomb', 'notes/imp-tomb']) {
+        const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
+      }
+      await settleManagedGitEffects(engine);
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // 1. Committed-mode staged dirty edit on a user-deleted tombstone rename MUST hold worktree_dirty with meta.rename_from and keep live dirty-src ALIVE!
+      await gitAsync(root, 'mv', 'notes/dirty-src.md', 'notes/dirty-tomb.md');
+      writeFileSync(join(root, 'notes/dirty-tomb.md'), note('Dirty Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nEdited in commit.', 'dirty-src-id'));
+      await commitAll(root, 'edited mv onto user-deleted dirty-tomb');
+      // Stage an uncommitted edit on dirty-tomb.md before sync runs (dirty === 'staged').
+      writeFileSync(join(root, 'notes/dirty-tomb.md'), note('Dirty Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nStaged edit on top.', 'dirty-src-id'));
+      await gitAsync(root, 'add', 'notes/dirty-tomb.md');
+
+      const dirtyRes = await performManagedSync(engine, SYNC_OPTS);
+      expect(dirtyRes).toMatchObject({ status: 'synced', deleted: 0, renamed: 0 });
+      expect((await pageRow(engine, 'notes/dirty-src'))?.id).toBe(dirtySrc.id);
+      expect((await pageRow(engine, 'notes/dirty-src'))?.deleted_at).toBeNull();
+      expect((await pageRow(engine, 'notes/dirty-tomb'))?.id).toBe(dirtyTomb.id);
+      expect((await pageRow(engine, 'notes/dirty-tomb'))?.deleted_at).not.toBeNull();
+      const dirtyHold = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/dirty-tomb.md');
+      expect(dirtyHold?.code).toBe('worktree_dirty');
+      expect(dirtyHold?.meta.rename_from).toMatchObject({ slug: 'notes/dirty-src', pageId: dirtySrc.id });
+
+      // Once the staged edit is committed, sync completes the rename and clears the hold cleanly!
+      await gitAsync(root, '-c', 'user.name=Example Writer', '-c', 'user.email=writer@example.invalid', 'commit', '-m', 'commit staged edit on dirty-tomb');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/dirty-tomb'))?.id).toBe(dirtySrc.id);
+      expect((await pageRow(engine, 'notes/dirty-tomb'))?.compiled_truth).toContain('Staged edit on top.');
+      expect((await pageRow(engine, 'notes/dirty-src'))).toBeNull();
+      expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/dirty-tomb.md')).toBeUndefined();
+
+      // 2. Same-blob dirty twin coexisting with leaving origin + restored user-deleted tombstone MUST keep a persisted tombstone_edited hold (never converge with 0 holds)!
+      await gitAsync(root, 'rm', '-q', 'notes/twin-src.md');
+      writeFileSync(join(root, 'notes/twin-tomb.md'), twinBody);
+      writeFileSync(join(root, 'notes/twin-dirty.md'), twinBody);
+      await commitAll(root, 'remove twin-src and commit identical twin-tomb + twin-dirty');
+      // Dirty twin-dirty.md in working tree so its committed level still equals twinBody while cls==='dirty'.
+      writeFileSync(join(root, 'notes/twin-dirty.md'), note('Twin Shared', 'Uncommitted edit on twin-dirty.'));
+
+      await performManagedSync(engine, SYNC_OPTS);
+      const twinHold = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/twin-tomb.md');
+      expect(twinHold?.code).toBe('file_drift');
+      expect(twinHold?.meta.state).toBe('tombstone_edited');
+      expect((await pageRow(engine, 'notes/twin-tomb'))?.id).toBe(twinTomb.id);
+      expect((await pageRow(engine, 'notes/twin-tomb'))?.deleted_at).not.toBeNull();
+      // Restore twin-dirty.md so repo is clean for step 3.
+      await gitAsync(root, 'checkout', '--', 'notes/twin-dirty.md');
+
+      // 3. Under sync.admission='imports_only' + sync.max_deletes='0', pausing a tombstone rename MUST NOT write a spurious deletes_withheld record!
+      await gitAsync(root, 'mv', 'notes/imp-src.md', 'notes/imp-tomb.md');
+      await commitAll(root, 'mv imp-src onto imp-tomb under imports_only');
+      await engine.setConfig('sync.admission', 'imports_only');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const pausedRes = await performManagedSync(engine, SYNC_OPTS);
+        expect(pausedRes).toMatchObject({ renamed: 0, deleted: 0 });
+        expect(pausedRes.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/imp-src'))?.id).toBe(impSrc.id);
+        expect((await pageRow(engine, 'notes/imp-src'))?.deleted_at).toBeNull();
+        expect((await pageRow(engine, 'notes/imp-tomb'))?.id).toBe(impTomb.id);
+        expect((await pageRow(engine, 'notes/imp-tomb'))?.deleted_at).not.toBeNull();
+      } finally {
+        await engine.unsetConfig('sync.admission');
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/imp-tomb'))?.id).toBe(impSrc.id);
+      expect((await pageRow(engine, 'notes/imp-src'))).toBeNull();
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));

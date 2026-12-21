@@ -112,13 +112,15 @@ export interface PassApplyState {
   dangling: { skipped: Set<string>; released: number };
   /** #13015: user-deleted tombstone paths promoted to `import` in the current round (must never fall through to plain import). */
   promotedTombstones: Set<string>;
+  /** #13015: (path\0level) keys promoted in an earlier round of this pass that batchEntries could not pair (skip re-promoting so Round 2 writes their real hold). */
+  unmatchedPromoted: Set<string>;
   /** #13015: tombstone-target renames paused while sync.admission !== 'normal'. */
   pausedRenames: number;
 }
 
 export function newPassApplyState(priorWithheld: string | null = null): PassApplyState {
   return { markersRetired: 0, holds: { file_gone: 0, tombstone_edited: 0, purged_differs: 0, settle_mismatch: 0, origin_conflict: 0, page_identity_changed: 0, uncommitted: 0 }, settleMismatch: [], adopted: 0,
-    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), pausedRenames: 0 };
+    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0 };
 }
 
 export interface PassApplyInput {
@@ -201,33 +203,37 @@ function collectTombstoneRenameInputs(
   level: ShadowLevel,
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'settled'>,
   deferredOrigins: ReadonlySet<string>,
+  unmatchedPromoted: ReadonlySet<string>,
 ): { candidates: TombstoneCandidate[]; leavingByPath: Map<string, ShadowPath>; inFlightLeaving: Set<string> } {
-  const candidates: TombstoneCandidate[] = [];
+  const directCandidates: TombstoneCandidate[] = [];
+  const claimlessCandidates: TombstoneCandidate[] = [];
   const leavingByPath = new Map<string, ShadowPath>();
   const inFlightLeaving = new Set<string>();
   const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
   for (const entry of level.paths) {
-    const priorTag = input.settled?.get(settledKey(entry.path, entry.state.level));
+    const key = settledKey(entry.path, entry.state.level);
+    const priorTag = input.settled?.get(key);
     const settledInPass = priorTag !== undefined
       && (entry.state.hold?.atLevel === true || priorTag === 'collision' || priorTag === 'identity_origin' || priorTag === 'identity_hold');
     if (entry.result.action === 'delete' && !entry.result.settled && entry.pageId != null) {
       const originPath = syncOriginPath(passEntryPaths(level, entry.path).sourcePath);
-      if (!deferredOrigins.has(entry.path) && !heldRenameOrigins.has(originPath) && !input.settled?.has(settledKey(entry.path, entry.state.level))) {
+      if (!deferredOrigins.has(entry.path) && !heldRenameOrigins.has(originPath) && !input.settled?.has(key)) {
         leavingByPath.set(entry.path, entry);
         if (entry.result.inFlight || entry.state.openWork) inFlightLeaving.add(entry.path);
       }
       continue;
     }
+    if (unmatchedPromoted.has(key)) continue;
     if (settledInPass) {
-      if (entry.state.page && !entry.state.page.live && entry.result.cls === 'deleted_edited') {
+      if (entry.state.page && !entry.state.page.live && entry.result.cls === 'deleted_edited'
+        && (entry.state.hold?.atLevel === true || input.remote)) {
         settleAs(entry, { cls: 'held', settled: true, action: 'none', classAction: 'repair' });
       }
       continue;
     }
     if (entry.state.level === null || entry.ambiguousOrigin) continue;
     if (input.remote && input.grantPrefixes && !grantSees(level, entry, input.grantPrefixes)) continue;
-    if (level.mode === 'committed' && entry.state.dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(entry.state.dirty)) continue;
     const { sourcePath } = passEntryPaths(level, entry.path);
     if (!isMarkdownTombstoneRenamePath(sourcePath)) continue;
     const slug = resolveSlugForPath(sourcePath);
@@ -235,23 +241,24 @@ function collectTombstoneRenameInputs(
     if (entry.state.page) {
       if (entry.state.page.live || entry.pageId == null || entry.slug !== slug) continue;
       const cls = entry.result.cls;
-      if (cls === 'deleted_edited' || cls === 'deleted_same' || cls === 'import' || (cls === 'held' && isEligibleTombstoneHold(entry))) {
-        candidates.push({ entry, slug, direct: true });
+      if (cls === 'deleted_edited' || cls === 'deleted_same' || cls === 'import' || cls === 'dirty' || (cls === 'held' && isEligibleTombstoneHold(entry))) {
+        directCandidates.push({ entry, slug, direct: true });
       }
-    } else if (entry.result.action === 'import' && !entry.result.settled) {
-      candidates.push({ entry, slug, direct: false });
+    } else if (!entry.result.settled && (entry.result.action === 'import' || entry.result.cls === 'dirty')) {
+      claimlessCandidates.push({ entry, slug, direct: false });
     }
   }
-  return { candidates, leavingByPath, inFlightLeaving };
+  return { candidates: [...directCandidates, ...claimlessCandidates], leavingByPath, inFlightLeaving };
 }
 
 /**
  * #13015: unified pre-valve tombstone-rename resolver covering every tombstone class
- * (`deleted_edited`, `deleted_same`, `import` [sync-deleted & strict], re-screenable
+ * (`deleted_edited`, `deleted_same`, `import` [sync-deleted & strict], `dirty`, re-screenable
  * `held` [`tombstone_access_rule` on `deleted_same`], and claims-routed `.mdx -> .md` /
  * `source_path IS NULL` tombstones) BEFORE `applyDeleteValve` and `writePassHolds`.
  * Protects in-flight tombstones (`state.openWork` / `openPageIds`) without admitting
- * writes, pauses renames safely under `sync.admission !== 'normal'`, and registers all
+ * writes, pauses renames safely under `sync.admission !== 'normal'`, keeps dirty
+ * committed-mode destinations on the hold path with `meta.rename_from`, and registers all
  * confirmed origins so the delete valve never strips a rename's origin.
  */
 async function resolveTombstoneRenameTargets(
@@ -259,16 +266,19 @@ async function resolveTombstoneRenameTargets(
   level: ShadowLevel,
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'admission' | 'settled'>,
   deferredOrigins: ReadonlySet<string>,
+  unmatchedPromoted: ReadonlySet<string>,
 ): Promise<{ confirmedOrigins: Set<string>; promotedPaths: Set<string>; pausedRenames: number }> {
   const confirmedOrigins = new Set<string>();
   const promotedPaths = new Set<string>();
   let pausedRenames = 0;
-  const { candidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins);
+  const { candidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
   if (!candidates.length || (!leavingByPath.size && !level.heldRenames.length)) return { confirmedOrigins, promotedPaths, pausedRenames };
   const candidatePaths = new Set(candidates.map(c => c.entry.path));
   const twinsAt = new Map<string | null | undefined, number>();
   for (const entry of level.paths) {
-    if ((entry.result.action === 'import' && (!entry.state.page || !entry.state.page.live)) || candidatePaths.has(entry.path)) {
+    const entersImports = !entry.result.settled && !entry.result.inFlight
+      && (entry.result.action === 'import' || entry.result.action === 'reparse' || (!input.remote && (entry.result.cls === 'drift' || entry.result.cls === 'dirty')));
+    if ((entersImports && (!entry.state.page || !entry.state.page.live)) || candidatePaths.has(entry.path)) {
       twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
     }
   }
@@ -311,7 +321,20 @@ async function resolveTombstoneRenameTargets(
     if (input.admission !== 'normal') {
       // #13015: while sync.admission pauses deletes, settle matched rename destinations without reviving tombstones or writing holds.
       settleAs(entry, { settled: true, action: 'none', classAction: 'none' });
+      if (originPath) confirmedOrigins.add(originPath);
       pausedRenames++;
+      return;
+    }
+    const isDirty = level.mode === 'committed' && entry.state.dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(entry.state.dirty);
+    if (isDirty) {
+      settleAs(entry, { cls: 'dirty', settled: false, action: 'hold', classAction: 'repair', state: undefined, side: undefined, restored: undefined });
+      if (originPath) confirmedOrigins.add(originPath);
+      if (input.remote) {
+        const orig = originPath ? leavingByPath.get(originPath) : undefined;
+        if (orig) settleAs(orig, { settled: false, action: 'hold', classAction: 'repair' });
+      } else {
+        promotedPaths.add(entry.path);
+      }
       return;
     }
     settleAs(entry, { cls: 'import', settled: false, action: 'import', classAction: 'owner', state: undefined, side: undefined, restored: undefined });
@@ -375,7 +398,7 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
   const deferredOrigins = inFlightPending.length && leavingDeletes.length
     ? await deferInFlightRenameDeletes(engine, level, leavingDeletes, inFlightPending)
     : new Set<string>();
-  const { confirmedOrigins: confirmedRenameOrigins, promotedPaths, pausedRenames } = await resolveTombstoneRenameTargets(engine, level, input, deferredOrigins);
+  const { confirmedOrigins: confirmedRenameOrigins, promotedPaths, pausedRenames } = await resolveTombstoneRenameTargets(engine, level, input, deferredOrigins, state.unmatchedPromoted);
   state.pausedRenames = pausedRenames;
   for (const path of promotedPaths) state.promotedTombstones.add(path);
   for (const path of deferredOrigins) confirmedRenameOrigins.add(path);
