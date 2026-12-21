@@ -933,7 +933,7 @@ export class MinionQueue {
    * killed by 3 stalls doesn't get a fresh stall budget, contradicting
    * "run this fresh" the same way the unreset attempt counters did.
    */
-  async retryJob(id: number): Promise<MinionJob | null> { return retryMinionJobWithGuard(this.engine, id, undefined, { resetHeldCoverage: true }); }
+  async retryJob(id: number): Promise<MinionJob | null> { return retryMinionJobWithGuard(this.engine, id, undefined, { resetHeldCoverage: 'transient_budget_only' }); }
 
   /** Prune old jobs in terminal statuses. Returns count of deleted rows. */
   async prune(opts?: { olderThan?: Date; status?: MinionJobStatus[]; dryRun?: boolean }): Promise<number> {

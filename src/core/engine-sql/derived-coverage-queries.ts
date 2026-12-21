@@ -431,6 +431,7 @@ export async function probeCutCFactsReceiptsSql(
     readRevision: string;
     dispatchedAt: string;
     bodySha256?: string | null;
+    bodySha256Candidates?: readonly string[] | null;
     providerBatchRef?: string | null;
   },
 ): Promise<CutCFactsReceiptProbe> {
@@ -542,17 +543,20 @@ export async function probeCutCFactsReceiptsSql(
     }
   }
 
-  if (params.bodySha256) {
+  const shaCandidates = params.bodySha256Candidates?.length
+    ? [...params.bodySha256Candidates]
+    : (params.bodySha256 ? [params.bodySha256] : []);
+  if (shaCandidates.length > 0) {
     const [wm] = await engine.executeRaw<{ matched: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM page_extraction_state
           WHERE page_id = $1::integer
             AND pipeline = 'facts_backstop'
-            AND watermark_sha256 = $2::text
+            AND watermark_sha256 = ANY($2::text[])
             AND watermark_updated_at IS NOT NULL
             AND watermark_updated_at >= $3::timestamptz
        ) AS matched`,
-      [params.pageId, params.bodySha256, params.dispatchedAt],
+      [params.pageId, shaCandidates, params.dispatchedAt],
     );
     if (wm?.matched) {
       return {

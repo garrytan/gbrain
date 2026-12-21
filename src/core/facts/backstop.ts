@@ -556,6 +556,7 @@ export async function runFactsBackstop(
     const {
       computeExtractableContentHash,
       computeExtractableWatermarkSha256,
+      computeExtractableWatermarkSha256Variants,
       computeFactsPolicyHash,
       markUnmanagedInProcessFactsPending,
       runInProcessQueuedExtractionWithCoverage,
@@ -572,6 +573,9 @@ export async function runFactsBackstop(
     const queuedBodySha256 = parsedPage.segmentedPageId !== undefined
       ? null
       : computeExtractableWatermarkSha256(parsedPage.compiled_truth);
+    const queuedBodySha256Candidates = parsedPage.segmentedPageId !== undefined
+      ? null
+      : computeExtractableWatermarkSha256Variants(parsedPage.compiled_truth);
     const pendingRes = await markUnmanagedInProcessFactsPending(ctx.engine, {
       slug: parsedPage.slug,
       sourceId: ctx.sourceId ?? 'default',
@@ -602,6 +606,7 @@ export async function runFactsBackstop(
           sourceId: ctx.sourceId ?? 'default',
           queuedExtractableHash,
           queuedBodySha256,
+        queuedBodySha256Candidates,
           policyHash: queuePolicyHash,
           signal,
           matchesSnapshot: (snap) => queuedExtractableHash === null

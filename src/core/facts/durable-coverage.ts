@@ -65,9 +65,9 @@ const MANAGED_FENCE_PAIRS = [
 ] as const;
 
 const MANAGED_FENCE_HEADING_RES = [
-  /(?:^|\r?\n)## Facts[ \t]*(?:\r?\n)+$/,
-  /(?:^|\r?\n)## Takes[ \t]*(?:\r?\n)+$/,
-  /(?:^|\r?\n)## Links[ \t]*(?:\r?\n)+$/,
+  /(?:^|(?:\r?\n)+)## Facts[ \t]*(?:\r?\n)+$/,
+  /(?:^|(?:\r?\n)+)## Takes[ \t]*(?:\r?\n)+$/,
+  /(?:^|(?:\r?\n)+)## Links[ \t]*(?:\r?\n)+$/,
 ] as const;
 
 const EMPTY_AFTER_FENCE_RE = /^[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*(?:$|## |<!--\s*timeline|---\s+timeline\s+---|<!---?\s*gbrain:(?:facts|takes|links):begin)/i;
@@ -75,7 +75,7 @@ const EMPTY_AFTER_FENCE_RE = /^[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*(?:$|## |<!--\s*
 /**
  * Strip balanced, reader-visible GBrain managed fences (## Facts, ## Takes, ## Links)
  * and their empty section headings so both extractable-content hashing and LLM input
- * are invariant to managed fence writes and never feed fence rows back into extraction.
+ * are invariant to managed fence writes and never mutate internal prose newlines.
  */
 export function stripManagedFencesForExtraction(body: string): string {
   const hasAny =
@@ -116,14 +116,18 @@ export function stripManagedFencesForExtraction(body: string): string {
     const headingRe = MANAGED_FENCE_HEADING_RES[region.pair];
     const headingMatch = headingRe ? headingRe.exec(prefix) : null;
     if (headingMatch && EMPTY_AFTER_FENCE_RE.test(after)) {
-      const leadingNewlineLen = headingMatch[0].startsWith('\r\n') ? 2 : (headingMatch[0].startsWith('\n') ? 1 : 0);
-      prefix = prefix.slice(0, headingMatch.index + leadingNewlineLen);
+      prefix = prefix.slice(0, headingMatch.index);
     }
     out += prefix;
     cursor = region.end;
+    if (out.length === 0 || /(?:\r?\n){2}$/.test(out)) {
+      while (cursor < body.length && (body[cursor] === '\n' || body[cursor] === '\r')) cursor++;
+    } else if (/^[ \t]*\r?\n$/.test(after)) {
+      cursor = body.length;
+    }
   }
   out += body.slice(cursor);
-  return out.replace(/\n{3,}/g, '\n\n');
+  return out;
 }
 
 export function computeExtractableContentHash(compiledTruth: string): string {
@@ -133,6 +137,17 @@ export function computeExtractableContentHash(compiledTruth: string): string {
 
 export function computeExtractableWatermarkSha256(compiledTruth: string): string {
   return createHash('sha256').update(stripManagedFencesForExtraction(compiledTruth), 'utf8').digest('hex');
+}
+
+export function computeExtractableWatermarkSha256Variants(compiledTruth: string): string[] {
+  const stripped = stripManagedFencesForExtraction(compiledTruth);
+  const exact = createHash('sha256').update(stripped, 'utf8').digest('hex');
+  const trimmed = stripped.replace(/(?:\r?\n)+$/, '');
+  const withNl = `${trimmed}\n`;
+  const set = new Set<string>([exact]);
+  set.add(createHash('sha256').update(trimmed, 'utf8').digest('hex'));
+  set.add(createHash('sha256').update(withNl, 'utf8').digest('hex'));
+  return [...set];
 }
 
 export const CANONICAL_FACTS_ORIGINS = [
@@ -303,6 +318,7 @@ export async function claimAndReconcileFactsAttempt(
     policyHash: string | null;
     segmented: boolean;
     bodySha256: string | null;
+    bodySha256Candidates?: readonly string[] | null;
     owner: string;
     leaseMs?: number;
     maxFailureBudget?: number;
@@ -337,6 +353,7 @@ export async function claimAndReconcileFactsAttempt(
       readRevision: params.readRevision,
       dispatchedAt: claim.expiredAfterDispatch.previousDispatchedAt,
       bodySha256: params.segmented ? null : params.bodySha256,
+      bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
       providerBatchRef: claim.expiredAfterDispatch.previousProviderBatchRef,
     });
 
@@ -543,6 +560,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     sourceId: string;
     queuedExtractableHash: string | null;
     queuedBodySha256: string | null;
+    queuedBodySha256Candidates?: readonly string[] | null;
     policyHash: string;
     signal?: AbortSignal;
     matchesSnapshot: (snap: PageSnapshot) => boolean;
@@ -575,6 +593,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     policyHash: params.policyHash,
     segmented: params.unmanaged.segmented,
     bodySha256: params.queuedBodySha256,
+    bodySha256Candidates: params.queuedBodySha256Candidates ?? null,
     owner: `inproc:${process.pid}`,
   }).catch((err) => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
 
@@ -596,8 +615,13 @@ export async function runInProcessQueuedExtractionWithCoverage(
       strictCoverage: attemptId !== null,
       onBeforeLlmDispatch: async () => {
         if (attemptId) {
-          const ok = await markFactsDispatched(engine, params.unmanaged!.pageId, attemptId, leaseScope);
-          if (!ok) throw new Error('lease_lost');
+          const ok = llmDispatched
+            ? await renewFactsLease(engine, params.unmanaged!.pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, leaseScope)
+            : await markFactsDispatched(engine, params.unmanaged!.pageId, attemptId, leaseScope);
+          if (!ok) {
+            await releaseFactsLease(engine, params.unmanaged!.pageId, attemptId).catch(() => undefined);
+            throw new Error('lease_lost');
+          }
         }
         llmDispatched = true;
       },
@@ -672,7 +696,12 @@ export async function runInProcessQueuedExtractionWithCoverage(
       }
     }
   } catch (err) {
-    if (hasLeaseLostCause(err)) return;
+    if (hasLeaseLostCause(err)) {
+      if (attemptId) {
+        await releaseFactsLease(engine, params.unmanaged.pageId, attemptId).catch(() => undefined);
+      }
+      return;
+    }
     const aborted = params.signal?.aborted === true;
     await recordFactsCoverageOutcome(engine, {
       pageId: params.unmanaged.pageId,

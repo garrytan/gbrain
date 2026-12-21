@@ -37,12 +37,14 @@ import { commitExtractionPlan, planExtraction, setExtractionReceipt } from '../s
 import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
 import {
   computeExtractableContentHash,
+  computeExtractableWatermarkSha256,
   FACTS_DURABLE_SINCE_KEY,
   markUnmanagedInProcessFactsPending,
   stripManagedFencesForExtraction,
 } from '../src/core/facts/durable-coverage.ts';
+import { retryDeadFactsAbsorb } from '../src/core/facts/dead-absorb-retry.ts';
 import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
-import { replaceOrInsertLinksFence, renderLinksFence } from '../src/core/links-fence.ts';
+import { replaceOrInsertLinksFence, renderLinksFence, LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../src/core/links-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
@@ -736,6 +738,7 @@ for (const backend of testBackends()) {
       const addedJob = await mq.add('facts-absorb', { page_id: pb.id, slug: pb.slug, sourceId: 'src-b' }, { queue: 'default' });
       await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead' WHERE id = $1`, [addedJob.id]);
       const deadJob = { id: addedJob.id };
+      let trapHits = 0;
       const proxiedEngine = new Proxy(engine, {
         get(target, prop, receiver) {
           if (prop === 'transaction') {
@@ -748,6 +751,7 @@ for (const backend of testBackends()) {
                   if (p === 'executeRaw') {
                     return async (sql: string, params?: unknown[]) => {
                       if (sql.includes('UPDATE page_extraction_state')) {
+                        trapHits++;
                         await t.executeRaw(`SELECT outcome FROM sources LIMIT 1`);
                       }
                       return t.executeRaw(sql, params);
@@ -764,7 +768,8 @@ for (const backend of testBackends()) {
           return typeof val === 'function' ? val.bind(target) : val;
         },
       });
-      const retried = await retryMinionJobWithGuard(proxiedEngine, Number(deadJob!.id));
+      const retried = await retryMinionJobWithGuard(proxiedEngine, Number(deadJob!.id), undefined, { resetHeldCoverage: true });
+      expect(trapHits).toBe(1);
       expect(retried?.status).toBe('waiting');
       const [persisted] = await engine.executeRaw<{ status: string }>(`SELECT status FROM minion_jobs WHERE id = $1`, [Number(deadJob!.id)]);
       expect(persisted!.status).toBe('waiting');
@@ -778,6 +783,20 @@ for (const backend of testBackends()) {
         renderFactsTable([{ rowNum: 1, claim: 'Founded Acme', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2017-01-01', validUntil: undefined, source: 'note', context: '', active: true, supersededBy: undefined, forgotten: false }]),
       );
       expect(computeExtractableContentHash(fencedBody)).toBe(computeExtractableContentHash(baseBody));
+      expect(stripManagedFencesForExtraction(fencedBody)).toBe(stripManagedFencesForExtraction(baseBody));
+      expect(computeExtractableWatermarkSha256(fencedBody)).toBe(computeExtractableWatermarkSha256(baseBody));
+      // Triple-newline prose and multi-fence appends remain byte-for-byte invariant across strip, watermark, and content hashes.
+      const multiNewlineBase = 'Alice founded Acme in 2017.\n\n\nBob joined Acme in 2018.';
+      const multiNewlineFenced = replaceOrInsertLinksFence(
+        replaceOrInsertFactsFence(
+          multiNewlineBase,
+          renderFactsTable([{ rowNum: 1, claim: 'Founded Acme', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2017-01-01', validUntil: undefined, source: 'note', context: '', active: true, supersededBy: undefined, forgotten: false }]),
+        ),
+        `${LINKS_FENCE_BEGIN}\n| target | relation |\n|---|---|\n| acme | founded |\n${LINKS_FENCE_END}`,
+      );
+      expect(stripManagedFencesForExtraction(multiNewlineFenced)).toBe(multiNewlineBase);
+      expect(computeExtractableContentHash(multiNewlineFenced)).toBe(computeExtractableContentHash(multiNewlineBase));
+      expect(computeExtractableWatermarkSha256(multiNewlineFenced)).toBe(computeExtractableWatermarkSha256(multiNewlineBase));
       expect(computeExtractableContentHash('Alice founded Acme.\n\n## Facts\n- Manual prose bullet')).not.toBe(computeExtractableContentHash('Alice founded Acme.'));
       // Code-quoted and unclosed facts fence markers keep trailing edits hashed.
       expect(computeExtractableContentHash('Doc `<!--- gbrain:facts:begin -->`\nAlice is engineer.')).not.toBe(computeExtractableContentHash('Doc `<!--- gbrain:facts:begin -->`\nAlice is CEO.'));
@@ -1372,12 +1391,12 @@ for (const backend of testBackends()) {
       expect(Number(wmAfter!.watermark_bytes)).toBe(planV2.next.bytes);
       expect(wmAfter!.watermark_sha256).toBe(planV2.next.sha256);
 
-      // 6. retryMinionJobWithGuard defaults to transient_budget_only & recoverStrandedFactsAbsorb refuses to wipe Cut C ambiguous_held.
+      // 6. retryMinionJobWithGuard defaults to false, MinionQueue.retryJob uses transient_budget_only (preserving Cut C on retryDeadFactsAbsorb), and explicit operator resetHeldCoverage=true resets all holds.
       const pStrand = await seedPage(engine, { slug: 'c12-stranded-cutc' });
       const queue = new MinionQueue(engine);
       const jDead = await queue.add('facts-absorb', {
         slug: pStrand.slug, sourceId: pStrand.sourceId, page_id: pStrand.id, revision: pStrand.revision,
-      }, { queue: 'default' });
+      }, { queue: 'default', idempotency_key: `facts-absorb:write:${randomUUID()}` });
       const claimedDead = await queue.claim('lock-c12-strand', 60_000, 'default', ['facts-absorb']);
       expect(claimedDead?.id).toBe(jDead.id);
       await engine.logIngest({
@@ -1405,7 +1424,7 @@ for (const backend of testBackends()) {
         outcome: 'ambiguous_held', errorCode: 'cut_c_ambiguous', policyHash: 'pol1', preserveDispatchedAt: true,
       });
       await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId: pStrand.sourceId });
-      // Automated retry callers omit resetHeldCoverage -> Cut C ambiguous_held, batch ref, and dispatched_at stay intact.
+      // Automated stranded retry omits resetHeldCoverage -> Cut C ambiguous_held, batch ref, and dispatched_at stay intact.
       const afterStrand = await readDerivedCoverageRowSql(engine, pStrand.id);
       expect(afterStrand!.outcome).toBe('ambiguous_held');
       expect(afterStrand!.provider_batch_ref).toBe('batch-cutc-hold');
@@ -1415,12 +1434,31 @@ for (const backend of testBackends()) {
       });
       expect(claimWhileHeld.claimed).toBe(false);
       if (!claimWhileHeld.claimed) expect(claimWhileHeld.reason).toBe('held_ambiguous');
+      // Automated retryDeadFactsAbsorb (calling queue.retryJob -> transient_budget_only) NEVER wipes Cut C ambiguous_held or post-dispatch timeout budget_exhausted.
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'dead', error_text = 'aborted: timeout', finished_at = now() WHERE id = $1`,
+        [jDead.id],
+      );
+      await retryDeadFactsAbsorb(engine, { dryRun: false });
+      const afterDeadRetry = await readDerivedCoverageRowSql(engine, pStrand.id);
+      expect(afterDeadRetry!.outcome).toBe('ambiguous_held');
+      expect(afterDeadRetry!.provider_batch_ref).toBe('batch-cutc-hold');
+      expect(afterDeadRetry!.dispatched_at).not.toBeNull();
+      // Pre-dispatch transient budget_exhausted (dispatched_at IS NULL) IS reset by queue.retryJob ('transient_budget_only').
+      const pPreBudget = await seedPage(engine, { slug: 'c12-predispatch-budget' });
+      const jPre = await queue.add('facts-absorb', {
+        slug: pPreBudget.slug, sourceId: pPreBudget.sourceId, page_id: pPreBudget.id, revision: pPreBudget.revision,
+      }, { queue: 'default', idempotency_key: `facts-absorb:write:${randomUUID()}` });
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead', error_text = 'provider_error', finished_at = now() WHERE id = $1`, [jPre.id]);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pPreBudget.id, readRevision: pPreBudget.revision, outcome: 'budget_exhausted',
+        errorCode: 'provider_error', policyHash: 'pol1', budgetDelta: 5,
+      });
+      expect(await queue.retryJob(jPre.id)).not.toBeNull();
+      expect((await readDerivedCoverageRowSql(engine, pPreBudget.id))!.outcome).toBe('pending');
+      // Explicit operator retry (gbrain jobs retry / retry_job -> resetHeldCoverage: true) clears ambiguous_held.
       await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead' WHERE id = $1`, [jDead.id]);
-      const retriedDefault = await retryMinionJobWithGuard(engine, jDead.id);
-      expect(retriedDefault).not.toBeNull();
-      expect((await readDerivedCoverageRowSql(engine, pStrand.id))!.outcome).toBe('ambiguous_held');
-      await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead' WHERE id = $1`, [jDead.id]);
-      const retriedOp = await queue.retryJob(jDead.id);
+      const retriedOp = await retryMinionJobWithGuard(engine, jDead.id, undefined, { resetHeldCoverage: true });
       expect(retriedOp).not.toBeNull();
       expect((await readDerivedCoverageRowSql(engine, pStrand.id))!.outcome).toBe('pending');
       expect((await readDerivedCoverageRowSql(engine, pStrand.id))!.provider_batch_ref).toBeNull();

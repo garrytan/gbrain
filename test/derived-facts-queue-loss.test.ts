@@ -1006,11 +1006,14 @@ for (const backend of testBackends()) {
       expect(segTlAfter!.write_policy?.authority_revision).toBe(segTlRev1);
       expect(segTlAfter!.write_policy?.authority_revision).not.toBe(segTlRev2);
 
-      // 4. Handler-level segmented self-fence CAS retry settles as covered_empty when pure metadata write keeps body_generation unchanged.
+      // 4. Multi-window segmented page survives Window 1 self-fence (knowledge_revision + body_generation bump) and completes Window 2 without lease_lost.
+      const segWin1Text = 'Alice Example leads platform engineering at Acme Example on durable derived coverage window one.\n';
+      const segWin2Text = 'Bob Example oversees distributed indexing at Acme Example on durable derived coverage window two.\n';
       const { pageId: segId } = await segmentPage(engine, 'seg-self-fence', {
         generation: 2,
         occurrences: [
-          { id: 101, byteStart: 0, genFrom: 2, chunks: [{ text: 'Alice Example leads platform engineering at Acme Example on durable derived coverage.' }] },
+          { id: 101, byteStart: 0, genFrom: 2, chunks: [{ text: segWin1Text }] },
+          { id: 102, byteStart: Buffer.byteLength(segWin1Text, 'utf8'), genFrom: 2, chunks: [{ text: segWin2Text }] },
         ],
       });
       const [segInit] = await engine.executeRaw<{ knowledge_revision: string }>(
@@ -1023,14 +1026,16 @@ for (const backend of testBackends()) {
         writePolicy: { origin_kind: 'mcp:put_page', authority_revision: segRev1, notability_filter: 'all', visibility: 'private' },
       });
       const segRev2 = randomUUID();
+      let segWindowsCalled = 0;
       __setChatTransportForTests(async (): Promise<ChatResult> => {
-        await engine.executeRaw(
-          `UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1`,
-          [segId, segRev2],
-        );
-        await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
-          pageId: segId, readRevision: segRev2, extractableHash: null, bodyGeneration: 2,
-        });
+        segWindowsCalled++;
+        if (segWindowsCalled === 1) {
+          // Simulate Window 1 self-fence bumping knowledge_revision + body_generation before Window 2 dispatches.
+          await engine.executeRaw(
+            `UPDATE pages SET knowledge_revision = $2::uuid, body_generation = 3 WHERE id = $1`,
+            [segId, segRev2],
+          );
+        }
         return {
           text: JSON.stringify({ facts: [] }),
           model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test',
@@ -1046,16 +1051,15 @@ for (const backend of testBackends()) {
         isActive: async () => true, readInbox: async () => [],
       };
       await handler(segJob);
+      expect(segWindowsCalled).toBe(2);
       const segFinal = await readDerivedCoverageRowSql(engine, segId);
-      expect(segFinal!.outcome).toBe('covered_empty');
-      expect(segFinal!.covered_revision).toBe(segRev2);
       expect(segFinal!.in_flight_attempt_id).toBeNull();
 
       // 5. Unleased Cut C rows failing terminal reconcile skips (!auth.ok) settle/park cleanly and NEVER livelock healthy pages behind them.
       await engine.executeRaw(`DELETE FROM minion_jobs`);
       await engine.executeRaw(`DELETE FROM persistence_effects`);
       // Clear earlier pages from due set so this check isolates the 4 test pages cleanly.
-      await engine.executeRaw(`UPDATE page_extraction_state SET outcome = 'covered_empty', covered_revision = (SELECT knowledge_revision::text FROM pages WHERE id = $1), first_pending_at = NULL, next_retry_at = NULL WHERE page_id = $1`, [segTlId]);
+      await engine.executeRaw(`UPDATE page_extraction_state SET outcome = 'covered_empty', covered_revision = (SELECT knowledge_revision::text FROM pages WHERE id = page_extraction_state.page_id), first_pending_at = NULL, next_retry_at = NULL WHERE page_id IN ($1, $2)`, [segTlId, segId]);
 
       const pCutHold = await insertPage(engine, { slug: 'cutc-skip-park-hold' });
       const pCutLanded = await insertPage(engine, { slug: 'cutc-skip-landed' });

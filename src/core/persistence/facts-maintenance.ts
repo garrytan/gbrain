@@ -358,10 +358,10 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
   else if (connectorDatabase) authority.databaseOnlyReason = 'connector_database';
   else if (!binding) authority.databaseOnlyReason = 'no_repo_configured';
-  const digestText = ctx.persistenceRequestId && input.pageSlug && !originSegmented
-    ? (await import('../facts/durable-coverage.ts')).stripManagedFencesForExtraction(input.turnText)
-    : input.turnText;
-  const inputDigest = digest(ctx.requestIntent ?? { text: sha256(digestText), source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
+  const textHash = ctx.persistenceRequestId && input.pageSlug && !originSegmented
+    ? (await import('../facts/durable-coverage.ts')).computeExtractableContentHash(input.turnText)
+    : sha256(input.turnText);
+  const inputDigest = digest(ctx.requestIntent ?? { text: textHash, source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
     visibility: ctx.visibility ?? null, validFrom: ctx.validFrom?.toISOString() ?? null, sourceSlug: ctx.sourceSlug ?? null,
     model: ctx.model ?? null, filter: ctx.notabilityFilter ?? 'all' });
   const seed = ctx.persistenceRequestId ?? (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);

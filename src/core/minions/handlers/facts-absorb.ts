@@ -168,6 +168,7 @@ async function recordFactsAbsorbCatchCoverage(
   }
   const deferred = findDeferredError(err);
   if (deferred) {
+    if (deferred.reason === 'lease_lost') return;
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
@@ -229,6 +230,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       classifyFactsExtractionOutcome,
       computeExtractableContentHash,
       computeExtractableWatermarkSha256,
+      computeExtractableWatermarkSha256Variants,
       computeFactsPolicyHash,
       DEFAULT_IN_FLIGHT_LEASE_MS,
       isMissingDerivedCoverageSchemaError,
@@ -266,6 +268,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         policyHash,
         segmented,
         bodySha256: segmented ? null : computeExtractableWatermarkSha256(page.compiled_truth),
+        bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
@@ -403,8 +406,13 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           strictCoverage: attemptId !== null,
           onBeforeLlmDispatch: async () => {
             if (attemptId) {
-              const ok = await markFactsDispatched(engine, pageId, attemptId, { readRevision, policyHash });
-              if (!ok) throw new JobDeferredError('lease_lost', `lost facts-absorb lease before dispatch for ${slug}`, 15_000);
+              const ok = llmDispatched
+                ? await renewFactsLease(engine, pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, { readRevision, policyHash })
+                : await markFactsDispatched(engine, pageId, attemptId, { readRevision, policyHash });
+              if (!ok) {
+                await releaseFactsLease(engine, pageId, attemptId).catch(() => undefined);
+                throw new JobDeferredError('lease_lost', `lost facts-absorb lease before dispatch for ${slug}`, 15_000);
+              }
             }
             llmDispatched = true;
           },
