@@ -39,7 +39,6 @@ describe('#11814: correct finishes when replace target was already superseded', 
       const targetId = String(remembered.id);
       const ctx = localRulesCtx(engine, 'default');
 
-      // Interrupt right before the fact step so the rule step commits and receipt stays partial
       let paused = false;
       __correctFaults.before = async (step) => {
         if (step === 'fact' && !paused) {
@@ -48,24 +47,15 @@ describe('#11814: correct finishes when replace target was already superseded', 
         }
       };
 
-      const first = await runCorrect(ctx, {
+      const first = (await runCorrect(ctx, {
         title: 'Check city before saving',
         rule: 'Always verify current city before recording residence.',
         fact_id: targetId,
         replacement: 'Alice lives in Seattle',
         provenance: 'correction',
-      }).catch(() => null);
+      })) as { receipt_id: string; state: string };
       __correctFaults.before = undefined;
-
-      // Read the partial receipt id from persisted receipts
-      const receipts = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
-        "SELECT slug, compiled_truth FROM pages WHERE slug LIKE 'rules/%' AND deleted_at IS NULL",
-      );
-      expect(receipts.length).toBeGreaterThan(0);
-      const match = /receipt:\s*([a-z0-9-]+)/i.exec(receipts[0]!.compiled_truth) ??
-        await engine.executeRaw<{ id: string }>("SELECT frontmatter->>'receipt' AS id FROM pages WHERE slug = $1", [receipts[0]!.slug]).then(r => [null, r[0]?.id]);
-      const receiptId = first ? (first as { receipt_id: string }).receipt_id : String(match?.[1] ?? '');
-      expect(receiptId.length).toBeGreaterThan(0);
+      expect(first.state).toBe('partial');
 
       // Concurrently supersede the target fact outside the correction
       await handleToolCall(engine, 'remember', {
@@ -75,13 +65,13 @@ describe('#11814: correct finishes when replace target was already superseded', 
         provenance: 'other-write',
       });
 
-      // Resuming the receipt must finish cleanly with fact.already === true
-      const resumed = (await runCorrect(ctx, { receipt_id: receiptId })) as {
+      // Resuming the receipt must finish cleanly instead of sticking at target_superseded
+      const resumed = (await runCorrect(ctx, { receipt_id: first.receipt_id, resume: true })) as {
         state: string;
-        steps: { fact?: { already?: boolean; state?: string } };
+        effect?: { fact?: string };
       };
-      expect(resumed.state).toBe('complete');
-      expect(resumed.steps.fact?.already).toBe(true);
+      expect(resumed.state).toBe('committed');
+      expect(resumed.effect?.fact).toBe('already_withdrawn');
     });
   }, 60_000);
 });
