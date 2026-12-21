@@ -497,8 +497,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     if (target === null) return;
     const commits = new Map<string, string>();
     const headPin = isGitHeadPin(effect.data.head_pin) ? effect.data.head_pin : undefined;
-    const expectedForVerify = effect.data.unverified_raw_frontmatter === true ? undefined : effect.data.expected_hash;
-    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expectedForVerify, commits, headPin);
+    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin, effect.data.unverified_raw_frontmatter === true);
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, outcome);
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
@@ -604,17 +603,18 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await skipTarget(engine, effect, snapshot, 'withdrawal_not_mirrored');
     return;
   }
-  // #8896 / #13043: never exempt raw on-disk preserved frontmatter bytes from pre-push secret scanning.
-  const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
-    : file.unverifiedRawFrontmatter ? undefined
-    : rendered ?? (content === null ? undefined : fileContentHash(content));
+  const approvedSlug = effect.data.approved_file?.slug === snapshot.page.slug;
+  const expected = approvedSlug ? effect.data.approved_file!.expected_sha256
+    : rendered ?? (preparedContent === null ? undefined : fileContentHash(preparedContent));
+  // #8896 / #13043: keep expected for head_pin retry recovery while keeping raw preserved frontmatter unexempt from pre-push secret scanning.
+  const unverified = !approvedSlug && file.unverifiedRawFrontmatter === true;
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {
     const dbPins = await readFreshGitHeadPins(engine, effect.id);
     if (dbPins) effect.data.head_pins = { ...(effect.data.head_pins ?? {}), ...dbPins };
   }
   const v2Pin = effect.data.head_pins && isGitHeadPin(effect.data.head_pins[relTarget]) ? effect.data.head_pins[relTarget] : undefined;
-  const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin);
+  const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin, unverified);
   if (result.reason === 'durability_not_enabled') await completeEffect(engine, effect, result);
   else await finishPage(engine, effect, snapshot, result);
 }
@@ -1212,10 +1212,11 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       for (const { effect, path } of targets) { const note = await gitCommitNote(engine, effect); if (note) notes.set(path, note); }
       const commits = new Map<string, string>();
       const headPins = collectBatchHeadPins(targets);
+      const unverifiedTargets = new Set(targets.filter(t => t.effect.data.unverified_raw_frontmatter === true).map(t => t.path));
       const outcomes = targets.length ? await commitGitTargets(binding.local_path, targets.map(t => t.path), opts.signal, notes,
         { writerLock: lock, onReclaim: () => { reclaimed = true; } },
-        new Map(targets.flatMap(t => t.effect.data.expected_hash === undefined || t.effect.data.unverified_raw_frontmatter === true ? [] : [[t.path, t.effect.data.expected_hash] as const])), commits,
-        headPins.size ? headPins : undefined) : new Map();
+        new Map(targets.flatMap(t => t.effect.data.expected_hash === undefined ? [] : [[t.path, t.effect.data.expected_hash] as const])), commits,
+        headPins.size ? headPins : undefined, false, unverifiedTargets.size ? unverifiedTargets : undefined) : new Map();
       const pending = unpushed.get(binding.local_path) ?? { binding, items: [] };
       // #7089: an absent target whose removal an earlier attempt committed (its push failed) joins the push like an
       // unchanged one while the root is ahead of its upstream; on a root that is not ahead it completes without a push.

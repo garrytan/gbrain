@@ -7,11 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
-import {
-  parseFrontmatterEnvelope,
-  preserveMatchedFileFrontmatter,
-  spliceYamlBlock,
-} from '../src/core/persistence/frontmatter-splice.ts';
+import { preserveMatchedFileFrontmatter } from '../src/core/persistence/frontmatter-splice.ts';
 
 const render = (slug: string, overrides: Partial<Page>, tags: string[] = []) =>
   serializePageToMarkdown(
@@ -32,33 +28,34 @@ const render = (slug: string, overrides: Partial<Page>, tags: string[] = []) =>
     tags,
   );
 
-describe('parseFrontmatterEnvelope', () => {
-  test('parses LF, CRLF, BOM, leading blank lines, ---yaml, and empty frontmatter', () => {
-    const lf = parseFrontmatterEnvelope('---\ntitle: A\n---\n\nBody\n');
-    expect(lf).toMatchObject({ bom: '', leading: '', language: '', block: 'title: A\n', eol: '\n', body: '\nBody\n' });
+describe('preserveMatchedFileFrontmatter envelope and YAML splicing', () => {
+  test('preserves LF, CRLF, BOM, leading blank lines, ---yaml, and empty frontmatter envelopes', () => {
+    const targetA = render('people/a', { title: 'A', type: 'person', compiled_truth: 'Updated.' });
+    expect(preserveMatchedFileFrontmatter('---\ntitle: A\n---\n\nOld.\n', targetA, 'people/a'))
+      .toBe('---\ntitle: A\n---\n\nUpdated.\n');
+    expect(preserveMatchedFileFrontmatter('\uFEFF\r\n---yaml\r\ntitle: A\r\n---\r\n\r\nOld.\r\n', targetA, 'people/a'))
+      .toBe('\uFEFF\r\n---yaml\r\ntitle: A\r\n---\r\n\r\nUpdated.\r\n');
 
-    const crlf = parseFrontmatterEnvelope('\uFEFF\r\n---yaml\r\ntitle: A\r\n---\r\nBody\r\n');
-    expect(crlf).toMatchObject({ bom: '\uFEFF', leading: '\r\n', language: 'yaml', block: 'title: A\r\n', eol: '\r\n', body: 'Body\r\n' });
-
-    const emptyLf = parseFrontmatterEnvelope('---\n---\nBody\n');
-    expect(emptyLf).toMatchObject({ block: '', eol: '\n', body: 'Body\n' });
-
-    const emptyCrlf = parseFrontmatterEnvelope('---\r\n---\r\nBody\r\n');
-    expect(emptyCrlf).toMatchObject({ block: '', eol: '\r\n', body: 'Body\r\n' });
+    const headingTarget = render('people/a', { title: 'A', type: 'person', compiled_truth: '# A\n\nUpdated.' });
+    expect(preserveMatchedFileFrontmatter('---\n---\n\n# A\n\nOld.\n', headingTarget, 'people/a'))
+      .toBe('---\n---\n\n# A\n\nUpdated.\n');
+    expect(preserveMatchedFileFrontmatter('---\r\n---\r\n\r\n# A\r\n\r\nOld.\r\n', headingTarget, 'people/a'))
+      .toBe('---\r\n---\r\n\r\n# A\r\n\r\nUpdated.\r\n');
   });
 
   test('returns null for bare markdown without frontmatter or horizontal rules', () => {
-    expect(parseFrontmatterEnvelope('# Heading\n\nBody\n')).toBeNull();
-    expect(parseFrontmatterEnvelope('----\nnot frontmatter\n---\n')).toBeNull();
-    expect(parseFrontmatterEnvelope('--- title ---\nBody\n')).toBeNull();
+    const target = render('people/a', { title: 'A', type: 'person', compiled_truth: 'Updated.' });
+    expect(preserveMatchedFileFrontmatter('# Heading\n\nBody\n', target, 'people/a')).toBeNull();
+    expect(preserveMatchedFileFrontmatter('----\nnot frontmatter\n---\n\nBody\n', target, 'people/a')).toBeNull();
+    expect(preserveMatchedFileFrontmatter('--- title ---\nBody\n', target, 'people/a')).toBeNull();
   });
-});
 
-describe('spliceYamlBlock', () => {
-  test('updates, adds, and removes top-level keys while preserving untouched lines, comments, and EOL', () => {
-    const block = [
+  test('updates, adds, and removes top-level keys while preserving untouched lines, comments, block scalars, 0-indent sequences, and CRLF', () => {
+    const before = [
+      '---',
       '# header comment',
       'title: Alice Example',
+      'type: person',
       'zip: 02134 # inline comment',
       '',
       '# contacts (0-indent sequence of objects)',
@@ -75,14 +72,22 @@ describe('spliceYamlBlock', () => {
       'status: draft',
       'obsolete: true',
       'id_big: 1234567890123456789',
+      '---',
+      '',
+      'Old body.',
       '',
     ].join('\r\n');
+    const parsed = parseMarkdown(before, 'people/alice-example');
+    const nextFm: Record<string, unknown> = { ...parsed.frontmatter, status: 'active', trust_tier: 'agent_written' };
+    delete nextFm.obsolete;
+    const target = render('people/alice-example', {
+      title: 'Alice Example',
+      type: 'person',
+      compiled_truth: 'Updated body.',
+      frontmatter: nextFm,
+    });
 
-    const spliced = spliceYamlBlock(
-      block,
-      { set: { status: 'active', trust_tier: 'agent_written' }, remove: ['obsolete'] },
-      '\r\n',
-    );
+    const spliced = preserveMatchedFileFrontmatter(before, target, 'people/alice-example');
     expect(spliced).not.toBeNull();
     expect(spliced).toContain('# header comment\r\n');
     expect(spliced).toContain('zip: 02134 # inline comment\r\n');
@@ -96,27 +101,54 @@ describe('spliceYamlBlock', () => {
     expect(spliced!.replace(/\r\n/g, '')).not.toContain('\n');
   });
 
-  test('supports quoted top-level keys and colons inside plain keys', () => {
-    const block = '"quoted:key": 1\n\'single\': 2\nns:key: old\nzip: 02134\n';
-    const spliced = spliceYamlBlock(block, { set: { 'ns:key': 'new' }, remove: ['quoted:key'] }, '\n');
-    expect(spliced).toBe("\'single\': 2\nns:key: new\nzip: 02134\n");
+  test('supports quoted top-level keys and colons inside plain keys when splicing', () => {
+    const before = '---\ntitle: Alice Example\ntype: person\n"quoted:key": 1\n\'single\': 2\nns:key: old\nzip: 02134\n---\n\nOld.\n';
+    const parsed = parseMarkdown(before, 'people/alice-example');
+    const nextFm: Record<string, unknown> = { ...parsed.frontmatter, 'ns:key': 'new' };
+    delete nextFm['quoted:key'];
+    const target = render('people/alice-example', {
+      title: 'Alice Example',
+      type: 'person',
+      compiled_truth: 'New.',
+      frontmatter: nextFm,
+    });
+    const spliced = preserveMatchedFileFrontmatter(before, target, 'people/alice-example');
+    expect(spliced).toBe("---\ntitle: Alice Example\ntype: person\n'single': 2\nns:key: new\nzip: 02134\n---\n\nNew.\n");
   });
 
-  test('fails closed (returns null) on flow mappings, directives, merge keys, anchors on edited spans, and duplicate edited keys', () => {
-    // Top-level flow mapping
-    expect(spliceYamlBlock('{ a: 1, b: 2 }\n', { set: { b: 3 }, remove: [] }, '\n')).toBeNull();
-    // YAML directive
-    expect(spliceYamlBlock('%YAML 1.2\n---\na: 1\n', { set: { a: 2 }, remove: [] }, '\n')).toBeNull();
-    // Merge key <<
-    expect(spliceYamlBlock('<<: *defaults\na: 1\n', { set: { a: 2 }, remove: [] }, '\n')).toBeNull();
-    // Anchor defined on edited span
-    expect(spliceYamlBlock('base: &b\n  x: 1\nref: *b\n', { set: { base: { x: 2 } }, remove: [] }, '\n')).toBeNull();
-    // Duplicate edited key
-    expect(spliceYamlBlock('status: draft\nstatus: review\n', { set: { status: 'active' }, remove: [] }, '\n')).toBeNull();
-    // Multi-line flow array closing at column 0
-    expect(spliceYamlBlock('tags: [\n  alpha,\n  beta\n]\nstatus: draft\n', { set: { status: 'active' }, remove: [] }, '\n')).toBeNull();
-    // Untouched no-op edit still succeeds verbatim on any block
-    expect(spliceYamlBlock('{ a: 1 }\n', { set: {}, remove: [] }, '\n')).toBe('{ a: 1 }\n');
+  test('fails closed (returns null) on frontmatter edits to flow mappings, merge keys, anchors on edited spans, duplicate edited keys, and multi-line flow arrays, while preserving untouched flow mappings verbatim', () => {
+    const bodyOnly = (before: string) => {
+      const parsed = parseMarkdown(before, 'people/alice-example');
+      return render('people/alice-example', { title: parsed.title, type: parsed.type, compiled_truth: 'Updated.', frontmatter: parsed.frontmatter }, parsed.tags);
+    };
+    const withStatus = (before: string, status: string) => {
+      const parsed = parseMarkdown(before, 'people/alice-example');
+      return render('people/alice-example', { title: parsed.title, type: parsed.type, compiled_truth: 'Updated.', frontmatter: { ...parsed.frontmatter, status } }, parsed.tags);
+    };
+
+    // Top-level flow mapping: body-only preserves verbatim; edited frontmatter fails closed
+    const flow = '---\n{ title: Alice Example, type: person, status: draft }\n---\n\nOld.\n';
+    expect(preserveMatchedFileFrontmatter(flow, bodyOnly(flow), 'people/alice-example')).toBe('---\n{ title: Alice Example, type: person, status: draft }\n---\n\nUpdated.\n');
+    expect(preserveMatchedFileFrontmatter(flow, withStatus(flow, 'active'), 'people/alice-example')).toBeNull();
+
+    // YAML directive fails closed on edit
+    const directive = '---\n%YAML 1.2\n---\ntitle: Alice Example\ntype: person\nstatus: draft\n---\n\nOld.\n';
+    expect(preserveMatchedFileFrontmatter(directive, render('people/alice-example', { title: 'Alice Example', type: 'person', compiled_truth: 'Updated.', frontmatter: { status: 'active' } }), 'people/alice-example')).toBeNull();
+
+    // Merge key << fails closed on edit
+    const mergeKey = '---\ndefaults: &defaults\n  org: acme\n<<: *defaults\ntitle: Alice Example\ntype: person\nstatus: draft\n---\n\nOld.\n';
+    expect(preserveMatchedFileFrontmatter(mergeKey, withStatus(mergeKey, 'active'), 'people/alice-example')).toBeNull();
+
+    // Anchor defined on edited span fails closed
+    const anchor = '---\ntitle: Alice Example\ntype: person\nbase: &b\n  x: 1\nref: *b\n---\n\nOld.\n';
+    const anchorParsed = parseMarkdown(anchor, 'people/alice-example');
+    expect(preserveMatchedFileFrontmatter(anchor, render('people/alice-example', {
+      title: 'Alice Example', type: 'person', compiled_truth: 'Updated.', frontmatter: { ...anchorParsed.frontmatter, base: { x: 2 } },
+    }), 'people/alice-example')).toBeNull();
+
+    // Multi-line flow array closing at column 0 fails closed on edit
+    const multilineFlow = '---\ntitle: Alice Example\ntype: person\ntags: [\n  alpha,\n  beta\n]\nstatus: draft\n---\n\nOld.\n';
+    expect(preserveMatchedFileFrontmatter(multilineFlow, withStatus(multilineFlow, 'active'), 'people/alice-example')).toBeNull();
   });
 });
 

@@ -23,8 +23,9 @@ export async function assertImportBase(tx: BrainEngine, slug: string, sourceId: 
       { fix: readFix('Reads the current page before retrying the import.', { argv: ['gbrain', 'get', '--source', sourceId, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId } } }) });
   }
 }
-const canonicalFields = (p: Page | ParsedPage) => ({ type: p.type, title: p.title, compiled_truth: p.compiled_truth,
-  timeline: p.timeline ?? '', frontmatter: p.frontmatter });
+const normalizeEol = (s: string) => s.replace(/\r\n/g, '\n');
+const canonicalFields = (p: Page | ParsedPage) => ({ type: p.type, title: p.title, compiled_truth: normalizeEol(p.compiled_truth),
+  timeline: normalizeEol(p.timeline ?? ''), frontmatter: p.frontmatter });
 
 /**
  * Content hashes omit volatile metadata; a prepared no-op must compare all canonical fields. A stored body left unread
@@ -47,7 +48,8 @@ export function sameCanonicalImport(existing: PageSnapshot | null, parsed: Parse
 export async function sameContentAnyKeyOrder(engine: Pick<BrainEngine, 'getTags'>, existing: Page, existingTags: string[] | null,
   parsed: ParsedPage, sourceId: string): Promise<boolean> {
   if (existing.deleted_at || bodyUnread(existing) || existing.type !== parsed.type || existing.title !== parsed.title
-    || existing.compiled_truth !== parsed.compiled_truth || (existing.timeline ?? '') !== (parsed.timeline ?? '')) return false;
+    || normalizeEol(existing.compiled_truth) !== normalizeEol(parsed.compiled_truth)
+    || normalizeEol(existing.timeline ?? '') !== normalizeEol(parsed.timeline ?? '')) return false;
   if (stableJson(canonicalFields(existing)) !== stableJson(canonicalFields(parsed))) return false;
   const tags = existingTags ?? await engine.getTags(existing.slug, { sourceId });
   return stableJson([...tags].sort()) === stableJson([...parsed.tags].sort());

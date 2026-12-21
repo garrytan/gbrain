@@ -20,8 +20,8 @@ import { protectedReconcileKey } from './reconcile-merge.ts';
 import { RECONCILE_SAFETY_KEYS, withoutSafetyAssessments } from './reconcile-safety.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 
-export const normalizeLf = (text: string): string => text.replace(/\r\n/g, '\n');
-export const applyEol = (text: string, eol: '\n' | '\r\n'): string => (eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text);
+const normalizeLf = (text: string): string => text.replace(/\r\n/g, '\n');
+const applyEol = (text: string, eol: '\n' | '\r\n'): string => (eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text);
 
 /** Canonical page comparison for file-versus-database matching, normalizing CRLF bodies to LF so CRLF files match stored LF bodies. */
 export function fileCanonical(
@@ -56,7 +56,7 @@ export function importedFileType(
   return parsed.type;
 }
 
-export interface FrontmatterEnvelope {
+interface FrontmatterEnvelope {
   bom: string;
   leading: string;
   openLine: string;
@@ -68,7 +68,7 @@ export interface FrontmatterEnvelope {
   eol: '\n' | '\r\n';
 }
 
-export interface FrontmatterKeyEdit {
+interface FrontmatterKeyEdit {
   set: Record<string, unknown>;
   remove: string[];
 }
@@ -78,7 +78,7 @@ export interface FrontmatterKeyEdit {
  * envelope components (supporting empty frontmatter blocks, BOM, leading blank
  * lines, `---yaml`/`---yml`/`---json` tags, and LF or CRLF line endings).
  */
-export function parseFrontmatterEnvelope(text: string): FrontmatterEnvelope | null {
+function parseFrontmatterEnvelope(text: string): FrontmatterEnvelope | null {
   const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
   const raw = text.slice(bom.length);
   const leading = /^(?:[\t ]*\r?\n)*/.exec(raw)![0];
@@ -178,7 +178,7 @@ interface TopLevelSpan {
  * top-level YAML constructs (flow mappings, directives, merge keys, duplicate
  * edited keys, anchors on edited spans).
  */
-export function spliceYamlBlock(block: string, edit: FrontmatterKeyEdit, eol: '\n' | '\r\n'): string | null {
+function spliceYamlBlock(block: string, edit: FrontmatterKeyEdit, eol: '\n' | '\r\n'): string | null {
   const setKeys = Object.keys(edit.set).filter(k => edit.set[k] !== undefined);
   const removeSet = new Set(edit.remove.filter(k => !Object.hasOwn(edit.set, k) || edit.set[k] === undefined));
   if (setKeys.length === 0 && removeSet.size === 0) return block;

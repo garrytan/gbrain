@@ -619,9 +619,160 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       const symRes = await writePageThrough(engine.engine, symSlug, { sourceId: 'default' });
       expect(symRes.written).toBe(true);
       expect(readFileSync(symPath, 'utf8')).not.toContain('# should-not-be-copied-from-symlink');
+
+      // Unmanaged LF import + CRLF writePageThrough followed by importFromContent must settle as a no-op (no duplicate version or revision bump).
+      const crlfResyncSlug = 'people/classic-crlf-noop';
+      const crlfResyncPath = join(tmp, `${crlfResyncSlug}.md`);
+      const crlfSeed = richFrontmatter('Classic CRLF Noop', [], '\r\n') + 'Seed classic CRLF body.\r\n';
+      writeFileSync(crlfResyncPath, crlfSeed);
+      await importFromContent(engine.engine, crlfResyncSlug, crlfSeed, { noEmbed: true, sourceId: 'default', sourcePath: `${crlfResyncSlug}.md` });
+      // Update DB via importFromContent with LF body (matching real put_page/edit_page flow where text_projection_revision stays current).
+      const lfUpdated = richFrontmatter('Classic CRLF Noop', [], '\n') + 'Updated classic LF body line 1.\nUpdated classic LF body line 2.\n';
+      await importFromContent(engine.engine, crlfResyncSlug, lfUpdated, { noEmbed: true, sourceId: 'default', sourcePath: `${crlfResyncSlug}.md` });
+      const wtNoopRes = await writePageThrough(engine.engine, crlfResyncSlug, { sourceId: 'default', expectedFileBytes: crlfSeed });
+      expect(wtNoopRes.written).toBe(true);
+      const crlfWritten = readFileSync(crlfResyncPath, 'utf8');
+      assertPureEol(crlfWritten, '\r\n');
+      assertRawValuesIntact(crlfWritten);
+      const crlfBeforeSync = (await engine.engine.getPage(crlfResyncSlug, { sourceId: 'default' }))!;
+      const versionsBefore = await engine.engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM page_versions WHERE page_id=$1`, [crlfBeforeSync.id]);
+      const reimportRes = await importFromContent(engine.engine, crlfResyncSlug, crlfWritten, {
+        noEmbed: true, sourceId: 'default', sourcePath: `${crlfResyncSlug}.md`,
+      });
+      expect(reimportRes.status).toBe('skipped');
+      const crlfAfterSync = (await engine.engine.getPage(crlfResyncSlug, { sourceId: 'default' }))!;
+      expect(crlfAfterSync.knowledge_revision).toBe(crlfBeforeSync.knowledge_revision);
+      const versionsAfter = await engine.engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM page_versions WHERE page_id=$1`, [crlfBeforeSync.id]);
+      expect(versionsAfter[0]!.n).toBe(versionsBefore[0]!.n);
+
+      // CRLF preservation exceeding PUSH_SCAN_MAX_FILE_BYTES while LF fits falls back to canonical LF instead of skipping.
+      const bigCrlfSlug = 'people/classic-big-crlf';
+      const bigCrlfPath = join(tmp, `${bigCrlfSlug}.md`);
+      writeFileSync(bigCrlfPath, '---\r\n# keep-big-comment\r\ntitle: Big Crlf\r\ntype: person\r\n---\r\n\r\nSeed.\r\n');
+      const lineLf = 'abcdefghij123456789\n';
+      const bigLineCount = Math.floor((PUSH_SCAN_MAX_FILE_BYTES - 500_000) / lineLf.length);
+      const bigBody = lineLf.repeat(bigLineCount).trimEnd();
+      await engine.engine.putPage(bigCrlfSlug, {
+        type: 'person',
+        title: 'Big Crlf',
+        compiled_truth: bigBody,
+        timeline: '',
+        frontmatter: {},
+      }, { sourceId: 'default' });
+      const bigRes = await writePageThrough(engine.engine, bigCrlfSlug, { sourceId: 'default' });
+      expect(bigRes.written).toBe(true);
+      const bigWritten = readFileSync(bigCrlfPath, 'utf8');
+      expect(Buffer.byteLength(bigWritten, 'utf8')).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
+      expect(bigWritten).not.toContain('\r\n');
     } finally {
       await engine.close();
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test('three_way_head_fence=true retries push cleanly after transient push failure on unverified_raw_frontmatter', () => withEnv({ GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, () => managedBrain(async ({ engine, ctx, root }) => {
+    const remoteDir = mkdtempSync(join(tmpdir(), 'gbrain-13043-fence-remote-'));
+    try {
+      git(remoteDir, 'init', '-q', '--bare', '-b', 'main');
+      git(root, 'branch', '-M', 'main');
+      git(root, 'remote', 'add', 'origin', remoteDir);
+      mkdirSync(join(root, 'people'), { recursive: true });
+      const alicePath = join(root, 'people/alice-example.md');
+      writeFileSync(alicePath, richFrontmatter('Alice Example', [], '\n') + 'Alice Example works at Acme Example.\n');
+      commitAll(root, 'seed commented page');
+      git(root, 'push', '-q', '-u', 'origin', 'main');
+      expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+      await engine.setConfig('persistence.three_way_head_fence', 'true');
+
+      // Point origin at a nonexistent path so attempt 1 commits locally (verified: undefined) and fails push transiently.
+      git(root, 'remote', 'set-url', 'origin', join(remoteDir, 'missing-remote.git'));
+      expect(await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Alice Example hikes on weekends', provenance: 'test', visibility: 'world' }))
+        .toMatchObject({ state: 'committed', status: 'inserted' });
+      await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+      const committedHead = git(root, 'rev-parse', 'HEAD').trim();
+      resetLedgerCacheForTests();
+      const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+      const entry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === committedHead);
+      expect(entry).toBeDefined();
+      expect(entry?.verified).toBeUndefined();
+
+      // Restore valid remote and make the queued Git effect immediately eligible; retry must push without head_pin_mismatch.
+      git(root, 'remote', 'set-url', 'origin', remoteDir);
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol', '2', true)`);
+        await tx.executeRaw(`UPDATE persistence_effects SET next_attempt_at = now() WHERE source_id='default' AND kind='git'`);
+      });
+      await settleManagedGitEffects(engine);
+      expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(committedHead);
+      assertRawValuesIntact(readFileSync(alicePath, 'utf8'));
+    } finally {
+      resetLedgerCacheForTests();
+      rmSync(remoteDir, { recursive: true, force: true });
+    }
+  }, brainOpts())), 180_000);
+
+  test('managed sync after CRLF, omitted-type, and DB-only safety-key body writes settles cleanly without worktree_dirty, re-import, or comment loss', () => managedBrain(async ({ engine, ctx, root }) => {
+    const crlfPath = join(root, 'people/alice-example.md');
+    const omittedTypePath = join(root, 'notes/omitted-type.md');
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+
+    // Body-only writes on both pages (before Git effects settle).
+    expect(await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Alice Example prefers CRLF', provenance: 'test', visibility: 'world' }))
+      .toMatchObject({ state: 'committed', status: 'inserted' });
+    expect(await call(ctx, 'append_page', { slug: 'notes/omitted-type', text: 'Appended line.' }))
+      .toMatchObject({ receipt: { state: 'committed' } });
+
+    // Pre-commit managed sync must not fail with worktree_dirty/source_changed on gbrain's own uncommitted writes.
+    const preSync = await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    expect(preSync.failures ?? []).toHaveLength(0);
+    expect(preSync.status).not.toBe('blocked_by_failures');
+
+    // Commit Git effects, capture revision & version counts, then run post-commit managed sync: must be a clean no-op.
+    await settleManagedGitEffects(engine);
+    const aliceBefore = (await engine.getPage('people/alice-example', { sourceId: 'default' }))!;
+    const aliceVersBefore = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM page_versions WHERE page_id=$1`, [aliceBefore.id]);
+    const omittedBefore = (await engine.getPage('notes/omitted-type', { sourceId: 'default' }))!;
+
+    const postSync = await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    expect(postSync.failures ?? []).toHaveLength(0);
+    expect(postSync.chunksCreated).toBe(0);
+    const aliceAfter = (await engine.getPage('people/alice-example', { sourceId: 'default' }))!;
+    const aliceVersAfter = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM page_versions WHERE page_id=$1`, [aliceBefore.id]);
+    expect(aliceAfter.knowledge_revision).toBe(aliceBefore.knowledge_revision);
+    expect(aliceVersAfter[0]!.n).toBe(aliceVersBefore[0]!.n);
+
+    // Both raw YAML comments and CRLF remain intact after sync.
+    const crlfDisk = readFileSync(crlfPath, 'utf8');
+    assertRawValuesIntact(crlfDisk);
+    assertPureEol(crlfDisk, '\r\n');
+    const omittedDisk = readFileSync(omittedTypePath, 'utf8');
+    expect(omittedDisk).toContain('# keep: omitted type comment\n');
+    expect(omittedDisk).toContain('zip: 02134\n');
+    expect((await engine.getPage('notes/omitted-type', { sourceId: 'default' }))!.type).toBe(omittedBefore.type);
+  }, {
+    ...brainOpts(),
+    setup: async ({ engine, root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const crlfPath = join(root, 'people/alice-example.md');
+      writeFileSync(crlfPath, richFrontmatter('Alice Example', [], '\r\n') + 'Alice Example works at Acme Example.\r\n');
+      const omittedTypeContent = [
+        '---',
+        '# keep: omitted type comment',
+        'title: Omitted Type Example',
+        'zip: 02134',
+        '---',
+        '',
+        'Initial body.',
+        '',
+      ].join('\n');
+      writeFileSync(join(root, 'notes/omitted-type.md'), omittedTypeContent);
+      durableGitRepo(root, ['people/alice-example.md', 'notes/omitted-type.md']);
+      // Pre-activation DB state: omitted-type page stored as type='person' with DB-only embed_skip.
+      await importFromContent(engine, 'notes/omitted-type', omittedTypeContent, { noEmbed: true, sourceId: 'default', sourcePath: 'notes/omitted-type.md' });
+      await engine.executeRaw(
+        `UPDATE pages SET type='person', frontmatter = frontmatter || '{"embed_skip": true}'::jsonb WHERE source_id='default' AND slug='notes/omitted-type'`,
+      );
+    },
+  }), 180_000);
 });

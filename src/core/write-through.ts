@@ -529,8 +529,11 @@ export async function writePageThrough(
         }
       }
     }
-    const md = rendered !== null && existingBytes !== null
-      ? (preserveMatchedFileFrontmatter(existingBytes, rendered, slug) ?? rendered)
+    const preserved = rendered !== null && existingBytes !== null
+      ? preserveMatchedFileFrontmatter(existingBytes, rendered, slug)
+      : null;
+    const md = preserved !== null && Buffer.byteLength(preserved, 'utf-8') <= PUSH_SCAN_MAX_FILE_BYTES
+      ? preserved
       : rendered;
 
     // The pre-push secret scan refuses to push any file it cannot scan, so a
