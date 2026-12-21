@@ -990,7 +990,8 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       await faultPoint('publication_recovery:before_clear', { requestId: row.request_id, sourceId: row.source_id, operation: row.operation });
       await clearResolvedRecovery(engine, id);
       row = (await getWriteRequestById(engine, id))!;
-      const pageId = row.page_id === null || row.state !== 'committed' ? null : Number(row.page_id);
+      const renamePageId = (row.intent as { renameFrom?: { pageId?: unknown } } | null)?.renameFrom?.pageId;
+      const pageId = row.state !== 'committed' ? null : typeof renamePageId === 'number' && Number.isSafeInteger(renamePageId) ? renamePageId : row.page_id === null ? null : Number(row.page_id);
       if (pageId !== null) await segmentWriteScope(engine, row.source_id).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
     }
     return row;

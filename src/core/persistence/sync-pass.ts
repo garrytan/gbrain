@@ -529,7 +529,7 @@ async function readAttestations(exec: Exec, kind: 'postgres' | 'pglite', sourceI
 export async function readRevisionAttestations(exec: Exec, sourceId: string, incarnation: string,
   rows: ReadonlyArray<{ pageId: number; requestId: string | null; revision: string; sourcePath: string | null }>): Promise<Array<{ page_id: number; arm1: boolean; attested_hash: string | null }>> {
   return exec.executeRaw<{ page_id: number; arm1: boolean; attested_hash: string | null }>(`SELECT x.page_id,
-        (r.intent->>'kind' = ANY($3::text[]) AND r.source_incarnation::text=$2 AND (r.page_id IS NULL OR r.page_id=x.page_id)) AS arm1,
+        (r.intent->>'kind' = ANY($3::text[]) AND r.source_incarnation::text=$2 AND (r.page_id IS NULL OR r.page_id=x.page_id OR (r.intent->'renameFrom'->>'pageId')::int=x.page_id)) AS arm1,
         COALESCE((SELECT e.data->>'expected_hash' FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.revision=x.revision
           AND e.data->>'expected_hash' IS NOT NULL AND (e.data->>'relative_path'=x.source_path OR right(e.data->>'relative_path', length(x.source_path)+1)='/'||x.source_path) LIMIT 1),
           CASE WHEN r.intent->>'kind'='managed_file_import' AND r.intent->>'sourcePath'=x.source_path AND r.intent->>'inputHash'=r.intent->>'targetHash' THEN r.intent->>'targetHash' END) AS attested_hash
@@ -542,15 +542,18 @@ export async function readRevisionAttestations(exec: Exec, sourceId: string, inc
 export async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
   // A write admitted with sync.write_through=false carries no worktree (page-mutations.ts), so the incarnation's
   // worktree-less requests are open work too.
-  const [requests, effects] = await Promise.all([exec.executeRaw<{ page_id: number | null; source_path: string | null; path: string | null }>(`SELECT page_id, intent->>'sourcePath' AS source_path, intent->>'path' AS path
+  const [requests, effects] = await Promise.all([exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; source_path: string | null; path: string | null; rename_source_path: string | null }>(`SELECT page_id, (intent->'renameFrom'->>'pageId')::int AS rename_page_id, intent->>'sourcePath' AS source_path, intent->>'path' AS path, intent->'renameFrom'->>'sourcePath' AS rename_source_path
     FROM persistence_requests WHERE state IN ('queued','running','recovering') AND source_id=$2 AND (worktree_id=$1 OR worktree_id IS NULL AND source_incarnation=$3::uuid)`,
     [worktreeId, sourceId, incarnation]),
-  exec.executeRaw<{ page_id: number | null; path: string | null }>(`SELECT r.page_id, e.data->>'relative_path' AS path
+  exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; path: string | null }>(`SELECT r.page_id, (r.intent->'renameFrom'->>'pageId')::int AS rename_page_id, e.data->>'relative_path' AS path
     FROM persistence_requests r JOIN persistence_effects e ON e.request_id=r.id
     WHERE r.worktree_id=$1 AND r.source_id=$2 AND e.kind='git' AND e.state IN ('queued','running')`, [worktreeId, sourceId])]);
   const pageIds = new Set<number>(), origins = new Set<string>();
-  for (const row of [...requests, ...effects]) if (row.page_id != null) pageIds.add(Number(row.page_id));
-  for (const row of requests) for (const origin of [row.source_path, row.path]) if (origin && !isWindowsColonTarget(origin)) origins.add(syncOriginPath(origin));
+  for (const row of [...requests, ...effects]) {
+    if (row.page_id != null) pageIds.add(Number(row.page_id));
+    if (row.rename_page_id != null) pageIds.add(Number(row.rename_page_id));
+  }
+  for (const row of requests) for (const origin of [row.source_path, row.path, row.rename_source_path]) if (origin && !isWindowsColonTarget(origin)) origins.add(syncOriginPath(origin));
   for (const row of effects) if (row.path && !isWindowsColonTarget(row.path)) origins.add(syncOriginPath(row.path));
   return { pageIds, origins, writes: requests.length + effects.length, statements: 2 };
 }

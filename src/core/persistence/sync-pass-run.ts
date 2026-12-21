@@ -197,8 +197,8 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
  * stays; one new origin whose bytes equal a page leaving at another origin is that page's Git rename (`renameFrom`, the
  * page moves to the new slug). Deletes first, then imports.
  */
-async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void):
-  Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; downgrades: DowngradedRename[];
+async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void, promotedTombstones: ReadonlySet<string> = new Set()):
+  Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; unmatchedPromoted: ShadowPath[]; downgrades: DowngradedRename[];
     identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }>; historyOwed: Map<PassEntry, ShadowPath> }> {
   await faultPoint('sync:batch_entries', { sourceId: level.sourceId });
   const working = (entry: ShadowPath) => level.mode === 'working' && entry.state.level !== entry.state.tree;
@@ -304,9 +304,12 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const matched = held ? null : await matchLiveRename(entry);
     if (!held && !matched) return false;
     if (await hasExactPageAccessRestriction(engine, level.sourceId, slug, purgedSlug(slug, tombstoneId))) {
-      const origin = matched?.gone ?? deletes.find(d => d.pageId === (held?.renameFrom ?? held?.renameHeld)?.pageId) ?? null;
+      const renameFrom = held
+        ? (held.renameFrom ?? held.renameHeld!)
+        : { sourcePath: entryPaths(level, matched!.gone.path).sourcePath, slug: matched!.gone.slug!, pageId: matched!.gone.pageId!, revision: matched!.gone.revision! };
+      const origin = matched?.gone ?? deletes.find(d => d.pageId === renameFrom.pageId) ?? null;
       if (origin) deleteEntries.delete(origin.path);
-      identity.push({ entry, origin, slug, reason: 'tombstone_access_rule' });
+      identity.push({ entry, origin, slug, reason: 'tombstone_access_rule', renameFrom });
       return true;
     }
     if (held) { entries.push({ ...base, slug, pageId: tombstoneId, revision, ...held }); return true; }
@@ -317,6 +320,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     deleteEntries.delete(gone.path); renamed.add(gone.path);
     return true;
   };
+  const unmatchedPromoted: ShadowPath[] = [];
   const claims = new Map<string, ShadowPath[]>();
   for (const entry of imports) {
     if (step.due()) await step.pause();
@@ -325,6 +329,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (entry.state.page) {
       if (!entry.state.page.live && entry.pageId !== null && isMarkdownTombstoneRenamePath(paths.sourcePath) && entry.slug === resolveSlugForPath(paths.sourcePath)
         && await matchTombstoneRename(entry, base, entry.slug!, entry.pageId, entry.revision)) continue;
+      if (promotedTombstones.has(entry.path)) { unmatchedPromoted.push(entry); continue; }
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
       entries.push(built); continue;
@@ -346,6 +351,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
     if (holder?.deleted && isMarkdownTombstoneRenamePath(paths.sourcePath)
       && await matchTombstoneRename(winner, base, slug, Number(holder.id), holder.revision)) continue;
+    if (promotedTombstones.has(winner.path)) { unmatchedPromoted.push(winner); continue; }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
       // held alone and the page keeps its slug (its origin's deletion waits with it); discovery still refuses the source.
@@ -381,7 +387,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
   await step.pause();
-  return { entries: batch, collisions, skipped, downgrades, identity, historyOwed };
+  return { entries: batch, collisions, skipped, unmatchedPromoted, downgrades, identity, historyOwed };
 }
 
 /**
@@ -506,7 +512,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // LC-1: `restored_file_hold` does the same for the classifier that holds a restored file: a stamp from before it carries no
   // `removal_pending`, so its idle check would never see a file restored after its delete settled.
   const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git' } : {}),
-    sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
+    ...(admission === 'imports_only' ? { admission } : {}), sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
   const obligations: ManagedSyncPassValue['obligations'] = prior ? structuredClone(prior.value.obligations)
     : { baseline_commit: context.source.last_commit, mismatch: {}, not_converged_streak: 0, faults: {} };
   obligations.mismatch ??= {}; obligations.faults ??= {}; obligations.not_converged_streak ??= 0;
@@ -650,7 +656,7 @@ async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: 
     if (S.has(settledKey(entry.path, entry.state.level))) {
       // A hold this pass wrote or re-screened at L, a slug collision it skipped, or the origin deletion an identity hold keeps
       // (GBRA-130 B-4) is that path's fate here, even when its code re-screens every pass or the skipped twin still classifies as an import.
-      if (entry.state.hold?.atLevel || ['collision', 'identity_origin'].includes(S.get(settledKey(entry.path, entry.state.level))!)
+      if (entry.state.hold?.atLevel || ['collision', 'identity_origin', 'identity_hold'].includes(S.get(settledKey(entry.path, entry.state.level))!)
         || legacyWaived.has(settledKey(entryPaths(level, entry.path).path, entry.state.level))) continue;
       // Design §3.1: admitted at most once more per (path, level) in this pass, then counted as a settle mismatch.
       const again = settledKey(entry.path, entry.state.level);
@@ -732,8 +738,11 @@ function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof ba
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
   const handled: string[] = [];
   for (const { entry, origin } of built.identity) {
-    S.set(settledKey(entry.path, entry.state.level), 'held'); handled.push(entryPaths(level, entry.path).path);
+    S.set(settledKey(entry.path, entry.state.level), 'identity_hold'); handled.push(entryPaths(level, entry.path).path);
     if (origin) S.set(settledKey(origin.path, origin.state.level), 'identity_origin');
+  }
+  for (const entry of built.unmatchedPromoted) {
+    S.set(settledKey(entry.path, entry.state.level), 'identity_hold'); handled.push(entryPaths(level, entry.path).path);
   }
   for (const entry of [...built.skipped, ...built.collisions.flatMap(c => c.skipped.map(sourcePath => imports.find(i => entryPaths(level, i.path).sourcePath === sourcePath)!))].filter(Boolean)) {
     S.set(settledKey(entry.path, entry.state.level), 'collision'); handled.push(entryPaths(level, entry.path).path); counts.collisions++;
@@ -1086,7 +1095,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         await writeLegacyMarkers(engine, level);
         value.obligations.legacy_markers_at = new Date().toISOString();
       }
-      const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
+      const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions, settled: S };
       await applyPassRound(engine, level, roundInput, applied);
       assertActive();
       if (!remote) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
@@ -1131,7 +1140,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         return await stampAt(level);
       }
       opts.onProgress?.({ phase: 'managed_sync.round_admit', round: { round, target: head, paths: level.paths.length, imports: imports.length, deletes: deletes.length, in_flight: inFlight.length } });
-      const built = await batchEntries(engine, level, deletes, imports, input.signal, assertActive).catch(async (error: unknown) => {
+      const built = await batchEntries(engine, level, deletes, imports, input.signal, assertActive, applied.promotedTombstones).catch(async (error: unknown) => {
         if ((error as { code?: string } | null | undefined)?.code === 'page_identity_changed') await save('blocked', 'page_identity_changed');
         throw error;
       });

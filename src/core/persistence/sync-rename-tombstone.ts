@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { createPageVersion } from '../page-state/versions.ts';
-import { moveSlugBindings, purgedSlug, recordRenameAlias } from '../page-state/rename-alias.ts';
+import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
+import { purgedSlug, recordRenameAlias } from '../page-state/rename-alias.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { isCodeFilePath, isImageFilePath } from '../sync.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -99,29 +100,40 @@ export async function hasExactPageAccessRestriction(
 }
 
 /**
- * Moves the non-FK purge-tracked slug stores (`purge-slug-stores.ts`) that
- * `moveSlugBindings` does not touch from the vacated slug onto `aside`, so
- * the incoming live page never inherits the tombstone's pending take proposals,
- * open loops, or core edit notices and later purge of `aside` scrubs them cleanly.
+ * Moves only tombstone-owned slug-keyed rows onto `aside` (tombstone fence
+ * facts by `source_markdown_slug`, `page_aliases`, `secret_store_occurrence`
+ * and `files` owned by `tombstoneId`, plus `take_proposals`, `open_loops`,
+ * and `core_edit_notices`). Deliberately leaves cross-page `facts.entity_slug`
+ * and `fact_withdrawals.subject` intact on `oldSlug` so live entity facts and
+ * withdrawal suppression on that slug are never corrupted or resurrected.
  */
-async function moveTombstoneSlugStores(
+async function moveTombstoneOwnedStores(
   tx: BrainEngine,
   sourceId: string,
   oldSlug: string,
   aside: string,
   tombstoneId: number,
 ): Promise<void> {
-  const stores: ReadonlyArray<readonly [table: string, sql: string, params: unknown[]]> = [
-    ['take_proposals', 'UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, oldSlug, aside]],
-    ['open_loops', 'UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, oldSlug, aside]],
-    ['core_edit_notices', 'UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2 AND (page_id IS NULL OR page_id = $4)', [sourceId, oldSlug, aside, tombstoneId]],
+  type Savepoint = Pick<BrainEngine, 'executeRaw'>;
+  const steps: ReadonlyArray<{ table: string; columns?: readonly string[]; sql?: string; params?: unknown[]; run?: (sp: Savepoint) => Promise<unknown> }> = [
+    { table: 'facts', sql: 'DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)', params: [sourceId, oldSlug, aside] },
+    { table: 'facts', columns: ['dimension', 'value_hash'], run: sp => dropRekeyDuplicates(sp, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, aside] }) },
+    { table: 'facts', sql: 'UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2', params: [sourceId, oldSlug, aside] },
+    { table: 'page_aliases', sql: 'DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3 AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)', params: [sourceId, oldSlug, aside] },
+    { table: 'page_aliases', sql: 'UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2', params: [sourceId, oldSlug, aside] },
+    { table: 'secret_store_occurrence', sql: 'UPDATE secret_store_occurrence SET slug = $3 WHERE source_id = $1 AND slug = $2 AND commit_sha IS NULL AND page_id = $4', params: [sourceId, oldSlug, aside, tombstoneId] },
+    { table: 'files', sql: 'UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2 AND page_id = $4', params: [sourceId, oldSlug, aside, tombstoneId] },
+    { table: 'take_proposals', sql: 'UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', params: [sourceId, oldSlug, aside] },
+    { table: 'open_loops', sql: 'UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', params: [sourceId, oldSlug, aside] },
+    { table: 'core_edit_notices', sql: 'UPDATE core_edit_notices SET slug = $3 WHERE source_id = $1 AND slug = $2 AND (page_id IS NULL OR page_id = $4)', params: [sourceId, oldSlug, aside, tombstoneId] },
   ];
-  for (const [table, sql, params] of stores) {
+  for (const step of steps) {
     try {
-      await tx.transaction(savepoint => savepoint.executeRaw(sql, params));
+      await tx.transaction(savepoint => step.run ? step.run(savepoint) : savepoint.executeRaw(step.sql!, step.params!));
     } catch (error) {
       rethrowCapabilityRefusal(error);
-      if (!isMissingSchemaObject(error, 'table', table)) throw error;
+      const missingCol = step.columns && isMissingSchemaObject(error, 'column', [...step.columns]);
+      if (!isMissingSchemaObject(error, 'table', step.table) && !missingCol) throw error;
     }
   }
 }
@@ -130,10 +142,10 @@ async function moveTombstoneSlugStores(
  * Moves a soft-deleted destination tombstone out of `slug` onto its purge-style
  * slug (`<slug>~purged-<id>`) inside the rename publication transaction,
  * refusing fail-closed if an exact page access rule or exact pending coverage
- * protects `slug`, recording its preimage version, clearing `source_path`,
- * recording rename lineage in both `slug_rename_history` and `slug_aliases`
- * (so derived atoms/concepts/facts keep their origin restriction), and moving
- * all slug-keyed bindings and purge-tracked slug stores onto `aside`.
+ * protects `slug` (re-checked after `UPDATE pages` holds `FOR SHARE` on
+ * `access_policy_state`), recording its preimage version, clearing
+ * `source_path`, recording rename lineage in `slug_rename_history` and
+ * `slug_aliases`, and moving only tombstone-owned slug stores onto `aside`.
  */
 export async function vacateTombstoneForRename(
   tx: BrainEngine,
@@ -145,15 +157,19 @@ export async function vacateTombstoneForRename(
     if (!preimage || preimage.page.id !== input.tombstoneId || preimage.page.deleted_at == null) throw input.onMissing();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
     await createPageVersion(tx, input.slug, input.sourceId, preimage);
-    // origin-guard-ok: rekeys a soft-deleted tombstone only (deleted_at IS NOT NULL) and clears its origin
-    const moved = await tx.executeRaw<{ id: number }>(
-      'UPDATE pages SET slug = $1, source_path = NULL WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL RETURNING id',
+    const moved = await tx.executeRaw<{ id: number; prev_rules: string[] | null; next_rules: string[] | null }>(
+      // origin-guard-ok: rekeys a soft-deleted tombstone only (deleted_at IS NOT NULL) and clears its origin
+      `WITH prev AS (SELECT id, COALESCE(folder_rule_ids, ARRAY[]::text[]) AS prev_rules FROM pages WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL FOR UPDATE)
+       UPDATE pages SET slug = $1, source_path = NULL FROM prev WHERE pages.id = prev.id AND pages.source_id = $3 AND pages.deleted_at IS NOT NULL
+       RETURNING pages.id, prev.prev_rules, COALESCE(pages.folder_rule_ids, ARRAY[]::text[]) AS next_rules`,
       [aside, input.tombstoneId, input.sourceId],
     );
     if (moved.length !== 1) throw input.onMissing();
+    const nextRules = new Set(moved[0]!.next_rules ?? []);
+    if ((moved[0]!.prev_rules ?? []).some(rule => !nextRules.has(rule))) throw input.onAccessRestricted();
+    if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
     await recordRenameAlias(tx, input.sourceId, input.slug, aside);
-    await moveSlugBindings(tx, input.sourceId, input.slug, aside);
-    await moveTombstoneSlugStores(tx, input.sourceId, input.slug, aside, input.tombstoneId);
+    await moveTombstoneOwnedStores(tx, input.sourceId, input.slug, aside, input.tombstoneId);
     return aside;
   });
 }

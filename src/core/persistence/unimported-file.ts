@@ -65,7 +65,7 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
   if (opts.revisionOnly) {
     const rows = await engine.executeRaw<{ found: number }>(`SELECT 1 AS found FROM persistence_requests r
       JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.revision=$5
-      WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'expected_hash'=$3 AND (r.page_id IS NULL OR r.page_id=$4)
+      WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'expected_hash'=$3 AND (r.page_id IS NULL OR r.page_id=$4 OR (r.intent->'renameFrom'->>'pageId')::int=$4)
         AND ($6::boolean = false OR (e.state='committed' AND e.recovery IS NULL))
         AND ($7::text IS NULL OR e.data->>'relative_path'=$7 OR right(COALESCE(e.data->>'relative_path',''), length($7)+1)='/'||$7)
       LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id), opts.revisionOnly, opts.committedOnly === true, opts.sourcePath ?? null]);

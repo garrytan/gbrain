@@ -34,7 +34,9 @@ import { applyApproved, previewApply, proposeRevision } from '../src/core/access
 import { withF6SyncCommittedTracker } from '../src/core/facts/f6-incremental.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
+import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { readRevisionAttestations } from '../src/core/persistence/sync-pass.ts';
 import { settleCarried } from '../src/core/persistence/sync-pass-carried.ts';
 import { vacateTombstoneForRename } from '../src/core/persistence/sync-rename-tombstone.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -46,7 +48,7 @@ import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
-import { managedBrain } from './helpers/managed-brain.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -573,6 +575,7 @@ for (const backend of testBackends()) {
 
       const holds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
       expect(holds.map(h => [h.path, h.code, h.meta.reason])).toEqual([['notes/exact-secret.md', 'page_identity_changed', 'tombstone_access_rule']]);
+      expect(holds[0]?.meta.rename_from).toMatchObject({ slug: 'notes/move-a', pageId: moveABefore.id, sourcePath: 'notes/move-a.md' });
 
       // Folder-ruled tombstone vacated cleanly and KEPT its folder_rule_ids on ~purged-<id>.
       expect((await pageRow(engine, 'private/folder-tomb'))?.id).toBe(moveBBefore.id);
@@ -664,12 +667,12 @@ for (const backend of testBackends()) {
       const userDelEdit = (await pageRow(engine, 'notes/user-del-edit'))!;
       await uploadAttachment(storeCtx, root, 'notes/mover-exact', 'exact-attach.pdf', 'exact bytes');
 
-      // Delete via delete_page (NOT git rm -> syncDeleted !== true).
+      // Delete via delete_page (NOT git rm -> syncDeleted !== true) and wait for async Git effects to settle before running git mv.
       for (const slug of ['notes/user-del-exact', 'notes/user-del-edit', 'notes/user-del-restore']) {
         const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
         await operationsByName.delete_page!.handler(storeCtx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
       }
-      await commitAll(root, 'commit write-through removals');
+      await settleManagedGitEffects(engine);
       await performManagedSync(engine, SYNC_OPTS);
 
       // Rename BOTH remaining live pages (100% of live pages -> tests bulk delete-valve exemption too!)
@@ -804,6 +807,201 @@ for (const backend of testBackends()) {
       expect(carried.counts.renamed).toBe(2);
       expect(committed.get('notes/f6-md')).toEqual({ pageId: 777, revision: 'rev-md-1' });
       expect(committed.get('assets/f6-img')).toEqual({ pageId: 902, revision: 'rev-img-1' });
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('vacateTombstoneForRename preserves cross-page facts.entity_slug and fact_withdrawals suppression while moving tombstone-owned stores', () => managedBrain(async ({ engine, root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      mkdirSync(join(root, 'meetings'), { recursive: true });
+      writeFileSync(join(root, 'people/alice-example.md'), note('Alice Example', 'Original profile.'));
+      writeFileSync(join(root, 'people/alice-v2.md'), note('Alice V2', 'Updated profile moving into people/alice-example.'));
+      writeFileSync(join(root, 'meetings/q1.md'), note('Q1 Sync', 'Meeting referencing Alice Example.'));
+      await commitAll(root, 'seed entity facts and withdrawals');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 3 });
+
+      const oldAlice = (await pageRow(engine, 'people/alice-example'))!;
+      const liveAlice = (await pageRow(engine, 'people/alice-v2'))!;
+
+      // Insert cross-page live facts referencing people/alice-example, a tombstone-owned fence fact, AND a fact withdrawal for a forgotten claim.
+      const forgottenClaim = 'Alice Example previously worked at Deprecated Corp';
+      const { meetingFact, incomingFact, tombFenceFact } = await engine.transaction(tx => withCoordinatedWrite(tx, [SOURCE], async () => {
+        const meetingFact = await tx.insertFact({ fact: 'Alice Example led Q1 planning', source: 'meetings/q1', entity_slug: 'people/alice-example', visibility: 'world' }, { source_id: SOURCE });
+        const incomingFact = await tx.insertFact({ fact: 'Alice Example owns the roadmap', source: 'people/alice-v2', entity_slug: 'people/alice-example', visibility: 'world' }, { source_id: SOURCE });
+        const tombFenceFact = await tx.insertFact({ fact: 'Legacy tombstone fence fact', source: 'people/alice-example', entity_slug: 'people/alice-example', visibility: 'world' }, { source_id: SOURCE });
+        await tx.executeRaw('UPDATE facts SET source_markdown_slug=$2 WHERE id=$1', [meetingFact.id, 'meetings/q1']);
+        await tx.executeRaw('UPDATE facts SET source_markdown_slug=$2 WHERE id=$1', [incomingFact.id, 'people/alice-v2']);
+        await tx.executeRaw('UPDATE facts SET source_markdown_slug=$2 WHERE id=$1', [tombFenceFact.id, 'people/alice-example']);
+        await tx.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'world', 'people/alice-example', gbrain_fact_fingerprint($2)) ON CONFLICT DO NOTHING`,
+          [SOURCE, forgottenClaim],
+        );
+        return { meetingFact, incomingFact, tombFenceFact };
+      }, { requestId: null, principal: { kind: 'local_cli', id: 'test-seed-facts' } }));
+
+      await gitAsync(root, 'rm', '-q', 'people/alice-example.md');
+      await commitAll(root, 'delete old alice profile');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', deleted: 1 });
+
+      await gitAsync(root, 'mv', 'people/alice-v2.md', 'people/alice-example.md');
+      await commitAll(root, 'rename alice-v2 onto alice-example');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'people/alice-example'))?.id).toBe(liveAlice.id);
+
+      // Cross-page facts.entity_slug MUST remain 'people/alice-example' (never corrupted to ~purged-<id>!),
+      // while the tombstone's own fence fact moves its source_markdown_slug onto ~purged-<id>.
+      const factsAfter = await engine.executeRaw<{ id: number; entity_slug: string | null; source_markdown_slug: string | null }>(
+        'SELECT id, entity_slug, source_markdown_slug FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) ORDER BY id',
+        [SOURCE, [meetingFact.id, incomingFact.id, tombFenceFact.id]],
+      );
+      expect(factsAfter.map(r => [r.entity_slug, r.source_markdown_slug])).toEqual([
+        ['people/alice-example', 'meetings/q1'],
+        ['people/alice-example', 'people/alice-example'],
+        ['people/alice-example', `people/alice-example~purged-${oldAlice.id}`],
+      ]);
+
+      // Withdrawal subject MUST remain 'people/alice-example' (never moved to ~purged-<id>) and keep suppressing the forgotten claim!
+      const withdrawals = await engine.executeRaw<{ subject: string }>('SELECT subject FROM fact_withdrawals WHERE source_id=$1', [SOURCE]);
+      expect(withdrawals.map(r => r.subject)).toEqual(['people/alice-example']);
+      const reupserted = await engine.transaction(tx => withCoordinatedWrite(tx, [SOURCE], () =>
+        tx.insertFact({ fact: forgottenClaim, source: 'meetings/q1', entity_slug: 'people/alice-example', visibility: 'world' }, { source_id: SOURCE }),
+      { requestId: null, principal: { kind: 'local_cli', id: 'test-reupsert-fact' } }));
+      const [reRow] = await engine.executeRaw<{ expired_at: string | null }>('SELECT expired_at FROM facts WHERE id=$1', [reupserted.id]);
+      expect(reRow?.expired_at).not.toBeNull();
+
+      // Revision attestation (arm1) must recognize the moved live page via renameFrom.pageId!
+      const [movedMeta] = await engine.executeRaw<{ id: number; revision_write_request_id: string | null; knowledge_revision: string; source_path: string | null }>(
+        'SELECT id, revision_write_request_id::text AS revision_write_request_id, knowledge_revision::text AS knowledge_revision, source_path FROM pages WHERE source_id=$1 AND id=$2',
+        [SOURCE, liveAlice.id],
+      );
+      const binding = (await getWorktreeBinding(engine, SOURCE))!;
+      const attested = await readRevisionAttestations(engine, SOURCE, binding.source_incarnation, [{
+        pageId: movedMeta!.id,
+        requestId: movedMeta!.revision_write_request_id,
+        revision: movedMeta!.knowledge_revision,
+        sourcePath: movedMeta!.source_path,
+      }]);
+      expect(attested).toHaveLength(1);
+      expect(attested[0]?.arm1).toBe(true);
+      expect((await pageRow(engine, `people/alice-example~purged-${oldAlice.id}`))?.source_path).toBeNull();
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('Pass 2 state-machine & security regressions: edited exact-rule hold persists across syncs, remote sync never bypasses hold, imports_only never revives user-deleted tombstone, and sync.holds=fail refuses renameHeld', () => managedBrain(async ({ engine, ctx, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/edited-exact-rule.md'), note('Edited Exact Rule', 'Protected by exact page rule.'));
+      writeFileSync(join(root, 'notes/edited-mover.md'), note('Edited Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.', 'edited-mover-id'));
+      writeFileSync(join(root, 'notes/adm-user-del.md'), note('Adm User Del', 'Deleted via delete_page before imports_only sync.'));
+      writeFileSync(join(root, 'notes/adm-mover.md'), note('Adm Mover', 'Live page moved while deletes are paused.'));
+      writeFileSync(join(root, 'notes/fail-tomb.md'), note('Fail Tomb', 'Target tombstone for sync.holds=fail check.'));
+      writeFileSync(join(root, 'notes/fail-src.md'), note('Fail Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive page for sync.holds=fail renameHeld check.'));
+      await commitAll(root, 'seed pass2 regression fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 6 });
+
+      const exactTomb = (await pageRow(engine, 'notes/edited-exact-rule'))!;
+      const editedMover = (await pageRow(engine, 'notes/edited-mover'))!;
+      const admTomb = (await pageRow(engine, 'notes/adm-user-del'))!;
+      const admMover = (await pageRow(engine, 'notes/adm-mover'))!;
+      const failTomb = (await pageRow(engine, 'notes/fail-tomb'))!;
+      const failSrc = (await pageRow(engine, 'notes/fail-src'))!;
+
+      // 1. Exact rule + edited git mv must preserve meta.rename_from across Pass 1 & Pass 2 AND remote=true must never revive!
+      await proposeRevision(engine, SOURCE, [
+        { id: 'exact-edited-rule', prefix: 'notes/edited-exact-rule', readable_by: ['member:alice-example'] },
+      ], { origin: 'cli', store: 'database', approved: true });
+      await gitAsync(root, 'rm', '-q', 'notes/edited-exact-rule.md');
+      await commitAll(root, 'delete edited-exact-rule');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', deleted: 1 });
+
+      await gitAsync(root, 'mv', 'notes/edited-mover.md', 'notes/edited-exact-rule.md');
+      writeFileSync(join(root, 'notes/edited-exact-rule.md'), note('Edited Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nEdited during move.', 'edited-mover-id'));
+      await commitAll(root, 'edited mv onto exact-rule tombstone');
+
+      // Remote sync pass MUST leave exact-rule tombstone deleted and live mover untouched (no Round 2 readmission!).
+      const clientId = `remote-tomb-${randomUUID()}`;
+      await engine.executeRaw(
+        `INSERT INTO oauth_clients(client_id, client_name, client_secret_hash, scope, source_id, allowed_operations)
+         VALUES($1, 'example-remote', 'test-only', 'admin', $2, ARRAY['submit_job'])`,
+        [clientId, SOURCE],
+      );
+      try {
+        const remoteCtx = { engine, remote: true, sourceId: SOURCE, auth: { clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['admin'], sourceId: SOURCE, allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+        const accepted = await prepareRemoteJob(remoteCtx, 'sync', { noPull: true });
+        const remoteRes = await withSubmissionAuthority(accepted.authority, () => performManagedSync(engine, { ...(accepted.data as Record<string, unknown>), ...SYNC_OPTS }));
+        expect(remoteRes).toMatchObject({ status: 'blocked_by_failures', reason: 'reconcile_host_required', modified: 0, renamed: 0, deleted: 0 });
+        expect((await pageRow(engine, 'notes/edited-exact-rule'))?.deleted_at).not.toBeNull();
+        expect((await pageRow(engine, 'notes/edited-mover'))?.deleted_at).toBeNull();
+      } finally {
+        await engine.executeRaw('DELETE FROM oauth_clients WHERE client_id=$1', [clientId]);
+      }
+
+      // Pass 1 local sync holds with meta.rename_from; Pass 2 (baselineCommit===HEAD) MUST STILL hold and keep edited-mover ALIVE!
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 0, deleted: 0 });
+      const holdAfterP1 = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/edited-exact-rule.md');
+      expect(holdAfterP1?.meta.reason).toBe('tombstone_access_rule');
+      expect(holdAfterP1?.meta.rename_from).toMatchObject({ slug: 'notes/edited-mover', pageId: editedMover.id });
+
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 0, deleted: 0 });
+      expect((await pageRow(engine, 'notes/edited-mover'))?.deleted_at).toBeNull();
+      expect((await pageRow(engine, 'notes/edited-exact-rule'))?.deleted_at).not.toBeNull();
+      expect((await pageRow(engine, 'notes/edited-exact-rule'))?.id).toBe(exactTomb.id);
+
+      // Remove exact rule -> edited move completes cleanly with its edited bytes preserved!
+      await proposeRevision(engine, SOURCE, [], { origin: 'cli' });
+      const clearPrev = await previewApply(engine, SOURCE);
+      expect(clearPrev.plan_hash).toBeTruthy();
+      await applyApproved(engine, SOURCE, { expect: clearPrev.plan_hash!, approvedBy: 'test-owner' });
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/edited-exact-rule'))?.id).toBe(editedMover.id);
+      expect((await pageRow(engine, 'notes/edited-exact-rule'))?.compiled_truth).toContain('Edited during move.');
+
+      // 2. Under sync.admission='imports_only', git mv onto a delete_page tombstone MUST NOT revive the tombstone or duplicate live source!
+      const admSnap = await engine.readPageSnapshot('notes/adm-user-del', { sourceId: SOURCE, includeDeleted: true });
+      await operationsByName.delete_page!.handler(ctx, { slug: 'notes/adm-user-del', expected_revision: admSnap!.revision, request_id: randomUUID() });
+      await settleManagedGitEffects(engine);
+      await performManagedSync(engine, SYNC_OPTS);
+      await gitAsync(root, 'mv', 'notes/adm-mover.md', 'notes/adm-user-del.md');
+      await commitAll(root, 'mv onto user-deleted tombstone under imports_only');
+      await engine.setConfig('sync.admission', 'imports_only');
+      try {
+        const admRes = await performManagedSync(engine, SYNC_OPTS);
+        expect(admRes).toMatchObject({ modified: 0, renamed: 0, deleted: 0 });
+        expect((await pageRow(engine, 'notes/adm-user-del'))?.id).toBe(admTomb.id);
+        expect((await pageRow(engine, 'notes/adm-user-del'))?.deleted_at).not.toBeNull();
+        expect((await pageRow(engine, 'notes/adm-mover'))?.id).toBe(admMover.id);
+        expect((await pageRow(engine, 'notes/adm-mover'))?.deleted_at).toBeNull();
+      } finally {
+        await engine.unsetConfig('sync.admission');
+      }
+      // Once admission returns to normal, the rename completes cleanly.
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/adm-user-del'))?.id).toBe(admMover.id);
+      expect((await pageRow(engine, 'notes/adm-mover'))).toBeNull();
+
+      // 3. Under sync.holds='fail', a held rename onto a tombstone whose origin DB-edited MUST fail closed (never revive tombstone)!
+      const failSnap = await engine.readPageSnapshot('notes/fail-tomb', { sourceId: SOURCE, includeDeleted: true });
+      await operationsByName.delete_page!.handler(ctx, { slug: 'notes/fail-tomb', expected_revision: failSnap!.revision, request_id: randomUUID() });
+      await settleManagedGitEffects(engine);
+      await performManagedSync(engine, SYNC_OPTS);
+      await gitAsync(root, 'mv', 'notes/fail-src.md', 'notes/fail-tomb.md');
+      writeFileSync(join(root, 'notes/fail-tomb.md'), '---\ntype: note\ntitle: Fail Src\nslug: notes/bad-slug\n---\n# Fail Src\n\nLine 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive page for sync.holds=fail renameHeld check.\n');
+      await commitAll(root, 'create held rename onto fail-tomb');
+      await performManagedSync(engine, SYNC_OPTS);
+      const failHold = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/fail-tomb.md');
+      expect(failHold?.meta.rename_from).toMatchObject({ slug: 'notes/fail-src', pageId: failSrc.id });
+      await engine.transaction(tx => withCoordinatedWrite(tx, [SOURCE], async () => {
+        await tx.executeRaw("UPDATE pages SET compiled_truth = compiled_truth || '\nDB edit.', knowledge_revision = gen_random_uuid() WHERE source_id=$1 AND id=$2", [SOURCE, failSrc.id]);
+      }, { requestId: null, principal: { kind: 'local_cli', id: 'test-fail-holds' } }));
+      writeFileSync(join(root, 'notes/fail-tomb.md'), note('Fail Src', 'Clean frontmatter now.'));
+      await commitAll(root, 'fix frontmatter on fail-tomb');
+      await engine.setConfig('sync.holds', 'fail');
+      try {
+        await expect(performManagedSync(engine, SYNC_OPTS)).rejects.toMatchObject({ code: 'revision_conflict' });
+        expect((await pageRow(engine, 'notes/fail-tomb'))?.id).toBe(failTomb.id);
+        expect((await pageRow(engine, 'notes/fail-tomb'))?.deleted_at).not.toBeNull();
+        expect((await pageRow(engine, 'notes/fail-src'))?.id).toBe(failSrc.id);
+        expect((await pageRow(engine, 'notes/fail-src'))?.deleted_at).toBeNull();
+      } finally {
+        await engine.unsetConfig('sync.holds');
+      }
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {

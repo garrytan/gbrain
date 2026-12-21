@@ -361,6 +361,7 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     // are on; `sync.holds=fail` and company-brain cursors keep the refusals.
     const holdsOn = !!run.screen && !cursor.companyPlan;
     if (entry.legacySlugs?.length && !holdsOn) throw syncRunRefusal('page_identity_changed', 'Legacy pages sync cannot import into match the imported file.', retry, `${entry.path} imports as page ${entry.slug}, but pages ${entry.legacySlugs.join(', ')} of source ${cursor.sourceId}, imported from a file of that name, record no file (sync.holds=fail); keep the file's page, remove the others, then sync again.`);
+    if (entry.renameHeld && (!screening || image)) throw syncRunRefusal('revision_conflict', 'A renamed page changed after its rename hold was recorded.', retry, `${entry.path} is a rename of page ${entry.renameHeld.slug} in source ${cursor.sourceId}, which changed or was deleted after the rename hold was recorded${!holdsOn ? ' (sync.holds=fail)' : ''}; reconcile the page before retrying.`);
     if (entry.originConflict) {
       if (!holdsOn) throw syncRunRefusal('page_identity_changed', 'Several pages claim the same imported origin.', retry, `Pages ${entry.originConflict.claimants.map(page => page.slug).join(', ')} of source ${cursor.sourceId} all record ${entry.path} as their origin (sync.holds=fail); ${sharedOriginExit(cursor.sourceId, entry.originConflict.claimants.map(page => page.slug))} Then sync again.`);
       return { hold: originConflictHold(entry) };
@@ -493,8 +494,7 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     if (screening && !image) {
       const hold = await screenFrozenImport(engine, { cursor, entry, slug, pageId, snapshot, content, rawHash, lineEndingOnly, blob, oversize, streamed: !!bodyRef, turn,
         retryCommand: checkpointRetryCommand(retry) }, screening);
-      assertActive();
-      if (hold) return { hold };
+      assertActive(); if (hold) return { hold };
     }
   }
   await validateSyncAuthority(engine, cursor.authority, slug);

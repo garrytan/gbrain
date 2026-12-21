@@ -214,7 +214,11 @@ const syncRow = (row: Pick<WriteRequest, 'operation' | 'intent'>) => row.operati
 export async function assertNoPrivateCommit(tx: BrainEngine, row: WriteRequest, prepared: StrictPublication, snapshot: PageSnapshot | null,
   binding: Pick<WorktreeBinding, 'canonical_git'> | null | undefined): Promise<void> {
   if (binding?.canonical_git !== true || !row.worktree_id || prepared.noop || !prepared.file || prepared.file.content === null || syncRow(row)) return;
-  const privacy = await privacyClass(tx, row.source_id, renderedPageForClass(row.slug, prepared.file.content, snapshot));
+  const renameSlug = snapshot?.page.deleted_at != null ? (row.intent as { renameFrom?: { slug?: unknown } } | null)?.renameFrom?.slug : undefined;
+  const effectiveSnapshot = typeof renameSlug === 'string' && renameSlug && renameSlug !== row.slug
+    ? (await tx.readPageSnapshot(renameSlug, { sourceId: row.source_id, includeDeleted: true })) ?? snapshot
+    : snapshot;
+  const privacy = await privacyClass(tx, row.source_id, renderedPageForClass(row.slug, prepared.file.content, effectiveSnapshot));
   if (privacy) throw privateCommitRefused(row, privacy, row.authority?.remote === true);
 }
 
@@ -243,8 +247,9 @@ export async function declareStrictPublication(tx: BrainEngine, row: WriteReques
   const root = join(binding.local_path, binding.relative_path ?? '');
   const page = final.page;
   const remote = row.authority?.remote === true;
+  const effectiveBefore = before?.page.deleted_at != null && before.page.id !== page.id ? page : before?.page ?? null;
   if (prepared.file && prepared.file.content !== null) {
-    const declared = await strictPageClass(tx, row.source_id, root, page, before?.page ?? null);
+    const declared = await strictPageClass(tx, row.source_id, root, page, effectiveBefore);
     if (isPrivacyClass(declared)) throw privateCommitRefused(row, declared, remote);
     if (declared) throw gitHomeRequired(row, 'declared_target', remote, declared);
     await tx.executeRaw(`UPDATE pages SET withheld_source_path=NULL,
