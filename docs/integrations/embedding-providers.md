@@ -89,7 +89,7 @@ Optional `OPENAI_BASE_URL` — point the native OpenAI provider at an OpenAI-com
 
 **The default provider** — new installs get `voyage-4` @ 1024d ($0.06/M) plus the `rerank-3-lite` reranker on the same key. Best-in-class quality on the Voyage 4 family (Jan 2026 release). Set `VOYAGE_API_KEY`. Models: `voyage-4-large`, `voyage-4`, `voyage-4-lite`, `voyage-4-nano`, `voyage-code-4` (code-tuned, hosted, flexible dims, $0.12/M), `voyage-3.5`, `voyage-code-3`, `voyage-finance-2`, `voyage-law-2`, `voyage-multimodal-3` (text + image).
 
-Voyage 4 family shares an embedding space across all variants, so you can index with `voyage-4` and later point the query model at `voyage-4-large` or `voyage-4-lite` without reindexing. Dims: 256, 512, 1024, 2048. **2048 exceeds pgvector's HNSW cap of 2000** — those brains fall back to exact vector scans (still correct, just slower).
+Voyage 4 family shares an embedding space across all variants, so you can index with `voyage-4` and later point the query model at `voyage-4-large` or `voyage-4-lite` without reindexing. Dims: 256, 512, 1024, 2048. **2048 exceeds pgvector's fp32 `vector` HNSW cap of 2000** — on Postgres with pgvector `0.7.0+`, gbrain auto-enables a `halfvec` expression HNSW index (`idx_chunks_embedding_halfvec`, up to 4000 dims; see [Halfvec expression index](../ENGINES.md#vector-halfvec-index)); on PGLite, older pgvector, or when opted out (`search.vector_halfvec_index = false`), those brains fall back to exact vector scans (still correct, just slower).
 
 Routed through the Vercel AI Gateway (`provider_base_urls.voyage` = `https://ai-gateway.vercel.sh/v1`), the embedding request also carries the width as `providerOptions.voyage.outputDimension`, which the gateway reads instead of Voyage's root `output_dimension`; that field is sent only when the hostname is exactly `ai-gateway.vercel.sh`, because Voyage's own API rejects it with HTTP 400. If a proxy returns a different width than `embedding_dimensions`, the embed fails before anything is written and the error names the proxy as the likely cause; fix the proxy's width parameter before considering a migration.
 
@@ -168,7 +168,7 @@ Per-input caps are declared (see [Per-input token caps](#per-input-token-caps)):
 
 ### Zhipu AI (BigModel)
 
-Set `ZHIPUAI_API_KEY`. Models: `embedding-3` (current; Matryoshka 256-2048 dims), `embedding-2`. The default is 1024 (HNSW-compatible). The 2048-dim option works but falls into the exact-scan branch (see Voyage 4 Large note above).
+Set `ZHIPUAI_API_KEY`. Models: `embedding-3` (current; Matryoshka 256-2048 dims), `embedding-2`. The default is 1024 (fp32 HNSW-compatible). The 2048-dim option uses the Postgres `halfvec` expression HNSW index when eligible and falls back to exact scans otherwise (see the Voyage AI note above and [Halfvec expression index](../ENGINES.md#vector-halfvec-index)).
 
 Per-input caps are declared: `embedding-3` takes at most 3,072 tokens per string (chunks capped at 1,843 estimated tokens), `embedding-2` 512 (chunks capped at 307). See [Per-input token caps](#per-input-token-caps).
 
@@ -235,7 +235,7 @@ This is the catch-all for "my provider isn't in the list above." Set up LiteLLM,
 Three numbers matter:
 1. **Provider's native dims**: each model has a "true" output dim (e.g. OpenAI `text-embedding-3-large` is 3072 native).
 2. **Matryoshka reductions**: most modern providers let you request a smaller vector via the `dimensions` field.
-3. **HNSW cap**: pgvector's HNSW index supports up to 2000 dims. Brains above that fall back to exact vector scans (slower but correct; gbrain handles the SQL automatically via `chunkEmbeddingIndexSql` in `src/core/vector-index.ts`).
+3. **HNSW cap**: pgvector's fp32 `vector` HNSW index supports up to 2000 dims; on Postgres (pgvector `0.7.0+`), gbrain's default-on `halfvec` expression HNSW index extends ANN indexing to 4000 dims (see [Halfvec expression index](../ENGINES.md#vector-halfvec-index)). Brains above 4000 dims — or >2000 dims on PGLite, older pgvector, or with `search.vector_halfvec_index = false` — fall back to exact vector scans (slower but correct; gbrain handles the SQL automatically via `chunkEmbeddingIndexSql` and `halfvecChunkIndexSql` in `src/core/vector-index.ts`).
 
 For most users: **stay at 1024 or 1536**. Bigger isn't better below the noise floor; smaller saves disk + RAM with marginal recall loss on Matryoshka providers.
 
