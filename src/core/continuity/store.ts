@@ -769,8 +769,9 @@ export async function approveAction(
   const approvedBy = (input.approved_by ?? '').trim();
   if (!approvedBy) throw new ContinuityError('INVALID_REQUEST', 'approved_by is required.', { taskId });
 
-  const requestedTtl = input.ttl_ms ?? DEFAULT_APPROVAL_TTL_MS;
   const maxTtl = input.signed_mail_v1 ? SIGNED_MAIL_V1_MAX_TTL_MS : MAX_APPROVAL_TTL_MS;
+  const hasExplicitTtl = input.ttl_ms !== undefined && input.ttl_ms !== null;
+  const requestedTtl = hasExplicitTtl ? input.ttl_ms! : DEFAULT_APPROVAL_TTL_MS;
   if (!Number.isFinite(requestedTtl) || requestedTtl <= 0 || requestedTtl > maxTtl) {
     throw new ContinuityError('INVALID_REQUEST', `ttl_ms must be between 1 and ${maxTtl} ms.`, { taskId });
   }
@@ -778,6 +779,10 @@ export async function approveAction(
   const nowIso = nowDate.toISOString();
   let expiresAtMs = nowDate.getTime() + requestedTtl;
   if (input.approval_expires_at !== undefined && input.approval_expires_at !== null) {
+    const isoRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+    if (typeof input.approval_expires_at !== 'string' || !isoRe.test(input.approval_expires_at.trim())) {
+      throw new ContinuityError('INVALID_REQUEST', 'approval_expires_at must be a valid ISO-8601 timestamp with timezone.', { taskId });
+    }
     const parsedExp = Date.parse(input.approval_expires_at);
     if (!Number.isFinite(parsedExp)) {
       throw new ContinuityError('INVALID_REQUEST', 'approval_expires_at must be a valid ISO-8601 timestamp.', { taskId });
@@ -788,7 +793,7 @@ export async function approveAction(
     if (parsedExp - nowDate.getTime() > maxTtl) {
       throw new ContinuityError('INVALID_REQUEST', `approval_expires_at exceeds max TTL (${maxTtl} ms).`, { taskId });
     }
-    expiresAtMs = Math.min(expiresAtMs, parsedExp);
+    expiresAtMs = hasExplicitTtl ? Math.min(expiresAtMs, parsedExp) : parsedExp;
   }
   const expiresIso = new Date(expiresAtMs).toISOString();
 

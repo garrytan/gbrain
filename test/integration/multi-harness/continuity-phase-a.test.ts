@@ -1644,7 +1644,7 @@ for (const kind of testBackends()) {
           expect(activeOut.context).toContain('$2.4M');
 
           // Verify hermesContinuityHookCommand uses /usr/bin/env bun (safe on compiled gbrain binaries)
-          expect(hermesCmd.startsWith('/usr/bin/env bun -e ')).toBe(true);
+          expect(hermesCmd.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ')).toBe(true);
 
           // Verify generated OpenClaw turn-rule plugin NEVER leaks private owner Turn-1 into unscoped group/channel sessions
           // (OpenClaw Turn-1 continuity runs strictly through the scope-gated openclaw-context-engine path)
@@ -3101,10 +3101,12 @@ for (const kind of testBackends()) {
         expect(noIntentsJson.intents).toEqual([]);
         expect(Buffer.byteLength(JSON.stringify(noIntentsJson.turn1_envelope), 'utf8')).toBeLessThanOrEqual(512);
 
-        // 3b. Missing or null payload on HTTP action_propose rejected 400 INVALID_REQUEST
+        // 3b. Invalid payload, audience, or source_id types on HTTP action_propose rejected 400 INVALID_REQUEST
         for (const badBody of [
           { owner_id: ownerId, source_id: sourceId, task_id: taskId, op_id: `op_nopayload_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com'] },
           { owner_id: ownerId, source_id: sourceId, task_id: taskId, op_id: `op_nullpayload_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com'], payload: null },
+          { owner_id: ownerId, source_id: sourceId, task_id: taskId, op_id: `op_badaud_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com', 42], payload: { body: 'x' } },
+          { owner_id: ownerId, source_id: ['src-a'], task_id: taskId, op_id: `op_badsrc_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com'], payload: { body: 'x' } },
         ]) {
           const badPayloadRes = await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
             method: 'POST',
@@ -3124,8 +3126,9 @@ for (const kind of testBackends()) {
           `task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=other1&source_id=other2`,
           `task_id=${encodeURIComponent(taskId)}&owner_id=other1&owner_id=other2&source_id=${encodeURIComponent(sourceId)}`,
           `task_id=${encodeURIComponent(taskId)}&task_id=tsk_other&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
-          // Malformed task_id triggers catch INVALID_REQUEST -> silent wire envelope
+          // Malformed task_id or max_bytes triggers catch INVALID_REQUEST -> silent wire envelope
           `task_id=bad!id&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          `task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}&max_bytes=abc`,
         ]) {
           const r = await fetch(`${base}/admin/api/v1/continuity/worker_context?${q}`, {
             headers: { Cookie: cookieHeader },
@@ -3167,19 +3170,58 @@ for (const kind of testBackends()) {
         expect(nonStrExpRes.status).toBe(400);
         expect((await nonStrExpRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
 
-        const badIsoRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+        for (const badTs of ['not-a-timestamp', '0', '2026-12-20T12:05:00']) {
+          const badIsoRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+            method: 'POST',
+            headers: hdrs,
+            body: JSON.stringify({
+              owner_id: ownerId,
+              task_id: taskId,
+              intent_id: propJson.intent_id,
+              approved_by: ownerId,
+              approval_expires_at: badTs,
+            }),
+          });
+          expect(badIsoRes.status).toBe(400);
+          expect((await badIsoRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
+        }
+
+        // Security parity: GET /worker_context redacts credential shapes in summary, task, corrections, and intents[].payload
+        const credShape = ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8'].join('_');
+        const credTaskRes = await fetch(`${base}/admin/api/v1/continuity/tasks`, {
           method: 'POST',
           headers: hdrs,
           body: JSON.stringify({
             owner_id: ownerId,
-            task_id: taskId,
-            intent_id: propJson.intent_id,
-            approved_by: ownerId,
-            approval_expires_at: 'not-a-timestamp',
+            source_id: sourceId,
+            title: 'Credential redaction HTTP parity task',
+            summary: `Token leak probe ${credShape}`,
+            constraints: { allowed_audiences: ['alpha@acme-example.com'] },
           }),
         });
-        expect(badIsoRes.status).toBe(400);
-        expect((await badIsoRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
+        expect(credTaskRes.status).toBe(201);
+        const credTaskId = (await credTaskRes.json() as { task: { task_id: string } }).task.task_id;
+        await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            source_id: sourceId,
+            task_id: credTaskId,
+            op_id: `op_cred_${ownerId}`,
+            channel: 'email',
+            intent_kind: 'send_email',
+            audience: ['alpha@acme-example.com'],
+            payload: { body: `Bearer ${credShape}` },
+          }),
+        });
+        const credCtxRes = await fetch(
+          `${base}/admin/api/v1/continuity/worker_context?task_id=${encodeURIComponent(credTaskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          { headers: { Cookie: cookieHeader } },
+        );
+        expect(credCtxRes.status).toBe(200);
+        const credCtxText = await credCtxRes.text();
+        expect(credCtxText).not.toContain(credShape);
 
         const overMailTtlRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
           method: 'POST',
@@ -3628,6 +3670,99 @@ for (const kind of testBackends()) {
       });
       expect(replayed.idempotent_replay).toBe(true);
       expect(replayed.intent.intent_id).toBe(`int_legacy_prop_${ownerId}`);
+
+      // State-matrix cell: proposed_legacy_slot_conflict x approve (both directions)
+      // Direction 1: canonical-slot proposed row approved first -> legacy-slot proposed row rejects 409 EFFECT_SLOT_OCCUPIED
+      const taskDir1 = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Cross-format approve collision dir 1',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const canonProp1 = await proposeAction(engine, workerCtx, {
+        task_id: taskDir1.task.task_id,
+        op_id: `op_dir1_canon_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'canon first' },
+      });
+      await engine.executeRaw(
+        `INSERT INTO action_intents (
+          owner_id, intent_id, task_id, op_id, channel, intent_kind,
+          audience_json, audience_sha256, effect_slot, payload_json, payload_sha256,
+          state, proposed_correction_seq, proposed_rule_revision_digest, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'proposed',0,'rev_legacy',NOW(),NOW())`,
+        [
+          ownerId, `int_dir1_legacy_${ownerId}`, taskDir1.task.task_id, `op_dir1_legacy_${ownerId}`,
+          'email', 'send_email', JSON.stringify(['ops@acme-example.com']), legacySha, legacySlot,
+          JSON.stringify({ body: 'legacy second' }), '1'.repeat(64),
+        ],
+      );
+      await approveAction(engine, ownerCtx, {
+        task_id: taskDir1.task.task_id,
+        intent_id: canonProp1.intent.intent_id,
+        approved_by: ownerId,
+      });
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: taskDir1.task.task_id,
+          intent_id: `int_dir1_legacy_${ownerId}`,
+          approved_by: ownerId,
+        }),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterDir1 = await getTaskContext(engine, ownerCtx, { task_id: taskDir1.task.task_id });
+      expect(afterDir1.authorized).toBe(true);
+      if (afterDir1.authorized) {
+        expect(afterDir1.intents.find((i) => i.intent_id === canonProp1.intent.intent_id)?.state).toBe('approved');
+        expect(afterDir1.intents.find((i) => i.intent_id === `int_dir1_legacy_${ownerId}`)?.state).toBe('proposed');
+      }
+
+      // Direction 2: legacy-slot proposed row approved first -> canonical-slot proposed row rejects 409 EFFECT_SLOT_OCCUPIED
+      const taskDir2 = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Cross-format approve collision dir 2',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const canonProp2 = await proposeAction(engine, workerCtx, {
+        task_id: taskDir2.task.task_id,
+        op_id: `op_dir2_canon_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'canon second' },
+      });
+      await engine.executeRaw(
+        `INSERT INTO action_intents (
+          owner_id, intent_id, task_id, op_id, channel, intent_kind,
+          audience_json, audience_sha256, effect_slot, payload_json, payload_sha256,
+          state, proposed_correction_seq, proposed_rule_revision_digest, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'proposed',0,'rev_legacy',NOW(),NOW())`,
+        [
+          ownerId, `int_dir2_legacy_${ownerId}`, taskDir2.task.task_id, `op_dir2_legacy_${ownerId}`,
+          'email', 'send_email', JSON.stringify(['ops@acme-example.com']), legacySha, legacySlot,
+          JSON.stringify({ body: 'legacy first' }), '2'.repeat(64),
+        ],
+      );
+      await approveAction(engine, ownerCtx, {
+        task_id: taskDir2.task.task_id,
+        intent_id: `int_dir2_legacy_${ownerId}`,
+        approved_by: ownerId,
+      });
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: taskDir2.task.task_id,
+          intent_id: canonProp2.intent.intent_id,
+          approved_by: ownerId,
+        }),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterDir2 = await getTaskContext(engine, ownerCtx, { task_id: taskDir2.task.task_id });
+      expect(afterDir2.authorized).toBe(true);
+      if (afterDir2.authorized) {
+        expect(afterDir2.intents.find((i) => i.intent_id === `int_dir2_legacy_${ownerId}`)?.state).toBe('approved');
+        expect(afterDir2.intents.find((i) => i.intent_id === canonProp2.intent.intent_id)?.state).toBe('proposed');
+      }
     });
   });
 }

@@ -35,6 +35,7 @@ import {
 } from '../core/continuity/index.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
 import { buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { createTurn1SnapshotSyncer } from './continuity-turn1-snapshot.ts';
@@ -170,8 +171,14 @@ async function handleWorkerContext(
     const includeIntentsStr = readSingleQueryString(req.query.include_intents, 'include_intents');
     const includeIntents = includeIntentsStr?.toLowerCase() === 'false' ? false : true;
     const maxBytesStr = readSingleQueryString(req.query.max_bytes, 'max_bytes');
-    const maxBytesRaw = maxBytesStr !== undefined ? Number(maxBytesStr) : undefined;
-    const maxBytes = maxBytesRaw !== undefined && Number.isInteger(maxBytesRaw) && maxBytesRaw > 0 ? maxBytesRaw : undefined;
+    let maxBytes: number | undefined;
+    if (maxBytesStr !== undefined) {
+      const parsedMax = Number(maxBytesStr);
+      if (!Number.isInteger(parsedMax) || parsedMax <= 0) {
+        throw new ContinuityError('INVALID_REQUEST', 'max_bytes must be a positive integer.');
+      }
+      maxBytes = parsedMax;
+    }
     const out = await getTaskContext(
       engine,
       {
@@ -191,25 +198,22 @@ async function handleWorkerContext(
       sendContinuityJson(res, 200, out.silent, correlationId);
       return;
     }
-    sendContinuityJson(
-      res,
-      200,
-      {
-        api_version: CONTINUITY_API_VERSION,
-        task_id: out.task.task_id,
-        status: out.task.status,
-        correction_seq: out.task.correction_seq,
-        lease_epoch: out.task.lease_epoch,
-        rule_revision_digest: out.task.rule_revision_digest,
-        summary: out.task.summary,
-        constraints: out.task.constraints,
-        task: out.task,
-        corrections: out.corrections,
-        intents: out.intents.map(projectWorkerIntent),
-        turn1_envelope: out.turn1_envelope,
-      },
-      correlationId,
-    );
+    const rawBody = {
+      api_version: CONTINUITY_API_VERSION,
+      task_id: out.task.task_id,
+      status: out.task.status,
+      correction_seq: out.task.correction_seq,
+      lease_epoch: out.task.lease_epoch,
+      rule_revision_digest: out.task.rule_revision_digest,
+      summary: out.task.summary,
+      constraints: out.task.constraints,
+      task: out.task,
+      corrections: out.corrections,
+      intents: out.intents.map(projectWorkerIntent),
+      turn1_envelope: out.turn1_envelope,
+    };
+    const redactedBody = redactRetrievalOutput([rawBody], {}, { uncapped: true, verbatim: [] }).results[0];
+    sendContinuityJson(res, 200, redactedBody, correlationId);
   } catch (err) {
     if (isContinuityError(err) && (err.code === 'TASK_NOT_FOUND' || err.code === 'INVALID_REQUEST')) {
       sendContinuityJson(res, 200, formatUnauthorizedSilentWireResponse(), correlationId);
@@ -237,12 +241,19 @@ async function handleActionPropose(
         forbiddenCarry[key] = b[key];
       }
     }
-    const audience = Array.isArray(b.audience)
-      ? b.audience.filter((x): x is string => typeof x === 'string')
-      : [];
+    if (!Array.isArray(b.audience) || b.audience.some((x) => typeof x !== 'string')) {
+      throw new ContinuityError('INVALID_REQUEST', 'audience must be an array of strings.');
+    }
+    const audience = b.audience as string[];
     const payload = optPlainObject(b, 'payload');
     if (!payload) {
       throw new ContinuityError('INVALID_REQUEST', 'payload must be a JSON object.');
+    }
+    if (b.owner_id !== undefined && b.owner_id !== null && typeof b.owner_id !== 'string') {
+      throw new ContinuityError('INVALID_REQUEST', 'owner_id must be a string.');
+    }
+    if (b.source_id !== undefined && b.source_id !== null && typeof b.source_id !== 'string') {
+      throw new ContinuityError('INVALID_REQUEST', 'source_id must be a string.');
     }
     const ownerId = await resolveDefaultOwnerId(engine, b.owner_id);
     const explicitSource = typeof b.source_id === 'string' && b.source_id.trim() ? b.source_id.trim() : undefined;
