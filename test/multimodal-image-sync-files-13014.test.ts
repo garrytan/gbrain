@@ -24,6 +24,7 @@ import { importImageFile } from '../src/core/import-file.ts';
 import { embedStaleImages } from '../src/core/embed-stale-images.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { prepareManagedSyncImage } from '../src/core/persistence/sync-image.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
@@ -514,8 +515,47 @@ for (const backend of testBackends()) {
         expect(purged.status).toBe('purged');
         expect(purged.purge.removed.files).toBe(1);
         expect(purged.purge.blobs_deleted).toBe(0);
+        const stores = (purged.receipt?.stores ?? []) as Array<{ store: string; status: string }>;
+        expect(stores.find(s => s.store === 'file_blobs')?.status).toBe('not_present');
         expect(await engine.getFile(sourceId, soloRel)).toBeNull();
         expect(readFileSync(join(storageDir, soloRel))).toEqual(unrelatedBlob);
+
+        // Same defense-in-depth for an explicit storage:'git' row: DB row removed, unrelated storage object untouched.
+        const gitSlug = `notes/git-only-${randomUUID().slice(0, 6)}`;
+        const gitPath = `${gitSlug}/raw.bin`;
+        const { sourceId: gitSrc } = await setupManagedSource({
+          [`${gitSlug}.md`]: '---\ntype: note\ntitle: Git Raw\n---\n# Git Raw\n\nBody.\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: gitSrc, noPull: true })).status).toBe('first_sync');
+        const gitPage = (await engine.getPage(gitSlug, { sourceId: gitSrc }))!;
+        await engine.upsertFile({
+          source_id: gitSrc,
+          page_slug: gitSlug,
+          page_id: gitPage.id,
+          filename: 'raw.bin',
+          storage_path: gitPath,
+          mime_type: 'application/octet-stream',
+          size_bytes: 12,
+          content_hash: sha('git-raw-bytes'),
+          metadata: { storage: 'git' },
+        });
+        const unrelatedGitBlob = Buffer.from('unrelated-git-slot-blob');
+        mkdirSync(join(storageDir, gitPath, '..'), { recursive: true });
+        writeFileSync(join(storageDir, gitPath), unrelatedGitBlob);
+        const gitSnap = await engine.readPageSnapshot(gitSlug, { sourceId: gitSrc, includeDeleted: true });
+        const purgedGit = await callOp('delete_page', gitSrc, {
+          slug: gitSlug,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: gitSnap!.revision,
+        });
+        expect(purgedGit.status).toBe('purged');
+        expect(purgedGit.purge.removed.files).toBe(1);
+        expect(purgedGit.purge.blobs_deleted).toBe(0);
+        const gitStores = (purgedGit.receipt?.stores ?? []) as Array<{ store: string; status: string }>;
+        expect(gitStores.find(s => s.store === 'file_blobs')?.status).toBe('not_present');
+        expect(await engine.getFile(gitSrc, gitPath)).toBeNull();
+        expect(readFileSync(join(storageDir, gitPath))).toEqual(unrelatedGitBlob);
       }), 180_000);
 
     test('#13009 row 7: managed multimodal image rename preserves user attachments and page-id/slug rows across purge while updating the image row cleanly', () =>
@@ -607,9 +647,10 @@ for (const backend of testBackends()) {
           expect(listedOld).toEqual([]);
         }
 
-        // Subsequent coordinated purge of deleted pages deletes nothing; attachments, blobs, and all user rows survive!
-        const purged = await purgeDeletedPagesCoordinated(engine, 0);
-        expect(purged.count).toBe(0);
+        // Subsequent coordinated purge of deleted pages leaves this source's renamed page, attachments, blobs, and user rows intact!
+        expect(await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NOT NULL', [sourceId])).toEqual([{ n: 0 }]);
+        await purgeDeletedPagesCoordinated(engine, 0);
+        expect(await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NOT NULL', [sourceId])).toEqual([{ n: 0 }]);
         expect(readFileSync(join(storageDir, `${oldRel}/caption.pdf`))).toEqual(pdfBytes);
         expect(readFileSync(join(storageDir, `${oldRel}/extra.png`))).toEqual(extraPngBytes);
         expect((await engine.listFilesForPage(newPage.id)).map(f => f.filename).sort()).toEqual([
@@ -712,6 +753,127 @@ for (const backend of testBackends()) {
           [collidingRel],
         );
         expect(danaRowAfter).toEqual({ page_id: dana.id, page_slug: personSlug, content_hash: sha(danaBytes) });
+      }), 240_000);
+
+    test('#13027 + rename edge guards: rename-back (A -> B -> A), mixed-case legacy page_id=NULL cleanup, protected-OCR rename refusal, and stale rename revision_conflict', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const pathA = `Notes/Back-${tag}.PNG`;
+        const slugA = pathA.toLowerCase();
+        const pathB = `Notes/Temp-${tag}.PNG`;
+        const slugB = pathB.toLowerCase();
+        const imgBytes = pngWithTag(`rename-back-${tag}`);
+
+        const { sourceId, root } = await setupManagedSource({
+          [pathA]: imgBytes,
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).added).toBe(1);
+        const origPage = (await engine.getPage(slugA, { sourceId }))!;
+        expect(origPage.source_path).toBe(pathA);
+
+        // Attach a user file and simulate a legacy pre-page_id (page_id=NULL, metadata={}) repo row at mixed-case pathA.
+        const pdfBytes = Buffer.from(`back-pdf-${tag}`);
+        const uploadDir = join(home, `back-${tag}`);
+        mkdirSync(uploadDir, { recursive: true });
+        const pdfFile = join(uploadDir, 'spec.pdf');
+        writeFileSync(pdfFile, pdfBytes);
+        await callOp('file_upload', sourceId, { path: pdfFile, page_slug: slugA });
+        await executeRawJsonb(
+          engine,
+          'UPDATE files SET page_id = NULL, metadata = $3::jsonb WHERE source_id = $1 AND storage_path = $2',
+          [sourceId, pathA],
+          [{}],
+        );
+
+        // Rename A -> B: cleans legacy page_id=NULL mixed-case repo row, preserves page.id and user attachment.
+        git(root, 'mv', pathA, pathB);
+        commit(root, 'rename A -> B');
+        const moveAB = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(moveAB.status).toBe('synced');
+        expect(moveAB.renamed).toBe(1);
+        expect(moveAB.held ?? []).toEqual([]);
+        expect(await engine.getFile(sourceId, pathA)).toBeNull();
+        expect(await engine.getPage(slugA, { sourceId, includeDeleted: true })).toBeNull();
+        const pageAtB = (await engine.getPage(slugB, { sourceId }))!;
+        expect(pageAtB.id).toBe(origPage.id);
+
+        // #13027: Rename back B -> A must succeed with 1 live page at A, 0 at B, zero file_drift/deleted_same holds!
+        git(root, 'mv', pathB, pathA);
+        commit(root, 'rename back B -> A');
+        const moveBA = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(moveBA.status).toBe('synced');
+        expect(moveBA.renamed).toBe(1);
+        expect(moveBA.held ?? []).toEqual([]);
+        const pageBackAtA = (await engine.getPage(slugA, { sourceId }))!;
+        expect(pageBackAtA.id).toBe(origPage.id);
+        expect(pageBackAtA.source_path).toBe(pathA);
+        expect(await engine.getPage(slugB, { sourceId, includeDeleted: true })).toBeNull();
+        expect(await engine.resolveSlugWithAlias(slugB, sourceId)).toBe(slugA);
+        expect(await engine.resolveSlugWithAlias(slugA, sourceId)).toBe(slugA);
+        expect(await engine.getFile(sourceId, pathB)).toBeNull();
+        await purgeDeletedPagesCoordinated(engine, 0);
+        expect((await engine.listFilesForPage(pageBackAtA.id)).map(f => [f.filename, f.page_slug]).sort()).toEqual([
+          [`Back-${tag}.PNG`, slugA],
+          ['spec.pdf', slugA],
+        ]);
+        expect(readFileSync(join(storageDir, `${slugA}/spec.pdf`))).toEqual(pdfBytes);
+
+        // Stale rename source (mutated revision or pageId) refuses with revision_conflict before importing.
+        const snapA = (await engine.readPageSnapshot(slugA, { sourceId, includeDeleted: true }))!;
+        let staleErr: unknown;
+        try {
+          await prepareManagedSyncImage(
+            engine,
+            { source_id: sourceId, slug: slugB } as never,
+            { content: imgBytes.toString('base64'), sourcePath: pathB, path: pathA, rawHash: sha(imgBytes) },
+            {
+              root,
+              snapshot: null,
+              renamedFrom: { slug: slugA, sourcePath: pathA, pageId: origPage.id, revision: 'stale-revision-id' },
+              noEmbed: true,
+              companyApproval: false,
+              validate: async () => {},
+              releaseHold: async () => {},
+              recordProvenance: async () => {},
+              refuse: (code, message) => Object.assign(new Error(message), { code }) as never,
+            },
+          );
+        } catch (err) {
+          staleErr = err;
+        }
+        expect((staleErr as { code?: string })?.code).toBe('revision_conflict');
+        expect(snapA.revision).not.toBe('stale-revision-id');
+
+        // Security regression (specialist-batched#2): renaming an unchanged image whose compiled_truth holds a protected
+        // fence must be refused even when GBRAIN_EMBEDDING_IMAGE_OCR=true (never overwritten or sealed at the new slug).
+        const protA = `notes/prot-a-${tag}.png`;
+        const protB = `notes/prot-b-${tag}.png`;
+        const protBytes = pngWithTag(`prot-ocr-${tag}`);
+        writeRepoFile(root, protA, protBytes);
+        commit(root, 'add image for protected OCR rename test');
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).added).toBe(1);
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
+          await tx.executeRaw(
+            "UPDATE pages SET compiled_truth = '<!--- gbrain:facts:begin -->\nprotected claim\n<!--- gbrain:facts:end -->' WHERE source_id = $1 AND slug = $2",
+            [sourceId, protA],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+        const protPage = (await engine.readPageSnapshot(protA, { sourceId, includeDeleted: true }))!;
+        // Keep sync provenance aligned with the seeded protected-OCR page so managed sync treats git mv as a rename.
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [protPage.page.id, protPage.revision],
+        );
+        git(root, 'mv', protA, protB);
+        commit(root, 'rename protected-OCR image unchanged');
+        const protSync = await withEnv({ ...env(), GBRAIN_EMBEDDING_IMAGE_OCR: 'true' }, () =>
+          performManagedSync(engine, { sourceId, noPull: true }),
+        );
+        expect(protSync.status).toBe('blocked_by_failures');
+        expect(protSync.failures?.[0]?.message).toContain('Image OCR contains protected sections');
+        expect(await engine.getPage(protB, { sourceId, includeDeleted: true })).toBeNull();
+        const stillProtA = (await engine.getPage(protA, { sourceId }))!;
+        expect(stillProtA.compiled_truth).toContain('<!--- gbrain:facts:begin -->');
       }), 240_000);
   });
 }

@@ -1865,13 +1865,13 @@ export async function importImageFile(
   const existing = await engine.getPage(imageSlug, { ...sourceOpts, includeDeleted: true });
   const prior = renamedFromPage ?? existing;
   const hadProtectedOcr = !!prior && hasProtectedBody(prior.compiled_truth + '\n' + (prior.timeline || ''));
+  if (hadProtectedOcr && prior?.content_hash === hash) {
+    // OCR being disabled, failing, or returning clean text on a later run (including a rename)
+    // cannot make the same protected pixels safe for visual ranking.
+    return { slug: imageSlug, status: 'skipped', chunks: 0,
+      error: 'Image OCR contains protected sections. Remove that content from the source image and reimport the changed image.' };
+  }
   if (existing?.content_hash === hash) {
-    if (hadProtectedOcr) {
-      // OCR being disabled or failing on a later run cannot make the same
-      // protected pixels safe for visual ranking.
-      return { slug: imageSlug, status: 'skipped', chunks: 0,
-        error: 'Image OCR contains protected sections. Remove that content from the source image and reimport the changed image.' };
-    }
     // An unchanged legacy image still needs its full OCR/visual index rebuilt,
     // and so does an image whose earlier import lacked the visual vector or
     // OCR text this run would build (--no-embed, OCR budget skip, provider

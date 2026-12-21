@@ -9,7 +9,8 @@
  *   - A managed image rename removes only the image page's own repo-asset row at
  *     the old path, keeping every user-uploaded attachment intact.
  */
-import type { BrainEngine, FileSpec } from '../engine.ts';
+import type { BrainEngine, FileRow, FileSpec } from '../engine.ts';
+import { hasCapability } from '../engine-capabilities.ts';
 import type { Page } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 
@@ -79,31 +80,57 @@ const UPSERT_IMAGE_ASSET_FILE_SQL = `
  * source, a storage-backend or git attachment, or non-object metadata, leaving
  * that existing row untouched.
  */
+function isOwnedImageAssetRow(
+  row: FileRow,
+  sourceId: string,
+  pageId: number | null,
+  pageSlug: string,
+  storagePath: string,
+): boolean {
+  if (row.source_id !== sourceId) return false;
+  let meta: unknown = row.metadata;
+  if (typeof meta === 'string') {
+    try { meta = JSON.parse(meta); } catch { return false; }
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  if ((meta as Record<string, unknown>).storage != null) return false;
+  if (pageId != null && row.page_id === pageId) return true;
+  return row.page_id == null && row.page_slug === pageSlug && storagePath.toLowerCase() === pageSlug;
+}
+
 export async function upsertImageAssetFile(
-  exec: Pick<BrainEngine, 'executeRaw'>,
+  exec: BrainEngine,
   spec: FileSpec & { source_id: string; page_slug: string; page_id: number | null },
 ): Promise<{ id: number; created: boolean } | null> {
+  const storagePath = normalizeImageStoragePath(spec.storage_path);
   const metadata = {
     ...(spec.metadata && typeof spec.metadata === 'object' ? spec.metadata : {}),
     storage_origin: IMAGE_IMPORT_STORAGE_ORIGIN,
   };
-  const rows = await executeRawJsonb<{ id: number; created: boolean }>(
-    exec,
-    UPSERT_IMAGE_ASSET_FILE_SQL,
-    [
-      spec.source_id,
-      spec.page_slug,
-      spec.page_id,
-      spec.filename,
-      normalizeImageStoragePath(spec.storage_path),
-      spec.mime_type ?? null,
-      spec.size_bytes ?? null,
-      spec.content_hash,
-    ],
-    [metadata],
-  );
-  if (rows.length === 0) return null;
-  return { id: rows[0]!.id, created: !!rows[0]!.created };
+  if (!exec.capabilities || hasCapability(exec, 'raw_sql')) {
+    const rows = await executeRawJsonb<{ id: number; created: boolean }>(
+      exec,
+      UPSERT_IMAGE_ASSET_FILE_SQL,
+      [
+        spec.source_id,
+        spec.page_slug,
+        spec.page_id,
+        spec.filename,
+        storagePath,
+        spec.mime_type ?? null,
+        spec.size_bytes ?? null,
+        spec.content_hash,
+      ],
+      [metadata],
+    );
+    if (rows.length === 0) return null;
+    return { id: rows[0]!.id, created: !!rows[0]!.created };
+  }
+  const existing = await exec.getFile(spec.source_id, storagePath);
+  if (existing && !isOwnedImageAssetRow(existing, spec.source_id, spec.page_id, spec.page_slug, storagePath)) {
+    return null;
+  }
+  return exec.upsertFile({ ...spec, storage_path: storagePath, metadata });
 }
 
 const DELETE_RENAMED_IMAGE_ASSET_FILE_SQL = `
