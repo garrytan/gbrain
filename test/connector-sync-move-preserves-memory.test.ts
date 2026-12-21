@@ -430,7 +430,7 @@ function gmailSlug(threadId: string, subject: string, sentAt: number): string {
       internalDateMs: sentAt,
       labelIds: ['INBOX'],
       listUnsubscribe: false,
-      body: '',
+      bodyText: '',
     }],
   };
   return slugifyPath(threadRelPath(thread));
