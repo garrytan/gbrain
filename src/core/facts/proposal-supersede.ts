@@ -20,6 +20,8 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { formatFenceDate, parseFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
+import { refuseUnparsedRewrite } from '../fence-repair/refusal.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
 import { contentHash } from '../utils.ts';
@@ -159,8 +161,10 @@ const acceptedUntil = (oldF: PairFact, newF: PairFact, now?: Date): Date =>
 /** The old fact's fence row struck as superseded (with `#N` when the new fact lives on the same page), ending where the rule says. */
 export function planAcceptFence(body: string, oldF: PairFact, newF: PairFact, today: string): { body: string; before: ParsedFact; after: ParsedFact } | null {
   if (!isFenceBackedFact(oldF)) return null;
-  const before = parseFactsFence(body).facts.find((f) => f.rowNum === oldF.row_num);
+  const parsed = parseFactsFence(body);
+  const before = parsed.facts.find((f) => f.rowNum === oldF.row_num);
   if (!before) return null;
+  if (fenceRewriteWarnings(parsed).length > 0) throw new FenceRewriteRefusal('facts');
   const newRow = newF.source_markdown_slug === oldF.source_markdown_slug && newF.row_num !== null ? newF.row_num : null;
   const until = acceptedUntil(oldF, newF, new Date(today));
   const struck = strikeFenceRow(body, oldF.row_num, (f) => supersededFact(f, today, newRow, until && formatFenceDate(until)));
@@ -311,7 +315,15 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
       return { id: fresh.id, action: 'accept', status: 'refused', reason: proposalDrift(slug!, fresh.source_id, 'before') };
     }
     const body = fileBody ?? stored?.compiled_truth ?? null;
-    const plan = slug && body !== null ? planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date())) : null;
+    let plan: ReturnType<typeof planAcceptFence> = null;
+    try {
+      plan = slug && body !== null ? planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date())) : null;
+    } catch (err) {
+      if (err instanceof FenceRewriteRefusal) {
+        return { id: fresh.id, action: 'accept', status: 'refused', reason: `${slug}: facts fence holds content that re-rendering would drop; edit the fence by hand before accepting this proposal` };
+      }
+      throw err;
+    }
     const fence = (row: ParsedFact, revision: string | null): FenceState => ({ slug: slug!, row_num: oldF!.row_num!, row, page_revision: revision, file: fileBody !== null });
     const before: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: plan ? fence(plan.before, snapshot?.revision ?? null) : null };
     let published = false;
@@ -434,7 +446,9 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
       await store.transition(tx, id, 'pending', 'stale');
       return { id, action, status: 'stale', reason: stale };
     } };
-    const plan = oldF!.source_markdown_slug === row.slug && snapshot ? planAcceptFence(snapshot.page.compiled_truth, oldF!, newF!, formatFenceDate(new Date())) : null;
+    const plan = oldF!.source_markdown_slug === row.slug && snapshot
+      ? refuseUnparsedRewrite(snapshot.page, row.slug, row.source_id, () => planAcceptFence(snapshot.page.compiled_truth, oldF!, newF!, formatFenceDate(new Date())))
+      : null;
     const page = plan ? await pageFor(plan.body) : undefined;
     const fence = (r: ParsedFact, revision: string | null): FenceState => ({ slug: row.slug, row_num: oldF!.row_num!, row: r, page_revision: revision, file: page?.file !== undefined });
     const before: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: plan ? fence(plan.before, observedRevision) : null };

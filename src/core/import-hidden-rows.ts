@@ -1,6 +1,7 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
+import { fenceRewriteWarnings } from './fence-shared.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { fenceBody } from './page-body/page-shape.ts';
 import { fenceOperationError, targetFenceRefusal } from './fence-repair/refusal.ts';
@@ -39,9 +40,9 @@ function mergeHiddenFactRowsIntoBody(
   const existingFacts = parseAllFactsFencesFor(existingBody, { slug });
   const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
   if (repeated) {
-    if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
-    if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
-      throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
+    if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
+    if (fenceRewriteWarnings(incomingFacts).length || hasRepeatedFactsFenceMarker(incomingBody)) {
+      throw fenceOperationError({ ...location, reason: fenceRewriteWarnings(incomingFacts).length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
     }
     const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
     if ('refused' in settled || (settled.moved > 0 && !isInt4RowRef(settled.max))) {
@@ -50,14 +51,30 @@ function mergeHiddenFactRowsIntoBody(
     existingFacts.facts = settled.facts;
     if (rowCounter) rowCounter.max = settled.max;
   } else if (legacyPage) {
-    if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
-    if (incomingFacts.warnings.length && existingFacts.facts.some(f => f.visibility !== 'world' || held?.has(f.rowNum))) {
+    if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
+    if (fenceRewriteWarnings(incomingFacts).length && existingFacts.facts.some(f => f.visibility !== 'world' || held?.has(f.rowNum))) {
       throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
     }
     for (const f of existingFacts.facts) {
       if (f.visibility !== 'world' && incomingFacts.facts.some(c => c.rowNum === f.rowNum && c.claim === f.claim && c.visibility === 'world')) {
         throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
       }
+    }
+  } else if (existingFacts.warnings.length === 0 && incomingFacts.warnings.length === 0
+      && ((existingFacts.rewriteWarnings?.length ?? 0) > 0 || (incomingFacts.rewriteWarnings?.length ?? 0) > 0)) {
+    const incomingByRowNum = new Map(incomingFacts.facts.map((f) => [f.rowNum, f]));
+    const needsRestore = existingFacts.facts.some((h) => {
+      if (h.visibility === 'world' && !held?.has(h.rowNum)) return false;
+      const inc = incomingByRowNum.get(h.rowNum);
+      return !inc || inc.claim !== h.claim || h.visibility === 'world';
+    });
+    if (needsRestore) {
+      const incomingLossy = (incomingFacts.rewriteWarnings?.length ?? 0) > 0;
+      const error = incomingLossy
+        ? fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId)
+        : targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId);
+      error.suggestion = `Page ${slug} in source ${sourceId} was not changed: its facts fence (${section}) holds content that re-rendering would drop, so hidden or held fact rows cannot be safely restored without losing content. Edit the facts fence by hand to move notes outside the fence markers and use the canonical table layout, then retry with a new request_id.`;
+      throw error;
     }
   }
   const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);

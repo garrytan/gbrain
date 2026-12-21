@@ -20,7 +20,7 @@
  * Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -59,7 +59,14 @@ import {
 } from '../src/core/facts-fence.ts';
 import { strikeFenceRow } from '../src/core/facts/forget.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from '../src/core/facts/purge-overlay.ts';
-import { assertPreparedFactWithdrawals } from '../src/core/facts/withdrawal.ts';
+import { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } from '../src/core/facts/withdrawal.ts';
+import { overlayWithdrawalBody } from '../src/core/facts/withdrawal-overlay.ts';
+import { ambiguousFenceClaims } from '../src/core/facts/withdrawal-discovery.ts';
+import { normalizeLoweredClaim } from '../src/core/facts/withdrawal-schema.ts';
+import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
+import { planAcceptFence } from '../src/core/facts/proposal-supersede.ts';
+import { unparsedFenceRefusal } from '../src/core/fence-repair/refusal.ts';
+import { mergeHiddenFactRows } from '../src/core/import-hidden-rows.ts';
 import { withdrawnFact } from '../src/core/facts/withdrawal-overlay.ts';
 import { mergePhantomFenceRows } from '../src/core/cycle/phantom-redirect.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
@@ -430,6 +437,36 @@ describe('classic write-through takes-write refuses lossy fences and keeps file 
 
       await expect(supersedeTakeOnPage(target, 1, { claim: 'Revised take' })).rejects.toMatchObject({ code: 'fence_unparsed' });
       expect(readFileSync(filePath, 'utf8')).toBe(lossyFile);
+
+      // Unmanaged writeFactsToFence returns typed fenceRefusal instead of throwing uncaught FenceRewriteRefusal.
+      const lossyFactsDoc = pageDoc(
+        'Unmanaged Lossy Facts',
+        factsFence(
+          `> Unmanaged note ${CANARY}`,
+          FH10,
+          FS10,
+          '| 1 | Existing unmanaged fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+        ),
+      );
+      const factsFilePath = join(dir, 'companies/unmanaged-lossy.md');
+      writeFileSync(factsFilePath, lossyFactsDoc, 'utf8');
+      const writeRes = await writeFactsToFence(
+        engine,
+        { slug: 'companies/unmanaged-lossy', sourceId: 'default', filePath: factsFilePath, repoPath: null },
+        [{
+          fact: 'New extracted fact',
+          kind: 'fact',
+          confidence: 0.9,
+          visibility: 'world',
+          notability: 'medium',
+          entity_slug: 'companies/unmanaged-lossy',
+          source: 'test',
+        }],
+      );
+      expect(writeRes.fenceWriteFailed).toBe(true);
+      expect(writeRes.fenceRefusal?.canonicalCode).toBe('invalid_fence');
+      expect(writeRes.fenceRefusal?.suggestion).not.toContain(CANARY);
+      expect(readFileSync(factsFilePath, 'utf8')).toBe(lossyFactsDoc);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -641,17 +678,61 @@ for (const backend of testBackends()) {
       expect(byNum).toContain(`> Fact note ${CANARY}`);
       expect(byNum).toContain('Keep this fact');
 
-      // Withdrawn claim inside a facts fence with a non-table line is still caught (no withdrawal bypass).
+        // Withdrawn claim inside a facts fence with a non-table line is surgically struck
+      // in place (keeping the note intact) and still rejected by assertPreparedFactWithdrawals.
       await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
         await tx.executeRaw(
           `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))`,
           ['Keep this fact'],
         );
       }, TEST_WRITE_ATTRIBUTION));
+      const struck = await preserveWithdrawnFenceRows(engine, 'default', scrubbedFacts, slug);
+      expect(struck).toContain(`> Fact note ${CANARY}`);
+      expect(struck).toContain('~~Keep this fact~~');
+      expect(struck).toContain('forgotten: memory withdrawn');
+      const reparsedStruck = parseFactsFence(struck);
+      expect(reparsedStruck.warnings).toEqual([]);
+      expect(reparsedStruck.facts[0]?.active).toBe(false);
       await expect(assertPreparedFactWithdrawals(engine, 'default', scrubbedFacts, '', slug)).rejects.toMatchObject({
-        canonicalCode: 'invalid_fence',
-        reason: 'withdrawn_claim_in_malformed_fence',
+        code: 'revision_conflict',
       });
+
+      // overlayWithdrawalBody surgically drops purged and strikes withdrawn rows on lossy
+      // reordered-header facts fences while keeping non-table notes byte-for-byte intact.
+      const reorderedLossy = factsFence(
+        `> Reordered note ${CANARY}`,
+        '| # | kind | claim | confidence | visibility | notability | valid_from | valid_until | source | context |',
+        '|---|------|-------|------------|------------|------------|------------|-------------|--------|---------|',
+        '| 1 | fact | Active keep | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+        '| 2 | fact | Withdraw me | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+        '| 3 | fact | Purge me | 1.0 | world | medium | 2026-01-03 |  | manual |  |',
+      );
+      const hashOf = (claim: string) => createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex');
+      const overlaid = overlayWithdrawalBody(reorderedLossy, reorderedLossy, [
+        { visibility: 'world', fact_hash: hashOf('Withdraw me'), withdrawn_at: '2026-06-01T00:00:00Z', purged: false },
+        { visibility: 'world', fact_hash: hashOf('Purge me'), withdrawn_at: '2026-06-01T00:00:00Z', purged: true },
+      ]);
+      expect(overlaid).toContain(`> Reordered note ${CANARY}`);
+      expect(overlaid).toContain('Active keep');
+      expect(overlaid).toContain('~~Withdraw me~~');
+      expect(overlaid).not.toContain('Purge me');
+      const overlaidParsed = parseFactsFence(overlaid);
+      expect(overlaidParsed.warnings).toEqual([]);
+      expect(overlaidParsed.facts.map(f => ({ n: f.rowNum, active: f.active, claim: f.claim }))).toEqual([
+        { n: 1, active: true, claim: 'Active keep' },
+        { n: 2, active: false, claim: 'Withdraw me' },
+      ]);
+
+      // ambiguousFenceClaims is header-aware on malformed reordered segments too.
+      const malformedReordered = [
+        FB,
+        '| # | kind | claim | confidence | visibility | notability | valid_from | valid_until | source |',
+        '|---|------|-------|------------|------------|------------|------------|-------------|--------|',
+        '| 1 | fact | Hidden claim | 1.0 | private | medium | 2026-01-01 |  | manual |',
+        '| bad | broken |',
+        FE,
+      ].join('\n');
+      expect(ambiguousFenceClaims(malformedReordered)).toContainEqual({ claim: 'Hidden claim', visibility: 'private' });
     }, { databaseUrl }), 180_000);
 
     test('companion repairs (lost-fence-rows and accepted-takes) classify lossy fences as fence_unreadable instead of overwriting', () => managedBrain(async ({ engine, ctx }) => {
@@ -727,6 +808,111 @@ for (const backend of testBackends()) {
       expect(supPlan.residuals.unparsed_pages ?? 0).toBeGreaterThanOrEqual(1);
 
       void emptyFenceBlock;
+    }, { databaseUrl }), 180_000);
+
+    test('remote put_page cannot drop private facts via non-table line, live forget works on lossy fences, and unmanaged writeFactsToFence returns typed refusal', () => managedBrain(async ({ engine, ctx }) => {
+      const remoteCtx: OperationContext = { ...ctx, remote: true };
+      const privSlug = 'companies/private-lossy-example';
+      const cleanWithPrivate = pageDoc(
+        'Private Lossy Example',
+        factsFence(
+          FH10,
+          FS10,
+          '| 1 | Public fact alpha | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Secret private fact | fact | 1.0 | private | high | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: privSlug, content: cleanWithPrivate, request_id: randomUUID() });
+      const snap1 = (await engine.readPageSnapshot(privSlug, { sourceId: 'default' }))!;
+
+      // Attack 1: remote=true caller adds a non-table line inside the facts fence (omitting private row #2).
+      const incomingWithNote = pageDoc(
+        'Private Lossy Example',
+        factsFence(
+          `> Injected note ${CANARY}`,
+          FH10,
+          FS10,
+          '| 1 | Public fact alpha | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+        ),
+      );
+      await expect(mergeHiddenFactRows(engine, privSlug, { compiled_truth: incomingWithNote, timeline: '' }, snap1.page)).rejects.toMatchObject({
+        canonicalCode: 'invalid_fence',
+      });
+      await expect(operationsByName.put_page!.handler(remoteCtx, {
+        slug: privSlug,
+        content: incomingWithNote,
+        expected_revision: snap1.revision,
+        request_id: randomUUID(),
+      })).rejects.toThrow();
+
+      // Attack 2: stored page already has a non-table line + private row; remote caller sends clean world-only fence.
+      const lossyWithPrivate = pageDoc(
+        'Private Lossy Example',
+        factsFence(
+          `> Stored note ${CANARY}`,
+          FH10,
+          FS10,
+          '| 1 | Public fact alpha | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Secret private fact | fact | 1.0 | private | high | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: privSlug, content: lossyWithPrivate, expected_revision: snap1.revision, request_id: randomUUID() });
+      const snap2 = (await engine.readPageSnapshot(privSlug, { sourceId: 'default' }))!;
+      const worldOnlyClean = pageDoc(
+        'Private Lossy Example',
+        factsFence(FH10, FS10, '| 1 | Public fact alpha edited | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'),
+      );
+      await expect(mergeHiddenFactRows(engine, privSlug, { compiled_truth: worldOnlyClean, timeline: '' }, snap2.page)).rejects.toMatchObject({
+        canonicalCode: 'invalid_fence',
+      });
+      await expect(operationsByName.put_page!.handler(remoteCtx, {
+        slug: privSlug,
+        content: worldOnlyClean,
+        expected_revision: snap2.revision,
+        request_id: randomUUID(),
+      })).rejects.toThrow();
+      // Stored page still retains the private fact row untouched.
+      const afterAttempt = (await engine.readPageSnapshot(privSlug, { sourceId: 'default' }))!;
+      expect(afterAttempt.page.compiled_truth).toContain('Secret private fact');
+      expect(afterAttempt.page.compiled_truth).toContain(`> Stored note ${CANARY}`);
+
+      // Live forget on a lossy facts fence succeeds, redacts snapshots/get_page, and preserves the non-table note.
+      const [publicFact] = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = 'Public fact alpha'`,
+        [privSlug],
+      );
+      expect(publicFact?.id).toBeDefined();
+      await operationsByName.forget!.handler(ctx, {
+        fact_id: String(publicFact!.id),
+        request_id: randomUUID(),
+      });
+      const afterForget = (await engine.readPageSnapshot(privSlug, { sourceId: 'default' }))!;
+      expect(afterForget.page.compiled_truth).toContain(`> Stored note ${CANARY}`);
+      expect(afterForget.page.compiled_truth).toContain('~~Public fact alpha~~');
+      const remoteGet = await operationsByName.get_page!.handler(remoteCtx, { slug: privSlug });
+      expect(JSON.stringify(remoteGet)).not.toContain('Secret private fact');
+      expect(JSON.stringify(remoteGet)).not.toContain('| Public fact alpha |');
+
+
+
+      // Holding page (memory/unattributed with entity column + non-table line) gets lossy manual-edit suggestion.
+      const holdingLossy = factsFence(
+        `> Holding note ${CANARY}`,
+        '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |',
+        '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------|',
+        '| 1 | Held fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  | people/alice-example |',
+      );
+      const holdingRefusal = unparsedFenceRefusal({ compiled_truth: holdingLossy, timeline: '' }, 'facts', 'memory/unattributed', 'default');
+      expect(holdingRefusal.suggestion).toContain('move notes outside the fence markers');
+      expect(holdingRefusal.suggestion).not.toContain(CANARY);
+
+      // planAcceptFence throws FenceRewriteRefusal on a lossy fence instead of silently returning null.
+      expect(() => planAcceptFence(
+        lossyWithPrivate,
+        { id: 1, source_id: 'default', entity_slug: privSlug, fact: 'Public fact alpha', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, row_num: 1, source_markdown_slug: privSlug },
+        { id: 2, source_id: 'default', entity_slug: privSlug, fact: 'Newer fact', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, row_num: null, source_markdown_slug: null },
+        '2026-06-01',
+      )).toThrow(FenceRewriteRefusal);
     }, { databaseUrl }), 180_000);
   });
 }

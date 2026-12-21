@@ -3,7 +3,7 @@ import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
-import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { rewriteLossyFactsBlock, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -265,15 +265,22 @@ export async function preserveWithdrawnFenceRows(engine: BrainEngine, sourceId: 
   if (!body.includes('gbrain:facts:begin')) return body;
   const blocks = withdrawalFenceBlocks(body);
   for (const block of blocks.reverse()) {
-    // Preserve malformed-fence diagnostics; never re-render a partial or lossy parse.
-    if (fenceRewriteWarnings(block.parsed).length) continue;
+    // Preserve malformed-fence diagnostics; never re-render a partial parse.
+    if (block.parsed.warnings.length) continue;
     const dates = await withdrawalDates(engine, sourceId, block.parsed.facts, subject ?? null);
     if (!dates.size) continue;
+    const strikeRows = new Map<number, ParsedFact>();
     const facts = block.parsed.facts.map(f => {
       const date = dates.get(f.rowNum);
-      return date ? withdrawnFact(f, date) : f;
+      if (!date) return f;
+      const next = withdrawnFact(f, date);
+      strikeRows.set(f.rowNum, next);
+      return next;
     });
-    body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+    const replacement = fenceRewriteWarnings(block.parsed).length
+      ? rewriteLossyFactsBlock(body.slice(block.start, block.end), new Set(), strikeRows)
+      : renderFactsTable(facts);
+    body = body.slice(0, block.start) + replacement + body.slice(block.end);
   }
   return body;
 }

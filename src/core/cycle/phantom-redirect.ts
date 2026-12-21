@@ -54,7 +54,7 @@ import {
   type ParsedFact,
 } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { assertFenceRewritable } from '../fence-shared.ts';
+import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseMarkdown, splitBody, serializeMarkdown } from '../markdown.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
@@ -262,7 +262,14 @@ async function mergeIntoCanonicalFile(
   if (phantomFacts.length === 0) return { renumber: new Map<number, number>() };
   await materializeCanonicalToDisk(engine, canonical, sourceId, canonicalPath);
   const bytes = fs.readFileSync(canonicalPath, 'utf-8');
-  const { body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum);
+  let newBody: string | null;
+  let renumber: Map<number, number>;
+  try {
+    ({ body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum));
+  } catch (err) {
+    if (err instanceof FenceRewriteRefusal) return { held: `canonical facts fence on ${canonical} has content that re-rendering would drop; phantom ${phantomSlug} was not redirected` };
+    throw err;
+  }
   const stored = await readStoredBody(engine, sourceId, canonical);
   if (stored && !fileBodyMatchesStored(bytes, canonical, stored)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
   if (newBody === null) return { renumber };
@@ -310,8 +317,15 @@ async function mergeIntoCanonicalBody(
 ): Promise<{ renumber: Map<number, number> } | { held: string }> {
   const expected = canonical && await readStoredBody(engine, sourceId, canonical.slug);
   if (!canonical || !expected) throw new Error('canonical page is gone');
-  const { body, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical.slug, { compiled_truth: expected.compiled_truth ?? '', timeline: expected.timeline })).compiled_truth,
-    phantomFacts, dbMaxRowNum);
+  let body: string | null;
+  let renumber: Map<number, number>;
+  try {
+    ({ body, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical.slug, { compiled_truth: expected.compiled_truth ?? '', timeline: expected.timeline })).compiled_truth,
+      phantomFacts, dbMaxRowNum));
+  } catch (err) {
+    if (err instanceof FenceRewriteRefusal) return { held: `canonical facts fence on ${canonical.slug} has content that re-rendering would drop; phantom was not redirected` };
+    throw err;
+  }
   if (body === null) return { renumber };
   const written = await maintenanceTransaction(engine, tx =>
     replaceStoredBody(tx, sourceId, canonical.slug, { compiled_truth: body, timeline: expected.timeline ?? '' }, expected));
@@ -630,7 +644,7 @@ export async function tryRedirectPhantom(
 
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
   // the parser skipped rows of would lose them: leave it for a person.
-  if (parseFactsFence(page.compiled_truth ?? '').warnings.length > 0) {
+  if (fenceRewriteWarnings(parseFactsFence(page.compiled_truth ?? '')).length > 0) {
     logPhantomEvent({
       phantom_slug: page.slug,
       outcome: 'drift',

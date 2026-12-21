@@ -343,8 +343,8 @@ export function targetFenceRefusal(location: FenceMessageLocation, slug: string,
  * skipped. Typed `invalid_fence` / `target_fence_malformed`, located from the
  * page like every other fence refusal.
  */
-export function unparsedFenceRefusal(page: { compiled_truth: string; timeline?: string | null }, fence: FenceKind, slug: string, sourceId: string): OperationError {
-  const scanned = scanCanonicalFences(page);
+export function unparsedFenceRefusal(page: { compiled_truth: string; timeline?: string | null; slug?: string }, fence: FenceKind, slug: string, sourceId: string): OperationError {
+  const scanned = scanCanonicalFences({ ...page, slug });
   const defect = scanned.defects.find(d => d.fence === fence);
   if (defect) return targetFenceRefusal(defect, slug, sourceId);
   const lossy = scanned.lossy.find(d => d.fence === fence);

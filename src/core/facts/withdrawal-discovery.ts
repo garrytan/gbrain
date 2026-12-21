@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { getCode } from '../retry-matcher.ts';
-import { fenceRewriteWarnings, parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
+import { parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
 import { WITHDRAWAL_LIMITS, ambiguousWithdrawalFenceSegments, chunkJsonRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
@@ -31,11 +31,23 @@ async function refuseAffected(engine: BrainEngine, sourceId: string, affected: S
 
 export function ambiguousFenceClaims(body: string): Array<{ claim: string; visibility: string | null }> {
   const claims: Array<{ claim: string; visibility: string | null }> = [];
-  for (const segment of ambiguousWithdrawalFenceSegments(body)) for (const line of segment.split('\n')) {
-    const cells = parseRowCells(line);
-    if (!cells || isSeparatorRow(cells) || cells[1]?.trim().toLowerCase() === 'claim') continue;
-    const { text, struck } = stripStrikethrough((cells[1] ?? '').trim());
-    if (!struck && text) claims.push({ claim: text, visibility: ['private', 'world'].includes(cells[4]?.toLowerCase()) ? cells[4].toLowerCase() : null });
+  for (const segment of ambiguousWithdrawalFenceSegments(body)) {
+    let claimIdx = 1;
+    let visIdx = 4;
+    for (const line of segment.split('\n')) {
+      const cells = parseRowCells(line);
+      if (!cells || isSeparatorRow(cells)) continue;
+      const lower = cells.map(c => c.trim().toLowerCase());
+      if (lower.includes('claim') && lower.includes('kind')) {
+        claimIdx = lower.indexOf('claim');
+        visIdx = lower.indexOf('visibility');
+        continue;
+      }
+      if (lower[claimIdx] === 'claim') continue;
+      const { text, struck } = stripStrikethrough((cells[claimIdx] ?? '').trim());
+      const rawVis = visIdx >= 0 ? cells[visIdx]?.toLowerCase() : undefined;
+      if (!struck && text) claims.push({ claim: text, visibility: rawVis && ['private', 'world'].includes(rawVis) ? rawVis : null });
+    }
   }
   return claims;
 }
@@ -43,7 +55,7 @@ export function ambiguousFenceClaims(body: string): Array<{ claim: string; visib
 /** A fence's claims as discovery matches them: every row of a clean block, and every ambiguous row. */
 function fenceClaims(id: number, slug: string, body: string): Array<{ id: number; slug: string; claim: string; visibility: string | null; ambiguous: boolean }> {
   return [
-    ...withdrawalFenceBlocks(body).filter(block => !fenceRewriteWarnings(block.parsed).length).flatMap(block => block.parsed.facts.map(f => ({ id, slug, claim: f.claim, visibility: f.visibility, ambiguous: false }))),
+    ...withdrawalFenceBlocks(body).filter(block => !block.parsed.warnings.length).flatMap(block => block.parsed.facts.map(f => ({ id, slug, claim: f.claim, visibility: f.visibility, ambiguous: false }))),
     ...ambiguousFenceClaims(body).map(f => ({ id, slug, ...f, ambiguous: true })),
   ];
 }

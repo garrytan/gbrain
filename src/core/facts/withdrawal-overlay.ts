@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
-import { fenceRewriteWarnings } from '../fence-shared.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
+import { escapeFenceCell, fenceRewriteWarnings, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -127,13 +127,13 @@ export function ambiguousWithdrawalFenceSegments(body: string): string[] {
       continue;
     }
     const segment = body.slice(open.start, marker.end);
-    if (fenceRewriteWarnings(parseFactsFenceFor(segment, READER)).length) segments.push(segment);
+    if (parseFactsFenceFor(segment, READER).warnings.length) segments.push(segment);
     boundary = marker.end;
     open = undefined;
   }
   if (open) segments.push(body.slice(open.start));
   for (const block of inlineBlocks) {
-    if (fenceRewriteWarnings(block.parsed).length) segments.push(body.slice(block.start, block.end));
+    if (block.parsed.warnings.length) segments.push(body.slice(block.start, block.end));
   }
   return segments;
 }
@@ -180,6 +180,69 @@ export function partialFenceRuns(text: string, entryOpen: boolean): { head: numb
   return { head, tail: open === null ? text.length : Math.max(open, 0) };
 }
 
+/**
+ * Surgically drop purged rows and strike withdrawn rows inside a facts fence
+ * block that parsed with zero strict warnings but carries lossy content
+ * (`rewriteWarnings`, e.g. non-table prose notes), keeping every other line
+ * byte-for-byte intact while ensuring purged/withdrawn claims never stay active.
+ */
+export function rewriteLossyFactsBlock(
+  blockText: string,
+  dropRowNums: ReadonlySet<number>,
+  strikeRows: ReadonlyMap<number, ParsedFact>,
+): string {
+  const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
+  const lines = inner.split('\n');
+  let sawHeader = false;
+  let layout: FactsFenceColumn[] = [];
+  let named = 0;
+  let rowNumCol = 0;
+  let claimCol = -1;
+  let validUntilCol = -1;
+  let contextCol = -1;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (!line.trim()) { kept.push(line); continue; }
+    const cells = parseRowCells(line);
+    if (!cells) { kept.push(line); continue; }
+    if (!sawHeader) {
+      const lower = cells.map(c => c.toLowerCase());
+      if (lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+        if (!('problem' in header)) {
+          ({ layout, named } = header);
+          rowNumCol = layout.indexOf('#');
+          claimCol = layout.indexOf('claim');
+          validUntilCol = layout.indexOf('valid_until');
+          contextCol = layout.indexOf('context');
+        }
+      }
+      kept.push(line);
+      continue;
+    }
+    if (isSeparatorRow(cells) || !layout.length || factsRowProblem(layout, named, cells)) {
+      kept.push(line);
+      continue;
+    }
+    const rowNum = parseInt(cells[rowNumCol] ?? '', 10);
+    if (!Number.isFinite(rowNum)) { kept.push(line); continue; }
+    if (dropRowNums.has(rowNum)) continue;
+    const struck = strikeRows.get(rowNum);
+    if (!struck) { kept.push(line); continue; }
+    const cr = line.endsWith('\r') ? '\r' : '';
+    const escaped = cells.map(c => escapeFenceCell(c));
+    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+    if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
+    if (contextCol >= 0 && struck.context !== undefined) {
+      if (contextCol < escaped.length) escaped[contextCol] = escapeFenceCell(struck.context);
+      else if (contextCol === escaped.length) escaped.push(escapeFenceCell(struck.context));
+    }
+    kept.push(`| ${escaped.join(' | ')} |${cr}`);
+  }
+  return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
+}
+
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
 export function overlayWithdrawalBody(body: string, normalizedBody: string, withdrawals: PageWithdrawal[]): string {
   if (!withdrawals.length || !body.includes('gbrain:facts:begin')) return body;
@@ -191,9 +254,11 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
   const blocks = withdrawalFenceBlocks(body), normalized = withdrawalFenceBlocks(normalizedBody);
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i], norm = normalized[i];
-    if (!norm || fenceRewriteWarnings(block.parsed).length || fenceRewriteWarnings(norm.parsed).length) continue;
+    if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length) continue;
     const claims = new Map(norm.parsed.facts.map(f => [f.rowNum, f.claim]));
     let changed = false;
+    const dropRowNums = new Set<number>();
+    const strikeRows = new Map<number, ParsedFact>();
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.
     const facts = block.parsed.facts.flatMap(f => {
       const claim = claims.get(f.rowNum);
@@ -202,9 +267,19 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
         ?? ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`);
       if (!entry) return [f];
       changed = true;
-      return entry.purged ? [] : [withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10))];
+      if (entry.purged) {
+        dropRowNums.add(f.rowNum);
+        return [];
+      }
+      const next = withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10));
+      strikeRows.set(f.rowNum, next);
+      return [next];
     });
-    if (changed) body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+    if (!changed) continue;
+    const replacement = fenceRewriteWarnings(block.parsed).length
+      ? rewriteLossyFactsBlock(body.slice(block.start, block.end), dropRowNums, strikeRows)
+      : renderFactsTable(facts);
+    body = body.slice(0, block.start) + replacement + body.slice(block.end);
   }
   return body;
 }
