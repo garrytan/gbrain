@@ -86,18 +86,13 @@ export async function prepareMovedConnectorContent(
     ? await materializedSnapshot(engine, await engine.readPageSnapshot(carryFrom, { sourceId: row.source_id }))
     : null;
   // #13087: screen the un-carried provider render against page purge tombstones before carrying fences/privacy from moved.
-  if (moved || typeof rawPurgeContent === 'string') {
-    const purgeCandidates = new Set<string>([rawContent]);
-    if (typeof rawPurgeContent === 'string' && rawPurgeContent.length > 0) purgeCandidates.add(rawPurgeContent);
-    for (const candidate of purgeCandidates) {
-      if (await intentCarriesPurgedContent(engine, { source_id: row.source_id, slug: row.slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
-        throw opError(
-          'purged_content',
-          'purged_content: this page content was purged from this source and cannot be saved again.',
-          `The replacement render for ${row.slug} in ${row.source_id} matches a page purge tombstone, so nothing was written and the moved page stayed intact. To allow it back in, run gbrain pages unpurge ${row.slug} --source ${row.source_id}.`,
-        );
-      }
-    }
+  if ((moved || typeof rawPurgeContent === 'string')
+    && await intentCarriesPurgedContent(engine, { source_id: row.source_id, slug: row.slug, intent: { content: rawContent, rawPurgeContent } }, { facts: false, pages: true, activePack })) {
+    throw opError(
+      'purged_content',
+      'purged_content: this page content was purged from this source and cannot be saved again.',
+      `The replacement render for ${row.slug} in ${row.source_id} matches a page purge tombstone, so nothing was written and the moved page stayed intact. To allow it back in, run gbrain pages unpurge ${row.slug} --source ${row.source_id}.`,
+    );
   }
   const carry = liveSnapshot ?? moved;
   const parsed = parseMarkdown(rawContent, row.slug, { activePack });

@@ -35,6 +35,11 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { assertMovedSnapshotUnchanged } from '../src/core/persistence/connector-sync-move.ts';
 import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage } from '../src/core/connectors/page-move.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { intentCarriesContent, intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { isPrivacyPrivatePage } from '../src/core/search/private-visibility.ts';
+import { labelGuardTier, raisePageLabelGuard } from '../src/core/trust/page-write.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { initStrictCheckout, strictSource } from './helpers/strict-door-census.ts';
@@ -1092,11 +1097,23 @@ for (const backend of testBackends()) {
         expect(aliasTarget.access).toBe('private');
         expect(aliasTarget.visibility).toBeUndefined();
 
+        // Pass 2 regression: alias-private source carried onto provider render with explicit visibility: world stays private
+        const aliasOverWorld = carryPrivacyIntoMarkdown(
+          { type: 'person', frontmatter: { access: 'private' } },
+          '---\ntitle: Alias Private\nvisibility: world\n---\n\nBody\n',
+        );
+        expect(isPrivacyPrivatePage(parseMarkdown(aliasOverWorld, 'people/alias-private.md'))).toBe(true);
+        const aliasOverPublic = carryPrivacyIntoMarkdown(
+          { type: 'person', frontmatter: { access: 'private' } },
+          '---\ntitle: Alias Private\naccess: public\n---\n\nBody\n',
+        );
+        expect(isPrivacyPrivatePage(parseMarkdown(aliasOverPublic, 'people/alias-private.md'))).toBe(true);
+
         // 2. Colliding takes + take_proposals migration preserves live source take over stale target take
         const sourceId = 'takes-move-13087';
         const dir = join(root, sourceId);
         mkdirSync(dir, { recursive: true });
-        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [sourceId, dir, '{}']);
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [sourceId, dir, JSON.stringify({ kind: 'google' })]);
         await seedCompanionPage(engine, sourceId, 'people/takes-src', 'Takes Src', false);
         await seedCompanionPage(engine, sourceId, 'people/takes-dst', 'Takes Dst', false);
         const srcPage = (await engine.getPage('people/takes-src', { sourceId }))!;
@@ -1109,10 +1126,30 @@ for (const backend of testBackends()) {
                   ($2, 2, 'Stale target extra take', 'bet', 'owner', 0.1, false, 'incorrect')`,
           [Number(srcPage.id), Number(dstPage.id)],
         );
+        // Seed colliding take_proposals (same content_hash, prompt_version, claim_text) on both src and dst to prove zero 23505 crash
         await engine.executeRaw(
           `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id)
-           VALUES ($1, 'people/takes-src', 'hash-1', 'v1', 'run-1', 'Proposed moved take', 'bet', 'owner', 0.8, 'test-model')`,
+           VALUES ($1, 'people/takes-src', 'hash-1', 'v1', 'run-live', 'Proposed moved take', 'bet', 'owner', 0.8, 'test-model'),
+                  ($1, 'people/takes-dst', 'hash-1', 'v1', 'run-stale', 'Proposed moved take', 'bet', 'owner', 0.2, 'test-model')`,
           [sourceId],
+        );
+
+        // Seed GST-2521 owner page_label_guards on srcPage (stored as external_untrusted with visibility: private)
+        await engine.executeRaw(
+          `UPDATE pages SET trust_tier = 'external_untrusted', frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE id IN ($1, $2)`,
+          [Number(srcPage.id), Number(dstPage.id)],
+        );
+        await raisePageLabelGuard(engine, sourceId, 'people/takes-src');
+
+        // Seed open_loops counterparty rows: same-source (NULL counterparty_source_id), matching cross-source, and foreign counterparty_source_id
+        const foreignSrc = 'foreign-cp-13087';
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [foreignSrc, join(root, foreignSrc), '{}']);
+        await engine.executeRaw(
+          `INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector, page_slug, counterparty_slug, counterparty_source_id)
+           VALUES ($1, 'dk-1', 'commitment_owed_to_me', 'Same source loop', 'manual', 'threads/t1', 'people/takes-src', NULL),
+                  ($2, 'dk-2', 'commitment_owed_to_me', 'Cross source loop', 'manual', 'threads/t2', 'people/takes-src', $1),
+                  ($1, 'dk-3', 'commitment_owed_to_me', 'Foreign cp loop', 'manual', 'threads/t3', 'people/takes-src', $2)`,
+          [sourceId, foreignSrc],
         );
 
         await engine.transaction(async (tx) => {
@@ -1128,11 +1165,76 @@ for (const backend of testBackends()) {
           [Number(dstPage.id)],
         );
         expect(movedTakes).toEqual([{ row_num: 1, claim: 'Live moved take claim', resolved_quality: 'correct' }]);
-        const movedProposals = await engine.executeRaw<{ page_slug: string }>(
-          'SELECT page_slug FROM take_proposals WHERE source_id = $1 AND proposal_run_id = $2',
-          [sourceId, 'run-1'],
+        const movedProposals = await engine.executeRaw<{ page_slug: string; proposal_run_id: string }>(
+          'SELECT page_slug, proposal_run_id FROM take_proposals WHERE source_id = $1 ORDER BY proposal_run_id',
+          [sourceId],
         );
-        expect(movedProposals).toEqual([{ page_slug: 'people/takes-dst' }]);
+        expect(movedProposals).toEqual([{ page_slug: 'people/takes-dst', proposal_run_id: 'run-live' }]);
+
+        // GST-2521 owner label guard survived on dstPage and still holds agent_written below operator_curated
+        const guardedDst = (await engine.getPage('people/takes-dst', { sourceId }))!;
+        const guardTier = await labelGuardTier(
+          engine,
+          { tier: 'agent_written', origin: { kind: 'local' } } as never,
+          { id: Number(guardedDst.id), frontmatter: guardedDst.frontmatter as Record<string, unknown> },
+          'external_untrusted',
+        );
+        expect(guardTier).toBe('operator_curated');
+
+        // Federated open_loops.counterparty_slug: same-source and matching cross-source moved; foreign counterparty_source_id untouched
+        const cpRows = await engine.executeRaw<{ dedup_key: string; counterparty_slug: string | null; counterparty_source_id: string | null }>(
+          'SELECT dedup_key, counterparty_slug, counterparty_source_id FROM open_loops WHERE dedup_key IN ($1, $2, $3) ORDER BY dedup_key',
+          ['dk-1', 'dk-2', 'dk-3'],
+        );
+        expect(cpRows).toEqual([
+          { dedup_key: 'dk-1', counterparty_slug: 'people/takes-dst', counterparty_source_id: null },
+          { dedup_key: 'dk-2', counterparty_slug: 'people/takes-dst', counterparty_source_id: sourceId },
+          { dedup_key: 'dk-3', counterparty_slug: 'people/takes-src', counterparty_source_id: foreignSrc },
+        ]);
+
+        // Also verify colliding take_proposals when clearStaleTargetTags is false (keeps existing dst row without 23505)
+        await engine.executeRaw(
+          `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id)
+           VALUES ($1, 'people/takes-src', 'hash-1', 'v1', 'run-dup', 'Proposed moved take', 'bet', 'owner', 0.5, 'test-model')`,
+          [sourceId],
+        );
+        await engine.transaction(async (tx) => {
+          await migrateMovedConnectorPage(tx, sourceId, 'people/takes-src', 'people/takes-dst', {
+            fromPageId: Number(srcPage.id),
+            toPageId: Number(dstPage.id),
+            clearStaleTargetTags: false,
+          });
+        });
+        const afterDupProposals = await engine.executeRaw<{ page_slug: string; proposal_run_id: string }>(
+          'SELECT page_slug, proposal_run_id FROM take_proposals WHERE source_id = $1 ORDER BY proposal_run_id',
+          [sourceId],
+        );
+        expect(afterDupProposals).toEqual([{ page_slug: 'people/takes-dst', proposal_run_id: 'run-live' }]);
+
+        // Pass 2 regression: intentCarriesContent + intentCarriesPurgedContent inspect intent.rawPurgeContent so finishTerminal compacts it
+        const rawRender = '---\ntitle: Purged Raw\ntype: person\n---\n# Purged Raw\n\nExact raw render.\n';
+        const privaciedRender = '---\ntitle: Purged Raw\ntype: person\nvisibility: private\n---\n# Purged Raw\n\nExact raw render.\n';
+        await importFromContent(engine, 'people/purged-raw-13087', rawRender, {
+          sourceId,
+          noEmbed: true,
+          filename: 'purged-raw-13087.md',
+        } as never);
+        await purgePage(engine, sourceId, 'people/purged-raw-13087');
+        expect(intentCarriesContent({ rawPurgeContent: rawRender })).toBe(true);
+        expect(
+          await intentCarriesPurgedContent(
+            engine,
+            { source_id: sourceId, slug: 'people/purged-raw-13087', intent: { content: privaciedRender } },
+            { facts: false, pages: true },
+          ),
+        ).toBe(false);
+        expect(
+          await intentCarriesPurgedContent(
+            engine,
+            { source_id: sourceId, slug: 'people/purged-raw-13087', intent: { content: privaciedRender, rawPurgeContent: rawRender } },
+            { facts: false, pages: true },
+          ),
+        ).toBe(true);
 
         // 3. assertMovedSnapshotUnchanged rejects stale moved revision with revision_conflict
         const staleSnap = await engine.readPageSnapshot('people/takes-dst', { sourceId });

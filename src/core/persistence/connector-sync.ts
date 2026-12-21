@@ -15,6 +15,7 @@ import type { RegistryCode } from '../error-registry.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { sealPageTextProjection } from '../page-state/projections.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { authorizeStoredRequest, authorizeWrite, sharedWriterRow } from './authority.ts';
 import { MIRROR_READ_ONLY_SQL } from './mirror-read-only.ts';
@@ -1012,13 +1013,9 @@ export class ManagedConnectorSync {
   }
   /** Whether a page tombstone of the source matches this content now, read without the per-run presence shortcut. */
   private async purgedNow(slug: string, content: string | undefined, rawPurgeContent?: string): Promise<boolean> {
-    const candidates = [content, rawPurgeContent].filter((c): c is string => typeof c === 'string' && c.length > 0);
-    for (const candidate of new Set(candidates)) {
-      if (await intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true })) {
-        return true;
-      }
-    }
-    return false;
+    // silent-read-ok: optional schema pack falls back to base contentHash checks when unavailable
+    const activePack = (await loadActivePackForEngine(this.engine, { remote: false, sourceId: this.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; }))?.manifest;
+    return intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content, rawPurgeContent } }, { facts: false, pages: true, activePack });
   }
   /**
    * Fix wave 4: marks connector items held by this run. Only their terminal,

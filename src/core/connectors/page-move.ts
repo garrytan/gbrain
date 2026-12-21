@@ -18,6 +18,8 @@ import { recordRenameAlias, moveSlugBindings, movePageIdReferences } from '../pa
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { isPrivatePage, isPrivacyPrivatePage } from '../search/private-visibility.ts';
+import { readLabelGuardTiers } from '../engine-sql/c1-privacy.ts';
+import { isTrustTier, maxTrust } from '../trust/tier.ts';
 import { withPrivateVisibility } from '../google/google-render.ts';
 
 export const CARRIED_PRIVACY_KEYS = [
@@ -57,8 +59,25 @@ export function carryPrivacyIntoMarkdown(source: PrivacyPageLike, markdown: stri
   for (const key of CARRIED_PRIVACY_KEYS) {
     if (fm[key] !== undefined) carried[key] = fm[key];
   }
+  const rawMatch = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
+  let existingFm: Record<string, unknown> | null = {};
+  if (rawMatch) {
+    try {
+      const loaded = loadBoundedYaml(rawMatch[1]!);
+      existingFm = loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? (loaded as Record<string, unknown>) : {};
+    } catch { // silent-read-ok: malformed frontmatter fails closed to adding visibility: private
+      existingFm = null;
+    }
+  }
+  const addedCarried: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(carried)) {
+    if (!rawMatch || !new RegExp(`^${key}\\s*:`, 'm').test(rawMatch[1]!)) {
+      addedCarried[key] = val;
+    }
+  }
+  const effectiveFm = existingFm ? { ...existingFm, ...addedCarried } : null;
   const needVisibility = isPrivacyPrivatePage(source)
-    && (fm.visibility === 'private' || !isPrivacyPrivatePage({ type: source.type, frontmatter: carried }));
+    && (fm.visibility === 'private' || !effectiveFm || !isPrivacyPrivatePage({ type: source.type, frontmatter: effectiveFm }));
   const out = needVisibility ? withPrivateVisibility(markdown) : markdown;
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(out);
   if (!match) {
@@ -215,6 +234,20 @@ export async function migrateMovedConnectorPage(
 
     await movePageIdReferences(tx, srcId, dstId);
 
+    await runOptionalSavepoint(tx, ['page_label_guards', 'trust_proposals'], [], async (sp) => {
+      const srcGuard = await readLabelGuardTiers(sp, srcId);
+      const srcTiers = [srcGuard.owner_set, ...srcGuard.priors].filter(isTrustTier);
+      if (srcTiers.length === 0) return;
+      const dstGuard = await readLabelGuardTiers(sp, dstId);
+      const existingDst = [dstGuard.owner_set, ...dstGuard.priors].filter(isTrustTier);
+      const carriedTier = maxTrust(srcTiers[0]!, ...srcTiers.slice(1), ...existingDst);
+      await runMoveStatements(sp, [[
+        `INSERT INTO page_label_guards (page_id, tier) VALUES ($1, $2)
+         ON CONFLICT (page_id) DO UPDATE SET tier = EXCLUDED.tier, set_at = now()`,
+        [dstId, carriedTier],
+      ]]);
+    });
+
     await runMoveStatements(tx, [
       ...(ids?.clearStaleTargetTags
         ? [['DELETE FROM tags WHERE page_id = $1 AND NOT (tag = ANY($2::text[]))', [dstId, [...(ids.keepTargetTags ?? [])]]] as const]
@@ -284,16 +317,49 @@ export async function migrateMovedConnectorPage(
   await runOptionalSavepoint(tx, ['open_loops'], [], async (sp) => {
     await runMoveStatements(sp, [
       ['UPDATE open_loops SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, fromSlug, toSlug]],
-      ['UPDATE open_loops SET counterparty_slug = $3 WHERE source_id = $1 AND counterparty_slug = $2', [sourceId, fromSlug, toSlug]],
     ]);
   });
+  let movedCounterpartyBySource = false;
   await runOptionalSavepoint(tx, ['open_loops'], ['counterparty_source_id'], async (sp) => {
     await runMoveStatements(sp, [
-      ['UPDATE open_loops SET counterparty_slug = $3 WHERE counterparty_source_id = $1 AND counterparty_slug = $2', [sourceId, fromSlug, toSlug]],
+      ['UPDATE open_loops SET counterparty_slug = $3 WHERE COALESCE(counterparty_source_id, source_id) = $1 AND counterparty_slug = $2', [sourceId, fromSlug, toSlug]],
     ]);
+    movedCounterpartyBySource = true;
   });
+  if (!movedCounterpartyBySource) {
+    await runOptionalSavepoint(tx, ['open_loops'], [], async (sp) => {
+      await runMoveStatements(sp, [
+        ['UPDATE open_loops SET counterparty_slug = $3 WHERE source_id = $1 AND counterparty_slug = $2', [sourceId, fromSlug, toSlug]],
+      ]);
+    });
+  }
   await runOptionalSavepoint(tx, ['take_proposals'], [], async (sp) => {
     await runMoveStatements(sp, [
+      ids?.clearStaleTargetTags
+        ? [
+          `DELETE FROM take_proposals o
+            WHERE o.source_id = $1 AND o.page_slug = $3
+              AND EXISTS (
+                SELECT 1 FROM take_proposals s
+                 WHERE s.source_id = $1 AND s.page_slug = $2
+                   AND s.content_hash = o.content_hash
+                   AND s.prompt_version = o.prompt_version
+                   AND md5(s.claim_text) = md5(o.claim_text)
+              )`,
+          [sourceId, fromSlug, toSlug],
+        ]
+        : [
+          `DELETE FROM take_proposals s
+            WHERE s.source_id = $1 AND s.page_slug = $2
+              AND EXISTS (
+                SELECT 1 FROM take_proposals o
+                 WHERE o.source_id = $1 AND o.page_slug = $3
+                   AND o.content_hash = s.content_hash
+                   AND o.prompt_version = s.prompt_version
+                   AND md5(o.claim_text) = md5(s.claim_text)
+              )`,
+          [sourceId, fromSlug, toSlug],
+        ],
       ['UPDATE take_proposals SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2', [sourceId, fromSlug, toSlug]],
     ]);
   });
