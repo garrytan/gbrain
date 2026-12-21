@@ -32,6 +32,7 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { buildChecks } from '../src/commands/doctor.ts';
 import { executeRawJsonb } from '../src/core/sql-query.ts';
 import { upsertImageAssetFile } from '../src/core/engine-sql/image-files.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { __setEmbedTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { rustStandIn } from './helpers/rust-stand-in.ts';
@@ -1141,6 +1142,162 @@ for (const backend of testBackends()) {
         expect(await engine.getFile(ms, lowerPath)).toBeNull();
         expect((await engine.getFile(ms, movedPath))?.page_id).toBe(origImg.id);
         expect((await engine.getFile(ms, attPath))?.page_id).toBe(origImg.id);
+      }), 240_000);
+
+    test('renaming or re-importing a restricted image preserves visibility, readable_by, page_readers, and hides retained attachments/raw_data from unauthorized remote callers', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 8);
+        const privOld = `private/img-priv-old-${tag}.png`;
+        const privNew = `private/img-priv-new-${tag}.png`;
+        const readersOld = `restricted/img-readers-old-${tag}.png`;
+        const readersNew = `restricted/img-readers-new-${tag}.png`;
+        const closedOld = `closed/img-closed-old-${tag}.png`;
+        const closedNew = `closed/img-closed-new-${tag}.png`;
+        const reimportRel = `private/img-reimport-${tag}.png`;
+
+        const { sourceId, root } = await setupManagedSource({
+          [privOld]: pngWithTag(`priv-${tag}`),
+          [readersOld]: pngWithTag(`readers-${tag}`),
+          [closedOld]: pngWithTag(`closed-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).added).toBe(3);
+
+        // Label the three synced images with database-stored access controls:
+        // 1. visibility: private + access: restricted + readable_by: ['alice-example']
+        // 2. readable_by: ['alice-example'] alone (no visibility: private)
+        // 3. malformed readable_by: null (fail-closed nobody — key presence still restricts)
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
+          await executeRawJsonb(
+            tx,
+            'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+            [sourceId, privOld],
+            [{ visibility: 'private', access: 'restricted', readable_by: ['alice-example'], derived_from: ['finance/secret'] }],
+          );
+          await executeRawJsonb(
+            tx,
+            'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+            [sourceId, readersOld],
+            [{ readable_by: ['alice-example'] }],
+          );
+          await executeRawJsonb(
+            tx,
+            'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+            [sourceId, closedOld],
+            [{ readable_by: null }],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+
+        // Attach a user-uploaded file and raw_data to each restricted image before rename.
+        const uploadDir = join(home, `restricted-${tag}`);
+        mkdirSync(uploadDir, { recursive: true });
+        const privAtt = join(uploadDir, 'priv-secret.pdf');
+        const readersAtt = join(uploadDir, 'readers-secret.pdf');
+        const closedAtt = join(uploadDir, 'closed-secret.pdf');
+        writeFileSync(privAtt, Buffer.from(`priv-att-${tag}`));
+        writeFileSync(readersAtt, Buffer.from(`readers-att-${tag}`));
+        writeFileSync(closedAtt, Buffer.from(`closed-att-${tag}`));
+        await callOp('file_upload', sourceId, { path: privAtt, page_slug: privOld });
+        await callOp('file_upload', sourceId, { path: readersAtt, page_slug: readersOld });
+        await callOp('file_upload', sourceId, { path: closedAtt, page_slug: closedOld });
+        await callOp('put_raw_data', sourceId, { slug: privOld, source: 'notes', data: { secret: 'priv-raw' } });
+        await callOp('put_raw_data', sourceId, { slug: readersOld, source: 'notes', data: { secret: 'readers-raw' } });
+        await callOp('put_raw_data', sourceId, { slug: closedOld, source: 'notes', data: { secret: 'closed-raw' } });
+
+        // Align sync-import-provenance with the labelled pages' revisions so managed sync pairs each git mv as an in-place rename.
+        for (const slug of [privOld, readersOld, closedOld]) {
+          const snap = (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))!;
+          await engine.executeRaw(
+            "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+            [snap.page.id, snap.revision],
+          );
+        }
+
+        // Rename all three images in Git and sync.
+        git(root, 'mv', privOld, privNew);
+        git(root, 'mv', readersOld, readersNew);
+        git(root, 'mv', closedOld, closedNew);
+        commit(root, 'rename restricted images');
+        const renamed = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(renamed.status).toBe('synced');
+        expect(renamed.renamed).toBe(3);
+
+        // Verify stored frontmatter AND page_readers trigger survived the in-place move + applyImportTransaction.
+        const [privRow] = await engine.executeRaw<{ frontmatter: Record<string, unknown>; page_readers: string[] | null }>(
+          'SELECT frontmatter, page_readers FROM pages WHERE source_id = $1 AND slug = $2',
+          [sourceId, privNew],
+        );
+        expect(privRow?.frontmatter?.visibility).toBe('private');
+        expect(privRow?.frontmatter?.access).toBe('restricted');
+        expect(privRow?.frontmatter?.readable_by).toEqual(['alice-example']);
+        expect(privRow?.frontmatter?.derived_from).toEqual(['finance/secret']);
+        expect(privRow?.page_readers).toEqual(['member:alice-example']);
+
+        const [readersRow] = await engine.executeRaw<{ frontmatter: Record<string, unknown>; page_readers: string[] | null }>(
+          'SELECT frontmatter, page_readers FROM pages WHERE source_id = $1 AND slug = $2',
+          [sourceId, readersNew],
+        );
+        expect(readersRow?.frontmatter?.readable_by).toEqual(['alice-example']);
+        expect(readersRow?.page_readers).toEqual(['member:alice-example']);
+
+        const [closedRow] = await engine.executeRaw<{ has_key: boolean; page_readers: string[] | null }>(
+          "SELECT (frontmatter ? 'readable_by') AS has_key, page_readers FROM pages WHERE source_id = $1 AND slug = $2",
+          [sourceId, closedNew],
+        );
+        expect(closedRow?.has_key).toBe(true);
+        expect(closedRow?.page_readers).toEqual(['!nobody']);
+
+        // Unauthorized remote caller (no member identity) must NOT see retained raw_data or attachments on any moved image.
+        for (const [slug, attPath] of [
+          [privNew, `${privOld}/priv-secret.pdf`],
+          [readersNew, `${readersOld}/readers-secret.pdf`],
+          [closedNew, `${closedOld}/closed-secret.pdf`],
+        ] as const) {
+          expect(await callOp('get_raw_data', sourceId, { slug }, true)).toEqual([]);
+          expect(await callOp('file_list', sourceId, { slug }, true)).toEqual([]);
+          await expect(callOp('file_url', sourceId, { storage_path: attPath }, true)).rejects.toThrow(/File not found/);
+        }
+
+        // Wrong member identity (bob-example) is also blocked on readersNew; authorized reader (alice-example) can read it.
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+        const aliceAccess = { identity: ['member:alice-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', sourceId, { slug: readersNew }, true))).toEqual([]);
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: readersNew }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', sourceId, { storage_path: `${readersOld}/readers-secret.pdf` }, true))).rejects.toThrow(/File not found/);
+
+        const aliceRaw = await withCallerAccess(aliceAccess, () => callOp('get_raw_data', sourceId, { slug: readersNew }, true));
+        expect(aliceRaw).toHaveLength(1);
+        expect((aliceRaw[0] as Record<string, any>).data).toEqual({ secret: 'readers-raw' });
+        const aliceFiles = await withCallerAccess(aliceAccess, () => callOp('file_list', sourceId, { slug: readersNew }, true));
+        expect((aliceFiles as unknown as Array<{ filename: string }>).map(f => f.filename)).toContain('readers-secret.pdf');
+        const aliceUrl = await withCallerAccess(aliceAccess, () => callOp('file_url', sourceId, { storage_path: `${readersOld}/readers-secret.pdf` }, true));
+        expect(aliceUrl.storage_path).toBe(`${readersOld}/readers-secret.pdf`);
+
+        // Trusted local CLI caller still sees all retained data on privNew.
+        expect((await callOp('get_raw_data', sourceId, { slug: privNew }, false))).toHaveLength(1);
+        expect(((await callOp('file_list', sourceId, { slug: privNew }, false)) as unknown as Array<{ filename: string }>).map(f => f.filename)).toContain('priv-secret.pdf');
+
+        // Direct same-slug importImageFile re-import with updated bytes also preserves DB-stored access labels.
+        const classic = await setupClassicSource();
+        const reimportFile = join(classic.root, reimportRel);
+        writeRepoFile(classic.root, reimportRel, pngWithTag(`reimport-v1-${tag}`));
+        expect((await importImageFile(engine, reimportFile, reimportRel, { sourceId: classic.sourceId, noEmbed: true })).status).toBe('imported');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [classic.sourceId, reimportRel],
+          [{ visibility: 'private', confidentiality: 'secret', readable_by: ['alice-example'], pinned_question: true }],
+        );
+        writeRepoFile(classic.root, reimportRel, pngWithTag(`reimport-v2-${tag}`));
+        expect((await importImageFile(engine, reimportFile, reimportRel, { sourceId: classic.sourceId, noEmbed: true })).status).toBe('imported');
+        const [reRow] = await engine.executeRaw<{ frontmatter: Record<string, unknown>; page_readers: string[] | null }>(
+          'SELECT frontmatter, page_readers FROM pages WHERE source_id = $1 AND slug = $2',
+          [classic.sourceId, reimportRel],
+        );
+        expect(reRow?.frontmatter?.visibility).toBe('private');
+        expect(reRow?.frontmatter?.confidentiality).toBe('secret');
+        expect(reRow?.frontmatter?.readable_by).toEqual(['alice-example']);
+        expect(reRow?.frontmatter?.pinned_question).toBe(true);
+        expect(reRow?.page_readers).toEqual(['member:alice-example']);
       }), 240_000);
   });
 }

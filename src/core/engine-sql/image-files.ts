@@ -32,6 +32,38 @@ export function normalizeImageStoragePath(relativePath: string): string {
   return relativePath.replace(/[\\/]/g, '/');
 }
 
+const IMAGE_PRESERVED_ACCESS_KEYS = [
+  'visibility',
+  'access',
+  'confidentiality',
+  'readable_by',
+  'pinned_question',
+  'derived_from',
+] as const;
+
+/**
+ * Image binaries carry no YAML frontmatter, so any access or privacy labels on a
+ * stored image page (`visibility`, privacy aliases, `readable_by`,
+ * `pinned_question`, `derived_from`) live only in the database. Preserve every
+ * present key (including explicit `null`, which still satisfies SQL `?` checks
+ * such as `frontmatter ? 'readable_by'`) across renames and re-imports so
+ * retained attachments and `raw_data` never widen access.
+ */
+export function preserveImageAccessLabels(
+  frontmatter: Record<string, unknown>,
+  stored: unknown,
+): Record<string, unknown> {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return frontmatter;
+  const source = stored as Record<string, unknown>;
+  let merged: Record<string, unknown> | null = null;
+  for (const key of IMAGE_PRESERVED_ACCESS_KEYS) {
+    if (!Object.hasOwn(source, key) || source[key] === undefined) continue;
+    merged ??= { ...frontmatter };
+    merged[key] = structuredClone(source[key]);
+  }
+  return merged ?? frontmatter;
+}
+
 /**
  * True when a `files.metadata` record belongs strictly to a repository-backed
  * file (git `upload-raw` or synced image asset) whose bytes never lived in the
