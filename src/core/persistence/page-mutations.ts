@@ -643,6 +643,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(rawCaptureContent, slug);
     intent.content = mergeCaptureFrontmatter(rawCaptureContent, { type, capturedVia: ctx.remote === false ? 'capture-cli' : 'capture-mcp',
       ...Object.fromEntries(['who','what','where','kind','depth'].filter(key => typeof p[key] === 'string').map(key => [key, p[key]])) });
+    delete intent.kind;
     intent.capture_hash = computeContentHash(normalizeForHash(rawCaptureContent));
     // Only a file whose own path names this slug can be the page's origin; sync keys origins by path.
     if (typeof intent.capture_path === 'string' && captureSlug !== slug) {

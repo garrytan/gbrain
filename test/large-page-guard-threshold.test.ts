@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
-import { OperationError } from '../src/core/ops/contract.ts';
+import { OperationError, type AuthInfo } from '../src/core/ops/contract.ts';
 import { DEFAULT_INLINE_BODY_BYTES, INLINE_BODY_BYTES_KEY } from '../src/core/ops/get-page-body.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -21,6 +21,13 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { renderTakesFence } from '../src/core/takes-fence.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { assertLargePageSnapshotAdmission } from '../src/core/persistence/large-page-guard.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 const getPage = operations.find(op => op.name === 'get_page')!;
@@ -620,4 +627,224 @@ describe('large-page guard safety floor for default, > 256 KB, and invalid/unset
     const shrinkDetail = JSON.parse(shrinkErr.detail ?? '{}') as { stored_bytes: number };
     expect(shrinkDetail.stored_bytes).toBe(forceDetail.stored_bytes);
   });
+
+  test('narrowed owner callers (stdio, room, on_behalf_of) round-trip hidden fences and slug-fenced HTTP owners keep takes parity', async () => {
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    const ownerId = 'alice-owner-' + randomUUID().slice(0, 6);
+    await addMember(engine, ownerId, { name: 'Alice Owner' });
+    await setOwner(engine, ownerId);
+    __resetPrivateVisibilityCacheForTests();
+
+    const ownerClient = await provider.registerClientManual('owner-client-' + randomUUID().slice(0, 6), ['client_credentials'], 'read write', [], 'default');
+    await bindCredential(engine, { kind: 'client', id: ownerClient.clientId }, { member: ownerId });
+    await engine.executeRaw("UPDATE oauth_clients SET may_act_for = $1::text[] WHERE client_id = $2", [['member:' + ownerId], ownerClient.clientId]);
+    const ownerToken = (await provider.exchangeClientCredentials(ownerClient.clientId, ownerClient.clientSecret ?? '')).access_token;
+    const ownerAuth = await provider.verifyAccessToken(ownerToken) as unknown as AuthInfo;
+
+    const fencedClient = await provider.registerClientManual('owner-fenced-' + randomUUID().slice(0, 6), ['client_credentials'], 'read write', [], 'default');
+    await engine.executeRaw("UPDATE oauth_clients SET bound_slug_prefixes = $1::text[] WHERE client_id = $2", [['companies/'], fencedClient.clientId]);
+    await bindCredential(engine, { kind: 'client', id: fencedClient.clientId }, { member: ownerId });
+    const fencedToken = (await provider.exchangeClientCredentials(fencedClient.clientId, fencedClient.clientSecret ?? '')).access_token;
+    const fencedAuth = await provider.verifyAccessToken(fencedToken) as unknown as AuthInfo;
+
+    const takesBlock = renderTakesFence(Array.from({ length: 45 }, (_, i) => ({
+      rowNum: i + 1,
+      holder: 'people/alice-example',
+      kind: 'opinion',
+      weight: 0.8,
+      sinceDate: '2026-06-15',
+      claim: 'Owner take ' + (i + 1) + ' containing detailed analysis of acme-example quarterly metrics and projections.',
+      active: true,
+    })));
+    const factsBlock = renderFactsTable([
+      { rowNum: 1, claim: 'Public status active', kind: 'fact', confidence: 0.95, visibility: 'world', notability: 'high', validFrom: '2026-06-01', source: 'manual', active: true },
+      ...Array.from({ length: 40 }, (_, i) => ({
+        rowNum: i + 2,
+        claim: 'Owner private note ' + (i + 1) + ' with sensitive detail hidden in narrowed owner contexts.',
+        kind: 'fact' as const,
+        confidence: 0.9,
+        visibility: 'private' as const,
+        notability: 'high' as const,
+        validFrom: '2026-06-01',
+        source: 'manual',
+        active: true,
+      })),
+    ]);
+    const slug = 'companies/owner-narrowed-example';
+    const fullPage = serializeMarkdown({}, '# Acme Narrowed\n\nShort visible intro.\n\n' + factsBlock + '\n\n' + takesBlock, '', { type: 'company', title: 'Acme Narrowed', tags: [] });
+    await seedPage(slug, fullPage);
+
+    // (a) stdio owner (--stdio-member): get_page strips private facts & takes; round-trip put_page & capture succeed.
+    const stdioRead = await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, { remote: true, transport: 'stdio', stdioMember: ownerId, sourceId: 'default' });
+    expect(stdioRead.isError).not.toBe(true);
+    const stdioObj = JSON.parse(stdioRead.content[0]!.text) as { content: string; revision: string };
+    expect(stdioObj.content).not.toContain('Owner take 1');
+    expect(stdioObj.content).not.toContain('Owner private note 1');
+
+    const stdioPut = await dispatchToolCall(engine, 'put_page', {
+      slug, content: stdioObj.content.replace('Short visible intro.', 'Stdio edited intro.'), expected_revision: stdioObj.revision, request_id: randomUUID(),
+    }, { remote: true, transport: 'stdio', stdioMember: ownerId, sourceId: 'default' });
+    expect(stdioPut.isError).not.toBe(true);
+
+    const stdioRead2 = await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, { remote: true, transport: 'stdio', stdioMember: ownerId, sourceId: 'default' });
+    const stdioObj2 = JSON.parse(stdioRead2.content[0]!.text) as { content: string; revision: string };
+    const stdioCap = await dispatchToolCall(engine, 'capture', {
+      slug, content: stdioObj2.content.replace('Stdio edited intro.', 'Stdio captured intro.'), expected_revision: stdioObj2.revision, request_id: randomUUID(),
+    }, { remote: true, transport: 'stdio', stdioMember: ownerId, sourceId: 'default' });
+    expect(stdioCap.isError).not.toBe(true);
+
+    // (b) HTTP owner inside a declared room: get_page strips private facts & takes; round-trip put_page succeeds without leaking stored_bytes.
+    const roomRead = await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, {
+      remote: true, transport: 'http', auth: ownerAuth, sourceId: 'default', room: { header: 'member:' + ownerId },
+    });
+    expect(roomRead.isError).not.toBe(true);
+    const roomObj = JSON.parse(roomRead.content[0]!.text) as { content: string; revision: string };
+    expect(roomObj.content).not.toContain('Owner take 1');
+    const roomPut = await dispatchToolCall(engine, 'put_page', {
+      slug, content: roomObj.content.replace('Stdio captured intro.', 'Room edited intro.'), expected_revision: roomObj.revision, request_id: randomUUID(),
+    }, { remote: true, transport: 'http', auth: ownerAuth, sourceId: 'default', room: { header: 'member:' + ownerId } });
+    expect(roomPut.isError).not.toBe(true);
+
+    // (c) HTTP owner with single-member on_behalf_of: member:<owner>: get_page strips private/takes; round-trip put_page succeeds.
+    const oboRead = await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, {
+      remote: true, transport: 'http', auth: ownerAuth, sourceId: 'default', onBehalfOf: { header: 'member:' + ownerId },
+    });
+    expect(oboRead.isError).not.toBe(true);
+    const oboObj = JSON.parse(oboRead.content[0]!.text) as { content: string; revision: string };
+    expect(oboObj.content).not.toContain('Owner take 1');
+    const oboPut = await dispatchToolCall(engine, 'put_page', {
+      slug, content: oboObj.content.replace('Room edited intro.', 'OBO edited intro.'), expected_revision: oboObj.revision, request_id: randomUUID(),
+    }, { remote: true, transport: 'http', auth: ownerAuth, sourceId: 'default', onBehalfOf: { header: 'member:' + ownerId } });
+    expect(oboPut.isError).not.toBe(true);
+
+    // Hidden fences survived all 4 narrowed-owner round-trips intact.
+    const afterAll = (await engine.getPage(slug))!;
+    expect(afterAll.compiled_truth).toContain('Owner take 45');
+    expect(afterAll.compiled_truth).toContain('Owner private note 40');
+
+    // (d) Slug-fenced HTTP owner (boundSlugPrefixes) sees takes in get_page (ownerWidened=true), so a frontmatter-padded truncated write MUST refuse page_shrink_refused at preparation.
+    const fencedSlug = 'companies/owner-fenced-takes-example';
+    const takesOnlyPage = serializeMarkdown({}, '# Fenced Takes\n\nIntro prose.\n\n' + takesBlock, '', { type: 'company', title: 'Fenced Takes', tags: [] });
+    const seededFenced = await seedPage(fencedSlug, takesOnlyPage);
+    const fencedRead = await dispatchToolCall(engine, 'get_page', { slug: fencedSlug, body: 'full', include_content: true }, {
+      remote: true, transport: 'http', auth: fencedAuth, sourceId: 'default',
+    });
+    expect(fencedRead.isError).not.toBe(true);
+    expect(fencedRead.content[0]!.text).toContain('Owner take 1');
+    const paddedTruncated = '---\ntype: company\ntitle: Fenced Takes\npad: "' + 'x'.repeat(5_500) + '"\n---\n\n# Fenced Takes\n\nTruncated.\n';
+    const fencedShrink = await dispatchToolCall(engine, 'put_page', {
+      slug: fencedSlug, content: paddedTruncated, expected_revision: seededFenced.revision, request_id: randomUUID(),
+    }, { remote: true, transport: 'http', auth: fencedAuth, sourceId: 'default' });
+    expect(fencedShrink.isError).toBe(true);
+    expect(fencedShrink.content[0]!.text).toContain('page_shrink_refused');
+  });
+
+  test('commit_page_upload after access revocation fails closed with page_not_found without leaking stored_bytes or revision_changed', async () => {
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    const memberId = 'bob-revoked-' + randomUUID().slice(0, 6);
+    await addMember(engine, memberId, { name: 'Bob Revoked' });
+    __resetPrivateVisibilityCacheForTests();
+
+    const bobClient = await provider.registerClientManual('bob-upload-' + randomUUID().slice(0, 6), ['client_credentials'], 'read write', [], 'default');
+    await engine.executeRaw("UPDATE oauth_clients SET surface = 'full' WHERE client_id = $1", [bobClient.clientId]);
+    await bindCredential(engine, { kind: 'client', id: bobClient.clientId }, { member: memberId });
+    const bobToken = (await provider.exchangeClientCredentials(bobClient.clientId, bobClient.clientSecret ?? '')).access_token;
+    const bobAuth = await provider.verifyAccessToken(bobToken) as unknown as AuthInfo;
+
+    const slug = 'notes/revoked-upload-example';
+    const seeded = await seedPage(slug, makeMarkdownPage('Revoked upload page', 10_000, 'v1'));
+    const tinyBody = '---\ntype: note\ntitle: Tiny\n---\n\nTiny.\n';
+    const tinyBuf = Buffer.from(tinyBody, 'utf8');
+    const tinySha = createHash('sha256').update(tinyBuf).digest('hex');
+
+    const began = await dispatchToolCall(engine, 'begin_page_upload', {
+      slug, mode: 'replace', expected_revision: seeded.revision, total_bytes: tinyBuf.byteLength, sha256: tinySha, request_id: randomUUID(),
+    }, { remote: true, transport: 'http', auth: bobAuth, sourceId: 'default', surface: 'full' });
+    expect(began.isError).not.toBe(true);
+    const uploadId = (JSON.parse(began.content[0]!.text) as { upload_id: string }).upload_id;
+    const partRes = await dispatchToolCall(engine, 'upload_page_part', {
+      upload_id: uploadId, part: 0, text: tinyBody, part_sha256: tinySha,
+    }, { remote: true, transport: 'http', auth: bobAuth, sourceId: 'default', surface: 'full' });
+    expect(partRes.isError).not.toBe(true);
+
+    // Revoke Bob's access to unlabelled pages without changing the page's revision.
+    await engine.executeRaw('UPDATE access_members SET labelled_only = true WHERE id = $1', [memberId]);
+    __resetPrivateVisibilityCacheForTests();
+
+    const commitRes = await dispatchToolCall(engine, 'commit_page_upload', {
+      upload_id: uploadId,
+    }, { remote: true, transport: 'http', auth: bobAuth, sourceId: 'default', surface: 'full' });
+    expect(commitRes.isError).toBe(true);
+    expect(commitRes.content[0]!.text).toContain('page_not_found');
+    expect(commitRes.content[0]!.text).not.toContain('page_shrink_refused');
+    expect(commitRes.content[0]!.text).not.toContain('stored_bytes');
+    expect(commitRes.content[0]!.text).not.toContain('revision_changed');
+  });
+
+  test('segmented storage enforces lowered threshold, preserves hidden-fence round-trips, and converts concurrent generation drift to revision_conflict', async () => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    await engine.setConfig(INLINE_BODY_BYTES_KEY, String(LOWER_THRESHOLD));
+    try {
+      const seedAny = async (slug: string, content: string): Promise<{ revision: string }> => {
+        await putPage.handler(localCtx({ writeWaitMs: 30_000 }), { slug, content, force: true, request_id: randomUUID() });
+        const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        return { revision: snap.revision };
+      };
+      // 1. Segmented page with ~1.06 MiB visible prose: admission and preparation refuse force/shrink at lowered threshold.
+      const largeSegSlug = 'notes/segmented-visible-large-example';
+      const largeSegBody = makeMarkdownPage('Segmented Large', 1_100_000, 'seg-v1');
+      const seededSeg = await seedAny(largeSegSlug, largeSegBody);
+      const rawRow = await engine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE slug = $1', [largeSegSlug]);
+      expect(rawRow[0]?.body_storage).toBe('segmented');
+
+      const forceErr = await expectRefusal(
+        putPage.handler(remoteCtx(), { slug: largeSegSlug, content: 'tiny', force: true, request_id: randomUUID() }),
+      );
+      expect(forceErr.code).toBe('revision_required');
+      expect(JSON.parse(forceErr.detail ?? '{}')).toMatchObject({ inline_body_bytes: LOWER_THRESHOLD });
+
+      const shrinkErr = await expectRefusal(
+        putPage.handler(remoteCtx(), { slug: largeSegSlug, content: '---\ntype: note\ntitle: Tiny\n---\n\nTiny.\n', expected_revision: seededSeg.revision, request_id: randomUUID() }),
+      );
+      expect(shrinkErr.code).toBe('page_shrink_refused');
+      expect(JSON.parse(shrinkErr.detail ?? '{}')).toMatchObject({ inline_body_bytes: LOWER_THRESHOLD });
+
+      // 2. Concurrent generation drift (stale snapshot after demotion + manifest sweep) -> structured revision_conflict, never page_body_rows_unreadable or unstructured Error.
+      const staleSnap = await engine.readPageSnapshot(largeSegSlug, { sourceId: 'default' });
+      expect(staleSnap?.page.body_storage).toBe('segmented');
+      await seedAny(largeSegSlug, makeMarkdownPage('Demoted Inline', 2_000, 'demoted'));
+      await engine.executeRaw('DELETE FROM page_body_manifest WHERE page_id = $1', [staleSnap!.page.id]);
+      const driftErr = await expectRefusal(
+        assertLargePageSnapshotAdmission(remoteCtx(), largeSegSlug, 'default', { content: 'tiny', expected_revision: staleSnap!.revision }, staleSnap, 'put_page'),
+      );
+      expect(driftErr.code).toBe('revision_conflict');
+
+      // 3. Segmented page with tiny visible prose + >1 MiB hidden takes: non-owner remote round-trip succeeds without page_shrink_refused.
+      const hiddenSegSlug = 'companies/segmented-hidden-takes-example';
+      const padClaim = 'Segmented private commentary for acme-example roadmap milestones. '.repeat(14);
+      const segTakes = renderTakesFence(Array.from({ length: 1_200 }, (_, i) => ({
+        rowNum: i + 1,
+        holder: 'people/alice-example',
+        kind: 'opinion',
+        weight: 0.8,
+        sinceDate: '2026-06-15',
+        claim: 'Row ' + (i + 1) + ' ' + padClaim,
+        active: true,
+      })));
+      const hiddenSegPage = serializeMarkdown({}, '# Segmented Hidden\n\nTiny visible summary.\n\n' + segTakes, '', { type: 'company', title: 'Segmented Hidden', tags: [] });
+      const seededHiddenSeg = await seedAny(hiddenSegSlug, hiddenSegPage);
+      const hiddenStorage = await engine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE slug = $1', [hiddenSegSlug]);
+      expect(hiddenStorage[0]?.body_storage).toBe('segmented');
+
+      const editedVisible = '---\ntype: company\ntitle: Segmented Hidden\n---\n\n# Segmented Hidden\n\nUpdated visible summary.\n';
+      const segPutOk = await putPage.handler(remoteCtx(), {
+        slug: hiddenSegSlug, content: editedVisible, expected_revision: seededHiddenSeg.revision, request_id: randomUUID(),
+      }) as Record<string, any>;
+      expect(segPutOk.status).toBe('created_or_updated');
+    } finally {
+      await engine.setConfig('pages.segmented_storage', 'off');
+    }
+  }, 120_000);
 });

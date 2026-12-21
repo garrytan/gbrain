@@ -12,7 +12,7 @@ import { DEFAULT_INLINE_BODY_BYTES, inlineBodyBytes } from '../ops/get-page-body
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { readHolders } from '../ops/context.ts';
 import { fenceBody, isSegmentedPage, pageBodyBytes } from '../page-body/page-shape.ts';
-import { openSegmentedBody } from '../page-body/read-range.ts';
+import { confirmBodyPin, openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller, loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -20,7 +20,7 @@ import { ownerFenceView, storedFactsShown, worldOnlyFacts } from '../search/priv
 import { storedWriterReadsHeld } from './page-visibility.ts';
 import { readLargePageRefusalDetail } from './publication-failure.ts';
 import type { GBrainConfig } from '../config.ts';
-import type { PageSnapshot } from '../page-state/types.ts';
+import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, type PageSnapshot } from '../page-state/types.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from './model.ts';
 
@@ -113,6 +113,32 @@ export function storedLargePageRefusal(row: Pick<WriteRequest, 'error_code' | 'e
  * the caller's remote read projection so hidden takes/private facts/held rows
  * never leak raw stored bytes or block round-trip edits.
  */
+function segmentedDriftConflict(): OperationError {
+  return new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
+}
+
+async function segmentedProjectionBytes(engine: BrainEngine, snapshot: PageSnapshot, hideHeld: boolean): Promise<number> {
+  try {
+    const body = await openSegmentedBody(engine, {
+      pageId: snapshot.page.id,
+      pin: { revision: snapshot.revision, generation: snapshot.bodyGeneration },
+      hideHeld,
+    });
+    const total = (await segmentedReadDocument(engine, body)).total;
+    await confirmBodyPin(engine, body);
+    return total;
+  } catch (error) {
+    if (error instanceof OperationError && (error.canonical ?? error.code) === 'revision_changed') throw segmentedDriftConflict();
+    if (error instanceof OperationError && error.code === 'page_body_rows_unreadable' && snapshot.bodyGeneration !== undefined) {
+      const live = await engine.readPageSnapshot(snapshot.page.slug, { sourceId: snapshot.page.source_id, includeDeleted: true });
+      if (live && live.page.id === snapshot.page.id && live.bodyGeneration === snapshot.bodyGeneration) throw error;
+      throw segmentedDriftConflict();
+    }
+    if (error instanceof Error && /^Page \d+ is not a segmented page\.$/.test(error.message)) throw segmentedDriftConflict();
+    throw error;
+  }
+}
+
 export async function assertLargePageSnapshotAdmission(
   ctx: OperationContext,
   slug: string,
@@ -127,22 +153,22 @@ export async function assertLargePageSnapshotAdmission(
   const threshold = await effectiveLargePageThreshold(ctx.engine, ctx.config);
   const holders = readHolders(ctx);
   const owner = ownerFenceView(holders);
+  const segmented = isSegmentedPage(snapshot.page);
+  const segmentedFull = segmented && storedFactsShown(holders, true);
   let stored: number;
-  if (isSegmentedPage(snapshot.page)) {
-    if (storedFactsShown(holders, true)) {
-      stored = pageBodyBytes(snapshot.page);
-    } else {
-      const body = await openSegmentedBody(ctx.engine, { pageId: snapshot.page.id, generation: snapshot.bodyGeneration, hideHeld: worldOnlyFacts(ctx.remote) });
-      stored = (await segmentedReadDocument(ctx.engine, body)).total;
-    }
+  if (segmented) {
+    stored = segmentedFull
+      ? pageBodyBytes(snapshot.page)
+      : await segmentedProjectionBytes(ctx.engine, snapshot, worldOnlyFacts(ctx.remote));
   } else {
     const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug, ...fenceBody(snapshot.page) });
     const sanitize = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner });
     stored = pageBodyBytes(snapshot.page, { transform: sanitize });
   }
   if (stored <= threshold) return;
+  const nextOwner = segmented ? (segmentedFull ? owner : undefined) : owner;
   const next = typeof intent.content === 'string'
-    ? Buffer.byteLength(sanitizeRemoteBody(intent.content, { includeWithdrawn: true, keepMaterializedMarkers: true, owner }), 'utf8')
+    ? Buffer.byteLength(sanitizeRemoteBody(intent.content, { includeWithdrawn: true, keepMaterializedMarkers: true, owner: nextOwner }), 'utf8')
     : Number(ref!.bytes);
   assertNotForcedLargeReplace(slug, sourceId, intent, stored, threshold, operation);
   if (intent.allow_shrink !== true) assertNotShrunk(slug, sourceId, stored, next, threshold, operation);
@@ -160,15 +186,15 @@ export async function assertLargePageReplacement(
   const operation: LargePageGuardOp = row.operation === 'capture' ? 'capture' : 'put_page';
   const threshold = await effectiveLargePageThreshold(engine, config);
   const readsHeld = intent.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority);
-  const owner = readsHeld ? { keepTakes: row.authority.ownerTakesKept === true } : undefined;
+  const widened = readsHeld && row.authority.ownerWidened === true;
+  const owner = widened ? { keepTakes: row.authority.ownerTakesKept === true } : undefined;
+  const segmented = isSegmentedPage(snapshot.page);
+  const segmentedFull = segmented && widened && row.authority.ownerTakesKept === true;
   let stored: number;
-  if (isSegmentedPage(snapshot.page)) {
-    if (readsHeld && row.authority.ownerTakesKept === true) {
-      stored = pageBodyBytes(snapshot.page);
-    } else {
-      const body = await openSegmentedBody(engine, { pageId: snapshot.page.id, generation: snapshot.bodyGeneration, hideHeld: !readsHeld });
-      stored = (await segmentedReadDocument(engine, body)).total;
-    }
+  if (segmented) {
+    stored = segmentedFull
+      ? pageBodyBytes(snapshot.page)
+      : await segmentedProjectionBytes(engine, snapshot, !readsHeld);
   } else {
     const omitRows = readsHeld ? undefined
       : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
@@ -178,6 +204,7 @@ export async function assertLargePageReplacement(
   if (stored <= threshold) return;
   assertNotForcedLargeReplace(row.slug, row.source_id, intent, stored, threshold, operation);
   if (intent.allow_shrink === true) return;
-  const next = pageBodyBytes(incoming, { transform: text => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, owner }) });
+  const nextOwner = segmented ? (segmentedFull ? owner : undefined) : owner;
+  const next = pageBodyBytes(incoming, { transform: text => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, owner: nextOwner }) });
   assertNotShrunk(row.slug, row.source_id, stored, next, threshold, operation);
 }
