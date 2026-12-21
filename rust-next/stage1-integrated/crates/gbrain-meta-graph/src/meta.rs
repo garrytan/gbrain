@@ -712,29 +712,31 @@ impl DemandMetaStore {
                 ..
             } => {
                 let mut ov = self.overlay.write().unwrap();
-                let mut updated_slots = Vec::new();
-                for (&slot, p) in ov.pages_by_slot.iter_mut() {
-                    if p.meta.acl_ref == *acl_ref {
-                        if *is_public_world {
-                            p.meta.flags |= FLAG_PUBLIC_WORLD;
-                        } else {
-                            p.meta.flags &= !FLAG_PUBLIC_WORLD;
+                if !(*acl_ref == 0 && *is_public_world) {
+                    let mut updated_slots = Vec::new();
+                    for (&slot, p) in ov.pages_by_slot.iter_mut() {
+                        if p.meta.acl_ref == *acl_ref {
+                            if *is_public_world {
+                                p.meta.flags |= FLAG_PUBLIC_WORLD;
+                            } else {
+                                p.meta.flags &= !FLAG_PUBLIC_WORLD;
+                            }
+                            updated_slots.push(slot);
                         }
-                        updated_slots.push(slot);
                     }
-                }
-                for slot in updated_slots {
-                    let wseq = ov.next_write_seq;
-                    ov.next_write_seq += 1;
-                    if let Some(p) = ov.pages_by_slot.get_mut(&slot) {
-                        p.write_seq = wseq;
+                    for slot in updated_slots {
+                        let wseq = ov.next_write_seq;
+                        ov.next_write_seq += 1;
+                        if let Some(p) = ov.pages_by_slot.get_mut(&slot) {
+                            p.write_seq = wseq;
+                        }
+                        ov.policy_disk_updates
+                            .insert(slot, (*acl_ref, *is_public_world));
                     }
-                    ov.policy_disk_updates
-                        .insert(slot, (*acl_ref, *is_public_world));
-                }
-                for (cur_acl, cur_pub) in ov.policy_disk_updates.values_mut() {
-                    if *cur_acl == *acl_ref {
-                        *cur_pub = *is_public_world;
+                    for (cur_acl, cur_pub) in ov.policy_disk_updates.values_mut() {
+                        if *cur_acl == *acl_ref {
+                            *cur_pub = *is_public_world;
+                        }
                     }
                 }
                 for &slot in affected_slots {
@@ -878,7 +880,7 @@ impl DemandMetaStore {
         let mask = cap - 1;
         let mut idx = target_h & mask;
         let mut slot_buf = [0_u8; 16];
-        for _ in 0..64 {
+        for _ in 0..cap {
             hf.read_exact_at(&mut slot_buf, idx * 16)?;
             let h = u64::from_le_bytes(slot_buf[0..8].try_into().unwrap());
             if h == 0 {
@@ -889,7 +891,7 @@ impl DemandMetaStore {
                 let slug_off = u32::from_le_bytes(slot_buf[12..16].try_into().unwrap());
                 if self.read_disk_slug(slug_off)? == slug
                     && let Some(fm) = self.read_fixed_meta(dense_slot)?
-                    && (fm.flags & FLAG_PURGED) == 0
+                    && fm.is_live()
                 {
                     let src_matches = match expected_src_id {
                         Some(sid) => fm.source_id == sid,
@@ -960,7 +962,7 @@ impl DemandMetaStore {
         let mask = cap - 1;
         let mut idx = target_h & mask;
         let mut slot_buf = [0_u8; 16];
-        for _ in 0..64 {
+        for _ in 0..cap {
             hf.read_exact_at(&mut slot_buf, idx * 16)?;
             let h = u64::from_le_bytes(slot_buf[0..8].try_into().unwrap());
             if h == 0 {
@@ -969,7 +971,10 @@ impl DemandMetaStore {
             if h == target_h {
                 let dense_slot = u32::from_le_bytes(slot_buf[8..12].try_into().unwrap());
                 let slug_off = u32::from_le_bytes(slot_buf[12..16].try_into().unwrap());
-                if self.read_disk_slug(slug_off)? == slug {
+                if self.read_disk_slug(slug_off)? == slug
+                    && let Some(fm) = self.read_fixed_meta(dense_slot)?
+                    && fm.is_live()
+                {
                     return Ok(Some(dense_slot));
                 }
             }
@@ -1024,6 +1029,17 @@ impl DemandMetaStore {
         let (title, body) = if fm.body_len > 0 {
             let guard = self.bodies_file.read().unwrap();
             if let Some(bf) = guard.as_ref() {
+                let blen = bf.metadata()?.len();
+                let bend = fm
+                    .body_offset
+                    .checked_add(u64::from(fm.body_len))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "body_offset overflow"))?;
+                if bend > blen || fm.body_len as usize > 128 * 1024 * 1024 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("corrupt body span ({}+{}) exceeds bodies_file len {blen}", fm.body_offset, fm.body_len),
+                    ));
+                }
                 let mut raw = vec![0_u8; fm.body_len as usize];
                 bf.read_exact_at(&mut raw, fm.body_offset)?;
                 let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
@@ -1717,7 +1733,7 @@ impl DemandMetaStore {
                 String::new()
             };
 
-            if !slug.is_empty() {
+            if !slug.is_empty() && fm.is_live() {
                 let h = fnv1a_64(slug.as_bytes());
                 let mut idx = (h as usize) & mask;
                 loop {
@@ -1734,6 +1750,17 @@ impl DemandMetaStore {
             }
 
             let (title, body) = if fm.body_len > 0 && let Some(ref bf) = bodies_file {
+                let blen = bf.metadata()?.len();
+                let bend = fm
+                    .body_offset
+                    .checked_add(u64::from(fm.body_len))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "rebuild body_offset overflow"))?;
+                if bend > blen || fm.body_len as usize > 128 * 1024 * 1024 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("corrupt body span during rebuild for slot {slot}"),
+                    ));
+                }
                 let mut raw = vec![0_u8; fm.body_len as usize];
                 if bf.read_exact_at(&mut raw, fm.body_offset).is_ok() {
                     let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {

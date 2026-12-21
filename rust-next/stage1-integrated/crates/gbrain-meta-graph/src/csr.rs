@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
-use crate::meta::{sync_dir_path, write_atomic_file, write_atomic_file_synced};
+use crate::meta::{sync_dir_path, write_atomic_file_synced};
 use gbrain_contract::{ConsistentSnapshot, EdgeDeltaOp, LinkKind, PackedEdgeDelta};
 use gbrain_wal::codec::decode_link_kind;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io;
@@ -12,8 +13,92 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 const CSR_MAGIC: &[u8; 8] = b"GBCSR001";
+const CSR_GEN_FILE: &str = "csr_gen.json";
 pub const MAX_SUPERSESSION_HOPS: usize = 8;
 pub const MAX_VISITED_NODES: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CsrGenPointer {
+    generation: u64,
+    csr_meta: String,
+    fwd_off: String,
+    fwd_edges: String,
+    rev_off: String,
+    rev_edges: String,
+}
+
+fn validate_csr_filename(name: &str) -> io::Result<()> {
+    let mut comps = Path::new(name).components();
+    let single_normal = matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !single_normal
+        || name.is_empty()
+        || name.contains('\0')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid filename in {CSR_GEN_FILE}: {name:?}"),
+        ));
+    }
+    Ok(())
+}
+
+fn load_csr_gen_pointer(root: &Path) -> io::Result<Option<CsrGenPointer>> {
+    let p = root.join(CSR_GEN_FILE);
+    if !p.try_exists()? {
+        return Ok(None);
+    }
+    let sym = std::fs::symlink_metadata(&p)?;
+    if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing symlink or non-regular {CSR_GEN_FILE}"),
+        ));
+    }
+    let ptr: CsrGenPointer = serde_json::from_slice(&std::fs::read(&p)?).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt {CSR_GEN_FILE}: {e}"),
+        )
+    })?;
+    for name in [
+        &ptr.csr_meta,
+        &ptr.fwd_off,
+        &ptr.fwd_edges,
+        &ptr.rev_off,
+        &ptr.rev_edges,
+    ] {
+        validate_csr_filename(name)?;
+    }
+    Ok(Some(ptr))
+}
+
+fn active_csr_paths(root: &Path) -> io::Result<(Option<CsrGenPointer>, PathBuf, PathBuf, PathBuf, PathBuf, PathBuf)> {
+    if let Some(ptr) = load_csr_gen_pointer(root)? {
+        Ok((
+            Some(ptr.clone()),
+            root.join(&ptr.csr_meta),
+            root.join(&ptr.fwd_off),
+            root.join(&ptr.fwd_edges),
+            root.join(&ptr.rev_off),
+            root.join(&ptr.rev_edges),
+        ))
+    } else {
+        Ok((
+            None,
+            root.join("csr_meta.bin"),
+            root.join("csr_fwd_off.bin"),
+            root.join("csr_fwd_edges.bin"),
+            root.join("csr_rev_off.bin"),
+            root.join("csr_rev_edges.bin"),
+        ))
+    }
+}
 
 /// 5-byte packed CSR edge (`neighbor: u32` LE + `kind: u8` where `LinkKind::Supersedes = 4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,8 +158,19 @@ pub struct PackedCsrGraph {
 impl PackedCsrGraph {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
-        let meta_path = root.join("csr_meta.bin");
-        let disk = if meta_path.exists() {
+        let (ptr_opt, meta_path, fwd_off_p, fwd_edges_p, rev_off_p, rev_edges_p) =
+            active_csr_paths(&root)?;
+        let disk = if ptr_opt.is_some() || meta_path.try_exists()? {
+            let open_reg = |p: &Path| -> io::Result<File> {
+                let sym = std::fs::symlink_metadata(p)?;
+                if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("refusing symlink or non-regular CSR file: {}", p.display()),
+                    ));
+                }
+                File::open(p)
+            };
             let hdr = std::fs::read(&meta_path)?;
             if hdr.len() < 28 || &hdr[0..8] != CSR_MAGIC {
                 return Err(io::Error::new(
@@ -85,14 +181,38 @@ impl PackedCsrGraph {
             let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
             let num_fwd_edges = u64::from_le_bytes(hdr[12..20].try_into().unwrap());
             let num_rev_edges = u64::from_le_bytes(hdr[20..28].try_into().unwrap());
+            let fwd_off = open_reg(&fwd_off_p)?;
+            let fwd_edges = open_reg(&fwd_edges_p)?;
+            let rev_off = open_reg(&rev_off_p)?;
+            let rev_edges = open_reg(&rev_edges_p)?;
+            let expected_off_len = u64::from(num_nodes)
+                .checked_add(1)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr_off size overflow"))?;
+            let expected_fwd_len = num_fwd_edges
+                .checked_mul(CsrEdge::ENCODED_BYTES as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr_fwd_edges size overflow"))?;
+            let expected_rev_len = num_rev_edges
+                .checked_mul(CsrEdge::ENCODED_BYTES as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr_rev_edges size overflow"))?;
+            if fwd_off.metadata()?.len() < expected_off_len
+                || rev_off.metadata()?.len() < expected_off_len
+                || fwd_edges.metadata()?.len() < expected_fwd_len
+                || rev_edges.metadata()?.len() < expected_rev_len
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupt CSR file lengths smaller than csr_meta header",
+                ));
+            }
             Some(CsrDisk {
                 num_nodes,
                 num_fwd_edges,
                 _num_rev_edges: num_rev_edges,
-                fwd_off: Arc::new(File::open(root.join("csr_fwd_off.bin"))?),
-                fwd_edges: Arc::new(File::open(root.join("csr_fwd_edges.bin"))?),
-                rev_off: Arc::new(File::open(root.join("csr_rev_off.bin"))?),
-                rev_edges: Arc::new(File::open(root.join("csr_rev_edges.bin"))?),
+                fwd_off: Arc::new(fwd_off),
+                fwd_edges: Arc::new(fwd_edges),
+                rev_off: Arc::new(rev_off),
+                rev_edges: Arc::new(rev_edges),
             })
         } else {
             None
@@ -169,28 +289,58 @@ impl PackedCsrGraph {
         meta.extend_from_slice(&(total_fwd as u64).to_le_bytes());
         meta.extend_from_slice(&(total_rev as u64).to_le_bytes());
 
-        write_atomic_file(root, "csr_fwd_off.bin", &fwd_off_bytes)?;
-        write_atomic_file(root, "csr_fwd_edges.bin", &fwd_edges)?;
-        write_atomic_file(root, "csr_rev_off.bin", &rev_off_bytes)?;
-        write_atomic_file(root, "csr_rev_edges.bin", &rev_edges)?;
-        write_atomic_file(root, "csr_meta.bin", &meta)?;
+        let prev_ptr = load_csr_gen_pointer(root).ok().flatten();
+        let next_gen = prev_ptr.as_ref().map(|p| p.generation + 1).unwrap_or(1);
+        let new_ptr = CsrGenPointer {
+            generation: next_gen,
+            csr_meta: format!("csr_meta_g{next_gen}.bin"),
+            fwd_off: format!("csr_fwd_off_g{next_gen}.bin"),
+            fwd_edges: format!("csr_fwd_edges_g{next_gen}.bin"),
+            rev_off: format!("csr_rev_off_g{next_gen}.bin"),
+            rev_edges: format!("csr_rev_edges_g{next_gen}.bin"),
+        };
+
+        write_atomic_file_synced(root, &new_ptr.fwd_off, &fwd_off_bytes)?;
+        write_atomic_file_synced(root, &new_ptr.fwd_edges, &fwd_edges)?;
+        write_atomic_file_synced(root, &new_ptr.rev_off, &rev_off_bytes)?;
+        write_atomic_file_synced(root, &new_ptr.rev_edges, &rev_edges)?;
+        write_atomic_file_synced(root, &new_ptr.csr_meta, &meta)?;
+        let ptr_bytes = serde_json::to_vec(&new_ptr)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_file_synced(root, CSR_GEN_FILE, &ptr_bytes)?;
+
+        // Unlink superseded generation files ONLY AFTER csr_gen.json rename + dir-fsync!
+        if let Some(old) = prev_ptr {
+            for f in [old.csr_meta, old.fwd_off, old.fwd_edges, old.rev_off, old.rev_edges] {
+                let _ = std::fs::remove_file(root.join(f));
+            }
+        }
+        for legacy in [
+            "csr_meta.bin",
+            "csr_fwd_off.bin",
+            "csr_fwd_edges.bin",
+            "csr_rev_off.bin",
+            "csr_rev_edges.bin",
+        ] {
+            let p = root.join(legacy);
+            if p.exists() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
         sync_dir_path(root)?;
 
         Self::open_or_empty(root)
     }
 
     pub fn disk_bytes(&self) -> u64 {
-        let files = [
-            "csr_meta.bin",
-            "csr_fwd_off.bin",
-            "csr_fwd_edges.bin",
-            "csr_rev_off.bin",
-            "csr_rev_edges.bin",
-        ];
-        files
-            .iter()
-            .map(|f| std::fs::metadata(self.root.join(f)).map(|m| m.len()).unwrap_or(0))
-            .sum()
+        if let Ok((_, m, fo, fe, ro, re)) = active_csr_paths(&self.root) {
+            [m, fo, fe, ro, re]
+                .iter()
+                .map(|p| std::fs::metadata(p).map(|md| md.len()).unwrap_or(0))
+                .sum()
+        } else {
+            0
+        }
     }
 
     pub fn is_deltas_dirty(&self) -> bool {
@@ -393,9 +543,25 @@ impl PackedCsrGraph {
         if end <= start {
             return Ok(Vec::new());
         }
+        let edge_file_len = edge_file.metadata()?.len();
+        let start_bytes = (start as u64)
+            .checked_mul(CsrEdge::ENCODED_BYTES as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr start offset overflow"))?;
+        let end_bytes = (end as u64)
+            .checked_mul(CsrEdge::ENCODED_BYTES as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr end offset overflow"))?;
         let count = end - start;
-        let mut raw = vec![0_u8; count * CsrEdge::ENCODED_BYTES];
-        edge_file.read_exact_at(&mut raw, (start * CsrEdge::ENCODED_BYTES) as u64)?;
+        let raw_len = count
+            .checked_mul(CsrEdge::ENCODED_BYTES)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr edge slice overflow"))?;
+        if end_bytes > edge_file_len || raw_len > 256 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt CSR edge range exceeds edge_file length",
+            ));
+        }
+        let mut raw = vec![0_u8; raw_len];
+        edge_file.read_exact_at(&mut raw, start_bytes)?;
         let mut out = Vec::with_capacity(count);
         for chunk in raw.as_chunks::<{ CsrEdge::ENCODED_BYTES }>().0 {
             out.push(CsrEdge::decode(chunk));
@@ -648,13 +814,30 @@ impl PackedCsrGraph {
             let dguard = self.disk.read().unwrap();
             if let Some(d) = dguard.as_ref() {
                 max_node = max_node.max(d.num_nodes);
-                let mut off_raw = vec![0_u8; ((d.num_nodes as usize) + 1) * 4];
+                let off_bytes = (d.num_nodes as usize)
+                    .checked_add(1)
+                    .and_then(|v| v.checked_mul(4))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr off_raw overflow"))?;
+                let edge_bytes = usize::try_from(d.num_fwd_edges)
+                    .ok()
+                    .and_then(|v| v.checked_mul(CsrEdge::ENCODED_BYTES))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "csr edges_raw overflow"))?;
+                if (off_bytes as u64) > d.fwd_off.metadata()?.len()
+                    || (edge_bytes as u64) > d.fwd_edges.metadata()?.len()
+                    || edge_bytes > 512 * 1024 * 1024
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "corrupt CSR disk buffers exceed file lengths",
+                    ));
+                }
+                let mut off_raw = vec![0_u8; off_bytes];
                 d.fwd_off.read_exact_at(&mut off_raw, 0)?;
-                let mut edges_raw = vec![0_u8; (d.num_fwd_edges as usize) * CsrEdge::ENCODED_BYTES];
+                let mut edges_raw = vec![0_u8; edge_bytes];
                 if !edges_raw.is_empty() {
                     d.fwd_edges.read_exact_at(&mut edges_raw, 0)?;
                 }
-                all_edges.reserve(d.num_fwd_edges as usize);
+                all_edges.reserve((d.num_fwd_edges as usize).min(1_000_000));
                 for src in 0..d.num_nodes {
                     if purged.contains(&src) {
                         continue;
@@ -662,6 +845,16 @@ impl PackedCsrGraph {
                     let o0 = (src as usize) * 4;
                     let start = u32::from_le_bytes(off_raw[o0..o0 + 4].try_into().unwrap()) as usize;
                     let end = u32::from_le_bytes(off_raw[o0 + 4..o0 + 8].try_into().unwrap()) as usize;
+                    if end < start
+                        || end
+                            .checked_mul(CsrEdge::ENCODED_BYTES)
+                            .is_none_or(|eb| eb > edges_raw.len())
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "corrupt CSR node offset range out of bounds",
+                        ));
+                    }
                     for idx in start..end {
                         let eo = idx * 5;
                         let e = CsrEdge::decode(edges_raw[eo..eo + 5].try_into().unwrap());
@@ -718,9 +911,7 @@ impl PackedCsrGraph {
         purged.extend(extra_purged.iter().copied());
         let mut max_node = min_nodes;
 
-        let meta_path = root.join("csr_meta.bin");
-        let fwd_off_path = root.join("csr_fwd_off.bin");
-        let fwd_edges_path = root.join("csr_fwd_edges.bin");
+        let (_, meta_path, fwd_off_path, fwd_edges_path, _, _) = active_csr_paths(root)?;
         if meta_path.exists() && fwd_off_path.exists() && fwd_edges_path.exists() {
             let hdr = std::fs::read(&meta_path)?;
             if hdr.len() >= 28 && &hdr[0..8] == CSR_MAGIC {

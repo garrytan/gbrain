@@ -306,11 +306,11 @@ fn write_varint(buf: &mut Vec<u8>, mut v: u32) {
 #[inline]
 pub fn decode_varint(data: &[u8], pos: &mut usize) -> u32 {
     let mut res: u32 = 0;
-    let mut shift = 0;
-    while *pos < data.len() {
+    let mut shift = 0_u32;
+    while *pos < data.len() && shift < 32 {
         let b = data[*pos];
         *pos += 1;
-        res |= u32::from(b & 0x7F) << shift;
+        res |= u32::from(b & 0x7F).wrapping_shl(shift);
         if (b & 0x80) == 0 {
             break;
         }
@@ -1224,6 +1224,27 @@ impl Bm25Segment {
         let mut hbuf = [0_u8; HEADER_BYTES];
         file.read_exact_at(&mut hbuf, 0)?;
         let header = SegmentHeader::decode(&hbuf, file_len)?;
+        let slots_end = header
+            .slots_bm_off
+            .checked_add(u64::from(header.slots_bm_len))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "slots_bm offset overflow"))?;
+        if slots_end > file_len || header.slots_bm_len as usize > 128 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt GBBM2503 slots_bm bounds exceed file length",
+            ));
+        }
+        let dict_bytes = header
+            .dict_cap
+            .checked_mul(24)
+            .and_then(|n| header.dict_off.checked_add(n))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "dict offset overflow"))?;
+        if dict_bytes > file_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt GBBM2503 dict bounds exceed file length",
+            ));
+        }
 
         let mut bm_buf = vec![0_u8; header.slots_bm_len as usize];
         if !bm_buf.is_empty() {
@@ -1305,6 +1326,16 @@ impl Bm25Segment {
         if let Some(arc) = self.posting_cache.read().unwrap().1.get(&entry.postings_off) {
             return Ok(Arc::clone(arc));
         }
+        let postings_end = entry
+            .postings_off
+            .checked_add(u64::from(entry.postings_len))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "postings offset overflow"))?;
+        if postings_end > self.file_len || entry.postings_len as usize > 256 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt GBBM2503 posting slice exceeds file length",
+            ));
+        }
         let mut buf = vec![0_u8; entry.postings_len as usize];
         self.file.read_exact_at(&mut buf, entry.postings_off)?;
         if buf.len() < 4 {
@@ -1384,10 +1415,29 @@ impl Bm25Segment {
 
     /// Reads 24-byte `ChunkMetaDisk` via the 64-shard bounded 4 KiB page cache!
     pub fn read_chunk_meta(&self, doc_id: u32) -> io::Result<ChunkMetaDisk> {
-        let abs_off = self.header.chunk_meta_off + u64::from(doc_id) * CHUNK_META_BYTES as u64;
+        let abs_off = self
+            .header
+            .chunk_meta_off
+            .checked_add(u64::from(doc_id) * CHUNK_META_BYTES as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunk_meta offset overflow"))?;
+        let end_off = abs_off
+            .checked_add(CHUNK_META_BYTES as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunk_meta end overflow"))?;
+        if end_off > self.file_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "chunk_meta offset out of bounds",
+            ));
+        }
         let page_idx = abs_off / PAGE_SIZE as u64;
         let in_page = (abs_off % PAGE_SIZE as u64) as usize;
         let page = self.page_cache.read_page(&self.file, self.file_len, page_idx)?;
+        if in_page > page.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated chunk_meta page",
+            ));
+        }
         if in_page + CHUNK_META_BYTES <= page.len() {
             let arr: [u8; CHUNK_META_BYTES] = page[in_page..in_page + CHUNK_META_BYTES]
                 .try_into()
@@ -1395,12 +1445,19 @@ impl Bm25Segment {
             return Ok(ChunkMetaDisk::decode(&arr));
         }
         let mut raw = [0_u8; CHUNK_META_BYTES];
-        let first = page.len().saturating_sub(in_page);
+        let first = page.len() - in_page;
         raw[..first].copy_from_slice(&page[in_page..in_page + first]);
         let next_page = self
             .page_cache
             .read_page(&self.file, self.file_len, page_idx + 1)?;
-        raw[first..].copy_from_slice(&next_page[..CHUNK_META_BYTES - first]);
+        let need = CHUNK_META_BYTES - first;
+        if next_page.len() < need {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated next chunk_meta page",
+            ));
+        }
+        raw[first..].copy_from_slice(&next_page[..need]);
         Ok(ChunkMetaDisk::decode(&raw))
     }
 
@@ -1433,14 +1490,45 @@ impl Bm25Segment {
         let Some((roff, rlen)) = found else {
             return Ok(Vec::new());
         };
+        let fwd_start = self
+            .header
+            .fwd_data_off
+            .checked_add(u64::from(roff))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "fwd_data offset overflow"))?;
+        let fwd_end = fwd_start
+            .checked_add(u64::from(rlen))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "fwd_data end overflow"))?;
+        if fwd_end > self.file_len || rlen as usize > 64 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt forward record bounds exceed file length",
+            ));
+        }
         let mut raw = vec![0_u8; rlen as usize];
-        self.file
-            .read_exact_at(&mut raw, self.header.fwd_data_off + u64::from(roff))?;
+        self.file.read_exact_at(&mut raw, fwd_start)?;
+        if raw.len() < 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated forward record header",
+            ));
+        }
         let mut pos = 0;
         let n_chunks = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
         pos += 2;
+        if n_chunks > (raw.len() - pos) / 22 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt forward record chunk count exceeds buffer",
+            ));
+        }
         let mut out = Vec::with_capacity(n_chunks);
         for _ in 0..n_chunks {
+            if pos + 22 > raw.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated forward chunk header",
+                ));
+            }
             let chunk_id = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
             pos += 8;
             let dense_slot = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
@@ -1455,6 +1543,15 @@ impl Bm25Segment {
             pos += 1;
             let n_terms = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
             pos += 2;
+            let term_bytes = n_terms
+                .checked_mul(10)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "forward term count overflow"))?;
+            if pos + term_bytes > raw.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated forward chunk terms",
+                ));
+            }
             let mut terms = Vec::with_capacity(n_terms);
             for _ in 0..n_terms {
                 let th = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
@@ -1545,6 +1642,7 @@ pub fn parse_wand_blocks(blob: &[u8]) -> (Vec<WandBlockMeta>, usize) {
     if num_blocks > max_blocks {
         return (Vec::new(), 0);
     }
+    let data_start = 4 + num_blocks * 20;
     let mut blocks = Vec::with_capacity(num_blocks);
     let mut pos = 4;
     for _ in 0..num_blocks {
@@ -1555,6 +1653,12 @@ pub fn parse_wand_blocks(blob: &[u8]) -> (Vec<WandBlockMeta>, usize) {
         let max_dl = u16::from_le_bytes([blob[pos + 10], blob[pos + 11]]);
         let data_off = u32::from_le_bytes(blob[pos + 12..pos + 16].try_into().unwrap());
         let data_len = u32::from_le_bytes(blob[pos + 16..pos + 20].try_into().unwrap());
+        let end = data_start
+            .checked_add(data_off as usize)
+            .and_then(|v| v.checked_add(data_len as usize));
+        if end.is_none_or(|e| e > blob.len()) {
+            return (Vec::new(), 0);
+        }
         blocks.push(WandBlockMeta {
             max_doc_id,
             min_dl,

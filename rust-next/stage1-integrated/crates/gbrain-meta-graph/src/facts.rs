@@ -325,36 +325,20 @@ impl FactStore {
 
     pub fn subject_covers_fact(w_subject: &str, f: &FactRecord) -> bool {
         let src_slug = f.source_markdown_slug.as_deref().unwrap_or("");
-        if src_slug.starts_with("memory/members/") {
-            return w_subject == src_slug;
+        let ent_slug = f.entity_slug.as_deref().unwrap_or("");
+        if src_slug.starts_with("memory/members/") || ent_slug.starts_with("memory/members/") {
+            let src_match = src_slug.starts_with("memory/members/") && w_subject == src_slug;
+            let ent_match = ent_slug.starts_with("memory/members/") && w_subject == ent_slug;
+            return src_match || ent_match;
         }
         if w_subject == "*" {
             return true;
         }
-        if f.entity_slug.as_deref() == Some(w_subject) {
+        if !ent_slug.is_empty() && w_subject == ent_slug {
             return true;
         }
         if !src_slug.is_empty() && w_subject == src_slug {
             return true;
-        }
-        // Canonical bare-slug <-> category/slug normalization ONLY for the exact same entity
-        // (never matching arbitrary unrelated entities or memory/members/* / memory/scope).
-        let owned_subj = w_subject.starts_with("memory/members/") || w_subject == "memory/scope";
-        if !owned_subj
-            && let Some(entity) = f.entity_slug.as_deref()
-        {
-            if !entity.contains('/') {
-                if let Some((_, tail)) = w_subject.rsplit_once('/')
-                    && tail == entity
-                {
-                    return true;
-                }
-            } else if !w_subject.contains('/')
-                && let Some((_, tail)) = entity.rsplit_once('/')
-                && tail == w_subject
-            {
-                return true;
-            }
         }
         false
     }
@@ -370,11 +354,12 @@ impl FactStore {
                 return true;
             }
             if let Some(allow) = allowed_slots
-                && !allow.contains(slot) {
-                    return true;
-                }
-        } else if allowed_slots.is_some() && f.source_markdown_slug.is_some() {
-            // Fail closed: page-backed fact with unresolved origin_dense_slot MUST NOT leak to scoped callers.
+                && !allow.contains(slot)
+            {
+                return true;
+            }
+        } else if allowed_slots.is_some() {
+            // Fail closed: unbacked facts without a verified allowed origin_dense_slot MUST NOT leak to scoped callers.
             return true;
         }
         for wt in &snap.wal_tail_mask.fact_tombstones {

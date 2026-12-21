@@ -445,6 +445,8 @@ pub struct V355PagePurge {
     pub source_id: String,
     pub slug: String,
     pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tombstoned_hashes: Vec<String>,
     #[serde(default)]
     pub request_id: Option<String>,
     pub purged_at: String,
@@ -714,6 +716,66 @@ fn receipt_key(target_table: &str, target_id: &str, content_hash: &str, detector
     format!("{target_table}\u{001f}{target_id}\u{001f}{content_hash}\u{001f}{detector_version}")
 }
 
+fn hold_key(
+    source_id: &str,
+    kind: &str,
+    slug: &str,
+    fingerprint: &str,
+    detector_version: i32,
+) -> String {
+    format!("{source_id}\u{001f}{kind}\u{001f}{slug}\u{001f}{fingerprint}\u{001f}{detector_version}")
+}
+
+fn is_page_hash_purged(g: &V355StateSnapshot, source_id: &str, hash: &str) -> bool {
+    if g.page_purges
+        .contains_key(&format!("{source_id}\u{001f}{hash}"))
+    {
+        return true;
+    }
+    g.page_purges.values().any(|pp| {
+        pp.source_id == source_id
+            && (pp.content_hash == hash || pp.tombstoned_hashes.iter().any(|h| h == hash))
+    })
+}
+
+fn v355_body_hash(compiled_truth: &str) -> Option<String> {
+    let trimmed = compiled_truth.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    h.update(trimmed.as_bytes());
+    let d: [u8; 32] = h.finalize().into();
+    let hex: String = d.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("sha256_body:{hex}"))
+}
+
+fn caller_owns_member_slug(caller: &str, slug: &str) -> bool {
+    let bare = caller.strip_prefix("member:").unwrap_or(caller);
+    slug == format!("memory/members/{bare}") || slug == format!("memory/members/{caller}")
+}
+
+/// GST-2346 fail-closed subject coverage for v355 facts:
+/// - memory/members/* facts NEVER match wildcard "*" (require exact member slug match on entity_slug or source_markdown_slug)
+/// - checks BOTH entity_slug and source_markdown_slug independently with exact equality.
+pub fn v355_subject_covers_fact(
+    w_subject: &str,
+    entity_slug: Option<&str>,
+    source_markdown_slug: Option<&str>,
+) -> bool {
+    let src = source_markdown_slug.unwrap_or("");
+    let ent = entity_slug.unwrap_or("");
+    if src.starts_with("memory/members/") || ent.starts_with("memory/members/") {
+        let src_match = src.starts_with("memory/members/") && w_subject == src;
+        let ent_match = ent.starts_with("memory/members/") && w_subject == ent;
+        return src_match || ent_match;
+    }
+    if w_subject == "*" {
+        return true;
+    }
+    (!ent.is_empty() && w_subject == ent) || (!src.is_empty() && w_subject == src)
+}
+
 fn canonicalize_json_value(v: &serde_json::Value) -> serde_json::Value {
     match v {
         serde_json::Value::Object(map) => {
@@ -747,8 +809,15 @@ fn is_valid_write_gate_verdict(v: &str) -> bool {
     matches!(v, "allow" | "flag" | "quarantine")
 }
 
+fn is_valid_write_gate_receipt_table(t: &str) -> bool {
+    matches!(
+        t,
+        "pages" | "facts" | "takes" | "timeline_entries" | "write_gate_holds"
+    )
+}
+
 fn is_valid_write_gate_hold_kind(k: &str) -> bool {
-    matches!(k, "page" | "fact")
+    matches!(k, "page" | "fact" | "take")
 }
 
 fn is_active_hold_status(s: &str) -> bool {
@@ -756,7 +825,10 @@ fn is_active_hold_status(s: &str) -> bool {
 }
 
 fn is_terminal_hold_status(s: &str) -> bool {
-    matches!(s, "released" | "dismissed" | "approved" | "rejected")
+    matches!(
+        s,
+        "released" | "dismissed" | "approved" | "rejected" | "dropped"
+    )
 }
 
 fn is_valid_write_gate_hold_status(s: &str) -> bool {
@@ -909,6 +981,42 @@ impl V355StateStore {
             .cloned()
     }
 
+    pub fn get_write_gate_hold(
+        &self,
+        source_id: &str,
+        kind: &str,
+        slug: &str,
+        fingerprint: &str,
+        detector_version: i32,
+    ) -> Option<V355WriteGateHold> {
+        self.inner
+            .read()
+            .unwrap()
+            .write_gate_holds
+            .get(&hold_key(source_id, kind, slug, fingerprint, detector_version))
+            .cloned()
+    }
+
+    pub fn get_write_gate_receipt(
+        &self,
+        target_table: &str,
+        target_id: &str,
+        content_hash: &str,
+        detector_version: i32,
+    ) -> Option<V355WriteGateReceipt> {
+        self.inner
+            .read()
+            .unwrap()
+            .write_gate_receipts
+            .get(&receipt_key(target_table, target_id, content_hash, detector_version))
+            .cloned()
+    }
+
+    pub fn is_caller_disabled_or_revoked(&self, caller: &str) -> bool {
+        let g = self.inner.read().unwrap();
+        Self::caller_principal_tokens(&g, caller).is_none()
+    }
+
     fn caller_member_record<'a>(
         g: &'a V355StateSnapshot,
         caller: &str,
@@ -920,20 +1028,51 @@ impl V355StateStore {
         })
     }
 
-    fn caller_principal_tokens(g: &V355StateSnapshot, caller: &str) -> Option<std::collections::HashSet<String>> {
+    fn caller_self_member_tokens(
+        g: &V355StateSnapshot,
+        caller: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        if caller.is_empty() || caller.starts_with("group:") {
+            return None;
+        }
         let mut tokens = std::collections::HashSet::new();
+        if let Some(m) = Self::caller_member_record(g, caller) {
+            if m.disabled_at.is_some() || m.tombstoned_at.is_some() {
+                return None;
+            }
+            tokens.insert(caller.to_string());
+            if let Some(bare) = caller.strip_prefix("member:") {
+                tokens.insert(bare.to_string());
+            } else {
+                tokens.insert(format!("member:{caller}"));
+            }
+            tokens.insert(m.id.clone());
+            if let Some(bare) = m.id.strip_prefix("member:") {
+                tokens.insert(bare.to_string());
+            } else {
+                tokens.insert(format!("member:{}", m.id));
+            }
+            return Some(tokens);
+        }
+        if !g.access_members.is_empty() {
+            // Fail closed when access_members registry is active: unknown or removed members get zero access.
+            return None;
+        }
         tokens.insert(caller.to_string());
         if let Some(bare) = caller.strip_prefix("member:") {
             tokens.insert(bare.to_string());
         } else {
             tokens.insert(format!("member:{caller}"));
         }
+        Some(tokens)
+    }
+
+    fn caller_principal_tokens(
+        g: &V355StateSnapshot,
+        caller: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        let mut tokens = Self::caller_self_member_tokens(g, caller)?;
         if let Some(m) = Self::caller_member_record(g, caller) {
-            if m.disabled_at.is_some() || m.tombstoned_at.is_some() {
-                return None;
-            }
-            tokens.insert(m.id.clone());
-            tokens.insert(format!("member:{}", m.id));
             for grp in &m.groups {
                 if g.access_groups.is_empty()
                     || g.access_groups.contains_key(grp)
@@ -988,16 +1127,37 @@ impl V355StateStore {
         op: &V355MutationOp,
     ) -> Result<(), String> {
         let g = self.inner.read().unwrap();
+        let Some(self_tokens) = Self::caller_self_member_tokens(&g, caller) else {
+            return Err(format!("caller {caller:?} is unknown, disabled, tombstoned, or invalid"));
+        };
         let Some(tokens) = Self::caller_principal_tokens(&g, caller) else {
             return Err(format!("caller {caller:?} is disabled or tombstoned"));
         };
+        let check_no_persistence = |req: &Option<V355PersistenceRequest>,
+                                    effs: &[V355PersistenceEffect]|
+         -> Result<(), String> {
+            if req.is_some() || !effs.is_empty() {
+                return Err(format!(
+                    "non-admin caller {caller:?} cannot supply persistence_request or persistence_effects"
+                ));
+            }
+            Ok(())
+        };
         let can_write_existing = |existing: &V355PageRecord| -> bool {
+            if existing.slug.starts_with("memory/members/") {
+                return caller_owns_member_slug(caller, &existing.slug);
+            }
             existing.readable_by.iter().any(|r| tokens.contains(r))
                 || g.access_rules.values().any(|rule| {
                     rule.source_id == existing.source_id
                         && slug_matches_rule_prefix(&existing.slug, &rule.prefix)
                         && rule.readable_by.iter().any(|r| tokens.contains(r))
                 })
+        };
+        let acl_sets_equal = |a: &[String], b: &[String]| -> bool {
+            let sa: std::collections::BTreeSet<&str> = a.iter().map(String::as_str).collect();
+            let sb: std::collections::BTreeSet<&str> = b.iter().map(String::as_str).collect();
+            sa == sb
         };
         match op {
             V355MutationOp::SeedBatch { .. }
@@ -1010,7 +1170,13 @@ impl V355StateStore {
             | V355MutationOp::RecordWriteGate { .. } => {
                 Err(format!("caller {caller:?} lacks admin authority for privileged v355_op"))
             }
-            V355MutationOp::AcknowledgeWriteGateReceipt { acknowledged_by, .. } => {
+            V355MutationOp::AcknowledgeWriteGateReceipt {
+                acknowledged_by,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                check_no_persistence(persistence_request, persistence_effects)?;
                 if !caller.starts_with("reviewer:") {
                     return Err(format!(
                         "caller {caller:?} lacks reviewer/admin authority to acknowledge write-gate receipts"
@@ -1023,7 +1189,39 @@ impl V355StateStore {
                 }
                 Ok(())
             }
-            V355MutationOp::UpsertPage { page, .. } => {
+            V355MutationOp::UpsertPage {
+                page,
+                entity_identity,
+                aliases,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                check_no_persistence(persistence_request, persistence_effects)?;
+                if let Some(ei) = entity_identity
+                    && (ei.source_id != page.source_id || ei.slug != page.slug)
+                {
+                    return Err(format!(
+                        "non-admin caller {caller:?} cannot attach cross-page entity_identity {}/{} to {}/{}",
+                        ei.source_id, ei.slug, page.source_id, page.slug
+                    ));
+                }
+                for al in aliases {
+                    if al.source_id != page.source_id || al.slug != page.slug {
+                        return Err(format!(
+                            "non-admin caller {caller:?} cannot attach cross-page alias {}/{} to {}/{}",
+                            al.source_id, al.slug, page.source_id, page.slug
+                        ));
+                    }
+                }
+                if page.slug.starts_with("memory/members/")
+                    && !caller_owns_member_slug(caller, &page.slug)
+                {
+                    return Err(format!(
+                        "caller {caller:?} cannot mutate another member's page {}",
+                        page.slug
+                    ));
+                }
                 if let Some(existing) = g.pages.get(&page_key(&page.source_id, &page.slug)) {
                     if !can_write_existing(existing) {
                         return Err(format!(
@@ -1031,15 +1229,12 @@ impl V355StateStore {
                             page.source_id, page.slug
                         ));
                     }
-                    if (!existing.is_public_world && page.is_public_world)
+                    if page.is_public_world != existing.is_public_world
                         || page.acl_ref != existing.acl_ref
-                        || page
-                            .readable_by
-                            .iter()
-                            .any(|r| !existing.readable_by.contains(r) && !tokens.contains(r))
+                        || !acl_sets_equal(&page.readable_by, &existing.readable_by)
                     {
                         return Err(format!(
-                            "non-admin caller {caller:?} cannot widen ACL on existing page {}/{}",
+                            "non-admin caller {caller:?} cannot alter ACL on existing page {}/{} (admin SetPageAcl required)",
                             page.source_id, page.slug
                         ));
                     }
@@ -1051,10 +1246,10 @@ impl V355StateStore {
                         ));
                     }
                     if page.readable_by.is_empty()
-                        || page.readable_by.iter().any(|r| !tokens.contains(r))
+                        || page.readable_by.iter().any(|r| !self_tokens.contains(r))
                     {
                         return Err(format!(
-                            "non-admin caller {caller:?} must scope readable_by strictly to self"
+                            "non-admin caller {caller:?} must scope new-page readable_by strictly to self member token"
                         ));
                     }
                 }
@@ -1067,8 +1262,27 @@ impl V355StateStore {
                 is_public_world,
                 readable_by,
                 acl_ref,
+                aliases,
+                persistence_request,
+                persistence_effects,
                 ..
             } => {
+                check_no_persistence(persistence_request, persistence_effects)?;
+                for al in aliases {
+                    if al.source_id != *source_id || al.slug != *new_slug {
+                        return Err(format!(
+                            "non-admin caller {caller:?} cannot attach cross-page alias {}/{} during rename to {source_id}/{new_slug}",
+                            al.source_id, al.slug
+                        ));
+                    }
+                }
+                if new_slug.starts_with("memory/members/")
+                    && !caller_owns_member_slug(caller, new_slug)
+                {
+                    return Err(format!(
+                        "caller {caller:?} cannot rename into another member's namespace {new_slug}"
+                    ));
+                }
                 let Some(existing_old) = g.pages.get(&page_key(source_id, old_slug)) else {
                     return Err(format!(
                         "caller {caller:?} cannot rename missing page {source_id}/{old_slug}"
@@ -1086,21 +1300,51 @@ impl V355StateStore {
                         "caller {caller:?} lacks write authority on target {source_id}/{new_slug}"
                     ));
                 }
-                if (!existing_old.is_public_world && *is_public_world)
+                if *is_public_world != existing_old.is_public_world
                     || *acl_ref != existing_old.acl_ref
-                    || readable_by
-                        .iter()
-                        .any(|r| !existing_old.readable_by.contains(r) && !tokens.contains(r))
+                    || !acl_sets_equal(readable_by, &existing_old.readable_by)
                 {
                     return Err(format!(
-                        "non-admin caller {caller:?} cannot widen ACL during rename {old_slug}->{new_slug}"
+                        "non-admin caller {caller:?} cannot alter ACL during rename {old_slug}->{new_slug}"
                     ));
+                }
+                if !existing_old.is_public_world {
+                    let mut old_readers: std::collections::HashSet<&str> =
+                        existing_old.readable_by.iter().map(String::as_str).collect();
+                    for rule in g.access_rules.values() {
+                        if rule.source_id == *source_id
+                            && slug_matches_rule_prefix(old_slug, &rule.prefix)
+                        {
+                            for r in &rule.readable_by {
+                                old_readers.insert(r.as_str());
+                            }
+                        }
+                    }
+                    for rule in g.access_rules.values() {
+                        if rule.source_id == *source_id
+                            && slug_matches_rule_prefix(new_slug, &rule.prefix)
+                            && rule
+                                .readable_by
+                                .iter()
+                                .any(|r| !old_readers.contains(r.as_str()))
+                        {
+                            return Err(format!(
+                                "non-admin caller {caller:?} cannot rename {old_slug} under broader access_rule prefix {}",
+                                rule.prefix
+                            ));
+                        }
+                    }
                 }
                 Ok(())
             }
             V355MutationOp::SoftDeletePage {
-                source_id, slug, ..
+                source_id,
+                slug,
+                persistence_request,
+                persistence_effects,
+                ..
             } => {
+                check_no_persistence(persistence_request, persistence_effects)?;
                 let Some(existing) = g.pages.get(&page_key(source_id, slug)) else {
                     return Err(format!(
                         "caller {caller:?} cannot delete missing page {source_id}/{slug}"
@@ -1113,32 +1357,74 @@ impl V355StateStore {
                 }
                 Ok(())
             }
-            V355MutationOp::AssertFact { fact, .. } => {
-                let target_slug = fact
-                    .source_markdown_slug
-                    .as_deref()
-                    .or(fact.entity_slug.as_deref());
-                let Some(sl) = target_slug else {
-                    return Err("non-admin caller must target an owned slug for UpsertFact".into());
-                };
-                let Some(existing) = g.pages.get(&page_key(&fact.source_id, sl)) else {
-                    return Err(format!(
-                        "non-admin caller {caller:?} cannot assert fact for unowned slug {sl}"
-                    ));
-                };
-                if !can_write_existing(existing) {
-                    return Err(format!(
-                        "caller {caller:?} lacks write authority on {}/{sl}",
-                        fact.source_id
-                    ));
+            V355MutationOp::AssertFact {
+                fact,
+                persistence_request,
+                persistence_effects,
+            } => {
+                check_no_persistence(persistence_request, persistence_effects)?;
+                let mut checked_any = false;
+                for sl_opt in [
+                    fact.source_markdown_slug.as_deref(),
+                    fact.entity_slug.as_deref(),
+                ] {
+                    let Some(sl) = sl_opt.filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    checked_any = true;
+                    if sl == "*" {
+                        return Err(
+                            "non-admin caller cannot assert fact targeting wildcard '*'".into(),
+                        );
+                    }
+                    if sl.starts_with("memory/members/") {
+                        if !caller_owns_member_slug(caller, sl) {
+                            return Err(format!(
+                                "caller {caller:?} cannot assert fact for another member's slug {sl}"
+                            ));
+                        }
+                        continue;
+                    }
+                    let Some(existing) = g.pages.get(&page_key(&fact.source_id, sl)) else {
+                        return Err(format!(
+                            "non-admin caller {caller:?} cannot assert fact for unowned slug {sl}"
+                        ));
+                    };
+                    if !can_write_existing(existing) {
+                        return Err(format!(
+                            "caller {caller:?} lacks write authority on {}/{sl}",
+                            fact.source_id
+                        ));
+                    }
+                }
+                if !checked_any {
+                    return Err(
+                        "non-admin caller must target an owned slug for AssertFact".into(),
+                    );
                 }
                 Ok(())
             }
-            V355MutationOp::WithdrawFact { withdrawal, .. } => {
-                if withdrawal.subject == "*" {
+            V355MutationOp::WithdrawFact {
+                withdrawal,
+                persistence_request,
+                persistence_effects,
+            } => {
+                check_no_persistence(persistence_request, persistence_effects)?;
+                if withdrawal.subject.is_empty() || withdrawal.subject == "*" {
                     return Err("non-admin caller cannot issue wildcard WithdrawFact".into());
                 }
-                let Some(existing) = g.pages.get(&page_key(&withdrawal.source_id, &withdrawal.subject)) else {
+                if withdrawal.subject.starts_with("memory/members/") {
+                    if !caller_owns_member_slug(caller, &withdrawal.subject) {
+                        return Err(format!(
+                            "caller {caller:?} cannot withdraw fact for another member's subject {}",
+                            withdrawal.subject
+                        ));
+                    }
+                    return Ok(());
+                }
+                let Some(existing) =
+                    g.pages.get(&page_key(&withdrawal.source_id, &withdrawal.subject))
+                else {
                     return Err(format!(
                         "non-admin caller {caller:?} cannot withdraw fact for unowned subject {}",
                         withdrawal.subject
@@ -1213,12 +1499,17 @@ impl V355StateStore {
                         _ => {}
                     }
                 }
-                if g.page_purges
-                    .contains_key(&format!("{}\u{001f}{}", page.source_id, page.content_hash))
-                {
+                if is_page_hash_purged(&g, &page.source_id, &page.content_hash) {
                     return Err(format!(
                         "page_purged: refusing to resurrect purged content_hash {}",
                         page.content_hash
+                    ));
+                }
+                if let Some(bh) = v355_body_hash(&page.compiled_truth)
+                    && is_page_hash_purged(&g, &page.source_id, &bh)
+                {
+                    return Err(format!(
+                        "page_purged: refusing to resurrect purged content body hash {bh}"
                     ));
                 }
                 Ok(())
@@ -1226,6 +1517,7 @@ impl V355StateStore {
             V355MutationOp::RenameMergePage {
                 source_id,
                 old_slug,
+                compiled_truth,
                 content_hash,
                 expected_revision,
                 ..
@@ -1247,11 +1539,16 @@ impl V355StateStore {
                         _ => {}
                     }
                 }
-                if g.page_purges
-                    .contains_key(&format!("{source_id}\u{001f}{content_hash}"))
-                {
+                if is_page_hash_purged(&g, source_id, content_hash) {
                     return Err(format!(
                         "page_purged: refusing to resurrect purged content_hash {content_hash} via rename_merge"
+                    ));
+                }
+                if let Some(bh) = v355_body_hash(compiled_truth)
+                    && is_page_hash_purged(&g, source_id, &bh)
+                {
+                    return Err(format!(
+                        "page_purged: refusing to resurrect purged content body hash {bh} via rename_merge"
                     ));
                 }
                 Ok(())
@@ -1294,11 +1591,14 @@ impl V355StateStore {
             }
             V355MutationOp::AssertFact { fact, .. } => {
                 let fh = v355_fact_hash(&fact.fact);
-                let subj = fact.entity_slug.as_deref().unwrap_or("*");
                 if g.fact_purges.values().any(|p| {
                     p.source_id == fact.source_id
                         && p.fact_hash == fh
-                        && (p.subject == "*" || p.subject == subj)
+                        && v355_subject_covers_fact(
+                            &p.subject,
+                            fact.entity_slug.as_deref(),
+                            fact.source_markdown_slug.as_deref(),
+                        )
                 }) {
                     return Err(format!(
                         "fact_purged: refusing to resurrect purged fact_hash {fh}"
@@ -1307,7 +1607,11 @@ impl V355StateStore {
                 if g.fact_withdrawals.values().any(|w| {
                     w.source_id == fact.source_id
                         && w.fact_hash == fh
-                        && (w.subject == "*" || w.subject == subj)
+                        && v355_subject_covers_fact(
+                            &w.subject,
+                            fact.entity_slug.as_deref(),
+                            fact.source_markdown_slug.as_deref(),
+                        )
                 }) {
                     return Err(format!(
                         "fact_withdrawn: refusing to resurrect withdrawn fact_hash {fh}"
@@ -1318,7 +1622,15 @@ impl V355StateStore {
             V355MutationOp::RecordWriteGate {
                 receipts, holds, ..
             } => {
+                let mut seen_receipt_verdict: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
                 for r in receipts {
+                    if !is_valid_write_gate_receipt_table(&r.target_table) {
+                        return Err(format!(
+                            "write_gate_receipt_invalid_table: unsupported target_table {:?}",
+                            r.target_table
+                        ));
+                    }
                     if !is_valid_write_gate_verdict(&r.verdict) {
                         return Err(format!(
                             "write_gate_receipt_invalid_verdict: unsupported verdict {:?}",
@@ -1341,17 +1653,28 @@ impl V355StateStore {
                         ));
                     }
                     let k = receipt_key(&r.target_table, &r.target_id, &r.content_hash, r.detector_version);
-                    if let Some(prev) = g.write_gate_receipts.get(&k)
-                        && prev.verdict == "quarantine"
-                        && r.verdict == "flag"
-                        && ack_count > 0
-                    {
+                    let prev_verdict = seen_receipt_verdict
+                        .get(&k)
+                        .map(String::as_str)
+                        .or_else(|| g.write_gate_receipts.get(&k).map(|p| p.verdict.as_str()));
+                    if prev_verdict == Some("quarantine") && r.verdict == "flag" && ack_count > 0 {
                         return Err(
                             "write_gate_receipt_quarantine_downgrade_with_ack: cannot downgrade quarantine directly to pre-acknowledged flag"
                                 .to_string(),
                         );
                     }
+                    if matches!(prev_verdict, Some("quarantine") | Some("flag"))
+                        && r.verdict == "allow"
+                    {
+                        return Err(format!(
+                            "write_gate_receipt_invalid_downgrade: cannot downgrade verdict {:?} directly to 'allow'",
+                            prev_verdict.unwrap_or("")
+                        ));
+                    }
+                    seen_receipt_verdict.insert(k, r.verdict.clone());
                 }
+                let mut seen_hold_status: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
                 for h in holds {
                     if !is_valid_write_gate_hold_kind(&h.kind) {
                         return Err(format!(
@@ -1371,19 +1694,26 @@ impl V355StateStore {
                             h.seen_count
                         ));
                     }
-                    let k = format!(
-                        "{}\u{001f}{}\u{001f}{}\u{001f}{}",
-                        h.source_id, h.slug, h.fingerprint, h.detector_version
+                    let k = hold_key(
+                        &h.source_id,
+                        &h.kind,
+                        &h.slug,
+                        &h.fingerprint,
+                        h.detector_version,
                     );
-                    if let Some(prev) = g.write_gate_holds.get(&k)
-                        && is_terminal_hold_status(&prev.status)
-                        && prev.status != h.status
+                    let prev_status = seen_hold_status
+                        .get(&k)
+                        .map(String::as_str)
+                        .or_else(|| g.write_gate_holds.get(&k).map(|p| p.status.as_str()));
+                    if let Some(ps) = prev_status
+                        && is_terminal_hold_status(ps)
                     {
                         return Err(format!(
-                            "write_gate_hold_invalid_transition: terminal status {:?} cannot transition to {:?}",
-                            prev.status, h.status
+                            "write_gate_hold_invalid_transition: terminal status {:?} is immutable and cannot be overwritten with {:?}",
+                            ps, h.status
                         ));
                     }
+                    seen_hold_status.insert(k, h.status.clone());
                 }
                 Ok(())
             }
@@ -1394,6 +1724,11 @@ impl V355StateStore {
                 detector_version,
                 ..
             } => {
+                if !is_valid_write_gate_receipt_table(target_table) {
+                    return Err(format!(
+                        "write_gate_receipt_invalid_table: unsupported target_table {target_table:?}"
+                    ));
+                }
                 let k = receipt_key(target_table, target_id, content_hash, *detector_version);
                 match g.write_gate_receipts.get(&k) {
                     None => Err(format!(
@@ -1772,7 +2107,11 @@ impl V355StateStore {
                 g.facts.retain(|_, f| {
                     !(f.source_id == src
                         && f.fact_hash == fh
-                        && (subj == "*" || f.entity_slug.as_deref() == Some(subj.as_str())))
+                        && v355_subject_covers_fact(
+                            &subj,
+                            f.entity_slug.as_deref(),
+                            f.source_markdown_slug.as_deref(),
+                        ))
                 });
                 Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
                 serde_json::json!({ "fact_hash": fh, "withdrawn": true, "lsn": lsn })
@@ -1798,7 +2137,11 @@ impl V355StateStore {
                 g.facts.retain(|_, f| {
                     let drop_it = f.source_id == src
                         && f.fact_hash == fh
-                        && (subj == "*" || f.entity_slug.as_deref() == Some(subj.as_str()));
+                        && v355_subject_covers_fact(
+                            &subj,
+                            f.entity_slug.as_deref(),
+                            f.source_markdown_slug.as_deref(),
+                        );
                     if drop_it
                         && let Some(ref wrid) = f.write_request_id
                     {
@@ -1869,9 +2212,12 @@ impl V355StateStore {
                     rc += 1;
                 }
                 for mut h in holds {
-                    let k = format!(
-                        "{}\u{001f}{}\u{001f}{}\u{001f}{}",
-                        h.source_id, h.slug, h.fingerprint, h.detector_version
+                    let k = hold_key(
+                        &h.source_id,
+                        &h.kind,
+                        &h.slug,
+                        &h.fingerprint,
+                        h.detector_version,
                     );
                     if let Some(prev) = g.write_gate_holds.get(&k) {
                         if prev.lsn >= lsn {
@@ -1982,15 +2328,31 @@ impl V355StateStore {
 
                 let mut scrubbed_req_ids = std::collections::HashSet::new();
                 let mut purged_target_ids = std::collections::HashSet::new();
+                let mut purged_hashes = std::collections::BTreeSet::new();
+                purged_hashes.insert(content_hash.clone());
                 for s in &purged_slugs {
                     purged_target_ids.insert(s.clone());
                     purged_target_ids.insert(format!("{source_id}/{s}"));
                     purged_target_ids.insert(format!("{source_id}:{s}"));
                     let pk = page_key(&source_id, s);
-                    if let Some(removed_page) = g.pages.remove(&pk)
-                        && let Some(rid) = removed_page.request_id
-                    {
-                        scrubbed_req_ids.insert(rid);
+                    if let Some(removed_page) = g.pages.remove(&pk) {
+                        if !removed_page.content_hash.is_empty() {
+                            purged_hashes.insert(removed_page.content_hash.clone());
+                        }
+                        if let Some(bh) = v355_body_hash(&removed_page.compiled_truth) {
+                            purged_hashes.insert(bh);
+                        }
+                        for v in &removed_page.versions {
+                            if !v.content_hash.is_empty() {
+                                purged_hashes.insert(v.content_hash.clone());
+                            }
+                            if let Some(bh) = v355_body_hash(&v.compiled_truth) {
+                                purged_hashes.insert(bh);
+                            }
+                        }
+                        if let Some(rid) = removed_page.request_id {
+                            scrubbed_req_ids.insert(rid);
+                        }
                     }
                     g.entity_identities.remove(&pk);
                 }
@@ -2002,11 +2364,17 @@ impl V355StateStore {
                             || purged_slugs.contains(&l.to_slug)))
                 });
                 g.facts.retain(|_, f| {
-                    !(f.source_id == source_id
+                    let drop_fact = f.source_id == source_id
                         && (f.entity_slug.as_deref().is_some_and(|s| purged_slugs.contains(s))
                             || f.source_markdown_slug
                                 .as_deref()
-                                .is_some_and(|s| purged_slugs.contains(s))))
+                                .is_some_and(|s| purged_slugs.contains(s)));
+                    if drop_fact
+                        && let Some(ref wrid) = f.write_request_id
+                    {
+                        scrubbed_req_ids.insert(wrid.clone());
+                    }
+                    !drop_fact
                 });
                 g.slug_aliases.retain(|_, a| {
                     !(a.source_id == source_id
@@ -2032,14 +2400,17 @@ impl V355StateStore {
                 g.write_gate_receipts.retain(|_, r| {
                     let drop = r.target_table == "pages"
                         && (purged_target_ids.contains(&r.target_id)
-                            || r.content_hash == content_hash);
+                            || purged_hashes.contains(&r.content_hash));
                     if drop && let Some(ref rid) = r.request_id {
                         scrubbed_req_ids.insert(rid.clone());
                     }
                     !drop
                 });
                 for pr in g.persistence_requests.values_mut() {
-                    if pr.source_id == source_id && purged_slugs.contains(&pr.slug) {
+                    if (pr.source_id == source_id && purged_slugs.contains(&pr.slug))
+                        || scrubbed_req_ids.contains(&pr.request_id)
+                        || scrubbed_req_ids.contains(&pr.id)
+                    {
                         scrubbed_req_ids.insert(pr.request_id.clone());
                         scrubbed_req_ids.insert(pr.id.clone());
                         pr.intent = None;
@@ -2074,12 +2445,14 @@ impl V355StateStore {
                             .is_some_and(|s| purged_slugs.contains(s));
                     !mentions_purged
                 });
+                let tombstoned_hashes: Vec<String> = purged_hashes.into_iter().collect();
                 g.page_purges.insert(
                     format!("{source_id}\u{001f}{content_hash}"),
                     V355PagePurge {
                         source_id,
                         slug: slug.clone(),
                         content_hash: content_hash.clone(),
+                        tombstoned_hashes,
                         request_id: purge_req_id,
                         purged_at,
                         lsn,

@@ -575,19 +575,10 @@ pub fn downgrade_store_to_v1(
         mf.write_all(&raw)?;
     }
 
-    // 9. Strict Durability Barrier: fsync EVERY file + EVERY subdir + staging root BEFORE rename(2),
-    //    then atomic rename(2) staging -> out_dir, then fsync target parent dir AFTER rename(2)!
-    let t_fsync = Instant::now();
-    let (files_fsynced, dirs_fsynced) = fsync_tree_strict(&staging_dir)?;
-    maybe_trigger_downgrade_failpoint("pre_rename");
-    std::fs::rename(&staging_dir, out_dir)?;
-    guard.disarm();
-    sync_dir_strict(out_parent)?;
-    let fsync_phase_ms = t_fsync.elapsed().as_secs_f64() * 1000.0;
-
-    // 10. Verify v1 output & confirm v2 reader fails closed on v1 header
+    // 9. Verify v1 staged output & confirm v2 reader fails closed STRICTLY BEFORE atomic rename
+    //    so any verification failure cleans up staging_dir without ever publishing a corrupt out_dir!
     let v2_reader_rejects_v1_output = matches!(
-        StoreFormatV2Meta::decode(&std::fs::read(out_dir.join("format.meta"))?),
+        StoreFormatV2Meta::decode(&std::fs::read(staging_dir.join("format.meta"))?),
         Err(ContractError::UnsupportedVersion {
             found: STORE_FORMAT_VERSION_V1,
             expected: STORE_FORMAT_VERSION
@@ -601,7 +592,7 @@ pub fn downgrade_store_to_v1(
     }
 
     let rpo_zero_verified = if opts.verify_after_downgrade {
-        let rep = verify_v1_store(out_dir)?;
+        let rep = verify_v1_store(&staging_dir)?;
         if !rep.ok
             || rep.format_version != STORE_FORMAT_VERSION_V1
             || rep.wal_present
@@ -616,13 +607,23 @@ pub fn downgrade_store_to_v1(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("post-downgrade v1 verification mismatch: {rep:?}"),
+                format!("pre-publish v1 verification mismatch: {rep:?}"),
             ));
         }
         true
     } else {
         false
     };
+
+    // 10. Strict Durability Barrier: fsync EVERY file + EVERY subdir + staging root BEFORE rename(2),
+    //     then atomic rename(2) staging -> out_dir, then fsync target parent dir AFTER rename(2)!
+    let t_fsync = Instant::now();
+    let (files_fsynced, dirs_fsynced) = fsync_tree_strict(&staging_dir)?;
+    maybe_trigger_downgrade_failpoint("pre_rename");
+    std::fs::rename(&staging_dir, out_dir)?;
+    guard.disarm();
+    sync_dir_strict(out_parent)?;
+    let fsync_phase_ms = t_fsync.elapsed().as_secs_f64() * 1000.0;
 
     Ok(DowngradeStoreReceipt {
         ok: true,

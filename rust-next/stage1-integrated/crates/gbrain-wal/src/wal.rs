@@ -439,10 +439,12 @@ fn apply_op_to_tail_mask(mask: &mut WalTailMask, lsn: Lsn, op: &WalOp) {
             affected_slots,
             ..
         } => {
-            for ov in mask.policy_overrides.values_mut() {
-                if ov.acl_ref == *acl_ref {
-                    ov.is_public_world = *is_public_world;
-                    ov.lsn = lsn;
+            if !(*acl_ref == 0 && *is_public_world) {
+                for ov in mask.policy_overrides.values_mut() {
+                    if ov.acl_ref == *acl_ref {
+                        ov.is_public_world = *is_public_world;
+                        ov.lsn = lsn;
+                    }
                 }
             }
             for &slot in affected_slots {
@@ -671,6 +673,19 @@ impl WalEngine {
             let mut seg_last_lsn = Lsn(sh.base_lsn.get().saturating_sub(1));
             let mut saw_any_in_seg = false;
 
+            let zero_tail_full = |rel: &Path, start: usize, total: usize| -> Result<(), WalError> {
+                const CHUNK: usize = 256 * 1024;
+                let zeros = vec![0_u8; CHUNK];
+                let mut cur = start;
+                while cur < total {
+                    let n = (total - cur).min(CHUNK);
+                    fs.write_at(rel, cur as u64, &zeros[..n])?;
+                    cur += n;
+                }
+                fs.full_sync_file(rel)?;
+                Ok(())
+            };
+
             while off + WAL_BATCH_HEADER_BYTES <= data.len() {
                 let bh_arr: [u8; WAL_BATCH_HEADER_BYTES] =
                     data[off..off + WAL_BATCH_HEADER_BYTES].try_into().unwrap();
@@ -680,10 +695,7 @@ impl WalEngine {
                         if is_last_seg {
                             torn_tail_fenced = true;
                             if !cfg.read_only {
-                                let zero_len = (data.len() - off).min(4096);
-                                let zeros = vec![0_u8; zero_len];
-                                let _ = fs.write_at(&rel, off as u64, &zeros);
-                                let _ = fs.full_sync_file(&rel);
+                                zero_tail_full(&rel, off, data.len())?;
                             }
                             break;
                         } else {
@@ -700,9 +712,7 @@ impl WalEngine {
                     if is_last_seg {
                         torn_tail_fenced = true;
                         if !cfg.read_only {
-                            let zeros = vec![0_u8; (data.len() - off).min(4096)];
-                            let _ = fs.write_at(&rel, off as u64, &zeros);
-                            let _ = fs.full_sync_file(&rel);
+                            zero_tail_full(&rel, off, data.len())?;
                         }
                         break;
                     }
@@ -721,9 +731,7 @@ impl WalEngine {
                     if is_last_seg {
                         torn_tail_fenced = true;
                         if !cfg.read_only {
-                            let zeros = vec![0_u8; frame_len.min(data.len() - off)];
-                            let _ = fs.write_at(&rel, off as u64, &zeros);
-                            let _ = fs.full_sync_file(&rel);
+                            zero_tail_full(&rel, off, data.len())?;
                         }
                         break;
                     }
@@ -1029,6 +1037,11 @@ impl WalEngine {
 
     /// Commits a multi-op atomic transaction in a single WAL batch frame (e.g. PutPage + vectors).
     pub fn commit_ops_atomic(&self, ops: Vec<WalOp>) -> Result<CommitReceipt, WalError> {
+        if self.cfg.read_only {
+            return Err(WalError::InvalidOp(
+                "read_only WAL refuses commit_ops_atomic".into(),
+            ));
+        }
         if ops.is_empty() {
             return Err(WalError::InvalidOp("empty atomic op list".into()));
         }
@@ -1729,6 +1742,11 @@ impl WalEngine {
     }
 
     pub fn physical_scrub_wal(&self, checkpoint_lsn: Lsn) -> Result<usize, WalError> {
+        if self.cfg.read_only {
+            return Err(WalError::InvalidOp(
+                "read_only WAL refuses physical_scrub_wal".into(),
+            ));
+        }
         let mut core = self.core.lock().unwrap();
         let mut old_seg_ids: Vec<u64> = core.segments.iter().map(|s| s.segment_id).collect();
         old_seg_ids.sort_unstable();
@@ -1820,6 +1838,11 @@ impl WalEngine {
     }
 
     pub fn downgrade_to_v1(&self, live_pages: u64) -> Result<DowngradeToV1Receipt, WalError> {
+        if self.cfg.read_only {
+            return Err(WalError::InvalidOp(
+                "read_only WAL refuses downgrade_to_v1".into(),
+            ));
+        }
         let mut core = self.core.lock().unwrap();
         let drained_lsn = core.durable_lsn;
         let mut v1_bytes = Vec::with_capacity(32);

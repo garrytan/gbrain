@@ -490,11 +490,24 @@ impl IntegratedEngine {
                 WalOp::UpdatePolicy {
                     acl_ref,
                     is_public_world,
+                    affected_slots,
                     ..
                 } => {
-                    let existing_for_acl = roaring.by_acl(*acl_ref).unwrap_or_default();
+                    let existing_for_acl = if *acl_ref == 0 && *is_public_world {
+                        roaring::RoaringBitmap::new()
+                    } else {
+                        roaring.by_acl(*acl_ref).unwrap_or_default()
+                    };
                     meta.apply_wal_op(op);
-                    if !existing_for_acl.is_empty() && existing_for_acl.len() <= 65_536 {
+                    if *acl_ref == 0 && *is_public_world {
+                        if !affected_slots.is_empty() {
+                            meta.apply_policy_visibility_to_slots(
+                                *acl_ref,
+                                *is_public_world,
+                                affected_slots.iter().copied(),
+                            );
+                        }
+                    } else if !existing_for_acl.is_empty() && existing_for_acl.len() <= 65_536 {
                         meta.apply_policy_visibility_to_slots(
                             *acl_ref,
                             *is_public_world,
@@ -1172,6 +1185,7 @@ impl IntegratedEngine {
         let _flight = self.begin_write_flight();
         let _apply_guard = self.write_apply_lock.lock().unwrap();
         let policy_json = serde_json::to_string(&rule).unwrap_or_default();
+        let affected_copy = affected_slots.clone();
         let mut op = WalOp::UpdatePolicy {
             acl_ref,
             policy_json,
@@ -1187,11 +1201,23 @@ impl IntegratedEngine {
         {
             *new_policy_epoch = receipt.policy_epoch;
         }
-        let existing_for_acl = self.roaring.by_acl(acl_ref).unwrap_or_default();
+        let existing_for_acl = if acl_ref == 0 && rule.is_public_world {
+            roaring::RoaringBitmap::new()
+        } else {
+            self.roaring.by_acl(acl_ref).unwrap_or_default()
+        };
         self.acl.apply_wal_op(&op);
         self.roaring.apply_wal_op(&op, None, None);
         self.meta.apply_wal_op(&op);
-        if !existing_for_acl.is_empty() && existing_for_acl.len() <= 65_536 {
+        if acl_ref == 0 && rule.is_public_world {
+            if !affected_copy.is_empty() {
+                self.meta.apply_policy_visibility_to_slots(
+                    acl_ref,
+                    rule.is_public_world,
+                    affected_copy.iter().copied(),
+                );
+            }
+        } else if !existing_for_acl.is_empty() && existing_for_acl.len() <= 65_536 {
             self.meta.apply_policy_visibility_to_slots(
                 acl_ref,
                 rule.is_public_world,
@@ -1255,8 +1281,129 @@ impl IntegratedEngine {
         Ok(receipt)
     }
 
+    pub fn is_privileged_admin_caller(caller_id: Option<&str>) -> bool {
+        match caller_id {
+            None => true,
+            Some("__admin__") => true,
+            Some(c) if c.starts_with("admin:") => true,
+            Some(_) => false,
+        }
+    }
+
+    pub fn caller_owns_member_subject(caller: &str, subject: &str) -> bool {
+        let bare = caller.strip_prefix("member:").unwrap_or(caller);
+        subject == format!("memory/members/{bare}") || subject == format!("memory/members/{caller}")
+    }
+
+    /// Authorizes a non-admin caller against a single fact subject (read or write).
+    /// Fail-closed on revoked/disabled/unknown principals, wildcard subjects, raw group callers,
+    /// cross-member subjects, and public/read-only pages when require_write is true.
+    pub fn authorize_non_admin_fact_subject(
+        &self,
+        caller: &str,
+        source_id: &str,
+        subject: Option<&str>,
+        require_write: bool,
+    ) -> Result<Option<u32>, String> {
+        if caller.is_empty() || caller.starts_with("group:") {
+            return Err(format!("invalid non-admin caller {caller:?}"));
+        }
+        let snap = self.snapshot();
+        if self.acl.is_principal_revoked(caller, &snap) {
+            return Err(format!("caller {caller:?} has been revoked"));
+        }
+        if self.v355.is_caller_disabled_or_revoked(caller) {
+            return Err(format!(
+                "caller {caller:?} is disabled, tombstoned, or not registered"
+            ));
+        }
+        let Some(subj) = subject.filter(|s| !s.is_empty()) else {
+            return Err("non-admin caller must provide an explicit authorized subject".into());
+        };
+        if subj == "*" {
+            return Err("non-admin caller cannot target wildcard '*' subject".into());
+        }
+        if subj.starts_with("memory/members/") {
+            if !Self::caller_owns_member_subject(caller, subj) {
+                return Err(format!(
+                    "caller {caller:?} cannot access another member's subject {subj:?}"
+                ));
+            }
+            let slot = self
+                .meta
+                .lookup_slug_in_source(source_id, subj)
+                .ok()
+                .flatten();
+            if let Some(sl_id) = slot {
+                let bm = if require_write {
+                    self.acl
+                        .allowed_non_public_pages(caller, &self.roaring, &snap)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    self.acl
+                        .allowed_pages(Some(caller), &self.roaring, &snap)
+                        .map_err(|e| e.to_string())?
+                };
+                if !bm.contains(sl_id) {
+                    return Err(format!(
+                        "caller {caller:?} lacks active ACL authority on member page {subj:?}"
+                    ));
+                }
+            }
+            return Ok(slot);
+        }
+        let Some(slot) = self
+            .meta
+            .lookup_slug_in_source(source_id, subj)
+            .ok()
+            .flatten()
+        else {
+            return Err(format!(
+                "caller {caller:?} cannot target unbacked/unknown subject {subj:?}"
+            ));
+        };
+        let allowed = if require_write {
+            self.acl
+                .allowed_non_public_pages(caller, &self.roaring, &snap)
+                .map_err(|e| e.to_string())?
+        } else {
+            self.acl
+                .allowed_pages(Some(caller), &self.roaring, &snap)
+                .map_err(|e| e.to_string())?
+        };
+        if !allowed.contains(slot) {
+            return Err(format!(
+                "caller {caller:?} lacks {} ACL authority for subject {subj:?}",
+                if require_write { "write" } else { "read" }
+            ));
+        }
+        Ok(Some(slot))
+    }
+
     pub fn assert_fact(
         &self,
+        assertion_id: u64,
+        source_id: &str,
+        entity_slug: Option<String>,
+        source_markdown_slug: Option<String>,
+        claim_text: &str,
+        request_id: Option<String>,
+    ) -> Result<CommitReceipt, WalError> {
+        self.assert_fact_for_caller(
+            None,
+            assertion_id,
+            source_id,
+            entity_slug,
+            source_markdown_slug,
+            claim_text,
+            request_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn assert_fact_for_caller(
+        &self,
+        caller_id: Option<&str>,
         assertion_id: u64,
         source_id: &str,
         entity_slug: Option<String>,
@@ -1267,6 +1414,28 @@ impl IntegratedEngine {
         let _purge_guard = self.purge_lock.read().unwrap();
         let _flight = self.begin_write_flight();
         let _apply_guard = self.write_apply_lock.lock().unwrap();
+        if let Some(caller) = caller_id
+            && !Self::is_privileged_admin_caller(Some(caller))
+        {
+            let mut checked_any = false;
+            for sl_opt in [source_markdown_slug.as_deref(), entity_slug.as_deref()] {
+                let Some(sl) = sl_opt.filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                checked_any = true;
+                if let Err(msg) =
+                    self.authorize_non_admin_fact_subject(caller, source_id, Some(sl), true)
+                {
+                    return Err(WalError::InvalidOp(format!("forbidden: {msg}")));
+                }
+            }
+            if !checked_any {
+                return Err(WalError::InvalidOp(
+                    "forbidden: non-admin caller must provide an explicit authorized subject"
+                        .into(),
+                ));
+            }
+        }
         let snap = self.snapshot();
         let origin_dense_slot = source_markdown_slug
             .as_deref()
@@ -1325,6 +1494,33 @@ impl IntegratedEngine {
         physical_purge: bool,
         request_id: Option<String>,
     ) -> Result<CommitReceipt, WalError> {
+        self.retract_fact_for_caller(
+            None,
+            source_id,
+            subject,
+            claim_text,
+            physical_purge,
+            request_id,
+        )
+    }
+
+    pub fn retract_fact_for_caller(
+        &self,
+        caller_id: Option<&str>,
+        source_id: &str,
+        subject: Option<String>,
+        claim_text: &str,
+        physical_purge: bool,
+        request_id: Option<String>,
+    ) -> Result<CommitReceipt, WalError> {
+        if let Some(caller) = caller_id
+            && !Self::is_privileged_admin_caller(Some(caller))
+            && physical_purge
+        {
+            return Err(WalError::InvalidOp(format!(
+                "forbidden: caller {caller:?} lacks admin authority for physical fact purge"
+            )));
+        }
         let fp2 = fact_fingerprint_v2(claim_text);
         let fp1 = fact_fingerprint_v1(claim_text);
         if physical_purge {
@@ -1369,6 +1565,17 @@ impl IntegratedEngine {
             let _purge_guard = self.purge_lock.read().unwrap();
             let _flight = self.begin_write_flight();
             let _apply_guard = self.write_apply_lock.lock().unwrap();
+            if let Some(caller) = caller_id
+                && !Self::is_privileged_admin_caller(Some(caller))
+                && let Err(msg) = self.authorize_non_admin_fact_subject(
+                    caller,
+                    source_id,
+                    subject.as_deref(),
+                    true,
+                )
+            {
+                return Err(WalError::InvalidOp(format!("forbidden: {msg}")));
+            }
             let op = WalOp::WithdrawFact {
                 source_id: source_id.to_string(),
                 subject,
@@ -1976,6 +2183,11 @@ impl IntegratedEngine {
         &self,
         io_rate_limit_bps: u64,
     ) -> Result<serde_json::Value, WalError> {
+        if self.cfg.wal.read_only {
+            return Err(WalError::InvalidOp(
+                "read_only engine refuses compact_tier2".into(),
+            ));
+        }
         let t0 = Instant::now();
         let segs_before = self.bm25.segment_count();
         let purged = self.purged_slots.read().unwrap().clone();
@@ -1993,6 +2205,11 @@ impl IntegratedEngine {
     }
 
     pub fn compact_and_checkpoint(&self, merge_all_bm25: bool) -> Result<(u64, Lsn), WalError> {
+        if self.cfg.wal.read_only {
+            return Err(WalError::InvalidOp(
+                "read_only engine refuses compact_and_checkpoint".into(),
+            ));
+        }
         let _cp_guard = self.checkpoint_lock.lock().unwrap();
         let _purge_guard = self.purge_lock.read().unwrap();
         // Sample the highest LSN guaranteed applied across ALL in-memory derived views BEFORE flushing,
@@ -2027,7 +2244,29 @@ impl IntegratedEngine {
         op: V355MutationOp,
         request_id: Option<String>,
     ) -> Result<(serde_json::Value, u64, bool), WalError> {
+        self.apply_v355_op_for_caller(None, op, request_id)
+    }
+
+    pub fn apply_v355_op_for_caller(
+        &self,
+        caller_id: Option<&str>,
+        op: V355MutationOp,
+        request_id: Option<String>,
+    ) -> Result<(serde_json::Value, u64, bool), WalError> {
         let _v355_guard = self.v355_write_lock.lock().unwrap();
+        if let Some(caller) = caller_id
+            && !Self::is_privileged_admin_caller(Some(caller))
+        {
+            let snap = self.snapshot();
+            if self.acl.is_principal_revoked(caller, &snap) {
+                return Err(WalError::InvalidOp(format!(
+                    "forbidden: caller {caller:?} has been revoked"
+                )));
+            }
+            if let Err(msg) = self.v355.check_non_admin_caller_mutation(caller, &op) {
+                return Err(WalError::InvalidOp(format!("forbidden: {msg}")));
+            }
+        }
         if let Some(ref rid) = request_id
             && let Some(existing) = self.v355.lookup_committed_request(rid)
         {

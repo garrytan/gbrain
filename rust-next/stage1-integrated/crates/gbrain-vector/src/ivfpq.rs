@@ -1052,6 +1052,20 @@ impl PartitionedIvfPqIndex {
         let mut magic = [0_u8; 8];
         file.read_exact_at(&mut magic, 0)?;
 
+        let file_len = file.metadata()?.len();
+        let check_span = |off: u64, len: usize, label: &str| -> io::Result<()> {
+            let end = off
+                .checked_add(len as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{label} offset overflow")))?;
+            if end > file_len || len > 512 * 1024 * 1024 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{label} span ({off}+{len}) exceeds file_len {file_len}"),
+                ));
+            }
+            Ok(())
+        };
+
         let (
             num_clusters,
             num_vectors,
@@ -1080,9 +1094,35 @@ impl PartitionedIvfPqIndex {
             let l1_off = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
             let l1_len = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
 
-            let mut c_raw = vec![0_u8; num_clusters * FP16_VEC_BYTES];
+            let c_bytes = num_clusters
+                .checked_mul(FP16_VEC_BYTES)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "centroids size overflow"))?;
+            let c_floats = num_clusters
+                .checked_mul(DIM)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "centroids dim overflow"))?;
+            check_span(centroids_off, c_bytes, "ivfpq2 centroids")?;
+            check_span(l1_off, l1_len, "ivfpq2 l1")?;
+            let l1_c_bytes = l1_k
+                .checked_mul(DIM)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "l1_centroids size overflow"))?;
+            let l1_offs_bytes = l1_k
+                .checked_add(1)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "l1_offs size overflow"))?;
+            let off_end = l1_c_bytes
+                .checked_add(l1_offs_bytes)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "l1 off_end overflow"))?;
+            if off_end > l1_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ivfpq2 l1 header exceeds l1_len",
+                ));
+            }
+
+            let mut c_raw = vec![0_u8; c_bytes];
             file.read_exact_at(&mut c_raw, centroids_off)?;
-            let mut centroids = vec![0.0_f32; num_clusters * DIM];
+            let mut centroids = vec![0.0_f32; c_floats];
             let mut tmp = [0.0_f32; DIM];
             for c in 0..num_clusters {
                 decode_fp16_bytes_into_f32(
@@ -1094,13 +1134,11 @@ impl PartitionedIvfPqIndex {
 
             let mut l1_raw = vec![0_u8; l1_len];
             file.read_exact_at(&mut l1_raw, l1_off)?;
-            let l1_c_bytes = l1_k * DIM * 4;
             let mut l1_centroids = Vec::with_capacity(l1_k * DIM);
             for ch in l1_raw[..l1_c_bytes].as_chunks::<4>().0 {
                 l1_centroids.push(f32::from_le_bytes(*ch));
             }
             let off_start = l1_c_bytes;
-            let off_end = off_start + (l1_k + 1) * 4;
             let mut g_offs = Vec::with_capacity(l1_k + 1);
             for ch in l1_raw[off_start..off_end].as_chunks::<4>().0 {
                 g_offs.push(u32::from_le_bytes(*ch) as usize);
@@ -1112,7 +1150,15 @@ impl PartitionedIvfPqIndex {
             }
             let mut l1_groups = Vec::with_capacity(l1_k);
             for g in 0..l1_k {
-                l1_groups.push(all_ids[g_offs[g]..g_offs[g + 1]].to_vec());
+                let gs = g_offs[g];
+                let ge = g_offs[g + 1];
+                if gs > ge || ge > all_ids.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "corrupt ivfpq2 l1_groups offset range",
+                    ));
+                }
+                l1_groups.push(all_ids[gs..ge].to_vec());
             }
 
             (
@@ -1141,7 +1187,13 @@ impl PartitionedIvfPqIndex {
             let cluster_bm_off = u64::from_le_bytes(hdr[56..64].try_into().unwrap());
             let cluster_bm_len = u32::from_le_bytes(hdr[64..68].try_into().unwrap());
 
-            let mut c_raw = vec![0_u8; num_clusters * DIM * 4];
+            let c_bytes = num_clusters
+                .checked_mul(DIM)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ivfpq1 centroids overflow"))?;
+            check_span(centroids_off, c_bytes, "ivfpq1 centroids")?;
+
+            let mut c_raw = vec![0_u8; c_bytes];
             file.read_exact_at(&mut c_raw, centroids_off)?;
             let mut centroids = Vec::with_capacity(num_clusters * DIM);
             for ch in c_raw.as_chunks::<4>().0 {
@@ -1162,14 +1214,21 @@ impl PartitionedIvfPqIndex {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "bad GBIVFPQ magic"));
         };
 
-        let mut cb_raw = vec![0_u8; PQ_M * PQ_KS * PQ_D_SUB * 4];
+        let cb_bytes = PQ_M * PQ_KS * PQ_D_SUB * 4;
+        check_span(codebooks_off, cb_bytes, "ivfpq codebooks")?;
+        let mut cb_raw = vec![0_u8; cb_bytes];
         file.read_exact_at(&mut cb_raw, codebooks_off)?;
         let mut codebooks = Vec::with_capacity(PQ_M * PQ_KS * PQ_D_SUB);
         for ch in cb_raw.as_chunks::<4>().0 {
             codebooks.push(f32::from_le_bytes(*ch));
         }
 
-        let mut toc_raw = vec![0_u8; num_clusters * 16];
+        let toc_bytes = num_clusters
+            .checked_mul(16)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "part_toc size overflow"))?;
+        check_span(part_toc_off, toc_bytes, "ivfpq part_toc")?;
+        check_span(cluster_bm_off, cluster_bm_len as usize, "ivfpq cluster_bm")?;
+        let mut toc_raw = vec![0_u8; toc_bytes];
         file.read_exact_at(&mut toc_raw, part_toc_off)?;
         let mut part_toc = Vec::with_capacity(num_clusters);
         for ch in toc_raw.as_chunks::<16>().0 {

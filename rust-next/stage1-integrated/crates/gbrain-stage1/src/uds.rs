@@ -355,57 +355,14 @@ fn send_json_line(conn: &Arc<Mutex<UnixStream>>, resp: &UdsResponse) {
     }
 }
 
-fn caller_owns_member_subject(caller: &str, subject: &str) -> bool {
-    let bare = caller.strip_prefix("member:").unwrap_or(caller);
-    subject == format!("memory/members/{bare}") || subject == format!("memory/members/{caller}")
-}
-
 fn authorize_non_admin_fact_subject(
     engine: &IntegratedEngine,
     caller: &str,
     source_id: &str,
     subject: Option<&str>,
+    require_write: bool,
 ) -> Result<Option<u32>, String> {
-    let Some(subj) = subject.filter(|s| !s.is_empty()) else {
-        return Err("non-admin caller must provide an explicit authorized subject".into());
-    };
-    if subj == "*" {
-        return Err("non-admin caller cannot target wildcard '*' subject".into());
-    }
-    if subj.starts_with("memory/members/") {
-        if !caller_owns_member_subject(caller, subj) {
-            return Err(format!(
-                "caller {caller:?} cannot access another member's subject {subj:?}"
-            ));
-        }
-        let slot = engine
-            .meta
-            .lookup_slug_in_source(source_id, subj)
-            .ok()
-            .flatten();
-        return Ok(slot);
-    }
-    let snap = engine.snapshot();
-    let allowed = engine
-        .acl
-        .allowed_pages(Some(caller), &engine.roaring, &snap)
-        .map_err(|e| e.to_string())?;
-    let Some(slot) = engine
-        .meta
-        .lookup_slug_in_source(source_id, subj)
-        .ok()
-        .flatten()
-    else {
-        return Err(format!(
-            "caller {caller:?} cannot target unbacked/unknown subject {subj:?}"
-        ));
-    };
-    if !allowed.contains(slot) {
-        return Err(format!(
-            "caller {caller:?} lacks ACL authority for subject {subj:?}"
-        ));
-    }
-    Ok(Some(slot))
+    engine.authorize_non_admin_fact_subject(caller, source_id, subject, require_write)
 }
 
 fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
@@ -869,29 +826,13 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
         "assert_fact" => {
             let source_id = req.source_name.as_deref().unwrap_or("default");
             let target_slug = req.slug.clone().or_else(|| req.subject.clone());
-            if let Some(caller) = req.caller_id.as_deref()
-                && !is_privileged_admin_caller(Some(caller))
-            {
-                let auth_subject = target_slug.as_deref().or(req.subject.as_deref());
-                if let Err(msg) =
-                    authorize_non_admin_fact_subject(engine, caller, source_id, auth_subject)
-                {
-                    return UdsResponse {
-                        id: req.id.clone(),
-                        status: 403,
-                        side_effects: "none".into(),
-                        retry_after_ms: None,
-                        data: None,
-                        error: Some(format!("forbidden: {msg}")),
-                    };
-                }
-            }
             let claim = req.claim_text.clone().unwrap_or_default();
             let aid = req.dense_slot.map(u64::from).unwrap_or_else(|| {
                 let ts = crate::engine::now_us();
                 ts.max(1) as u64
             });
-            match engine.assert_fact(
+            match engine.assert_fact_for_caller(
+                req.caller_id.as_deref(),
                 aid,
                 source_id,
                 req.subject.clone(),
@@ -907,14 +848,18 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     data: Some(serde_json::json!({"fact_id": aid, "lsn": rec.lsn.get()})),
                     error: None,
                 },
-                Err(e) => UdsResponse {
-                    id: req.id.clone(),
-                    status: 400,
-                    side_effects: "none".into(),
-                    retry_after_ms: None,
-                    data: None,
-                    error: Some(e.to_string()),
-                },
+                Err(e) => {
+                    let msg = e.to_string();
+                    let status = if msg.contains("forbidden:") { 403 } else { 400 };
+                    UdsResponse {
+                        id: req.id.clone(),
+                        status,
+                        side_effects: "none".into(),
+                        retry_after_ms: None,
+                        data: None,
+                        error: Some(msg),
+                    }
+                }
             }
         }
         "is_fact_withdrawn" => {
@@ -929,6 +874,7 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     caller,
                     source_id,
                     req.subject.as_deref(),
+                    false,
                 ) {
                     Ok(slot) => slot,
                     Err(msg) => {
@@ -978,27 +924,10 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
         }
         "retract_fact" => {
             let source_id = req.source_name.as_deref().unwrap_or("default");
-            if let Some(caller) = req.caller_id.as_deref()
-                && !is_privileged_admin_caller(Some(caller))
-                && let Err(msg) = authorize_non_admin_fact_subject(
-                    engine,
-                    caller,
-                    source_id,
-                    req.subject.as_deref(),
-                )
-            {
-                return UdsResponse {
-                    id: req.id.clone(),
-                    status: 403,
-                    side_effects: "none".into(),
-                    retry_after_ms: None,
-                    data: None,
-                    error: Some(format!("forbidden: {msg}")),
-                };
-            }
             let claim = req.claim_text.clone().unwrap_or_default();
             let purge = req.physical_purge.unwrap_or(false);
-            match engine.retract_fact(
+            match engine.retract_fact_for_caller(
+                req.caller_id.as_deref(),
                 source_id,
                 req.subject.clone(),
                 &claim,
@@ -1013,14 +942,18 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     data: Some(serde_json::json!({"lsn": rec.lsn.get(), "purged": purge})),
                     error: None,
                 },
-                Err(e) => UdsResponse {
-                    id: req.id.clone(),
-                    status: 500,
-                    side_effects: "none".into(),
-                    retry_after_ms: None,
-                    data: None,
-                    error: Some(e.to_string()),
-                },
+                Err(e) => {
+                    let msg = e.to_string();
+                    let status = if msg.contains("forbidden:") { 403 } else { 500 };
+                    UdsResponse {
+                        id: req.id.clone(),
+                        status,
+                        side_effects: "none".into(),
+                        retry_after_ms: None,
+                        data: None,
+                        error: Some(msg),
+                    }
+                }
             }
         }
         "write_request" => {
@@ -1057,21 +990,11 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     data: None,
                     error: Some(format!("invalid v355_op: {e}")),
                 },
-                Ok(mut_op) => {
-                    if let Some(caller) = req.caller_id.as_deref()
-                        && !is_privileged_admin_caller(Some(caller))
-                        && let Err(msg) = engine.v355.check_non_admin_caller_mutation(caller, &mut_op)
-                    {
-                        return UdsResponse {
-                            id: req.id.clone(),
-                            status: 403,
-                            side_effects: "none".into(),
-                            retry_after_ms: None,
-                            data: None,
-                            error: Some(format!("forbidden: {msg}")),
-                        };
-                    }
-                    match engine.apply_v355_op(mut_op, req.request_id.clone()) {
+                Ok(mut_op) => match engine.apply_v355_op_for_caller(
+                    req.caller_id.as_deref(),
+                    mut_op,
+                    req.request_id.clone(),
+                ) {
                     Ok((res, lsn, replay)) => UdsResponse {
                         id: req.id.clone(),
                         status: 200,
@@ -1086,7 +1009,13 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     },
                     Err(e) => {
                         let msg = e.to_string();
-                        let status = if msg.contains("revision_conflict") { 409 } else { 400 };
+                        let status = if msg.contains("forbidden:") {
+                            403
+                        } else if msg.contains("revision_conflict") {
+                            409
+                        } else {
+                            400
+                        };
                         UdsResponse {
                             id: req.id.clone(),
                             status,
@@ -1096,8 +1025,7 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                             error: Some(msg),
                         }
                     }
-                }
-                }
+                },
             }
         }
         "v355_get_page" => {

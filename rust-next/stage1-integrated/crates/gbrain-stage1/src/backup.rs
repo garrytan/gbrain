@@ -124,14 +124,14 @@ pub enum FileRole {
 /// Classifies every store path into Authoritative vs disposable DerivedIndex.
 pub fn classify_store_file(rel_path: &str) -> FileRole {
     if rel_path.starts_with("bm25/")
+        || (rel_path.starts_with("csr_rev_off") && rel_path.ends_with(".bin"))
+        || (rel_path.starts_with("csr_rev_edges") && rel_path.ends_with(".bin"))
         || matches!(
             rel_path,
             "roaring_idx.bin"
                 | "roaring_deltas.bin"
                 | "page_chunks.bin"
                 | "slug_hash.bin"
-                | "csr_rev_off.bin"
-                | "csr_rev_edges.bin"
                 | "ivfpq_index.bin"
         )
     {
@@ -1342,20 +1342,13 @@ pub fn restore_store_encrypted(
     };
     let index_rebuild_ms = t_reb.elapsed().as_secs_f64() * 1000.0;
 
-    let t_fsync = Instant::now();
-    let (files_fsynced, dirs_fsynced) = fsync_tree_strict(&staging_dir)?;
-    let pre_rename_fsync_done = true;
-
-    maybe_trigger_restore_failpoint("pre_rename");
-
-    std::fs::rename(&staging_dir, target_dir)?;
-    guard.disarm();
-    sync_dir_strict(target_parent)?;
-    let fsync_phase_ms = t_fsync.elapsed().as_secs_f64() * 1000.0;
-
+    // Verify the staged store in read-only mode STRICTLY BEFORE atomic rename so any
+    // verification failure cleans up staging_dir without ever publishing a corrupt target_dir!
     let t_open = Instant::now();
     let (restored_durable_lsn, rpo_zero_verified) = if opts.verify_after_restore {
-        let eng = IntegratedEngine::open_or_create(target_dir, EngineOpenConfig::default())
+        let mut ro_cfg = EngineOpenConfig::default();
+        ro_cfg.wal.read_only = true;
+        let eng = IntegratedEngine::open_or_create(&staging_dir, ro_cfg)
             .map_err(|e| io::Error::other(e.to_string()))?;
         let verify = eng.verify_integrity()?;
         let ok = verify["ok"].as_bool().unwrap_or(false);
@@ -1372,7 +1365,7 @@ pub fn restore_store_encrypted(
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "post-restore verification failed: ok={ok} restored_lsn={d_lsn} expected>={} live={restored_live}/{meta_live} expected_live={} del={meta_del}/{} purged={meta_purged}/{}",
+                    "pre-publish restore verification failed: ok={ok} restored_lsn={d_lsn} expected>={} live={restored_live}/{meta_live} expected_live={} del={meta_del}/{} purged={meta_purged}/{}",
                     manifest.backup_durable_lsn,
                     manifest.live_pages,
                     manifest.deleted_pages,
@@ -1380,11 +1373,23 @@ pub fn restore_store_encrypted(
                 ),
             ));
         }
+        drop(eng);
         (d_lsn, true)
     } else {
         (manifest.backup_durable_lsn, false)
     };
     let open_verify_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+
+    let t_fsync = Instant::now();
+    let (files_fsynced, dirs_fsynced) = fsync_tree_strict(&staging_dir)?;
+    let pre_rename_fsync_done = true;
+
+    maybe_trigger_restore_failpoint("pre_rename");
+
+    std::fs::rename(&staging_dir, target_dir)?;
+    guard.disarm();
+    sync_dir_strict(target_parent)?;
+    let fsync_phase_ms = t_fsync.elapsed().as_secs_f64() * 1000.0;
 
     Ok(RestoreReceipt {
         target_dir: target_dir.display().to_string(),

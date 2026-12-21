@@ -461,14 +461,18 @@ fn p2_facts_subject_covers_fact_isolates_unrelated_slashless_entities() {
         "alice-example MUST NOT cover bob-example"
     );
     assert!(
-        FactStore::subject_covers_fact("people/bob-example", &bob_rec),
-        "canonical people/bob-example matches bare bob-example"
+        !FactStore::subject_covers_fact("people/bob-example", &bob_rec),
+        "cross-namespace people/bob-example MUST NOT tail-match bare bob-example (p3/red-team#v4)"
+    );
+    assert!(
+        FactStore::subject_covers_fact("bob-example", &bob_rec),
+        "exact bob-example matches bob-example"
     );
 
     // Physically purge Alice's claim -> Bob's identical claim MUST survive!
     eng.retract_fact(
         "default",
-        Some("people/alice-example".into()),
+        Some("alice-example".into()),
         shared_claim,
         true,
         None,

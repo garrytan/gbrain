@@ -395,6 +395,7 @@ impl NonResidentFp16Store {
         let (Some(off_f), Some(idx_f)) = (off_g.as_ref(), idx_g.as_ref()) else {
             return Ok(Vec::new());
         };
+        let idx_file_len = idx_f.metadata()?.len();
         let n_slots = *self.num_slots.read().unwrap();
         let mut out = Vec::with_capacity((slots.len() as usize) * 3);
         let mut obuf = [0_u8; 8];
@@ -410,6 +411,15 @@ impl NonResidentFp16Store {
                 continue;
             }
             let cnt = end - start;
+            let end_bytes = (end as u64)
+                .checked_mul(4)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "fp16 slot_vecs offset overflow"))?;
+            if end_bytes > idx_file_len || cnt > 16_000_000 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupt fp16_slot_vecs range exceeds file length",
+                ));
+            }
             vbuf.resize(cnt * 4, 0);
             idx_f.read_exact_at(&mut vbuf, (start * 4) as u64)?;
             for ch in vbuf.as_chunks::<4>().0 {
