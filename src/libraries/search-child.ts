@@ -7,10 +7,16 @@
  * zombie CPU burn on gbrain serve --http.
  */
 import { Database } from 'bun:sqlite';
+import {
+  buildBoundedFts5Query,
+  evaluateLibraryRelevance,
+} from '../core/libraries/coverage.ts';
 
 interface SearchChildReq {
   snapshotDbPath: string;
   ftsQuery: string;
+  rawQuery?: string;
+  explicitScope?: boolean;
   since?: string | null;
   until?: string | null;
   publicationKey?: string | null;
@@ -42,6 +48,7 @@ export interface RawFtsHitRow {
   publication_key: string | null;
   object_sha256: string;
   bm25_rank: number;
+  relevance?: ReturnType<typeof evaluateLibraryRelevance>;
 }
 
 export interface SearchChildResult {
@@ -75,9 +82,9 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
 
     let hits: RawFtsHitRow[] = [];
     if (req.ftsQuery.trim().length > 0) {
-      hits = db.query(`
+      const rawHits = db.query(`
         SELECT d.doc_id, d.object_key, d.doc_canonical_key, d.citation_id, d.title,
-               substr(t.body, 1, 1024) AS body,
+               t.body,
                snippet(documents_fts, 1, '[', ']', '...', 24) AS snippet_text,
                d.doc_date, d.text_origin, d.evidence_kind, d.evidence_group, d.evidence_group_label,
                d.ocr_engine, d.ocr_confidence, d.ocr_status, d.scan_ref,
@@ -93,6 +100,20 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
          ORDER BY bm25_rank ASC
          LIMIT ?
       `).all(...params) as RawFtsHitRow[];
+      const querySignals = req.rawQuery !== undefined ? buildBoundedFts5Query(req.rawQuery) : null;
+      hits = rawHits.map((h) => ({
+        ...h,
+        ...(querySignals
+          ? {
+              relevance: evaluateLibraryRelevance(
+                querySignals,
+                { title: h.title, body: h.body, bm25Rank: h.bm25_rank },
+                { explicitScope: req.explicitScope === true },
+              ),
+            }
+          : {}),
+        body: h.body.length > 512 ? h.body.slice(0, 512) : h.body,
+      }));
     }
 
     let inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }> = [];

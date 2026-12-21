@@ -416,6 +416,7 @@ export function createSubprocessAdapter(
         object_sha256: input.objectSha256,
         framing: input.framing,
         bytes_b64: input.bytes.toString('base64'),
+        // Identity-only byte offset for doc_canonical_key/fallback labels; emitted locator offsets remain slice-relative.
         base_byte_offset: input.baseByteOffset ?? 0,
         provenance_defaults: input.provenanceDefaults ?? {},
       }, opts);

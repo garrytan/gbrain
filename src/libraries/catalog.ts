@@ -278,7 +278,10 @@ export function incrementCatalogInterrupts(db: Database): number {
   return readCatalogState(db).consecutive_interrupts;
 }
 
-export function lookupPinByCitationId(db: Database, citationId: string): PinRecordRow | null {
+export function lookupPinByCitationId(db: Database, citationId: string, snapshotId?: string): PinRecordRow | null {
+  if (snapshotId) {
+    return (db.query('SELECT * FROM pin_records WHERE snapshot_id = ? AND citation_id = ?').get(snapshotId, citationId) as PinRecordRow | null) ?? null;
+  }
   return (db.query('SELECT * FROM pin_records WHERE citation_id = ? ORDER BY retained_at DESC LIMIT 1').get(citationId) as PinRecordRow | null) ?? null;
 }
 

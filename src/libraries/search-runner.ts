@@ -258,7 +258,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
             break;
           }
           const exactPinRow = pin.citation_id
-            ? lookupPinByCitationId(catalogDb, pin.citation_id)
+            ? lookupPinByCitationId(catalogDb, pin.citation_id, pin.snapshot_id)
             : lookupPinBySnapshotAndRevision(catalogDb, {
                 snapshotId: pin.snapshot_id,
                 objectSha256: pin.object_sha256,
@@ -308,6 +308,8 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
       try {
         const queryArgs = {
           ftsQuery: signals.sanitizedFtsQuery,
+          rawQuery: input.query,
+          explicitScope: input.explicitScope || libPins.length > 0,
           since: input.since ?? null,
           until: input.until ?? null,
           publicationKey: pubScopedPin?.publication_key ?? null,
@@ -337,7 +339,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
 
       for (const hit of childRes.hits) {
         if (libItems.length >= limitPerLib) break;
-        const rel = evaluateLibraryRelevance(
+        const rel = hit.relevance ?? evaluateLibraryRelevance(
           signals,
           { title: hit.title, body: hit.body, bm25Rank: hit.bm25_rank },
           { explicitScope: input.explicitScope || libPins.length > 0 },

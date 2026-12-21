@@ -11,8 +11,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { loadConfig } from '../core/config.ts';
+import { configDir, loadConfig } from '../core/config.ts';
 import { embeddedSettingsRecord } from '../core/embedded-engine.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
@@ -126,7 +127,16 @@ function parseBucketUri(uri: string, extraPrefix?: string): {
  * Open a strictly read-only `ReadOnlyLibraryStorage` handle for an archive URI or library record.
  */
 function buildLocalForbiddenRoots(gbrainHome?: string): Array<{ path: string; label: string }> {
-  const forbiddenRoots: Array<{ path: string; label: string }> = [];
+  const forbiddenRoots: Array<{ path: string; label: string }> = [
+    { path: join(homedir(), '.gbrain'), label: '~/.gbrain' },
+  ];
+  if (process.env.HOME?.trim()) {
+    forbiddenRoots.push({ path: join(process.env.HOME.trim(), '.gbrain'), label: '$HOME/.gbrain' });
+  }
+  const activeConfigDir = configDir();
+  if (activeConfigDir) {
+    forbiddenRoots.push({ path: activeConfigDir, label: 'configDir()' });
+  }
   if (gbrainHome) {
     forbiddenRoots.push({ path: join(gbrainHome, '.gbrain'), label: 'gbrainHome/.gbrain' });
     if (gbrainHome.endsWith('/.gbrain') || gbrainHome.endsWith('\\.gbrain')) {
@@ -284,6 +294,7 @@ function parseStringListKnob(raw: unknown): string[] | undefined {
 
 export async function readLibraryRuntimeKnobs(
   engine?: Pick<BrainEngine, 'executeRaw'> & { getConfig?: (key: string) => Promise<string | null> },
+  opts?: { parseAllowedPrefixes?: boolean },
 ): Promise<LibraryRuntimeKnobs> {
   let fileLibs: Record<string, unknown> = {};
   const cfg = loadConfig() as unknown as Record<string, unknown> | null;
@@ -302,8 +313,9 @@ export async function readLibraryRuntimeKnobs(
     }
   };
 
+  const parseAllowed = opts?.parseAllowedPrefixes !== false;
   const [dbAllowed, dbDefaultSearch, dbTimeout, dbReopenMax, dbStreamMax, dbCacheMax] = await Promise.all([
-    readDb('libraries.allowed_prefixes'),
+    parseAllowed ? readDb('libraries.allowed_prefixes') : Promise.resolve(null),
     readDb('libraries.default_search'),
     readDb('libraries.search_timeout_ms'),
     readDb('libraries.reopen_max_bytes'),
@@ -315,7 +327,7 @@ export async function readLibraryRuntimeKnobs(
   const defaultSearch = !(rawDefaultSearch === false || rawDefaultSearch === 'false' || rawDefaultSearch === '0');
 
   return {
-    allowedPrefixes: parseStringListKnob(dbAllowed ?? fileLibs.allowed_prefixes),
+    allowedPrefixes: parseAllowed ? parseStringListKnob(dbAllowed ?? fileLibs.allowed_prefixes) : undefined,
     defaultSearch,
     searchTimeoutMs: parsePositiveIntKnob(dbTimeout ?? fileLibs.search_timeout_ms),
     reopenMaxBytes: parsePositiveIntKnob(dbReopenMax ?? fileLibs.reopen_max_bytes),
@@ -427,7 +439,7 @@ export async function inspectLibraryHost(input: {
   extraAdapters?: readonly AsyncLibraryAdapter[];
 }): Promise<InspectLibraryResult> {
   const gbrainHome = getGbrainLibrariesHome(input.gbrainHome);
-  const ro = openReadOnlyLibraryStorage(input);
+  const ro = openReadOnlyLibraryStorage({ ...input, gbrainHome });
   const installed = listInstalledAdapters(gbrainHome)
     .filter((info) => info.trusted === true)
     .map((info) => wrapSubprocessAdapter(createSubprocessAdapter(info)));
@@ -801,7 +813,10 @@ export async function searchLibrariesHost(
 
   const validPins = filterAuthorizedLibraryPins(input.libraryPins, authorized);
   const gbrainHome = getGbrainLibrariesHome(input.gbrainHome);
-  const knobs = await readLibraryRuntimeKnobs(engine as Pick<BrainEngine, 'executeRaw'> & { getConfig?: (k: string) => Promise<string | null> });
+  const knobs = await readLibraryRuntimeKnobs(
+    engine as Pick<BrainEngine, 'executeRaw'> & { getConfig?: (k: string) => Promise<string | null> },
+    { parseAllowedPrefixes: false },
+  );
 
   const bundle = await searchAuthorizedLibraries({
     gbrainHome,
@@ -887,7 +902,10 @@ export async function reopenCitationHost(
     storageOverride: input.storageOverride,
   });
 
-  const knobs = await readLibraryRuntimeKnobs(engine as Pick<BrainEngine, 'executeRaw'> & { getConfig?: (k: string) => Promise<string | null> });
+  const knobs = await readLibraryRuntimeKnobs(
+    engine as Pick<BrainEngine, 'executeRaw'> & { getConfig?: (k: string) => Promise<string | null> },
+    { parseAllowedPrefixes: false },
+  );
   const reopened = await reopenLibraryCitation({
     gbrainHome,
     citationId: input.citationId,

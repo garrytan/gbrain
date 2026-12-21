@@ -138,16 +138,18 @@ export function resolveLibraryCaller(
   const hasAudience = Array.isArray(access.audience) && access.audience.length > 0;
   const hasActor = Boolean(access.actor);
   const isStrictScoped = access.strictScopedPrivacy === true || access.labelledOnly === true;
-  // When remoteCallerAccess populated remotePolicy, honor its restricted/ownerMember policy;
-  // when remotePolicy is null (direct unit-test call without dispatch middleware), default fallback
-  // CallerAccess carries restricted: true without a configured policy.
+  // Fail closed whenever access.restricted is true (including unwrapped default currentCallerAccess()),
+  // when remotePolicy restricts access or declares an owner/multi-user/unknown brain (even during grace),
+  // or when applyRemoteReadPolicy is set.
   const hasConfiguredPolicy =
-    (access.remotePolicy !== null && (
-      access.restricted === true
-      || access.remotePolicy.restricted === true
+    access.restricted === true
+    || access.applyRemoteReadPolicy === true
+    || (access.remotePolicy !== null && (
+      access.remotePolicy.restricted === true
       || Boolean(access.remotePolicy.ownerMember)
-    ))
-    || access.applyRemoteReadPolicy === true;
+      || access.remotePolicy.serves?.several === true
+      || access.remotePolicy.servesUnknown === true
+    ));
   const hasBoundStdioContext = Boolean(ctx.stdioMember) || ctx.enforcedMember === true;
 
   // Single-user local stdio MCP ONLY when transport is explicitly 'stdio', no HTTP/token auth,

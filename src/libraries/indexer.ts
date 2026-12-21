@@ -19,7 +19,7 @@
  *      proving 0 duplicates, 0 orphans, and 0 partial publication across crashes.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { clearLibraryCache } from './cache.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -902,6 +902,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         'library_index_interrupted',
         `Library "${opts.library.library_slug}" was disconnected while indexing; aborting before publish.`,
         'Reattach the library before indexing again.',
+        { reason: 'concurrent_disconnect' },
       );
     }
     return live.disconnectEpoch;
@@ -1096,7 +1097,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
       };
     } catch (err) {
       try { stagingDb.close(); } catch {}
-      const interruptReason = (err as { details?: { reason?: string } })?.details?.reason;
+      const interruptReason = (err as { reason?: string })?.reason;
       if (
         (err as { code?: string })?.code === 'library_index_interrupted'
         && interruptReason !== 'concurrent_disconnect'
@@ -1115,6 +1116,15 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
     }
   } finally {
     catalogDb.close();
+    if (opts.checkStillAttached && existsSync(libDir)) {
+      try {
+        const live = await opts.checkStillAttached();
+        if (!live.attached) {
+          rmSync(libDir, { recursive: true, force: true });
+        }
+      } catch { // silent-read-ok: best-effort post-close cleanup check on disconnect
+      }
+    }
   }
 }
 

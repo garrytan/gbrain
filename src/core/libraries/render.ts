@@ -206,19 +206,36 @@ export function formatLibraryEvidenceBlock(
     bodyLines.push(truncationNote);
   }
 
-  const sanitizePinForText = (pin: LibraryPinToken): LibraryPinToken => ({
-    library_slug: sanitizeLibraryMetaField(pin.library_slug, 64),
-    snapshot_id: sanitizeLibraryMetaField(pin.snapshot_id, 64),
-    object_sha256: sanitizeLibraryMetaField(pin.object_sha256, 64),
-    citation_id: sanitizeLibraryMetaField(pin.citation_id, 300),
-    ...(pin.publication_key ? { publication_key: sanitizeLibraryMetaField(pin.publication_key, 64) } : {}),
-    ...(pin.revision_id ? { revision_id: sanitizeLibraryMetaField(pin.revision_id, 64) } : {}),
-    grant_epoch: pin.grant_epoch,
-  });
+  const isSafePinValue = (val: string, maxLen: number): boolean => {
+    if (!val || val.length > maxLen) return false;
+    if (/[\r\n\t\x00-\x1f\x7f]/.test(val)) return false;
+    if (/\[\s*(?:gbrain|AGENT)\b/i.test(val)) return false;
+    if (neutralizeToolCalls(val, false) !== val) return false;
+    return true;
+  };
+  const sanitizePinForText = (pin: LibraryPinToken): LibraryPinToken | null => {
+    if (
+      !isSafePinValue(pin.library_slug, 64)
+      || !isSafePinValue(pin.snapshot_id, 128)
+      || !isSafePinValue(pin.object_sha256, 64)
+      || (pin.citation_id && !isSafePinValue(pin.citation_id, 2048))
+    ) {
+      return null;
+    }
+    return {
+      library_slug: pin.library_slug,
+      snapshot_id: pin.snapshot_id,
+      object_sha256: pin.object_sha256,
+      citation_id: pin.citation_id,
+      ...(pin.publication_key && isSafePinValue(pin.publication_key, 512) ? { publication_key: pin.publication_key } : {}),
+      ...(pin.revision_id && isSafePinValue(pin.revision_id, 256) ? { revision_id: pin.revision_id } : {}),
+      grant_epoch: pin.grant_epoch,
+    };
+  };
 
   const finalLines = [header, ...bodyLines, ...footerLines];
   const rawPinsToEmit = bundle!.items.length > 0 ? keptPins : bundle!.pins;
-  const pinsToEmit = rawPinsToEmit.map(sanitizePinForText);
+  const pinsToEmit = rawPinsToEmit.map(sanitizePinForText).filter((p): p is LibraryPinToken => p !== null);
   if (pinsToEmit.length > 0) {
     const pinsLine = `library_pins: ${JSON.stringify(pinsToEmit)}`;
     if (finalLines.join('\n').length + pinsLine.length + 1 <= maxChars) {
