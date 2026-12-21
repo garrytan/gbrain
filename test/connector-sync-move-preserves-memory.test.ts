@@ -52,7 +52,7 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { withEnv } from './helpers/with-env.ts';
 
 const ACCOUNT = 'owner@example.invalid';
-const CONTACTS_CFG = { kind: 'google', g_account: ACCOUNT, g_services: 'contacts', g_access: 'env', g_token_env: 'CONNECTOR_TEST_ENV' };
+const CONTACTS_CFG = { kind: 'google', g_account: ACCOUNT, g_services: 'contacts', g_access: 'env', g_token_env: 'CONNECTOR_TEST_TOKEN' };
 const CALENDAR_CFG = { ...CONTACTS_CFG, g_services: 'calendar' };
 const GMAIL_CFG = { ...CONTACTS_CFG, g_services: 'gmail', g_history_days: 30 };
 
@@ -342,7 +342,7 @@ async function withUnmanagedBrain(databaseUrl: string | undefined, run: (engine:
       GBRAIN_HOME: root,
       DATABASE_URL: undefined,
       GBRAIN_DATABASE_URL: undefined,
-      CONNECTOR_TEST_ENV: 'local',
+      CONNECTOR_TEST_TOKEN: 'local',
     }, async () => {
       _resetWriteThroughCacheForTest();
       const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
@@ -857,7 +857,7 @@ for (const backend of testBackends()) {
     const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
     test('strict git: moved private contact writes zero plaintext file on disk; moved public contact writes carried fences and added tags to new file and removes old file', async () =>
-      withEnv({ CONNECTOR_TEST_ENV: 'local' }, () =>
+      withEnv({ CONNECTOR_TEST_TOKEN: 'local' }, () =>
         managedBrain(async ({ engine, root }) => {
           await strictSource(engine);
           const cfg = parseGoogleSourceConfig(CONTACTS_CFG, root);
