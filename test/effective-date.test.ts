@@ -7,6 +7,7 @@
 
 import { describe, test, expect } from 'bun:test';
 import { computeEffectiveDate, parseDateLoose } from '../src/core/effective-date.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const baseUpdated = new Date('2026-05-04T12:00:00Z');
 const baseCreated = new Date('2026-05-01T12:00:00Z');
@@ -57,6 +58,32 @@ describe('parseDateLoose', () => {
     expect(parseDateLoose('garbage')).toBeNull();
     expect(parseDateLoose('')).toBeNull();
   });
+});
+
+describe('parseDateLoose: calendar-only loose dates ignore host timezone and DST spring-forward midnight (#11601)', () => {
+  const calendar: Array<[string, string]> = [
+    ['March 2024', '2024-03-01'],
+    ['2024 March 15', '2024-03-15'],
+    ['15-Mar-2024', '2024-03-15'],
+    ['03/15/2024', '2024-03-15'],
+    ['Friday 15 March 2024', '2024-03-15'],
+    ['2024-03', '2024-03-01'],
+    // DST spring-forward midnight in America/Sao_Paulo (2018-11-04 00:00 did not exist -> local 01:00).
+    ['11/04/2018', '2018-11-04'],
+    ['04-Nov-2018', '2018-11-04'],
+    ['2018 Nov 4', '2018-11-04'],
+    ['Sun, 04 Nov 2018', '2018-11-04'],
+    ['Nov 2018', '2018-11-01'],
+  ];
+  for (const TZ of ['UTC', 'America/New_York', 'Asia/Tokyo', 'America/Los_Angeles', 'America/Sao_Paulo']) {
+    test(TZ, () => withEnv({ TZ }, () => {
+      for (const [raw, day] of calendar) {
+        expect([raw, parseDateLoose(raw)?.toISOString()]).toEqual([raw, `${day}T00:00:00.000Z`]);
+      }
+      expect(parseDateLoose('Fri, 15 Mar 2024 23:30:00 GMT')?.toISOString()).toBe('2024-03-15T23:30:00.000Z');
+      expect(parseDateLoose('02/30/2024')).toBeNull();
+    }));
+  }
 });
 
 describe('computeEffectiveDate precedence chain (default order)', () => {
