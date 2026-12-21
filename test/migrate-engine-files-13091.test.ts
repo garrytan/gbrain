@@ -1,15 +1,19 @@
 /**
- * #13091 — unit tests for `copyMigrationFiles`, `verifyTarget` files parity,
- * `targetHasFileRows`, `reportFileRowFailures`, and `formatFilesSummaryDetail`.
+ * #13091 — unit tests for `copyMigrationFiles`, `countMigrationFiles`,
+ * `tableColumns`, `verifyTarget` files parity, `targetHasFileRows`,
+ * `reportFileRowFailures`, and `formatFilesSummaryDetail`.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { copyMigrationFiles, verifyTarget } from '../src/commands/migrate-engine.ts';
 import {
-  COPIED_FILES_COUNT_SQL,
+  countMigrationFiles,
   formatFilesSummaryDetail,
   reportFileRowFailures,
+  tableColumns,
   targetHasFileRows,
 } from '../src/commands/migrate-files.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
@@ -35,15 +39,25 @@ afterAll(async () => {
   await target.disconnect();
 });
 
-describe('copyMigrationFiles (#13091)', () => {
-  test('copies every files column cleanly, remaps page_id across sources, handles NULL metadata and >4GiB BIGINT, and converges idempotently', async () => {
-    await source.executeRaw('DELETE FROM files');
-    await source.executeRaw('DELETE FROM pages');
-    await source.executeRaw("DELETE FROM sources WHERE id <> 'default'");
-    await target.executeRaw('DELETE FROM files');
-    await target.executeRaw('DELETE FROM pages');
-    await target.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+async function resetBrains(): Promise<void> {
+  for (const eng of [source, target]) {
+    await eng.executeRaw('DELETE FROM files');
+    await eng.executeRaw('DELETE FROM pages');
+    await eng.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+  }
+}
 
+function remoteReadCtx(engine: BrainEngine): OperationContext {
+  return {
+    engine,
+    config: { engine: 'pglite' },
+    remote: true,
+  } as unknown as OperationContext;
+}
+
+describe('copyMigrationFiles (#13091)', () => {
+  test('copies live and unsorted files columns cleanly, remaps page_id across sources, handles NULL metadata and >4GiB BIGINT, excludes soft-deleted pages, and converges idempotently', async () => {
+    await resetBrains();
     for (const eng of [source, target]) {
       await eng.executeRaw(`INSERT INTO sources (id, name, config)
         VALUES ('alpha', 'Alpha', '{}'::jsonb), ('beta', 'Beta', '{}'::jsonb)`);
@@ -87,51 +101,189 @@ describe('copyMigrationFiles (#13091)', () => {
     await source.executeRaw('ALTER TABLE files ALTER COLUMN metadata DROP NOT NULL');
     await source.executeRaw("UPDATE files SET metadata = NULL WHERE storage_path = 'unsorted/empty.bin'");
 
-    let ticks = 0;
-    const first = await copyMigrationFiles(source, target, () => { ticks++; });
-    expect(first).toEqual({ copied: 4, failed: [], table_missing: false });
-    expect(ticks).toBe(4);
+    try {
+      let ticks = 0;
+      const first = await copyMigrationFiles(source, target, () => { ticks++; });
+      expect(first).toEqual({ copied: 3, failed: [], table_missing: false });
+      expect(ticks).toBe(3);
 
-    // Idempotent re-run converges to exact same rows without PK/storage_path conflict
-    const second = await copyMigrationFiles(source, target);
-    expect(second).toEqual({ copied: 4, failed: [], table_missing: false });
+      // Idempotent re-run converges to exact same rows without PK/storage_path conflict
+      const second = await copyMigrationFiles(source, target);
+      expect(second).toEqual({ copied: 3, failed: [], table_missing: false });
 
-    const rows = await target.executeRaw<{
-      id: number; source_id: string; page_slug: string | null; page_id: number | null;
-      storage_path: string; size_bytes: string | null; metadata_type: string; metadata_text: string;
-    }>(
-      `SELECT id, source_id, page_slug, page_id, storage_path, size_bytes::text AS size_bytes,
-              jsonb_typeof(metadata) AS metadata_type, metadata::text AS metadata_text
-         FROM files ORDER BY id`,
-    );
-    expect(rows).toHaveLength(4);
-    const byPath = new Map(rows.map((r) => [r.storage_path, r]));
-    expect(Number(byPath.get('alpha/img.png')!.page_id)).toBe(tgtAlpha.id);
-    expect(JSON.parse(byPath.get('alpha/img.png')!.metadata_text)).toEqual({ k: 'v', n: 1 });
-    expect(Number(byPath.get('beta/img.png')!.page_id)).toBe(tgtBeta.id);
-    expect(byPath.get('beta/img.png')!.size_bytes).toBe('5368709120');
-    expect(byPath.get('unsorted/empty.bin')!.size_bytes).toBe('0');
-    expect(byPath.get('unsorted/empty.bin')!.page_id).toBeNull();
-    expect(byPath.get('unsorted/empty.bin')!.metadata_type).toBe('object');
-    expect(JSON.parse(byPath.get('unsorted/empty.bin')!.metadata_text)).toEqual({});
-    expect(byPath.get('notes/deleted-example/gone.png')!.page_id).toBeNull();
+      expect(await countMigrationFiles(source)).toBe(3);
+      expect(await countMigrationFiles(target)).toBe(3);
 
-    // Post-copy insert must advance past MAX(id)
-    const maxId = Math.max(...rows.map((r) => Number(r.id)));
-    const fresh = await target.upsertFile({
-      source_id: 'default', page_slug: null, filename: 'next.txt',
-      storage_path: 'unsorted/next.txt', mime_type: 'text/plain', size_bytes: 5, content_hash: 'sha256:next', metadata: {},
+      const rows = await target.executeRaw<{
+        id: number; source_id: string; page_slug: string | null; page_id: number | null;
+        storage_path: string; size_bytes: string | null; metadata_type: string; metadata_text: string;
+        created_at_utc: string;
+      }>(
+        `SELECT id, source_id, page_slug, page_id, storage_path, size_bytes::text AS size_bytes,
+                jsonb_typeof(metadata) AS metadata_type, metadata::text AS metadata_text,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc
+           FROM files ORDER BY id`,
+      );
+      expect(rows).toHaveLength(3);
+      const byPath = new Map(rows.map((r) => [r.storage_path, r]));
+      expect(Number(byPath.get('alpha/img.png')!.page_id)).toBe(tgtAlpha.id);
+      expect(JSON.parse(byPath.get('alpha/img.png')!.metadata_text)).toEqual({ k: 'v', n: 1 });
+      expect(byPath.get('alpha/img.png')!.created_at_utc).toBe('2025-01-02T03:04:05.678901Z');
+      expect(Number(byPath.get('beta/img.png')!.page_id)).toBe(tgtBeta.id);
+      expect(byPath.get('beta/img.png')!.size_bytes).toBe('5368709120');
+      expect(byPath.get('unsorted/empty.bin')!.size_bytes).toBe('0');
+      expect(byPath.get('unsorted/empty.bin')!.page_id).toBeNull();
+      expect(byPath.get('unsorted/empty.bin')!.metadata_type).toBe('object');
+      expect(JSON.parse(byPath.get('unsorted/empty.bin')!.metadata_text)).toEqual({});
+      expect(byPath.has('notes/deleted-example/gone.png')).toBe(false);
+
+      // Post-copy insert must advance past MAX(id)
+      const maxId = Math.max(...rows.map((r) => Number(r.id)));
+      const fresh = await target.upsertFile({
+        source_id: 'default', page_slug: null, filename: 'next.txt',
+        storage_path: 'unsorted/next.txt', mime_type: 'text/plain', size_bytes: 5, content_hash: 'sha256:next', metadata: {},
+      });
+      expect(fresh.id).toBeGreaterThan(maxId);
+    } finally {
+      await source.executeRaw("UPDATE files SET metadata = '{}'::jsonb WHERE metadata IS NULL");
+      await source.executeRaw('ALTER TABLE files ALTER COLUMN metadata SET NOT NULL');
+    }
+  }, 60_000);
+
+  test('attachments of soft-deleted visibility:private and readable_by-restricted pages are excluded and never become readable to remote file_list callers', async () => {
+    await resetBrains();
+    await source.putPage('notes/public-live', { type: 'note', title: 'Public', compiled_truth: 'public', frontmatter: {} });
+    await source.putPage('notes/private-deleted', {
+      type: 'note', title: 'Private Deleted', compiled_truth: 'secret', frontmatter: { visibility: 'private' },
     });
-    expect(fresh.id).toBeGreaterThan(maxId);
+    await source.putPage('notes/restricted-deleted', {
+      type: 'note', title: 'Restricted Deleted', compiled_truth: 'restricted', frontmatter: { readable_by: ['alice-example'] },
+    });
+    await target.putPage('notes/public-live', { type: 'note', title: 'Public', compiled_truth: 'public', frontmatter: {} });
 
-    // Restore source NOT NULL constraint for subsequent tests
-    await source.executeRaw("UPDATE files SET metadata = '{}'::jsonb WHERE metadata IS NULL");
-    await source.executeRaw('ALTER TABLE files ALTER COLUMN metadata SET NOT NULL');
+    const pubPage = (await source.getPage('notes/public-live'))!;
+    const privPage = (await source.getPage('notes/private-deleted'))!;
+    const restPage = (await source.getPage('notes/restricted-deleted'))!;
+
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/public-live', $1, 'pub.png', 'default/notes/public-live/pub.png', 'image/png', 100, 'sha256:pub', '{}'::jsonb),
+              ('default', 'notes/private-deleted', $2, 'secret.pdf', 'default/notes/private-deleted/secret.pdf', 'application/pdf', 200, 'sha256:priv', '{}'::jsonb),
+              ('default', 'notes/restricted-deleted', NULL, 'restricted.pdf', 'default/notes/restricted-deleted/restricted.pdf', 'application/pdf', 300, 'sha256:rest', '{}'::jsonb)`,
+      [pubPage.id, privPage.id],
+    );
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id IN ($1, $2)', [privPage.id, restPage.id]);
+
+    const sourceRemote = await operationsByName.file_list!.handler(remoteReadCtx(source), {}) as Array<{ storage_path: string }>;
+    expect(sourceRemote.map((r) => r.storage_path)).toEqual(['default/notes/public-live/pub.png']);
+
+    const copyRes = await copyMigrationFiles(source, target);
+    expect(copyRes).toEqual({ copied: 1, failed: [], table_missing: false });
+    expect(await countMigrationFiles(source)).toBe(1);
+    expect(await countMigrationFiles(target)).toBe(1);
+
+    const targetRemote = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(targetRemote.map((r) => r.storage_path)).toEqual(['default/notes/public-live/pub.png']);
+  }, 60_000);
+
+  test('refuses to copy a live bound file unbound when its live page is absent on target', async () => {
+    await resetBrains();
+    await source.putPage('notes/private-live', {
+      type: 'note', title: 'Private Live', compiled_truth: 'secret', frontmatter: { visibility: 'private' },
+    });
+    const privPage = (await source.getPage('notes/private-live'))!;
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/private-live', $1, 'secret.pdf', 'default/notes/private-live/secret.pdf', 'application/pdf', 200, 'sha256:privlive', '{}'::jsonb)`,
+      [privPage.id],
+    );
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res.copied).toBe(0);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0]!.code).toBe('missing_target_page');
+    expect(await targetHasFileRows(target)).toBe(false);
+  }, 60_000);
+
+  test('preserves exact microsecond created_at across non-ISO DateStyle and non-UTC TimeZone', async () => {
+    await resetBrains();
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+       VALUES ('default', NULL, NULL, 'd10.bin', 'unsorted/d10.bin', NULL, 10, 'sha256:d10', '{}'::jsonb, '2025-03-10T12:34:56.123456Z'::timestamptz),
+              ('default', NULL, NULL, 'd25.bin', 'unsorted/d25.bin', NULL, 25, 'sha256:d25', '{}'::jsonb, '2025-03-25T12:34:56.654321Z'::timestamptz)`,
+    );
+
+    await source.executeRaw("SET DateStyle = 'German, DMY'");
+    await source.executeRaw("SET TimeZone = 'Europe/Berlin'");
+    try {
+      const res = await copyMigrationFiles(source, target);
+      expect(res).toEqual({ copied: 2, failed: [], table_missing: false });
+    } finally {
+      await source.executeRaw("SET DateStyle = 'ISO, MDY'");
+      await source.executeRaw("SET TimeZone = 'UTC'");
+    }
+
+    const copied = await target.executeRaw<{ storage_path: string; utc: string }>(
+      `SELECT storage_path, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS utc
+         FROM files ORDER BY storage_path`,
+    );
+    expect(copied).toEqual([
+      { storage_path: 'unsorted/d10.bin', utc: '2025-03-10T12:34:56.123456Z' },
+      { storage_path: 'unsorted/d25.bin', utc: '2025-03-25T12:34:56.654321Z' },
+    ]);
+  }, 60_000);
+
+  test('tableColumns resolves files across search_path when a leading schema is empty', async () => {
+    await source.executeRaw('CREATE SCHEMA IF NOT EXISTS empty_leading_13091');
+    await source.executeRaw('SET search_path TO empty_leading_13091, public');
+    try {
+      const cols = await tableColumns(source, 'files');
+      expect(cols).toContain('storage_path');
+      expect(cols).toContain('metadata');
+    } finally {
+      await source.executeRaw('SET search_path TO public');
+      await source.executeRaw('DROP SCHEMA IF EXISTS empty_leading_13091 CASCADE');
+    }
+  }, 60_000);
+
+  test('copies cleanly from a pre-v23 source files table without page_id or source_id columns', async () => {
+    await resetBrains();
+    await source.executeRaw('CREATE SCHEMA IF NOT EXISTS pre_v23_13091');
+    await source.executeRaw(`CREATE TABLE pre_v23_13091.files (
+      id SERIAL PRIMARY KEY,
+      page_slug TEXT,
+      filename TEXT NOT NULL,
+      storage_path TEXT NOT NULL UNIQUE,
+      mime_type TEXT,
+      size_bytes BIGINT,
+      content_hash TEXT NOT NULL,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`);
+    await source.executeRaw(
+      `INSERT INTO pre_v23_13091.files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+       VALUES (NULL, 'legacy.png', 'unsorted/legacy.png', 'image/png', 42, 'sha256:legacy', '{"v":22}'::jsonb, '2024-06-01T00:00:00.111222Z'::timestamptz)`,
+    );
+    await source.executeRaw('SET search_path TO pre_v23_13091, public');
+    try {
+      const res = await copyMigrationFiles(source, target);
+      expect(res).toEqual({ copied: 1, failed: [], table_missing: false });
+      expect(await countMigrationFiles(source)).toBe(1);
+    } finally {
+      await source.executeRaw('SET search_path TO public');
+      await source.executeRaw('DROP SCHEMA IF EXISTS pre_v23_13091 CASCADE');
+    }
+
+    const rows = await target.executeRaw<{ source_id: string; page_id: number | null; storage_path: string; metadata_text: string }>(
+      'SELECT source_id, page_id, storage_path, metadata::text AS metadata_text FROM files',
+    );
+    expect(rows).toEqual([
+      { source_id: 'default', page_id: null, storage_path: 'unsorted/legacy.png', metadata_text: '{"v": 22}' },
+    ]);
   }, 60_000);
 
   test('empty files table wipes stale target rows and returns copied=0', async () => {
-    await source.executeRaw('DELETE FROM files');
-    await target.executeRaw('DELETE FROM files');
+    await resetBrains();
     await target.upsertFile({
       source_id: 'default', page_slug: null, filename: 'leftover.bin',
       storage_path: 'unsorted/leftover.bin', mime_type: null, size_bytes: 1, content_hash: 'sha256:l', metadata: {},
@@ -143,17 +295,47 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(await targetHasFileRows(target)).toBe(false);
   }, 60_000);
 
-  test('missing files table returns table_missing=true cleanly', async () => {
-    const emptySchema = {
-      executeRaw: async () => [],
+  test('missing source files table returns table_missing=true, while missing target files table fails closed', async () => {
+    const emptySchema = { executeRaw: async () => [] } as unknown as BrainEngine;
+    const missingSrc = await copyMigrationFiles(emptySchema, target);
+    expect(missingSrc).toEqual({ copied: 0, failed: [], table_missing: true });
+    expect(formatFilesSummaryDetail(missingSrc)).toBe('0 (source schema predates the files table)');
+
+    await expect(copyMigrationFiles(source, emptySchema)).rejects.toThrow(/missing the files table/i);
+
+    const disjointTarget = {
+      executeRaw: async () => [{ column_name: 'unrelated_col' }],
     } as unknown as BrainEngine;
-    const res = await copyMigrationFiles(emptySchema, target);
-    expect(res).toEqual({ copied: 0, failed: [], table_missing: true });
-    expect(formatFilesSummaryDetail(res)).toBe('0 (source schema predates the files table)');
+    await expect(copyMigrationFiles(source, disjointTarget)).rejects.toThrow(/shares no columns/i);
+  });
+
+  test('targetHasFileRows returns false on 42P01 missing table and rethrows permission/capability errors', async () => {
+    const missing = {
+      executeRaw: async () => { throw Object.assign(new Error('relation "files" does not exist'), { code: '42P01' }); },
+    } as unknown as BrainEngine;
+    expect(await targetHasFileRows(missing)).toBe(false);
+
+    const denied = Object.assign(new Error('permission denied for table files'), { code: '42501' });
+    const deniedEngine = { executeRaw: async () => { throw denied; } } as unknown as BrainEngine;
+    await expect(targetHasFileRows(deniedEngine)).rejects.toBe(denied);
+
+    const capRefusal = Object.assign(new Error('capability missing'), { code: 'engine_capability_missing' });
+    const capEngine = { executeRaw: async () => { throw capRefusal; } } as unknown as BrainEngine;
+    await expect(targetHasFileRows(capEngine)).rejects.toBe(capRefusal);
+  });
+
+  test('countMigrationFiles throws on empty, blank, or non-numeric count results instead of skipping parity', async () => {
+    const stubWithCount = (rows: unknown[]) => ({
+      executeRaw: async (sql: string) => (sql.includes('pg_catalog.pg_attribute') ? [{ column_name: 'id' }] : rows),
+    }) as unknown as BrainEngine;
+
+    await expect(countMigrationFiles(stubWithCount([]))).rejects.toThrow(/unexpected files count/i);
+    await expect(countMigrationFiles(stubWithCount([{ count: '' }]))).rejects.toThrow(/unexpected files count/i);
+    await expect(countMigrationFiles(stubWithCount([{ count: 'NaN' }]))).rejects.toThrow(/unexpected files count/i);
   });
 
   test('run-scoped insert failure (connection_lost / 25P02) aborts copyMigrationFiles instead of recording a row failure', async () => {
-    await source.executeRaw('DELETE FROM files');
+    await resetBrains();
     await source.upsertFile({
       source_id: 'default', page_slug: null, filename: 'a.bin',
       storage_path: 'unsorted/a.bin', mime_type: null, size_bytes: 1, content_hash: 'sha256:a1', metadata: {},
@@ -196,21 +378,29 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(out).not.toContain('postgresql://secret/db');
   });
 
-  test('verifyTarget checks files count parity and fails closed on mismatch or count error', async () => {
-    const fakeEngine = (pageCount: number, timelineCount: number, filesCount: number | Error) =>
-      ({
-        getStats: async () => ({ page_count: pageCount, chunk_count: pageCount, embedded_chunks: pageCount }),
-        getHealth: async () => ({ embed_coverage: 1, missing_embeddings: 0 }),
-        executeRaw: async (sql: string) => {
-          if (sql === COPIED_FILES_COUNT_SQL) {
-            if (filesCount instanceof Error) throw filesCount;
-            return [{ count: String(filesCount) }];
-          }
-          if (sql.includes('timeline_entries')) return [{ count: String(timelineCount) }];
-          return [];
-        },
-        getConfig: async () => '999',
-      }) as unknown as BrainEngine;
+  test('verifyTarget checks real files count parity on PGLite and fails closed on mismatch or count error', async () => {
+    await resetBrains();
+    await target.putPage('notes/one', { type: 'note', title: 'One', compiled_truth: 'body', frontmatter: {} });
+    const p = (await target.getPage('notes/one'))!;
+    await target.upsertFile({
+      source_id: 'default', page_slug: 'notes/one', page_id: p.id, filename: 'a.png',
+      storage_path: 'default/notes/one/a.png', mime_type: 'image/png', size_bytes: 10, content_hash: 'sha256:va', metadata: {},
+    });
+    await target.upsertFile({
+      source_id: 'default', page_slug: null, filename: 'b.bin',
+      storage_path: 'unsorted/b.bin', mime_type: null, size_bytes: 20, content_hash: 'sha256:vb', metadata: {},
+    });
+
+    const failingCountProxy = new Proxy(target, {
+      get(t, prop) {
+        const value = Reflect.get(t, prop, t);
+        if (prop === 'executeRaw') {
+          return (sql: string, params?: unknown[]) =>
+            sql.includes('FROM files') ? Promise.reject(new Error('files count failed')) : (value as Function).call(t, sql, params);
+        }
+        return typeof value === 'function' ? value.bind(t) : value;
+      },
+    }) as BrainEngine;
 
     const origLog = console.log;
     const origWarn = console.warn;
@@ -219,15 +409,15 @@ describe('copyMigrationFiles (#13091)', () => {
     console.log = (...a: unknown[]) => logs.push(a.join(' '));
     console.warn = (...a: unknown[]) => warns.push(a.join(' '));
     try {
-      expect(await verifyTarget(fakeEngine(5, 2, 3), 5, 2, 3)).toBe(true);
-      expect(logs.join('\n')).toContain('ok  files: 3 (matches source)');
-      expect(await verifyTarget(fakeEngine(5, 2, 2), 5, 2, 3)).toBe(false);
+      expect(await verifyTarget(target, 1, 0, 2)).toBe(true);
+      expect(logs.join('\n')).toContain('ok  files: 2 (matches source)');
+      expect(await verifyTarget(target, 1, 0, 3)).toBe(false);
       expect(warns.join('\n')).toContain('WARN files: 2 (source had 3)');
-      expect(await verifyTarget(fakeEngine(5, 2, new Error('files count failed')), 5, 2, 3)).toBe(false);
+      expect(await verifyTarget(failingCountProxy, 1, 0, 2)).toBe(false);
       expect(warns.join('\n')).toContain('WARN files: could not count (files count failed)');
     } finally {
       console.log = origLog;
       console.warn = origWarn;
     }
-  });
+  }, 60_000);
 });

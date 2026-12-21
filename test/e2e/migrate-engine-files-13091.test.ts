@@ -10,6 +10,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { operationsByName } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { runMigrateEngine, verifyTarget } from '../../src/commands/migrate-engine.ts';
@@ -43,8 +45,11 @@ async function seedRichFilesBrain(engine: BrainEngine): Promise<SeededIds> {
   await engine.putPage('people/alice-example', {
     type: 'person', title: 'Alice Beta', compiled_truth: 'Beta view of Alice.', frontmatter: {},
   }, { sourceId: 'beta' });
-  await engine.putPage('notes/deleted-example', {
-    type: 'note', title: 'Deleted Note', compiled_truth: 'Will be soft-deleted.', frontmatter: {},
+  await engine.putPage('notes/deleted-private', {
+    type: 'note', title: 'Deleted Private Note', compiled_truth: 'Will be soft-deleted.', frontmatter: { visibility: 'private' },
+  }, { sourceId: 'default' });
+  await engine.putPage('notes/deleted-restricted', {
+    type: 'note', title: 'Deleted Restricted Note', compiled_truth: 'Restricted and soft-deleted.', frontmatter: { readable_by: ['alice-example'] },
   }, { sourceId: 'default' });
   await engine.putPage('notes/index', {
     type: 'note', title: 'Index', compiled_truth: 'Landing page.', frontmatter: {},
@@ -52,7 +57,8 @@ async function seedRichFilesBrain(engine: BrainEngine): Promise<SeededIds> {
 
   const alphaPage = (await engine.getPage('people/alice-example', { sourceId: 'alpha' }))!;
   const betaPage = (await engine.getPage('people/alice-example', { sourceId: 'beta' }))!;
-  const deletedPage = (await engine.getPage('notes/deleted-example', { sourceId: 'default' }))!;
+  const deletedPrivatePage = (await engine.getPage('notes/deleted-private', { sourceId: 'default' }))!;
+  const deletedRestrictedPage = (await engine.getPage('notes/deleted-restricted', { sourceId: 'default' }))!;
 
   // 1. Bound file in alpha (same slug as beta) with nested JSONB metadata + binary mime
   await engine.executeRaw(
@@ -85,15 +91,18 @@ async function seedRichFilesBrain(engine: BrainEngine): Promise<SeededIds> {
              '{}'::jsonb,
              '2025-06-02T09:00:00Z'::timestamptz)`,
   );
-  // 5. File attached to a page that gets soft-deleted on source (page_id must become NULL on target)
+  // 5a & 5b. Files tied to soft-deleted private & readable_by-restricted pages (must be excluded so target never leaks them)
   await engine.executeRaw(
     `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
-     VALUES ('default', 'notes/deleted-example', $1, 'old-diagram.webp', 'notes/deleted-example/old-diagram.webp', 'image/webp', 4096, 'sha256:deleted-page-img',
-             '{"origin":"soft-deleted-page"}'::jsonb,
-             '2025-07-03T10:11:12Z'::timestamptz)`,
-    [deletedPage.id],
+     VALUES ('default', 'notes/deleted-private', $1, 'secret-diagram.webp', 'notes/deleted-private/secret-diagram.webp', 'image/webp', 4096, 'sha256:deleted-priv-img',
+             '{"origin":"soft-deleted-private"}'::jsonb,
+             '2025-07-03T10:11:12Z'::timestamptz),
+            ('default', 'notes/deleted-restricted', NULL, 'restricted-note.pdf', 'notes/deleted-restricted/restricted-note.pdf', 'application/pdf', 2048, 'sha256:deleted-rest-pdf',
+             '{"origin":"soft-deleted-restricted"}'::jsonb,
+             '2025-07-04T10:11:12Z'::timestamptz)`,
+    [deletedPrivatePage.id],
   );
-  await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [deletedPage.id]);
+  await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id IN ($1, $2)`, [deletedPrivatePage.id, deletedRestrictedPage.id]);
 
   // 6. Unicode / quoted filename & metadata + SQL NULL metadata edge case (dropped NOT NULL on degraded source)
   await engine.executeRaw(
@@ -115,14 +124,21 @@ async function seedRichFilesBrain(engine: BrainEngine): Promise<SeededIds> {
   );
 
   const all = await engine.executeRaw<{ id: number; storage_path: string; ts: string }>(
-    'SELECT id, storage_path, created_at::text AS ts FROM files ORDER BY id',
+    `SELECT id, storage_path,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ts
+       FROM files ORDER BY id`,
   );
   const timestamps = new Map(all.map(r => [r.storage_path, r.ts]));
+  const excluded = new Set([
+    'notes/deleted-private/secret-diagram.webp',
+    'notes/deleted-restricted/restricted-note.pdf',
+  ]);
+  const liveRows = all.filter(r => !excluded.has(r.storage_path));
   return {
     alphaPageId: alphaPage.id,
     betaPageId: betaPage.id,
-    maxFileId: Math.max(...all.map(r => Number(r.id))),
-    expectedFiles: all.length,
+    maxFileId: Math.max(...liveRows.map(r => Number(r.id))),
+    expectedFiles: liveRows.length,
     timestamps,
   };
 }
@@ -145,7 +161,7 @@ async function assertMigratedFilesMatch(target: BrainEngine, seeded: SeededIds):
              size_bytes::text AS size_bytes, content_hash,
              jsonb_typeof(metadata) AS metadata_type,
              metadata::text AS metadata_text,
-             created_at::text AS created_at_text
+             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_text
         FROM files ORDER BY id`);
 
   expect(rows).toHaveLength(seeded.expectedFiles);
@@ -168,7 +184,8 @@ async function assertMigratedFilesMatch(target: BrainEngine, seeded: SeededIds):
   expect(JSON.parse(alphaRow.metadata_text)).toEqual({
     storage: 'supabase', width: 1920, height: 1080, nested: { variant: 'alpha', tags: ['headshot', 'verified'] },
   });
-  expect(Date.parse(alphaRow.created_at_text)).toBe(Date.parse(seeded.timestamps.get(alphaRow.storage_path)!));
+  expect(alphaRow.created_at_text).toBe(seeded.timestamps.get(alphaRow.storage_path)!);
+  expect(alphaRow.created_at_text).toBe('2025-03-10T12:34:56.123456Z');
 
   // 2. Beta portrait: remapped to targetBeta.id (NOT targetAlpha.id)
   const betaRow = byPath.get('beta/people/alice-example/portrait.png')!;
@@ -193,11 +210,16 @@ async function assertMigratedFilesMatch(target: BrainEngine, seeded: SeededIds):
   expect(emptyRow.mime_type).toBeNull();
   expect(JSON.parse(emptyRow.metadata_text)).toEqual({});
 
-  // 5. Soft-deleted page attachment survived with page_id NULL
-  const deletedRow = byPath.get('notes/deleted-example/old-diagram.webp')!;
-  expect(deletedRow.page_slug).toBe('notes/deleted-example');
-  expect(deletedRow.page_id).toBeNull();
-  expect(deletedRow.size_bytes).toBe('4096');
+  // 5. Soft-deleted private & readable_by-restricted page attachments were excluded (never leaked to remote callers)
+  expect(byPath.has('notes/deleted-private/secret-diagram.webp')).toBe(false);
+  expect(byPath.has('notes/deleted-restricted/restricted-note.pdf')).toBe(false);
+  const remoteList = await operationsByName.file_list!.handler(
+    { engine: target, config: { engine: 'pglite' }, remote: true } as unknown as OperationContext,
+    {},
+  ) as Array<{ storage_path: string }>;
+  const remotePaths = new Set(remoteList.map(r => r.storage_path));
+  expect(remotePaths.has('notes/deleted-private/secret-diagram.webp')).toBe(false);
+  expect(remotePaths.has('notes/deleted-restricted/restricted-note.pdf')).toBe(false);
 
   // 6. SQL NULL metadata coalesced to '{}' JSONB object, unicode filename preserved, page_id remapped
   const nullMetaRow = byPath.get("alpha/people/alice-example/café (draft) 'v2'.pdf")!;
@@ -282,8 +304,8 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(currentExitCode()).toBe(0);
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       const stdout = logs.join('\n');
-      expect(stdout).toMatch(/files\s+7/);
-      expect(stdout).toContain('ok  files: 7 (matches source)');
+      expect(stdout).toMatch(/files\s+6/);
+      expect(stdout).toContain('ok  files: 6 (matches source)');
       expect(warns.join('\n')).not.toContain('WARN files:');
 
       target = new PGLiteEngine();
@@ -334,8 +356,8 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(currentExitCode()).toBe(0);
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       const stdout = logs.join('\n');
-      expect(stdout).toMatch(/files\s+7/);
-      expect(stdout).toContain('ok  files: 7 (matches source)');
+      expect(stdout).toMatch(/files\s+6/);
+      expect(stdout).toContain('ok  files: 6 (matches source)');
       expect(warns.join('\n')).not.toContain('WARN files:');
 
       await assertMigratedFilesMatch(pgTarget.engine, seeded);
@@ -446,8 +468,8 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(stderr).not.toContain('open-loop row(s) FAILED to copy');
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(true);
-      expect(logs.join('\n')).toMatch(/files\s+6 \(1 FAILED\)/);
-      expect(warns.join('\n')).toContain('WARN files: 6 (source had 7)');
+      expect(logs.join('\n')).toMatch(/files\s+5 \(1 FAILED\)/);
+      expect(warns.join('\n')).toContain('WARN files: 5 (source had 6)');
 
       // verifyTarget reports false on files count mismatch
       const prevWarn = console.warn;
@@ -476,7 +498,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(currentExitCode()).toBe(0);
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(false);
-      expect(resumeLogs.join('\n')).toContain('ok  files: 7 (matches source)');
+      expect(resumeLogs.join('\n')).toContain('ok  files: 6 (matches source)');
       await assertMigratedFilesMatch(pgTarget.engine, seeded);
     } finally {
       console.log = origLog;
@@ -528,8 +550,8 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(stderr).not.toContain('open-loop row(s) FAILED to copy');
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(true);
-      expect(logs.join('\n')).toMatch(/files\s+6 \(1 FAILED\)/);
-      expect(warns.join('\n')).toContain('WARN files: 6 (source had 7)');
+      expect(logs.join('\n')).toMatch(/files\s+5 \(1 FAILED\)/);
+      expect(warns.join('\n')).toContain('WARN files: 5 (source had 6)');
 
       // Drop constraint on PGLite target and resume without --force
       target = new PGLiteEngine();
@@ -550,7 +572,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(currentExitCode()).toBe(0);
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(false);
-      expect(resumeLogs.join('\n')).toContain('ok  files: 7 (matches source)');
+      expect(resumeLogs.join('\n')).toContain('ok  files: 6 (matches source)');
 
       target = new PGLiteEngine();
       await target.connect({ database_path: targetPath });

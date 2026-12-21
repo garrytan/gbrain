@@ -36,7 +36,6 @@ import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 import {
-  COPIED_FILES_COUNT_SQL,
   copyMigrationFiles,
   countMigrationFiles,
   formatFilesSummaryDetail,
@@ -47,7 +46,7 @@ import {
   verifyFilesParity,
   type MigrateSimpleTableResult,
 } from './migrate-files.ts';
-export { copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationFiles, COPIED_FILES_COUNT_SQL, type MigrateSimpleTableResult };
+export { copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationFiles, type MigrateSimpleTableResult };
 
 interface MigrateOpts {
   targetEngine: 'postgres' | 'pglite';
@@ -1043,72 +1042,49 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let targetEngine: Awaited<ReturnType<typeof createEngine>>;
   try { targetEngine = await createEngine(targetConfig); await targetEngine.connect(targetConfig); }
   catch (error) { resumeAutopilot(); throw error; }
+  let manifest: MigrateManifest | null = null;
+  let nonEmptyMessage: string | null = null;
   try {
     if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
     if (opts.targetEngine === 'pglite' && targetConfig.database_path) clearLegacyMigrationReceipt(targetConfig.database_path);
     await targetEngine.initSchema();
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });
     await assertLegacyEngineMigration(targetEngine, { side: 'target', ...migration });
-  } catch (error) {
+
+    // Load manifest before the non-empty-target guard: a matching manifest means
+    // existing target rows belong to our own resumable migration (#3194).
+    manifest = loadManifest();
+    if (manifest && !manifestMatchesTarget(manifest, targetId)) {
+      console.log('Previous migration was to a different target. Starting fresh.');
+      manifest = null;
+    }
+    const resumingMatchingManifest = manifest !== null;
+
+    const targetStats = await targetEngine.getStats();
+    if (opts.force) {
+      if (targetStats.page_count > 0) {
+        console.log('--force: wiping target brain...');
+        await targetEngine.executeRaw('DELETE FROM pages');
+      }
+      manifest = null;
+    } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
+      nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
+    } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
+      console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
+    } else if (!resumingMatchingManifest) {
+      const nonEmptyTable = await targetHasFactRows(targetEngine) ? 'facts' : await targetHasFileRows(targetEngine) ? 'files' : null;
+      if (nonEmptyTable) nonEmptyMessage = `Target brain is not empty (its ${nonEmptyTable} table has rows, though no pages).`;
+    }
+  } catch (error) { // capability-refusal-ok: always rethrows after disconnecting target and resuming autopilot
     try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
     throw error;
   }
-
-  // Load or create manifest for resume. Checked BEFORE the non-empty-target
-  // guard below: a manifest matching this exact target means the target's
-  // existing rows came from OUR OWN in-progress migration (#3194's per-page
-  // failures now leave the target non-empty by design instead of crashing),
-  // so a resume must not be treated as "attempting to migrate into a
-  // foreign non-empty brain".
-  let manifest = loadManifest();
-  if (manifest && !manifestMatchesTarget(manifest, targetId)) {
-    console.log('Previous migration was to a different target. Starting fresh.');
-    manifest = null;
-  }
-  const resumingMatchingManifest = manifest !== null;
-
-  // Check if target has data
-  const targetStats = await targetEngine.getStats();
-  if (opts.force) {
-    if (targetStats.page_count > 0) {
-      console.log('--force: wiping target brain...');
-      // v0.18.0+ multi-source: deletePage(slug) is now source-scoped (defaults
-      // to 'default'), so per-page iteration would skip non-default-source
-      // rows. migrate-engine --force is a destructive wipe across the entire
-      // brain — all sources, all pages — so we issue a raw DELETE that matches
-      // the original semantic. Cascades through content_chunks / page_links /
-      // tags / timeline_entries / page_versions via existing FKs.
-      await targetEngine.executeRaw('DELETE FROM pages');
-    }
-    // --force always starts this exact migration fresh against this target:
-    // a manifest tracking a previous attempt must not be trusted to skip
-    // pages, regardless of whether the target LOOKED non-empty just now
-    // (e.g. the target DB file was recreated out-of-band but
-    // ~/.gbrain/migrate-manifest.json survived) — round 2 of #3194.
-    manifest = null;
-  } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
-    console.error(`Target brain is not empty (${targetStats.page_count} pages).`);
+  if (nonEmptyMessage) {
+    console.error(nonEmptyMessage);
     console.error('Run with --force to overwrite, or migrate to an empty brain.');
-    await targetEngine.disconnect();
-    // Not process.exit: the resume must run (see the quiesce block above).
+    try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
     setCliExitVerdict(1);
-    resumeAutopilot();
     return;
-  } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
-    console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
-  } else if (!resumingMatchingManifest) {
-    // Facts & files legs of the non-empty guard: a facts-only or files-only
-    // foreign target (zero pages, no matching manifest) would lose rows to
-    // delete-and-recopy; refuse with the same shape as the page guard.
-    const nonEmptyTable = await targetHasFactRows(targetEngine) ? 'facts' : await targetHasFileRows(targetEngine) ? 'files' : null;
-    if (nonEmptyTable) {
-      console.error(`Target brain is not empty (its ${nonEmptyTable} table has rows, though no pages).`);
-      console.error('Run with --force to overwrite, or migrate to an empty brain.');
-      await targetEngine.disconnect();
-      setCliExitVerdict(1);
-      resumeAutopilot();
-      return;
-    }
   }
 
   // v0.32.8 F8: manifest keys are now `${source_id}::${slug}` so multi-source
