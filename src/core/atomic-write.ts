@@ -26,6 +26,7 @@ import {
   fchmodSync,
   fsyncSync,
   fstatSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -40,6 +41,7 @@ import { createHash, randomUUID } from 'crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { assertManagedFilesystemWrite } from './persistence/filesystem-guard.ts';
 import { flushDirectory } from './fs-durable.ts';
+import { StorageAlreadyExistsError } from './storage.ts';
 
 export interface AtomicWriteOpts {
   /** Preallocated by a durable recovery journal before any filesystem sink. */
@@ -189,18 +191,21 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
 
 /**
  * Atomic file copy: streams `srcPath` into a unique sibling staging file opened
- * with `O_EXCL`, fsyncs it, renames over `destPath`, and flushes the parent
- * directory. On `ENOSPC`/`EFBIG` or any mid-copy error, the staging file is
- * removed and any existing file at `destPath` stays completely intact.
+ * with `O_EXCL`, fsyncs it, publishes it at `destPath` (via `renameSync`, or
+ * `linkSync` + staging unlink when `opts.exclusive` is true so an existing
+ * file is never overwritten), and flushes the parent directory. On `ENOSPC`/
+ * `EFBIG` or any mid-copy error, the staging file is removed and any existing
+ * file at `destPath` stays completely intact.
  */
-export function atomicCopyFileSync(srcPath: string, destPath: string): void {
+export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { exclusive?: boolean }): void {
   assertManagedFilesystemWrite(destPath);
+  const exclusive = opts?.exclusive === true;
   const tmpPath = atomicStagingPath(destPath);
   let created: ReturnType<typeof fstatSync> | undefined;
 
   let mode: number | null = null;
   try {
-    if (existsSync(destPath)) mode = statSync(destPath).mode & 0o777;
+    if (!exclusive && existsSync(destPath)) mode = statSync(destPath).mode & 0o777;
     else mode = statSync(srcPath).mode & 0o777;
   } catch { // silent-read-ok: stat raced a delete — fall through with default mode
     mode = null;
@@ -233,7 +238,24 @@ export function atomicCopyFileSync(srcPath: string, destPath: string): void {
     } finally {
       closeSync(srcFd);
     }
-    renameSync(tmpPath, destPath);
+    if (exclusive) {
+      try {
+        linkSync(tmpPath, destPath);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') throw new StorageAlreadyExistsError(destPath);
+        if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
+          throw new Error(`atomicCopyFileSync(exclusive) requires filesystem hardlink support (${code}): ${destPath}`);
+        }
+        throw err;
+      }
+      try {
+        unlinkSync(tmpPath);
+      } catch { // silent-read-ok: best-effort staging cleanup after exclusive link succeeded
+      }
+    } else {
+      renameSync(tmpPath, destPath);
+    }
     flushDirectory(dirname(destPath), { bestEffort: true });
   } catch (err) {
     try {

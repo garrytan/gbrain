@@ -1418,6 +1418,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.cjk_keyword_deadline_ms',
   'search.keyword_statement_timeout_ms',
   'search.keyword_timeout_negative_cache_seconds', // #6495: the longest skip in seconds, default 600, 0 = off; #7082: a serve's background re-run ends it sooner (postgres-engine/keyword-timeout-cache.ts)
+  'search.vector_bounded_fallback', // FALLBACK-289975 / DEFAULT-290115: default-on Postgres bounded concurrent vector fallback admission + adaptive walk cooldown ('on' default | 'off' opt-out)
   'search.adaptive_return',
   'search.adaptive_return_entity_max',
   'search.adaptive_return_other_max',

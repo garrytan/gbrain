@@ -472,6 +472,7 @@ export async function searchVectorFallback(
     embedding_column: resolvedCol.name,
     degraded: [...degraded],
     retrieved_count: kwSliced.length,
+    ...(req.vectorPoolUnderfill ? { vector_pool_underfilled: req.vectorPoolUnderfill } : {}),
     ...(resolvedMode.tokenBudget && resolvedMode.tokenBudget > 0
       ? { token_budget: kwBudgetMeta }
       : {}),

@@ -16,6 +16,7 @@ import { KNOB_CONFIG_KEY, SEARCH_MODE_CONFIG_KEYS, SEARCH_MODE_KEY } from '../sr
 import { REMOTE_PRIVATE_PAGES_KEY } from '../src/core/search/private-visibility.ts';
 import { PAGE_RANK_CUT_FACTOR_KEY, PAGE_RANK_CUT_KEY } from '../src/core/search/page-rank-cut.ts';
 import { CHUNK_FTS_CANDIDATE_CAP_KEY, USE_CHUNK_FTS_KEY } from '../src/core/search/chunk-fts-config.ts';
+import { VECTOR_BOUNDED_FALLBACK_KEY } from '../src/core/search/vector-fallback-admission.ts';
 
 /** search.* keys read directly via engine.getConfig (not mode-bundle knobs). */
 const DIRECTLY_READ_SINGLETONS = [
@@ -41,6 +42,7 @@ const DIRECTLY_READ_SINGLETONS = [
   'search.cjk_keyword_deadline_ms',          // search/cjk-keyword-deadline.ts via loadConfigWithEngine
   'search.keyword_statement_timeout_ms',     // postgres-engine/keyword-statement-timeout.ts (engine.getConfig once per connection) + loadConfigWithEngine
   'search.keyword_timeout_negative_cache_seconds', // postgres-engine/keyword-timeout-cache.ts (read on the first keyword timeout)
+  VECTOR_BOUNDED_FALLBACK_KEY,               // search/vector-fallback-admission.ts (FALLBACK-289975 / DEFAULT-290115)
   USE_CHUNK_FTS_KEY,                         // search/chunk-fts-config.ts (OREGON-281393 PR D1, GST-7032)
   CHUNK_FTS_CANDIDATE_CAP_KEY,               // search/chunk-fts-config.ts (OREGON-281393 PR D1, GST-7032)
   'search.crag_escalation',                  // ops/search.ts
