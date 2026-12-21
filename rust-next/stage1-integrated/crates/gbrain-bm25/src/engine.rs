@@ -288,6 +288,45 @@ pub struct TieredBm25Engine {
     inline_stall_rwlock: RwLock<()>,
 }
 
+fn validate_bm25_segment_path(bm25_dir: &Path, fname: &str) -> io::Result<PathBuf> {
+    if fname.is_empty()
+        || fname.contains('\0')
+        || fname.contains('/')
+        || fname.contains('\\')
+        || fname.contains("..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid bm25 segment filename in CURRENT: {fname:?}"),
+        ));
+    }
+    let mut comps = Path::new(fname).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => {}
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("non-normal bm25 segment filename in CURRENT: {fname:?}"),
+            ));
+        }
+    }
+    let full = bm25_dir.join(fname);
+    if full.parent() != Some(bm25_dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("bm25 segment path escapes bm25_dir: {fname:?}"),
+        ));
+    }
+    let sym = std::fs::symlink_metadata(&full)?;
+    if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing symlink or non-regular bm25 segment: {fname:?}"),
+        ));
+    }
+    Ok(full)
+}
+
 impl TieredBm25Engine {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Arc<Self>> {
         let root = root.as_ref().to_path_buf();
@@ -301,7 +340,14 @@ impl TieredBm25Engine {
         let mut max_gen = 0_u64;
         let mut persisted_deleted = RoaringBitmap::new();
 
-        if current_path.exists() {
+        if current_path.try_exists()? {
+            let cur_sym = std::fs::symlink_metadata(&current_path)?;
+            if cur_sym.file_type().is_symlink() || !cur_sym.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refusing symlink or non-regular bm25/CURRENT",
+                ));
+            }
             let raw = std::fs::read(&current_path)?;
             let m: CurrentManifest = serde_json::from_slice(&raw)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -311,7 +357,8 @@ impl TieredBm25Engine {
                 persisted_deleted.insert(s);
             }
             for fname in &m.segments {
-                let seg = Bm25Segment::open(bm25_dir.join(fname))?;
+                let seg_path = validate_bm25_segment_path(&bm25_dir, fname)?;
+                let seg = Bm25Segment::open(seg_path)?;
                 max_gen = max_gen.max(seg.header.seg_gen);
                 segments.push(seg);
             }
@@ -481,7 +528,16 @@ impl TieredBm25Engine {
             let mut segs = Vec::with_capacity(m.segments.len());
             let mut hit_enoent = false;
             for fname in &m.segments {
-                match Bm25Segment::open(self.bm25_dir.join(fname)) {
+                let seg_path = match validate_bm25_segment_path(&self.bm25_dir, fname) {
+                    Ok(p) => p,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && retries < 16 => {
+                        retries += 1;
+                        hit_enoent = true;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                match Bm25Segment::open(seg_path) {
                     Ok(s) => segs.push(s),
                     Err(e) if e.kind() == io::ErrorKind::NotFound && retries < 16 => {
                         retries += 1;
@@ -904,7 +960,13 @@ impl TieredBm25Engine {
         trigger_failpoint(CrashFailpoint::PreOldSegmentUnlink);
         let pace_unlink = did_tier2 && old_files_to_unlink.len() > 1;
         for (ui, old_p) in old_files_to_unlink.into_iter().enumerate() {
-            let _ = std::fs::remove_file(old_p);
+            if old_p.parent() == Some(self.bm25_dir.as_path())
+                && std::fs::symlink_metadata(&old_p)
+                    .map(|m| m.file_type().is_file() && !m.file_type().is_symlink())
+                    .unwrap_or(false)
+            {
+                let _ = std::fs::remove_file(&old_p);
+            }
             if pace_unlink && ui > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }

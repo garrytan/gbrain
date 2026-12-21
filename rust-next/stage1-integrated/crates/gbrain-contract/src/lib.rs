@@ -1054,6 +1054,9 @@ pub struct WalTailMask {
     pub policy_overrides: BTreeMap<u32, WalPolicyOverride>,
     /// Principals whose grants were revoked in `wal_tail` mapped to `caller_grant_epoch`.
     pub revoked_principals: BTreeMap<String, u64>,
+    /// Per-rule grants revoked in `wal_tail` mapped to `caller_grant_epoch`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub revoked_rule_grants: BTreeMap<(String, u32), u64>,
     /// Facts withdrawn or purged in `wal_tail`.
     pub fact_tombstones: Vec<WalWithdrawalEntry>,
     /// Packed edge deltas committed in `wal_tail`.

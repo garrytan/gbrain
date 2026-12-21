@@ -282,6 +282,8 @@ pub struct IntegratedEngine {
     next_page_id: AtomicU64,
     next_chunk_id: AtomicU64,
     purged_slots: RwLock<HashSet<u32>>,
+    torn_tail_fenced: bool,
+    pending_purges_unscrubbed: bool,
     /// Serializes competing explicit & background compact_and_checkpoint() calls so shared .tmp files never race (H2).
     checkpoint_lock: Mutex<()>,
     /// Exclusive OS filesystem lock (`store.lock`) retained for writable engine instances so
@@ -544,12 +546,14 @@ impl IntegratedEngine {
         for &slot in &pending_purges.page_slots {
             initial_purged_slots.insert(slot);
         }
+        let torn_tail_fenced = recovered.torn_tail_fenced;
+        let has_pending_purges =
+            !pending_purges.page_slots.is_empty() || pending_purges.scrub_up_to_lsn > 0;
+        let pending_purges_unscrubbed = cfg.wal.read_only && has_pending_purges;
 
         // Complete any interrupted physical purge before accepting new traffic so crashed purges
         // NEVER leave surviving plaintext canary bytes in disk files or WAL segments!
-        if !cfg.wal.read_only
-            && (!pending_purges.page_slots.is_empty() || pending_purges.scrub_up_to_lsn > 0)
-        {
+        if !cfg.wal.read_only && has_pending_purges {
             let scrub_lsn = Lsn(pending_purges
                 .scrub_up_to_lsn
                 .max(wal.durable_lsn().get()));
@@ -582,6 +586,7 @@ impl IntegratedEngine {
             wal.physical_scrub_wal(scrub_lsn)?;
             acl.invalidate_cache();
             clear_pending_purges(&root, wal.fs().as_ref())?;
+            initial_purged_slots.clear();
         }
 
         Ok(Arc::new(Self {
@@ -600,6 +605,8 @@ impl IntegratedEngine {
             next_page_id: AtomicU64::new(max_page_id),
             next_chunk_id: AtomicU64::new(max_chunk_id),
             purged_slots: RwLock::new(initial_purged_slots),
+            torn_tail_fenced,
+            pending_purges_unscrubbed,
             _owner_lock: owner_lock,
             write_apply_lock: Mutex::new(()),
             checkpoint_lock: Mutex::new(()),
@@ -810,14 +817,10 @@ impl IntegratedEngine {
             ));
         }
 
-        let payload_sha256 = input.request_id.as_ref().map(|_| {
-            let mut h = Sha256::new();
-            h.update(input.slug.as_bytes());
-            h.update(b"|");
-            h.update(input.body.as_bytes());
-            let dig: [u8; 32] = h.finalize().into();
-            dig.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        });
+        let payload_sha256 = input
+            .request_id
+            .as_ref()
+            .map(|_| compute_put_page_payload_sha256(&input));
 
         let mut wal_chunks = Vec::with_capacity(input.chunks.len());
         let mut vec_ops = Vec::new();
@@ -873,11 +876,17 @@ impl IntegratedEngine {
         };
 
         if !receipt.idempotent_replay {
-            self.meta.apply_wal_op(&put_op);
+            self.purged_slots.write().unwrap().remove(&dense_slot);
+            self.acl.apply_wal_op(&put_op);
             let tid = self.meta.lookup_type_id(&input.page_type);
             let sid = self.meta.lookup_source_id(&input.source_id);
             self.roaring.apply_wal_op(&put_op, tid, sid);
-            self.acl.apply_wal_op(&put_op);
+            self.meta.apply_wal_op(&put_op);
+            let tid_after = self.meta.lookup_type_id(&input.page_type);
+            let sid_after = self.meta.lookup_source_id(&input.source_id);
+            if tid_after != tid || sid_after != sid {
+                self.roaring.apply_wal_op(&put_op, tid_after, sid_after);
+            }
             self.csr.apply_deltas(&input.edge_deltas);
 
             let bm_chunks: Vec<(u64, u16, u8, String)> = input
@@ -1011,14 +1020,10 @@ impl IntegratedEngine {
                 chunks: wal_chunks.clone(),
                 edge_deltas: input.edge_deltas.clone(),
                 request_id: input.request_id.clone(),
-                payload_sha256: input.request_id.as_ref().map(|_| {
-                    let mut h = Sha256::new();
-                    h.update(input.slug.as_bytes());
-                    h.update(b"|");
-                    h.update(input.body.as_bytes());
-                    let dig: [u8; 32] = h.finalize().into();
-                    dig.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                }),
+                payload_sha256: input
+                    .request_id
+                    .as_ref()
+                    .map(|_| compute_put_page_payload_sha256(&input)),
             };
             all_wal_ops.push(put_op.clone());
             all_wal_ops.extend(vec_ops);
@@ -1034,11 +1039,17 @@ impl IntegratedEngine {
         let mut results = Vec::with_capacity(prepared.len());
         for p in prepared {
             if !receipt.idempotent_replay {
-                self.meta.apply_wal_op(&p.put_op);
+                self.purged_slots.write().unwrap().remove(&p.dense_slot);
+                self.acl.apply_wal_op(&p.put_op);
                 let tid = self.meta.lookup_type_id(&p.input.page_type);
                 let sid = self.meta.lookup_source_id(&p.input.source_id);
                 self.roaring.apply_wal_op(&p.put_op, tid, sid);
-                self.acl.apply_wal_op(&p.put_op);
+                self.meta.apply_wal_op(&p.put_op);
+                let tid_after = self.meta.lookup_type_id(&p.input.page_type);
+                let sid_after = self.meta.lookup_source_id(&p.input.source_id);
+                if tid_after != tid || sid_after != sid {
+                    self.roaring.apply_wal_op(&p.put_op, tid_after, sid_after);
+                }
                 self.csr.apply_deltas(&p.input.edge_deltas);
 
                 let bm_chunks: Vec<(u64, u16, u8, String)> = p
@@ -1084,9 +1095,9 @@ impl IntegratedEngine {
         };
         let receipt = self.wal.commit_op(op.clone())?;
         if !receipt.idempotent_replay {
-            self.meta.apply_wal_op(&op);
-            self.roaring.apply_wal_op(&op, None, None);
             self.acl.apply_wal_op(&op);
+            self.roaring.apply_wal_op(&op, None, None);
+            self.meta.apply_wal_op(&op);
             self.bm25.apply_delete_or_purge_page(dense_slot, receipt.lsn);
             self.vector.remove_slot_l0(dense_slot);
         }
@@ -1146,6 +1157,7 @@ impl IntegratedEngine {
 
         self.wal.physical_scrub_wal(receipt.lsn)?;
         clear_pending_purges(&self.root, self.wal.fs().as_ref())?;
+        self.purged_slots.write().unwrap().remove(&dense_slot);
         self.acl.invalidate_cache();
         Ok(receipt)
     }
@@ -1176,6 +1188,8 @@ impl IntegratedEngine {
             *new_policy_epoch = receipt.policy_epoch;
         }
         let existing_for_acl = self.roaring.by_acl(acl_ref).unwrap_or_default();
+        self.acl.apply_wal_op(&op);
+        self.roaring.apply_wal_op(&op, None, None);
         self.meta.apply_wal_op(&op);
         if !existing_for_acl.is_empty() && existing_for_acl.len() <= 65_536 {
             self.meta.apply_policy_visibility_to_slots(
@@ -1184,8 +1198,6 @@ impl IntegratedEngine {
                 existing_for_acl.iter(),
             );
         }
-        self.roaring.apply_wal_op(&op, None, None);
-        self.acl.apply_wal_op(&op);
         Ok(receipt)
     }
 
@@ -1237,9 +1249,9 @@ impl IntegratedEngine {
         {
             *new_caller_grant_epoch = receipt.caller_grant_epoch;
         }
-        self.meta.apply_wal_op(&op);
-        self.roaring.apply_wal_op(&op, None, None);
         self.acl.apply_wal_op(&op);
+        self.roaring.apply_wal_op(&op, None, None);
+        self.meta.apply_wal_op(&op);
         Ok(receipt)
     }
 
@@ -2019,6 +2031,12 @@ impl IntegratedEngine {
         if let Some(ref rid) = request_id
             && let Some(existing) = self.v355.lookup_committed_request(rid)
         {
+            let incoming_sha = crate::v355_state::canonical_op_sha256(&op);
+            if existing.payload_sha256.as_deref() != Some(incoming_sha.as_str()) {
+                return Err(WalError::IdempotencyConflict(format!(
+                    "v355 request_id {rid} already committed with a different payload"
+                )));
+            }
             return Ok((existing.result_json, existing.lsn, true));
         }
         if let Err(msg) = self.v355.check_preconditions(&op) {
@@ -2102,12 +2120,26 @@ impl IntegratedEngine {
     }
 
     pub fn verify_integrity(&self) -> io::Result<serde_json::Value> {
+        if self.torn_tail_fenced {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "integrity check failed: WAL torn tail was fenced on open",
+            ));
+        }
+        if self.pending_purges_unscrubbed {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "integrity check failed: pending physical purges remain unscrubbed on disk",
+            ));
+        }
         let snap = self.snapshot();
         let (batches, ops, wal_bytes, segs) = self.wal.stats();
         let meta_fmt = self.wal.format_meta();
         let live_pages = self.roaring.live_pages(&snap)?.len();
         Ok(serde_json::json!({
             "ok": true,
+            "torn_tail_fenced": self.torn_tail_fenced,
+            "pending_purges_unscrubbed": self.pending_purges_unscrubbed,
             "format_version": meta_fmt.format_version,
             "segment_manifest_version": meta_fmt.segment_manifest_version,
             "durable_lsn": snap.durable_lsn.get(),
@@ -2128,6 +2160,58 @@ impl IntegratedEngine {
             "fp16_pread_count": self.vector.fp16.pread_count(),
         }))
     }
+}
+
+fn update_len_prefixed(h: &mut Sha256, bytes: &[u8]) {
+    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(bytes);
+}
+
+fn compute_put_page_payload_sha256(input: &PutPageInput) -> String {
+    let mut h = Sha256::new();
+    h.update(b"put_page_v2");
+    update_len_prefixed(&mut h, input.source_id.as_bytes());
+    update_len_prefixed(&mut h, input.slug.as_bytes());
+    update_len_prefixed(&mut h, input.title.as_bytes());
+    update_len_prefixed(&mut h, input.page_type.as_bytes());
+    update_len_prefixed(&mut h, input.body.as_bytes());
+    h.update(input.acl_ref.to_le_bytes());
+    h.update([u8::from(input.is_public_world)]);
+    match &input.member_owner_id {
+        Some(m) => {
+            h.update([1_u8]);
+            update_len_prefixed(&mut h, m.as_bytes());
+        }
+        None => h.update([0_u8]),
+    }
+    match input.dense_slot {
+        Some(slot) => {
+            h.update([1_u8]);
+            h.update(slot.to_le_bytes());
+        }
+        None => h.update([0_u8]),
+    }
+    h.update((input.chunks.len() as u64).to_le_bytes());
+    for (_, sec, emb_state, text, vec_opt) in &input.chunks {
+        h.update(sec.to_le_bytes());
+        h.update([*emb_state]);
+        update_len_prefixed(&mut h, text.as_bytes());
+        match vec_opt {
+            Some(vb) => {
+                h.update([1_u8]);
+                update_len_prefixed(&mut h, vb);
+            }
+            None => h.update([0_u8]),
+        }
+    }
+    h.update((input.edge_deltas.len() as u64).to_le_bytes());
+    for ed in &input.edge_deltas {
+        h.update(ed.src_slot.to_le_bytes());
+        h.update(ed.dst_slot.to_le_bytes());
+        h.update([ed.kind as u8, ed.op as u8]);
+    }
+    let dig: [u8; 32] = h.finalize().into();
+    dig.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn derive_uuid(root: &Path) -> [u8; 16] {

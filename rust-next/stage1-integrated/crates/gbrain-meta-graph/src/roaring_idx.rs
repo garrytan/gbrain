@@ -977,6 +977,7 @@ impl Policy5AclCache {
             .or_default()
             .insert(acl_ref);
         st.cache.clear();
+        self.slot_epoch.fetch_add(1, Ordering::AcqRel);
         self.dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.dirty.store(true, Ordering::Release);
     }
@@ -1001,6 +1002,7 @@ impl Policy5AclCache {
         }
         if !self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst) {
             st.cache.retain(|(p, _, _, _), _| p != principal_id);
+            self.slot_epoch.fetch_add(1, Ordering::AcqRel);
         }
         self.dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.dirty.store(true, Ordering::Release);
@@ -1084,7 +1086,18 @@ impl Policy5AclCache {
             )
         };
 
-        if let Some(cached) = self.state.read().unwrap().cache.get(&cache_key) {
+        let has_tail_acl_effects = !ignore_grant
+            && (!snap.wal_tail_mask.policy_overrides.is_empty()
+                || snap.wal_tail_mask.revoked_principals.contains_key(principal)
+                || snap
+                    .wal_tail_mask
+                    .revoked_rule_grants
+                    .keys()
+                    .any(|(p, _)| p == principal));
+
+        if !has_tail_acl_effects
+            && let Some(cached) = self.state.read().unwrap().cache.get(&cache_key)
+        {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
             let mut bm = (**cached).clone();
             for &slot in &snap.wal_tail_mask.deleted_or_purged_slots {
@@ -1108,10 +1121,17 @@ impl Policy5AclCache {
                 if rule.is_public_world {
                     refs.insert(acl_ref);
                 } else if !revoked_in_tail {
-                    let has_policy = rule.allowed_principals.contains(principal);
-                    let has_grant = grants.is_some_and(|g| g.contains(&acl_ref));
-                    if has_policy || has_grant {
-                        refs.insert(acl_ref);
+                    let rule_revoked_in_tail = !ignore_grant
+                        && snap
+                            .wal_tail_mask
+                            .revoked_rule_grants
+                            .contains_key(&(principal.to_string(), acl_ref));
+                    if !rule_revoked_in_tail {
+                        let has_policy = rule.allowed_principals.contains(principal);
+                        let has_grant = grants.is_some_and(|g| g.contains(&acl_ref));
+                        if has_policy || has_grant {
+                            refs.insert(acl_ref);
+                        }
                     }
                 }
             }
@@ -1148,7 +1168,13 @@ impl Policy5AclCache {
         allowed &= &live;
 
         let arc = Arc::new(allowed.clone());
-        if self.slot_epoch.load(Ordering::Acquire) == slot_ep {
+        let epochs_caught_up = ignore_grant
+            || (self.policy_epoch.load(Ordering::Acquire) >= snap.policy_epoch
+                && self.caller_grant_epoch.load(Ordering::Acquire) >= snap.caller_grant_epoch);
+        if !has_tail_acl_effects
+            && epochs_caught_up
+            && self.slot_epoch.load(Ordering::Acquire) == slot_ep
+        {
             let mut st = self.state.write().unwrap();
             if st.cache.len() > 4096 {
                 st.cache.clear();

@@ -355,10 +355,63 @@ fn send_json_line(conn: &Arc<Mutex<UnixStream>>, resp: &UdsResponse) {
     }
 }
 
+fn caller_owns_member_subject(caller: &str, subject: &str) -> bool {
+    let bare = caller.strip_prefix("member:").unwrap_or(caller);
+    subject == format!("memory/members/{bare}") || subject == format!("memory/members/{caller}")
+}
+
+fn authorize_non_admin_fact_subject(
+    engine: &IntegratedEngine,
+    caller: &str,
+    source_id: &str,
+    subject: Option<&str>,
+) -> Result<Option<u32>, String> {
+    let Some(subj) = subject.filter(|s| !s.is_empty()) else {
+        return Err("non-admin caller must provide an explicit authorized subject".into());
+    };
+    if subj == "*" {
+        return Err("non-admin caller cannot target wildcard '*' subject".into());
+    }
+    if subj.starts_with("memory/members/") {
+        if !caller_owns_member_subject(caller, subj) {
+            return Err(format!(
+                "caller {caller:?} cannot access another member's subject {subj:?}"
+            ));
+        }
+        let slot = engine
+            .meta
+            .lookup_slug_in_source(source_id, subj)
+            .ok()
+            .flatten();
+        return Ok(slot);
+    }
+    let snap = engine.snapshot();
+    let allowed = engine
+        .acl
+        .allowed_pages(Some(caller), &engine.roaring, &snap)
+        .map_err(|e| e.to_string())?;
+    let Some(slot) = engine
+        .meta
+        .lookup_slug_in_source(source_id, subj)
+        .ok()
+        .flatten()
+    else {
+        return Err(format!(
+            "caller {caller:?} cannot target unbacked/unknown subject {subj:?}"
+        ));
+    };
+    if !allowed.contains(slot) {
+        return Err(format!(
+            "caller {caller:?} lacks ACL authority for subject {subj:?}"
+        ));
+    }
+    Ok(Some(slot))
+}
+
 fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
     let requires_admin = matches!(
         req.op.as_str(),
-        "set_acl" | "grant_principal" | "revoke_grant" | "purge" | "compact"
+        "put" | "put_batch" | "delete" | "set_acl" | "grant_principal" | "revoke_grant" | "purge" | "compact"
     ) || (req.op == "retract_fact" && req.physical_purge.unwrap_or(false));
     if requires_admin && !is_privileged_admin_caller(req.caller_id.as_deref()) {
         return UdsResponse {
@@ -814,6 +867,25 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
             }
         }
         "assert_fact" => {
+            let source_id = req.source_name.as_deref().unwrap_or("default");
+            let target_slug = req.slug.clone().or_else(|| req.subject.clone());
+            if let Some(caller) = req.caller_id.as_deref()
+                && !is_privileged_admin_caller(Some(caller))
+            {
+                let auth_subject = target_slug.as_deref().or(req.subject.as_deref());
+                if let Err(msg) =
+                    authorize_non_admin_fact_subject(engine, caller, source_id, auth_subject)
+                {
+                    return UdsResponse {
+                        id: req.id.clone(),
+                        status: 403,
+                        side_effects: "none".into(),
+                        retry_after_ms: None,
+                        data: None,
+                        error: Some(format!("forbidden: {msg}")),
+                    };
+                }
+            }
             let claim = req.claim_text.clone().unwrap_or_default();
             let aid = req.dense_slot.map(u64::from).unwrap_or_else(|| {
                 let ts = crate::engine::now_us();
@@ -821,9 +893,9 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
             });
             match engine.assert_fact(
                 aid,
-                "default",
+                source_id,
                 req.subject.clone(),
-                req.slug.clone().or_else(|| req.subject.clone()),
+                target_slug,
                 &claim,
                 req.request_id.clone(),
             ) {
@@ -846,11 +918,55 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
             }
         }
         "is_fact_withdrawn" => {
+            let source_id = req.source_name.as_deref().unwrap_or("default");
             let claim = req.claim_text.clone().unwrap_or_default();
             let snap = engine.snapshot();
-            let withdrawn = engine
-                .facts
-                .is_claim_withdrawn("default", req.subject.as_deref(), &claim, &snap);
+            let withdrawn = if let Some(caller) = req.caller_id.as_deref()
+                && !is_privileged_admin_caller(Some(caller))
+            {
+                let origin_slot = match authorize_non_admin_fact_subject(
+                    engine,
+                    caller,
+                    source_id,
+                    req.subject.as_deref(),
+                ) {
+                    Ok(slot) => slot,
+                    Err(msg) => {
+                        return UdsResponse {
+                            id: req.id.clone(),
+                            status: 403,
+                            side_effects: "none".into(),
+                            retry_after_ms: None,
+                            data: None,
+                            error: Some(format!("forbidden: {msg}")),
+                        };
+                    }
+                };
+                match engine.acl.allowed_pages(Some(caller), &engine.roaring, &snap) {
+                    Ok(allowed) => engine.facts.is_claim_withdrawn_scoped(
+                        source_id,
+                        req.subject.as_deref(),
+                        origin_slot,
+                        &claim,
+                        &snap,
+                        Some(&allowed),
+                    ),
+                    Err(e) => {
+                        return UdsResponse {
+                            id: req.id.clone(),
+                            status: 500,
+                            side_effects: "none".into(),
+                            retry_after_ms: None,
+                            data: None,
+                            error: Some(e.to_string()),
+                        };
+                    }
+                }
+            } else {
+                engine
+                    .facts
+                    .is_claim_withdrawn(source_id, req.subject.as_deref(), &claim, &snap)
+            };
             UdsResponse {
                 id: req.id.clone(),
                 status: 200,
@@ -861,10 +977,29 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
             }
         }
         "retract_fact" => {
+            let source_id = req.source_name.as_deref().unwrap_or("default");
+            if let Some(caller) = req.caller_id.as_deref()
+                && !is_privileged_admin_caller(Some(caller))
+                && let Err(msg) = authorize_non_admin_fact_subject(
+                    engine,
+                    caller,
+                    source_id,
+                    req.subject.as_deref(),
+                )
+            {
+                return UdsResponse {
+                    id: req.id.clone(),
+                    status: 403,
+                    side_effects: "none".into(),
+                    retry_after_ms: None,
+                    data: None,
+                    error: Some(format!("forbidden: {msg}")),
+                };
+            }
             let claim = req.claim_text.clone().unwrap_or_default();
             let purge = req.physical_purge.unwrap_or(false);
             match engine.retract_fact(
-                "default",
+                source_id,
                 req.subject.clone(),
                 &claim,
                 purge,
@@ -923,27 +1058,17 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     error: Some(format!("invalid v355_op: {e}")),
                 },
                 Ok(mut_op) => {
-                    let is_v355_admin = matches!(
-                        mut_op,
-                        crate::v355_state::V355MutationOp::SeedBatch { .. }
-                            | crate::v355_state::V355MutationOp::UpsertMember { .. }
-                            | crate::v355_state::V355MutationOp::UpsertGroup { .. }
-                            | crate::v355_state::V355MutationOp::UpsertAccessRule { .. }
-                            | crate::v355_state::V355MutationOp::SetPageAcl { .. }
-                            | crate::v355_state::V355MutationOp::PurgePage { .. }
-                            | crate::v355_state::V355MutationOp::PurgeFact { .. }
-                    );
-                    if is_v355_admin && !is_privileged_admin_caller(req.caller_id.as_deref()) {
+                    if let Some(caller) = req.caller_id.as_deref()
+                        && !is_privileged_admin_caller(Some(caller))
+                        && let Err(msg) = engine.v355.check_non_admin_caller_mutation(caller, &mut_op)
+                    {
                         return UdsResponse {
                             id: req.id.clone(),
                             status: 403,
                             side_effects: "none".into(),
                             retry_after_ms: None,
                             data: None,
-                            error: Some(format!(
-                                "forbidden: caller {:?} lacks admin authority for privileged v355_op",
-                                req.caller_id
-                            )),
+                            error: Some(format!("forbidden: {msg}")),
                         };
                     }
                     match engine.apply_v355_op(mut_op, req.request_id.clone()) {
@@ -979,21 +1104,13 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
             let src = req.source_name.as_deref().unwrap_or("default");
             let slug = req.slug.as_deref().unwrap_or_default();
             let mut page = engine.v355.get_page(src, slug);
-            if let (Some(caller), Some(p)) = (req.caller_id.as_deref(), page.as_ref()) {
-                let snap = engine.snapshot();
-                let acl_allowed = engine
-                    .acl
-                    .allowed_pages(Some(caller), &engine.roaring, &snap)
-                    .map(|bm| bm.contains(p.dense_slot))
-                    .unwrap_or(false);
-                let policy_public = engine.acl.policy_is_public(p.acl_ref);
-                let eff_public = match policy_public {
-                    Some(false) => false,
-                    Some(true) if p.acl_ref != 0 => true,
-                    _ => p.is_public_world,
-                };
-                let direct_readable = p.readable_by.iter().any(|r| r == caller);
-                if !(eff_public || direct_readable || acl_allowed) {
+            if let Some(p) = page.as_ref() {
+                if p.deleted_at.is_some() {
+                    page = None;
+                } else if let Some(caller) = req.caller_id.as_deref()
+                    && !is_privileged_admin_caller(Some(caller))
+                    && !engine.v355.can_caller_read_page(caller, p)
+                {
                     page = None;
                 }
             }

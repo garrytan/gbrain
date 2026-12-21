@@ -685,35 +685,104 @@ pub fn verify_v1_store(v1_dir: &Path) -> io::Result<V1VerifyReport> {
         ));
     }
 
-    let mut manifest_files_verified = 0_usize;
     let mf_path = v1_dir.join("v1_manifest.json");
-    if mf_path.is_file() {
-        let mf: V1StoreManifest = serde_json::from_slice(&std::fs::read(&mf_path)?)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("corrupt v1_manifest.json: {e}")))?;
-        if mf.format_version != STORE_FORMAT_VERSION_V1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unsupported v1_manifest format_version: {}", mf.format_version),
-            ));
-        }
-        for (rel, expected_sha) in &mf.files_sha256 {
-            let clean_rel = crate::backup::validate_rel_path(rel)?;
-            let full_path = v1_dir.join(&clean_rel);
-            let sym_meta = std::fs::symlink_metadata(&full_path)?;
-            if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+    let mf_meta = std::fs::symlink_metadata(&mf_path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("missing or unreadable v1_manifest.json: {e}"),
+        )
+    })?;
+    if mf_meta.file_type().is_symlink() || !mf_meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing symlink or non-regular v1_manifest.json",
+        ));
+    }
+    let mf: V1StoreManifest = serde_json::from_slice(&std::fs::read(&mf_path)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("corrupt v1_manifest.json: {e}")))?;
+    if mf.format_version != STORE_FORMAT_VERSION_V1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported v1_manifest format_version: {}", mf.format_version),
+        ));
+    }
+    if mf.segment_manifest_version != v1_meta.segment_manifest_version
+        || mf.drained_through_lsn != v1_meta.drained_through_lsn
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "v1_manifest header mismatch vs format.meta (lsn {} vs {})",
+                mf.drained_through_lsn, v1_meta.drained_through_lsn
+            ),
+        ));
+    }
+    if mf.files_sha256.is_empty() || !mf.files_sha256.contains_key("format.meta") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "v1_manifest.json files_sha256 is empty or omits format.meta",
+        ));
+    }
+
+    // Verify EVERY regular file inside v1_dir (excluding v1_manifest.json) is covered by files_sha256
+    // and reject any symlinks anywhere inside v1_dir.
+    let mut disk_files = std::collections::BTreeSet::new();
+    let mut stack = vec![v1_dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        for ent in std::fs::read_dir(&cur)? {
+            let ent = ent?;
+            let p = ent.path();
+            let sm = std::fs::symlink_metadata(&p)?;
+            if sm.file_type().is_symlink() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("refusing non-regular or symlink file in v1_manifest.json: {rel:?}"),
+                    format!("refusing symlink inside v1 store: {}", p.display()),
                 ));
             }
-            let actual_sha = sha256_file(&full_path)?;
-            if &actual_sha != expected_sha {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("v1 file checksum mismatch on {rel}"),
-                ));
+            if sm.file_type().is_dir() {
+                stack.push(p);
+            } else if sm.file_type().is_file() {
+                let rel = p
+                    .strip_prefix(v1_dir)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if rel != "v1_manifest.json" {
+                    disk_files.insert(rel);
+                }
             }
-            manifest_files_verified += 1;
+        }
+    }
+
+    let mut manifest_files_verified = 0_usize;
+    let mut covered_files = std::collections::BTreeSet::new();
+    for (rel, expected_sha) in &mf.files_sha256 {
+        let clean_rel = crate::backup::validate_rel_path(rel)?;
+        let clean_str = clean_rel.to_string_lossy().replace('\\', "/");
+        let full_path = v1_dir.join(&clean_rel);
+        let sym_meta = std::fs::symlink_metadata(&full_path)?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("refusing non-regular or symlink file in v1_manifest.json: {rel:?}"),
+            ));
+        }
+        let actual_sha = sha256_file(&full_path)?;
+        if &actual_sha != expected_sha {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("v1 file checksum mismatch on {rel}"),
+            ));
+        }
+        covered_files.insert(clean_str);
+        manifest_files_verified += 1;
+    }
+    for disk_rel in &disk_files {
+        if !covered_files.contains(disk_rel) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("uncovered file in v1 store missing from v1_manifest.json: {disk_rel}"),
+            ));
         }
     }
 
@@ -728,6 +797,30 @@ pub fn verify_v1_store(v1_dir: &Path) -> io::Result<V1VerifyReport> {
     let (live_pages, deleted_pages, purged_pages, _) = meta.count_page_states()?;
     let (fact_count, withdrawal_count, fact_purge_count) = facts.counts();
     let (acl_policy_count, acl_grant_count) = acl.counts();
+    let slot_count = meta.slot_count();
+    let bm25_segments = bm25.segment_count();
+    let fp16_vectors = vector.fp16.num_vectors();
+
+    if live_pages != mf.live_pages
+        || deleted_pages != mf.deleted_pages
+        || purged_pages != mf.purged_pages
+        || slot_count != mf.slot_count
+        || fact_count != mf.fact_count
+        || withdrawal_count != mf.withdrawal_count
+        || fact_purge_count != mf.fact_purge_count
+        || acl_policy_count != mf.acl_policy_count
+        || acl_grant_count != mf.acl_grant_count
+        || bm25_segments != mf.bm25_segments
+        || fp16_vectors != mf.fp16_vectors
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "v1 store count mismatch vs v1_manifest.json (live {live_pages}/{}, slots {slot_count}/{}, facts {fact_count}/{}, acl {acl_policy_count}/{}, bm25 {bm25_segments}/{}, vec {fp16_vectors}/{})",
+                mf.live_pages, mf.slot_count, mf.fact_count, mf.acl_policy_count, mf.bm25_segments, mf.fp16_vectors
+            ),
+        ));
+    }
 
     Ok(V1VerifyReport {
         ok: true,

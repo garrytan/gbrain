@@ -199,8 +199,15 @@ struct MetaGenPointer {
 
 fn load_meta_gen_pointer(root: &Path) -> io::Result<Option<MetaGenPointer>> {
     let ptr_path = root.join("meta_gen.json");
-    if !ptr_path.exists() {
+    if !ptr_path.try_exists()? {
         return Ok(None);
+    }
+    let sym = std::fs::symlink_metadata(&ptr_path)?;
+    if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing symlink or non-regular meta_gen.json",
+        ));
     }
     let raw = std::fs::read(&ptr_path)?;
     let ptr: MetaGenPointer = serde_json::from_slice(&raw).map_err(|e| {
@@ -210,7 +217,18 @@ fn load_meta_gen_pointer(root: &Path) -> io::Result<Option<MetaGenPointer>> {
         )
     })?;
     for name in [&ptr.meta_fixed, &ptr.slug_pool, &ptr.bodies] {
-        if name.is_empty() || name.contains('/') || name.contains("\\") || name.contains("..") {
+        let mut comps = Path::new(name).components();
+        let single_normal = matches!(
+            (comps.next(), comps.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        );
+        if !single_normal
+            || name.is_empty()
+            || name.contains('\0')
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("invalid filename in meta_gen.json: {name}"),
@@ -254,40 +272,96 @@ impl DemandMetaStore {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root)?;
-        let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(&root)?;
+        let meta_gen_ptr = load_meta_gen_pointer(&root)?;
+        let has_meta_gen = meta_gen_ptr.is_some();
+        let (meta_path, slug_pool_path, bodies_path) = if let Some(ptr) = meta_gen_ptr {
+            (
+                root.join(ptr.meta_fixed),
+                root.join(ptr.slug_pool),
+                root.join(ptr.bodies),
+            )
+        } else {
+            (
+                root.join("meta_fixed.bin"),
+                root.join("slug_pool.bin"),
+                root.join("bodies.bin"),
+            )
+        };
         let slug_hash_path = root.join("slug_hash.bin");
 
-        let (meta_file, disk_slot_count) = if meta_path.exists() {
-            let f = File::open(&meta_path)?;
-            let len = f.metadata()?.len();
-            (Some(Arc::new(f)), (len / FixedPageMeta::ENCODED_BYTES as u64) as u32)
-        } else {
-            (None, 0)
+        let open_regular = |p: &Path, required: bool, label: &str| -> io::Result<Option<File>> {
+            if !p.try_exists()? {
+                if required {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("missing required meta generation file {label}: {}", p.display()),
+                    ));
+                }
+                return Ok(None);
+            }
+            let sym = std::fs::symlink_metadata(p)?;
+            if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing symlink or non-regular meta file {label}: {}", p.display()),
+                ));
+            }
+            Ok(Some(File::open(p)?))
         };
 
-        let (slug_hash_file, hash_table_cap) = if slug_hash_path.exists() {
-            let f = File::open(&slug_hash_path)?;
-            let len = f.metadata()?.len();
-            (Some(Arc::new(f)), len / 16)
-        } else {
-            (None, 0)
-        };
+        let (meta_file, disk_slot_count) =
+            if let Some(f) = open_regular(&meta_path, has_meta_gen, "meta_fixed")? {
+                let len = f.metadata()?.len();
+                let stride = FixedPageMeta::ENCODED_BYTES as u64;
+                if len % stride != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "corrupt meta_fixed file {}: length {len} not aligned to {stride} bytes",
+                            meta_path.display()
+                        ),
+                    ));
+                }
+                let count = u32::try_from(len / stride).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "meta_fixed slot count overflow")
+                })?;
+                (Some(Arc::new(f)), count)
+            } else {
+                (None, 0)
+            };
 
-        let slug_pool_file = if slug_pool_path.exists() {
-            Some(Arc::new(File::open(&slug_pool_path)?))
-        } else {
-            None
-        };
-        let bodies_file = if bodies_path.exists() {
-            Some(Arc::new(File::open(&bodies_path)?))
-        } else {
-            None
-        };
+        let (slug_hash_file, hash_table_cap) =
+            if let Some(f) = open_regular(&slug_hash_path, false, "slug_hash")? {
+                let len = f.metadata()?.len();
+                if len == 0 || len % 16 != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("corrupt slug_hash.bin: length {len} not a positive multiple of 16"),
+                    ));
+                }
+                let cap = len / 16;
+                if !cap.is_power_of_two() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("corrupt slug_hash.bin: capacity {cap} is not a power of two"),
+                    ));
+                }
+                (Some(Arc::new(f)), cap)
+            } else {
+                (None, 0)
+            };
+
+        let require_companions = has_meta_gen || disk_slot_count > 0;
+        let slug_pool_file =
+            open_regular(&slug_pool_path, require_companions, "slug_pool")?.map(Arc::new);
+        let bodies_file =
+            open_regular(&bodies_path, require_companions, "bodies")?.map(Arc::new);
 
         let mut type_names = HashMap::new();
         let mut source_names = HashMap::new();
         let dict_path = root.join("meta_dicts.json");
-        if dict_path.exists() {
+        let dict_exists = dict_path.try_exists()?;
+        if dict_exists {
             let raw = std::fs::read(&dict_path)?;
             let (t, s) =
                 serde_json::from_slice::<(HashMap<String, u16>, HashMap<String, u16>)>(&raw)
@@ -325,8 +399,8 @@ impl DemandMetaStore {
                 slug_deltas_dirty: false,
                 slug_deltas_gen: 0,
                 slug_deltas_persisted_gen: 0,
-                dicts_dirty: !dict_path.exists(),
-                dicts_gen: u64::from(!dict_path.exists()),
+                dicts_dirty: !dict_exists,
+                dicts_gen: u64::from(!dict_exists),
                 dicts_persisted_gen: 0,
                 next_write_seq: 1,
                 type_names,
@@ -638,14 +712,25 @@ impl DemandMetaStore {
                 ..
             } => {
                 let mut ov = self.overlay.write().unwrap();
-                for p in ov.pages_by_slot.values_mut() {
+                let mut updated_slots = Vec::new();
+                for (&slot, p) in ov.pages_by_slot.iter_mut() {
                     if p.meta.acl_ref == *acl_ref {
                         if *is_public_world {
                             p.meta.flags |= FLAG_PUBLIC_WORLD;
                         } else {
                             p.meta.flags &= !FLAG_PUBLIC_WORLD;
                         }
+                        updated_slots.push(slot);
                     }
+                }
+                for slot in updated_slots {
+                    let wseq = ov.next_write_seq;
+                    ov.next_write_seq += 1;
+                    if let Some(p) = ov.pages_by_slot.get_mut(&slot) {
+                        p.write_seq = wseq;
+                    }
+                    ov.policy_disk_updates
+                        .insert(slot, (*acl_ref, *is_public_world));
                 }
                 for (cur_acl, cur_pub) in ov.policy_disk_updates.values_mut() {
                     if *cur_acl == *acl_ref {
@@ -653,6 +738,8 @@ impl DemandMetaStore {
                     }
                 }
                 for &slot in affected_slots {
+                    let wseq = ov.next_write_seq;
+                    ov.next_write_seq += 1;
                     if let Some(p) = ov.pages_by_slot.get_mut(&slot) {
                         p.meta.acl_ref = *acl_ref;
                         if *is_public_world {
@@ -660,10 +747,10 @@ impl DemandMetaStore {
                         } else {
                             p.meta.flags &= !FLAG_PUBLIC_WORLD;
                         }
-                    } else {
-                        ov.policy_disk_updates
-                            .insert(slot, (*acl_ref, *is_public_world));
+                        p.write_seq = wseq;
                     }
+                    ov.policy_disk_updates
+                        .insert(slot, (*acl_ref, *is_public_world));
                 }
             }
             _ => {}
@@ -678,15 +765,25 @@ impl DemandMetaStore {
     ) {
         let mut ov = self.overlay.write().unwrap();
         for slot in slots {
-            if let Some(p) = ov.pages_by_slot.get_mut(&slot) {
-                if p.meta.acl_ref == acl_ref {
-                    if is_public_world {
-                        p.meta.flags |= FLAG_PUBLIC_WORLD;
-                    } else {
-                        p.meta.flags &= !FLAG_PUBLIC_WORLD;
-                    }
+            let mut matched_overlay = false;
+            if let Some(p) = ov.pages_by_slot.get_mut(&slot)
+                && p.meta.acl_ref == acl_ref
+            {
+                if is_public_world {
+                    p.meta.flags |= FLAG_PUBLIC_WORLD;
+                } else {
+                    p.meta.flags &= !FLAG_PUBLIC_WORLD;
                 }
-            } else {
+                matched_overlay = true;
+            }
+            if matched_overlay {
+                let wseq = ov.next_write_seq;
+                ov.next_write_seq += 1;
+                if let Some(p) = ov.pages_by_slot.get_mut(&slot) {
+                    p.write_seq = wseq;
+                }
+                ov.policy_disk_updates.insert(slot, (acl_ref, is_public_world));
+            } else if !ov.pages_by_slot.contains_key(&slot) {
                 ov.policy_disk_updates.insert(slot, (acl_ref, is_public_world));
             }
         }

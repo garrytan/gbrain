@@ -461,14 +461,31 @@ fn apply_op_to_tail_mask(mask: &mut WalTailMask, lsn: Lsn, op: &WalOp) {
             revoked_rule_id,
             new_caller_grant_epoch,
             ..
-        } => {
-            if revoked_rule_id.is_none() {
+        } => match revoked_rule_id.as_deref() {
+            None => {
                 mask.revoked_principals
                     .insert(principal_id.clone(), *new_caller_grant_epoch);
+                mask.revoked_rule_grants
+                    .retain(|(p, _), _| p != principal_id);
             }
-        }
-        WalOp::GrantPrincipal { principal_id, .. } => {
+            Some(s) => {
+                if let Ok(rule_ref) = s.parse::<u32>() {
+                    mask.revoked_rule_grants
+                        .insert((principal_id.clone(), rule_ref), *new_caller_grant_epoch);
+                } else {
+                    mask.revoked_principals
+                        .insert(principal_id.clone(), *new_caller_grant_epoch);
+                }
+            }
+        },
+        WalOp::GrantPrincipal {
+            principal_id,
+            acl_ref,
+            ..
+        } => {
             mask.revoked_principals.remove(principal_id);
+            mask.revoked_rule_grants
+                .remove(&(principal_id.clone(), *acl_ref));
         }
         WalOp::MutateEdgesPacked { deltas, .. } => {
             mask.edge_deltas.extend_from_slice(deltas);
@@ -576,12 +593,25 @@ impl WalEngine {
             meta
         };
 
-        let mut seg_ids: Vec<u64> = fs
-            .list_dir(Path::new(WAL_DIR))?
+        let wal_entries = fs.list_dir(Path::new(WAL_DIR))?;
+        if !cfg.read_only {
+            let mut cleaned_tmp = false;
+            for name in &wal_entries {
+                if name.starts_with("wal-tmp-") && name.ends_with(".log") {
+                    let _ = fs.remove_file(&Path::new(WAL_DIR).join(name));
+                    cleaned_tmp = true;
+                }
+            }
+            if cleaned_tmp {
+                let _ = fs.sync_dir(Path::new(WAL_DIR));
+            }
+        }
+        let mut seg_ids: Vec<u64> = wal_entries
             .into_iter()
             .filter_map(|n| parse_seg_id(&n))
             .collect();
         seg_ids.sort_unstable();
+        let max_existing_seg_id = seg_ids.iter().copied().max().unwrap_or(0);
 
         let mut durable_lsn = Lsn::ZERO;
         let mut checkpoint_lsn = Lsn::ZERO;
@@ -603,6 +633,10 @@ impl WalEngine {
             if data.len() < WAL_SEGMENT_HEADER_BYTES {
                 if is_last_seg {
                     torn_tail_fenced = true;
+                    if !cfg.read_only {
+                        let _ = fs.remove_file(&rel);
+                        let _ = fs.sync_dir(Path::new(WAL_DIR));
+                    }
                     break;
                 }
                 return Err(WalError::Contract(ContractError::CorruptHeader(
@@ -612,7 +646,18 @@ impl WalEngine {
             let hdr_arr: [u8; WAL_SEGMENT_HEADER_BYTES] = data[0..WAL_SEGMENT_HEADER_BYTES]
                 .try_into()
                 .unwrap();
-            let sh = WalSegmentHeader::decode(&hdr_arr)?;
+            let sh = match WalSegmentHeader::decode(&hdr_arr) {
+                Ok(v) => v,
+                Err(_) if is_last_seg && hdr_arr.iter().all(|&b| b == 0) => {
+                    torn_tail_fenced = true;
+                    if !cfg.read_only {
+                        let _ = fs.remove_file(&rel);
+                        let _ = fs.sync_dir(Path::new(WAL_DIR));
+                    }
+                    break;
+                }
+                Err(e) => return Err(WalError::Contract(e)),
+            };
             if sh.store_uuid != format_meta.store_uuid {
                 return Err(WalError::Contract(ContractError::StoreUuidMismatch));
             }
@@ -764,17 +809,21 @@ impl WalEngine {
         }
 
         if active_segment_id == 0 && !cfg.read_only {
-            active_segment_id = 1;
+            for seg in &mut segments {
+                seg.sealed = true;
+            }
+            let next_seg_id = max_existing_seg_id.saturating_add(1).max(1);
+            active_segment_id = next_seg_id;
             active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
             Self::create_segment_on_fs(
                 fs.as_ref(),
                 &cfg,
                 format_meta.store_uuid,
-                1,
+                next_seg_id,
                 Lsn(durable_lsn.get() + 1),
             )?;
             segments.push(WalSegmentInfo {
-                segment_id: 1,
+                segment_id: next_seg_id,
                 first_lsn: Lsn(durable_lsn.get() + 1),
                 last_lsn: durable_lsn,
                 bytes_on_disk: if cfg.preallocate {
@@ -856,29 +905,37 @@ impl WalEngine {
         base_lsn: Lsn,
     ) -> Result<(), WalError> {
         let rel = seg_rel_path(segment_id);
-        let flags = if cfg.preallocate {
-            fs.preallocate_file(&rel, cfg.segment_bytes)?;
-            WAL_FLAG_PREALLOCATED
-        } else {
-            fs.write_at(&rel, 0, &[0_u8; WAL_SEGMENT_HEADER_BYTES])?;
-            0
-        };
-        let sh = WalSegmentHeader {
-            version: WAL_VERSION,
-            segment_id,
-            segment_size_bytes: if cfg.preallocate {
-                cfg.segment_bytes
+        let tmp_rel = Path::new(WAL_DIR).join(format!("wal-tmp-{segment_id:020}.log"));
+        let res: Result<(), WalError> = (|| {
+            let flags = if cfg.preallocate {
+                fs.preallocate_file(&tmp_rel, cfg.segment_bytes)?;
+                WAL_FLAG_PREALLOCATED
             } else {
-                WAL_SEGMENT_HEADER_BYTES as u64
-            },
-            base_lsn,
-            store_uuid,
-            flags,
-        };
-        fs.write_at(&rel, 0, &sh.encode())?;
-        fs.full_sync_file(&rel)?;
-        fs.sync_dir(Path::new(WAL_DIR))?;
-        Ok(())
+                fs.write_at(&tmp_rel, 0, &[0_u8; WAL_SEGMENT_HEADER_BYTES])?;
+                0
+            };
+            let sh = WalSegmentHeader {
+                version: WAL_VERSION,
+                segment_id,
+                segment_size_bytes: if cfg.preallocate {
+                    cfg.segment_bytes
+                } else {
+                    WAL_SEGMENT_HEADER_BYTES as u64
+                },
+                base_lsn,
+                store_uuid,
+                flags,
+            };
+            fs.write_at(&tmp_rel, 0, &sh.encode())?;
+            fs.full_sync_file(&tmp_rel)?;
+            fs.atomic_rename(&tmp_rel, &rel)?;
+            fs.sync_dir(Path::new(WAL_DIR))?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = fs.remove_file(&tmp_rel);
+        }
+        res
     }
 
     pub fn commit_op(&self, op: WalOp) -> Result<CommitReceipt, WalError> {

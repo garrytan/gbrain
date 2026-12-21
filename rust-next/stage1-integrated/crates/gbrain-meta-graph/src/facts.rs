@@ -334,17 +334,29 @@ impl FactStore {
         if f.entity_slug.as_deref() == Some(w_subject) {
             return true;
         }
-        if (src_slug.starts_with("memory/members/") || src_slug == "memory/scope")
-            && w_subject == src_slug
-        {
+        if !src_slug.is_empty() && w_subject == src_slug {
             return true;
         }
-        let unbacked = f
-            .entity_slug
-            .as_deref()
-            .is_some_and(|e| !e.contains('/'));
+        // Canonical bare-slug <-> category/slug normalization ONLY for the exact same entity
+        // (never matching arbitrary unrelated entities or memory/members/* / memory/scope).
         let owned_subj = w_subject.starts_with("memory/members/") || w_subject == "memory/scope";
-        unbacked && !owned_subj
+        if !owned_subj
+            && let Some(entity) = f.entity_slug.as_deref()
+        {
+            if !entity.contains('/') {
+                if let Some((_, tail)) = w_subject.rsplit_once('/')
+                    && tail == entity
+                {
+                    return true;
+                }
+            } else if !w_subject.contains('/')
+                && let Some((_, tail)) = entity.rsplit_once('/')
+                && tail == w_subject
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn is_fact_suppressed(
@@ -469,12 +481,31 @@ impl FactStore {
         claim_text: &str,
         snap: &ConsistentSnapshot,
     ) -> bool {
+        self.is_claim_withdrawn_scoped(source_id, subject, None, claim_text, snap, None)
+    }
+
+    pub fn is_claim_withdrawn_scoped(
+        &self,
+        source_id: &str,
+        subject: Option<&str>,
+        origin_dense_slot: Option<u32>,
+        claim_text: &str,
+        snap: &ConsistentSnapshot,
+        allowed_slots: Option<&roaring::RoaringBitmap>,
+    ) -> bool {
+        if let Some(allow) = allowed_slots {
+            match origin_dense_slot {
+                Some(slot) if !allow.contains(slot) => return false,
+                None if subject.is_some_and(|s| !s.starts_with("memory/members/")) => return false,
+                _ => {}
+            }
+        }
         let probe = FactRecord {
             fact_id: 0,
             source_id: source_id.to_string(),
             entity_slug: subject.map(|s| s.to_string()),
             source_markdown_slug: subject.map(|s| s.to_string()),
-            origin_dense_slot: None,
+            origin_dense_slot,
             claim_text: claim_text.to_string(),
             fingerprint_v2: fact_fingerprint_v2(claim_text),
             fingerprint_v1: fact_fingerprint_v1(claim_text),

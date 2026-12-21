@@ -38,6 +38,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+fn now_nanos_short() -> u64 {
+    (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64)
+        % 1_000_000_000
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
     let ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1098,8 +1106,11 @@ fn p1_http_framing_overflow_method_csrf_and_bearer_auth() {
 #[test]
 fn p1_uds_socket_0600_frame_cap_acl_v355_get_page_admin_auth_and_reap() {
     let dir = temp_dir("uds_security");
-    let sock_dir = dir.join("run");
-    let sock = sock_dir.join("engine.sock");
+    // Keep UDS socket path well below macOS 104-byte SUN_LEN (std::env::temp_dir() on macOS is ~50 bytes).
+    let sock_root = PathBuf::from(format!("/tmp/g1u_{}_{}", std::process::id(), now_nanos_short()));
+    let _ = std::fs::remove_dir_all(&sock_root);
+    let sock_dir = sock_root.join("r");
+    let sock = sock_dir.join("s.sock");
     let eng = IntegratedEngine::open_or_create(&dir, EngineOpenConfig::default()).unwrap();
 
     // Seed private v355 page readable only by member:alice-example
@@ -1257,7 +1268,7 @@ fn p1_uds_socket_0600_frame_cap_acl_v355_get_page_admin_auth_and_reap() {
     srv.stop();
 
     // 7. 503 backpressure when max_queue_bytes is tiny
-    let sock_bp = dir.join("bp.sock");
+    let sock_bp = sock_root.join("bp.sock");
     let mut bp_cfg = UdsServerConfig::default_at(&sock_bp);
     bp_cfg.max_queue_bytes = 8; // smaller than any JSON frame -> guaranteed 503
     let srv_bp = FairUdsServer::start(Arc::clone(&eng), bp_cfg).unwrap();
@@ -1276,7 +1287,7 @@ fn p1_uds_socket_0600_frame_cap_acl_v355_get_page_admin_auth_and_reap() {
     srv_bp.stop();
 
     // 8. 408 queue timeout when queue_timeout_ms == 0
-    let sock_to = dir.join("to.sock");
+    let sock_to = sock_root.join("to.sock");
     let mut to_cfg = UdsServerConfig::default_at(&sock_to);
     to_cfg.queue_timeout_ms = 0;
     let srv_to = FairUdsServer::start(Arc::clone(&eng), to_cfg).unwrap();
@@ -1294,6 +1305,7 @@ fn p1_uds_socket_0600_frame_cap_acl_v355_get_page_admin_auth_and_reap() {
     srv_to.stop();
 
     drop(eng);
+    let _ = std::fs::remove_dir_all(&sock_root);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
