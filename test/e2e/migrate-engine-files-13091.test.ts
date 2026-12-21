@@ -259,6 +259,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
 
   afterEach(() => {
     _resetCliExitVerdictForTests();
+    process.exitCode = 0;
   });
 
   afterAll(async () => {
@@ -304,7 +305,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(currentExitCode()).toBe(0);
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       const stdout = logs.join('\n');
-      expect(stdout).toMatch(/files\s+6/);
+      expect(stdout).toMatch(/files\s+6 \(2 skipped: page soft-deleted\)/);
       expect(stdout).toContain('ok  files: 6 (matches source)');
       expect(warns.join('\n')).not.toContain('WARN files:');
 
@@ -356,7 +357,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(currentExitCode()).toBe(0);
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       const stdout = logs.join('\n');
-      expect(stdout).toMatch(/files\s+6/);
+      expect(stdout).toMatch(/files\s+6 \(2 skipped: page soft-deleted\)/);
       expect(stdout).toContain('ok  files: 6 (matches source)');
       expect(warns.join('\n')).not.toContain('WARN files:');
 
@@ -468,7 +469,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(stderr).not.toContain('open-loop row(s) FAILED to copy');
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(true);
-      expect(logs.join('\n')).toMatch(/files\s+5 \(1 FAILED\)/);
+      expect(logs.join('\n')).toMatch(/files\s+5 \(1 FAILED, 2 skipped: page soft-deleted\)/);
       expect(warns.join('\n')).toContain('WARN files: 5 (source had 6)');
 
       // verifyTarget reports false on files count mismatch
@@ -550,7 +551,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       expect(stderr).not.toContain('open-loop row(s) FAILED to copy');
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(true);
-      expect(logs.join('\n')).toMatch(/files\s+5 \(1 FAILED\)/);
+      expect(logs.join('\n')).toMatch(/files\s+5 \(1 FAILED, 2 skipped: page soft-deleted\)/);
       expect(warns.join('\n')).toContain('WARN files: 5 (source had 6)');
 
       // Drop constraint on PGLite target and resume without --force
@@ -584,6 +585,134 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
       if (target) await target.disconnect();
       await pgSource.close();
       cleanup();
+    }
+  }, 150_000);
+
+  test('PGLite -> Postgres 16 preserves unbound live attachment across public soft-deleted slug collision and fails closed across private soft-deleted slug collision', async () => {
+    const pgTargetPub = await pgTemplate.clone();
+    const pgTargetPriv = await pgTemplate.clone();
+    const resolveDbUrl = async (eng: PostgresEngine): Promise<string> => {
+      const [{ db }] = await eng.executeRaw<{ db: string }>('SELECT current_database() AS db');
+      const u = new URL(DB_URL);
+      u.pathname = `/${db}`;
+      return u.toString();
+    };
+    const origLog = console.log;
+    const origErr = console.error;
+    const origWarn = console.warn;
+
+    // Part 1: cross-source soft-deleted PUBLIC page collision preserves default's live unbound attachment
+    const pubHome = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const pubSourcePath = join(pubHome.home, 'source-pub-xsrc.pglite');
+    writeFileSync(join(pubHome.home, '.gbrain', 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: pubSourcePath }, null, 2));
+    let pubSource: PGLiteEngine | null = null;
+    try {
+      const pubUrl = await resolveDbUrl(pgTargetPub.engine);
+      pubSource = new PGLiteEngine();
+      await pubSource.connect({ database_path: pubSourcePath });
+      await pubSource.initSchema();
+      await pubSource.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Beta', '{}'::jsonb)`);
+      await pubSource.putPage('notes/index', { type: 'note', title: 'Default Live', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+      await pubSource.putPage('notes/index', { type: 'note', title: 'Beta Deleted Public', compiled_truth: 'gone', frontmatter: {} }, { sourceId: 'beta' });
+      const betaPubDel = (await pubSource.getPage('notes/index', { sourceId: 'beta' }))!;
+      await pubSource.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/index', NULL, 'a.pdf', 'notes/index/a.pdf', 'application/pdf', 100, 'sha256:xpub-a', '{}'::jsonb),
+                ('default', NULL, NULL, 'b.pdf', 'unsorted/b.pdf', 'application/pdf', 50, 'sha256:xpub-b', '{}'::jsonb),
+                ('beta', 'notes/index', NULL, 'beta-del.pdf', 'beta/notes/index/beta-del.pdf', 'application/pdf', 25, 'sha256:xpub-bd', '{}'::jsonb)`,
+      );
+      await pubSource.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [betaPubDel.id]);
+
+      const logs: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      try {
+        await runMigrateEngine(pubSource, ['--to', 'postgres', '--url', pubUrl]);
+      } finally {
+        console.log = origLog;
+      }
+
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(logs.join('\n')).toMatch(/files\s+2 \(1 skipped: page soft-deleted\)/);
+      expect(logs.join('\n')).toContain('ok  files: 2 (matches source)');
+      const pubTargetRows = await pgTargetPub.engine.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+      expect(pubTargetRows.map((r) => r.storage_path)).toEqual(['notes/index/a.pdf', 'unsorted/b.pdf']);
+    } finally {
+      console.log = origLog;
+      if (pubSource) await pubSource.disconnect();
+      await pgTargetPub.close();
+      pubHome.cleanup();
+    }
+
+    // Part 2: cross-source soft-deleted PRIVATE page collision fails closed, refuses flip, and resumes after purge
+    _resetCliExitVerdictForTests();
+    process.exitCode = 0;
+    const privHome = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const privSourcePath = join(privHome.home, 'source-priv-xsrc.pglite');
+    writeFileSync(join(privHome.home, '.gbrain', 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: privSourcePath }, null, 2));
+    let privSource: PGLiteEngine | null = null;
+    try {
+      const privUrl = await resolveDbUrl(pgTargetPriv.engine);
+      privSource = new PGLiteEngine();
+      await privSource.connect({ database_path: privSourcePath });
+      await privSource.initSchema();
+      await privSource.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Beta', '{}'::jsonb)`);
+      await privSource.putPage('notes/shared', { type: 'note', title: 'Default Live', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+      await privSource.putPage('notes/shared', { type: 'note', title: 'Beta Deleted Private', compiled_truth: 'secret', frontmatter: { visibility: 'private' } }, { sourceId: 'beta' });
+      const betaPrivDel = (await privSource.getPage('notes/shared', { sourceId: 'beta' }))!;
+      await privSource.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/shared', NULL, 'guarded.pdf', 'notes/shared/guarded.pdf', 'application/pdf', 100, 'sha256:xpriv', '{}'::jsonb)`,
+      );
+      await privSource.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [betaPrivDel.id]);
+
+      const logs: string[] = [];
+      const errs: string[] = [];
+      const warns: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(privSource, ['--to', 'postgres', '--url', privUrl]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+
+      expect(currentExitCode()).toBe(1);
+      expect(errs.join('\n')).toContain('cross_source_soft_deleted_restricted_page');
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(warns.join('\n')).toContain('WARN files: 0 (source had 1)');
+      const remoteList = await operationsByName.file_list!.handler(
+        { engine: pgTargetPriv.engine, config: { engine: 'postgres' }, remote: true } as unknown as OperationContext,
+        {},
+      ) as Array<{ storage_path: string }>;
+      expect(remoteList).toEqual([]);
+
+      // Purge the colliding soft-deleted private page and resume cleanly without --force
+      await privSource.executeRaw('DELETE FROM pages WHERE id = $1', [betaPrivDel.id]);
+      _resetCliExitVerdictForTests();
+      process.exitCode = 0;
+      const resumeLogs: string[] = [];
+      console.log = (...a: unknown[]) => resumeLogs.push(a.join(' '));
+      try {
+        await runMigrateEngine(privSource, ['--to', 'postgres', '--url', privUrl]);
+      } finally {
+        console.log = origLog;
+      }
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(resumeLogs.join('\n')).toContain('ok  files: 1 (matches source)');
+      const finalRows = await pgTargetPriv.engine.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files');
+      expect(finalRows.map((r) => r.storage_path)).toEqual(['notes/shared/guarded.pdf']);
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      if (privSource) await privSource.disconnect();
+      await pgTargetPriv.close();
+      privHome.cleanup();
     }
   }, 150_000);
 });

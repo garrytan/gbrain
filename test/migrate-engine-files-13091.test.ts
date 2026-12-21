@@ -32,6 +32,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   _resetCliExitVerdictForTests();
+  process.exitCode = 0;
 });
 
 afterAll(async () => {
@@ -104,12 +105,12 @@ describe('copyMigrationFiles (#13091)', () => {
     try {
       let ticks = 0;
       const first = await copyMigrationFiles(source, target, () => { ticks++; });
-      expect(first).toEqual({ copied: 3, failed: [], table_missing: false });
+      expect(first).toEqual({ copied: 3, failed: [], table_missing: false, skipped: 1 });
       expect(ticks).toBe(3);
 
       // Idempotent re-run converges to exact same rows without PK/storage_path conflict
       const second = await copyMigrationFiles(source, target);
-      expect(second).toEqual({ copied: 3, failed: [], table_missing: false });
+      expect(second).toEqual({ copied: 3, failed: [], table_missing: false, skipped: 1 });
 
       expect(await countMigrationFiles(source)).toBe(3);
       expect(await countMigrationFiles(target)).toBe(3);
@@ -178,7 +179,8 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(sourceRemote.map((r) => r.storage_path)).toEqual(['default/notes/public-live/pub.png']);
 
     const copyRes = await copyMigrationFiles(source, target);
-    expect(copyRes).toEqual({ copied: 1, failed: [], table_missing: false });
+    expect(copyRes).toEqual({ copied: 1, failed: [], table_missing: false, skipped: 2 });
+    expect(formatFilesSummaryDetail(copyRes)).toBe('1 (2 skipped: page soft-deleted)');
     expect(await countMigrationFiles(source)).toBe(1);
     expect(await countMigrationFiles(target)).toBe(1);
 
@@ -203,6 +205,74 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(res.failed).toHaveLength(1);
     expect(res.failed[0]!.code).toBe('missing_target_page');
     expect(await targetHasFileRows(target)).toBe(false);
+  }, 60_000);
+
+  test('preserves unbound live attachment when another source has a soft-deleted public page with the same slug, and reports skipped soft-deleted count', async () => {
+    await resetBrains();
+    for (const eng of [source, target]) {
+      await eng.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Beta', '{}'::jsonb)`);
+    }
+    await source.putPage('notes/index', { type: 'note', title: 'Default Live', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/index', { type: 'note', title: 'Beta Deleted Public', compiled_truth: 'gone', frontmatter: {} }, { sourceId: 'beta' });
+    await target.putPage('notes/index', { type: 'note', title: 'Default Live', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+
+    const betaDeleted = (await source.getPage('notes/index', { sourceId: 'beta' }))!;
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/index', NULL, 'a.pdf', 'notes/index/a.pdf', 'application/pdf', 100, 'sha256:a', '{}'::jsonb),
+              ('default', NULL, NULL, 'b.pdf', 'unsorted/b.pdf', 'application/pdf', 50, 'sha256:b', '{}'::jsonb),
+              ('beta', 'notes/index', NULL, 'beta-deleted.pdf', 'beta/notes/index/beta-deleted.pdf', 'application/pdf', 75, 'sha256:bd', '{}'::jsonb)`,
+    );
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [betaDeleted.id]);
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res).toEqual({ copied: 2, failed: [], table_missing: false, skipped: 1 });
+    expect(formatFilesSummaryDetail(res)).toBe('2 (1 skipped: page soft-deleted)');
+    expect(await countMigrationFiles(source)).toBe(2);
+    expect(await countMigrationFiles(target)).toBe(2);
+
+    const rows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+    expect(rows.map((r) => r.storage_path)).toEqual(['notes/index/a.pdf', 'unsorted/b.pdf']);
+  }, 60_000);
+
+  test('fails closed (cross_source_soft_deleted_restricted_page) when another source has a soft-deleted private or readable_by page with the same slug', async () => {
+    await resetBrains();
+    for (const eng of [source, target]) {
+      await eng.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Beta', '{}'::jsonb), ('gamma', 'Gamma', '{}'::jsonb)`);
+    }
+    await source.putPage('notes/shared-priv', { type: 'note', title: 'Default Live', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/shared-priv', { type: 'note', title: 'Beta Deleted Private', compiled_truth: 'secret', frontmatter: { visibility: 'private' } }, { sourceId: 'beta' });
+    await source.putPage('notes/shared-rest', { type: 'note', title: 'Default Live 2', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/shared-rest', { type: 'note', title: 'Gamma Deleted Restricted', compiled_truth: 'restricted', frontmatter: { readable_by: ['alice-example'] } }, { sourceId: 'gamma' });
+    await target.putPage('notes/shared-priv', { type: 'note', title: 'Default Live', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+    await target.putPage('notes/shared-rest', { type: 'note', title: 'Default Live 2', compiled_truth: 'live', frontmatter: {} }, { sourceId: 'default' });
+
+    const betaDel = (await source.getPage('notes/shared-priv', { sourceId: 'beta' }))!;
+    const gammaDel = (await source.getPage('notes/shared-rest', { sourceId: 'gamma' }))!;
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/shared-priv', NULL, 'a.pdf', 'notes/shared-priv/a.pdf', 'application/pdf', 100, 'sha256:cp', '{}'::jsonb),
+              ('default', 'notes/shared-rest', NULL, 'b.pdf', 'notes/shared-rest/b.pdf', 'application/pdf', 100, 'sha256:cr', '{}'::jsonb)`,
+    );
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id IN ($1, $2)', [betaDel.id, gammaDel.id]);
+
+    // Source denies remote file_list reads because beta/gamma have soft-deleted restricted pages with matching slugs
+    const sourceRemote = await operationsByName.file_list!.handler(remoteReadCtx(source), {}) as Array<{ storage_path: string }>;
+    expect(sourceRemote).toEqual([]);
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res.copied).toBe(0);
+    expect(res.skipped).toBe(0);
+    expect(res.failed).toHaveLength(2);
+    expect(res.failed.map((f) => f.code)).toEqual([
+      'cross_source_soft_deleted_restricted_page',
+      'cross_source_soft_deleted_restricted_page',
+    ]);
+    expect(await countMigrationFiles(source)).toBe(2);
+    expect(await countMigrationFiles(target)).toBe(0);
+    expect(await targetHasFileRows(target)).toBe(false);
+    const targetRemote = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(targetRemote).toEqual([]);
   }, 60_000);
 
   test('refuses to copy a page_slug-only (page_id NULL) file when its live private page is absent on target', async () => {
@@ -239,7 +309,7 @@ describe('copyMigrationFiles (#13091)', () => {
     await source.executeRaw("SET TimeZone = 'Europe/Berlin'");
     try {
       const res = await copyMigrationFiles(source, target);
-      expect(res).toEqual({ copied: 2, failed: [], table_missing: false });
+      expect(res).toEqual({ copied: 2, failed: [], table_missing: false, skipped: 0 });
     } finally {
       await source.executeRaw("SET DateStyle = 'ISO, MDY'");
       await source.executeRaw("SET TimeZone = 'UTC'");
@@ -310,6 +380,60 @@ describe('copyMigrationFiles (#13091)', () => {
     ]);
   }, 60_000);
 
+  test('pre-v23 files table without source_id scopes soft-deleted exclusion to default source and still fails closed on cross-source restricted collisions', async () => {
+    await resetBrains();
+    for (const eng of [source, target]) {
+      await eng.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('beta', 'Beta', '{}'::jsonb)`);
+    }
+    await source.executeRaw('CREATE SCHEMA IF NOT EXISTS pre_v23_xsrc_13091');
+    await source.executeRaw(`CREATE TABLE pre_v23_xsrc_13091.files (
+      id SERIAL PRIMARY KEY,
+      page_slug TEXT,
+      filename TEXT NOT NULL,
+      storage_path TEXT NOT NULL UNIQUE,
+      mime_type TEXT,
+      size_bytes BIGINT,
+      content_hash TEXT NOT NULL,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`);
+    await source.putPage('notes/pub-xsrc', { type: 'note', title: 'Def Live', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/pub-xsrc', { type: 'note', title: 'Beta Del Pub', compiled_truth: 'gone', frontmatter: {} }, { sourceId: 'beta' });
+    await source.putPage('notes/own-del', { type: 'note', title: 'Def Del', compiled_truth: 'gone', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/priv-xsrc', { type: 'note', title: 'Def Live 2', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await source.putPage('notes/priv-xsrc', { type: 'note', title: 'Beta Del Priv', compiled_truth: 'secret', frontmatter: { visibility: 'private' } }, { sourceId: 'beta' });
+    await target.putPage('notes/pub-xsrc', { type: 'note', title: 'Def Live', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+    await target.putPage('notes/priv-xsrc', { type: 'note', title: 'Def Live 2', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'default' });
+
+    const betaDelPub = (await source.getPage('notes/pub-xsrc', { sourceId: 'beta' }))!;
+    const defDelOwn = (await source.getPage('notes/own-del', { sourceId: 'default' }))!;
+    const betaDelPriv = (await source.getPage('notes/priv-xsrc', { sourceId: 'beta' }))!;
+    await source.executeRaw('UPDATE pages SET deleted_at = now() WHERE id IN ($1, $2, $3)', [betaDelPub.id, defDelOwn.id, betaDelPriv.id]);
+
+    await source.executeRaw(
+      `INSERT INTO pre_v23_xsrc_13091.files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('notes/pub-xsrc', 'keep.pdf', 'notes/pub-xsrc/keep.pdf', 'application/pdf', 10, 'sha256:k', '{}'::jsonb),
+              ('notes/own-del', 'skip.pdf', 'notes/own-del/skip.pdf', 'application/pdf', 10, 'sha256:s', '{}'::jsonb),
+              ('notes/priv-xsrc', 'block.pdf', 'notes/priv-xsrc/block.pdf', 'application/pdf', 10, 'sha256:b', '{}'::jsonb)`,
+    );
+    await source.executeRaw('SET search_path TO pre_v23_xsrc_13091, public');
+    try {
+      const res = await copyMigrationFiles(source, target);
+      expect(res.copied).toBe(1);
+      expect(res.skipped).toBe(1);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]!.code).toBe('cross_source_soft_deleted_restricted_page');
+      expect(formatFilesSummaryDetail(res)).toBe('1 (1 FAILED, 1 skipped: page soft-deleted)');
+      expect(await countMigrationFiles(source)).toBe(2);
+    } finally {
+      await source.executeRaw('SET search_path TO public');
+      await source.executeRaw('DROP SCHEMA IF EXISTS pre_v23_xsrc_13091 CASCADE');
+    }
+
+    const copied = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path');
+    expect(copied.map((r) => r.storage_path)).toEqual(['notes/pub-xsrc/keep.pdf']);
+  }, 60_000);
+
   test('empty files table wipes stale target rows and returns copied=0', async () => {
     await resetBrains();
     await target.upsertFile({
@@ -319,7 +443,7 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(await targetHasFileRows(target)).toBe(true);
 
     const res = await copyMigrationFiles(source, target);
-    expect(res).toEqual({ copied: 0, failed: [], table_missing: false });
+    expect(res).toEqual({ copied: 0, failed: [], table_missing: false, skipped: 0 });
     expect(await targetHasFileRows(target)).toBe(false);
   }, 60_000);
 
