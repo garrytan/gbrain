@@ -194,6 +194,8 @@ export function rewriteLossyFactsBlock(
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
+  let addedContextCol = false;
+  let extendedSeparator = false;
   let layout: FactsFenceColumn[] = [];
   let named = 0;
   let rowNumCol = 0;
@@ -216,12 +218,31 @@ export function rewriteLossyFactsBlock(
           claimCol = layout.indexOf('claim');
           validUntilCol = layout.indexOf('valid_until');
           contextCol = layout.indexOf('context');
+          if (strikeRows.size > 0 && contextCol === -1) {
+            const cr = line.endsWith('\r') ? '\r' : '';
+            contextCol = layout.length;
+            layout = [...layout, 'context'];
+            named += 1;
+            addedContextCol = true;
+            kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'context'].join(' | ')} |${cr}`);
+            continue;
+          }
         }
       }
       kept.push(line);
       continue;
     }
-    if (isSeparatorRow(cells) || !layout.length || factsRowProblem(layout, named, cells)) {
+    if (isSeparatorRow(cells)) {
+      if (addedContextCol && !extendedSeparator) {
+        extendedSeparator = true;
+        const cr = line.endsWith('\r') ? '\r' : '';
+        kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
+      } else {
+        kept.push(line);
+      }
+      continue;
+    }
+    if (!layout.length || factsRowProblem(layout, named, cells)) {
       kept.push(line);
       continue;
     }
@@ -235,8 +256,8 @@ export function rewriteLossyFactsBlock(
     if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
     if (contextCol >= 0 && struck.context !== undefined) {
-      if (contextCol < escaped.length) escaped[contextCol] = escapeFenceCell(struck.context);
-      else if (contextCol === escaped.length) escaped.push(escapeFenceCell(struck.context));
+      while (escaped.length <= contextCol) escaped.push('');
+      escaped[contextCol] = escapeFenceCell(struck.context);
     }
     kept.push(`| ${escaped.join(' | ')} |${cr}`);
   }

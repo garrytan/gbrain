@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
-import { formatFenceDate, parseFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { formatFenceDate, parseFactsFence, parseFactsFenceFor, type ParsedFact } from '../facts-fence.ts';
 import { FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { refuseUnparsedRewrite } from '../fence-repair/refusal.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -161,15 +161,18 @@ const acceptedUntil = (oldF: PairFact, newF: PairFact, now?: Date): Date =>
 /** The old fact's fence row struck as superseded (with `#N` when the new fact lives on the same page), ending where the rule says. */
 export function planAcceptFence(body: string, oldF: PairFact, newF: PairFact, today: string): { body: string; before: ParsedFact; after: ParsedFact } | null {
   if (!isFenceBackedFact(oldF)) return null;
-  const parsed = parseFactsFence(body);
+  const parseOpts = oldF.source_markdown_slug ? { slug: oldF.source_markdown_slug } : undefined;
+  const parsed = parseFactsFenceFor(body, parseOpts);
+  const warnings = fenceRewriteWarnings(parsed);
+  if (parsed.warnings.length > 0) throw new FenceRewriteRefusal('facts', warnings);
   const before = parsed.facts.find((f) => f.rowNum === oldF.row_num);
   if (!before) return null;
-  if (fenceRewriteWarnings(parsed).length > 0) throw new FenceRewriteRefusal('facts');
+  if (warnings.length > 0) throw new FenceRewriteRefusal('facts', warnings);
   const newRow = newF.source_markdown_slug === oldF.source_markdown_slug && newF.row_num !== null ? newF.row_num : null;
   const until = acceptedUntil(oldF, newF, new Date(today));
   const struck = strikeFenceRow(body, oldF.row_num, (f) => supersededFact(f, today, newRow, until && formatFenceDate(until)));
   if (struck === null) return null;
-  const after = parseFactsFence(struck).facts.find((f) => f.rowNum === oldF.row_num);
+  const after = parseFactsFenceFor(struck, parseOpts).facts.find((f) => f.rowNum === oldF.row_num);
   return after ? { body: struck, before, after } : null;
 }
 

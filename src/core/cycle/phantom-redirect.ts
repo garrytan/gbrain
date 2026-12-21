@@ -262,14 +262,7 @@ async function mergeIntoCanonicalFile(
   if (phantomFacts.length === 0) return { renumber: new Map<number, number>() };
   await materializeCanonicalToDisk(engine, canonical, sourceId, canonicalPath);
   const bytes = fs.readFileSync(canonicalPath, 'utf-8');
-  let newBody: string | null;
-  let renumber: Map<number, number>;
-  try {
-    ({ body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum));
-  } catch (err) {
-    if (err instanceof FenceRewriteRefusal) return { held: `canonical facts fence on ${canonical} has content that re-rendering would drop; phantom ${phantomSlug} was not redirected` };
-    throw err;
-  }
+  const { body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum);
   const stored = await readStoredBody(engine, sourceId, canonical);
   if (stored && !fileBodyMatchesStored(bytes, canonical, stored)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
   if (newBody === null) return { renumber };
@@ -317,15 +310,8 @@ async function mergeIntoCanonicalBody(
 ): Promise<{ renumber: Map<number, number> } | { held: string }> {
   const expected = canonical && await readStoredBody(engine, sourceId, canonical.slug);
   if (!canonical || !expected) throw new Error('canonical page is gone');
-  let body: string | null;
-  let renumber: Map<number, number>;
-  try {
-    ({ body, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical.slug, { compiled_truth: expected.compiled_truth ?? '', timeline: expected.timeline })).compiled_truth,
-      phantomFacts, dbMaxRowNum));
-  } catch (err) {
-    if (err instanceof FenceRewriteRefusal) return { held: `canonical facts fence on ${canonical.slug} has content that re-rendering would drop; phantom was not redirected` };
-    throw err;
-  }
+  const { body, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical.slug, { compiled_truth: expected.compiled_truth ?? '', timeline: expected.timeline })).compiled_truth,
+    phantomFacts, dbMaxRowNum);
   if (body === null) return { renumber };
   const written = await maintenanceTransaction(engine, tx =>
     replaceStoredBody(tx, sourceId, canonical.slug, { compiled_truth: body, timeline: expected.timeline ?? '' }, expected));

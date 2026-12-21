@@ -32,17 +32,20 @@ async function refuseAffected(engine: BrainEngine, sourceId: string, affected: S
 export function ambiguousFenceClaims(body: string): Array<{ claim: string; visibility: string | null }> {
   const claims: Array<{ claim: string; visibility: string | null }> = [];
   for (const segment of ambiguousWithdrawalFenceSegments(body)) {
+    let sawHeader = false;
     let claimIdx = 1;
     let visIdx = 4;
     for (const line of segment.split('\n')) {
       const cells = parseRowCells(line);
       if (!cells || isSeparatorRow(cells)) continue;
       const lower = cells.map(c => c.trim().toLowerCase());
-      if (lower.includes('claim') && lower.includes('kind')) {
+      if (!sawHeader && !/^\d+$/.test(lower[0] ?? '') && lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
         claimIdx = lower.indexOf('claim');
         visIdx = lower.indexOf('visibility');
         continue;
       }
+      if (/^\d+$/.test(lower[0] ?? '')) sawHeader = true;
       if (lower[claimIdx] === 'claim') continue;
       const { text, struck } = stripStrikethrough((cells[claimIdx] ?? '').trim());
       const rawVis = visIdx >= 0 ? cells[visIdx]?.toLowerCase() : undefined;

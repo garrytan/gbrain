@@ -68,7 +68,12 @@ import { planAcceptFence } from '../src/core/facts/proposal-supersede.ts';
 import { unparsedFenceRefusal } from '../src/core/fence-repair/refusal.ts';
 import { mergeHiddenFactRows } from '../src/core/import-hidden-rows.ts';
 import { withdrawnFact } from '../src/core/facts/withdrawal-overlay.ts';
-import { mergePhantomFenceRows } from '../src/core/cycle/phantom-redirect.ts';
+import { mergePhantomFenceRows, phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
+import { redirectManagedPhantom } from '../src/core/cycle/phantom-redirect-managed.ts';
+import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
+import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
+import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
+import type { ReconcileState } from '../src/core/persistence/reconcile-state.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { scanLostFenceRows } from '../src/core/repair/lost-fence-rows.ts';
 import { scanRemovedTakes } from '../src/core/repair/accepted-takes.ts';
@@ -452,15 +457,16 @@ describe('classic write-through takes-write refuses lossy fences and keeps file 
       writeFileSync(factsFilePath, lossyFactsDoc, 'utf8');
       const writeRes = await writeFactsToFence(
         engine,
-        { slug: 'companies/unmanaged-lossy', sourceId: 'default', filePath: factsFilePath, repoPath: null },
+        { slug: 'companies/unmanaged-lossy', sourceId: 'default', localPath: dir, resolutionSource: 'exact_page' },
         [{
           fact: 'New extracted fact',
           kind: 'fact',
           confidence: 0.9,
           visibility: 'world',
           notability: 'medium',
-          entity_slug: 'companies/unmanaged-lossy',
           source: 'test',
+          embedding: null,
+          sessionId: null,
         }],
       );
       expect(writeRes.fenceWriteFailed).toBe(true);
@@ -733,6 +739,58 @@ for (const backend of testBackends()) {
         FE,
       ].join('\n');
       expect(ambiguousFenceClaims(malformedReordered)).toContainEqual({ claim: 'Hidden claim', visibility: 'private' });
+
+      // Decoy data row after header containing literal "kind" and "claim" must not hijack column indices.
+      const malformedWithDecoy = factsFence(
+        '| # | visibility | claim | kind | confidence | notability | valid_from | valid_until | source | bogus_col |',
+        '|---|------------|-------|------|------------|------------|------------|-------------|--------|-----------|',
+        '| 1 | world | kind | claim | 1.0 | medium | 2026-01-01 |  | manual | x |',
+        '| 2 | world | Post-decoy withdrawn claim | fact | 1.0 | medium | 2026-01-02 |  | manual | y |',
+      );
+      expect(ambiguousFenceClaims(malformedWithDecoy)).toContainEqual({
+        claim: 'Post-decoy withdrawn claim',
+        visibility: 'world',
+      });
+
+      // Reordered lossy fence WITHOUT context column: overlayWithdrawalBody appends context so forgotten=true and sanitizeRemoteBody hides it.
+      const noCtxClaim = 'Confidential board offer';
+      const noCtxHash = createHash('sha256').update(normalizeLoweredClaim(noCtxClaim)).digest('hex');
+      const lossyNoContext = factsFence(
+        `> Note without context ${CANARY}`,
+        '| # | kind | claim | confidence | visibility | notability | valid_from | valid_until | source |',
+        '|---|------|-------|------------|------------|------------|------------|-------------|--------|',
+        `| 1 | fact | ${noCtxClaim} | 1.0 | world | medium | 2026-01-01 |  | manual |`,
+        '| 2 | fact | Public remaining fact | 1.0 | world | medium | 2026-01-02 |  | manual |',
+      );
+      const overlaidNoCtx = overlayWithdrawalBody(lossyNoContext, lossyNoContext, [
+        { visibility: 'world', fact_hash: noCtxHash, withdrawn_at: '2026-04-01T00:00:00Z', purged: false },
+      ]);
+      expect(overlaidNoCtx).toContain(`> Note without context ${CANARY}`);
+      const parsedNoCtx = parseFactsFence(overlaidNoCtx);
+      expect(parsedNoCtx.warnings).toEqual([]);
+      expect(parsedNoCtx.facts.find((f) => f.rowNum === 1)?.forgotten).toBe(true);
+      expect(sanitizeRemoteBody(overlaidNoCtx)).not.toContain(noCtxClaim);
+      expect(sanitizeRemoteBody(overlaidNoCtx)).toContain('Public remaining fact');
+
+      // Reordered lossy fence with optional column (claim_metric) BEFORE context where row omits trailing cells.
+      const sparseClaim = 'Confidential sparse offer';
+      const sparseHash = createHash('sha256').update(normalizeLoweredClaim(sparseClaim)).digest('hex');
+      const lossySparseBeforeCtx = factsFence(
+        `> Sparse note ${CANARY}`,
+        '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | claim_metric | context |',
+        '|---|-------|------|------------|------------|------------|------------|-------------|--------|--------------|---------|',
+        `| 1 | ${sparseClaim} | fact | 1.0 | world | medium | 2026-01-01 |  | manual |`,
+        '| 2 | Public sparse remaining | fact | 1.0 | world | medium | 2026-01-02 |  | manual |',
+      );
+      const overlaidSparse = overlayWithdrawalBody(lossySparseBeforeCtx, lossySparseBeforeCtx, [
+        { visibility: 'world', fact_hash: sparseHash, withdrawn_at: '2026-04-01T00:00:00Z', purged: false },
+      ]);
+      expect(overlaidSparse).toContain(`> Sparse note ${CANARY}`);
+      const parsedSparse = parseFactsFence(overlaidSparse);
+      expect(parsedSparse.warnings).toEqual([]);
+      expect(parsedSparse.facts.find((f) => f.rowNum === 1)?.forgotten).toBe(true);
+      expect(sanitizeRemoteBody(overlaidSparse)).not.toContain(sparseClaim);
+      expect(sanitizeRemoteBody(overlaidSparse)).toContain('Public sparse remaining');
     }, { databaseUrl }), 180_000);
 
     test('companion repairs (lost-fence-rows and accepted-takes) classify lossy fences as fence_unreadable instead of overwriting', () => managedBrain(async ({ engine, ctx }) => {
@@ -906,13 +964,153 @@ for (const backend of testBackends()) {
       expect(holdingRefusal.suggestion).toContain('move notes outside the fence markers');
       expect(holdingRefusal.suggestion).not.toContain(CANARY);
 
-      // planAcceptFence throws FenceRewriteRefusal on a lossy fence instead of silently returning null.
-      expect(() => planAcceptFence(
-        lossyWithPrivate,
-        { id: 1, source_id: 'default', entity_slug: privSlug, fact: 'Public fact alpha', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, row_num: 1, source_markdown_slug: privSlug },
-        { id: 2, source_id: 'default', entity_slug: privSlug, fact: 'Newer fact', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, row_num: null, source_markdown_slug: null },
-        '2026-06-01',
-      )).toThrow(FenceRewriteRefusal);
+      // Zero-oracle check on remote put_page: lossy incoming fence refuses identically on world-only pages and
+      // even when the caller guesses the exact private (rowNum, claim), without disclosing hidden/held rows.
+      const worldSlug = 'companies/world-only-oracle-example';
+      const worldOnlyPage = pageDoc(
+        'World Only Oracle Example',
+        factsFence(FH10, FS10, '| 1 | Public fact beta | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: worldSlug, content: worldOnlyPage, request_id: randomUUID() });
+      const worldSnap = (await engine.readPageSnapshot(worldSlug, { sourceId: 'default' }))!;
+      const probeIncomingWorld = pageDoc(
+        'World Only Oracle Example',
+        factsFence('> Probe note', FH10, FS10, '| 1 | Public fact beta | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'),
+      );
+      let worldErr: unknown;
+      try {
+        await mergeHiddenFactRows(engine, worldSlug, { compiled_truth: probeIncomingWorld, timeline: '' }, worldSnap.page);
+      } catch (e) { worldErr = e; }
+      expect((worldErr as { canonicalCode?: string; suggestion?: string })?.canonicalCode).toBe('invalid_fence');
+      expect((worldErr as { suggestion?: string })?.suggestion ?? '').not.toContain('hidden or held');
+
+      const probeGuessPrivate = pageDoc(
+        'Private Lossy Example',
+        factsFence(
+          '> Probe note',
+          FH10,
+          FS10,
+          '| 1 | Public fact alpha | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Secret private fact | fact | 1.0 | private | high | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      let guessErr: unknown;
+      try {
+        await mergeHiddenFactRows(engine, privSlug, { compiled_truth: probeGuessPrivate, timeline: '' }, snap1.page);
+      } catch (e) { guessErr = e; }
+      expect((guessErr as { canonicalCode?: string; suggestion?: string })?.canonicalCode).toBe('invalid_fence');
+      expect((guessErr as { suggestion?: string })?.suggestion ?? '').not.toContain('hidden or held');
+
+      // planAcceptFence throws FenceRewriteRefusal with non-empty warnings on lossy fences and broken headers.
+      let acceptLossyErr: unknown;
+      try {
+        planAcceptFence(
+          lossyWithPrivate,
+          { id: 1, source_id: 'default', entity_slug: privSlug, fact: 'Public fact alpha', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, superseded_by: null, row_num: 1, source_markdown_slug: privSlug },
+          { id: 2, source_id: 'default', entity_slug: privSlug, fact: 'Newer fact', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, superseded_by: null, row_num: null, source_markdown_slug: null },
+          '2026-06-01',
+        );
+      } catch (e) { acceptLossyErr = e; }
+      expect(acceptLossyErr).toBeInstanceOf(FenceRewriteRefusal);
+      expect((acceptLossyErr as FenceRewriteRefusal).warnings.length).toBeGreaterThan(0);
+
+      const brokenHeaderBody = pageDoc(
+        'Broken Header Example',
+        factsFence(
+          '| # | claim | kind | bogus_col |',
+          '|---|-------|------|-----------|',
+          '| 1 | Public fact alpha | fact | x |',
+        ),
+      );
+      let brokenHeaderErr: unknown;
+      try {
+        planAcceptFence(
+          brokenHeaderBody,
+          { id: 1, source_id: 'default', entity_slug: privSlug, fact: 'Public fact alpha', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, superseded_by: null, row_num: 1, source_markdown_slug: privSlug },
+          { id: 2, source_id: 'default', entity_slug: privSlug, fact: 'Newer fact', visibility: 'world', valid_from: null, valid_until: null, expired_at: null, superseded_by: null, row_num: null, source_markdown_slug: null },
+          '2026-06-01',
+        );
+      } catch (e) { brokenHeaderErr = e; }
+      expect(brokenHeaderErr).toBeInstanceOf(FenceRewriteRefusal);
+      expect((brokenHeaderErr as FenceRewriteRefusal).warnings.length).toBeGreaterThan(0);
+
+      // Drift recovery via prepareReconcileResult: lossy stored DB copy must not deadlock world-only or clean-file recovery.
+      const driftWorldSlug = 'companies/drift-lossy-world-example';
+      const lossyWorldStored = pageDoc(
+        'Drift Lossy World',
+        factsFence(`> Stored drift note ${CANARY}`, FH10, FS10, '| 1 | World drift fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |'),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: driftWorldSlug, content: lossyWorldStored, request_id: randomUUID() });
+      const driftWorldSnap = (await engine.readPageSnapshot(driftWorldSlug, { sourceId: 'default' }))!;
+      const cleanedWorldFile = reconcileCanonical(
+        { ...driftWorldSnap.page, compiled_truth: `# Drift Lossy World\n\n${factsFence(FH10, FS10, '| 1 | World drift fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}` },
+        driftWorldSnap.tags,
+      );
+      const driftWorldState = {
+        path: `${driftWorldSlug}.md`,
+        snapshot: driftWorldSnap,
+        file: cleanedWorldFile,
+        originSourcePath: null,
+        pins: { source_id: 'default', slug: driftWorldSlug, assessment_at: new Date().toISOString() },
+      } as unknown as ReconcileState;
+      const worldTakeFile = await prepareReconcileResult(engine, driftWorldState, [{ path: '/compiled_truth', action: 'take_file' }]);
+      expect(worldTakeFile.ready).toBeDefined();
+      const worldTakeDb = await prepareReconcileResult(engine, driftWorldState, [{ path: '/compiled_truth', action: 'take_database' }]);
+      expect(worldTakeDb.ready).toBeDefined();
+
+      // Private-row page with lossy stored DB copy: clean file recovery restores private row, while lossy file omitting private row refuses.
+      const lossyPrivSnap = (await engine.readPageSnapshot(privSlug, { sourceId: 'default' }))!;
+      const cleanedPrivFile = reconcileCanonical(
+        { ...lossyPrivSnap.page, compiled_truth: `# Private Lossy Example\n\n${factsFence(FH10, FS10, '| 1 | Public fact alpha edited | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}` },
+        lossyPrivSnap.tags,
+      );
+      const cleanedPrivState = {
+        path: `${privSlug}.md`,
+        snapshot: lossyPrivSnap,
+        file: cleanedPrivFile,
+        originSourcePath: null,
+        pins: { source_id: 'default', slug: privSlug, assessment_at: new Date().toISOString() },
+      } as unknown as ReconcileState;
+      const privRecovered = await prepareReconcileResult(engine, cleanedPrivState, [{ path: '/compiled_truth', action: 'take_file' }]);
+      expect(privRecovered.ready).toBeDefined();
+      expect(privRecovered.ready!.parsedPage.compiled_truth).toContain('Secret private fact');
+
+      const lossyFileOmittingPriv = reconcileCanonical(
+        { ...lossyPrivSnap.page, compiled_truth: `# Private Lossy Example\n\n${factsFence('> File note', FH10, FS10, '| 1 | Public fact alpha edited | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}` },
+        lossyPrivSnap.tags,
+      );
+      const lossyFileState = {
+        path: `${privSlug}.md`,
+        snapshot: lossyPrivSnap,
+        file: lossyFileOmittingPriv,
+        originSourcePath: null,
+        pins: { source_id: 'default', slug: privSlug, assessment_at: new Date().toISOString() },
+      } as unknown as ReconcileState;
+      await expect(prepareReconcileResult(engine, lossyFileState, [{ path: '/compiled_truth', action: 'take_file' }])).rejects.toMatchObject({
+        code: 'invalid_params',
+      });
+
+      // Managed and tryRedirectPhantom hold redirect as drift when canonical or phantom facts fence has a non-table line.
+      const cleanCanonBody = `# Phantom Target\n\n${factsFence(FH10, FS10, '| 1 | Canonical fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}`;
+      const lossyCanonBody = `# Phantom Target\n\n${factsFence(`> Canon note ${CANARY}`, FH10, FS10, '| 1 | Canonical fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}`;
+      const cleanPhantomBody = factsFence(FH10, FS10, '| 1 | Phantom fact | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |');
+      const lossyPhantomBody = factsFence(`> Phantom note ${CANARY}`, FH10, FS10, '| 1 | Phantom fact | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |');
+      for (const [pSlug, cBody, pBody] of [
+        ['lossycanon', lossyCanonBody, cleanPhantomBody],
+        ['lossyphantom', cleanCanonBody, lossyPhantomBody],
+      ] as const) {
+        const cSlug = `people/${pSlug}-example`;
+        await operationsByName.put_page!.handler(ctx, { slug: cSlug, content: `---\ntitle: ${pSlug}\ntype: person\n---\n\n${cBody}`, request_id: randomUUID() });
+        await engine.transaction((tx) => withCoordinatedWrite(tx, ['default'], () => tx.putPage(pSlug, {
+          type: 'person', title: pSlug, compiled_truth: pBody, timeline: '', frontmatter: {},
+        }), TEST_WRITE_ATTRIBUTION));
+        const phantomRow = (await engine.getPage(pSlug, { sourceId: 'default' }))!;
+        expect(await phantomHasResidue(engine, phantomRow)).toBe(false);
+        expect(await redirectManagedPhantom(engine, phantomRow, cSlug, 'default')).toEqual({ outcome: 'drift', canonical: cSlug });
+        expect((await tryRedirectPhantom(engine, phantomRow, 'default', '', false)).outcome).toBe('drift');
+        expect((await engine.getPage(cSlug, { sourceId: 'default' }))!.compiled_truth).toContain(cBody.trim());
+        expect((await engine.getPage(pSlug, { sourceId: 'default' }))!.compiled_truth).toBe(pBody);
+      }
     }, { databaseUrl }), 180_000);
   });
 }
