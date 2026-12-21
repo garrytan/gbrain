@@ -173,7 +173,9 @@ export async function copyMigrationFiles(
   const sourcePageCols = await tableColumns(source, 'pages');
   const { fromClause, whereClause } = buildLiveFilesClauses(sourceCols, sourcePageCols);
   const hasPageId = cols.includes('page_id');
-  const canRemapPageId = hasPageId && sourcePageCols.includes('source_id') && sourcePageCols.includes('slug');
+  const hasSourcePageIdentity = sourcePageCols.includes('source_id') && sourcePageCols.includes('slug');
+  const canRemapPageId = hasPageId && hasSourcePageIdentity;
+  const canCheckSlugPages = sourceCols.includes('page_slug') && hasSourcePageIdentity;
 
   const selectParts = cols.map((c) => {
     if (c === 'page_id') {
@@ -186,6 +188,12 @@ export async function copyMigrationFiles(
     if (c === 'created_at') return `to_char(f."created_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "created_at"`;
     return `f."${c}"`;
   });
+  if (canCheckSlugPages) {
+    const liveCond = sourcePageCols.includes('deleted_at') ? ' AND sp.deleted_at IS NULL' : '';
+    selectParts.push(
+      `(SELECT COALESCE(json_agg(json_build_object('source_id', sp.source_id, 'slug', sp.slug) ORDER BY sp.source_id), '[]'::json) FROM pages sp WHERE sp.slug = f.page_slug${liveCond})::text AS __slug_live_pages`,
+    );
+  }
   const orderClause = cols.includes('id') ? ' ORDER BY f."id"' : '';
   const rows = await source.executeRaw<Record<string, unknown>>(
     `SELECT ${selectParts.join(', ')} ${fromClause}${whereClause}${orderClause}`,
@@ -205,6 +213,19 @@ export async function copyMigrationFiles(
 
   const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false };
   const targetPageCache = new Map<string, number | null>();
+  const resolveTargetPageId = async (sourceId: string, slug: string): Promise<number | null> => {
+    const pageKey = `${sourceId}\0${slug}`;
+    let cached = targetPageCache.get(pageKey);
+    if (cached === undefined) {
+      const [tp] = await target.executeRaw<{ id: number }>(
+        'SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
+        [sourceId, slug],
+      );
+      cached = tp ? Number(tp.id) : null;
+      targetPageCache.set(pageKey, cached);
+    }
+    return cached;
+  };
   for (const raw of rows) {
     const row = nullifyUndefinedColumns(raw);
     let resolvedPageId: number | null = null;
@@ -220,16 +241,7 @@ export async function copyMigrationFiles(
         onRow?.();
         continue;
       }
-      const pageKey = `${linkedSource}\0${linkedSlug}`;
-      let cached = targetPageCache.get(pageKey);
-      if (cached === undefined) {
-        const [tp] = await target.executeRaw<{ id: number }>(
-          'SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
-          [linkedSource, linkedSlug],
-        );
-        cached = tp ? Number(tp.id) : null;
-        targetPageCache.set(pageKey, cached);
-      }
+      const cached = await resolveTargetPageId(linkedSource, linkedSlug);
       if (cached === null) {
         result.failed.push({
           id: String(row.id ?? row.storage_path ?? '?'),
@@ -240,6 +252,27 @@ export async function copyMigrationFiles(
         continue;
       }
       resolvedPageId = cached;
+    }
+    if (canCheckSlugPages && row.__slug_live_pages != null) {
+      const slugPages = (typeof row.__slug_live_pages === 'string'
+        ? JSON.parse(row.__slug_live_pages)
+        : row.__slug_live_pages) as Array<{ source_id: string; slug: string }>;
+      let missingSlugPage: { source_id: string; slug: string } | null = null;
+      for (const sp of slugPages) {
+        if ((await resolveTargetPageId(sp.source_id, sp.slug)) === null) {
+          missingSlugPage = sp;
+          break;
+        }
+      }
+      if (missingSlugPage) {
+        result.failed.push({
+          id: String(row.id ?? row.storage_path ?? '?'),
+          code: 'missing_target_page',
+          reason: `slug-linked live page ${missingSlugPage.source_id}/${missingSlugPage.slug} is absent on target; refusing to copy attachment unguarded`,
+        });
+        onRow?.();
+        continue;
+      }
     }
 
     const params: unknown[] = [];

@@ -205,6 +205,28 @@ describe('copyMigrationFiles (#13091)', () => {
     expect(await targetHasFileRows(target)).toBe(false);
   }, 60_000);
 
+  test('refuses to copy a page_slug-only (page_id NULL) file when its live private page is absent on target', async () => {
+    await resetBrains();
+    await source.putPage('notes/private-slug-only', {
+      type: 'note', title: 'Private Slug Only', compiled_truth: 'secret', frontmatter: { visibility: 'private' },
+    });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/private-slug-only', NULL, 'secret.pdf', 'default/notes/private-slug-only/secret.pdf', 'application/pdf', 200, 'sha256:privslug', '{}'::jsonb)`,
+    );
+
+    const sourceRemote = await operationsByName.file_list!.handler(remoteReadCtx(source), {}) as Array<{ storage_path: string }>;
+    expect(sourceRemote).toEqual([]);
+
+    const res = await copyMigrationFiles(source, target);
+    expect(res.copied).toBe(0);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0]!.code).toBe('missing_target_page');
+    expect(await targetHasFileRows(target)).toBe(false);
+    const targetRemote = await operationsByName.file_list!.handler(remoteReadCtx(target), {}) as Array<{ storage_path: string }>;
+    expect(targetRemote).toEqual([]);
+  }, 60_000);
+
   test('preserves exact microsecond created_at across non-ISO DateStyle and non-UTC TimeZone', async () => {
     await resetBrains();
     await source.executeRaw(
@@ -260,15 +282,21 @@ describe('copyMigrationFiles (#13091)', () => {
       metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
       created_at TIMESTAMPTZ DEFAULT NOW()
     )`);
+    await source.putPage('notes/pre23-private', {
+      type: 'note', title: 'Pre23 Private', compiled_truth: 'secret', frontmatter: { visibility: 'private' },
+    });
     await source.executeRaw(
       `INSERT INTO pre_v23_13091.files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
-       VALUES (NULL, 'legacy.png', 'unsorted/legacy.png', 'image/png', 42, 'sha256:legacy', '{"v":22}'::jsonb, '2024-06-01T00:00:00.111222Z'::timestamptz)`,
+       VALUES (NULL, 'legacy.png', 'unsorted/legacy.png', 'image/png', 42, 'sha256:legacy', '{"v":22}'::jsonb, '2024-06-01T00:00:00.111222Z'::timestamptz),
+              ('notes/pre23-private', 'secret.pdf', 'notes/pre23-private/secret.pdf', 'application/pdf', 99, 'sha256:p23priv', '{}'::jsonb, '2024-06-02T00:00:00Z'::timestamptz)`,
     );
     await source.executeRaw('SET search_path TO pre_v23_13091, public');
     try {
       const res = await copyMigrationFiles(source, target);
-      expect(res).toEqual({ copied: 1, failed: [], table_missing: false });
-      expect(await countMigrationFiles(source)).toBe(1);
+      expect(res.copied).toBe(1);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]!.code).toBe('missing_target_page');
+      expect(await countMigrationFiles(source)).toBe(2);
     } finally {
       await source.executeRaw('SET search_path TO public');
       await source.executeRaw('DROP SCHEMA IF EXISTS pre_v23_13091 CASCADE');
