@@ -155,7 +155,13 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_body_staging_texts', 'operational', 'The segment texts each live body staging needs, so a page purge keeps an unpublished write\'s texts.'),
     carry('page_derivation_spend', 'operational', 'Large-page derivation spend ledger: per-page lifetime spend of fact and synopsis extraction under derive.max_usd_per_page; without it a page could be paid for past its cap.'),
     carry('page_embedding_budget', 'operational', 'Large-page embedding spend ledger: per-page spend, holds awaiting approval and caps; without it held pages would embed without consent.'),
-    carry('page_extraction_state', 'operational', 'Extraction watermarks, durable derived-state coverage receipts, failure budgets, authority snapshots, and partial-input receipts per page and pipeline; without them derived catch-up loses coverage and retry ceilings.'),
+    carry('page_extraction_state', 'operational', 'Extraction watermarks, durable derived-state coverage receipts, failure budgets, authority snapshots, and partial-input receipts per page and pipeline; without them derived catch-up loses coverage and retry ceilings. Process-owned leases clear on graduation while keeping Cut C dispatch keys and provider batch refs.', {
+      transforms: [
+        { column: 'in_flight_owner', rule: 'cleared', expression: 'NULL' },
+        { column: 'in_flight_lease_expires_at', rule: 'cleared', expression: 'NULL' },
+        { column: 'in_flight_attempt_id', rule: 'cleared', expression: 'NULL' },
+      ],
+    }),
     carry('page_facts_reconcile', 'operational', 'Facts reconcile watermark: per-page revision extract_facts last reconciled; without it every page is due again.'),
     carry('page_generation_clock', 'operational', 'Page generation clock (derived side table, verified equal).'),
     carry('page_label_guards', 'security', 'The tier the owner\'s label repairs set on a page (GST-2521); dropping it would let an agent write at the page\'s own tier widen the labels the owner set.'),

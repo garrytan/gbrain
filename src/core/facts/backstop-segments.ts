@@ -18,7 +18,7 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { estimateFactsExtractionUsd, meterPaidCall, unpricedModelReceipt } from '../page-embedding-budget.ts';
 import { setExtractionReceipt } from '../extraction-watermark.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type SegmentDerivationInput, type SegmentDerivationRow } from '../page-body/derivations.ts';
-import { readConversationOccurrences, readOccurrenceText } from '../page-body/segment-conversation.ts';
+import { readConversationOccurrences, readOccurrenceExtractableText } from '../page-body/segment-conversation.ts';
 import { MAX_TURN_TEXT_CHARS, getFactsExtractionMaxTokens } from './extract.ts';
 
 const KIND = 'facts_backstop';
@@ -102,7 +102,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
       const old = priorRow.get(segment.occurrenceId);
       const done = new Map((old && old.version === FACTS_BACKSTOP_DERIVATION_VERSION && hex(old.contextHash) === hex(segment.contextHash) ? records(old) : [])
         .map(w => [w.ordinal, w]));
-      const windows = lineWindows(await readOccurrenceText(engine, body, occurrence.row), MAX_TURN_TEXT_CHARS);
+      const windows = lineWindows(await readOccurrenceExtractableText(engine, body, occurrence), MAX_TURN_TEXT_CHARS);
       touched.push({ segment, windows, done });
       for (let ordinal = windows.length - 1; ordinal >= 0; ordinal--) {
         const text = windows[ordinal]!;

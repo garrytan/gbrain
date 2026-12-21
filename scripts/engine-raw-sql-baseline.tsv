@@ -274,6 +274,7 @@ src/commands/sync/holds.ts	execute_raw	5
 src/commands/sync/perform.ts	execute_raw	1
 src/commands/sync/plain-directory.ts	execute_raw	2
 src/commands/sync/preflight.ts	execute_raw	3
+src/commands/sync/rechunk.ts	execute_raw	1	#13056 canonical-DB chunker-upgrade candidate scan
 src/commands/sync/rename-collision.ts	execute_raw	2
 src/commands/sync/rename-reconcile.ts	execute_raw	1
 src/commands/sync/renames.ts	execute_raw	1

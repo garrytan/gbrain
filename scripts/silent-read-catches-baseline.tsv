@@ -922,7 +922,6 @@ src/core/cycle/pattern-grounding.ts#readItems	catch_empty	1
 src/core/cycle/patterns-plan.ts#readPatternsLastRun	catch_empty	1
 src/core/cycle/patterns.ts#runPhasePatterns	capability_refusal_swallowed	1
 src/core/cycle/phantom-redirect.ts#fenceDbDrift	catch_empty	1
-src/core/cycle/phantom-redirect.ts#tryRedirectPhantom	catch_empty	1
 src/core/cycle/phase-config-values.ts#readPhaseConfigNumber	catch_empty	1
 src/core/cycle/phases/consolidate.ts#disabledSkip	promise_catch_empty	1
 src/core/cycle/phases/consolidate.ts#runPhaseConsolidate	capability_refusal_swallowed	1
@@ -1020,7 +1019,6 @@ src/core/extract-takes-from-pages.ts#resolveBudgetUsd	promise_catch_empty	1
 src/core/extract/rollup-writer.ts#readRecordedHaltReasons7d	capability_refusal_swallowed	1
 src/core/extract/rollup-writer.ts#upsertExtractRollup	capability_refusal_swallowed	2
 src/core/extract/rollup-writer.ts#upsertExtractRollup	catch_empty	1
-src/core/extraction-watermark.ts#commitExtractionPlan	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#readExtractionReceipt	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#readPageWatermark	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#setExtractionReceipt	capability_refusal_swallowed	1
