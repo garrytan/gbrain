@@ -6,7 +6,7 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { rejectDryRun } from './op-fix.ts';
-import { NOTICE_CODES } from '../error-registry.ts';
+import { NOTICE_CODES } from '../notice-registry.ts';
 import { MUTEABLE_ASK_CODES, setNoticeMuted } from '../notice-ledger.ts';
 
 const MUTEABLE = Object.entries(NOTICE_CODES)

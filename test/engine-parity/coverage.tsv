@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 971/1211
+# covered: 972/1212
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -180,6 +180,7 @@
 # sync_hold_checkpoint_store: 18/18
 # named_sync_statements: 1/1
 # source_topology_store: 1/1
+# shared_skill_catalog_store: 1/1
 # git_durability_store: 1/1
 # worktree_admission: 5/5
 # fence_checkpoint_writes: 3/3
@@ -716,6 +717,7 @@ readLiveSyncPassRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 writeSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 runSyncStatement	named_sync_statements	yes	2	no	yes	yes	serves
 topologyStore	source_topology_store	yes	1	no	yes	yes	serves
+sharedSkillCatalogStore	shared_skill_catalog_store	yes	1	no	yes	yes	refuses:raw_sql
 gitDurabilityStore	git_durability_store	yes	2	no	yes	yes	serves
 readWorktreeAdmission	worktree_admission	yes	2	no	yes	yes	serves
 completeSyncedRefresh	worktree_admission	yes	2	no	yes	yes	serves
@@ -938,7 +940,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	35	no	yes	yes	serves
+transaction	lifecycle	yes	36	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql

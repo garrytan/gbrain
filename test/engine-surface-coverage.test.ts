@@ -196,6 +196,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listAccessTokens', 'listActiveAccessMembers', 'listAwaitingMemoryProposals', 'listMemoryProposalRows',
   'listOwnerProposalRows', 'listSharedSkillPackRoots', 'listSynopsisSourceIds',   'purgeMemoryProposals', 'readAdmissionSource', 'readHealthMemoClock', 'readMemoryProposal', 'readOpCheckpointKeys',
   'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',
+  // The shared skill catalog's reads (engine-sql/shared-skill-catalog.ts; engine-parity/shared-skill-catalog-store-direct.test.ts).
+  'sharedSkillCatalogStore',
   // Held members the member layer adds before any caller moves (engine-sql/trust-tier-reads.ts, engine-sql/op-checkpoint.ts)
   'listPendingCoreEditNotices', 'purgeStaleAppliedCaptures',
   // The chronicle typed surface (engine-sql/chronicle-ledger.ts, chronicle-executor.ts, chronicle-reads.ts; pinned by

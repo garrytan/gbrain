@@ -5,6 +5,8 @@ import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
 export interface GovernanceMembers {
   readSharedSkillCatalogIdentity(): Promise<import('../engine-sql/shared-catalog-identity.ts').SharedSkillCatalogIdentity | undefined>;
+  /** The shared skill catalog's revision and policy-history reads; see engine-sql/shared-skill-catalog.ts. */
+  sharedSkillCatalogStore(): Promise<import('../engine-sql/shared-skill-catalog.ts').SharedSkillCatalogStore>;
   listArchivedSourceRows(): Promise<SourceArchiveSql.ArchivedSourceListRow[]>;
   archiveSource(sourceId: string, ttlHours: number): Promise<SourceArchiveSql.ArchivedSourceRow | null>;
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;

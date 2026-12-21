@@ -11,6 +11,7 @@ import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess } from '../
 import { currentVerifiedLocalWriter, type LocalGrant } from '../persistence/identity.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine, WriteAuthority } from '../persistence/model.ts';
 import { stringList } from './manifest.ts';
 import type { SharedSkillPolicy, SkillFileClass, StoredSkillFile } from './model.ts';
@@ -259,10 +260,9 @@ export function approvedFiles<T extends Pick<StoredSkillFile, 'file_class' | 'au
   return files.filter(f => policy.classes.includes(f.file_class) && f.audience.some(audience));
 }
 /** Every policy a source has had, newest first: the current one, then the audited ones it replaced. */
-export async function sharedSkillPolicyHistory(engine: SqlEngine, sourceId: string, incarnation: string, legacyEnabled: boolean): Promise<SharedSkillPolicy[]> {
+export async function sharedSkillPolicyHistory(engine: SqlEngine & Pick<BrainEngine, 'sharedSkillCatalogStore'>, sourceId: string, incarnation: string, legacyEnabled: boolean): Promise<SharedSkillPolicy[]> {
   const current = await readSharedSkillPolicy(engine, sourceId, incarnation, legacyEnabled);
-  const rows = await engine.executeRaw<{ policy: SharedSkillPolicy; previous_epoch: string }>(
-    `SELECT policy,previous_epoch FROM shared_skill_policy_audit WHERE source_id=$1 AND source_incarnation=$2::uuid ORDER BY created_at DESC LIMIT 100`, [sourceId, incarnation]);
+  const rows = await (await engine.sharedSkillCatalogStore()).listPolicyAudit(sourceId, incarnation);
   return [current.policy, ...rows.map(row => normalizePolicy(row.policy)),
     ...(rows.some(row => row.previous_epoch === 'legacy-prose') ? [legacySharedSkillPolicy(true).policy] : [])];
 }

@@ -63,7 +63,8 @@ import {
 } from './validate-params.ts';
 import { backupCheckDisabled, backupNagGate, backupNoticeText, loadBackupStatus } from '../core/backup/status-file.ts';
 import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
-import { hasScope, operationScopesAllowed, skillsReadOnly } from '../core/scope.ts';
+import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import { grantBlockedNotices, refusedByGrant, sessionGrantDiagnosis, SESSION_ID_MAX_CHARS } from './grant-notices.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
@@ -778,49 +779,6 @@ function attachRetryCall(op: Pick<Operation, 'mutating' | 'params'>, name: strin
   if (retry) e.fix = { ...e.fix, mcp: { tool: name, arguments: retry } };
 }
 
-/** A refusal a grant explains: a missing scope or an operation outside the grant's snapshot or fence. */
-function refusedByGrant(e: unknown): boolean {
-  return e instanceof OperationError && (e.code === 'insufficient_scope' || e.code === 'permission_denied');
-}
-
-/**
- * D4 `grant_blocked_operations` on the connection's own authenticated path:
- * the shared capabilities resolver diagnoses the verifier's principal
- * (never a display name) and the notice reaches it once per (principal,
- * transport session); a stateless call with no session id counts once per
- * (principal, grant revision), so three stateless calls get one notice and a
- * rescoped grant is diagnosed afresh. A missing scope is reported only on a
- * refused call. Never throws; a failure delivers nothing.
- */
-export async function grantBlockedNotices(engine: BrainEngine, opts: DispatchOpts, refused: boolean): Promise<Notice[]> {
-  const auth = opts.auth;
-  const principal = auth?.principal;
-  if (!auth || !principal || opts.remote === false || skillsReadOnly(auth.scopes)) return [];
-  try {
-    const { grantBlockedNotice } = await import('../core/harness/capabilities.ts');
-    const notice = grantBlockedNotice(await sessionGrantDiagnosis(engine, opts), { refused });
-    return notice && (opts.noticeLedger ?? processNoticeLedger()).claim(`grant_blocked_operations|${grantSessionKey(auth, principal, opts.sessionId)}`) ? [notice] : [];
-  } catch {
-    return [];
-  }
-}
-
-/** The D4 session: (principal, transport session), or (principal, grant revision) for a stateless call. */
-function grantSessionKey(auth: AuthInfo, principal: NonNullable<AuthInfo['principal']>, sessionId: string | undefined): string {
-  const revision = Number.isSafeInteger(auth.grantRevision) ? String(auth.grantRevision) : 'none';
-  return `${principal.kind}:${principal.id}|${sessionId ? `session:${sessionId.slice(0, SESSION_ID_MAX_CHARS)}` : `revision:${revision}`}`;
-}
-
-/** The shared capabilities resolver's diagnosis for this caller, computed once per D4 session and grant revision. */
-async function sessionGrantDiagnosis(engine: BrainEngine, opts: DispatchOpts) {
-  const auth = opts.auth!;
-  const { resolveGrantDiagnosis } = await import('../core/harness/capabilities.ts');
-  const revision = Number.isSafeInteger(auth.grantRevision) ? String(auth.grantRevision) : 'none';
-  const compute = () => resolveGrantDiagnosis(auth, engine, opts.config ?? tryLoadConfig() ?? { engine: 'postgres' }, { surfaceCeiling: opts.surfaceCeiling });
-  if (!auth.principal) return compute();
-  return (opts.noticeLedger ?? processNoticeLedger()).memoize(`grant_diagnosis|${grantSessionKey(auth, auth.principal, opts.sessionId)}|${revision}`, compute);
-}
-
 /**
  * Cat 40 R0: a search/query whose reranker failed counts toward this
  * session's reranker-degraded calls, and its own `_meta.retrieval` records
@@ -922,9 +880,6 @@ const stderrLogger: OperationContext['logger'] = {
   warn: (msg: string) => process.stderr.write(`[warn] ${msg}\n`),
   error: (msg: string) => process.stderr.write(`[error] ${msg}\n`),
 };
-
-/** CX2-11: clamp an opaque session id to 256 chars (cache-key hygiene). */
-const SESSION_ID_MAX_CHARS = 256;
 
 /**
  * CX2-11: the request-level session — MCP carries `_meta.session_id` as a sibling of `arguments` in

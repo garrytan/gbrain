@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 363408,
+    "stdoutSha256": "3e5b2f3f6518d28d94a9fbcef773043b5ecc02ce40c834b2554bdb0c97e74036",
     "toolNames": [
       "remember",
       "entity",
@@ -3616,6 +3616,7 @@
         "name": "list_skills",
         "parameters": {
           "cursor": "string?",
+          "if_view_token": "string?",
           "limit": "number?",
           "query": "string?",
           "schema_version": "number?",
@@ -3627,6 +3628,10 @@
           "properties": {
             "cursor": {
               "description": "Version 2 cursor.",
+              "type": "string"
+            },
+            "if_view_token": {
+              "description": "Version 2: the view_token you hold; an unchanged catalog answers not_modified.",
               "type": "string"
             },
             "limit": {
@@ -3663,6 +3668,7 @@
         "name": "get_skill",
         "parameters": {
           "expected_brain_id": "string?",
+          "expected_content_digest": "string?",
           "name": "string?",
           "pack_id": "string?",
           "qualified_id": "string?",
@@ -3678,6 +3684,10 @@
               "description": "Brain id to assert.",
               "type": "string"
             },
+            "expected_content_digest": {
+              "description": "Version 2: sha256:<hex> digest from list_skills to assert.",
+              "type": "string"
+            },
             "name": {
               "description": "Skill name from list_skills.",
               "type": "string"
@@ -3691,7 +3701,7 @@
               "type": "string"
             },
             "revision": {
-              "description": "Exact revision (default: head).",
+              "description": "Exact revision (default: head; required with skills_read).",
               "type": "string"
             },
             "schema_version": {
@@ -3765,11 +3775,13 @@
         "name": "get_skill_asset",
         "parameters": {
           "expected_brain_id": "string?",
+          "expected_sha256": "string?",
           "name": "string?",
           "pack_id": "string?",
           "path": "string",
           "qualified_id": "string?",
           "revision": "string",
+          "schema_version": "number?",
           "source_id": "string?",
           "source_incarnation": "string?"
         },
@@ -3778,6 +3790,10 @@
           "properties": {
             "expected_brain_id": {
               "description": "Brain id to assert.",
+              "type": "string"
+            },
+            "expected_sha256": {
+              "description": "Hex sha256 from the manifest to assert.",
               "type": "string"
             },
             "name": {
@@ -3799,6 +3815,10 @@
             "revision": {
               "description": "Revision from get_skill.",
               "type": "string"
+            },
+            "schema_version": {
+              "description": "2 (the only version).",
+              "type": "number"
             },
             "source_id": {
               "description": "Exactly one granted source.",

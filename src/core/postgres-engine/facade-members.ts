@@ -1,6 +1,7 @@
 import * as segmentedWritesImpl from '../engine-sql/segmented-writes.ts';
 import * as segmentedRegionsImpl from '../engine-sql/segmented-regions.ts';
 import * as catalogIdentityImpl from '../engine-sql/shared-catalog-identity.ts';
+import * as sharedSkillCatalogImpl from '../engine-sql/shared-skill-catalog.ts';
 import * as originHoldDeleteImpl from '../engine-sql/origin-hold-delete.ts';
 import * as staleOriginRelease from '../engine-sql/stale-origin-release.ts';
 import * as originHoldsImpl from '../engine-sql/origin-holds.ts';
@@ -652,6 +653,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     removeAccessGroupMembers(groupId: string, memberIds: readonly string[]) { return accessMembersImpl.removeAccessGroupMembers(this.autocommitSql, groupId, memberIds); }
     deleteAccessGroup(id: string) { return accessMembersImpl.deleteAccessGroup(this.autocommitSql, id); }
     readSharedSkillCatalogIdentity() { return catalogIdentityImpl.readSharedSkillCatalogIdentity(this.autocommitSql); }
+    sharedSkillCatalogStore() { return sharedSkillCatalogImpl.sharedSkillCatalogStore(this); }
     deleteOriginHoldRows(op: 'derived-origin-park' | 'owed-page-purge', pageIds: readonly number[]) { return originHoldDeleteImpl.deleteOriginHoldRows(this, op, pageIds); }
     deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null) { return pagePurgeSweepImpl.deletePurgedPageHolds(this, sourceId, slug, pageId ?? null); }
     readSegmentedLivePage(pageId: number) { return this.ownRawRead(exec => segmentedWritesImpl.readSegmentedLivePage(exec, pageId)); }

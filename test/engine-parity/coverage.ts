@@ -217,6 +217,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   sync_hold_checkpoint_store: ['lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readGitHoldRetryRequest', 'readGitHoldReportInputs'],
   named_sync_statements: ['runSyncStatement'],
   source_topology_store: ['topologyStore'],
+  shared_skill_catalog_store: ['sharedSkillCatalogStore'],
   git_durability_store: ['gitDurabilityStore'],
   worktree_admission: ['readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport', 'completeSyncedRefresh'],
   fence_checkpoint_writes: ['listSourceCheckpointRecords', 'insertOpCheckpointIfAbsent', 'upsertFenceTrendRunRecord'],

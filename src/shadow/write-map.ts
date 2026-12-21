@@ -252,6 +252,8 @@ const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosine
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  // The shared skill catalog's reads (engine-sql/shared-skill-catalog.ts): every method of the store selects rows.
+  'sharedSkillCatalogStore',
   // The held-move planners' page and due reads: they select rows and never write.
   'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // These C1a members select rows (including locking reads) and never commit a write.

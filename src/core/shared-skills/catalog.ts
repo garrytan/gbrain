@@ -112,9 +112,7 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
 /** Adds the digests and manifest of the files this caller may read, without loading any file's content. */
 async function withFiles(ctx: OperationContext, snapshot: Awaited<ReturnType<typeof readSnapshot>>, skills: SnapshotSkill[]): Promise<SharedSkillSummary[]> {
   if (!skills.length) return [];
-  const rows = await ctx.engine.executeRaw<{ source_id: string; source_incarnation: string; pack_id: string; name: string; revision: string; files: SharedSkillFile[] }>(
-    `SELECT r.source_id,r.source_incarnation,r.pack_id,r.name,r.revision,(SELECT jsonb_agg(f.value - 'content') FROM jsonb_array_elements(r.files) f) AS files
-     FROM shared_skill_revisions r WHERE r.revision=ANY($1::uuid[])`, [skills.map(skill => skill.revision)]);
+  const rows = await (await ctx.engine.sharedSkillCatalogStore()).listRevisionFiles(skills.map(skill => skill.revision));
   const id = (r: Pick<SnapshotSkill, 'source_id' | 'source_incarnation' | 'pack_id' | 'name' | 'revision'>) => [r.source_id, r.source_incarnation, r.pack_id, r.name, r.revision].join('\0');
   const stored = new Map(rows.map(row => [id(row), row.files ?? []]));
   return skills.map(skill => {
@@ -236,17 +234,12 @@ async function pinnedSkillGone(ctx: OperationContext, key: SharedSkillSelector, 
   const scope = sourceScopeOpts(ctx);
   const sources = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : []);
   if (key.source_id && !sources.includes(key.source_id)) return null;
-  const [row] = await ctx.engine.executeRaw<{ source_id: string; source_incarnation: string; current_incarnation: string; metadata: StoredSkillRevision['metadata']; head_deleted: boolean | null }>(
-    `SELECT r.source_id,r.source_incarnation,s.incarnation AS current_incarnation,r.metadata,h.deleted AS head_deleted FROM shared_skill_revisions r
-     JOIN sources s ON s.id=r.source_id AND NOT s.archived
-     LEFT JOIN shared_skill_heads h ON h.source_id=r.source_id AND h.source_incarnation=r.source_incarnation AND h.pack_id=r.pack_id AND h.name=r.name
-     WHERE r.revision=$1::uuid AND r.source_id=ANY($2::text[]) AND ($3::text IS NULL OR r.source_id=$3) AND ($4::text IS NULL OR r.source_incarnation::text=$4)
-     AND ($5::text IS NULL OR r.pack_id=$5) AND ($6::text IS NULL OR r.name=$6) LIMIT 1`,
-    [revision, sources, key.source_id ?? null, key.source_incarnation ?? null, key.pack_id ?? null, key.name ?? null]);
+  const store = await ctx.engine.sharedSkillCatalogStore();
+  const row = await store.findPinnedRevision(revision, sources, key);
   if (!row) {
     if (!key.source_id || !key.source_incarnation) return null;
-    const [source] = await ctx.engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1 AND NOT archived', [key.source_id]);
-    return source && source.incarnation !== key.source_incarnation ? revisionMismatch('The pinned source incarnation is no longer current.') : null;
+    const incarnation = await store.readLiveSourceIncarnation(key.source_id);
+    return incarnation !== null && incarnation !== key.source_incarnation ? revisionMismatch('The pinned source incarnation is no longer current.') : null;
   }
   const principal = skillPrincipal(ctx);
   const history = await sharedSkillPolicyHistory(ctx.engine, row.source_id, row.source_incarnation, await publicationEnabled(ctx));
@@ -286,9 +279,7 @@ async function dependencyReadable(ctx: OperationContext, ref: SkillDependencyRef
   if (key.source_incarnation !== ref.source_incarnation || !isRevision(ref.revision)) return false;
   const snapshot = await readSnapshot(ctx, key);
   if (!snapshot.skills.some(skill => skill.qualified_id === ref.qualified_id)) return false;
-  const [row] = await ctx.engine.executeRaw<StoredSkillRevision>(`SELECT metadata,(SELECT jsonb_agg(f.value - 'content') FROM jsonb_array_elements(files) f) AS files FROM shared_skill_revisions
-    WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 AND name=$4 AND revision=$5::uuid AND NOT deleted`,
-  [key.source_id, key.source_incarnation, key.pack_id, key.name, ref.revision]);
+  const row = await (await ctx.engine.sharedSkillCatalogStore()).readRevisionManifest({ ...key, revision: ref.revision });
   if (!row || appliesRemoteReadPolicy(ctx.remote) && row.metadata.private) return false;
   const files = approvedFiles(row.files, snapshot.policies.get(`${key.source_id}:${key.source_incarnation}`)!, snapshot.principal);
   if (!files.some(f => f.path === `skills/${key.name}/SKILL.md`) || skillContentDigest(files) !== ref.content_digest) return false;
@@ -337,9 +328,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
     throw opError('invalid_params', 'Invalid skill revision.', 'Pass revision as the UUID list_skills or get_skill returned, or omit it for the current head.',
       { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name) });
   }
-  const [row] = await active.engine.executeRaw<StoredSkillRevision>(`SELECT * FROM shared_skill_revisions
-    WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 AND name=$4 AND revision=$5::uuid AND NOT deleted`,
-  [selected.source_id, selected.source_incarnation, selected.pack_id, selected.name, revision]);
+  const row = await (await active.engine.sharedSkillCatalogStore()).readRevision({ ...selected, revision });
   if (!row || appliesRemoteReadPolicy(active.remote) && row.metadata.private) {
     if (skillsOnly) throw revisionMismatch('The pinned revision is not a retained revision this connection may read.');
     throw opError('revision_unavailable', 'The exact authorized revision is unavailable.',

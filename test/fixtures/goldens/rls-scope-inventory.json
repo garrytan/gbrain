@@ -5137,6 +5137,7 @@
         "settleWakeForget": "none",
         "settleWakeWatch": "none",
         "shareLockWriteCredential": "none",
+        "sharedSkillCatalogStore": "none",
         "sharedSkillPackTablePresent": "none",
         "slugsEndingIn": "none",
         "softDeleteDerivedPages": "none",

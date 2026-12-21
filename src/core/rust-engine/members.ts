@@ -451,6 +451,7 @@ export const RUST_ENGINE_MEMBERS = {
   sampleEffectiveDates: 'raw_sql',
   setDecideCalibrationRetired: 'eval_capture',
   sharedSkillPackTablePresent: 'raw_sql',
+  sharedSkillCatalogStore: 'raw_sql',
   storeDecideQualification: 'eval_capture',
   storedTimelineRowsByPageIds: 'raw_sql',
   transitionDecideProposal: 'eval_capture',
