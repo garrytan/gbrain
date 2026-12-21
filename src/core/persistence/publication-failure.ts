@@ -144,9 +144,31 @@ export function readTrustLoweringDetail(detail: unknown): { stored_tier: TrustTi
   if (d.origin !== TRUST_LOWERING_REFUSED_ORIGIN || !isTrustTier(d.stored_tier) || !isTrustTier(d.writer_tier)) return undefined;
   return { stored_tier: d.stored_tier, writer_tier: d.writer_tier };
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail }
-
+/** #13006: bounded failure detail for timeline_rows_would_be_removed (dates, count, optional revision UUID; zero user content). */
+export const TIMELINE_OMISSION_REFUSAL_ORIGIN = 'timeline_rows_would_be_removed' as const;
+export interface TimelineOmissionRefusalDetail {
+  origin: typeof TIMELINE_OMISSION_REFUSAL_ORIGIN;
+  count: number;
+  earliest: string;
+  latest: string;
+  expected_revision?: string;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Validate a stored persistence_requests.error_detail as a TimelineOmissionRefusalDetail. */
+export function readTimelineOmissionDetail(detail: unknown): { count: number; earliest: string; latest: string; expected_revision?: string } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as { origin?: unknown; count?: unknown; earliest?: unknown; latest?: unknown; expected_revision?: unknown };
+  if (d.origin !== TIMELINE_OMISSION_REFUSAL_ORIGIN) return undefined;
+  if (typeof d.count !== 'number' || !Number.isSafeInteger(d.count) || d.count < 1) return undefined;
+  if (typeof d.earliest !== 'string' || !ISO_DAY.test(d.earliest)) return undefined;
+  if (typeof d.latest !== 'string' || !ISO_DAY.test(d.latest)) return undefined;
+  const expectedRevision = typeof d.expected_revision === 'string' && UUID.test(d.expected_revision) ? d.expected_revision.toLowerCase() : undefined;
+  return { count: d.count, earliest: d.earliest, latest: d.latest, ...(expectedRevision ? { expected_revision: expectedRevision } : {}) };
+}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail | TimelineOmissionRefusalDetail }
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 

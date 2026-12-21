@@ -8,16 +8,22 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
-import { operationsByName } from '../src/core/operations.ts';
+import { operations, operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { OperationError } from '../src/core/ops/contract.ts';
+import { OperationError, type AuthInfo } from '../src/core/ops/contract.ts';
+import { cliRenderContext, deriveNext, renderAction, toAgentError, type Action, type RenderContext, type RenderedAction } from '../src/core/agent-output.ts';
+import { dispatchRenderContext, dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { allowedOpNames, type McpSurface } from '../src/mcp/surface.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { publicFailureDetail } from '../src/core/persistence/publication-failure.ts';
+import { storedTimelineOmissionRefusal, timelineOmissionRefusal } from '../src/core/persistence/timeline-omission.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
@@ -60,7 +66,7 @@ const withTimeline = (body: string, timeline = authored) => `${head}${body}\n\n#
 const withoutTimeline = (body: string) => `${head}${body}\n`;
 
 interface Fixture {
-  engine: BrainEngine; sourceId: string; local: OperationContext; remote: OperationContext;
+  engine: BrainEngine; root: string; sourceId: string; local: OperationContext; remote: OperationContext;
   revision(): Promise<string>; rows(): Promise<string[]>; body(): Promise<string>;
   put(ctx: OperationContext, content: string, extra?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
@@ -74,7 +80,7 @@ async function fixture(run: (f: Fixture) => Promise<void>, opts: { managed?: boo
     const local = { engine, sourceId, remote: false, config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, logger } as unknown as OperationContext;
     const remote = { ...local, remote: true } as OperationContext;
     const f: Fixture = {
-      engine, sourceId, local, remote,
+      engine, root, sourceId, local, remote,
       revision: async () => (await engine.readPageSnapshot(slug, { sourceId }))!.revision,
       rows: async () => (await engine.executeRaw<{ d: string }>(`SELECT t.date::text || ' ' || t.summary AS d FROM timeline_entries t JOIN pages p ON p.id=t.page_id
         WHERE p.source_id=$1 AND p.slug=$2 AND t.event_page_id IS NULL ORDER BY t.date, t.summary`, [sourceId, slug])).map(r => r.d),
@@ -84,6 +90,7 @@ async function fixture(run: (f: Fixture) => Promise<void>, opts: { managed?: boo
     try {
       await withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => {
         await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+        await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, scope, source_id) VALUES ($1, 'x', $1, 'read write', $2)`, [`client-${sourceId}`, sourceId]);
         await claimWorktree(engine, sourceId, root);
         if (opts.managed) {
           await engine.setConfig('sync.write_through', 'true');
@@ -108,26 +115,85 @@ async function refusal(run: () => Promise<unknown>): Promise<OperationError> {
   throw new Error('expected a refusal');
 }
 
+function remoteDispatchOpts(sourceId: string, transport: 'stdio' | 'http', surface: McpSurface) {
+  const clientId = `client-${sourceId}`;
+  const auth: AuthInfo | undefined = transport === 'http'
+    ? { token: 't', clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['read', 'write'], sourceId } as AuthInfo
+    : undefined;
+  return { remote: true as const, transport, surface, allowedOps: allowedOpNames(operations, surface), sourceId, ...(auth ? { auth } : {}) };
+}
+
+function assertDestructiveRetryFix(fix: RenderedAction | undefined, expected: { slug: string; sourceId: string; revision: string; rowsText: string; expectMcp?: boolean }) {
+  expect(fix).toBeDefined();
+  const then = fix!.then;
+  expect(then).toBeDefined();
+  expect(then!.next).toBe('ask_user');
+  expect(then!.next).not.toBe('run');
+  expect(then!.consent).toContain('destructive');
+  expect(then!.user_message).toBeDefined();
+  expect(then!.user_message).toContain(expected.slug);
+  expect(then!.user_message).toContain(expected.rowsText);
+  if (expected.expectMcp !== false) {
+    expect(then!.mcp).toEqual({ tool: 'put_page', arguments: { slug: expected.slug, source_id: expected.sourceId, expected_revision: expected.revision, drop_timeline: true } });
+  }
+}
+
 describe('#5969 (D3) remote put_page that omits the Timeline section', () => {
   for (const [label, extra] of [['with expected_revision', 'revision'], ['with force', 'force']] as const) {
-    test(`is refused ${label} and deletes nothing; the fix re-reads the page, then names drop_timeline`, async () => {
+    test(`is refused ${label} and deletes nothing; the fix re-reads the page, then requires ask_user destructive consent for drop_timeline`, async () => {
       await fixture(async f => {
-        const params = extra === 'revision' ? { expected_revision: await f.revision() } : { force: true };
+        const currentRev = await f.revision();
+        const params = extra === 'revision' ? { expected_revision: currentRev } : { force: true };
         const error = await refusal(() => f.put(f.remote, withoutTimeline('Remote rewrite.'), params));
         expect(error.code).toBe('timeline_rows_would_be_removed');
         expect(error.message).toContain('3 timeline row(s) dated 2026-08-01 to 2026-08-05');
         expect(error.message).not.toContain('Launch review');
-        const json = error.toJSON() as { fix?: { mcp?: unknown; then?: { mcp?: unknown } } };
+        expect(error.fix?.then?.consent).toContain('destructive');
+        expect(error.fix?.then?.user_message).toContain(slug);
+        expect(error.fix?.then?.user_message).toContain('3 timeline row(s) dated 2026-08-01 to 2026-08-05');
+        expect(error.fix?.then?.user_message).not.toContain('Launch review');
+        const json = error.toJSON() as { fix?: RenderedAction };
         expect(json.fix?.mcp).toEqual({ tool: 'get_page', arguments: { slug, source_id: f.sourceId, include_content: true } });
-        expect(json.fix?.then?.mcp).toEqual({ tool: 'put_page', arguments: { slug, source_id: f.sourceId, drop_timeline: true } });
+        assertDestructiveRetryFix(json.fix, { slug, sourceId: f.sourceId, revision: currentRev, rowsText: '3 timeline row(s) dated 2026-08-01 to 2026-08-05' });
+        for (const [transport, surface] of [['stdio', 'full'], ['stdio', 'starter'], ['http', 'full'], ['http', 'starter']] as const) {
+          const opts = remoteDispatchOpts(f.sourceId, transport, surface);
+          const env = toAgentError(error, { transport, op: 'put_page', mutating: true, idempotent: true, render: dispatchRenderContext(opts) });
+          expect(env.fix?.next).toBe('run');
+          assertDestructiveRetryFix(env.fix, { slug, sourceId: f.sourceId, revision: currentRev, rowsText: '3 timeline row(s) dated 2026-08-01 to 2026-08-05' });
+        }
+        // Even with ask_user stripped and preapproved returning true, destructive consent routes to ask_user (agent-output.ts deriveNext).
+        const mcpPreapproved: RenderContext = { transport: 'http', isCallable: () => true, preapproved: () => true };
+        expect(deriveNext({ ...error.fix!.then!, ask_user: undefined } as Action, mcpPreapproved)).toBe('ask_user');
         expect(await f.rows()).toEqual(ALL);
         expect(await f.body()).toContain('First draft.');
         // A caller cannot declare its own section.
         expect((await refusal(() => f.put(f.remote, withoutTimeline('Remote rewrite.'), { ...params, timeline_section: 'present' }))).code)
           .toBe('timeline_rows_would_be_removed');
+        // After explicit user approval, retrying with fix.then.mcp.arguments does not hit revision_required.
+        const retryArgs = json.fix!.then!.mcp!.arguments;
+        const approved = await f.put(f.remote, withoutTimeline('Approved remote rewrite.'), { ...retryArgs });
+        expect(approved.timeline_rows_removed).toMatchObject({ count: 3, earliest: '2026-08-01', latest: '2026-08-05' });
+        expect(await f.rows()).toEqual([]);
       });
     }, 120_000);
   }
+
+  test('MCP dispatchToolCall put_page emits fix.then.next ask_user with destructive consent on both starter and full surfaces', async () => {
+    await fixture(async f => {
+      const currentRev = await f.revision();
+      for (const [transport, surface] of [['http', 'starter'], ['http', 'full'], ['stdio', 'starter'], ['stdio', 'full']] as const) {
+        const res = await dispatchToolCall(f.engine, 'put_page',
+          { slug, source_id: f.sourceId, content: withoutTimeline('Remote rewrite.'), expected_revision: currentRev, request_id: randomUUID() },
+          remoteDispatchOpts(f.sourceId, transport, surface));
+        expect(res.isError).toBe(true);
+        const env = JSON.parse(res.content[0]!.text) as { code: string; fix?: RenderedAction };
+        expect(env.code).toBe('timeline_rows_would_be_removed');
+        expect(env.fix?.next).toBe('run');
+        assertDestructiveRetryFix(env.fix, { slug, sourceId: f.sourceId, revision: currentRev, rowsText: '3 timeline row(s) dated 2026-08-01 to 2026-08-05' });
+      }
+      expect(await f.rows()).toEqual(ALL);
+    });
+  }, 120_000);
 
   test('drop_timeline: true deletes and reports them (dates only); revert_version restores them', async () => {
     await fixture(async f => {
@@ -196,16 +262,27 @@ describe('#5969 (D3) local writers', () => {
 });
 
 describe('#5969 (D3) put_pages entries', () => {
-  test('an entry that omits the section is refused on its own; with drop_timeline it commits and reports', async () => {
+  test('an entry that omits the section is refused with ask_user destructive consent and expected_revision; with drop_timeline it commits and reports', async () => {
     await fixture(async f => {
       const putPages = operationsByName.put_pages;
+      const currentRev = await f.revision();
       const refused = await putPages.handler(f.remote, { request_id: randomUUID(), source_id: f.sourceId,
-        pages: [{ slug, content: withoutTimeline('Batch rewrite.'), expected_revision: await f.revision() }, { slug: 'notes/other', content: withoutTimeline('Other page.') }] }) as any;
+        pages: [{ slug, content: withoutTimeline('Batch rewrite.'), expected_revision: currentRev }, { slug: 'notes/other', content: withoutTimeline('Other page.') }] }) as any;
       expect(refused.pages[0]).toMatchObject({ state: 'refused', error: { error: 'timeline_rows_would_be_removed' } });
+      assertDestructiveRetryFix(refused.pages[0].error.fix, { slug, sourceId: f.sourceId, revision: currentRev, rowsText: '3 timeline row(s) dated 2026-08-01 to 2026-08-05', expectMcp: false });
       expect(refused.pages[1]).toMatchObject({ state: 'committed' });
       expect(await f.rows()).toEqual(ALL);
+      // Through MCP dispatch (where isCallable is wired), put_pages also keeps the full mcp retry call with expected_revision, and still requires ask_user even when expected_revision was omitted.
+      const mcpBatch = await dispatchToolCall(f.engine, 'put_pages',
+        { request_id: randomUUID(), source_id: f.sourceId, pages: [{ slug, content: withoutTimeline('Batch rewrite without rev.') }] },
+        remoteDispatchOpts(f.sourceId, 'http', 'full'));
+      expect(mcpBatch.isError).toBeFalsy();
+      const mcpBody = JSON.parse(mcpBatch.content[0]!.text) as { pages: Array<{ state: string; error?: { code: string; fix?: RenderedAction } }> };
+      expect(mcpBody.pages[0]).toMatchObject({ state: 'refused', error: { code: 'timeline_rows_would_be_removed' } });
+      expect(mcpBody.pages[0]!.error!.fix?.next).toBe('run');
+      assertDestructiveRetryFix(mcpBody.pages[0]!.error!.fix, { slug, sourceId: f.sourceId, revision: currentRev, rowsText: '3 timeline row(s) dated 2026-08-01 to 2026-08-05' });
       const dropped = await putPages.handler(f.remote, { request_id: randomUUID(), source_id: f.sourceId,
-        pages: [{ slug, content: withoutTimeline('Batch rewrite.'), expected_revision: await f.revision(), drop_timeline: true }] }) as any;
+        pages: [{ slug, content: withoutTimeline('Batch rewrite.'), expected_revision: currentRev, drop_timeline: true }] }) as any;
       expect(dropped.pages[0]).toMatchObject({ state: 'committed', timeline_rows_removed: { count: 3, earliest: '2026-08-01', latest: '2026-08-05' } });
       expect(await f.rows()).toEqual([]);
     });
@@ -213,6 +290,89 @@ describe('#5969 (D3) put_pages entries', () => {
 });
 
 describe('#5969 (D3) concurrency and replay', () => {
+  test('a row added between admission and preparation is refused at page-prepare with full ask_user destructive consent and pinned revision', async () => {
+    await fixture(async f => {
+      // Remove existing timeline rows so admission sees 0 rows and admits the remote force put_page.
+      await f.put(f.local, `${head}Clean draft.\n\n## Timeline\n`, { force: true });
+      expect(await f.rows()).toEqual([]);
+      let addedRev = '';
+      installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:preparing' || detail.operation !== 'put_page') return;
+        installFaultHook(undefined);
+        // Simulate a concurrent timeline row arriving after admission and before page-prepare reads the snapshot.
+        await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], async () => {
+          await tx.executeRaw(
+            `UPDATE pages SET timeline=$1 WHERE source_id=$2 AND slug=$3`,
+            ['- **2026-08-09** | markdown — Late arrival', f.sourceId, slug]);
+          await tx.executeRaw(
+            `INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-08-09','markdown','Late arrival','' FROM pages WHERE source_id=$1 AND slug=$2`,
+            [f.sourceId, slug]);
+        }, TEST_WRITE_ATTRIBUTION));
+        const snap = (await f.engine.readPageSnapshot(slug, { sourceId: f.sourceId }))!;
+        if (snap.page.source_path) writeFileSync(join(f.root, snap.page.source_path), serializePageToMarkdown(snap.page, snap.tags));
+        addedRev = snap.revision;
+      });
+      const res = await dispatchToolCall(f.engine, 'put_page',
+        { slug, source_id: f.sourceId, content: withoutTimeline('Remote force rewrite.'), force: true, request_id: randomUUID() },
+        remoteDispatchOpts(f.sourceId, 'http', 'full'));
+      expect(res.isError).toBe(true);
+      expect(addedRev).not.toBe('');
+      const env = JSON.parse(res.content[0]!.text) as { code: string; message: string; fix?: RenderedAction };
+      expect(env.code).toBe('timeline_rows_would_be_removed');
+      expect(env.message).toContain('1 timeline row(s) dated 2026-08-09');
+      expect(env.message).not.toContain('Late arrival');
+      expect(env.fix?.next).toBe('run');
+      assertDestructiveRetryFix(env.fix, { slug, sourceId: f.sourceId, revision: addedRev, rowsText: '1 timeline row(s) dated 2026-08-09' });
+      expect(env.fix!.then!.user_message).not.toContain('Late arrival');
+      expect(await f.rows()).toEqual(['2026-08-09 Late arrival']);
+      // Public receipt error_detail keeps only bounded public keys (no attempt or user content).
+      const storedRows = await f.engine.executeRaw<{ error_detail: Record<string, unknown> | null }>(
+        `SELECT error_detail FROM persistence_requests WHERE source_id=$1 AND slug=$2 AND error_code='timeline_rows_would_be_removed' ORDER BY created_at DESC LIMIT 1`,
+        [f.sourceId, slug]);
+      expect(storedRows[0]?.error_detail).toMatchObject({
+        origin: 'timeline_rows_would_be_removed', count: 1, earliest: '2026-08-09', latest: '2026-08-09', expected_revision: addedRev,
+      });
+      expect(JSON.stringify(storedRows[0]?.error_detail)).not.toContain('Late arrival');
+      const pubDetail = publicFailureDetail(storedRows[0]?.error_detail);
+      expect(pubDetail).toEqual({ origin: 'timeline_rows_would_be_removed', stage: 'preparation' });
+      // Post-approval retry using fix.then.mcp.arguments commits without hitting revision_required.
+      const retryArgs = env.fix!.then!.mcp!.arguments;
+      const approved = await f.put(f.remote, withoutTimeline('Approved after race.'), { ...retryArgs });
+      expect(approved.timeline_rows_removed).toMatchObject({ count: 1, earliest: '2026-08-09', latest: '2026-08-09' });
+      expect(await f.rows()).toEqual([]);
+    });
+  }, 120_000);
+
+  test('put_pages entry whose timeline row arrives between admission and preparation is refused with full ask_user destructive consent', async () => {
+    await fixture(async f => {
+      await f.put(f.local, withTimeline('Batch draft.', '- **2026-08-11** | markdown — Batch late arrival'), { force: true });
+      const cleanRev = await f.revision();
+      // Remove the projected row before admission so admission passes, then restore it before page-prepare runs.
+      await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.executeRaw(
+        `DELETE FROM timeline_entries WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`,
+        [f.sourceId, slug]), TEST_WRITE_ATTRIBUTION));
+      let addedRev = '';
+      installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:preparing' || detail.operation !== 'put_page') return;
+        installFaultHook(undefined);
+        await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], () => tx.executeRaw(
+          `INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-08-11','markdown','Batch late arrival','' FROM pages WHERE source_id=$1 AND slug=$2`,
+          [f.sourceId, slug]), TEST_WRITE_ATTRIBUTION));
+        addedRev = (await f.engine.readPageSnapshot(slug, { sourceId: f.sourceId }))!.revision;
+      });
+      const mcpBatch = await dispatchToolCall(f.engine, 'put_pages',
+        { source_id: f.sourceId, request_id: randomUUID(), pages: [{ slug, content: withoutTimeline('Batch race rewrite.'), expected_revision: cleanRev }] },
+        remoteDispatchOpts(f.sourceId, 'http', 'full'));
+      expect(mcpBatch.isError).toBeUndefined();
+      expect(addedRev).not.toBe('');
+      const body = JSON.parse(mcpBatch.content[0]!.text) as { pages: Array<{ state: string; error?: { code?: string; fix?: RenderedAction } }> };
+      expect(body.pages[0]).toMatchObject({ state: 'failed', error: { code: 'timeline_rows_would_be_removed' } });
+      assertDestructiveRetryFix(body.pages[0]?.error?.fix, { slug, sourceId: f.sourceId, revision: addedRev, rowsText: '1 timeline row(s) dated 2026-08-11' });
+      expect(body.pages[0]?.error?.fix?.then?.user_message).not.toContain('Batch late arrival');
+      expect(await f.rows()).toEqual(['2026-08-11 Batch late arrival']);
+    });
+  }, 120_000);
+
   test('a row added between preparation and publication is neither deleted nor counted', async () => {
     await fixture(async f => {
       installFaultHook(async (point, detail) => {
@@ -248,4 +408,74 @@ describe('#5969 (D3) concurrency and replay', () => {
       expect(await f.engine.getTags(slug, { sourceId: f.sourceId })).toEqual(['launched']);
     }, { managed: true });
   }, 120_000);
+});
+
+describe('#13006 guard: drop_timeline retries never emit next: run', () => {
+  test('timelineOmissionRefusal never renders next: run under any transport, surface, callability, or preapproval combination', () => {
+    const rev = randomUUID();
+    const withRev = timelineOmissionRefusal(slug, 'default', { count: 2, earliest: '2026-08-01', latest: '2026-08-05' }, { expectedRevision: rev });
+    const withoutRev = timelineOmissionRefusal(slug, 'default', { count: 1, earliest: '2026-08-09', latest: '2026-08-09' });
+    // When expectedRevision is omitted, retry.inputs tells the caller to supply expected_revision so retry does not hit revision_required.
+    expect(withoutRev.fix?.then?.mcp?.arguments).toEqual({ slug, source_id: 'default', drop_timeline: true });
+    expect(withoutRev.fix?.then?.inputs?.map(i => i.name)).toContain('expected_revision');
+    // When expectedRevision is provided, retry.mcp.arguments pins it directly.
+    expect(withRev.fix?.then?.mcp?.arguments).toEqual({ slug, source_id: 'default', expected_revision: rev, drop_timeline: true });
+
+    const contexts: RenderContext[] = [
+      cliRenderContext(),
+      cliRenderContext({ preapproved: () => true }),
+      { transport: 'stdio', isCallable: () => true, preapproved: () => false },
+      { transport: 'stdio', isCallable: () => true, preapproved: () => true },
+      { transport: 'stdio', isCallable: () => false, preapproved: () => true },
+      { transport: 'http', isCallable: () => true, preapproved: () => false },
+      { transport: 'http', isCallable: () => true, preapproved: () => true },
+      { transport: 'http', isCallable: () => false, preapproved: () => true },
+      dispatchRenderContext(remoteDispatchOpts('default', 'http', 'starter')),
+      dispatchRenderContext(remoteDispatchOpts('default', 'http', 'full')),
+      dispatchRenderContext(remoteDispatchOpts('default', 'stdio', 'starter')),
+      dispatchRenderContext(remoteDispatchOpts('default', 'stdio', 'full')),
+    ];
+
+    for (const err of [withRev, withoutRev]) {
+      const retry = err.fix?.then;
+      expect(retry).toBeDefined();
+      expect(retry!.consent).toContain('destructive');
+      expect(retry!.user_message).toBeTruthy();
+      for (const renderCtx of contexts) {
+        const rendered = renderAction(err.fix!, renderCtx);
+        expect(rendered.then?.next).toBe('ask_user');
+        expect(rendered.then?.next).not.toBe('run');
+        expect(rendered.then?.consent).toContain('destructive');
+        // Also verify consent:['destructive'] alone blocks next:'run' even without ask_user on callable MCP contexts.
+        const withoutAskFlag = { ...retry!, ask_user: undefined } as Action;
+        if (renderCtx.transport !== 'cli' && renderCtx.isCallable('put_page', retry!.mcp?.arguments)) {
+          expect(deriveNext(withoutAskFlag, renderCtx)).toBe('ask_user');
+        }
+        expect(deriveNext(withoutAskFlag, renderCtx)).not.toBe('run');
+      }
+    }
+  });
+
+  test('storedTimelineOmissionRefusal restores safe ask_user destructive consent even for legacy receipts without error_detail', () => {
+    const legacy = storedTimelineOmissionRefusal({ slug, source_id: 'default', error_detail: null });
+    expect(legacy).toBeDefined();
+    expect(legacy!.fix.then?.consent).toEqual(['destructive']);
+    expect(legacy!.fix.then?.ask_user).toBe(true);
+    expect(legacy!.fix.then?.mcp?.arguments).toEqual({ slug, source_id: 'default', drop_timeline: true });
+    expect(legacy!.fix.then?.inputs?.map(i => i.name)).toContain('expected_revision');
+    expect(legacy!.fix.then?.user_message).toContain(slug);
+    for (const transport of ['http', 'stdio', 'cli'] as const) {
+      const rendered = renderAction(legacy!.fix, { transport, isCallable: () => true, preapproved: () => true });
+      expect(rendered.then?.next).toBe('ask_user');
+      expect(rendered.then?.next).not.toBe('run');
+    }
+    // Malformed / non-UUID expected_revision in stored detail is ignored safely, falling back to inputs.
+    const badRev = storedTimelineOmissionRefusal({
+      slug, source_id: 'default',
+      error_detail: { origin: 'timeline_rows_would_be_removed', count: 2, earliest: '2026-08-01', latest: '2026-08-05', expected_revision: 'backfill_pending' },
+    });
+    expect(badRev!.fix.then?.mcp?.arguments).toEqual({ slug, source_id: 'default', drop_timeline: true });
+    expect(badRev!.fix.then?.inputs?.map(i => i.name)).toContain('expected_revision');
+    expect(badRev!.fix.then?.user_message).toContain('2 timeline row(s) dated 2026-08-01 to 2026-08-05');
+  });
 });
