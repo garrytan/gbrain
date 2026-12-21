@@ -10,7 +10,8 @@
  * seam (src/core/page-state/rename-alias.ts), without duplicating its table
  * list.
  */
-import yaml from 'js-yaml';
+import { dump as yamlDump } from 'js-yaml';
+import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { recordRenameAlias, moveSlugBindings, movePageIdReferences } from '../page-state/rename-alias.ts';
@@ -60,7 +61,7 @@ export function carryPrivacyIntoMarkdown(source: PrivacyPageLike, markdown: stri
     if (!keyRe.test(existingBlock)) extra[key] = fm[key];
   }
   if (Object.keys(extra).length === 0) return out;
-  const dumped = yaml.dump(extra, { lineWidth: -1, noRefs: true }).trimEnd();
+  const dumped = yamlDump(extra, { lineWidth: -1, noRefs: true }).trimEnd();
   return `---\n${existingBlock}\n${dumped}\n---${out.slice(match[0].length - match[2]!.length)}`;
 }
 
@@ -69,13 +70,13 @@ export function carryTagsIntoMarkdown(extraTags: readonly string[], markdown: st
   if (extraTags.length === 0) return markdown;
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(markdown);
   if (!match) {
-    const dumped = yaml.dump({ tags: [...new Set(extraTags)].sort() }, { lineWidth: -1, noRefs: true }).trimEnd();
+    const dumped = yamlDump({ tags: [...new Set(extraTags)].sort() }, { lineWidth: -1, noRefs: true }).trimEnd();
     return `---\n${dumped}\n---\n${markdown}`;
   }
   const fmText = match[1]!;
   let parsedFm: Record<string, unknown>;
   try {
-    const loaded = yaml.load(fmText);
+    const loaded = loadBoundedYaml(fmText);
     parsedFm = loaded && typeof loaded === 'object' && !Array.isArray(loaded) ? (loaded as Record<string, unknown>) : {};
   } catch {
     return markdown;
@@ -83,7 +84,7 @@ export function carryTagsIntoMarkdown(extraTags: readonly string[], markdown: st
   const existing = Array.isArray(parsedFm.tags) ? parsedFm.tags.map(String) : [];
   const merged = [...new Set([...existing, ...extraTags])].sort();
   if (merged.length === existing.length && merged.every((t, i) => existing[i] === t)) return markdown;
-  const updated = yaml.dump({ ...parsedFm, tags: merged }, { lineWidth: -1, noRefs: true }).trimEnd();
+  const updated = yamlDump({ ...parsedFm, tags: merged }, { lineWidth: -1, noRefs: true }).trimEnd();
   return `---\n${updated}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
 }
 
