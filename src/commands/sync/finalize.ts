@@ -40,10 +40,12 @@ import type { SyncPlan, SyncRun } from './sync-run.ts';
 
 export async function finishWithoutChanges(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'storageInvalidKeptCount'>,
   swept: number,
+  sweptStorageInvalidKept = 0,
 ): Promise<SyncResult | undefined> {
   const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages } = plan;
+  const storageInvalidKept = plan.storageInvalidKeptCount + sweptStorageInvalidKept;
   if (totalChanges === 0) {
     await settleLegacyHolds(engine, plan.holds);
     // #3068: same guard as the git-HEAD-equality gate above — a failed pull
@@ -58,30 +60,36 @@ export async function finishWithoutChanges(
         `[sync] git pull failed and no syncable changes imported — reporting partial ` +
         `(not up_to_date); sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
       );
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: 0,
-        pagesAffected: [],
-        chunksCreated: 0,
-        added: 0, modified: 0, deleted: swept, renamed: 0,
-        reason: 'pull_failed',
-      });
+      return {
+        ...buildPartialResult({
+          fromCommit: lastCommit,
+          toCommit: lastCommit,
+          filesImported: 0,
+          pagesAffected: [],
+          chunksCreated: 0,
+          added: 0, modified: 0, deleted: swept, renamed: 0,
+          reason: 'pull_failed',
+        }),
+        ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+      };
     }
     if (plan.workingTreeUncheckable?.length) {
       serr(
         `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial ` +
         `(not up_to_date); sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
       );
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: 0,
-        pagesAffected: [],
-        chunksCreated: 0,
-        added: 0, modified: 0, deleted: swept, renamed: 0,
-        reason: 'unreadable_paths',
-      });
+      return {
+        ...buildPartialResult({
+          fromCommit: lastCommit,
+          toCommit: lastCommit,
+          filesImported: 0,
+          pagesAffected: [],
+          chunksCreated: 0,
+          added: 0, modified: 0, deleted: swept, renamed: 0,
+          reason: 'unreadable_paths',
+        }),
+        ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+      };
     }
     // Update sync state even with no syncable changes (git advanced). v0.42.x
     // (#1794): advance to the PINNED target, and clear any checkpoint (a resume
@@ -114,6 +122,7 @@ export async function finishWithoutChanges(
       embedded: 0,
       pagesAffected: [],
       ...(malformedSkipped.length > 0 ? { malformedSkipped: malformedSkipped.length } : {}),
+      ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
       ...gitlinkFields(plan),
     };
   }
@@ -128,6 +137,9 @@ export async function finalizeIncrementalSync(
   const { engine, pagesAffected, typeWarningCounts } = run;
   const { opts, repoPath, headCommit, lastCommit, pin, filtered, malformedSkipped, totalChanges, uncommittedDrift } = plan;
   const { noEmbed, typeWarningsEnabled, start } = input;
+  const effectiveFilteredDeleted = Math.max(0, filtered.deleted.length - run.dbOnlyKeptPaths.size);
+  const effectiveDeleted = effectiveFilteredDeleted + run.swept;
+  const storageInvalidKept = plan.storageInvalidKeptCount + run.storageInvalidKeptPaths.size + run.sweptStorageInvalidKept;
   // v0.42.x (#1794): if checkpoint persistence died mid-run (pool dead through
   // the whole retry budget), do NOT advance last_commit — return a
   // checkpoint_unavailable partial so the next run re-drains (content_hash
@@ -147,23 +159,26 @@ export async function finalizeIncrementalSync(
     await clearOpCheckpoint(engine, plan.ckpt.paths);
     if (!plan.company) await clearOpCheckpoint(engine, plan.ckpt.target);
     const failedPaths = new Set(run.failedFiles.map(f => f.path));
-    await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+    await settleLegacyHolds(engine, plan.holds, [...filtered.deleted.filter(p => !run.dbOnlyKeptPaths.has(p)), ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
     serr(
       `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial; ` +
       `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
     );
-    return buildPartialResult({
-      fromCommit: lastCommit,
-      toCommit: lastCommit,
-      filesImported: run.filesImported,
-      pagesAffected,
-      chunksCreated: run.chunksCreated,
-      added: filtered.added.length,
-      modified: filtered.modified.length,
-      deleted: filtered.deleted.length + run.swept,
-      renamed: filtered.renamed.length,
-      reason: 'unreadable_paths',
-    });
+    return {
+      ...buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: run.filesImported,
+        pagesAffected,
+        chunksCreated: run.chunksCreated,
+        added: filtered.added.length,
+        modified: filtered.modified.length,
+        deleted: effectiveDeleted,
+        renamed: filtered.renamed.length,
+        reason: 'unreadable_paths',
+      }),
+      ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+    };
   }
 
   // v0.42.x (#1794): bank the final completed set before the gate so a block /
@@ -180,7 +195,7 @@ export async function finalizeIncrementalSync(
   // #5988: a deleted or renamed-away held file clears its hold; so does one
   // whose file is gone or no longer synced. A failed delete keeps it.
   const failedPaths = new Set(run.failedFiles.map(f => f.path));
-  await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+  await settleLegacyHolds(engine, plan.holds, [...filtered.deleted.filter(p => !run.dbOnlyKeptPaths.has(p)), ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
 
   const elapsed = Date.now() - start;
 
@@ -224,7 +239,7 @@ export async function finalizeIncrementalSync(
       source_type: 'git_sync',
       source_ref: `${repoPath} @ ${headCommit.slice(0, 8)}`,
       pages_updated: pagesAffected,
-      summary: `Sync: +${filtered.added.length} ~${filtered.modified.length} -${filtered.deleted.length} R${filtered.renamed.length}, ${run.chunksCreated} chunks, ${elapsed}ms`,
+      summary: `Sync: +${filtered.added.length} ~${filtered.modified.length} -${effectiveFilteredDeleted} R${filtered.renamed.length}, ${run.chunksCreated} chunks, ${elapsed}ms`,
     });
   }
 
@@ -253,14 +268,14 @@ export async function finalizeIncrementalSync(
   }
 
   // A run that only re-screened held files (and imported none) changed nothing.
-  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) && pagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
+  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) + run.dbOnlyKeptPaths.size && pagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
   return {
     status: onlyRescreened ? 'up_to_date' : 'synced',
     fromCommit: lastCommit,
     toCommit: pin,
     added: filtered.added.length,
     modified: filtered.modified.length,
-    deleted: filtered.deleted.length + run.swept,
+    deleted: effectiveDeleted,
     renamed: filtered.renamed.length,
     chunksCreated: run.chunksCreated,
     embedded,
@@ -271,6 +286,7 @@ export async function finalizeIncrementalSync(
     ...(typeWarningsEnabled && typeWarnings.length > 0 ? { type_warnings: typeWarnings } : {}),
     ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
     ...(extractError ? { extract_error: extractError } : {}),
+    ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
     ...identityDowngradesOf(plan),
     ...gitlinkFields(plan),
   };

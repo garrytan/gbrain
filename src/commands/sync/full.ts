@@ -54,6 +54,7 @@ import {
 } from '../../core/sync-reconcile.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import { emitClassicDbOnlyNotices, partitionClassicDbOnlyItems } from './db-only.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -206,9 +207,9 @@ export async function performFullSync(
     .map(e => e.path);
 
   class UnreadablePathsAbort extends Error {}
-  let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
+  let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[]; storageInvalidKept: number } | null = null;
   const advanceFull = async (): Promise<void> => {
-    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
+    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, slugRootMode, metafilePages, previousCommit });
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
     // live pages or walking non-excluded directories.
@@ -237,7 +238,7 @@ export async function performFullSync(
     });
   } catch (err) {
     if (err instanceof UnreadablePathsAbort) {
-      const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
+      const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[], storageInvalidKept: 0 };
       if (rr.deleted > 0) await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
       if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync', syncScopeRoot));
       serr(
@@ -258,6 +259,7 @@ export async function performFullSync(
           reason: 'unreadable_paths',
         }),
         ...(rr.reexportFailures.length > 0 ? { reexport_failures: rr.reexportFailures } : {}),
+        ...(rr.storageInvalidKept > 0 ? { storage_invalid_kept: rr.storageInvalidKept } : {}),
       }, reasons, opts.sourceId);
     }
     throw err;
@@ -269,8 +271,8 @@ export async function performFullSync(
   // clear-then-verify-restore semantics.
   await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
   if (!fullGate.advanced) return withReasonNotices(await reportBlockedFullSync(engine, opts, anchorPath, headCommit, result, fullGate), reasons, opts.sourceId);
-  const { deleted: reconciledDeletes, reexportFailures } =
-    reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
+  const { deleted: reconciledDeletes, reexportFailures, storageInvalidKept } =
+    reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[], storageInvalidKept: 0 };
 
   // #10454: the source is now re-anchored at headCommit, so an open `<head>` (history rewrite) sentinel is resolved, as
   // the incremental path resolves it once pin ancestry verifies (#2734). Only after the advance: a blocked run keeps it.
@@ -337,6 +339,7 @@ export async function performFullSync(
     ...(result.resealed ? { resealed: result.resealed } : {}),
     ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}),
     ...(reexportFailures.length ? { reexport_failures: reexportFailures } : {}),
+    ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
   }, reasons, opts.sourceId);
 }
 
@@ -459,9 +462,9 @@ async function reconcileFullSyncDeletes(
   engine: BrainEngine,
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
-    metafilePages: MetafilePagesMode; previousCommit: string | null },
-): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
-  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit } = input;
+    slugRootMode: SlugRootMode; metafilePages: MetafilePagesMode; previousCommit: string | null },
+): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[]; storageInvalidKept: number }> {
+  const { company, gitContextRoot, syncScopeRoot, slugRoot, slugRootMode, metafilePages, previousCommit } = input;
   // #1970 (F-A): runImport is import-only — it never purges pages whose backing
   // file was deleted since the last sync. A full re-import is authoritative for
   // the whole tree, so reconcile deletes here too (this is what makes the
@@ -482,6 +485,7 @@ async function reconcileFullSyncDeletes(
   // Skipped on the legacy no-sourceId path (the batch delete primitives require
   // a sourceId; matches every other source-scoped feature).
   let reconciledDeletes = 0;
+  let storageInvalidKept = 0;
   const reexportFailures: ReexportFailure[] = [];
   const uncheckable: UncheckablePath[] = [];
   if (opts.sourceId) {
@@ -572,10 +576,23 @@ async function reconcileFullSyncDeletes(
       if (uncheckable.length > 0) serr(formatUncheckableWarning(uncheckable, 'full sync', rowRoot));
       staleSlugs = confirmed;
     }
+    let dbOnlyExcludedCount = 0;
+    if (!company && staleSlugs.length > 0) {
+      // #13034 (#7324/#8007 parity): keep declared storage.db_only slugs (and fail
+      // closed on invalid gbrain.yml) before the mass-delete valve, write-through
+      // re-export, and #7130 caps.
+      const part = partitionClassicDbOnlyItems(staleSlugs, { gitContextRoot, syncScopeRoot, slugRootMode }, slug => slug);
+      emitClassicDbOnlyNotices(part.dbOnlyKept, part.storageInvalidKept);
+      staleSlugs = part.remaining;
+      storageInvalidKept = part.storageInvalidKept.length;
+      dbOnlyExcludedCount = part.dbOnlyKept.length + storageInvalidKept;
+    }
+    const reconcilableCount = Math.max(0, rawPlan.reconcilableCount - dbOnlyExcludedCount);
     const plan = {
       ...rawPlan,
+      reconcilableCount,
       staleSlugs,
-      massDelete: rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > rawPlan.reconcilableCount * MASS_RECONCILE_RATIO,
+      massDelete: reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > reconcilableCount * MASS_RECONCILE_RATIO,
     };
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
       // #2828 mass-delete safety valve: a reconcile that would sweep more than
@@ -704,5 +721,5 @@ async function reconcileFullSyncDeletes(
       }
     }
   }
-  return { deleted: reconciledDeletes, reexportFailures, uncheckable };
+  return { deleted: reconciledDeletes, reexportFailures, uncheckable, storageInvalidKept };
 }

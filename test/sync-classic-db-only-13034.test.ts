@@ -1,0 +1,677 @@
+/**
+ * Regression tests for #13034: classic (unmanaged) incremental and full sync must
+ * respect `storage.db_only` in `gbrain.yml` on all delete paths, matching managed
+ * sync (#7324 / #8007 / #8015).
+ *
+ * Covers:
+ *   1. Classic incremental sync after `gbrain git commit-push --untrack` and `git rm`
+ *      preserves `storage.db_only` pages (and their DB-only rows through purge) while
+ *      advancing the bookmark cleanly.
+ *   2. Classic incremental `--working-tree` sync filters `storage.db_only` paths BEFORE
+ *      the working-tree delete cap / mass-delete valve so kept pages never trip the brake
+ *      or block genuine non-`db_only` deletions (and `--dry-run` agrees).
+ *   3. Classic full sync (`reconcileFullSyncDeletes`) preserves `storage.db_only` pages
+ *      without tripping the full-sync mass-delete valve or re-exporting them, even when
+ *      `GBRAIN_ALLOW_MASS_RECONCILE=1`.
+ *   4. Frontmatter-overridden slugs under `storage.db_only` (file path outside `db_only`,
+ *      stored DB slug inside `db_only`) are preserved in incremental committed sync,
+ *      `--working-tree` sync (pre-valve), `runDeletesPhase` defense-in-depth, and full sync.
+ *   5. Invalid / unreadable / ambiguous `gbrain.yml` ('unknown') fails closed in both
+ *      incremental and full sync, emitting the distinct invalid-config diagnostic and
+ *      `storage_invalid_kept` count rather than claiming paths are declared `db_only`,
+ *      and recovering once `gbrain.yml` is fixed.
+ *   6. Scoped / monorepo `gbrain.yml` root resolution (aligned with `gitignore.ts`):
+ *      - `source-root` subdir source with `gbrain.yml` at git root (`notes/meetings/`)
+ *      - `source-root` sibling isolation (repo-root `other/meetings/` or `meetings/` does
+ *        not match `notes/meetings/`)
+ *      - `source-root` subdir source with `gbrain.yml` at scope root (`meetings/`)
+ *      - `git-root` (`--src-subpath`) source with `gbrain.yml` at git root
+ *      - Monorepo invalid `gbrain.yml` at git root fails closed
+ *   7. Controls: undeclared folders genuinely deleted/untracked still soft-delete normally,
+ *      and `sync_brain` with `ctx.remote = true` (stdio MCP boundary) preserves `db_only`
+ *      and fails closed on invalid `gbrain.yml`.
+ *
+ * Runs on PGLite, and on Postgres when DATABASE_URL is set (and via
+ * test/e2e/sync-classic-db-only-13034-postgres.test.ts). Synthetic fixtures only.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { manageGitignoreAtGitRoot } from '../src/commands/sync/gitignore.ts';
+import { runDeletesPhase } from '../src/commands/sync/deletes.ts';
+import { createSyncRun, type SyncPlan } from '../src/commands/sync/sync-run.ts';
+import { commitAndPush } from '../src/core/git/commit-push.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { createProgress } from '../src/core/progress.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const isNonRootPosix = process.platform !== 'win32' && (process.getuid?.() ?? 1) !== 0;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function commitAll(cwd: string, msg: string): string {
+  git(cwd, 'add', '-A');
+  git(cwd, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', msg);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+function writeMd(root: string, rel: string, title: string, extraFrontmatter = '', body?: string): void {
+  const full = join(root, rel);
+  mkdirSync(join(full, '..'), { recursive: true });
+  const fm = extraFrontmatter ? `${extraFrontmatter.trim()}\n` : '';
+  writeFileSync(full, `---\ntype: note\ntitle: ${title}\n${fm}---\n\n${body ?? `Synthetic note for ${title}.`}\n`);
+}
+
+async function captureStderr<T>(fn: () => Promise<T>): Promise<{ result: T; stderr: string }> {
+  const chunks: string[] = [];
+  const errSpy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    chunks.push(args.map(String).join(' '));
+  });
+  const writeSpy = spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stderr.write);
+  try {
+    const result = await fn();
+    return { result, stderr: chunks.join('\n') };
+  } finally {
+    errSpy.mockRestore();
+    writeSpy.mockRestore();
+  }
+}
+
+async function liveSlugs(engine: BrainEngine, sourceId: string): Promise<string[]> {
+  const rows = await engine.executeRaw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug`,
+    [sourceId],
+  );
+  return rows.map(r => r.slug);
+}
+
+for (const backend of testBackends()) {
+  describe(`[${backend}] #13034 classic sync respects storage.db_only on delete paths`, () => {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+    let engine: BrainEngine;
+    let isolatedDatabaseUrl: string | undefined;
+    let closeEngine: () => Promise<void>;
+    let workDir: string;
+    let seq = 0;
+
+    beforeAll(async () => {
+      workDir = realpathSync(mkdtempSync(join(tmpdir(), `gbrain-13034-${backend}-`)));
+      if (databaseUrl) {
+        const handle = await isolatedPersistencePostgres(databaseUrl);
+        engine = handle.engine;
+        isolatedDatabaseUrl = handle.databaseUrl;
+        closeEngine = handle.close;
+      } else {
+        const handle = await isolatedSharedSkillsEngine();
+        engine = handle.engine;
+        closeEngine = handle.close;
+      }
+    }, 90_000);
+
+    afterAll(async () => {
+      if (closeEngine) await closeEngine();
+      if (workDir) rmSync(workDir, { recursive: true, force: true });
+    }, 60_000);
+
+    async function makeClassicSource(prefix: string, subdir?: string): Promise<{ sourceId: string; repo: string; scopeDir: string; home: string }> {
+      const id = `${prefix}-${++seq}`;
+      const home = join(workDir, `home-${id}`);
+      const repo = join(workDir, `repo-${id}`);
+      mkdirSync(home, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      git(repo, 'init', '-q');
+      git(repo, 'config', 'user.name', 'Example');
+      git(repo, 'config', 'user.email', 'example@example.invalid');
+      const scopeDir = subdir ? join(repo, subdir) : repo;
+      mkdirSync(scopeDir, { recursive: true });
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`,
+        [id, scopeDir],
+      );
+      return { sourceId: id, repo, scopeDir, home };
+    }
+
+    function runClassicSync(
+      home: string,
+      opts: Parameters<typeof performSync>[1],
+      extraEnv: Record<string, string | undefined> = {},
+    ) {
+      return withEnv({ GBRAIN_HOME: home, ...extraEnv }, () =>
+        performSync(engine, { noPull: true, noEmbed: true, noExtract: true, concurrency: 1, ...opts }),
+      );
+    }
+
+    async function seedOverriddenRow(sourceId: string, slug: string, sourcePath: string, title: string): Promise<void> {
+      await engine.putPage(slug, {
+        type: 'note',
+        title,
+        compiled_truth: `Synthetic body for ${slug}.`,
+        timeline: '',
+        frontmatter: { type: 'note', title, slug },
+      }, { sourceId });
+      await engine.executeRaw(
+        `UPDATE pages SET source_path = $1 WHERE source_id = $2 AND slug = $3`,
+        [sourcePath, sourceId, slug],
+      );
+    }
+
+    test('incremental sync after git commit-push --untrack and git rm keeps db_only pages and DB-only rows through purge', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('untrack');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'people/bob-example.md', 'Bob Example');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1');
+      writeMd(repo, 'meetings/m2.md', 'Meeting 2');
+      writeMd(repo, 'meetings/m3.md', 'Meeting 3');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - people/\n');
+      commitAll(repo, 'seed');
+
+      const initial = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(initial.status).toBe('first_sync');
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/m1', 'meetings/m2', 'meetings/m3', 'people/alice-example', 'people/bob-example',
+      ]);
+
+      // Attach a DB-only version row on meetings/m1 to verify survival past retention purge.
+      const m1Page = await engine.getPage('meetings/m1', { sourceId });
+      expect(m1Page).not.toBeNull();
+      await engine.executeRaw(
+        `INSERT INTO page_versions (page_id, compiled_truth) VALUES ($1, 'db-only snapshot')`,
+        [m1Page!.id],
+      );
+
+      // Declare meetings/ as db_only, run gitignore helper, commit, then untrack via commitAndPush --untrack.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - people/\n  db_only:\n    - meetings/\n');
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      commitAll(repo, 'declare meetings db_only');
+      expect((await runClassicSync(home, { repoPath: repo, sourceId })).status).toBe('up_to_date');
+
+      const untrackRes = commitAndPush({
+        repo,
+        cwd: repo,
+        paths: ['meetings'],
+        message: 'untrack meetings',
+        untrack: true,
+      });
+      expect(untrackRes.committed).toBeTruthy();
+      expect(existsSync(join(repo, 'meetings/m1.md'))).toBe(true);
+      expect(git(repo, 'ls-files', 'meetings')).toBe('');
+
+      // Incremental classic sync must keep every meetings/* page and advance the bookmark cleanly.
+      const { result: inc, stderr: incErr } = await captureStderr(() =>
+        runClassicSync(home, { repoPath: repo, sourceId }),
+      );
+      expect(inc.status).toBe('up_to_date');
+      expect(inc.deleted).toBe(0);
+      expect(inc.storage_invalid_kept).toBeUndefined();
+      expect(incErr).toContain('storage.db_only');
+      expect(incErr).not.toContain('storage section is invalid');
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/m1', 'meetings/m2', 'meetings/m3', 'people/alice-example', 'people/bob-example',
+      ]);
+
+      // Follow-up sync is up_to_date (bookmark reached HEAD).
+      expect((await runClassicSync(home, { repoPath: repo, sourceId })).status).toBe('up_to_date');
+
+      // Removing a db_only file from disk too + genuine git rm of a tracked page:
+      // db_only stays live, tracked page soft-deletes.
+      unlinkSync(join(repo, 'meetings/m3.md'));
+      git(repo, 'rm', '-q', 'people/bob-example.md');
+      commitAll(repo, 'remove tracked bob-example');
+
+      const mixed = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(mixed.status).toBe('synced');
+      expect(mixed.deleted).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/m1', 'meetings/m2', 'meetings/m3', 'people/alice-example',
+      ]);
+
+      // Purging deleted pages removes only bob-example; meetings/m1 and its DB-only version survive.
+      await engine.purgeDeletedPages(0);
+      expect(await engine.getPage('meetings/m1', { sourceId })).not.toBeNull();
+      const versions = await engine.executeRaw<{ c: number }>(
+        `SELECT count(*)::int AS c FROM page_versions WHERE page_id = $1 AND compiled_truth = 'db-only snapshot'`,
+        [m1Page!.id],
+      );
+      expect(Number(versions[0]?.c ?? 0)).toBe(1);
+    }, 90_000);
+
+    test('working-tree sync filters db_only paths before the delete cap/valve and dry-run agrees', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('wt-valve');
+      for (let i = 1; i <= 12; i++) writeMd(repo, `meetings/m${i}.md`, `Meeting ${i}`);
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'people/bob-example.md', 'Bob Example');
+      writeMd(repo, 'people/charlie-example.md', 'Charlie Example');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      commitAll(repo, 'seed 15 pages');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      commitAll(repo, 'add gitignore for meetings');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      await engine.setConfig(`sync.max_deletes.source.${sourceId}`, '2');
+
+      // Stage untrack of all 12 meetings/ pages (80% of 15, well above max_deletes=2 AND 50% valve)
+      // plus 1 genuine uncommitted deletion of people/charlie-example.md.
+      git(repo, 'rm', '-r', '-q', '--cached', 'meetings');
+      unlinkSync(join(repo, 'people/charlie-example.md'));
+
+      // Dry run reports only the 1 genuine deletion, not 13.
+      const dry = await runClassicSync(home, { repoPath: repo, sourceId, workingTree: true, dryRun: true });
+      expect(dry.status).toBe('dry_run');
+      expect(dry.deleted).toBe(1);
+
+      // Real working-tree sync does NOT trip the delete cap or 50% valve:
+      // all 12 meetings/* stay live, people/charlie-example soft-deletes.
+      const { result, stderr } = await captureStderr(() =>
+        runClassicSync(home, { repoPath: repo, sourceId, workingTree: true }),
+      );
+      expect(stderr).not.toContain('refusing to delete');
+      expect(result.deleted).toBe(1);
+      const live = await liveSlugs(engine, sourceId);
+      expect(live).toContain('meetings/m1');
+      expect(live).toContain('meetings/m12');
+      expect(live).toContain('people/alice-example');
+      expect(live).toContain('people/bob-example');
+      expect(live).not.toContain('people/charlie-example');
+      expect(live.length).toBe(14);
+    }, 90_000);
+
+    test('full sync (reconcileFullSyncDeletes) preserves db_only pages without tripping valve or re-exporting', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('full-sync');
+      // 25 db_only pages + 5 tracked pages -> db_only > 50% of 30 (> MASS_RECONCILE_MIN_PAGES=20)
+      for (let i = 1; i <= 25; i++) writeMd(repo, `meetings/m${String(i).padStart(2, '0')}.md`, `Meeting ${i}`);
+      for (let i = 1; i <= 5; i++) writeMd(repo, `people/p${i}.md`, `Person ${i}`);
+      commitAll(repo, 'seed 30 pages');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      git(repo, 'rm', '-r', '-q', '--cached', 'meetings');
+      unlinkSync(join(repo, 'meetings/m01.md')); // gone from disk too
+      git(repo, 'rm', '-q', 'people/p5.md');     // genuine tracked deletion
+      commitAll(repo, 'untrack meetings and delete p5');
+
+      // Even with GBRAIN_ALLOW_MASS_RECONCILE=1, db_only pages must survive full reconcile.
+      const { result, stderr } = await captureStderr(() =>
+        runClassicSync(home, { repoPath: repo, sourceId, full: true }, { GBRAIN_ALLOW_MASS_RECONCILE: '1' }),
+      );
+      expect(result.status).toBe('first_sync');
+      expect(result.deleted).toBe(1);
+      expect(result.storage_invalid_kept).toBeUndefined();
+      expect(stderr).toContain('storage.db_only');
+      expect(stderr).not.toContain('refusing to reconcile-delete');
+      expect(stderr).not.toContain('never committed to git');
+      expect(existsSync(join(repo, 'meetings/m01.md'))).toBe(false); // not wrongly re-exported
+
+      const live = await liveSlugs(engine, sourceId);
+      expect(live.length).toBe(29);
+      expect(live).toContain('meetings/m01');
+      expect(live).toContain('meetings/m25');
+      expect(live).not.toContain('people/p5');
+    }, 90_000);
+
+    test('frontmatter-overridden slugs under storage.db_only are preserved across incremental, working-tree, deletes defense-in-depth, and full sync', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('fm-slug');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'people/gone-example.md', 'Gone Example');
+      // Non-ASCII filename (empty path slug) imports directly via frontmatter slug:
+      writeMd(repo, '🌟.md', 'Star Standup', 'slug: meetings/standup');
+      // Legacy/pre-existing overridden source_path rows (file under inbox/, stored DB slug under meetings/):
+      writeMd(repo, 'inbox/raw-retro.md', 'Retro Raw');
+      writeMd(repo, 'inbox/raw-planning.md', 'Planning Raw');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      commitAll(repo, 'seed frontmatter-overridden db_only slugs');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      // Rebind inbox/raw-retro.md and inbox/raw-planning.md to frontmatter-overridden db_only slugs (pre-gate legacy shape).
+      await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1 AND slug IN ('inbox/raw-retro', 'inbox/raw-planning')`, [sourceId]);
+      await seedOverriddenRow(sourceId, 'meetings/retro', 'inbox/raw-retro.md', 'Retro Raw');
+      await seedOverriddenRow(sourceId, 'meetings/planning', 'inbox/raw-planning.md', 'Planning Raw');
+
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/planning', 'meetings/retro', 'meetings/standup', 'people/alice-example', 'people/gone-example',
+      ]);
+
+      // 1) Working-tree removal with max_deletes=1: 2 frontmatter-overridden db_only files + 1 genuine delete.
+      await engine.setConfig(`sync.max_deletes.source.${sourceId}`, '1');
+      unlinkSync(join(repo, '🌟.md'));
+      unlinkSync(join(repo, 'inbox/raw-retro.md'));
+      unlinkSync(join(repo, 'people/gone-example.md'));
+      const wt = await runClassicSync(home, { repoPath: repo, sourceId, workingTree: true });
+      expect(wt.deleted).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/planning', 'meetings/retro', 'meetings/standup', 'people/alice-example',
+      ]);
+
+      // Commit the genuine deletion first so the next commit isolates ONLY frontmatter-overridden db_only removals.
+      git(repo, 'rm', '-q', 'people/gone-example.md');
+      git(repo, 'commit', '-qm', 'commit genuine deletion');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // 2) Committed git rm of ONLY frontmatter-overridden db_only files: incremental sync keeps all 3 and returns up_to_date / deleted 0.
+      git(repo, 'rm', '-q', '🌟.md', 'inbox/raw-retro.md', 'inbox/raw-planning.md');
+      commitAll(repo, 'remove overridden files');
+      const inc = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(inc.status).toBe('up_to_date');
+      expect(inc.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/planning', 'meetings/retro', 'meetings/standup', 'people/alice-example',
+      ]);
+
+      // 3) Full sync reconcile keeps all 3 frontmatter-overridden db_only slugs.
+      const full = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(full.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual([
+        'meetings/planning', 'meetings/retro', 'meetings/standup', 'people/alice-example',
+      ]);
+
+      // 4) Defense-in-depth: runDeletesPhase invoked directly (bypassing preflight) still checks resolved DB slugs!
+      const head = git(repo, 'rev-parse', 'HEAD');
+      const run = createSyncRun(engine, {
+        ckptPaths: { op: 'sync', fingerprint: head },
+        onProgress: undefined,
+        completedPaths: [],
+        checkpointEvery: 50,
+        swept: 0,
+      });
+      const directPlan = {
+        opts: { sourceId, noPull: true, noEmbed: true, noExtract: true },
+        company: null,
+        filtered: { added: [], modified: [], deleted: ['inbox/raw-retro.md'], renamed: [] },
+        lastCommit: head,
+        pin: head,
+        dbOnlyScope: { gitContextRoot: repo, syncScopeRoot: repo, slugRootMode: 'git-root' as const },
+      } as unknown as SyncPlan;
+      await runDeletesPhase(run, directPlan, createProgress({ mode: 'quiet' }));
+      expect(await engine.getPage('meetings/retro', { sourceId })).not.toBeNull();
+    }, 90_000);
+
+    test('invalid gbrain.yml (overlap, unresolved syntax, ignored supabase_only) fails closed with distinct #8007 diagnostic', async () => {
+      const cases = [
+        {
+          name: 'overlapping tiers',
+          yml: 'storage:\n  db_tracked:\n    - meetings/\n  db_only:\n    - meetings/\n',
+          expectedKept: ['meetings/m1', 'people/alice-example', 'people/control'],
+          expectedInvalidCount: 2,
+          expectedDeleted: 0,
+        },
+        {
+          name: 'multiline split flow list',
+          yml: 'storage:\n  db_only: [meetings/,\n    archive/]\n',
+          expectedKept: ['meetings/m1', 'people/alice-example', 'people/control'],
+          expectedInvalidCount: 2,
+          expectedDeleted: 0,
+        },
+        {
+          name: 'ignored deprecated supabase_only next to canonical db_only (#8015)',
+          yml: 'storage:\n  db_only: [archive/]\n  supabase_only:\n    - meetings/\n',
+          expectedKept: ['archive/a1', 'meetings/m1', 'people/alice-example'],
+          expectedInvalidCount: 1,
+          expectedDeleted: 1,
+          includeArchive: true,
+        },
+      ];
+
+      for (const c of cases) {
+        const { sourceId, repo, home } = await makeClassicSource('invalid-yml');
+        writeMd(repo, 'people/alice-example.md', 'Alice Example');
+        writeMd(repo, 'people/control.md', 'Control');
+        writeMd(repo, 'meetings/m1.md', 'Meeting 1');
+        if (c.includeArchive) writeMd(repo, 'archive/a1.md', 'Archive 1');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), c.yml);
+        writeFileSync(join(repo, '.gitignore'), '/meetings/\n' + (c.includeArchive ? '/archive/\n' : ''));
+        git(repo, 'rm', '-r', '-q', '--cached', 'meetings');
+        if (c.includeArchive) git(repo, 'rm', '-r', '-q', '--cached', 'archive');
+        git(repo, 'rm', '-q', 'people/control.md');
+        commitAll(repo, `untrack with ${c.name}`);
+
+        // Incremental sync fails closed with distinct invalid-config diagnostic (never falsely claiming db_only for unknown).
+        const { result: inc, stderr: incErr } = await captureStderr(() =>
+          runClassicSync(home, { repoPath: repo, sourceId }),
+        );
+        expect(inc.deleted).toBe(c.expectedDeleted);
+        expect(inc.storage_invalid_kept).toBe(c.expectedInvalidCount);
+        expect(incErr).toContain("gbrain.yml's storage section is invalid or ambiguous about db_only");
+        expect(incErr).toContain('gbrain storage status');
+        if (!c.includeArchive) {
+          expect(incErr).not.toContain('under a storage.db_only folder that gbrain.yml declares');
+        }
+        expect(await liveSlugs(engine, sourceId)).toEqual(c.expectedKept);
+
+        // Full sync also fails closed with distinct invalid-config diagnostic and storage_invalid_kept.
+        const { result: full, stderr: fullErr } = await captureStderr(() =>
+          runClassicSync(home, { repoPath: repo, sourceId, full: true }),
+        );
+        expect(full.deleted).toBe(0);
+        expect(full.storage_invalid_kept).toBe(c.expectedInvalidCount);
+        expect(fullErr).toContain("gbrain.yml's storage section is invalid or ambiguous about db_only");
+        expect(await liveSlugs(engine, sourceId)).toEqual(c.expectedKept);
+
+        // Fixing gbrain.yml restores normal reconciliation on full sync: db_only kept, control deleted.
+        writeFileSync(join(repo, 'gbrain.yml'), c.includeArchive
+          ? 'storage:\n  db_only: [archive/, meetings/]\n'
+          : 'storage:\n  db_only: [meetings/]\n');
+        commitAll(repo, 'fix gbrain.yml');
+        const fixed = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(fixed.storage_invalid_kept).toBeUndefined();
+        expect(await liveSlugs(engine, sourceId)).toEqual(
+          c.includeArchive ? ['archive/a1', 'meetings/m1', 'people/alice-example'] : ['meetings/m1', 'people/alice-example'],
+        );
+      }
+    }, 120_000);
+
+    (isNonRootPosix ? test : test.skip)('unreadable gbrain.yml (chmod 000) fails closed with invalid-config diagnostic', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('unreadable-yml');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      commitAll(repo, 'seed');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      git(repo, 'rm', '-q', 'people/alice-example.md');
+      commitAll(repo, 'remove alice-example');
+      const ymlPath = join(repo, 'gbrain.yml');
+      chmodSync(ymlPath, 0o000);
+      try {
+        const { result: inc, stderr: incErr } = await captureStderr(() =>
+          runClassicSync(home, { repoPath: repo, sourceId }),
+        );
+        expect(inc.deleted).toBe(0);
+        expect(inc.storage_invalid_kept).toBe(1);
+        expect(incErr).toContain("gbrain.yml's storage section is invalid or ambiguous about db_only");
+        expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+
+        const { result: full, stderr: fullErr } = await captureStderr(() =>
+          runClassicSync(home, { repoPath: repo, sourceId, full: true }),
+        );
+        expect(full.deleted).toBe(0);
+        expect(full.storage_invalid_kept).toBe(1);
+        expect(fullErr).toContain("gbrain.yml's storage section is invalid or ambiguous about db_only");
+        expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+      } finally {
+        chmodSync(ymlPath, 0o644);
+      }
+    }, 90_000);
+
+    test('monorepo source-root and git-root gbrain.yml resolution aligns with gitignore.ts and isolates siblings', async () => {
+      // 1) source-root subdir (/repo/notes) with gbrain.yml at git root (/repo/gbrain.yml, where gitignore.ts reads it!)
+      {
+        const { sourceId, repo, scopeDir, home } = await makeClassicSource('mono-srcroot-gitcfg', 'notes');
+        writeMd(scopeDir, 'people/alice-example.md', 'Alice Example');
+        writeMd(scopeDir, 'people/gone-example.md', 'Gone Example');
+        writeMd(scopeDir, 'meetings/m1.md', 'Meeting 1');
+        writeMd(scopeDir, 'inbox/raw.md', 'Overridden');
+        commitAll(repo, 'seed monorepo source-root');
+
+        await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1 AND slug = 'inbox/raw'`, [sourceId]);
+        await seedOverriddenRow(sourceId, 'meetings/custom', 'inbox/raw.md', 'Overridden');
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'meetings/custom', 'meetings/m1', 'people/alice-example', 'people/gone-example',
+        ]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - notes/meetings/\n');
+        manageGitignoreAtGitRoot(scopeDir, engine.kind);
+        git(repo, 'rm', '-r', '-q', '--cached', 'notes/meetings');
+        git(repo, 'rm', '-q', 'notes/inbox/raw.md', 'notes/people/gone-example.md');
+        commitAll(repo, 'declare db_only, untrack notes/meetings, remove gone');
+
+        const inc = await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'meetings/custom', 'meetings/m1', 'people/alice-example',
+        ]);
+
+        const full = await runClassicSync(home, { repoPath: scopeDir, sourceId, full: true });
+        expect(full.deleted).toBe(0);
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'meetings/custom', 'meetings/m1', 'people/alice-example',
+        ]);
+      }
+
+      // 2) Sibling isolation: git-root gbrain.yml declares top-level meetings/ and other/meetings/, NOT notes/meetings/.
+      {
+        const { sourceId, repo, scopeDir, home } = await makeClassicSource('mono-sibling', 'notes');
+        writeMd(scopeDir, 'people/alice-example.md', 'Alice Example');
+        writeMd(scopeDir, 'meetings/m1.md', 'Meeting 1');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n    - other/meetings/\n');
+        commitAll(repo, 'seed sibling isolation');
+
+        await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        git(repo, 'rm', '-q', 'notes/meetings/m1.md');
+        commitAll(repo, 'delete notes/meetings/m1');
+
+        const inc = await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example']);
+      }
+
+      // 3) source-root subdir with gbrain.yml at scope root (/repo/notes/gbrain.yml) declaring meetings/.
+      {
+        const { sourceId, repo, scopeDir, home } = await makeClassicSource('mono-srcroot-localcfg', 'notes');
+        writeMd(scopeDir, 'people/alice-example.md', 'Alice Example');
+        writeMd(scopeDir, 'meetings/m1.md', 'Meeting 1');
+        commitAll(repo, 'seed local gbrain.yml');
+
+        await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        writeFileSync(join(scopeDir, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeFileSync(join(repo, '.gitignore'), 'notes/meetings/\n');
+        git(repo, 'rm', '-r', '-q', '--cached', 'notes/meetings');
+        commitAll(repo, 'declare local db_only and untrack notes/meetings');
+
+        expect((await runClassicSync(home, { repoPath: scopeDir, sourceId })).deleted).toBe(0);
+        expect((await runClassicSync(home, { repoPath: scopeDir, sourceId, full: true })).deleted).toBe(0);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+      }
+
+      // 4) git-root mode (--src-subpath notes) with gbrain.yml at git root declaring notes/meetings/.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('mono-gitroot', 'notes');
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [repo, sourceId]);
+        writeMd(repo, 'notes/people/alice-example.md', 'Alice Example');
+        writeMd(repo, 'notes/people/gone-example.md', 'Gone Example');
+        writeMd(repo, 'notes/meetings/m1.md', 'Meeting 1');
+        commitAll(repo, 'seed git-root subpath');
+
+        await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId });
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'notes/meetings/m1', 'notes/people/alice-example', 'notes/people/gone-example',
+        ]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - notes/meetings/\n');
+        manageGitignoreAtGitRoot(repo, engine.kind);
+        git(repo, 'rm', '-r', '-q', '--cached', 'notes/meetings');
+        git(repo, 'rm', '-q', 'notes/people/gone-example.md');
+        commitAll(repo, 'untrack notes/meetings and rm gone');
+
+        const inc = await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['notes/meetings/m1', 'notes/people/alice-example']);
+
+        const full = await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId, full: true });
+        expect(full.deleted).toBe(0);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['notes/meetings/m1', 'notes/people/alice-example']);
+      }
+
+      // 5) Monorepo invalid gbrain.yml at git root fails closed for source-root subdir source.
+      {
+        const { sourceId, repo, scopeDir, home } = await makeClassicSource('mono-invalid', 'notes');
+        writeMd(scopeDir, 'people/alice-example.md', 'Alice Example');
+        writeMd(scopeDir, 'meetings/m1.md', 'Meeting 1');
+        commitAll(repo, 'seed mono invalid');
+        await runClassicSync(home, { repoPath: scopeDir, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked: [notes/meetings/]\n  db_only: [notes/meetings/]\n');
+        git(repo, 'rm', '-q', 'notes/meetings/m1.md');
+        commitAll(repo, 'invalid git-root gbrain.yml');
+
+        const inc = await runClassicSync(home, { repoPath: scopeDir, sourceId });
+        expect(inc.deleted).toBe(0);
+        expect(inc.storage_invalid_kept).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+      }
+    }, 120_000);
+
+    test('control: undeclared untracked folder still soft-deletes, and remote=true sync_brain op respects db_only', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('control-remote');
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      writeMd(repo, 'scratch/temp1.md', 'Temp 1');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1');
+      commitAll(repo, 'seed control + remote');
+
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      manageGitignoreAtGitRoot(repo, engine.kind);
+      commitAll(repo, 'declare meetings db_only');
+      commitAndPush({ repo, cwd: repo, paths: ['scratch', 'meetings'], message: 'untrack scratch and meetings', untrack: true });
+
+      const syncBrainOp = operationsByName['sync_brain']!;
+      expect(syncBrainOp).toBeDefined();
+      const remoteCtx: OperationContext = {
+        engine,
+        config: {} as OperationContext['config'],
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        dryRun: false,
+        sourceId,
+        remote: true,
+        localFederatedSourceIds: [sourceId],
+      };
+
+      const opEnv = { GBRAIN_HOME: home, ...(isolatedDatabaseUrl ? { DATABASE_URL: isolatedDatabaseUrl } : {}) };
+      const opRes = await withEnv(opEnv, () =>
+        syncBrainOp.handler(remoteCtx, { repo, source_id: sourceId, no_pull: true, no_embed: true }),
+      ) as { status: string; deleted: number };
+      expect(opRes.status).toBe('synced');
+      expect(opRes.deleted).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+
+      // Remove unignored scratch/temp1.md from disk (untrack left it on disk); full sync via remote=true keeps meetings/m1 and does not revive scratch/temp1.
+      unlinkSync(join(repo, 'scratch/temp1.md'));
+      const fullOpRes = await withEnv(opEnv, () =>
+        syncBrainOp.handler(remoteCtx, { repo, source_id: sourceId, full: true, no_pull: true, no_embed: true }),
+      ) as { status: string; deleted: number };
+      expect(fullOpRes.status).toBe('first_sync');
+      expect(fullOpRes.deleted).toBe(0);
+      expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+    }, 90_000);
+  });
+}

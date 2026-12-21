@@ -27,6 +27,7 @@ import { ItemRun } from '../../core/item-failure.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { createProgress } from '../../core/progress.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import type { ClassicDbOnlyScope } from './db-only.ts';
 import type { LegacyHolds } from './holds.ts';
 import { resolveSyncCheckpointSeconds, resolveSyncMaxCheckpointFailures, resolveSyncYieldEvery } from './checkpoint.ts';
 
@@ -86,6 +87,10 @@ export interface SyncPlan {
   readonly reasons?: import('../../core/reason-trailers.ts').SyncReasonScan | null;
   /** #12104: working-tree paths whose absence could not be verified (EACCES/EIO); keeps sync state from advancing. */
   readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
+  /** #13034: roots and slug namespace used to evaluate storage.db_only delete protection. */
+  readonly dbOnlyScope: ClassicDbOnlyScope;
+  /** #13034/#8007: removed paths kept in preflight because gbrain.yml is invalid/ambiguous. */
+  readonly storageInvalidKeptCount: number;
 }
 
 export interface SyncRun {
@@ -103,6 +108,12 @@ export interface SyncRun {
   readonly yieldEvery: number;
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
+  /** #13034/#8007: pages kept during the un-syncable-modified sweep due to invalid gbrain.yml. */
+  readonly sweptStorageInvalidKept: number;
+  /** #13034: removed paths kept in runDeletesPhase (defense-in-depth db_only / storage_invalid). */
+  readonly dbOnlyKeptPaths: Set<string>;
+  /** #13034/#8007: subset of dbOnlyKeptPaths kept specifically due to invalid/ambiguous gbrain.yml. */
+  readonly storageInvalidKeptPaths: Set<string>;
   readonly pagesAffected: string[];
   /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
   readonly unchangedSlugs: string[];
@@ -147,7 +158,7 @@ export interface SyncRun {
  */
 export function createSyncRun(
   engine: BrainEngine,
-  init: { ckptPaths: OpCheckpointKey; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number },
+  init: { ckptPaths: OpCheckpointKey; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number; sweptStorageInvalidKept?: number },
 ): SyncRun {
   // v0.42.x (#1794): durable, race-safe, bankable checkpoint state.
   //  - `completed`: the cross-run skip set (seeded from the resume load).
@@ -172,6 +183,9 @@ export function createSyncRun(
     maxFlushFailures: resolveSyncMaxCheckpointFailures(),
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
+    sweptStorageInvalidKept: init.sweptStorageInvalidKept ?? 0,
+    dbOnlyKeptPaths: new Set<string>(),
+    storageInvalidKeptPaths: new Set<string>(),
     pagesAffected: [],
     unchangedSlugs: [],
     deletedSlugs: new Set<string>(),

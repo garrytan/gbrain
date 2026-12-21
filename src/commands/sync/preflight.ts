@@ -55,6 +55,7 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
+import { filterPreflightDbOnlyDeletes, type ClassicDbOnlyScope } from './db-only.ts';
 import { performFullSync } from './full.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -267,7 +268,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     metafileBackfill, syncScopeRelPath,
   });
   if ('done' in delta) return delta;
-  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
+  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount } = delta;
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
@@ -284,7 +285,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   // Dry run
   if (opts.dryRun) {
-    return { done: { ...dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges }),
+    return { done: { ...dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges, storageInvalidKeptCount }),
       ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)) } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
@@ -294,6 +295,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      dbOnlyScope, storageInvalidKeptCount,
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
     },
   };
@@ -1075,7 +1077,7 @@ async function computeFilteredDelta(
 ): Promise<
   | { done: SyncResult }
   | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; totalChanges: number;
-      heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths }
+      heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths; dbOnlyScope: ClassicDbOnlyScope; storageInvalidKeptCount: number }
 > {
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
@@ -1193,6 +1195,18 @@ async function computeFilteredDelta(
     filtered.renamed = filtered.renamed.map(r => ({ ...r, from: scopeRel(r.from), to: scopeRel(r.to) }));
   }
 
+  // #13034 (#7324/#8007 parity with managed sync): drop deletions whose page slug
+  // sits under a declared storage.db_only folder (or fails closed on invalid
+  // gbrain.yml) BEFORE the working-tree delete valve so kept paths never trip
+  // the cap or inflate dry-run/deleted counts.
+  const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
+  let storageInvalidKeptCount = 0;
+  if (!company && filtered.deleted.length > 0) {
+    const keptDeletes = await filterPreflightDbOnlyDeletes(engine, filtered.deleted, opts.sourceId, dbOnlyScope);
+    filtered.deleted = keptDeletes.remaining;
+    storageInvalidKeptCount = keptDeletes.storageInvalidKept.length;
+  }
+
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient
   // uncommitted tree state (mid-rebase checkout, accidental rm -rf) hit by a
@@ -1254,7 +1268,7 @@ async function computeFilteredDelta(
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],
     gone: [...delta.gone, ...(importWorkingTree ? workingTreeBytes.gone : [])], gitlinks: delta.gitlinks,
   }, { inScope, excluded, selected: p => isSelectedForRun(p, syncOpts), modeRel: modePath });
-  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths };
+  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount };
 }
 
 function dryRunResult(input: {
@@ -1263,8 +1277,9 @@ function dryRunResult(input: {
   filtered: SyncManifest;
   malformedSkipped: string[];
   totalChanges: number;
+  storageInvalidKeptCount: number;
 }): SyncResult {
-  const { lastCommit, headCommit, filtered, malformedSkipped, totalChanges } = input;
+  const { lastCommit, headCommit, filtered, malformedSkipped, totalChanges, storageInvalidKeptCount } = input;
   slog(`Sync dry run: ${lastCommit.slice(0, 8)}..${headCommit.slice(0, 8)}`);
   if (filtered.added.length) slog(`  Added: ${filtered.added.join(', ')}`);
   if (filtered.modified.length) slog(`  Modified: ${filtered.modified.join(', ')}`);
@@ -1286,5 +1301,6 @@ function dryRunResult(input: {
     chunksCreated: 0,
     embedded: 0,
     pagesAffected: [],
+    ...(storageInvalidKeptCount > 0 ? { storage_invalid_kept: storageInvalidKeptCount } : {}),
   };
 }

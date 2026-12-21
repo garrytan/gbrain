@@ -46,9 +46,9 @@ async function withPassReasons(engine: BrainEngine, plan: SyncPlan): Promise<Syn
 async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<SyncResult> {
   const { opts, totalChanges, ckpt, pin } = plan;
 
-  const swept = await sweepUnsyncableModified(engine, plan);
+  const { swept, storageInvalidKept: sweptStorageInvalidKept } = await sweepUnsyncableModified(engine, plan);
 
-  const unchanged = await finishWithoutChanges(engine, plan, swept);
+  const unchanged = await finishWithoutChanges(engine, plan, swept, sweptStorageInvalidKept);
   if (unchanged) return unchanged;
 
   const noEmbed = opts.noEmbed || totalChanges > 100;
@@ -65,7 +65,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   const pinPersisted = await recordCompleted(engine, ckpt.target, [pin]);
 
   const run = createSyncRun(engine, {
-    ckptPaths: ckpt.paths, onProgress: opts.onProgress, completedPaths: plan.completedPaths, checkpointEvery: plan.checkpointEvery, swept,
+    ckptPaths: ckpt.paths, onProgress: opts.onProgress, completedPaths: plan.completedPaths, checkpointEvery: plan.checkpointEvery, swept, sweptStorageInvalidKept,
   });
   const start = Date.now();
 

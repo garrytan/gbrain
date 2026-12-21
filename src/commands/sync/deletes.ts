@@ -15,14 +15,15 @@ import {
 } from '../../core/sync-git.ts';
 import { unsyncableReason, isPoisonedPath, DEFAULT_SOURCE_ID } from '../../core/sync.ts';
 import type { SyncResult } from '../sync.ts';
+import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, partitionClassicDbOnlyItems } from './db-only.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath'>,
-): Promise<number> {
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'dbOnlyScope'>,
+): Promise<{ swept: number; storageInvalidKept: number }> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
   // Delete pages that became un-syncable (modified but filtered out).
   // v0.20.0 Cathedral II SP-5: resolveSlugForPath picks the right slug shape
@@ -58,6 +59,8 @@ export async function sweepUnsyncableModified(
   // #4786: pages this loop retires count as `deleted` in the result (only rows
   // that actually transitioned), so a sweep-only run never reports up_to_date.
   let swept = 0;
+  const dbOnlyKept: string[] = [];
+  const storageInvalidKept: string[] = [];
   for (const path of unsyncableModified) {
     // v0.41.13 #1433: never delete on metafile classification.
     // #2404 hardening: same for 'pruned-dir' — a page under a pruned
@@ -77,6 +80,11 @@ export async function sweepUnsyncableModified(
     // 'source-root'; git-root-relative otherwise).
     const slug = await resolveRemovedPathSlug(engine, modePath(path), opts.sourceId, serr);
     if (slug === undefined) continue;
+    if (!plan.company) {
+      const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug);
+      if (verdict === true) { dbOnlyKept.push(slug); continue; }
+      if (verdict === 'unknown') { storageInvalidKept.push(slug); continue; }
+    }
     try {
       const existing = await engine.getPage(slug, pageOpts);
       if (existing) {
@@ -96,13 +104,14 @@ export async function sweepUnsyncableModified(
       }
     } catch { /* ignore */ }
   }
-  return swept;
+  emitClassicDbOnlyNotices(dbOnlyKept, storageInvalidKept);
+  return { swept, storageInvalidKept: storageInvalidKept.length };
 }
 
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'filtered' | 'lastCommit' | 'pin' | 'dbOnlyScope'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
@@ -158,6 +167,8 @@ export async function runDeletesPhase(
   // already drained in a prior run (deletes are idempotent, but skipping avoids
   // re-resolving + re-deleting tens of thousands of already-gone pages).
   const deletesToDo = resumeFilter(filtered.deleted, [...completed]);
+  const dbOnlyKept: string[] = [];
+  const storageInvalidKept: string[] = [];
   if (deletesToDo.length > 0) {
     progress.start('sync.deletes', deletesToDo.length);
     if (opts.sourceId) {
@@ -178,45 +189,66 @@ export async function runDeletesPhase(
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
-        const deletable = batch.filter(p => resolution.slugs.has(p));
+        const resolvedPaths = batch.filter(p => resolution.slugs.has(p));
+        let deletable = resolvedPaths;
+        // #13034 defense-in-depth: re-check resolved stored DB slugs right before
+        // softDeleteSyncPages so frontmatter-overridden slugs under storage.db_only
+        // (or invalid gbrain.yml) are never deleted even if preflight missed them.
+        if (!plan.company && resolvedPaths.length > 0) {
+          const part = partitionClassicDbOnlyItems(resolvedPaths, plan.dbOnlyScope, p => resolution.slugs.get(p) as string);
+          for (const p of part.dbOnlyKept) {
+            dbOnlyKept.push(p);
+            run.dbOnlyKeptPaths.add(p);
+            await markCompleted(run, p);
+          }
+          for (const p of part.storageInvalidKept) {
+            storageInvalidKept.push(p);
+            run.dbOnlyKeptPaths.add(p);
+            run.storageInvalidKeptPaths.add(p);
+            await markCompleted(run, p);
+          }
+          deletable = part.remaining;
+        }
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the
         // removed-file drain honors the 72h recovery window — deleted_at is
         // set, the purge phase hard-deletes later, and a re-import within
         // the window revives via putPage's upsert.
-        try {
-          const deleted = await softDeleteSyncPages(engine, slugs, deleteScopedOpts);
-          // D6: only push slugs that actually transitioned. Filters phantom
-          // slugs (paths in filtered.deleted but with no DB row — or rows
-          // already soft-deleted) so downstream extract/embed don't waste
-          // lookups.
-          pagesAffected.push(...deleted);
-          for (const s of deleted) deletedSlugs.add(s);
-          if (deleted.length) noteCommittedProgress();
-          // v0.42.x (#1794): the whole batch is handled (soft-deleted,
-          // already gone, or refused above); checkpoint every path so a
-          // resume skips it.
-          for (const p of deletable) await markCompleted(run, p);
-        } catch (err) {
-          // D7 decompose: a transient blip on this batch shouldn't lose all
-          // 500 deletes. Fall back to one-element softDeletePages batches
-          // for THIS batch only (per-slug isolation, same primitive);
-          // unrecoverable per-slug failures land in failedFiles and the run
-          // CONTINUES (--skip-failed semantics), matching the existing
-          // import-loop pattern.
-          for (let j = 0; j < slugs.length; j++) {
-            try {
-              await softDeleteSyncPages(engine, [slugs[j]], deleteScopedOpts);
-              noteCommittedProgress();
-              pagesAffected.push(slugs[j]);
-              deletedSlugs.add(slugs[j]);
-              await markCompleted(run, deletable[j]);
-            } catch (perSlugErr) {
-              failedFiles.push({
-                path: deletable[j],
-                error: `delete failed: ${perSlugErr instanceof Error ? perSlugErr.message : String(perSlugErr)} (batch error: ${err instanceof Error ? err.message : String(err)})`,
-              });
+        if (slugs.length > 0) {
+          try {
+            const deleted = await softDeleteSyncPages(engine, slugs, deleteScopedOpts);
+            // D6: only push slugs that actually transitioned. Filters phantom
+            // slugs (paths in filtered.deleted but with no DB row — or rows
+            // already soft-deleted) so downstream extract/embed don't waste
+            // lookups.
+            pagesAffected.push(...deleted);
+            for (const s of deleted) deletedSlugs.add(s);
+            if (deleted.length) noteCommittedProgress();
+            // v0.42.x (#1794): the whole batch is handled (soft-deleted,
+            // already gone, or refused above); checkpoint every path so a
+            // resume skips it.
+            for (const p of deletable) await markCompleted(run, p);
+          } catch (err) {
+            // D7 decompose: a transient blip on this batch shouldn't lose all
+            // 500 deletes. Fall back to one-element softDeletePages batches
+            // for THIS batch only (per-slug isolation, same primitive);
+            // unrecoverable per-slug failures land in failedFiles and the run
+            // CONTINUES (--skip-failed semantics), matching the existing
+            // import-loop pattern.
+            for (let j = 0; j < slugs.length; j++) {
+              try {
+                await softDeleteSyncPages(engine, [slugs[j]], deleteScopedOpts);
+                noteCommittedProgress();
+                pagesAffected.push(slugs[j]);
+                deletedSlugs.add(slugs[j]);
+                await markCompleted(run, deletable[j]);
+              } catch (perSlugErr) {
+                failedFiles.push({
+                  path: deletable[j],
+                  error: `delete failed: ${perSlugErr instanceof Error ? perSlugErr.message : String(perSlugErr)} (batch error: ${err instanceof Error ? err.message : String(err)})`,
+                });
+              }
             }
           }
         }
@@ -241,6 +273,17 @@ export async function runDeletesPhase(
           progress.tick(1, path);
           continue;
         }
+        if (!plan.company) {
+          const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, slug);
+          if (verdict !== false) {
+            if (verdict === true) dbOnlyKept.push(path);
+            else { storageInvalidKept.push(path); run.storageInvalidKeptPaths.add(path); }
+            run.dbOnlyKeptPaths.add(path);
+            await markCompleted(run, path);
+            progress.tick(1, path);
+            continue;
+          }
+        }
         try {
           // #4587: soft-delete with the same 'default' fallback the old
           // optional-opts deletePage call applied on this legacy lane
@@ -259,6 +302,7 @@ export async function runDeletesPhase(
         progress.tick(1, slug);
       }
     }
+    emitClassicDbOnlyNotices(dbOnlyKept, storageInvalidKept);
     progress.finish();
   }
   return undefined;
