@@ -1,8 +1,10 @@
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { opError } from '../ops/contract.ts';
-import { protectedRegions } from '../fence-scan.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
+import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 
 const TAKES_PAIR=[{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
+const FACTS_PAIR=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END}];
 
 /** The takes fence remote reads hide in this body (the region stripTakesFence removes); read=false when readers see it as code. */
 function fence(body:string):{text:string,read:boolean}|null {
@@ -14,6 +16,24 @@ function fence(body:string):{text:string,read:boolean}|null {
   }
   const region=regions[0]!;
   return {text:body.slice(region.start,region.end),read:region.read};
+}
+/**
+ * #5395: what remote reads hide of the stored facts fences and no merge restores: a fence quoted in markdown code
+ * (readers ignore it, so mergeHiddenFactRows never sees its rows) and everything after a quoted begin marker left unpaired.
+ * A remote replacement that does not carry that text is refused, as preserveProtectedTakes refuses for a quoted takes fence.
+ */
+export function refuseHiddenFactsLoss(incoming:string,stored:string):void {
+  const {regions,truncatedAt}=protectedRegions(stored,FACTS_PAIR);
+  const hidden=regions.filter(region=>!region.read).map(region=>stored.slice(region.start,region.end));
+  // A tail that starts at a live marker is the fence parser's to merge or refuse (target_fence_malformed); one that starts at a quoted marker is not.
+  if(truncatedAt!==-1 && codeEndAt(scanMarkdownCode(stored),truncatedAt)!==-1) hidden.push(stored.slice(truncatedAt));
+  // Each hidden copy must be carried by its own occurrence: consume matches so one copy cannot satisfy two identical regions; a NUL stands in for each match so text around it cannot join into a later match.
+  let rest=incoming,carried=true;
+  for(const text of hidden) { const at=rest.indexOf(text); if(at===-1) { carried=false; break; } rest=rest.slice(0,at)+'\u0000'+rest.slice(at+text.length); }
+  if(carried) return;
+  throw opError('invalid_params','This page quotes a facts fence marker in markdown code, so remote reads hide part of it and a remote replacement would delete that part.',
+    'Ask the user to change this page on the brain host (gbrain put), or to write the marker in a form remote reads do not hide (split it or describe it).',
+    { why: 'Remote reads hide a facts fence quoted in code and everything after an unpaired facts marker; a replacement built from such a read would remove that text from the page.' });
 }
 /** Remote full-page reads omit takes; a round trip must preserve their canonical fence. */
 export function preserveProtectedTakes(incoming:string,stored:string):string {
