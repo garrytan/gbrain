@@ -87,6 +87,7 @@ const chronicle_day: Operation = {
     const rows = await remoteTimeline(ctx, await ctx.engine.getTimelineForDate(String(p.date), {
       week: p.week === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
       ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     }));
     if (p.narrative === true) {
@@ -114,6 +115,7 @@ const chronicle_on_this_day: Operation = {
   handler: async (ctx, p) => remoteTimeline(ctx, await ctx.engine.getOnThisDay({
     date: typeof p.date === 'string' ? p.date : undefined,
     limit: typeof p.limit === 'number' ? p.limit : undefined,
+    ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
     ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
   })),
   cliHints: { name: 'on-this-day' },
@@ -137,6 +139,7 @@ const chronicle_since: Operation = {
     return remoteTimeline(ctx, await ctx.engine.getSince(String(p.date), {
       kind: typeof p.kind !== 'string' ? undefined : ctx.remote === false ? p.kind : unquoteAnyTranscriptText(p.kind),
       limit: typeof p.limit === 'number' ? p.limit : undefined,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
       ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     }));
   },
@@ -157,15 +160,17 @@ const chronicle_last_seen: Operation = {
     asof: { type: 'string', description: 'Reference day YYYY-MM-DD for days_ago (default today).' },
   },
   handler: async (ctx, p) => {
-    const res = await ctx.engine.getLastSeen(String(p.entity), {
+    const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
+    const entitySlug = String(p.entity);
+    if (remotePolicy && entitySlug.startsWith(DIARY_PREFIX)) {
+      return { entity_slug: entitySlug, last_date: null, last_event_slug: null, days_ago: null };
+    }
+    const res = await ctx.engine.getLastSeen(entitySlug, {
       asof: typeof p.asof === 'string' ? p.asof : undefined,
+      ...(remotePolicy ? { excludeDiary: true } : {}),
       ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     });
-    // Fail-closed diary redaction: when the evidence is a life/diary event
-    // (or a life/diary page is queried AS the entity), remote callers get
-    // the never-seen shape rather than a diary-derived sighting.
-    if (appliesRemoteReadPolicy(ctx.remote) &&
-        ((res.last_event_slug ?? '').startsWith(DIARY_PREFIX) || String(p.entity).startsWith(DIARY_PREFIX))) {
+    if (remotePolicy && (res.last_event_slug ?? '').startsWith(DIARY_PREFIX)) {
       return { ...res, last_date: null, last_event_slug: null, days_ago: null };
     }
     return res;

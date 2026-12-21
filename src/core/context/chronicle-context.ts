@@ -39,8 +39,9 @@ export async function loadChronicleContext(
   const since = daysAgoIso(days);
   const scope = { sourceId: opts.sourceId, sourceIds: opts.sourceIds };
 
+  const excludeDiary = opts.excludeDiary ?? (opts.remote !== false);
   const recent_timeline = await engine.getSince(since, {
-    ...scope, excludePrivate: opts.excludePrivate, limit: opts.limit ?? 50,
+    ...scope, excludePrivate: opts.excludePrivate, ...(excludeDiary ? { excludeDiary: true } : {}), limit: opts.limit ?? 50,
   });
 
   const ontologies: Record<string, OntologyValue[]> = {};
