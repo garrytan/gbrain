@@ -168,6 +168,10 @@ describe('schema-coverage guard for phantom residue queries', () => {
           expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toMatch(rx);
         }
       }
+      // links.from_page_id/to_page_id are migrated, while links.origin_page_id must remain blocked in all three SQL statements
+      expect(PHANTOM_UNMOVED_ROWS_SQL).toContain('l.origin_page_id = $1::int');
+      expect(PHANTOM_RESIDUE_TOMBSTONES_SQL).toContain('l.origin_page_id = p.id');
+      expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toContain('l.origin_page_id = p.id');
     }
   });
 });
@@ -887,6 +891,120 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       });
       expect(manualRes.slugs).toEqual(['racedph']);
       expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [raced.id])).length).toBe(0);
+    }
+  }, 180_000);
+
+  test('blocks links.origin_page_id, unmapped active facts, expired ontology stints, owner_only_marks, and derivation_inputs (live + tombstone purge)', async () => {
+    for (const { label, engine } of unmanagedTargets) {
+      const sourceId = `rt4-${label}-${randomUUID().slice(0, 6)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
+      const brainDir = join(root, `rt4-${sourceId}`);
+      mkdirSync(join(brainDir, 'people'), { recursive: true });
+
+      const seedPair = async (stub: string, canonical: string, stubFence = '') => {
+        await engine.putPage(canonical, {
+          title: canonical, type: 'person' as never, compiled_truth: `# ${canonical}\n`, frontmatter: {}, timeline: '',
+        }, { sourceId });
+        writeFileSync(join(brainDir, `${canonical}.md`), `---\ntype: person\ntitle: ${canonical}\n---\n\n# ${canonical}\n`);
+        const body = stubFence ? `# ${stub}\n\n${stubFence}\n` : `# ${stub}\n`;
+        await engine.putPage(stub, {
+          title: stub, type: 'person' as never, compiled_truth: body, frontmatter: {}, timeline: '',
+        }, { sourceId });
+        writeFileSync(join(brainDir, `${stub}.md`), `---\ntype: person\ntitle: ${stub}\n---\n\n${body}`);
+        return {
+          stubPage: (await engine.getPage(stub, { sourceId }))!,
+          canonicalPage: (await engine.getPage(canonical, { sourceId }))!,
+        };
+      };
+
+      // 1. links.origin_page_id: prevents provenance nulling and 23505 purge crash against existing manual edge
+      const { stubPage: helen } = await seedPair('helen', 'people/helen-example');
+      await engine.putPage('people/end-a', { title: 'End A', type: 'person' as never, compiled_truth: '# End A\n', frontmatter: {}, timeline: '' }, { sourceId });
+      await engine.putPage('people/end-b', { title: 'End B', type: 'person' as never, compiled_truth: '# End B\n', frontmatter: {}, timeline: '' }, { sourceId });
+      const endA = (await engine.getPage('people/end-a', { sourceId }))!;
+      const endB = (await engine.getPage('people/end-b', { sourceId }))!;
+      await engine.executeRaw(
+        "INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id) VALUES ($1, $2, 'related', 'manual', NULL), ($1, $2, 'related', 'manual', $3)",
+        [endA.id, endB.id, helen.id],
+      );
+      expect(await phantomHasResidue(engine, helen)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, helen, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+
+      // Tombstone carrying links.origin_page_id is held out of automatic retention purge (no 23505 crash)
+      const { stubPage: helenTomb } = await seedPair('helentomb', 'people/helentomb-example');
+      await engine.executeRaw(
+        "INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id) VALUES ($1, $2, 'knows', 'manual', NULL), ($1, $2, 'knows', 'manual', $3)",
+        [endA.id, endB.id, helenTomb.id],
+      );
+      await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, 'helentomb', 'people/helentomb-example', 'rename')", [sourceId]);
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [helenTomb.id]);
+      expect(await isPhantomResidueTombstone(engine, helenTomb.id)).toBe(true);
+      const helenPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'helentomb',
+      });
+      expect(helenPurge.failed).toBe(0);
+      expect(helenPurge.slugs).toEqual([]);
+      expect(helenPurge.blocked).toContainEqual(expect.objectContaining({ source_id: sourceId, slug: 'helentomb', code: 'phantom_redirect_residue_unreviewed' }));
+
+      // 2a. Active DB fact with row_num absent from compiled_truth fence must NOT be silently expired
+      const { stubPage: frank } = await seedPair('frank', 'people/frank-example');
+      await engine.executeRaw(
+        "INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, source) VALUES ($1, 'frank', 'frank', 7, 'Unfenced active fact on frank', 'manual')",
+        [sourceId],
+      );
+      expect(await phantomHasResidue(engine, frank)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, frank, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      const [frankFact] = await engine.executeRaw<{ expired_at: unknown; row_num: number | null }>(
+        "SELECT expired_at, row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = 'frank'",
+        [sourceId],
+      );
+      expect(frankFact?.expired_at).toBeNull();
+      expect(Number(frankFact?.row_num)).toBe(7);
+
+      // 2b. Expired ontology stint colliding with canonical must NOT crash with 23505 on idx_facts_ontology_stint_dedup
+      const { stubPage: grace } = await seedPair('grace', 'people/grace-example');
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, dimension, value, value_hash, valid_from, expired_at, fact, source)
+         VALUES ($1, 'people/grace-example', 'people/grace-example', 'role', 'CEO', 'vh1', '2025-01-01T00:00:00Z'::timestamptz, now(), 'Grace was CEO', 'manual'),
+                ($1, 'grace', 'grace', 'role', 'CEO', 'vh1', '2025-01-01T00:00:00Z'::timestamptz, now(), 'Grace was CEO', 'manual')`,
+        [sourceId],
+      );
+      expect(await phantomHasResidue(engine, grace)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, grace, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+
+      // 3a. owner_only_marks on phantom stub prevents leaking private fenced facts into unrestricted canonical page
+      const secretFence = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Private medical fact on carol | fact | 1.0 | private | high | 2026-01-01 |  | imessage |  |\n<!--- gbrain:facts:end -->';
+      const { stubPage: carolMark, canonicalPage: carolMarkCanon } = await seedPair('carolmark', 'people/carolmark-example', secretFence);
+      await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', $1)", [String(carolMark.id)]);
+      expect(await phantomHasResidue(engine, carolMark)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, carolMark, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(carolMarkCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Private medical fact');
+
+      // 3b. derivation_inputs linking phantom stub to an owner-only source prevents privacy escape into unrestricted canonical
+      const { stubPage: carolDeriv, canonicalPage: carolDerivCanon } = await seedPair('carolderiv', 'people/carolderiv-example', secretFence);
+      const privSrc = `priv-${label}-${randomUUID().slice(0, 6)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [privSrc, privSrc, JSON.stringify({ owner_only: true })]);
+      await engine.putPage('messages/thread-1', { title: 'Thread 1', type: 'note' as never, compiled_truth: '# Thread 1\n', frontmatter: {}, timeline: '' }, { sourceId: privSrc });
+      const privPage = (await engine.getPage('messages/thread-1', { sourceId: privSrc }))!;
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, $3)",
+        [String(carolDeriv.id), String(privPage.id), sourceId],
+      );
+      expect(await phantomHasResidue(engine, carolDeriv)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, carolDeriv, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(carolDerivCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Private medical fact');
     }
   }, 180_000);
 });

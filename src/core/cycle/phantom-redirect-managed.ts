@@ -264,7 +264,7 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const current = await engine.readPageSnapshot(page.slug, { sourceId });
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
-    if (await phantomHasResidue(engine, current.page)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
+    if (await phantomHasResidue(engine, current.page, canonical)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
     const deleteIntent = {
       kind: 'managed_maintenance_phantom_delete',
       expected_revision: phantom.revision,
@@ -369,7 +369,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
         { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
     }
     const current = await db.readPageSnapshot(row.slug, { sourceId: row.source_id });
-    if (!current || current.page.id !== pageId || await phantomHasResidue(db, current.page)) {
+    if (!current || current.page.id !== pageId || await phantomHasResidue(db, current.page, canonicalSlug)) {
       throw opError('revision_conflict', 'The phantom gained unmoved data after its merge.',
         `Phantom page ${row.slug} in source ${row.source_id} gained unmoved data after its merge, so request ${row.request_id} did not delete it. Review the page; the next cycle re-evaluates it.`,
         { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });

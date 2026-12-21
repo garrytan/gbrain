@@ -57,8 +57,10 @@ export const PHANTOM_PAGE_REF_TABLES: Readonly<Record<string, PhantomPageRefDisp
   question_evidence: 'residue',
   memory_proposals: 'residue',
   trust_proposals: 'residue',
+  owner_only_marks: 'residue',
+  derivation_inputs: 'residue',
 
-  // Migrated by phantom redirect
+  // Migrated by phantom redirect (links.from_page_id/to_page_id migrated; links.origin_page_id blocked as residue)
   links: 'migrated',
   slug_aliases: 'migrated',
 
@@ -88,8 +90,9 @@ export const PHANTOM_PAGE_REF_TABLES: Readonly<Record<string, PhantomPageRefDisp
 };
 
 /**
- * Checks whether a single page ($1::int page_id, $2::text source_id, $3::text slug)
- * owns any unmoved residue row across all 23 residue tables.
+ * Checks whether a single page ($1::int page_id, $2::text source_id, $3::text slug,
+ * $4::int[] mapped fence row numbers) owns any unmoved residue row across all 27
+ * residue tables, links.origin_page_id, or unmoved/dimensioned facts.
  *
  * Parity with deletePurgedPageFiles: matches files bound by page_id OR slug-only
  * rows where page_id IS NULL AND page_slug = $3 AND (source_id = $2 OR source_id IS NULL).
@@ -122,10 +125,13 @@ WHERE (
   OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = $1::int OR (qe.page_id IS NULL AND qe.source_id = $2::text AND qe.page_slug = $3::text))
   OR EXISTS (SELECT 1 FROM memory_proposals mp WHERE mp.source_id = $2::text AND (mp.slug = $3::text OR mp.to_slug = $3::text))
   OR EXISTS (SELECT 1 FROM trust_proposals tp2 WHERE tp2.source_id = $2::text AND ((tp2.target_table = 'pages' AND tp2.target_id = $1::int) OR (tp2.related_table = 'pages' AND tp2.related_id = $1::int)))
-  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug = $3::text AND f.expired_at IS NULL AND (f.row_num IS NULL OR f.dimension IS NOT NULL))
+  OR EXISTS (SELECT 1 FROM owner_only_marks oom WHERE oom.row_table = 'pages' AND oom.row_id = ($1::int)::text)
+  OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = ($1::int)::text) OR (di.input_table = 'pages' AND di.input_id = ($1::int)::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = $2::text AND df.dimension IS NULL AND ((df.source_markdown_slug = $3::text AND (df.expired_at IS NOT NULL OR df.row_num = ANY($4::int[]))) OR ($5::text IS NOT NULL AND df.source_markdown_slug = $5::text))))))
+  OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug = $3::text AND (f.dimension IS NOT NULL OR (f.expired_at IS NULL AND (f.row_num IS NULL OR NOT (f.row_num = ANY($4::int[]))))))
   OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text)
   OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.entity_slug = $3::text AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> $3::text) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text))
-  OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
+  OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','owner_only_marks','derivation_inputs','links','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
 )
 `;
 
@@ -191,10 +197,13 @@ WHERE p.deleted_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
     OR EXISTS (SELECT 1 FROM memory_proposals mp WHERE mp.source_id = p.source_id AND (mp.slug = p.slug OR mp.to_slug = p.slug))
     OR EXISTS (SELECT 1 FROM trust_proposals tp2 WHERE tp2.source_id = p.source_id AND ((tp2.target_table = 'pages' AND tp2.target_id = p.id) OR (tp2.related_table = 'pages' AND tp2.related_id = p.id)))
-    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.expired_at IS NULL)
+    OR EXISTS (SELECT 1 FROM owner_only_marks oom WHERE oom.row_table = 'pages' AND oom.row_id = p.id::text)
+    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df JOIN slug_aliases sa2 ON sa2.source_id = p.source_id AND sa2.alias_slug = p.slug AND sa2.notes = 'rename' WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = p.source_id AND df.source_markdown_slug = sa2.canonical_slug))))
+    OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND (f.expired_at IS NULL OR f.dimension IS NOT NULL))
     OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug)
     OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> p.slug) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug))
-    OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
+    OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','owner_only_marks','derivation_inputs','links','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
   )
 ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC
 `;
@@ -258,10 +267,13 @@ WHERE p.id = $1::int
     OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
     OR EXISTS (SELECT 1 FROM memory_proposals mp WHERE mp.source_id = p.source_id AND (mp.slug = p.slug OR mp.to_slug = p.slug))
     OR EXISTS (SELECT 1 FROM trust_proposals tp2 WHERE tp2.source_id = p.source_id AND ((tp2.target_table = 'pages' AND tp2.target_id = p.id) OR (tp2.related_table = 'pages' AND tp2.related_id = p.id)))
-    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.expired_at IS NULL)
+    OR EXISTS (SELECT 1 FROM owner_only_marks oom WHERE oom.row_table = 'pages' AND oom.row_id = p.id::text)
+    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df JOIN slug_aliases sa2 ON sa2.source_id = p.source_id AND sa2.alias_slug = p.slug AND sa2.notes = 'rename' WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = p.source_id AND df.source_markdown_slug = sa2.canonical_slug))))
+    OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND (f.expired_at IS NULL OR f.dimension IS NOT NULL))
     OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug)
     OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> p.slug) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug))
-    OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
+    OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','owner_only_marks','derivation_inputs','links','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
   )
 `;
 
@@ -321,10 +333,12 @@ export async function phantomHasUnmovedRows(
   pageId: number,
   sourceId: string,
   slug: string,
+  fenceRowNums: readonly number[] = [],
+  migratedCanonicalSlug: string | null = null,
 ): Promise<boolean> {
   const rows = await exec.executeRaw<{ has_residue: number }>(
     PHANTOM_UNMOVED_ROWS_SQL,
-    [pageId, sourceId, slug],
+    [pageId, sourceId, slug, [...fenceRowNums], migratedCanonicalSlug],
   );
   return rows.length > 0;
 }

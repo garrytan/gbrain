@@ -722,14 +722,15 @@ function hasNonEmptyFrontmatterTags(tags: unknown): boolean {
  * raw_data, entity_identities, takes, tags, timeline_entries, link_transitions,
  * aliases, open_loops, holds, etc.).
  */
-export async function phantomHasResidue(engine: BrainEngine, page: Page): Promise<boolean> {
+export async function phantomHasResidue(engine: BrainEngine, page: Page, migratedCanonicalSlug: string | null = null): Promise<boolean> {
   if (page.body_storage === 'segmented') return true;
   const residue = stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '')
     + (page.timeline ?? '').trim()
     + Object.keys(page.frontmatter ?? {}).filter(key => !PHANTOM_STUB_FRONTMATTER.has(key)).join(',');
   if (residue.length > 0) return true;
   if (hasNonEmptyFrontmatterTags(page.frontmatter?.tags)) return true;
-  return phantomHasUnmovedRows(engine, page.id, page.source_id ?? 'default', page.slug);
+  const fenceRowNums = parseFactsFence(page.compiled_truth ?? '').facts.map(f => f.rowNum);
+  return phantomHasUnmovedRows(engine, page.id, page.source_id ?? 'default', page.slug, fenceRowNums, migratedCanonicalSlug);
 }
 
 function unlinkVerifiedClassicStubFile(args: {
