@@ -97,6 +97,7 @@ async function runPagesCli(engine: BrainEngine, args: string[]): Promise<string>
 interface UnmanagedTarget {
   label: 'pglite' | 'postgres';
   engine: BrainEngine;
+  databaseUrl?: string;
   close: () => Promise<void>;
 }
 
@@ -116,7 +117,7 @@ beforeAll(async () => {
   await legacyEngine.initSchema();
   if (backends.includes('postgres')) {
     const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
-    unmanagedTargets.push({ label: 'postgres', engine: pg.engine, close: async () => { await pg.engine.disconnect(); await pg.close(); } });
+    unmanagedTargets.push({ label: 'postgres', engine: pg.engine, databaseUrl: pg.databaseUrl, close: async () => { await pg.engine.disconnect(); await pg.close(); } });
   }
 }, 120_000);
 
@@ -500,6 +501,82 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(goneRes.outcome).toBe('drift');
       expect(existsSync(join(brainDir, `${goneStub}.md`))).toBe(true);
       expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', ['default', goneStub])).length).toBe(0);
+
+      // Capy R1 deadlock regression: canonical created BEFORE phantom (canonical.id < phantom.id,
+      // while phantom.slug < canonical.slug). commitPhantomRedirectTx must acquire both page keys
+      // through tx.lockPageKeys in canonical (sourceId, slug) order so concurrent lockPageKeys
+      // writers (e.g. autoLinkWrittenPage) never AB-BA deadlock on PostgreSQL.
+      const lockStub = `loki${label[0]}`;
+      const lockCanonical = `people/${lockStub}-example`;
+      await engine.putPage(lockCanonical, { title: `${lockStub}-example`, type: 'person' as never, compiled_truth: `# ${lockStub}-example\n`, frontmatter: {}, timeline: '' });
+      writeFileSync(join(brainDir, `${lockCanonical}.md`), `---\ntype: person\ntitle: ${lockStub}-example\n---\n\n# ${lockStub}-example\n`);
+      await engine.putPage(lockStub, { title: lockStub, type: 'person' as never, compiled_truth: `# ${lockStub}\n`, frontmatter: {}, timeline: '' });
+      writeFileSync(join(brainDir, `${lockStub}.md`), `# ${lockStub}\n`);
+      const lockCanPage = (await engine.getPage(lockCanonical, { sourceId: 'default' }))!;
+      const lockStubPage = (await engine.getPage(lockStub, { sourceId: 'default' }))!;
+      expect(lockCanPage.id).toBeLessThan(lockStubPage.id);
+      expect(lockStub < lockCanonical).toBe(true);
+
+      const lockedPairs: Array<Array<{ sourceId: string; slug: string }>> = [];
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        return origTx.call(this, async tx => {
+          const origLock = tx.lockPageKeys.bind(tx);
+          tx.lockPageKeys = async keys => {
+            lockedPairs.push(keys.map(k => ({ sourceId: k.sourceId, slug: k.slug })));
+            return origLock(keys);
+          };
+          return fn(tx);
+        }) as Promise<T>;
+      }) as BrainEngine['transaction'];
+
+      let peer: PostgresEngine | null = null;
+      let releasePeer!: () => void;
+      const peerHeld = new Promise<void>(r => { releasePeer = r; });
+      let peerReady!: () => void;
+      const peerLocked = new Promise<void>(r => { peerReady = r; });
+      let peerTx: Promise<void> | null = null;
+      try {
+        const target = unmanagedTargets.find(t => t.engine === engine)!;
+        if (target.databaseUrl) {
+          peer = new PostgresEngine();
+          await peer.connect({ database_url: target.databaseUrl, poolSize: 2 });
+          peerTx = peer.transaction(async ptx => {
+            // Mimics runAutoLink/lockPageKeys locking lockStub ('loki*') first, then lockCanonical ('people/loki*').
+            // Under the old ascending-id lock order (canonical.id < phantom.id), acquiring lockCanonical here
+            // after redirect held lockCanonical and waited on lockStub caused a PostgreSQL 40P01 deadlock.
+            await ptx.lockPageKeys([{ sourceId: 'default', slug: lockStub }]);
+            peerReady();
+            await peerHeld;
+            await ptx.lockPageKeys([{ sourceId: 'default', slug: lockCanonical }]);
+          });
+          await peerLocked;
+        }
+        const redirectPromise = withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, lockStubPage, 'default', brainDir, false));
+        if (peerTx && peer) {
+          const deadline = Date.now() + 10_000;
+          let contended = false;
+          while (Date.now() < deadline) {
+            const blocked = await peer.executeRaw<{ n: number }>(
+              `SELECT 1 AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`,
+            );
+            if (blocked.length > 0) { contended = true; break; }
+            await Bun.sleep(10); // gstack-timing-ok: yields event loop while polling pg_stat_activity for lock contention
+          }
+          expect(contended).toBe(true);
+          releasePeer();
+          await peerTx;
+        }
+        const lockRes = await redirectPromise;
+        expect(lockRes.outcome).toBe('redirected');
+      } finally {
+        engine.transaction = origTx;
+        releasePeer();
+        if (peer) await peer.disconnect();
+      }
+      expect(lockedPairs.some(pair =>
+        pair.some(k => k.sourceId === 'default' && k.slug === lockStub)
+        && pair.some(k => k.sourceId === 'default' && k.slug === lockCanonical),
+      )).toBe(true);
     }
   }, 120_000);
 

@@ -302,15 +302,6 @@ export async function lockedPhantomTombstoneHasResidue(exec: Raw, pageId: number
  * so the subsequent phantomHasUnmovedRows query reads a fresh MVCC snapshot
  * containing their committed rows.
  */
-/**
- * Lock the source row FOR SHARE BEFORE taking pages FOR UPDATE so unmanaged
- * phantom redirect matches recordFactWithdrawal's lock order (sources -> pages)
- * and cannot AB-BA deadlock when movePhantomFacts triggers gbrain_preserve_fact_withdrawal.
- */
-export async function lockPhantomSourceRow(exec: Raw, sourceId: string): Promise<void> {
-  await exec.executeRaw('SELECT id FROM sources WHERE id = $1::text FOR SHARE', [sourceId]);
-}
-
 /** Move fact_withdrawals from phantomSlug to canonicalSlug inside the caller's transaction. */
 export async function movePhantomWithdrawals(exec: Raw, sourceId: string, phantomSlug: string, canonicalSlug: string): Promise<void> {
   await exec.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, phantomSlug, canonicalSlug]);

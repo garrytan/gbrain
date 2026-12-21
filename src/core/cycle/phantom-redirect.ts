@@ -69,7 +69,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
-import { lockPhantomPageRow, lockPhantomSourceRow, phantomHasUnmovedRows } from '../engine-sql/phantom-residue.ts';
+import { phantomHasUnmovedRows } from '../engine-sql/phantom-residue.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -326,21 +326,24 @@ async function commitPhantomRedirectTx(
   const fileMoved = new Error('canonical file changed during the phantom redirect');
   try {
     return await maintenanceTransaction(engine, async tx => {
-      // Lock sources FOR SHARE before pages FOR UPDATE to match recordFactWithdrawal's lock order.
-      await lockPhantomSourceRow(tx, sourceId);
-      // Lock canonical and phantom rows in ascending id order to prevent AB-BA deadlocks.
-      if (canonicalId !== null && canonicalId < page.id) {
-        if (!await lockPhantomPageRow(tx, canonicalId, sourceId)) return { outcome: 'canonical_drift' as const, migrated: 0 };
-        if (!await lockPhantomPageRow(tx, page.id, sourceId)) return { outcome: 'gone' as const, migrated: 0 };
-      } else {
-        if (!await lockPhantomPageRow(tx, page.id, sourceId)) return { outcome: 'gone' as const, migrated: 0 };
-        if (canonicalId !== null && canonicalId !== page.id && !await lockPhantomPageRow(tx, canonicalId, sourceId)) {
+      // Acquire sources FOR SHARE, page_write_guards, and pages FOR UPDATE in
+      // canonical (sourceId, slug) order via lockPageKeys so concurrent writers
+      // (autoLink, withdrawal, rename, purge) cannot AB-BA deadlock.
+      await tx.lockPageKeys(
+        canonical === page.slug
+          ? [{ sourceId, slug: page.slug }]
+          : [{ sourceId, slug: page.slug }, { sourceId, slug: canonical }],
+      );
+      const currentSnap = await tx.readPageSnapshot(page.slug, { sourceId });
+      if (!currentSnap) return { outcome: 'gone' as const, migrated: 0 };
+      if (currentSnap.page.id !== page.id || currentSnap.page.content_hash !== page.content_hash || currentSnap.revision !== expectedRevision) {
+        return { outcome: 'changed' as const, migrated: 0 };
+      }
+      if (canonicalId !== null) {
+        const canonicalCheck = await tx.getPage(canonical, { sourceId });
+        if (!canonicalCheck || canonicalCheck.id !== canonicalId) {
           return { outcome: 'canonical_drift' as const, migrated: 0 };
         }
-      }
-      const currentSnap = await tx.readPageSnapshot(page.slug, { sourceId });
-      if (!currentSnap || currentSnap.page.id !== page.id || currentSnap.page.content_hash !== page.content_hash || currentSnap.revision !== expectedRevision) {
-        return { outcome: 'changed' as const, migrated: 0 };
       }
       if (await preserveWithdrawnFenceRows(tx, sourceId, overlaidPhantomTruth, page.slug) !== overlaidPhantomTruth) {
         return { outcome: 'changed' as const, migrated: 0 };
@@ -358,7 +361,9 @@ async function commitPhantomRedirectTx(
       }
 
       const canonicalPage = await tx.getPage(canonical, { sourceId });
-      if (canonicalId !== null && !canonicalPage) return { outcome: 'canonical_drift' as const, migrated: 0 };
+      if (canonicalId !== null && (!canonicalPage || canonicalPage.id !== canonicalId)) {
+        return { outcome: 'canonical_drift' as const, migrated: 0 };
+      }
 
       // Withdrawals move first so the withdrawal trigger honors them as the
       // phantom's fact rows take the canonical subject.
