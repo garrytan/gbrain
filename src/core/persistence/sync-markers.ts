@@ -224,12 +224,29 @@ async function readTombstoneDeleteState(
   sourceId: string,
   slug: string,
   pageId: number,
-): Promise<{ writeThrough: TombstoneDeleteWriteThrough; sync: boolean }> {
-  const [found] = await exec.executeRaw<{ written: string | null; operation: string | null; kind: string | null; sync: boolean }>(`
+): Promise<{ writeThrough: TombstoneDeleteWriteThrough; sync: boolean; hasTombstoneHold: boolean }> {
+  const [found] = await exec.executeRaw<{
+    written: string | null;
+    operation: string | null;
+    kind: string | null;
+    has_recoverable_until: boolean;
+    sync: boolean;
+    has_tombstone_hold: boolean;
+  }>(`
     SELECT d.outcome->'write_through'->>'written' AS written,
            d.operation,
            d.intent->>'kind' AS kind,
-           ${syncDeleteOrigin('p')} AS sync
+           (d.outcome->>'recoverable_until' IS NOT NULL) AS has_recoverable_until,
+           ${syncDeleteOrigin('p')} AS sync,
+           EXISTS (
+             SELECT 1
+             FROM op_checkpoints h
+             WHERE h.op = 'sync-hold'
+               AND (h.completed_keys->0->>'page_id') = p.id::text
+               AND h.completed_keys->0->>'source_id' = $1
+               AND h.completed_keys->0->>'code' = 'file_drift'
+               AND h.completed_keys->0->'meta'->>'state' = 'tombstone_edited'
+           ) AS has_tombstone_hold
     FROM pages p
     LEFT JOIN LATERAL (
       SELECT r.sequence, r.operation, r.intent, r.outcome
@@ -243,7 +260,8 @@ async function readTombstoneDeleteState(
         AND r.outcome->>'retention' IS DISTINCT FROM 'true'
         AND (r.intent IS NULL OR r.intent->>'retention' IS DISTINCT FROM 'true')
         AND (r.operation = 'delete_page'
-          OR (r.operation = 'submit_job' AND r.outcome->>'status' = 'soft_deleted'))
+          OR (r.operation = 'revert_version' AND r.outcome->>'deleted' = 'true')
+          OR (r.operation = 'submit_job' AND r.outcome->>'status' IN ('soft_deleted', 'file_removed')))
       ORDER BY r.sequence DESC
       LIMIT 1
     ) d ON NOT EXISTS (
@@ -257,19 +275,21 @@ async function readTombstoneDeleteState(
         AND l.outcome->>'noop' IS DISTINCT FROM 'true'
         AND l.outcome->>'status' IS DISTINCT FROM 'duplicate'
         AND (
-          l.operation IN ('restore_page', 'revert_version', 'put_page')
-          OR (l.operation = 'submit_job' AND l.outcome->>'status' IN ('restored', 'reverted', 'created_or_updated', 'created', 'updated', 'renamed'))
+          l.operation IN ('restore_page', 'put_page', 'capture')
+          OR (l.operation = 'revert_version' AND l.outcome->>'deleted' IS DISTINCT FROM 'true')
+          OR (l.operation = 'submit_job' AND l.outcome->>'status' IN ('restored', 'created_or_updated', 'created', 'updated', 'renamed'))
         )
     )
     WHERE p.id = $3
     LIMIT 1`, [sourceId, slug, pageId]);
   const sync = found?.sync === true;
-  if (!found || !found.operation) return { writeThrough: 'none', sync };
-  if (found.written === 'true') return { writeThrough: 'removed', sync };
-  if (found.written === 'false' && !sync && (found.operation === 'delete_page' || found.kind === 'managed_maintenance_phantom_delete')) {
-    return { writeThrough: 'kept', sync };
+  const hasTombstoneHold = found?.has_tombstone_hold === true;
+  if (!found || !found.operation) return { writeThrough: 'none', sync, hasTombstoneHold };
+  if (found.written === 'true') return { writeThrough: 'removed', sync, hasTombstoneHold };
+  if (found.written === 'false' && !sync && (found.operation === 'delete_page' || found.kind === 'managed_maintenance_phantom_delete' || found.has_recoverable_until)) {
+    return { writeThrough: 'kept', sync, hasTombstoneHold };
   }
-  return { writeThrough: 'none', sync };
+  return { writeThrough: 'none', sync, hasTombstoneHold };
 }
 
 export interface RetentionPurgeFileDecision {
@@ -283,7 +303,7 @@ export interface RetentionPurgeFileDecision {
 /**
  * Decides whether a retention purge must keep the target file on disk and whether it should skip writing an
  * origin-deletion marker (GST-2201 committed files; #13019 uncommitted user-restored files after a prior soft-delete
- * already removed the file on disk).
+ * already removed the file on disk or a sync-made tombstone).
  */
 export async function evaluateRetentionPurgeFile(
   engine: BrainEngine,
@@ -294,15 +314,15 @@ export async function evaluateRetentionPurgeFile(
   if (!originInGit && !filePresentOnDisk) {
     return { committedFile: false, restoredFile: false, keepFile: false, keepOrigin: false, syncCommittedRefusal: false };
   }
-  const { writeThrough, sync } = await readTombstoneDeleteState(engine, input.sourceId, input.slug, input.pageId);
+  const { writeThrough, sync, hasTombstoneHold } = await readTombstoneDeleteState(engine, input.sourceId, input.slug, input.pageId);
   const committedFile = originInGit && writeThrough !== 'kept';
-  const restoredFile = !committedFile && filePresentOnDisk && writeThrough === 'removed';
+  const restoredFile = !committedFile && filePresentOnDisk && (writeThrough === 'removed' || sync);
   const keepFile = committedFile || restoredFile;
   if (committedFile) {
     if (sync && filePresentOnDisk) return { committedFile, restoredFile: false, keepFile: true, keepOrigin: true, syncCommittedRefusal: true };
     return { committedFile, restoredFile: false, keepFile: true, keepOrigin: sync, syncCommittedRefusal: false };
   }
-  return { committedFile: false, restoredFile, keepFile, keepOrigin: restoredFile, syncCommittedRefusal: false };
+  return { committedFile: false, restoredFile, keepFile, keepOrigin: restoredFile && !hasTombstoneHold, syncCommittedRefusal: false };
 }
 
 /** Re-checks commit and restore races inside publication validation before a retention purge can unlink a file. */
@@ -313,8 +333,8 @@ export async function detectRetentionPurgeFileRace(
   const committed = await originCommitted(tx, input.sourceId, input.sourcePath);
   const restoredNow = !input.restoredFile && !!input.filePath && existsSync(input.filePath);
   if (!committed && !restoredNow) return null;
-  const { writeThrough } = await readTombstoneDeleteState(tx, input.sourceId, input.slug, input.pageId);
+  const { writeThrough, sync } = await readTombstoneDeleteState(tx, input.sourceId, input.slug, input.pageId);
   if (committed && writeThrough !== 'kept') return 'committed';
-  if (restoredNow && writeThrough === 'removed') return 'restored';
+  if (restoredNow && (writeThrough === 'removed' || sync)) return 'restored';
   return null;
 }
