@@ -50,7 +50,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     // API materializers and managed git clones can recreate missing paths or
     // invoke credential commands. Clearing only local_path is insufficient.
     const external = (row.local_path !== null && rebased === null)
-      || typeof config.kind === 'string' || typeof config.remote_url === 'string';
+      || typeof config.kind === 'string' || typeof config.remote_url === 'string' || config.managed_clone === true;
     if (external) {
       inventory.sources.push(row);
       const detached = {

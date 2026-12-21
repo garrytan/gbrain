@@ -5,6 +5,7 @@ import { isConnectorSourceKind } from './connector-identity.ts';
 import { withCoordinatedWrite } from './context.ts';
 import { maintenanceAttribution } from './attribution.ts';
 import { readManagedMode } from './managed-mode.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 
 /**
  * `gbrain sources set-path <id> --clear` (#5673): clear a connector source's
@@ -36,7 +37,7 @@ export async function clearConnectorLocalPath(engine: BrainEngine, sourceId: str
     }
     if (source.local_path === null) return { prior: null, connector };
     const managed = await readManagedMode(tx);
-    const clear = () => tx.executeRaw('UPDATE sources SET local_path=NULL WHERE id=$1 AND incarnation=$2::uuid', [sourceId, source.incarnation]);
+    const clear = () => tx.executeRaw(`UPDATE sources SET local_path=NULL, config=${SOURCE_CONFIG_OBJECT_SQL} - $3::text[] WHERE id=$1 AND incarnation=$2::uuid`, [sourceId, source.incarnation, ['managed_clone', 'gh_managed', 'g_managed']]);
     if (managed) await withCoordinatedWrite(tx, [sourceId], clear, await maintenanceAttribution(tx));
     else await clear();
     return { prior: source.local_path, connector };

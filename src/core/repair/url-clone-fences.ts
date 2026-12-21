@@ -50,7 +50,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet, type ApprovedSetKey } from '../persistence/preview-approval.ts';
 import { resolveSlugForPath } from '../sync.ts';
-import { isOwnedClone, trackedChanges, urlCloneReadOnly, urlCloneRepairPreviewArgv } from '../url-clone.ts';
+import { isUrlCloneRecord, trackedChanges, urlCloneReadOnly, urlCloneRepairPreviewArgv } from '../url-clone.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan } from './core.ts';
 
 const DOCS = 'docs/guides/repair.md#url-clone-fences';
@@ -126,7 +126,7 @@ async function survey(engine: BrainEngine, sourceIds: string[]): Promise<{ files
     'SELECT id, incarnation::text AS incarnation, local_path, config FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [sourceIds]);
   for (const source of sources) {
     const root = canonicalRoot(source.local_path);
-    if (!root || !isOwnedClone(source)) continue;
+    if (!root || !isUrlCloneRecord(source)) continue;
     let paths: string[];
     let staged: Set<string>;
     try {

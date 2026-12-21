@@ -64,7 +64,14 @@ import { deleteSourceRow } from './source-delete.ts';
 import { inspectSourceEpisodeEnrollments, type SourceEpisodeEnrollment } from './engine-sql/episode-removal.ts';
 import { episodeEnrolledError, episodeRemedyCommand, withSourceCleanupClaim } from './episodes/removal-guard.ts';
 import { ensureOwnerOnlyMarkTriggersAtRun } from './access/owner-only-marks.ts';
-import { defaultCloneDir, isOwnedClone } from './url-clone.ts';
+import {
+  defaultCloneDir,
+  isInsideManagedClonesDir,
+  isLexicallyInsideManagedClonesDir,
+  isOwnedClone,
+  isSymlinkLeaf,
+} from './url-clone.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 
 // ── Errors ──────────────────────────────────────────────────────────────────
@@ -627,11 +634,11 @@ export async function addSource(
       throw e;
     }
 
-    // managed_clone:true is the ownership marker (#1881). It authorizes
-    // recloneIfMissing to rm+replace this clone — gbrain created it, here or at
-    // a --clone-dir path. A user-tree row (created by an external INSERT, no
-    // --url) never carries this, so it can never be deleted by reclone.
-    const config: Record<string, unknown> = { remote_url: parsedUrl.url, managed_clone: true };
+    // #13013 / #1881: stamp managed_clone:true ONLY when finalPath is inside
+    // GBrain's managed clones dir ($GBRAIN_HOME/.gbrain/clones/). A custom
+    // --clone-dir outside clones/ is user-chosen storage and must never be
+    // eligible for destructive re-clone replacement.
+    const config: Record<string, unknown> = { remote_url: parsedUrl.url, ...(isInsideManagedClonesDir(finalPath!) ? { managed_clone: true } : {}) };
     config.added_by_remote_caller = opts.addedByRemoteCaller === true;
     if (opts.federated !== null && opts.federated !== undefined) {
       config.federated = opts.federated;
@@ -800,8 +807,8 @@ export async function addSource(
         `UPDATE sources
             SET local_path = $2,
                 name = COALESCE($3, name),
-                config = CASE WHEN $4::boolean IS NULL THEN config
-                              ELSE COALESCE(config, '{}'::jsonb)
+                config = CASE WHEN $4::boolean IS NULL THEN ${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone'
+                              ELSE (${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone')
                                    || jsonb_build_object('federated', $4::boolean) END
           WHERE id = $1`,
         [opts.id, finalPath, opts.name ?? null, opts.federated ?? null],
@@ -1079,7 +1086,8 @@ export async function removeSource(
     !opts.keepStorage &&
     src.local_path &&
     (remoteUrl || ghManaged || gManaged) &&
-    isPathContained(src.local_path, cloneRoot)
+    isPathContained(src.local_path, cloneRoot) &&
+    realpathSync(src.local_path) !== realpathSync(cloneRoot)
   ) {
     try {
       const lst = lstatSync(src.local_path);
@@ -1235,25 +1243,32 @@ export async function recloneIfMissing(
       `Refusing to re-clone "${id}": its stored local_path "${src.local_path}" is relative, so it would name the current directory. Run gbrain sources set-path ${id} <absolute-directory>, then retry.`);
   }
 
-  const state = validateRepoState(src.local_path, remoteUrl);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- strips trailing slashes from validated absolute local_path before symlink/containment guards
+  const targetPath = resolvePath(src.local_path);
+  const state = validateRepoState(targetPath, remoteUrl);
   if (state === 'healthy') return false;
 
-  // #1881 ownership guard — abort BEFORE any filesystem op. recloneIfMissing
-  // deletes local_path; gbrain may only do that to a clone it created, never a
-  // user working tree. A row with remote_url + an unowned local_path (the
-  // gstack-orchestrator federated shape) is refused here, loudly, untouched.
-  if (!isOwnedClone(src)) {
+  // #13013 / #1881 ownership & managed-clones containment guard — abort BEFORE
+  // any filesystem op. Check a planted symlink leaf inside clones/ first so
+  // symlink tampering surfaces as symlink_escape; then enforce both isOwnedClone
+  // and strict canonicalized containment inside $GBRAIN_HOME/.gbrain/clones/.
+  if (isLexicallyInsideManagedClonesDir(targetPath) && isSymlinkLeaf(targetPath)) {
+    throw new SourceOpError(
+      'symlink_escape',
+      `Refusing to re-clone "${id}": local_path ${src.local_path} is a symlink.`,
+    );
+  }
+  if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
   }
 
-  // EXDEV-safe atomic reclone. Clone into a SIBLING temp of local_path (not the
-  // shared clones/.tmp, which can be on a different mount than a --clone-dir
-  // target → EXDEV → "deleted but not recloned"). Then swap: move old aside →
-  // move new in → drop old, so local_path is never left missing-and-unrecoverable.
-  const parent = dirname(src.local_path);
+  // EXDEV-safe atomic reclone. Clone into a SIBLING temp of targetPath inside
+  // the managed clones directory, then swap: move old aside → move new in →
+  // drop old, so targetPath is never left missing-and-unrecoverable.
+  const parent = dirname(targetPath);
   mkdirSync(parent, { recursive: true });
   const rand = randomBytes(6).toString('hex');
-  const tempDir = join(parent, `.gbrain-reclone-${basename(src.local_path)}-${rand}`);
+  const tempDir = join(parent, `.gbrain-reclone-${basename(targetPath)}-${rand}`);
   try {
     cloneRepo(remoteUrl, tempDir, { skipLfs: lfsDownloadsOff(src.config) });
   } catch (e) {
@@ -1264,43 +1279,37 @@ export async function recloneIfMissing(
     throw e;
   }
 
-  // TOCTOU re-check immediately before the destructive move: re-confirm
-  // ownership AND reject a symlink leaf swapped in after the entry check (never
-  // rm-rf / rename through a symlink).
-  if (!isOwnedClone(src)) {
+  // TOCTOU re-check immediately before the destructive move: reject any
+  // symlink leaf swapped in after the entry check and re-confirm canonicalized
+  // containment inside GBrain's managed clones directory.
+  if (isSymlinkLeaf(targetPath)) {
+    rmSync(tempDir, { recursive: true, force: true });
+    throw new SourceOpError(
+      'symlink_escape',
+      `Refusing to re-clone "${id}": local_path ${src.local_path} is a symlink.`,
+    );
+  }
+  if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     rmSync(tempDir, { recursive: true, force: true });
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
   }
   let aside: string | null = null;
   try {
-    if (existsSync(src.local_path)) {
-      // Symlink leaf guard: never rename/rm *through* a symlinked leaf — that's
-      // the TOCTOU swap-in vector (an attacker plants a symlink at local_path
-      // between the entry ownership check and this rename). An owned clone's leaf
-      // is a real dir gbrain created; a symlink here means tamper, so fail closed.
-      // (Symlinked ANCESTORS are intentionally NOT rejected here: for an owned
-      // clone gbrain created the dir at this path — cloneRepo refuses a non-empty
-      // dest, so a pre-existing user tree can never become an owned clone — and a
-      // realpath-chain check false-positives on ubiquitous system symlinks like
-      // macOS /var -> /private/var. The residual DB-trust risk, a forged
-      // managed_clone marker on an arbitrary path, is tracked as a TODO and is
-      // not closable by a path check.)
-      if (lstatSync(src.local_path).isSymbolicLink()) {
+    if (existsSync(targetPath)) {
+      const candidateAside = `${targetPath}.old-${rand}`;
+      if (!isInsideManagedClonesDir(candidateAside)) {
         rmSync(tempDir, { recursive: true, force: true });
-        throw new SourceOpError(
-          'symlink_escape',
-          `Refusing to re-clone "${id}": local_path ${src.local_path} is a symlink.`,
-        );
+        throw new SourceOpError('unmanaged_path', unownedHint(src, state));
       }
-      aside = `${src.local_path}.old-${rand}`;
-      renameSync(src.local_path, aside); // same fs (sibling) — no EXDEV
+      aside = candidateAside;
+      renameSync(targetPath, aside); // same fs (sibling) — no EXDEV
     }
-    renameSync(tempDir, src.local_path); // same fs — no EXDEV
+    renameSync(tempDir, targetPath); // same fs — no EXDEV
   } catch (e) {
-    // Best-effort restore of the original if the swap left local_path missing.
-    if (aside && !existsSync(src.local_path)) {
+    // Best-effort restore of the original if the swap left targetPath missing.
+    if (aside && !existsSync(targetPath)) {
       try {
-        renameSync(aside, src.local_path);
+        renameSync(aside, targetPath);
       } catch {
         /* original kept at `aside`; surfaced via the thrown error below */
       }
@@ -1320,6 +1329,10 @@ export async function recloneIfMissing(
       e,
     );
   }
-  if (aside) rmSync(aside, { recursive: true, force: true });
+  // Final defense-in-depth containment check before recursive deletion:
+  // recloneIfMissing must NEVER rmSync outside GBrain's managed clones dir.
+  if (aside && isInsideManagedClonesDir(aside) && !isSymlinkLeaf(aside)) {
+    rmSync(aside, { recursive: true, force: true });
+  }
   return true;
 }

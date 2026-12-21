@@ -6,6 +6,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { parseSourceConfig } from '../sources-load.ts';
+import { isInsideManagedClonesDir } from '../url-clone.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots, withFilesystemPublication } from './filesystem-guard.ts';
 import { hostIdFor } from './identity.ts';
@@ -176,7 +177,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
           await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
           await withCoordinatedWrite(tx,sources,async()=>{
             if(record.operation==='add')await tx.executeRaw('INSERT INTO sources(id,name,local_path,config,incarnation) VALUES($1,$2,$3,$4::text::jsonb,$5::uuid)',
-              [record.sourceId,record.input.name??record.sourceId,record.target,JSON.stringify({...record.input.config,remote_url:record.input.remoteUrl,managed_clone:true}),record.incarnation]);
+              [record.sourceId,record.input.name??record.sourceId,record.target,JSON.stringify({...record.input.config,remote_url:record.input.remoteUrl,...(isInsideManagedClonesDir(record.target)?{managed_clone:true}:{})}),record.incarnation]);
             else await tx.executeRaw('UPDATE sources SET last_commit=NULL,last_sync_at=NULL WHERE id=$1 AND incarnation=$2::uuid',[record.sourceId,record.incarnation]);
           },principalAttribution({kind:'local_cli',id:row.principal_id}));
           await advanceTopology(tx,[record.worktreeId]);

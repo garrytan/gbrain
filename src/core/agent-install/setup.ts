@@ -18,6 +18,7 @@ import {
 import { bunSpawn, bunSpawnSync } from '../spawn.ts';
 import { MINIMUM_BUN_VERSION, bunVersionMeets } from '../runtime-version.ts';
 import { INSTALL_RAW_BASE } from '../install-ref.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 
 const SETUP_HELPER_URL = `${INSTALL_RAW_BASE}/scripts/setup-in-agent.sh`;
 
@@ -290,7 +291,7 @@ export async function setupInAgent(options: AgentSetupOptions): Promise<AgentSet
     let sharedSkills: LocalSharedSkillsResult;
     try {
       await engine.connect({ engine: 'pglite', database_path: receipt.database_path });
-      if (!receipt.adopted) await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2 AND local_path IS NULL`, [join(root, 'memory'), receipt.source_id]);
+      if (!receipt.adopted) await engine.executeRaw(`UPDATE sources SET local_path = $1, config = ${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone' WHERE id = $2 AND local_path IS NULL`, [join(root, 'memory'), receipt.source_id]);
       const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 AND COALESCE(archived, FALSE) = FALSE', [receipt.source_id]);
       if (!sources.length) throw new AgentInstallError('source_missing', 'Configured source is missing or archived; repair source routing before setup.');
       receipt.schema_version = Number(await engine.getConfig('version'));

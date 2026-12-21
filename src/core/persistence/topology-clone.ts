@@ -8,6 +8,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { parseRemoteUrl } from '../git-remote.ts';
 import { isOwnedClone, lfsDownloadsOff } from '../sources-ops.ts';
+import { isInsideManagedClonesDir } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import type { SourceLifecycleInput } from './source-lifecycle.ts';
 import type { TopologyCloneRecovery } from './topology-clone-model.ts';
@@ -55,7 +56,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
     throw opError('owner_unavailable','Reclone must run on the owner of the complete canonical worktree.',
     `This host does not own source ${input.sourceId}'s whole canonical worktree (it is unclaimed, owned elsewhere, or a subdirectory of a shared root), so nothing was recloned. Check the owner and run the reclone on that host.`,
     {fix:writerStatusFix(input.sourceId)});
-  if(input.operation==='reclone'&&(!source||!isOwnedClone({id:input.sourceId,local_path:source.local_path,config:source.config})))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
+  if(input.operation==='reclone'&&(!source||!isOwnedClone({id:input.sourceId,local_path:source.local_path,config:source.config})||!isInsideManagedClonesDir(binding!.local_path!)))throw opError('unmanaged_path','Reclone only replaces a checkout created and managed by GBrain.',
     `Source ${input.sourceId}'s checkout was not cloned by gbrain, so reclone will not replace it; nothing changed. Update that checkout with git directly, or ask the user before converting it into a managed clone.`,
     {fix:sourcesListFix()});
   const url=input.remoteUrl??source?.config.remote_url;

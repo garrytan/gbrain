@@ -16,8 +16,16 @@
  * `gbrain repair url-clone-fences` (repair/url-clone-fences.ts) moves the fence
  * rows gbrain appended database-only and restores those files from HEAD.
  */
-import { resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { gbrainPath } from './config.ts';
+import {
+  canonicalizePathWithAncestors,
+  isHostAbsolutePath,
+  isStrictlyContainedNoSymlinks,
+  isSymlinkLeaf,
+  resolvedPrefixContained,
+} from './path-confine.ts';
+import { parseSourceConfig } from './sources-load.ts';
 import { execFileSync } from './spawn.ts';
 import { gitChildEnv } from './git-env.ts';
 import type { Action } from './agent-output.ts';
@@ -30,25 +38,68 @@ export function defaultCloneDir(id: string): string {
   return gbrainPath('clones', id);
 }
 
+export { isSymlinkLeaf };
+
 /**
- * Did gbrain CREATE this clone (so re-clone/delete is safe)? Ownership, NOT
- * path-containment — a user-supplied working tree is NEVER owned, even if it
- * happens to sit under $GBRAIN_HOME. This is the #1881 guard: recloneIfMissing
- * deletes local_path, so it must only ever fire on a clone gbrain owns.
+ * Lexical check for whether a host-absolute path sits strictly beneath
+ * GBrain's managed clones directory (excluding the clones root itself and
+ * clones/.tmp). Used to distinguish a planted symlink inside clones/
+ * (`symlink_escape`) from an unrelated external path (`unmanaged_path`).
+ */
+export function isLexicallyInsideManagedClonesDir(localPath: string): boolean {
+  if (!localPath || localPath.includes('\0') || !isHostAbsolutePath(localPath)) return false;
+  let clonesRoot: string;
+  try {
+    clonesRoot = gbrainPath('clones');
+  } catch {
+    return false;
+  }
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizes stored local_path for prefix comparison only
+  const lexicalTarget = resolve(localPath);
+  const lexicalRoot = resolve(clonesRoot);
+  const resolvedRoot = canonicalizePathWithAncestors(clonesRoot);
+  for (const root of new Set([lexicalRoot, resolvedRoot])) {
+    if (lexicalTarget === root || !resolvedPrefixContained(lexicalTarget, root, sep)) continue;
+    if (resolvedPrefixContained(lexicalTarget, join(root, '.tmp'), sep)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Symlink-safe, canonicalized strict containment check against GBrain's
+ * managed clones root (`$GBRAIN_HOME/.gbrain/clones/`).
  *
- * Ownership is proven by either:
- *   1. config.managed_clone === true — written by addSource's --url path
- *      (covers both default-location and --clone-dir clones), OR
- *   2. local_path === defaultCloneDir(id) — back-compat for clones created
- *      before the marker existed (gbrain's default location), via exact
- *      normalized-path equality (symlink-free, so none of isPathContained's
- *      symlinked-parent / lexical-escape edge cases apply).
+ * Fails closed on:
+ *   - relative, foreign-OS, empty, or NUL-bearing paths,
+ *   - the clones root itself, `clones/.tmp`, dot-dot escapes, or sibling
+ *     prefix collisions (`clones-evil/`),
+ *   - any symbolic link at the leaf or any intermediate segment beneath the
+ *     managed clones root (live or dangling), while still allowing OS-level
+ *     symlinked ancestors above `GBRAIN_HOME` (such as macOS `/var -> /private/var`)
+ *     and missing clone directories awaiting recovery.
+ */
+export function isInsideManagedClonesDir(localPath: string): boolean {
+  let clonesRoot: string;
+  try {
+    clonesRoot = gbrainPath('clones');
+  } catch {
+    return false;
+  }
+  return isStrictlyContainedNoSymlinks(localPath, clonesRoot, { excludeSubdirs: ['.tmp'] });
+}
+
+/**
+ * Did gbrain CREATE this clone inside GBrain's managed clones directory (so
+ * destructive re-clone/delete recovery is safe)?
  *
- * Everything else is fail-closed (NOT owned → refuse to touch): the bug's
- * federated row (remote_url + a user tree), and pre-marker --clone-dir clones
- * (rare, local-only) which are byte-for-byte indistinguishable from it. Those
- * must be re-added to regain auto-reclone — the correct trade-off when ownership
- * is unprovable.
+ * Hard #13013 / #1881 invariant: NEVER trust bare `config.managed_clone === true`
+ * on an arbitrary path. Ownership requires BOTH strict canonicalized
+ * containment inside `$GBRAIN_HOME/.gbrain/clones/` (no symlinks at or below
+ * the clones root) AND either `config.managed_clone === true` or canonical
+ * equality with `defaultCloneDir(id)` (back-compat for pre-marker clones).
+ * Even if an upgraded brain already carries a stale `managed_clone: true`
+ * pointing at a user directory, this fails closed (`false`).
  */
 export function isOwnedClone(src: {
   id: string;
@@ -56,12 +107,26 @@ export function isOwnedClone(src: {
   config: unknown;
 }): boolean {
   if (!src.local_path) return false;
-  const cfg =
-    typeof src.config === 'string'
-      ? (JSON.parse(src.config) as Record<string, unknown>)
-      : ((src.config ?? {}) as Record<string, unknown>);
+  if (!isInsideManagedClonesDir(src.local_path)) return false;
+  const cfg = parseSourceConfig(src.config);
   if (cfg.managed_clone === true) return true;
-  return resolve(src.local_path) === resolve(defaultCloneDir(src.id));
+  return canonicalizePathWithAncestors(src.local_path) === canonicalizePathWithAncestors(defaultCloneDir(src.id));
+}
+
+/**
+ * Non-destructive URL-clone classification for read-only write guards, fence
+ * repair, origin reporting, and git-reconcile publish defaults. Includes
+ * custom `--clone-dir` records marked `managed_clone: true` without ever
+ * authorizing destructive reclone/deletion outside the managed clones root.
+ */
+export function isUrlCloneRecord(src: {
+  id: string;
+  local_path: string | null;
+  config: unknown;
+}): boolean {
+  if (!src.local_path) return false;
+  if (parseSourceConfig(src.config).managed_clone === true) return true;
+  return isOwnedClone(src);
 }
 
 /** The source row `urlCloneReadOnly` reads; callers that already hold it pass it in. */
@@ -70,7 +135,7 @@ export interface CloneSourceRow { local_path: string | null; config: unknown }
 /** An unmanaged brain's owned clone: gbrain writes nothing into its checkout. */
 export async function urlCloneReadOnly(engine: SqlEngine, sourceId: string, row?: CloneSourceRow): Promise<boolean> {
   const source = row ?? (await engine.executeRaw<CloneSourceRow>('SELECT local_path, config FROM sources WHERE id = $1', [sourceId]))[0];
-  if (!source || !isOwnedClone({ id: sourceId, ...source })) return false;
+  if (!source || !isUrlCloneRecord({ id: sourceId, ...source })) return false;
   return !await managedPersistenceEnabled(engine);
 }
 

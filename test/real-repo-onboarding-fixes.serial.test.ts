@@ -167,7 +167,7 @@ describe('Bug 1: tracked git symlinks (120000) in worktreeManifest and managed s
     const tmp = mkdtempSync(join(tmpdir(), 'gbrain-bug1-clone-'));
     const home = join(tmp, 'home');
     const origin = join(tmp, 'origin-repo');
-    const root = join(home, 'sources', 'acme-clone');
+    const root = join(home, '.gbrain', 'clones', 'acme-clone');
     mkdirSync(home, { recursive: true });
     mkdirSync(join(origin, '.claude'), { recursive: true });
     mkdirSync(join(origin, 'docs'), { recursive: true });

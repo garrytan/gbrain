@@ -27,7 +27,7 @@ import { LFS_OFF_CLONE_CONFIG } from './git-remote.ts';
 import { hardenedGitEnvironment, hardenedGitSync } from './hardened-git.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { normalizeSourceConfig, parseSourceConfig } from './sources-load.ts';
-import { defaultCloneDir, isOwnedClone } from './url-clone.ts';
+import { defaultCloneDir, isUrlCloneRecord } from './url-clone.ts';
 
 export type SourceOrigin = 'remote' | 'local';
 type OriginState = 'not_url_clone' | 'custom_clone_dir' | 'remote' | 'local' | 'unknown';
@@ -44,7 +44,7 @@ function atDefaultCloneDir(id: string, localPath: string): boolean {
 
 function originState(row: SourceRowLike): OriginState {
   const config = parseSourceConfig(row.config);
-  if (typeof config.remote_url !== 'string' || !isOwnedClone(row)) return 'not_url_clone';
+  if (typeof config.remote_url !== 'string' || !isUrlCloneRecord(row)) return 'not_url_clone';
   if (config.added_by_remote_caller === true) return 'remote';
   if (config.added_by_remote_caller === false) return 'local';
   return atDefaultCloneDir(row.id, row.local_path!) ? 'unknown' : 'custom_clone_dir';

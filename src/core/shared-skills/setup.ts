@@ -13,6 +13,7 @@ import { DEFAULT_SHARED_PACK_ID, packagedSharedSkillPolicy, packagedSharedSkills
 import { publicationEnabled, setSharedSkillPolicy } from './policy.ts';
 import type { BrainEngine } from '../engine.ts';
 import { assertPackagedSkillSource, sharedSkillSourcePolicy } from './setup-source-policy.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { waitForWrite } from '../persistence/service.ts';
@@ -214,7 +215,7 @@ export async function setupSharedBrainContent(ctx: OperationContext, options: Sh
     await refuseEnclosingWorktree(ctx, receipt, prior, root);
   }
   if (receipt.repository_kind === 'content_directory' && !receipt.pending_actions.length) receipt.pending_actions.push('Optional: initialize Git explicitly; configure an off-host backup separately.');
-  if (!existingRoot) await ctx.engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2 AND incarnation=$3::uuid AND local_path IS NULL', [root, sourceId, source.incarnation]);
+  if (!existingRoot) await ctx.engine.executeRaw(`UPDATE sources SET local_path=$1, config=${SOURCE_CONFIG_OBJECT_SQL} - 'managed_clone' WHERE id=$2 AND incarnation=$3::uuid AND local_path IS NULL`, [root, sourceId, source.incarnation]);
   receipt.stage = 'owner';
   await saveContentReceipt(ctx, receipt);
   if (!receipt.owned_root) {
