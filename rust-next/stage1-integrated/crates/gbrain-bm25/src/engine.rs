@@ -1045,15 +1045,18 @@ impl TieredBm25Engine {
         };
         Self::publish_current_atomic(&self.bm25_dir, &manifest)?;
 
-        // Publish new SegmentSet in memory & evict ONLY flushed L0 entries whose LSN <= flushed!
-        *self.seg_set.write().unwrap() = Arc::new(SegmentSet::new(
-            new_manifest_gen,
-            new_checkpoint_lsn,
-            new_segs_list,
-            merged_deleted,
-        ));
+        // Atomically publish the new SegmentSet and evict flushed L0 entries under
+        // both write locks (lock order: seg_set -> l0) so concurrent readers never observe
+        // an incompatible (old_segs, pruned_l0) or (new_segs, unpruned_l0) pair.
         {
+            let mut seg_w = self.seg_set.write().unwrap();
             let mut l0 = self.l0.write().unwrap();
+            *seg_w = Arc::new(SegmentSet::new(
+                new_manifest_gen,
+                new_checkpoint_lsn,
+                new_segs_list,
+                merged_deleted,
+            ));
             for (slot, flsn) in &l0_flushed_slots {
                 if let Some((cur_lsn, _)) = l0.slots.get(slot)
                     && *cur_lsn <= *flsn
@@ -1168,8 +1171,11 @@ impl TieredBm25Engine {
             });
         }
 
-        let seg_set = Arc::clone(&self.seg_set.read().unwrap());
-        let l0 = self.l0.read().unwrap();
+        let (seg_set, l0) = {
+            let seg_r = self.seg_set.read().unwrap();
+            let l0_r = self.l0.read().unwrap();
+            (Arc::clone(&seg_r), l0_r)
+        };
         let mut stats = Bm25SearchStats::default();
 
         // 1. Compute exact global corpus stats (N, avgdl) using precomputed_dead (zero O(S^2) Roaring ops!)
@@ -3517,6 +3523,81 @@ mod tests {
             }));
         }
         for h in handles {
+            h.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn concurrent_search_during_flush_never_drops_or_doubles_l0_chunks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = std::env::temp_dir().join(format!(
+            "gbrain_bm25_atomic_swap_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let eng = TieredBm25Engine::open_or_empty(&tmp).unwrap();
+        let snap = ConsistentSnapshot {
+            checkpoint_lsn: Lsn::ZERO,
+            durable_lsn: Lsn(10_000),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        let opts = Bm25SearchOptions {
+            top_k: 10,
+            ..Default::default()
+        };
+
+        // Seed a baseline chunk in L0 that will be flushed into segment 1 on the first flush.
+        eng.apply_put_page(
+            1,
+            Lsn(1),
+            true,
+            vec![(1001, 0, EMB_READY, "anchorunique alpha".into())],
+        );
+
+        let done = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let e = Arc::clone(&eng);
+            let d = Arc::clone(&done);
+            let s = snap.clone();
+            let o = opts.clone();
+            readers.push(std::thread::spawn(move || {
+                while !d.load(Ordering::Acquire) {
+                    let res = e.search("anchorunique", None, &s, &o).unwrap();
+                    assert_eq!(
+                        res.hits.len(),
+                        1,
+                        "concurrent search observed dropped or duplicated chunk during flush: {:?}",
+                        res.hits
+                    );
+                    assert_eq!(res.hits[0].chunk_id, 1001);
+                }
+            }));
+        }
+
+        for round in 0..12_u32 {
+            let slot = 10 + round;
+            let lsn = Lsn(u64::from(round) + 2);
+            eng.apply_put_page(
+                slot,
+                lsn,
+                true,
+                vec![(2000 + u64::from(round), 0, EMB_READY, format!("batchtoken{round} alpha"))],
+            );
+            eng.flush_and_compact_uncancellable(false, &HashSet::new())
+                .unwrap();
+        }
+        done.store(true, Ordering::Release);
+        for h in readers {
             h.join().unwrap();
         }
         let _ = std::fs::remove_dir_all(&tmp);

@@ -15,6 +15,8 @@ use std::time::Instant;
 
 pub const EXACT_FALLBACK_CHUNK_LIMIT: usize = 10_000;
 pub const EXPECTED_VECTOR_SPACE_ID: u32 = 1;
+const VECTOR_META_FILE: &str = "vector_meta.bin";
+const VECTOR_META_MAGIC: &[u8; 8] = b"GBVECM01";
 
 #[derive(Debug, Clone)]
 pub struct L0VectorEntry {
@@ -141,13 +143,14 @@ impl VectorEngine {
         } else {
             None
         };
+        let index_lsn = Self::load_index_lsn(&root.join(VECTOR_META_FILE))?;
         let l0_map = Self::load_l0_file(&root.join("l0_vectors.bin"))?;
         let cleared_disk = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
         Ok(Arc::new(Self {
             root,
             fp16,
             ivfpq: RwLock::new(ivfpq),
-            index_lsn: RwLock::new(Lsn::ZERO),
+            index_lsn: RwLock::new(index_lsn),
             l0_by_slot: RwLock::new(l0_map),
             l0_dirty: AtomicBool::new(false),
             l0_dirty_gen: std::sync::atomic::AtomicU64::new(0),
@@ -219,6 +222,7 @@ impl VectorEngine {
         if removed_stale {
             crate::sync_dir_strict(root)?;
         }
+        Self::persist_index_lsn(root, lsn)?;
         Ok(Arc::new(Self {
             root: root.to_path_buf(),
             fp16,
@@ -343,6 +347,57 @@ impl VectorEngine {
 
     pub fn effective_vcpus(&self) -> usize {
         self.effective_vcpus
+    }
+
+    pub fn index_lsn(&self) -> Lsn {
+        *self.index_lsn.read().unwrap()
+    }
+
+    fn persist_index_lsn(root: &Path, lsn: Lsn) -> io::Result<()> {
+        use std::io::Write;
+        let mut buf = [0_u8; 20];
+        buf[0..8].copy_from_slice(VECTOR_META_MAGIC);
+        buf[8..16].copy_from_slice(&lsn.get().to_le_bytes());
+        let crc = gbrain_contract::crc32c(&buf[0..16]);
+        buf[16..20].copy_from_slice(&crc.to_le_bytes());
+        let tmp = root.join(format!("{VECTOR_META_FILE}.tmp"));
+        let dst = root.join(VECTOR_META_FILE);
+        let wres: io::Result<()> = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&buf)?;
+            crate::sync_file_strict(&f)?;
+            Ok(())
+        })();
+        if let Err(e) = wres {
+            if tmp.is_file() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            return Err(e);
+        }
+        std::fs::rename(&tmp, &dst)?;
+        crate::sync_dir_strict(root)?;
+        Ok(())
+    }
+
+    fn load_index_lsn(path: &Path) -> io::Result<Lsn> {
+        if !path.exists() {
+            return Ok(Lsn::ZERO);
+        }
+        let raw = std::fs::read(path)?;
+        if raw.len() != 20 || &raw[0..8] != VECTOR_META_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt {VECTOR_META_FILE} header or length"),
+            ));
+        }
+        let expected_crc = u32::from_le_bytes(raw[16..20].try_into().unwrap());
+        if expected_crc != gbrain_contract::crc32c(&raw[0..16]) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{VECTOR_META_FILE} CRC mismatch"),
+            ));
+        }
+        Ok(Lsn(u64::from_le_bytes(raw[8..16].try_into().unwrap())))
     }
 
     pub fn upsert_l0_vector(
@@ -775,7 +830,9 @@ impl VectorEngine {
                     }
                 }
                 fp16_rerank_ms = t_rr.elapsed().as_secs_f64() * 1000.0;
-            } else if let Some(ivf) = ivf_opt {
+            } else if let Some(ivf) = ivf_opt
+                && ivf.num_clusters > 0
+            {
                 let base_nprobe = if opts.nprobe_unfiltered > 0 {
                     opts.nprobe_unfiltered
                 } else if ivf.num_clusters >= 4096 {
@@ -799,14 +856,18 @@ impl VectorEngine {
                     let mult = if ivf.num_clusters >= 2048 { 0.45 } else { 0.72 };
                     let cap = if ivf.num_clusters >= 2048 { 180 } else { base_nprobe * 5 };
                     let scaled = ((base_nprobe as f64) * mult / sel.sqrt()).ceil() as usize;
-                    scaled.clamp(base_nprobe, ivf.num_clusters.min(cap))
+                    let max_probe = ivf.num_clusters.min(cap).max(1);
+                    let min_probe = base_nprobe.min(max_probe);
+                    scaled.clamp(min_probe, max_probe)
                 } else {
-                    base_nprobe.min(ivf.num_clusters)
+                    base_nprobe.min(ivf.num_clusters).max(1)
                 };
                 let rerank_k = if opts.rerank_k > 0 {
                     opts.rerank_k
                 } else if allowed_pages.is_some() {
-                    opts.top_k.saturating_mul(16).clamp(160, base_rerank)
+                    let max_rerank = base_rerank.max(1);
+                    let min_rerank = 160_usize.min(max_rerank);
+                    opts.top_k.saturating_mul(16).clamp(min_rerank, max_rerank)
                 } else {
                     base_rerank
                 };

@@ -306,3 +306,72 @@ fn ivfpq_open_rejects_out_of_bounds_part_toc_span() {
         "unexpected error: {err_ovf}"
     );
 }
+
+#[test]
+fn filtered_search_with_large_allow_bitmap_and_few_clusters_does_not_panic() {
+    let tmp = TempDir::new("large-allow-few-clusters");
+    let eng = build_two_slot_disk_engine(&tmp.path);
+    let snap = empty_snap(20);
+    let opts = VectorSearchOptions {
+        top_k: 5,
+        ..Default::default()
+    };
+
+    // > 4_500 allowed pages bypasses exact fallback and exercises the IVF-PQ branch
+    // where ivf.num_clusters (<= 2) is smaller than base_nprobe (60).
+    let mut allow = roaring::RoaringBitmap::new();
+    allow.insert_range(0..5_000);
+    let res = eng
+        .search(&basis_vec(0), Some(&allow), &snap, &opts)
+        .expect("filtered search with few clusters must not panic");
+    assert_eq!(res.hits.first().map(|h| h.chunk_id), Some(101));
+}
+
+#[test]
+fn reopened_vector_engine_preserves_index_lsn_against_wal_tail_shadowed_slots() {
+    let tmp = TempDir::new("persist-index-lsn");
+    let eng = build_two_slot_disk_engine(&tmp.path);
+    assert_eq!(eng.index_lsn(), Lsn(5));
+
+    let reopened = VectorEngine::open_or_empty(&tmp.path, 4, 4).expect("reopen");
+    assert_eq!(reopened.index_lsn(), Lsn(5));
+
+    let opts = VectorSearchOptions {
+        top_k: 5,
+        ..Default::default()
+    };
+
+    // A WAL tail shadow at LSN 5 (already incorporated into the build at LSN 5) must NOT suppress disk slot 1.
+    let mut snap_at_build = empty_snap(5);
+    snap_at_build.wal_tail_mask.shadowed_slots.insert(1, Lsn(5));
+    let res_at = reopened
+        .search(&basis_vec(0), None, &snap_at_build, &opts)
+        .expect("search at build lsn");
+    assert_eq!(
+        res_at.hits.first().map(|h| h.chunk_id),
+        Some(101),
+        "reopened index must preserve build LSN=5 and serve slot 1"
+    );
+
+    // A newer WAL tail shadow at LSN 6 (> index_lsn 5) MUST still suppress disk slot 1.
+    let mut snap_newer = empty_snap(6);
+    snap_newer.wal_tail_mask.shadowed_slots.insert(1, Lsn(6));
+    let res_newer = reopened
+        .search(&basis_vec(0), None, &snap_newer, &opts)
+        .expect("search after build lsn");
+    assert!(
+        !res_newer.hits.iter().any(|h| h.chunk_id == 101),
+        "WAL tail shadow newer than index_lsn must still suppress disk slot 1"
+    );
+
+    // Corrupted vector_meta.bin must fail closed on reopen.
+    let meta_path = tmp.path.join("vector_meta.bin");
+    let mut corrupt = std::fs::read(&meta_path).expect("read vector_meta.bin");
+    corrupt[10] ^= 0xFF;
+    std::fs::write(&meta_path, &corrupt).expect("write corrupt vector_meta.bin");
+    let err = match VectorEngine::open_or_empty(&tmp.path, 4, 4) {
+        Ok(_) => panic!("corrupt vector_meta.bin must fail closed"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+}

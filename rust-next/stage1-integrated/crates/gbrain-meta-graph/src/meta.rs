@@ -933,6 +933,35 @@ impl DemandMetaStore {
         write_atomic_file_synced(&self.root, "chunks_auth.json", &bytes)
     }
 
+    /// Verifies that a historical disk `slug_hash` hit for `dense_slot` still matches the slot's
+    /// live canonical slug (and optional source) across in-memory renames and `checkpoint_flush`.
+    fn disk_slug_candidate_matches_current(
+        &self,
+        handles: &MetaGenerationHandles,
+        dense_slot: u32,
+        slug: &str,
+        expected_source: Option<(Option<u16>, bool)>,
+    ) -> io::Result<bool> {
+        let source_ok = |sid: u16| match expected_source {
+            None => true,
+            Some((Some(expected), _)) => sid == expected,
+            Some((None, is_default_src)) => is_default_src && sid == 0,
+        };
+        {
+            let ov = self.overlay.read().unwrap();
+            if let Some(p) = ov.pages_by_slot.get(&dense_slot) {
+                return Ok(p.meta.is_live() && p.slug == slug && source_ok(p.meta.source_id));
+            }
+        }
+        let Some(fm) = self.read_fixed_meta_from(handles, dense_slot)? else {
+            return Ok(false);
+        };
+        if !fm.is_live() || !source_ok(fm.source_id) {
+            return Ok(false);
+        }
+        Ok(Self::read_disk_slug_from(handles, fm.slug_offset)? == slug)
+    }
+
     /// Resolves `(source_id, slug)` to `dense_slot` obeying the multi-source uniqueness invariant.
     pub fn lookup_slug_in_source(&self, source_id: &str, slug: &str) -> io::Result<Option<u32>> {
         let key = scoped_slug_key(source_id, slug);
@@ -966,16 +995,14 @@ impl DemandMetaStore {
                 let dense_slot = u32::from_le_bytes(slot_buf[8..12].try_into().unwrap());
                 let slug_off = u32::from_le_bytes(slot_buf[12..16].try_into().unwrap());
                 if Self::read_disk_slug_from(&handles, slug_off)? == slug
-                    && let Some(fm) = self.read_fixed_meta_from(&handles, dense_slot)?
-                    && fm.is_live()
+                    && self.disk_slug_candidate_matches_current(
+                        &handles,
+                        dense_slot,
+                        slug,
+                        Some((expected_src_id, is_default_src)),
+                    )?
                 {
-                    let src_matches = match expected_src_id {
-                        Some(sid) => fm.source_id == sid,
-                        None => is_default_src && fm.source_id == 0,
-                    };
-                    if src_matches {
-                        return Ok(Some(dense_slot));
-                    }
+                    return Ok(Some(dense_slot));
                 }
             }
             idx = (idx + 1) & mask;
@@ -1049,8 +1076,7 @@ impl DemandMetaStore {
                 let dense_slot = u32::from_le_bytes(slot_buf[8..12].try_into().unwrap());
                 let slug_off = u32::from_le_bytes(slot_buf[12..16].try_into().unwrap());
                 if Self::read_disk_slug_from(&handles, slug_off)? == slug
-                    && let Some(fm) = self.read_fixed_meta_from(&handles, dense_slot)?
-                    && fm.is_live()
+                    && self.disk_slug_candidate_matches_current(&handles, dense_slot, slug, None)?
                 {
                     return Ok(Some(dense_slot));
                 }

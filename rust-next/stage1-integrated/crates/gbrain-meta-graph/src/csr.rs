@@ -138,12 +138,35 @@ struct CsrDisk {
     rev_edges: Arc<File>,
 }
 
+#[derive(Clone, Copy)]
+enum CsrCompactionOp {
+    Delta(PackedEdgeDelta),
+    Purge(u32),
+}
+
 #[derive(Default)]
 struct CsrDeltaState {
     added_fwd: HashMap<u32, Vec<CsrEdge>>,
     added_rev: HashMap<u32, Vec<CsrEdge>>,
     removed: HashSet<(u32, u32, u8)>,
     purged_slots: HashSet<u32>,
+    /// Records concurrent mutations while `compact_contraction` is rebuilding disk files
+    /// so they are replayed onto the post-compaction overlay instead of being discarded.
+    compaction_journal: Option<Vec<CsrCompactionOp>>,
+}
+
+impl CsrDeltaState {
+    fn apply_purge_locked(&mut self, slot: u32) {
+        self.purged_slots.insert(slot);
+        self.added_fwd.remove(&slot);
+        self.added_rev.remove(&slot);
+        for v in self.added_fwd.values_mut() {
+            v.retain(|e| e.neighbor != slot);
+        }
+        for v in self.added_rev.values_mut() {
+            v.retain(|e| e.neighbor != slot);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +199,9 @@ impl LinkProvenanceState {
     }
 
     fn apply_edge_delta_locked(st: &mut CsrDeltaState, d: &PackedEdgeDelta) {
+        if let Some(journal) = st.compaction_journal.as_mut() {
+            journal.push(CsrCompactionOp::Delta(*d));
+        }
         match d.op {
             EdgeDeltaOp::Add => {
                 st.removed.remove(&(d.src_slot, d.dst_slot, d.kind as u8));
@@ -222,6 +248,7 @@ pub struct PackedCsrGraph {
     dirty_gen: AtomicU64,
     persisted_gen: AtomicU64,
     persist_lock: Mutex<()>,
+    compact_lock: Mutex<()>,
 }
 
 impl PackedCsrGraph {
@@ -298,6 +325,7 @@ impl PackedCsrGraph {
             dirty_gen: AtomicU64::new(0),
             persisted_gen: AtomicU64::new(0),
             persist_lock: Mutex::new(()),
+            compact_lock: Mutex::new(()),
         })
     }
 
@@ -755,15 +783,10 @@ impl PackedCsrGraph {
         ls.csr_refcounts
             .retain(|&(s, d, _), _| s != slot && d != slot);
         let mut st = self.deltas.write().unwrap();
-        st.purged_slots.insert(slot);
-        st.added_fwd.remove(&slot);
-        st.added_rev.remove(&slot);
-        for v in st.added_fwd.values_mut() {
-            v.retain(|e| e.neighbor != slot);
+        if let Some(journal) = st.compaction_journal.as_mut() {
+            journal.push(CsrCompactionOp::Purge(slot));
         }
-        for v in st.added_rev.values_mut() {
-            v.retain(|e| e.neighbor != slot);
-        }
+        st.apply_purge_locked(slot);
         self.dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.deltas_dirty.store(true, Ordering::Release);
     }
@@ -814,16 +837,16 @@ impl PackedCsrGraph {
         if snap.wal_tail_mask.is_deleted_or_purged(dst_slot) {
             return Ok(Vec::new());
         }
-        let mut out = {
+        let (mut out, delta) = {
             let dguard = self.disk.read().unwrap();
-            if let Some(d) = dguard.as_ref() {
+            let disk_edges = if let Some(d) = dguard.as_ref() {
                 Self::read_disk_range(&d.rev_off, &d.rev_edges, dst_slot, d.num_nodes)?
             } else {
                 Vec::new()
-            }
+            };
+            let delta = self.deltas.read().unwrap();
+            (disk_edges, delta)
         };
-
-        let delta = self.deltas.read().unwrap();
         if delta.purged_slots.contains(&dst_slot) {
             return Ok(Vec::new());
         }
@@ -891,16 +914,16 @@ impl PackedCsrGraph {
         if snap.wal_tail_mask.is_deleted_or_purged(src_slot) {
             return Ok(Vec::new());
         }
-        let mut out = {
+        let (mut out, delta) = {
             let dguard = self.disk.read().unwrap();
-            if let Some(d) = dguard.as_ref() {
+            let disk_edges = if let Some(d) = dguard.as_ref() {
                 Self::read_disk_range(&d.fwd_off, &d.fwd_edges, src_slot, d.num_nodes)?
             } else {
                 Vec::new()
-            }
+            };
+            let delta = self.deltas.read().unwrap();
+            (disk_edges, delta)
         };
-
-        let delta = self.deltas.read().unwrap();
         if delta.purged_slots.contains(&src_slot) {
             return Ok(Vec::new());
         }
@@ -1035,15 +1058,35 @@ impl PackedCsrGraph {
     }
 
     pub fn compact_contraction(&self, min_nodes: u32) -> io::Result<u64> {
+        struct CompactionJournalGuard<'a> {
+            deltas: &'a RwLock<CsrDeltaState>,
+            armed: bool,
+        }
+        impl Drop for CompactionJournalGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed
+                    && let Ok(mut d) = self.deltas.write()
+                {
+                    d.compaction_journal = None;
+                }
+            }
+        }
+
+        let _compact_guard = self.compact_lock.lock().unwrap();
         let mut all_edges: Vec<(u32, u32, LinkKind)> = Vec::new();
         let mut max_node = min_nodes;
         let (added_fwd, removed, purged) = {
-            let d = self.deltas.read().unwrap();
+            let mut d = self.deltas.write().unwrap();
+            d.compaction_journal = Some(Vec::new());
             (
                 d.added_fwd.clone(),
                 d.removed.clone(),
                 d.purged_slots.clone(),
             )
+        };
+        let mut journal_guard = CompactionJournalGuard {
+            deltas: &self.deltas,
+            armed: true,
         };
 
         {
@@ -1119,13 +1162,26 @@ impl PackedCsrGraph {
 
         let live_count = all_edges.len() as u64;
         let rebuilt = Self::build(&self.root, max_node, &all_edges)?;
-        *self.disk.write().unwrap() = rebuilt.disk.into_inner().unwrap();
         {
+            let mut disk_w = self.disk.write().unwrap();
             let mut d = self.deltas.write().unwrap();
+            *disk_w = rebuilt.disk.into_inner().unwrap();
+            let concurrent_ops = d.compaction_journal.take().unwrap_or_default();
+            journal_guard.armed = false;
             d.added_fwd.clear();
             d.added_rev.clear();
             d.removed.clear();
             d.purged_slots.clear();
+            for op in concurrent_ops {
+                match op {
+                    CsrCompactionOp::Delta(delta) => {
+                        LinkProvenanceState::apply_edge_delta_locked(&mut d, &delta);
+                    }
+                    CsrCompactionOp::Purge(slot) => {
+                        d.apply_purge_locked(slot);
+                    }
+                }
+            }
             self.dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.deltas_dirty.store(true, Ordering::Release);
         }

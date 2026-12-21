@@ -528,3 +528,142 @@ fn schema_registry_bijection_matches_pg16_page_fk_surface() {
         assert!(!seen_names.contains(sys.table_name));
     }
 }
+
+#[test]
+fn csr_compact_contraction_preserves_concurrent_link_mutations() {
+    let dir = unique_tmp_dir("csr-concurrent-compact");
+    let csr = Arc::new(PackedCsrGraph::build(&dir, 64, &[(1, 2, LinkKind::Mention)]).unwrap());
+    let snap = empty_snap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut expected_dsts = Vec::new();
+    let writer_csr = Arc::clone(&csr);
+    let writer_stop = Arc::clone(&stop);
+    let writer = std::thread::spawn(move || {
+        let mut added = Vec::new();
+        for step in 0..80_u32 {
+            let dst = 10 + (step % 40);
+            let prov = format!("writer-{step}");
+            let id = LinkIdentity::new(3, dst, "mention", prov).unwrap();
+            assert!(writer_csr.add_link(id));
+            added.push(dst);
+            if step % 10 == 0 {
+                std::thread::yield_now();
+            }
+        }
+        writer_stop.store(true, Ordering::Release);
+        added
+    });
+
+    while !stop.load(Ordering::Acquire) {
+        csr.compact_contraction(64).unwrap();
+        std::thread::yield_now();
+    }
+    expected_dsts.extend(writer.join().unwrap());
+    expected_dsts.sort_unstable();
+    expected_dsts.dedup();
+
+    // Every concurrently added link must survive compaction both live and after reopen.
+    let live_out: HashSet<u32> = csr
+        .outlinks(3, Some(LinkKind::Mention), &snap)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.neighbor)
+        .collect();
+    for dst in &expected_dsts {
+        assert!(
+            live_out.contains(dst),
+            "concurrently added edge 3->{dst} lost during compact_contraction"
+        );
+    }
+
+    csr.persist_deltas().unwrap();
+    let reopened = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    let reopened_out: HashSet<u32> = reopened
+        .outlinks(3, Some(LinkKind::Mention), &snap)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.neighbor)
+        .collect();
+    for dst in &expected_dsts {
+        assert!(
+            reopened_out.contains(dst),
+            "concurrently added edge 3->{dst} missing after reopen"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renamed_page_old_disk_slug_does_not_resolve_before_or_after_checkpoint_and_reopen() {
+    let dir = unique_tmp_dir("meta-rename-slug");
+    let entries = vec![MetaBuildEntry {
+        dense_slot: 1,
+        page_id: 10,
+        revision: 1,
+        effective_date_us: 1_700_000_000_000_000,
+        deleted_at_us: 0,
+        acl_ref: 0,
+        first_chunk_id: 0,
+        type_id: 0,
+        source_id: 0,
+        chunk_count: 0,
+        flags: FLAG_PUBLIC_WORLD,
+        slug: "notes/old".into(),
+        title: "Old Title".into(),
+        body: "original body".into(),
+    }];
+    let mut type_names = HashMap::new();
+    type_names.insert("note".to_string(), 0);
+    let mut source_names = HashMap::new();
+    source_names.insert("default".to_string(), 0);
+    let store =
+        DemandMetaStore::build_from_entries(&dir, &entries, &type_names, &source_names).unwrap();
+    assert_eq!(store.lookup_slug_in_source("default", "notes/old").unwrap(), Some(1));
+    assert_eq!(store.lookup_slug("notes/old").unwrap(), Some(1));
+
+    // Rename dense_slot 1 from notes/old -> notes/new.
+    let rename_op = WalOp::PutPage {
+        page_id: 10,
+        dense_slot: 1,
+        source_id: "default".into(),
+        slug: "notes/new".into(),
+        title: "New Title".into(),
+        page_type: "note".into(),
+        body: "renamed body".into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 1_700_000_000_000_001,
+        revision: 2,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    };
+    store.apply_wal_op(&rename_op);
+
+    // Immediately after overlay rename, old disk slug must NOT resolve.
+    assert_eq!(store.lookup_slug_in_source("default", "notes/old").unwrap(), None);
+    assert_eq!(store.lookup_slug("notes/old").unwrap(), None);
+    assert_eq!(store.lookup_slug_in_source("default", "notes/new").unwrap(), Some(1));
+    assert_eq!(store.lookup_slug("notes/new").unwrap(), Some(1));
+
+    // Persist via checkpoint_flush (in-place fixed_meta update without slug_hash rebuild) and reopen.
+    let fs = gbrain_wal::OsDurableFs::new(&dir).unwrap();
+    store.checkpoint_flush(&fs).unwrap();
+    let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
+    assert_eq!(
+        reopened.lookup_slug_in_source("default", "notes/old").unwrap(),
+        None,
+        "stale disk hash entry for notes/old must not resolve after checkpoint_flush + reopen"
+    );
+    assert_eq!(
+        reopened.lookup_slug("notes/old").unwrap(),
+        None,
+        "lookup_slug must not return renamed slot for stale disk hash entry"
+    );
+    assert_eq!(reopened.lookup_slug_in_source("default", "notes/new").unwrap(), Some(1));
+    assert_eq!(reopened.lookup_slug("notes/new").unwrap(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
