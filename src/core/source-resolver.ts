@@ -319,10 +319,12 @@ export function resolveSourceIdEngineFree(
  * Excludes archived sources (`archived = false`) so a soft-deleted source
  * doesn't auto-resolve, and auxiliary/non-knowledge sources via
  * `isAuxiliaryNonKnowledgeSourceConfig` (storage manifest, dedicated
- * personal_skills/shared_skills sources, API connector mirrors, read-only
- * mirrors, code-strategy repos, guest sources, and qm_scope sources). Shared
- * by `resolveSourceId` and `resolveSourceWithTier` so the heuristic can't
- * drift between the two entry points.
+ * personal_skills/shared_skills sources, API connector archives, guest
+ * sources, and qm_scope sources). Code-strategy repos and read-only mirrors
+ * stay eligible so single-code-repo (`code-*`, `sync`) and single-mirror
+ * (`sync`) brains keep auto-routing. Shared by `resolveSourceId` and
+ * `resolveSourceWithTier` so the heuristic can't drift between the two entry
+ * points.
  *
  * NOTE (#2928): this tier deliberately does NOT consult config.federated —
  * `--no-federated` governs READ mixing, not write routing, and unqualified
@@ -404,16 +406,20 @@ const AUXILIARY_SKILL_SOURCE_KINDS: ReadonlySet<unknown> = new Set([
 /**
  * True when a source's config marks an auxiliary or non-knowledge source that
  * must never act as the brain's implicit `sole_non_default` target (nor crowd
- * out a real sole knowledge source, false-trigger `sourceGuardBlocksWrite` on
- * `seed_default`, or block ambient cwd writes):
+ * out a real sole knowledge source or false-trigger `sourceGuardBlocksWrite`
+ * on `seed_default`):
  *   - `role === 'storage_manifest'` (storage shelf — written only by storage verbs)
  *   - `kind === 'personal_skills' | 'shared_skills'` (skills-only sources — hold
  *     skill bundles, not knowledge pages; #13025)
- *   - `isConnectorSourceKind(kind)` (external API connector mirrors)
- *   - `mirror_read_only === true | 'true'` (read-only upstream mirrors)
- *   - `strategy === 'code'` (code-indexed repos whose sync imports code, not pages)
+ *   - `isConnectorSourceKind(kind)` (external API connector archives)
  *   - `guest === true | 'true'` (untrusted external guest sources)
  *   - `qm_scope === true | 'true'` (isolated attestation scope sources)
+ *
+ * Deliberately excludes `strategy === 'code'` and `mirror_read_only` so
+ * single-code-repo brains (bare `gbrain code-*` and `gbrain sync`) and
+ * single-mirror brains (bare `gbrain sync`) keep auto-routing via
+ * `sole_non_default`; those stay filtered only in
+ * `isNonWritableCodeOrMirrorSource` for `detectNonCanonicalDuplicateCheckout`.
  */
 export function isAuxiliaryNonKnowledgeSourceConfig(config: unknown): boolean {
   if (!config) return false;
@@ -421,9 +427,6 @@ export function isAuxiliaryNonKnowledgeSourceConfig(config: unknown): boolean {
   return cfg.role === STORAGE_ROLE
     || AUXILIARY_SKILL_SOURCE_KINDS.has(cfg.kind)
     || isConnectorSourceKind(cfg.kind)
-    || cfg.mirror_read_only === true
-    || cfg.mirror_read_only === 'true'
-    || cfg.strategy === 'code'
     || cfg.guest === true
     || cfg.guest === 'true'
     || cfg.qm_scope === true
@@ -1272,6 +1275,15 @@ function hasGitAncestor(startDir: string): boolean {
   }
 }
 
+function isNonWritableCodeOrMirrorSource(config: unknown): boolean {
+  if (!config) return false;
+  const cfg = parseSourceConfig(config);
+  return cfg.mirror_read_only === true
+    || cfg.mirror_read_only === 'true'
+    || cfg.role === STORAGE_ROLE
+    || cfg.strategy === 'code';
+}
+
 async function listLocalPathSourcesWithConfig(
   engine: BrainEngine,
 ): Promise<Array<RegisteredSource & { config?: unknown }>> {
@@ -1323,7 +1335,7 @@ export async function detectNonCanonicalDuplicateCheckout(
   const allowed = opts.allowedSourceIds ?? null;
   const allowSource = (id: string) => allowed === null || allowed.has('*') || allowed.has(id);
   const candidates: Array<{ root: string; source_id: string; isLegacySyncRepo?: boolean; isManagedClone?: boolean }> = registered
-    .filter(r => allowSource(r.id) && existsSync(r.local_path) && (mode === 'explicit_checkout' || !isAuxiliaryNonKnowledgeSourceConfig(r.config)))
+    .filter(r => allowSource(r.id) && existsSync(r.local_path) && (mode === 'explicit_checkout' || !isNonWritableCodeOrMirrorSource(r.config)))
     .map(r => ({ root: r.local_path, source_id: r.id, isManagedClone: Boolean(r.config && parseSourceConfig(r.config).managed_clone === true) }));
   try {
     const legacyRoot = await engine.getConfig('sync.repo_path');

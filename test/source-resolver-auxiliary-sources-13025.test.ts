@@ -1,8 +1,9 @@
 /**
  * #13025 — auxiliary / non-knowledge sources (personal_skills, shared_skills,
- * storage_manifest, API connectors, read-only mirrors, code-strategy repos,
- * guest sources, and qm_scope sources) must never participate in
- * pickSoleNonDefaultSource or false-trigger --source-guard on seed_default.
+ * storage_manifest, API connectors, guest sources, and qm_scope sources) must
+ * never participate in pickSoleNonDefaultSource or false-trigger --source-guard
+ * on seed_default, while code-strategy repos and read-only mirrors remain
+ * eligible for sole_non_default and GST-7048 ambient duplicate-checkout guards.
  *
  * 1. Protects:
  *    - Fresh default brain + personal-skills / shared-skills (and every other
@@ -17,11 +18,16 @@
  *    - Explicit targeting (--source personal-skills / shared-skills, GBRAIN_SOURCE,
  *      local_path) and genuine multi-knowledge-source ambiguity ('notes' + 'wiki')
  *      remain unchanged.
- *    - noteSuppressedSourceFlip and ambient_cwd detectNonCanonicalDuplicateCheckout
- *      share the same auxiliary-source exclusion, and remote=true confinement holds.
+ *    - Single-code-repo (strategy: 'code') and single-mirror (mirror_read_only)
+ *      brains still auto-route via sole_non_default (including resolveScopedSourceOrThrow).
+ *    - noteSuppressedSourceFlip shares the auxiliary-source exclusion, GST-7048
+ *      ambient_cwd detectNonCanonicalDuplicateCheckout stays strict for skills
+ *      checkouts while still exempting code/mirror/storage, and remote=true
+ *      confinement holds.
  * 2. Fails when: pickSoleNonDefaultSource (any branch), sourceGuardBlocksWrite
- *    on seed_default, noteSuppressedSourceFlip, or ambient duplicate-checkout
- *    filtering treats auxiliary/non-knowledge sources as knowledge sources.
+ *    on seed_default (including legacy pre-archived schema), or
+ *    noteSuppressedSourceFlip treats auxiliary/non-knowledge sources as knowledge
+ *    sources, or when strategy='code' / mirror_read_only regresses sole_non_default.
  * 3. Backends: PGLite and PostgreSQL 16 (via testBackends() + postgres-unit-arms.txt).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -46,6 +52,7 @@ import {
   resolveSourceWithTier,
   sourceGuardBlocksWrite,
 } from '../src/core/source-resolver.ts';
+import { resolveScopedSourceOrThrow } from '../src/core/sources-ops.ts';
 import { enablePersonalSource } from '../src/commands/skill-follow.ts';
 import { provisionSkillSource } from '../src/commands/skill-brain-bridge.ts';
 import { runSync } from '../src/commands/sync.ts';
@@ -444,10 +451,10 @@ for (const kind of testBackends()) {
           { id: 'aux-personal-skills', config: { kind: 'personal_skills', owner_only: true } },
           { id: 'aux-shared-skills', config: { kind: 'shared_skills', owner_only: false } },
           ...CONNECTOR_SOURCE_KINDS.map((ck, idx) => ({ id: `aux-conn-${idx}`, config: { kind: ck, federated: true } })),
-          { id: 'aux-mirror-bool', config: { mirror_read_only: true } },
-          { id: 'aux-mirror-str', config: { mirror_read_only: 'true' } },
-          { id: 'aux-code', config: { strategy: 'code' } },
-          { id: 'aux-qm', config: { qm_scope: true, federated: false } },
+          { id: 'aux-guest-bool', config: { guest: true } },
+          { id: 'aux-guest-str', config: { guest: 'true' } },
+          { id: 'aux-qm-bool', config: { qm_scope: true, federated: false } },
+          { id: 'aux-qm-str', config: { qm_scope: 'true', federated: false } },
           // JSON-string-wrapped config shape (historical double-stringified config).
           { id: 'aux-str-skills', config: JSON.stringify({ kind: 'personal_skills', owner_only: true }) },
         ];
@@ -480,6 +487,53 @@ for (const kind of testBackends()) {
         }
         await assertAllThreeBranches({ source_id: 'default', tier: 'seed_default' });
         expect(await sourceGuardBlocksWrite(engine, 'seed_default')).toBe(false);
+
+        // Pre-archived legacy fallback path in sourceGuardBlocksWrite also ignores auxiliary sources on seed_default.
+        __resetSourceGuardQueryShape();
+        const legacyGuardProxy = new Proxy(engine, {
+          get(target, prop, receiver) {
+            if (prop === 'listAllSources') {
+              return async () => { throw new Error('column "archived" does not exist'); };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        expect(await sourceGuardBlocksWrite(legacyGuardProxy, 'seed_default')).toBe(false);
+        __resetSourceGuardQueryShape();
+
+        // Non-auxiliary single sources (strategy:'code', mirror_read_only, explicit falsy flags) MUST still auto-route via sole_non_default.
+        for (const eligible of [
+          { id: 'sole-code-repo', config: { strategy: 'code' } },
+          { id: 'sole-mirror-repo', config: { mirror_read_only: true } },
+          { id: 'sole-falsy-flags', config: { guest: false, qm_scope: 'false' } },
+        ]) {
+          await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+          const dir = join(home, eligible.id);
+          mkdirSync(dir, { recursive: true });
+          await engine.executeRaw(
+            'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+            [eligible.id, dir, JSON.stringify(eligible.config)],
+          );
+          await assertAllThreeBranches({ source_id: eligible.id, tier: 'sole_non_default' });
+          if (eligible.id === 'sole-code-repo') {
+            expect(await resolveScopedSourceOrThrow(engine, neutralCwd)).toMatchObject({
+              source_id: 'sole-code-repo',
+              tier: 'sole_non_default',
+            });
+          }
+        }
+
+        // Re-seed all auxiliary sources before adding 'notes' + 'wiki'.
+        await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+        for (const item of auxConfigs) {
+          const dir = join(home, 'all-' + item.id);
+          const rawJson = typeof item.config === 'string' ? JSON.stringify(item.config) : JSON.stringify(item.config);
+          await engine.executeRaw(
+            'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+            [item.id, dir, rawJson],
+          );
+        }
 
         const notesDir = join(home, 'notes');
         mkdirSync(notesDir, { recursive: true });
@@ -541,7 +595,8 @@ for (const kind of testBackends()) {
           console.error = origErr;
         }
 
-        // 2. detectNonCanonicalDuplicateCheckout: ambient_cwd ignores duplicate checkout of personal_skills, explicit_checkout still catches it.
+        // 2. detectNonCanonicalDuplicateCheckout (GST-7048): ambient_cwd stays strict for sparse duplicate checkouts of personal-skills,
+        // while keeping code-strategy / mirror_read_only / storage_manifest exempt in ambient_cwd mode.
         const bare = join(home, 'skills-remote.git');
         const canonicalSkills = join(home, 'skills-canonical');
         const duplicateSkills = join(home, 'skills-duplicate-sparse');
@@ -560,9 +615,20 @@ for (const kind of testBackends()) {
           "UPDATE sources SET local_path = $1 WHERE id = 'personal-skills'",
           [canonicalSkills],
         );
-        expect(await detectNonCanonicalDuplicateCheckout(engine, duplicateSkills, { mode: 'ambient_cwd' })).toBeNull();
+        const ambientSkillsConflict = await detectNonCanonicalDuplicateCheckout(engine, duplicateSkills, { mode: 'ambient_cwd' });
+        expect(ambientSkillsConflict?.canonicalSourceId).toBe('personal-skills');
         const explicitConflict = await detectNonCanonicalDuplicateCheckout(engine, duplicateSkills, { mode: 'explicit_checkout' });
         expect(explicitConflict?.canonicalSourceId).toBe('personal-skills');
+
+        await engine.executeRaw(
+          "UPDATE sources SET config = $1::text::jsonb WHERE id = 'personal-skills'",
+          [JSON.stringify({ strategy: 'code' })],
+        );
+        expect(await detectNonCanonicalDuplicateCheckout(engine, duplicateSkills, { mode: 'ambient_cwd' })).toBeNull();
+        await engine.executeRaw(
+          "UPDATE sources SET config = $1::text::jsonb WHERE id = 'personal-skills'",
+          [JSON.stringify({ kind: 'personal_skills', owner_only: true, federated: true })],
+        );
 
         // 3. remote=true confinement: a remote OAuth caller granted only 'notes' writes only to 'notes' and is refused targeting 'personal-skills'.
         await engine.setConfig('persistence.unbound_write', 'database_only');

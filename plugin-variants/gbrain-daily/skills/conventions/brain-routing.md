@@ -79,10 +79,11 @@ wins over the auto-route. Archived sources and auxiliary non-knowledge sources
 (the `storage` shelf with `config.role === 'storage_manifest'`, `personal_skills`
 and `shared_skills` stores, connector archive sources such as `google`, `github`,
 `meetings`, `slack`, `imessage`, `apple-contacts`, and `published-works`,
-read-only mirrors, code-strategy repositories, guest sources, and `qm_scope`
-sources) are excluded from the count so unqualified writes never silently
-misroute into them. Explicit `--source <id>` targeting still works for every
-active source.
+guest sources, and `qm_scope` sources) are excluded from the count so
+unqualified writes never silently misroute into them; code-strategy
+repositories and read-only mirrors remain eligible so single-repo `code-*`
+and `sync` commands keep auto-routing. Explicit `--source <id>` targeting
+still works for every active source.
 
 **v0.37.7.0 tooling:**
 
