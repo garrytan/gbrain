@@ -398,17 +398,6 @@ export function mergePhantomFenceRows(
  * moves expired and detached (row_num NULL) instead of being deleted.
  * Returns the number of rows that moved into the canonical fence.
  */
-async function migratePhantomFacts(
-  engine: BrainEngine,
-  sourceId: string,
-  phantomSlug: string,
-  canonicalSlug: string,
-  rowMap: ReadonlyMap<number, number>,
-): Promise<number> {
-  return maintenanceTransaction(engine, tx => movePhantomFacts(tx, sourceId, phantomSlug, canonicalSlug, rowMap));
-}
-
-/** The body of migratePhantomFacts inside the caller's transaction. */
 export async function movePhantomFacts(
   tx: BrainEngine,
   sourceId: string,
@@ -701,43 +690,44 @@ export async function tryRedirectPhantom(
   if ('held' in merged) return driftHold(page.slug, sourceId, canonical, merged.held);
   const rowMap = merged.renumber;
 
-  // Withdrawals are scoped to the entity; the phantom was the canonical
-  // entity. Moved first, so the withdrawal trigger honors them as the
-  // phantom's rows take the canonical subject.
-  await engine.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, page.slug, canonical]);
-  const migrated = await migratePhantomFacts(engine, sourceId, page.slug, canonical, rowMap);
-
-  const canonicalPage = await engine.getPage(canonical, { sourceId });
-  if (canonicalPage) await mergePhantomLinks(engine, page.id, canonicalPage.id);
-
   // Round 19/20 + #13009: lock pages(id) FOR UPDATE in its own statement, then
   // re-read the live row and re-verify body shape, content_hash, frontmatter,
-  // timeline, and all unmoved child/fact tables before recording the rename
-  // alias or soft-deleting. Statement separation ensures PostgreSQL READ
-  // COMMITTED takes a fresh MVCC snapshot after waiting on concurrent writers.
-  const softDeleteOutcome = await maintenanceTransaction(engine, async tx => {
-    if (!await lockPhantomPageRow(tx, page.id, sourceId)) return 'gone' as const;
+  // timeline, and all unmoved child/fact tables BEFORE moving withdrawals,
+  // facts, links, rename aliases, or soft-deleting. Statement separation
+  // ensures PostgreSQL READ COMMITTED takes a fresh MVCC snapshot after waiting
+  // on concurrent writers, and keeping every DB mutation inside this transaction
+  // guarantees a drift abort leaves the surviving live page with zero moved
+  // withdrawals, facts, links, or aliases.
+  const softDeleteResult = await maintenanceTransaction(engine, async tx => {
+    if (!await lockPhantomPageRow(tx, page.id, sourceId)) return { outcome: 'gone' as const, migrated: 0 };
     const current = await tx.getPage(page.slug, { sourceId });
-    if (!current || current.id !== page.id || current.content_hash !== page.content_hash) return 'changed' as const;
-    if (stripFenceAndFrontmatterAndLeadingH1(current.compiled_truth).length > 0) return 'residue' as const;
-    if (await phantomHasResidue(tx, current)) return 'residue' as const;
+    if (!current || current.id !== page.id || current.content_hash !== page.content_hash) return { outcome: 'changed' as const, migrated: 0 };
+    if (stripFenceAndFrontmatterAndLeadingH1(current.compiled_truth).length > 0) return { outcome: 'residue' as const, migrated: 0 };
+    if (await phantomHasResidue(tx, current)) return { outcome: 'residue' as const, migrated: 0 };
+    // Withdrawals move first so the withdrawal trigger honors them as the
+    // phantom's fact rows take the canonical subject.
+    await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, page.slug, canonical]);
+    const migrated = await movePhantomFacts(tx, sourceId, page.slug, canonical, rowMap);
+    const canonicalPage = await tx.getPage(canonical, { sourceId });
+    if (canonicalPage) await mergePhantomLinks(tx, page.id, canonicalPage.id);
     await tx.softDeletePage(page.slug, { sourceId });
     await recordRenameAlias(tx, sourceId, page.slug, canonical);
-    return 'deleted' as const;
+    return { outcome: 'deleted' as const, migrated };
   });
-  if (softDeleteOutcome !== 'deleted') {
+  if (softDeleteResult.outcome !== 'deleted') {
     logPhantomEvent({
       phantom_slug: page.slug,
       outcome: 'drift',
       source_id: sourceId,
-      reason: softDeleteOutcome === 'residue'
+      reason: softDeleteResult.outcome === 'residue'
         ? 'phantom gained unmoved data before soft-delete'
-        : softDeleteOutcome === 'changed'
+        : softDeleteResult.outcome === 'changed'
           ? 'phantom changed before soft-delete'
           : 'phantom disappeared before soft-delete',
     });
     return { outcome: 'drift', canonical };
   }
+  const migrated = softDeleteResult.migrated;
   let held: string | undefined;
   if (phantomFile && fs.existsSync(phantomPath)) {
     let current: string | null = null;

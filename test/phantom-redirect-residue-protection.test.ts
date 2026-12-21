@@ -388,18 +388,21 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       const canonical = `people/${stub}-example`;
       await engine.putPage(canonical, { title: canonical, type: 'person' as never, compiled_truth: `# ${canonical}\n`, frontmatter: {}, timeline: '' });
       writeFileSync(join(brainDir, `${canonical}.md`), `---\ntype: person\ntitle: ${canonical}\n---\n\n# ${canonical}\n`);
-      await engine.putPage(stub, { title: stub, type: 'person' as never, compiled_truth: `# ${stub}\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${stub}.md`), `# ${stub}\n`);
+      const fenceStubBody = ['# ' + stub, '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Founded Wren Labs | fact | 1.0 | private | high | 2025-01-01 |  | note |  |', '<!--- gbrain:facts:end -->', ''].join('\n');
+      await engine.putPage(stub, { title: stub, type: 'person' as never, compiled_truth: fenceStubBody, frontmatter: {}, timeline: '' });
+      writeFileSync(join(brainDir, `${stub}.md`), fenceStubBody);
       const page = (await engine.getPage(stub, { sourceId: 'default' }))!;
+      await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, source) VALUES ('default', $1, $1, 1, 'Founded Wren Labs', 'fence:reconcile')", [stub]);
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, 'hash_wren_secret')", [stub]);
 
-      const origTx = engine.transaction.bind(engine);
+      const origTx = engine.transaction;
       let injected = false;
-      engine.transaction = (async function <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (!injected && new Error().stack?.includes('tryRedirectPhantom')) {
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injected && new Error().stack?.includes('tryRedirectPhantom')) {
           injected = true;
           await engine.putRawData(stub, 'race:concurrent', { urgent: true }, { sourceId: 'default' });
         }
-        return origTx(fn);
+        return origTx.call(this, fn);
       }) as BrainEngine['transaction'];
 
       let res: Awaited<ReturnType<typeof tryRedirectPhantom>>;
@@ -414,9 +417,11 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(await engine.getPage(stub, { sourceId: 'default' })).not.toBeNull();
       expect(existsSync(join(brainDir, `${stub}.md`))).toBe(true);
       expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [page.id])).length).toBe(1);
-      // #13009 red-team#2: aborted soft-delete leaves ZERO slug_aliases / slug_rename_history rows!
+      // #13009 red-team#2 + adversarial-native#1: aborted soft-delete leaves ZERO moved withdrawals, facts, or aliases!
       expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', ['default', stub])).length).toBe(0);
       expect((await engine.executeRaw('SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug = $2', ['default', stub])).length).toBe(0);
+      expect((await engine.executeRaw("SELECT 1 FROM fact_withdrawals WHERE source_id = 'default' AND subject = $1 AND fact_hash = 'hash_wren_secret'", [stub])).length).toBe(1);
+      expect((await engine.executeRaw("SELECT 1 FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [stub])).length).toBe(1);
 
       // red-team#1: concurrent body prose edit arriving right before FOR UPDATE aborts soft-delete + preserves file + leaves no alias
       const proseStub = `milo${label[0]}`;
@@ -427,12 +432,12 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       const prosePage = (await engine.getPage(proseStub, { sourceId: 'default' }))!;
 
       let injectedProse = false;
-      engine.transaction = (async function <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (!injectedProse && new Error().stack?.includes('tryRedirectPhantom')) {
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injectedProse && new Error().stack?.includes('tryRedirectPhantom')) {
           injectedProse = true;
           await engine.putPage(proseStub, { title: proseStub, type: 'person' as never, compiled_truth: `# ${proseStub}\n\nConcurrent user prose.\n`, frontmatter: { custom_key: 'keep' }, timeline: '' });
         }
-        return origTx(fn);
+        return origTx.call(this, fn);
       }) as BrainEngine['transaction'];
       let proseRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
       try {
@@ -455,12 +460,12 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       const gonePage = (await engine.getPage(goneStub, { sourceId: 'default' }))!;
 
       let injectedGone = false;
-      engine.transaction = (async function <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (!injectedGone && new Error().stack?.includes('tryRedirectPhantom')) {
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injectedGone && new Error().stack?.includes('tryRedirectPhantom')) {
           injectedGone = true;
           await engine.softDeletePage(goneStub, { sourceId: 'default' });
         }
-        return origTx(fn);
+        return origTx.call(this, fn);
       }) as BrainEngine['transaction'];
       let goneRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
       try {
@@ -543,14 +548,14 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       await engine.softDeletePage('brecph', { sourceId });
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1", [p.id]);
 
-      const origTx = engine.transaction.bind(engine);
+      const origTx = engine.transaction;
       let injected = false;
-      engine.transaction = (async function <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (!injected && new Error().stack?.includes('expireRecordedTombstones')) {
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injected && new Error().stack?.includes('expireRecordedTombstones')) {
           injected = true;
           await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'race:recorded', '{}'::jsonb)", [p.id]);
         }
-        return origTx(fn);
+        return origTx.call(this, fn);
       }) as BrainEngine['transaction'];
 
       let res: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
@@ -602,14 +607,14 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE source_id = $1 AND deleted_at IS NOT NULL", [sourceId]);
 
       // Inject unmoved residue onto 'racedph' right when purgeExpired enters its maintenanceTransaction (after candidate selection!)
-      const origTx = engine.transaction.bind(engine);
+      const origTx = engine.transaction;
       let injectedPurgeRace = false;
-      engine.transaction = (async function <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (!injectedPurgeRace && new Error().stack?.includes('purgeExpired')) {
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injectedPurgeRace && new Error().stack?.includes('purgeExpired')) {
           injectedPurgeRace = true;
           await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'race:purge', '{}'::jsonb)", [raced.id]);
         }
-        return origTx(fn);
+        return origTx.call(this, fn);
       }) as BrainEngine['transaction'];
 
       let autoRes: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
