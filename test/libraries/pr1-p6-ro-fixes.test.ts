@@ -337,7 +337,7 @@ describe('PR 1 p6-ro Stage 1 blocker regressions', () => {
       bundle.items[0]!.scan_ref = payload;
       bundle.coverage = [{
         library_slug: 'sf-1906',
-        state: 'partial',
+        state: 'incomplete_ocr',
         message: payload,
         do_not_infer_silence: true,
       }];
