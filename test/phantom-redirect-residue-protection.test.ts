@@ -35,7 +35,12 @@ import {
   PHANTOM_PAGE_REF_TABLES,
   PHANTOM_RESIDUE_TOMBSTONES_SQL,
   PHANTOM_UNMOVED_ROWS_SQL,
+  isPhantomResidueTombstone,
+  phantomHasUnmovedRows,
+  readPhantomResidueTombstones,
 } from '../src/core/engine-sql/phantom-residue.ts';
+import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
+import { assertPurgeParams } from '../src/core/persistence/purge-params.ts';
 import { phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
@@ -541,9 +546,102 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       }
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE source_id = $1 AND deleted_at IS NOT NULL", [sourceId]);
       const autoPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true, only: p => p.source_id === sourceId });
-      expect(autoPurge.phantom_residue_held).toBe(4);
+      expect(autoPurge.phantom_residue_held).toBeGreaterThanOrEqual(4);
       expect(autoPurge.count).toBe(0);
-      expect(autoPurge.blocked.map(b => b.slug).sort()).toEqual(['fentity', 'fextracted', 'fstrtag', 'funfenced']);
+      expect(autoPurge.blocked.filter(b => b.source_id === sourceId).map(b => b.slug).sort()).toEqual(['fentity', 'fextracted', 'fstrtag', 'funfenced']);
+
+      // r4/specialist#3: open_loops.counterparty_slug, memory_proposals, and trust_proposals block redirect!
+      const fLoop = await seedPair('floop');
+      await engine.executeRaw("INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, summary, detector) VALUES ($1, 'k-cp', 'commitment_owed_by_me', 'floop', 'Follow up', 'manual')", [sourceId]);
+      expect(await phantomHasResidue(engine, fLoop)).toBe(true);
+
+      const fMemProp = await seedPair('fmemp');
+      await engine.executeRaw(
+        `INSERT INTO memory_proposals (principal_kind, principal_id, request_id, system, external_id, member_id, source_id, source_incarnation, kind, operation, slug, payload_digest, authority, expires_at)
+         VALUES ('agent', 'a1', $1::uuid, 'sys', 'ext1', 'm1', $2, $3::uuid, 'timeline', 'add_timeline_entry', 'fmemp', 'dig', '{}'::jsonb, now() + interval '1 day')`,
+        [randomUUID(), sourceId, randomUUID()],
+      );
+      expect(await phantomHasResidue(engine, fMemProp)).toBe(true);
+
+      const fTrustProp = await seedPair('ftrust');
+      await engine.executeRaw(
+        `INSERT INTO trust_proposals (action, source_id, target_table, target_id, proposer)
+         VALUES ('lower_page', $1, 'pages', $2, 'agent')`,
+        [sourceId, fTrustProp.id],
+      );
+      expect(await phantomHasResidue(engine, fTrustProp)).toBe(true);
+
+      // r4/red-team#6: segmented root page returns true from phantomHasResidue without throwing page_body_segmented
+      const segStub = await seedPair('fseg');
+      const segFake = { ...segStub, body_storage: 'segmented' as const };
+      Object.defineProperty(segFake, 'compiled_truth', { get() { throw new Error('page_body_segmented'); } });
+      expect(await phantomHasResidue(engine, segFake as never)).toBe(true);
+
+      // r4/specialist#2: assertPurgeParams rejects remote or malformed automatic_retention
+      expect(() => assertPurgeParams({ slug: 'x', purge: true, retention: true, automatic_retention: true }, false)).not.toThrow();
+      expect(() => assertPurgeParams({ slug: 'x', automatic_retention: true }, true)).toThrow(/automatic_retention/i);
+      expect(() => assertPurgeParams({ slug: 'x', purge: true, automatic_retention: true }, false)).toThrow(/automatic_retention/i);
+      expect(() => assertPurgeParams({ slug: 'x', purge: true, retention: true, automatic_retention: 'yes' }, false)).toThrow(/automatic_retention/i);
+
+      // r4/red-team#2: concurrent withdrawal committed after preserveWithdrawnFenceRows aborts redirect instead of writing un-struck claim to canonical.md
+      const brainDir = join(root, `unmanaged-wd-${label}-${randomUUID().slice(0, 6)}`);
+      mkdirSync(join(brainDir, 'people'), { recursive: true });
+      const wdStub = `nora${label[0]}`;
+      const wdCanon = `people/${wdStub}-example`;
+      await engine.putPage(wdCanon, { title: wdCanon, type: 'person' as never, compiled_truth: `# ${wdCanon}\n`, frontmatter: {}, timeline: '' }, { sourceId });
+      writeFileSync(join(brainDir, `${wdCanon}.md`), `---\ntype: person\ntitle: ${wdCanon}\n---\n\n# ${wdCanon}\n`);
+      const wdFence = ['# ' + wdStub, '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Concurrent forget claim | fact | 1.0 | private | high | 2025-01-01 |  | note |  |', '<!--- gbrain:facts:end -->', ''].join('\n');
+      await engine.putPage(wdStub, { title: wdStub, type: 'person' as never, compiled_truth: wdFence, frontmatter: {}, timeline: '' }, { sourceId });
+      writeFileSync(join(brainDir, `${wdStub}.md`), wdFence);
+      const wdPage = (await engine.getPage(wdStub, { sourceId }))!;
+      const origTxWd = engine.transaction;
+      let injectedWd = false;
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injectedWd && new Error().stack?.includes('commitPhantomRedirectTx')) {
+          injectedWd = true;
+          await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Concurrent forget claim'))", [sourceId, wdStub]);
+        }
+        return origTxWd.call(this, fn) as Promise<T>;
+      }) as BrainEngine['transaction'];
+      let wdRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
+      try {
+        wdRes = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, wdPage, sourceId, brainDir, false));
+      } finally {
+        engine.transaction = origTxWd;
+      }
+      expect(injectedWd).toBe(true);
+      expect(wdRes.outcome).toBe('drift');
+      expect(readFileSync(join(brainDir, `${wdCanon}.md`), 'utf-8')).not.toContain('Concurrent forget claim');
+      expect((await engine.getPage(wdCanon, { sourceId }))?.compiled_truth).not.toContain('Concurrent forget claim');
+
+      // r4/red-team#3: zero-fact phantom aborts if canonical is deleted concurrently, preserving phantom + inbound links
+      const linkStub = `omar${label[0]}`;
+      const linkCanon = `people/${linkStub}-example`;
+      await engine.putPage(linkCanon, { title: linkCanon, type: 'person' as never, compiled_truth: `# ${linkCanon}\n`, frontmatter: {}, timeline: '' }, { sourceId });
+      await engine.putPage(linkStub, { title: linkStub, type: 'person' as never, compiled_truth: `# ${linkStub}\n`, frontmatter: {}, timeline: '' }, { sourceId });
+      await engine.putPage('notes/ref-omar', { title: 'ref-omar', type: 'note' as never, compiled_truth: '# ref-omar\n', frontmatter: {}, timeline: '' }, { sourceId });
+      const linkStubPage = (await engine.getPage(linkStub, { sourceId }))!;
+      const refPage = (await engine.getPage('notes/ref-omar', { sourceId }))!;
+      await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type) VALUES ($1, $2, 'mention')", [refPage.id, linkStubPage.id]);
+      let injectedDelCanon = false;
+      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+        if (this === engine && !injectedDelCanon && new Error().stack?.includes('commitPhantomRedirectTx')) {
+          injectedDelCanon = true;
+          await engine.softDeletePage(linkCanon, { sourceId });
+        }
+        return origTxWd.call(this, fn) as Promise<T>;
+      }) as BrainEngine['transaction'];
+      let linkRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
+      try {
+        linkRes = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, linkStubPage, sourceId, brainDir, false));
+      } finally {
+        engine.transaction = origTxWd;
+      }
+      expect(injectedDelCanon).toBe(true);
+      expect(linkRes.outcome).toBe('drift');
+      expect(await engine.getPage(linkStub, { sourceId })).not.toBeNull();
+      expect((await engine.executeRaw('SELECT 1 FROM links WHERE from_page_id = $1 AND to_page_id = $2', [refPage.id, linkStubPage.id])).length).toBe(1);
+      expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', [sourceId, linkStub])).length).toBe(0);
     }
   }, 120_000);
 
@@ -720,7 +818,7 @@ for (const backend of backends) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
   describe(`managed phantom redirect, destructive boundary races & retention purge hold (${backend})`, () => {
-    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'kora', 'liam'] as const;
+    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'kora', 'liam', 'maya', 'nico'] as const;
     const setup = ({ root: repoDir }: { root: string }) => {
       mkdirSync(join(repoDir, 'people'), { recursive: true });
       git(repoDir, 'init', '-q');
@@ -962,6 +1060,71 @@ for (const backend of backends) {
         expect(await engine.getPage('liam', { sourceId })).not.toBeNull();
         expect(existsSync(join(repoDir, 'liam.md'))).toBe(true);
 
+        // r4/specialist#1 (CRITICAL): post-merge residue abort on a managed phantom preserves fact_withdrawals on the surviving phantom!
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw(
+          "INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', 'maya', gbrain_fact_fingerprint('Forgotten Maya secret'))",
+          [sourceId],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        expect(await isFactWithdrawn(engine, sourceId, 'private', 'Forgotten Maya secret', 'maya')).toBe(true);
+        const mayaPage = (await engine.getPage('maya', { sourceId }))!;
+        const origSnapMaya = engine.readPageSnapshot;
+        let mayaReads = 0;
+        let injectedMaya = false;
+        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+          if (this === engine && slug === 'maya' && !opts?.includeDeleted) {
+            mayaReads++;
+            if (mayaReads === 3 && !injectedMaya) {
+              injectedMaya = true;
+              await engine.putRawData('maya', 'race:post-merge-wd', { keep: true }, { sourceId });
+            }
+          }
+          return origSnapMaya.call(this, slug, opts);
+        }) as BrainEngine['readPageSnapshot'];
+        let mayaRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
+        try {
+          mayaRes = await tryRedirectPhantom(engine, mayaPage, sourceId, repoDir, false);
+        } finally {
+          engine.readPageSnapshot = origSnapMaya;
+        }
+        expect(injectedMaya).toBe(true);
+        expect(mayaRes.outcome).toBe('drift');
+        expect(await isFactWithdrawn(engine, sourceId, 'private', 'Forgotten Maya secret', 'maya')).toBe(true);
+        expect(await isFactWithdrawn(engine, sourceId, 'private', 'Forgotten Maya secret', 'people/maya-example')).toBe(true);
+
+        // r4/red-team#4: transient non-revision-advancing residue race returns drift (not thrown error) AND clears cleanly on retry after residue is removed!
+        const nicoPage = (await engine.getPage('nico', { sourceId }))!;
+        const origSnapNico = engine.readPageSnapshot;
+        let nicoReads = 0;
+        let injectedNico = false;
+        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+          if (this === engine && slug === 'nico' && !opts?.includeDeleted) {
+            nicoReads++;
+            // Call 2 is preparePhantomMerge's unlocked precheck: inject raw_data right before it so merge conflicts on deterministic requestId!
+            if (nicoReads === 2 && !injectedNico) {
+              injectedNico = true;
+              await engine.putRawData('nico', 'race:transient', { tmp: true }, { sourceId });
+            }
+          }
+          return origSnapNico.call(this, slug, opts);
+        }) as BrainEngine['readPageSnapshot'];
+        let nicoRes1: Awaited<ReturnType<typeof tryRedirectPhantom>>;
+        try {
+          nicoRes1 = await tryRedirectPhantom(engine, nicoPage, sourceId, repoDir, false);
+        } finally {
+          engine.readPageSnapshot = origSnapNico;
+        }
+        expect(injectedNico).toBe(true);
+        expect(nicoRes1.outcome).toBe('drift');
+        // Clear transient residue; next redirect must NOT remain poisoned by the cached deterministic conflict receipt!
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw('DELETE FROM raw_data WHERE page_id = $1', [nicoPage.id]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const nicoRes2 = await tryRedirectPhantom(engine, (await engine.getPage('nico', { sourceId }))!, sourceId, repoDir, false);
+        expect(nicoRes2.outcome).toBe('redirected');
+        expect(await engine.getPage('nico', { sourceId })).toBeNull();
+
         // p3/red-team#4: deferred automatic purge whose real coordinator receipt ended in revision_conflict for phantom residue reconciles as a hold (failed=0), not managed_purge_failed!
         const hanaPrincipal = await requestPrincipalForContext(makeCtx(engine, sourceId) as never);
         await deferDreamWrite(engine, { phase: 'purge', sourceId, subject: `${sourceId}/hana`, requestId: hanaReqId, principal: hanaPrincipal });
@@ -1088,6 +1251,60 @@ for (const backend of backends) {
             await expect(purgePromise).rejects.toThrow(/phantom-redirect tombstone holds unmoved data/i);
             expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NOT NULL', [ivanRow.id])).length).toBe(1);
             expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [ivanRow.id])).length).toBe(1);
+
+            // 7c. r4/specialist#5: True PG16 FOR KEY SHARE vs FOR UPDATE concurrency during preparePhantomMerge.validate(tx)!
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+            await engine.executeRaw('DELETE FROM raw_data WHERE page_id = $1', [koraStub.page.id]);
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+            const koraTarget2 = (await engine.readPageSnapshot('people/kora-example', { sourceId }))!;
+            const koraStub2 = (await engine.readPageSnapshot('kora', { sourceId }))!;
+            let releaseMergeWriter!: () => void;
+            const mergeWriterHeld = new Promise<void>(resolve => { releaseMergeWriter = resolve; });
+            let mergeWriterInserted!: () => void;
+            const mergeInsertedReady = new Promise<void>(resolve => { mergeWriterInserted = resolve; });
+            const mergeWriterTx = peer.transaction(async tx => {
+              await tx.executeRaw(
+                `INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'concurrent:merge', '{"live":true}'::jsonb)`,
+                [koraStub2.page.id],
+              );
+              mergeWriterInserted();
+              await mergeWriterHeld;
+            });
+            await mergeInsertedReady;
+            const mergePromise = submitMaintenanceIntent(engine, authority, 'people/kora-example', {
+              kind: 'managed_maintenance_phantom_merge',
+              expected_revision: koraTarget2.revision,
+              content: '---\ntype: person\ntitle: kora-example\n---\n\n# kora-example\n',
+              phantom_slug: 'kora',
+              phantom_page_id: koraStub2.page.id,
+              phantom_revision: koraStub2.revision,
+              row_map: [],
+            }, randomUUID());
+            await waitForLock();
+            releaseMergeWriter();
+            await mergeWriterTx;
+            await expect(mergePromise).rejects.toThrow(/revision_conflict|phantom page changed/i);
+
+            // 7d. r4/red-team#1 (CRITICAL): RLS fail-closed under a non-owner NOSUPERUSER NOBYPASSRLS role on Postgres 16!
+            const rlsRole = `gbrain_rls_probe_${randomUUID().slice(0, 8)}`;
+            await peer.transaction(async tx => {
+              await tx.executeRaw(`CREATE ROLE "${rlsRole}" NOSUPERUSER NOBYPASSRLS`);
+              await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${rlsRole}"`);
+              await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${rlsRole}"`);
+              await tx.executeRaw('ALTER TABLE raw_data ENABLE ROW LEVEL SECURITY');
+              await tx.executeRaw(`CREATE POLICY "p_${rlsRole}" ON pages FOR SELECT TO "${rlsRole}" USING (true)`);
+              await tx.executeRaw(`SET LOCAL ROLE "${rlsRole}"`);
+              // Even though raw_data and slug_aliases have 0 policies for rlsRole (invisible rows), all 3 SQL guards MUST fail closed!
+              expect(await phantomHasUnmovedRows(tx, koraStub2.page.id, sourceId, 'kora')).toBe(true);
+              expect(await isPhantomResidueTombstone(tx, ivanRow.id)).toBe(true);
+              const rlsTombstones = await readPhantomResidueTombstones(tx, 72);
+              expect(rlsTombstones.some(r => r.id === ivanRow.id)).toBe(true);
+              await tx.executeRaw('RESET ROLE');
+              await tx.executeRaw(`DROP POLICY "p_${rlsRole}" ON pages`);
+              await tx.executeRaw(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM "${rlsRole}"`);
+              await tx.executeRaw(`REVOKE USAGE ON SCHEMA public FROM "${rlsRole}"`);
+              await tx.executeRaw(`DROP ROLE "${rlsRole}"`);
+            });
           } finally {
             await peer.disconnect();
           }

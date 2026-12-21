@@ -15,6 +15,9 @@ export function assertPurgeParams(params: Record<string, unknown>, remote: boole
   if (params.concept_hold !== undefined && (params.retention !== true || remote !== false)) {
     throw opError('invalid_params', 'concept_hold is internal to the concept rebuild\'s retention purge.', 'Omit concept_hold; concept synthesis sets it.');
   }
+  if (params.automatic_retention !== undefined && (params.automatic_retention !== true || params.retention !== true || remote !== false)) {
+    throw opError('invalid_params', 'automatic_retention is internal to the trusted local automatic retention purge.', 'Omit automatic_retention; automatic maintenance sets it.');
+  }
   if (params.purge === true && remote !== false) {
     throw opError('permission_denied', 'purge is only available to the local CLI.',
       `Remote callers soft-delete only (omit purge; restore_page can undo it for 72h). To remove the page immediately the user runs \`gbrain delete ${slug ?? '<slug>'} --purge\` on the brain host.`,

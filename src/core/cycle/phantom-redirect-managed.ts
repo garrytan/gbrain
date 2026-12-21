@@ -14,23 +14,24 @@
  * Both requests are keyed by their intents, so a retry after a crash between
  * them replays the merge and completes the delete.
  */
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
-import { opError } from '../ops/contract.ts';
+import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { logPhantomEvent } from '../facts/phantom-audit.ts';
-import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { COPY_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
-import { lockPhantomPageRow } from '../engine-sql/phantom-residue.ts';
+import { lockPhantomPageRow, movePhantomWithdrawals } from '../engine-sql/phantom-residue.ts';
 import { mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 export async function redirectManagedPhantom(engine: BrainEngine, page: Page, canonical: string, sourceId: string): Promise<RedirectResult> {
@@ -55,11 +56,36 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const canonicalBody = (await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline })).compiled_truth;
   const merged = mergePhantomFenceRows(canonicalBody, phantomFence.facts, Number(dbMax?.n ?? 0));
   if (merged.body !== null && parseFactsFence(merged.body).warnings.length > 0) return drift('rendered fence failed re-parse');
-  const outcome = await submitMaintenanceIntent(engine, authority, canonical, {
+  const mergeIntent = {
     kind: 'managed_maintenance_phantom_merge', expected_revision: target.revision,
     content: serializePageToMarkdown({ ...target.page, compiled_truth: merged.body ?? target.page.compiled_truth }, target.tags),
     phantom_slug: page.slug, phantom_page_id: page.id, phantom_revision: phantom.revision, row_map: [...merged.renumber],
+  };
+  const submitOrDrift = async (slug: string, intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, checkClean: () => Promise<boolean>) => {
+    try {
+      return await submitMaintenanceIntent(engine, authority, slug, intent);
+    } catch (err) {
+      if (!(err instanceof OperationError) || err.code !== 'revision_conflict') throw err;
+      // A prior transient non-revision-advancing residue race leaves a deterministic conflict receipt;
+      // if the page is clean and its revision still matches now, retry once with a fresh request id.
+      if (!await checkClean()) return null;
+      try {
+        return await submitMaintenanceIntent(engine, authority, slug, intent, randomUUID());
+      } catch (retryErr) {
+        if (retryErr instanceof OperationError && retryErr.code === 'revision_conflict') return null;
+        throw retryErr;
+      }
+    }
+  };
+  const outcome = await submitOrDrift(canonical, mergeIntent, async () => {
+    const [curTarget, curPhantom] = await Promise.all([
+      engine.readPageSnapshot(canonical, { sourceId }),
+      engine.readPageSnapshot(page.slug, { sourceId }),
+    ]);
+    return Boolean(curTarget && curTarget.revision === target.revision && curPhantom && curPhantom.page.id === page.id
+      && curPhantom.revision === phantom.revision && !await phantomHasResidue(engine, curPhantom.page));
   });
+  if (!outcome) return drift('phantom or canonical changed during managed merge');
 
   // The delete is bound to the revision that was merged: an edit committed
   // since then never reached the canonical page, so the next run remerges it.
@@ -67,8 +93,13 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
     if (await phantomHasResidue(engine, current.page)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
-    await submitMaintenanceIntent(engine, authority, page.slug, { kind: 'managed_maintenance_phantom_delete',
-      expected_revision: phantom.revision, canonical_slug: canonical });
+    const deleted = await submitOrDrift(page.slug, { kind: 'managed_maintenance_phantom_delete',
+      expected_revision: phantom.revision, canonical_slug: canonical }, async () => {
+      const curPhantom = await engine.readPageSnapshot(page.slug, { sourceId });
+      return Boolean(curPhantom && curPhantom.page.id === page.id && curPhantom.revision === phantom.revision
+        && !await phantomHasResidue(engine, curPhantom.page));
+    });
+    if (!deleted) return drift('phantom page changed or gained unmoved data during managed delete');
   }
   logPhantomEvent({ phantom_slug: page.slug, canonical_slug: canonical, outcome: 'redirected',
     fact_count: Number(outcome.facts_moved ?? 0), source_id: sourceId });
@@ -99,9 +130,10 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: phantomSlug }],
     validate: async tx => { await page.validate?.(tx); await phantomUnchanged(tx, true); },
     apply: async tx => {
-      // Withdrawals move first so the trigger honors them as the rows take the
-      // canonical subject; moved rows then match the published fence rows.
-      await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [row.source_id, phantomSlug, row.slug]);
+      // Copy withdrawals onto canonical without removing phantomSlug yet so a
+      // post-merge residue abort that leaves the phantom live never resurrects
+      // forgotten claims on the phantom; preparePhantomDelete moves/cleans them.
+      await tx.executeRaw(COPY_WITHDRAWAL_SUBJECT_SQL, [row.source_id, phantomSlug, row.slug]);
       const phantomLinks = await tx.executeRaw<{ id: number }>('SELECT id FROM links WHERE from_page_id = $1 AND origin_page_id IS NULL', [phantomId]);
       const phantomFacts = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL', [row.source_id, phantomSlug]);
       const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap);
@@ -156,6 +188,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
       }
       await mergePhantomLinks(tx, Number(row.page_id), canonical.page.id);
       const outcome = await page.apply(tx);
+      await movePhantomWithdrawals(tx, row.source_id, row.slug, canonicalSlug);
       await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);
       return outcome;
     } };
