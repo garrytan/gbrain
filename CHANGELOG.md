@@ -10,6 +10,37 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.879.0] - 2026-12-21
+
+**Inherit pinned date bounds across keyword search cursors, hide OAuth-only agent-job tools from stdio catalogs without an agent grant, and return `page_revision` when `remember` appends to an entity page.**
+
+**Prevent sync, sources restore, and managed reclone from deleting user directories after sources set-path or managed rebind.**
+
+<!-- behavior-change: managed_clone_ownership_containment_13013 -->
+
+**Preserve committed sparse skip-worktree and symlinked pages, holds, and saved links across full sync, doctor scans, renames, and filesystem link extraction (#13029, #13032).**
+
+<!-- behavior-change: sync_full_preserve_sparse_symlink_13029 -->
+
+**Prevent sole non-default source auto-routing from hijacking unqualified writes into personal or shared skill stores and other auxiliary sources.**
+
+### Fixed
+
+- Inherited pinned `since` and `until` bounds from verified `d1.` keyword search cursors when follow-up calls omit them or repeat the same relative duration, while continuing to reject conflicting explicit dates, changed relative durations, non-ISO or forged cursor payloads, and legacy bound-less cursors.
+- Hid `submit_agent` and `get_agent_job` from MCP stdio `tools/list`, `request_tools` discovery, hidden-tool widen hints, and unknown-tool suggestions when the session carries no `agent` scope grant while leaving HTTP OAuth agent-job listing and dispatch unchanged.
+- Populated `page_revision` on committed, replayed, and batch `remember` receipts whenever a fact appends to an entity page's `## Facts` fence, keeping QM memory-provider contracts unchanged.
+
+- Cleared `config.managed_clone` (and stale `gh_managed` / `g_managed` flags) across `gbrain sources set-path`, managed `rebind` (including symlink relocation), `sources add --path` attach, `sources set-path --clear`, setup attach paths, and backup restore quarantine, and stopped stamping `managed_clone` on `sources add --url --clone-dir` targets outside GBrain's managed clones directory (#13013, contributed by @DaCal90).
+- Hardened `isOwnedClone`, `recloneIfMissing`, `removeSource`, and managed topology `reclone`/`recovery` with strict canonicalized containment inside `$GBRAIN_HOME/.gbrain/clones/` (rejecting external paths, sibling prefix collisions, `clones/.tmp`, clones root itself, and symlink escapes) so pre-existing upgraded brains carrying `managed_clone` enabled on user directories never delete or overwrite user files, while preserving read-only write guards on external URL clones via `url_clone` (#13013).
+
+- Full-sync reconcile now preserves and holds committed sparse `skip-worktree` pages, symlinked notes, non-regular files, and files inside symlinked ancestor directories instead of soft-deleting them on `gbrain sync --full`, unattended `chunker_version` upgrades, `--include-gitignored`, or history fallbacks (#13029).
+- Full-sync hold settlement now retains existing holds for unwalked sparse `skip-worktree` and symlinked paths (including monorepo `source-root` checkouts with `gitRoot` plumbing and non-ASCII UTF-8 paths via `core.quotepath=off` and `GIT_OPTIONAL_LOCKS=0`) so widening the sparse cone or replacing the symlink imports the file on the next sync (#13029).
+- `scanMissingRecordedFiles`, `absentRecordedFile`, and incremental sync's rename lane now share the same sparse and symlink classifier so `gbrain doctor` no longer advises detaching committed sparse or symlinked pages and renames of sparse or symlinked notes hold cleanly without `SYMLINK_NOT_ALLOWED` failures (#13029).
+- Filesystem-backed link extraction (`gbrain sync`, `gbrain extract links --source fs`, `extractForSlugs`, and `gbrain dream --phase extract`) now keeps off-disk sparse `skip-worktree` and held symlinked live pages in the link-target universe with their database `pages.type` seeded for pack-aware edge typing, keeps them out of readable on-disk paths so per-slug extractors never fail `ENOENT` or follow symlinks, and fails closed when Git cannot list index flags (#13032).
+
+- Excluded `personal_skills`, `shared_skills`, `storage_manifest`, connector archive sources (`google`, `github`, `meetings`, `slack`, `imessage`, `apple-contacts`, `published-works`), guest sources, and `qm_scope` sources from tier 5.5 (`sole_non_default`) across snapshot, live, and legacy resolver paths so bare CLI commands (`put`, `sync`, `dream --phase sync`) and unqualified local stdio MCP writes (`put_page`, `remember`, `add_timeline_entry`) stay on `'default'` instead of silently misrouting into auxiliary sources (#13025, contributed by @DaCal90).
+- Unified auxiliary-source classification behind `isAuxiliaryNonKnowledgeSourceConfig` across `pickSoleNonDefaultSource`, `sourceGuardBlocksWrite` (`seed_default` guard), and `noteSuppressedSourceFlip` while preserving explicit `--source` targeting, multi-source resolution, single-code-repo `code-*` and `sync` auto-routing, single-mirror `sync` auto-routing, and GST-7048 ambient duplicate-checkout protection.
+
 ## [0.60.878.0] - 2026-12-21
 
 **Prevent silent attachment overwrites and row takeovers when uploading a reused filename after a page rename or soft delete.**

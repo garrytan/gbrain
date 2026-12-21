@@ -97,7 +97,7 @@ import { fileBodyMatchesStored, fileDatabaseDriftToken, mirroredBody, mirrorFile
 import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { commitFactFenceFile, gitPathState } from './fence-write.ts';
-import { isOwnedClone } from '../url-clone.ts';
+import { isUrlCloneRecord } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { isRuleSlug } from '../rules/record.ts';
@@ -320,7 +320,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; archived?: boolean; config: unknown }>(
     'SELECT id, local_path, archived, config FROM sources',
   );
-  const urlClones = new Set(managed ? [] : sources.filter(isOwnedClone).map(s => s.id));
+  const urlClones = new Set(managed ? [] : sources.filter(isUrlCloneRecord).map(s => s.id));
   const mirrors = new Set(managed ? [] : sources.filter(s => parseSourceConfig(s.config).mirror_read_only === true).map(s => s.id));
   const localPathById = new Map(sources.map(s => [s.id, s.local_path] as const));
   const archived = new Set(sources.filter(s => s.archived).map(s => s.id));
