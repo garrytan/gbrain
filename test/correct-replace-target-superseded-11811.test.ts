@@ -48,14 +48,17 @@ describe('#11814: correct finishes when replace target was already superseded', 
       };
 
       const first = (await runCorrect(ctx, {
-        title: 'Check city before saving',
         rule: 'Always verify current city before recording residence.',
         fact_id: targetId,
-        replacement: 'Alice lives in Seattle',
+        corrected_fact: 'Alice lives in Seattle',
         provenance: 'correction',
       })) as { receipt_id: string; state: string };
       __correctFaults.before = undefined;
       expect(first.state).toBe('partial');
+      const storedReceipt = JSON.parse((await engine.getConfig(`correct.receipt.${first.receipt_id}`)) ?? '{}') as {
+        fact?: { action?: string };
+      };
+      expect(storedReceipt.fact?.action).toBe('replace');
 
       // Concurrently supersede the target fact outside the correction
       await handleToolCall(engine, 'remember', {

@@ -39,4 +39,41 @@ describe('#12839: readBlobHistory restricts firstAdds to paths present in HEAD',
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test('batches inHead past PATHSPEC_BATCH (500) and fails closed with null outside a git repo', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-moved-batch-'));
+    const notGit = mkdtempSync(join(tmpdir(), 'gbrain-moved-notgit-'));
+    try {
+      git(root, 'init', '-q');
+      git(root, 'config', 'user.email', 'test@acme-example.invalid');
+      git(root, 'config', 'user.name', 'Test Maintainer');
+
+      const body = '---\ntitle: Batched Note\n---\nIdentical blob across >500 paths.\n';
+      for (let i = 0; i < 515; i++) {
+        writeFileSync(join(root, `note-${String(i).padStart(4, '0')}.md`), body);
+      }
+      git(root, 'add', '.');
+      git(root, 'commit', '-q', '-m', 'add 515 paths');
+
+      for (let i = 0; i < 10; i++) {
+        unlinkSync(join(root, `note-${String(i).padStart(4, '0')}.md`));
+      }
+      git(root, 'add', '-A');
+      git(root, 'commit', '-q', '-m', 'delete first 10');
+
+      const blob = git(root, 'rev-parse', 'HEAD:note-0514.md');
+      const history = readBlobHistory(root, [blob]);
+      expect(history).not.toBeNull();
+      const entry = history!.get(blob)!;
+      expect(entry.first.has('note-0000.md')).toBe(false);
+      expect(entry.first.has('note-0010.md')).toBe(true);
+      expect(entry.first.has('note-0514.md')).toBe(true);
+      expect(entry.first.size).toBe(505);
+
+      expect(readBlobHistory(notGit, [blob])).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(notGit, { recursive: true, force: true });
+    }
+  });
 });

@@ -223,7 +223,13 @@ export async function findExperts(
   //    fan-out by taking max raw_match per composite key.
   const byKey = new Map<string, SearchResult>();
   for (const r of results) {
-    if (gradeRetrievalConfidence([r], { query: opts.topic }).level === 'weak') continue;
+    const grade = gradeRetrievalConfidence([r], { query: opts.topic });
+    const strictLexical =
+      r.keyword_hit === true &&
+      r.keyword_relaxed !== true &&
+      !r.matched_alias &&
+      grade.reason !== 'rerank_top_below_floor';
+    if (grade.level === 'weak' && !strictLexical) continue;
     const key = `${r.source_id ?? 'default'}::${r.slug}`;
     const prev = byKey.get(key);
     if (!prev || r.score > prev.score) byKey.set(key, r);

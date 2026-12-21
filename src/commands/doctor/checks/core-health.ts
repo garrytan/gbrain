@@ -55,9 +55,8 @@ export function resolveWhoknowsFixturePath(
     return isAbsolute(override) ? override : resolvePath(process.cwd(), override);
   }
 
-  const operatorHome = env.GBRAIN_HOME || (env === process.env ? gbrainPath() : undefined);
-  if (operatorHome) {
-    const operatorFixture = join(operatorHome, 'eval', 'whoknows.jsonl');
+  if (env === process.env) {
+    const operatorFixture = gbrainPath('eval', 'whoknows.jsonl');
     if (existsSync(operatorFixture)) return operatorFixture;
   }
 

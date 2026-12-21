@@ -312,9 +312,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   if (!source || source.archived) throw sourceInactive(sourceId);
   assertStorageSourceWriter(ctx, sourceId, source.role, {});
   await refuseGuestSourceWrite(ctx.engine, sourceId, () => Promise.resolve(principal), 'remember');
-  const [{ parseTtlParam }, { verbError }, { assertTtlAfterValidFrom }] = await Promise.all([
+  const [{ parseTtlParam }, { assertTtlAfterValidFrom }] = await Promise.all([
     import('../ops/facts.ts'),
-    import('../ops/contract.ts'),
     import('../facts/ttl-parse.ts'),
   ]);
   const validUntil = assertTtlAfterValidFrom(parseTtlParam(p.ttl), p.valid_from, verbError);

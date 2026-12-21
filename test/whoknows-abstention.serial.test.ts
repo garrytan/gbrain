@@ -111,6 +111,45 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
     }
   });
 
+  test('returns strict lexical experts on keyless no-embedding brains while still abstaining off-topic', async () => {
+    const keyless = new PGLiteEngine();
+    await keyless.connect({});
+    await keyless.initSchema();
+    try {
+      await keyless.putPage('people/bob-example', {
+        type: 'person',
+        title: 'Bob Example',
+        compiled_truth: 'Bob Example leads lab automation and robotic liquid handling at Acme Bio.',
+        timeline: '2026-01-01: Built lab automation suite.',
+      });
+      await installFixtureChunks(keyless, 'people/bob-example', [
+        {
+          chunk_index: 0,
+          chunk_text: 'Bob Example leads lab automation and robotic liquid handling at Acme Bio.',
+          chunk_source: 'compiled_truth',
+          token_count: 13,
+        },
+      ]);
+      await withEnv(
+        {
+          OPENAI_API_KEY: undefined,
+          VOYAGE_API_KEY: undefined,
+          GEMINI_API_KEY: undefined,
+        },
+        async () => {
+          resetGateway();
+          const experts = await findExperts(keyless, { topic: 'lab automation', limit: 5 });
+          expect(experts.map(r => r.slug)).toContain('people/bob-example');
+          const offTopic = await findExperts(keyless, { topic: 'medieval pottery restoration', limit: 5 });
+          expect(offTopic).toEqual([]);
+        },
+      );
+    } finally {
+      resetGateway();
+      await keyless.disconnect();
+    }
+  }, 60_000);
+
   test('readFixture accepts expect_no_match rows and rejects contradictory labels', () => {
     const validPath = join(dir, 'abstain-valid.jsonl');
     const badPath = join(dir, 'abstain-bad.jsonl');
@@ -147,10 +186,10 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
     expect(report.quality.rows.every(r => r.hit)).toBe(true);
   });
 
-  test('doctor discovers operator fixture under GBRAIN_HOME/eval/whoknows.jsonl and validates labels', async () => {
+  test('doctor discovers operator fixture under ~/.gbrain/eval/whoknows.jsonl (gbrainPath) and validates labels', async () => {
     const fakeHome = join(dir, 'home');
-    mkdirSync(join(fakeHome, 'eval'), { recursive: true });
-    const opFixture = join(fakeHome, 'eval', 'whoknows.jsonl');
+    mkdirSync(join(fakeHome, '.gbrain', 'eval'), { recursive: true });
+    const opFixture = join(fakeHome, '.gbrain', 'eval', 'whoknows.jsonl');
     writeFileSync(
       opFixture,
       [
@@ -162,7 +201,9 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
         JSON.stringify({ query: 'q6', expected_top_3_slugs: ['people/d'] }),
       ].join('\n') + '\n',
     );
-    expect(resolveWhoknowsFixturePath({ GBRAIN_HOME: fakeHome }, 'not-a-file-url')).toBe(opFixture);
+    await withEnv({ GBRAIN_HOME: fakeHome, GBRAIN_WHOKNOWS_FIXTURE_PATH: undefined }, () => {
+      expect(resolveWhoknowsFixturePath(process.env, 'not-a-file-url')).toBe(opFixture);
+    });
     await withEnv({ GBRAIN_WHOKNOWS_FIXTURE_PATH: opFixture }, async () => {
       const check = await whoknowsHealthCheck({} as never);
       expect(check.status).toBe('ok');
