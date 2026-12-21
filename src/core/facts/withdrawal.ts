@@ -169,8 +169,12 @@ export async function recordFactWithdrawal(
       }
       // Wave B (spec 11): a segmented page's withdrawn rows are struck in the segment holding the fence, a new
       // generation whose flip retires only the chunks of the occurrences it rewrote.
-      const segmented = affected.length ? await tx.executeRaw<{ id: number; slug: string }>(`SELECT id,slug FROM pages
-        WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage='segmented'`, [sourceId, affected.map(page => page.slug)]) : [];
+      const affectedRows = affected.length ? await tx.executeRaw<{ id: number; slug: string; body_storage: string | null; knowledge_revision: string | null; body_generation: number | null }>(
+        'SELECT id,slug,body_storage,knowledge_revision::text AS knowledge_revision,body_generation FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])',
+        [sourceId, affected.map(page => page.slug)],
+      ) : [];
+      const priorById = new Map(affectedRows.map(r => [Number(r.id), { revision: r.knowledge_revision, bodyGeneration: r.body_generation == null ? null : Number(r.body_generation) }]));
+      const segmented = affectedRows.filter(r => r.body_storage === 'segmented');
       if (segmented.length) {
         const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
         for (const page of segmented) await rewriteLiveSegmentedFences(tx, Number(page.id), fence => preserveWithdrawnFenceRows(tx, sourceId, fence, page.slug));
@@ -181,8 +185,25 @@ export async function recordFactWithdrawal(
         `UPDATE pages SET knowledge_revision=gen_random_uuid(),text_projection_revision=NULL,embedding_signature=NULL
           WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage<>'segmented' RETURNING id,slug,knowledge_revision`, [sourceId, affected.map(page => page.slug)]) : [];
       if (inline.length) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [inline.map(page => page.id)]);
-      const pages = [...inline, ...segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(
-        'SELECT id,slug,knowledge_revision FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : []];
+      const segmentedPages = segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string; body_generation: number | null }>(
+        'SELECT id,slug,knowledge_revision,body_generation FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : [];
+      const pages: Array<{ id: number; slug: string; knowledge_revision: string; body_generation?: number | null }> = [...inline, ...segmentedPages];
+      if (pages.length) {
+        const { advanceCoverageOnFactsFenceRewriteSql } = await import('../engine-sql/derived-coverage.ts');
+        const { isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
+        for (const page of pages) {
+          const prior = priorById.get(Number(page.id));
+          await advanceCoverageOnFactsFenceRewriteSql(tx, {
+            pageId: Number(page.id),
+            readRevision: page.knowledge_revision,
+            bodyGeneration: page.body_generation == null ? null : Number(page.body_generation),
+            previousRevision: prior?.revision ?? null,
+            previousBodyGeneration: prior?.bodyGeneration ?? null,
+            inTransaction: true,
+            lockedPage: { id: Number(page.id), knowledgeRevision: page.knowledge_revision, deletedAt: null },
+          }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
+        }
+      }
       if (opts.requestId && !opts.publication) {
         await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
           SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id

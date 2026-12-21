@@ -297,10 +297,13 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
       await authorizePageVisibility(engine, authority, resolved.slug);
     }
   }
+  let originSegmented = false;
   if (input.pageSlug) {
     await authorizePageVisibility(engine, authority, input.pageSlug);
     const snapshot = await engine.readPageSnapshot(input.pageSlug, { sourceId: ctx.sourceId });
-    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || snapshot.page.compiled_truth !== input.turnText) {
+    const { isSegmentedPage } = await import('../page-body/page-shape.ts');
+    originSegmented = snapshot ? isSegmentedPage(snapshot.page) : false;
+    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || (!originSegmented && snapshot.page.compiled_truth !== input.turnText)) {
       throw opError('revision_conflict', 'The source page changed before fact extraction.',
         `Page ${input.pageSlug} in source ${ctx.sourceId} no longer holds the text being extracted, so nothing was extracted. Read the current page and extract from its current text.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
@@ -308,7 +311,24 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     origin = { slug: input.pageSlug, pageId: snapshot.page.id, revision: snapshot.revision };
     if (ctx.persistenceRequestId) {
       const original = (await getWriteRequestById(engine, ctx.persistenceRequestId))!;
-      if (original.outcome?.revision !== snapshot.revision) throw opError('revision_conflict', 'The original page write has been superseded.',
+      let authorizedRevisionMatches = original.outcome?.revision === snapshot.revision;
+      if (!authorizedRevisionMatches) {
+        const { readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
+        const { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
+          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+        const wp = cov?.write_policy;
+        if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
+          if (originSegmented) {
+            const gen = snapshot.bodyGeneration ?? null;
+            authorizedRevisionMatches = gen !== null && wp.authority_body_generation === gen;
+          } else {
+            authorizedRevisionMatches = wp.authority_extractable_hash != null
+              && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+          }
+        }
+      }
+      if (!authorizedRevisionMatches) throw opError('revision_conflict', 'The original page write has been superseded.',
         `A newer write replaced page ${input.pageSlug} in source ${ctx.sourceId} after request ${original.request_id} committed, so facts are not extracted from the superseded revision. Nothing needs resubmitting: the newer revision's write runs its own extraction.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
     }
@@ -338,7 +358,10 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
   else if (connectorDatabase) authority.databaseOnlyReason = 'connector_database';
   else if (!binding) authority.databaseOnlyReason = 'no_repo_configured';
-  const inputDigest = digest(ctx.requestIntent ?? { text: sha256(input.turnText), source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
+  const digestText = ctx.persistenceRequestId && input.pageSlug && !originSegmented
+    ? (await import('../facts/durable-coverage.ts')).stripManagedFencesForExtraction(input.turnText)
+    : input.turnText;
+  const inputDigest = digest(ctx.requestIntent ?? { text: sha256(digestText), source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
     visibility: ctx.visibility ?? null, validFrom: ctx.validFrom?.toISOString() ?? null, sourceSlug: ctx.sourceSlug ?? null,
     model: ctx.model ?? null, filter: ctx.notabilityFilter ?? 'all' });
   const seed = ctx.persistenceRequestId ?? (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);

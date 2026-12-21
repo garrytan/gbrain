@@ -22,6 +22,10 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { truncateUtf8 } from './text-safe.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { clearExtractionReceiptLegacySql, commitExtractionWatermarkLegacySql } from './engine-sql/derived-coverage-queries.ts';
+import { commitFencedExtractionWatermarkSql } from './engine-sql/derived-coverage.ts';
+import { isMissingSchemaObject } from './utils.ts';
 import { openSegmentedBody, readBodyRange } from './page-body/read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './page-body/segment-blocks.ts';
 
@@ -181,19 +185,19 @@ function warnStorageOnce(action: string, error: unknown): void {
 
 /** The page's id and stored watermark for `pipeline`; `pageId` is null when no live page has that slug. Fail-soft to no watermark. */
 export async function readPageWatermark(engine: BrainEngine, sourceId: string, slug: string,
-  pipeline: ExtractionPipeline): Promise<{ pageId: number | null; stored: StoredWatermark | null }> {
+  pipeline: ExtractionPipeline): Promise<{ pageId: number | null; stored: StoredWatermark | null; inputTruncated?: boolean }> {
   try {
-    const [row] = await engine.executeRaw<{ id: number; pipeline_version: number | null; watermark_bytes: string | number | null; watermark_sha256: string | null }>(
-      `SELECT p.id, s.pipeline_version, s.watermark_bytes, s.watermark_sha256
+    const [row] = await engine.executeRaw<{ id: number; pipeline_version: number | null; watermark_bytes: string | number | null; watermark_sha256: string | null; input_truncated: unknown }>(
+      `SELECT p.id, s.pipeline_version, s.watermark_bytes, s.watermark_sha256, s.input_truncated
          FROM pages p LEFT JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = $3
         WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [sourceId, slug, pipeline]);
-    if (!row) return { pageId: null, stored: null };
+    if (!row) return { pageId: null, stored: null, inputTruncated: false };
     const stored = row.pipeline_version !== null && row.watermark_bytes !== null && row.watermark_sha256
       ? { pipelineVersion: Number(row.pipeline_version), bytes: Number(row.watermark_bytes), sha256: row.watermark_sha256 } : null;
-    return { pageId: Number(row.id), stored };
+    return { pageId: Number(row.id), stored, inputTruncated: row.input_truncated != null };
   } catch (error) {
     warnStorageOnce('read the extraction watermark', error);
-    return { pageId: null, stored: null };
+    return { pageId: null, stored: null, inputTruncated: false };
   }
 }
 
@@ -206,23 +210,50 @@ export async function commitExtractionPlan(
   engine: BrainEngine,
   pageId: number,
   plan: ExtractionPlan,
-  opts: { strict?: boolean } = {},
-): Promise<void> {
+  opts: {
+    strict?: boolean;
+    attemptId?: string | null;
+    readRevision?: string | null;
+    allowSelfFenceRevisionDrift?: boolean;
+  } = {},
+): Promise<boolean> {
   const receipt = plan.truncated ? JSON.stringify(plan.truncated) : null;
+  const args = [
+    pageId, plan.pipeline, EXTRACTION_PIPELINE_VERSION[plan.pipeline],
+    plan.next.bytes, plan.next.sha256, receipt, plan.mode === 'tail' && !plan.truncated,
+  ];
   try {
-    await engine.executeRaw(
-      `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, watermark_updated_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now(), now())
-       ON CONFLICT (page_id, pipeline) DO UPDATE SET pipeline_version = EXCLUDED.pipeline_version,
-         watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
-         input_truncated = CASE WHEN $7 THEN page_extraction_state.input_truncated ELSE EXCLUDED.input_truncated END,
-         watermark_updated_at = now(),
-         updated_at = now()`,
-      [pageId, plan.pipeline, EXTRACTION_PIPELINE_VERSION[plan.pipeline], plan.next.bytes, plan.next.sha256, receipt,
-        plan.mode === 'tail' && !plan.truncated]);
+    if (opts.attemptId != null) {
+      return await commitFencedExtractionWatermarkSql(engine, {
+        pageId,
+        pipeline: plan.pipeline,
+        attemptId: opts.attemptId,
+        readRevision: opts.readRevision,
+        allowSelfFenceRevisionDrift: opts.allowSelfFenceRevisionDrift,
+        args,
+      });
+    }
+    try {
+      await engine.executeRaw(
+        `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, watermark_bytes, watermark_sha256, input_truncated, watermark_updated_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now(), now())
+         ON CONFLICT (page_id, pipeline) DO UPDATE SET pipeline_version = GREATEST(page_extraction_state.pipeline_version, EXCLUDED.pipeline_version),
+           watermark_bytes = EXCLUDED.watermark_bytes, watermark_sha256 = EXCLUDED.watermark_sha256,
+           input_truncated = CASE WHEN $7 THEN page_extraction_state.input_truncated ELSE EXCLUDED.input_truncated END,
+           watermark_updated_at = now(),
+           updated_at = now()`,
+        args);
+    } catch (firstErr) {
+      rethrowCapabilityRefusal(firstErr);
+      if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
+      await commitExtractionWatermarkLegacySql(engine, args);
+    }
+    return true;
   } catch (error) {
+    rethrowCapabilityRefusal(error);
     if (opts.strict) throw error;
     warnStorageOnce('store the extraction watermark', error);
+    return false;
   }
 }
 
@@ -244,16 +275,22 @@ export async function setExtractionReceipt(engine: BrainEngine, pageId: number, 
   receipt: InputTruncated | null): Promise<void> {
   try {
     if (!receipt) {
-      await engine.executeRaw(
-        `UPDATE page_extraction_state
-            SET input_truncated = NULL,
-                watermark_bytes = NULL,
-                watermark_sha256 = NULL,
-                watermark_updated_at = NULL,
-                updated_at = now()
-          WHERE page_id = $1 AND pipeline = $2`,
-        [pageId, pipeline],
-      );
+      try {
+        await engine.executeRaw(
+          `UPDATE page_extraction_state
+              SET input_truncated = NULL,
+                  watermark_bytes = NULL,
+                  watermark_sha256 = NULL,
+                  watermark_updated_at = NULL,
+                  updated_at = now()
+            WHERE page_id = $1 AND pipeline = $2`,
+          [pageId, pipeline],
+        );
+      } catch (firstErr) {
+        rethrowCapabilityRefusal(firstErr);
+        if (!isMissingSchemaObject(firstErr, 'column', 'watermark_updated_at')) throw firstErr;
+        await clearExtractionReceiptLegacySql(engine, pageId, pipeline);
+      }
       return;
     }
     await engine.executeRaw(

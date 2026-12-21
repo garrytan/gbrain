@@ -368,6 +368,8 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const queue = new MinionQueue(engine);
     await queue.promoteDelayed();
     await queue.handleStalled();
+    const { reconcileDueFactsPages } = await import('./durable-coverage.ts');
+    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch(() => undefined);
     const backlog = await factsDrainBacklog(engine);
     result.backlog_before = backlog.waiting;
     if (backlog.waiting === 0) { result.backlog_after = 0; return finish('idle'); }
