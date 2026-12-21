@@ -2,6 +2,9 @@
  * doctor `cron_gbrain_home` (GBRA-108): cron commands, and scripts they run, that call gbrain without GBRAIN_HOME.
  */
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { cronGbrainHomeCheck, cronGbrainHomeFindings } from '../src/commands/doctor/checks/cron-gbrain-home.ts';
 
 const scripts: Record<string, string> = {
@@ -73,4 +76,35 @@ test('#11974: capped (>20) or unreadable cron scripts report unknown health inst
   expect(withFinding?.status).toBe('warn');
   expect(withFinding?.fix).toBeDefined();
   expect((withFinding?.details as { findings?: unknown[] })?.findings?.length).toBeGreaterThan(0);
+});
+
+test('#11974: unrelated >64 KiB binary executables in crontab do not trigger false-positive unread warn while >64 KiB text scripts do', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-cron-bin-'));
+  try {
+    const binPath = join(dir, 'fake-curl');
+    const elfBuf = Buffer.alloc(70 * 1024, 0x90);
+    elfBuf[0] = 0x7f; elfBuf[1] = 0x45; elfBuf[2] = 0x4c; elfBuf[3] = 0x46;
+    writeFileSync(binPath, elfBuf);
+
+    const bigScript = join(dir, 'huge-wrapper.sh');
+    writeFileSync(bigScript, '#!/bin/sh\n' + '# a'.repeat(30_000) + '\n');
+
+    const withBin = cronGbrainHomeCheck(
+      `*/15 * * * * GBRAIN_HOME=/srv/brain-a gbrain sync\n0 3 * * * ${binPath} -fsS https://example.com/health\n`,
+      '/srv/brain-a',
+    );
+    expect(withBin).toMatchObject({ name: 'cron_gbrain_home', status: 'ok' });
+
+    const withBigText = cronGbrainHomeCheck(
+      `*/15 * * * * GBRAIN_HOME=/srv/brain-a gbrain sync\n0 3 * * * ${bigScript}\n`,
+      '/srv/brain-a',
+    );
+    expect(withBigText).toMatchObject({
+      name: 'cron_gbrain_home',
+      status: 'warn',
+      details: { unread: 1, unread_scripts: [bigScript], health: 'unknown', bound: 'script_read' },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -90,7 +90,7 @@ export async function computeConversationFormatCoverageCheck(
       return {
         name,
         status: 'warn',
-        details: { ...boundUnknownDetails('oversized'), ...details },
+        details: { ...details, ...boundUnknownDetails('oversized') },
         message: `Conversation format coverage unknown: no transcript comparisons in ${sample.length} pages${sampleNote}.`,
       };
     }

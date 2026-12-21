@@ -44,4 +44,11 @@ describe('packTarball permission normalization (#12785)', () => {
     expect(statSync(join(dest, 'demo-pack', 'skills/demo/scripts/run.sh')).mode & 0o111).not.toBe(0);
     expect(statSync(join(dest, 'demo-pack', 'skills/demo/SKILL.md')).mode & 0o111).toBe(0);
   });
+
+  test.skipIf(SKIP_NO_GNU)('strips setgid/sticky bits on directories so bind-mount checkouts match normal checkouts', () => {
+    const normal = packTarball({ sourceDir: makeCheckout('normal-dir', 0o644, 0o755, 0o755), outPath: join(root, 'normal.tgz') });
+    const setgidDir = makeCheckout('setgid-dir', 0o664, 0o2775, 0o775);
+    const setgid = packTarball({ sourceDir: setgidDir, outPath: join(root, 'setgid.tgz') });
+    expect(setgid.sha256).toBe(normal.sha256);
+  });
 });

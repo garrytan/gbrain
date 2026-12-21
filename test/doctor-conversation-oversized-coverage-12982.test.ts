@@ -76,3 +76,35 @@ test('skipped oversized transcript yields warn/unknown and exact=false; normal t
   expect(exactRes.details).toMatchObject({ sampled: 2, exact: true });
   expect((exactRes.details as Record<string, unknown>)?.oversized).toBeUndefined();
 });
+
+test('capped sample of all-oversized transcripts keeps bound="oversized" instead of overwriting with "sample"', async () => {
+  const cappedEngine = new PGLiteEngine();
+  await cappedEngine.connect({});
+  await cappedEngine.initSchema();
+  await cappedEngine.setConfig('sync.repo_path', folder);
+  try {
+    const bigPath = join(folder, 'oversized-capped.txt');
+    writeFileSync(bigPath, '');
+    truncateSync(bigPath, CONVERSATION_BODY_MAX_BYTES + 1);
+    for (let i = 0; i < 51; i++) {
+      await cappedEngine.putPage(`meetings/capped-oversized-${i}`, {
+        title: `Capped Oversized ${i}`,
+        type: 'meeting',
+        compiled_truth: '## Transcript\nPlaceholder',
+        frontmatter: { raw_transcript: bigPath },
+      });
+    }
+    const res = await computeConversationFormatCoverageCheck(cappedEngine);
+    expect(res.status).toBe('warn');
+    expect(res.details).toMatchObject({
+      sampled: 50,
+      exact: false,
+      oversized: 50,
+      health: 'unknown',
+      reason: 'bound',
+      bound: 'oversized',
+    });
+  } finally {
+    await cappedEngine.disconnect();
+  }
+});
