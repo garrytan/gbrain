@@ -10,6 +10,23 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.878.0] - 2026-12-21
+
+**Prevent silent attachment overwrites and row takeovers when uploading a reused filename after a page rename or soft delete.**
+
+<!-- behavior-change: timeline_omission_destructive_consent_13006 -->
+**Require explicit user confirmation for destructive drop_timeline retries on timeline_rows_would_be_removed refusals.**
+
+### Fixed
+
+- Added a shared ownership guard (`src/core/engine-sql/file-upload-guard.ts`) used by `file_upload`, `gbrain files upload`, and `gbrain files upload-raw` (both cloud and git-storage lanes) that refuses uploads targeting a `storage_path` owned by another page, another source, or a soft-deleted 72h-recoverable page before modifying storage, disk files, `.redirect.yaml` pointers, or the `files` table.
+- Blocked identical-bytes row stealing and false `already_exists` responses across `file_upload`, `gbrain files upload`, and `gbrain files upload-raw` (including explicit `--source` targets) while preserving legitimate same-page re-uploads and replacements.
+- Enforced exclusive create-if-absent writes (`exclusive: true` on local, S3, and Supabase storage adapters, plus hardlink-based atomic exclusive copy in `atomicCopyFileSync`) for keys not already owned by the target page, backed by a conditional `ON CONFLICT (storage_path) DO UPDATE ... WHERE` guard so concurrent uploads cannot clobber another page's bytes or steal its row.
+- Added dual-backend PGLite and Postgres regression coverage across `file_upload`, `gbrain files upload`, `gbrain files upload-raw`, soft-deleted pages, identical-bytes uploads, and concurrent exclusive writes (#12988).
+
+- Marked the `fix.then` retry on `timeline_rows_would_be_removed` refusals with destructive consent and `ask_user`, added a concrete `user_message` naming the affected row count and date range without exposing timeline text, and pinned `expected_revision` (falling back to `inputs` when unavailable) so agents never auto-run `drop_timeline` deletes and post-approval retries do not fail with `revision_required`. Contributed by @DaCal90 and @Masashi-Ono0611.
+- Persisted bounded `timeline_rows_would_be_removed` metadata (count, date bounds, and optional revision UUID with zero user content) across preparation-time refusals in `coordinator.ts` and restored the full `ask_user` fix in `service.ts` for concurrent `put_page` and `put_pages` races as well as legacy receipts.
+
 ## [0.60.877.0] - 2026-12-21
 
 **Wire continuity HTTP bridge endpoints for live multi-harness handoffs and make Hermes Turn-1 continuity hooks default-ON.**
