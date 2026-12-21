@@ -163,6 +163,41 @@ const CORPUS: SeedPage[] = [
     sourceId: 'other-src',
     body: '**user:** Actually, scratch that — we reversed the earlier allocation ceiling to $11,000, not $50,000.',
   },
+  {
+    slug: 'conversations/zephyr-policy-v4',
+    title: 'Zephyr Cache Retention Policy V4',
+    type: 'conversation',
+    date: '2026-04-12',
+    body: '**user:** Zephyr cache retention policy is thirty days across every Zephyr cache retention policy tier. Confirmed Zephyr cache retention policy.',
+  },
+  {
+    slug: 'conversations/zephyr-policy-v3',
+    title: 'Zephyr Cache Retention Policy V3',
+    type: 'conversation',
+    date: '2026-04-08',
+    body: '**user:** Zephyr cache retention policy review for edge nodes. Confirmed Zephyr cache retention policy defaults.',
+  },
+  {
+    slug: 'conversations/zephyr-policy-v2',
+    title: 'Zephyr Cache Retention Policy V2',
+    type: 'conversation',
+    date: '2026-04-04',
+    body: '**user:** Zephyr cache retention policy audit with storage engineering. Verified Zephyr cache retention policy.',
+  },
+  {
+    slug: 'conversations/zephyr-policy-v1-superseded',
+    title: 'Legacy Tier Window Chat',
+    type: 'conversation',
+    date: '2026-03-02',
+    body: '**user:** Zephyr earlier window held seven days in archival storage before any later tuning.',
+  },
+  {
+    slug: 'conversations/zephyr-unrelated-tail',
+    title: 'Friday Lunch Chat',
+    type: 'conversation',
+    date: '2026-03-01',
+    body: '**user:** Someone mentioned Zephyr while picking pasta shapes and tomato sauce for lunch on Friday.',
+  },
 ];
 
 async function seedCorpus(engine: BrainEngine): Promise<Map<string, { page_id: number; chunk_id: number }>> {
@@ -190,6 +225,7 @@ async function seedCorpus(engine: BrainEngine): Promise<Map<string, { page_id: n
     refs.set(sourceId + ':' + p.slug, { page_id: page.id, chunk_id: Number(rows[0]!.id) });
   }
   await engine.addLink('conversations/orion-q2-current', 'conversations/orion-paraphrase-contradict', 'supersedes earlier ceiling', 'supersedes', 'markdown');
+  await engine.addLink('conversations/zephyr-policy-v4', 'conversations/zephyr-policy-v1-superseded', 'supersedes legacy retention window', 'supersedes', 'markdown');
   await engine.setConfig('search.mcp_keyword_only', 'true');
   await engine.setConfig('feedback.enabled', 'false');
   await engine.setConfig('search.evidence_date_header', 'true');
@@ -246,41 +282,46 @@ function makeHit(
   };
 }
 
-describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () => {
-  const paritySnapshots: Partial<Record<(typeof backends)[number], { slugs: string[]; tailTrim: unknown }>> = {};
+async function runBudgetTailTrimCase(
+  engine: BrainEngine,
+  refs: Map<string, { page_id: number; chunk_id: number }>,
+) {
+  await engine.setConfig(QUERY_BUDGET_UNIT_CONFIG_KEY, 'auto');
 
+  const frozen = [
+    { source_id: 'default', slug: 'conversations/orion-q2-current', chunk_id: refs.get('default:conversations/orion-q2-current')!.chunk_id, score: 0.90 },
+    { source_id: 'default', slug: 'conversations/tuesday-standup', chunk_id: refs.get('default:conversations/tuesday-standup')!.chunk_id, score: 0.55 },
+    { source_id: 'default', slug: 'conversations/onboarding-notes', chunk_id: refs.get('default:conversations/onboarding-notes')!.chunk_id, score: 0.50 },
+    { source_id: 'default', slug: 'conversations/orion-exact-earlier', chunk_id: refs.get('default:conversations/orion-exact-earlier')!.chunk_id, score: 0.35 },
+    { source_id: 'default', slug: 'conversations/orion-paraphrase-contradict', chunk_id: refs.get('default:conversations/orion-paraphrase-contradict')!.chunk_id, score: 0.30 },
+    { source_id: 'default', slug: 'conversations/pasta-noise', chunk_id: refs.get('default:conversations/pasta-noise')!.chunk_id, score: 0.18 },
+  ];
+
+  await engine.setConfig(EVIDENCE_TAIL_TRIM_KEY, 'false');
+  const budgetOnly = await assembleEvidenceForHits(engine, {
+    hits: frozen,
+    return_unit: 'auto',
+    budget_tokens: 1500,
+    query: BUDGET_QUERY,
+    caller: { remote: false, sourceId: 'default' },
+  });
+
+  await engine.setConfig(EVIDENCE_TAIL_TRIM_KEY, 'true');
+  const withTailTrim = await assembleEvidenceForHits(engine, {
+    hits: frozen,
+    return_unit: 'auto',
+    budget_tokens: 1500,
+    query: BUDGET_QUERY,
+    caller: { remote: false, sourceId: 'default' },
+  });
+
+  return { budgetOnly, withTailTrim };
+}
+
+describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () => {
   for (const backend of backends) {
     test('retains paraphrased zero-overlap contradiction and trims noise within explicit budget (' + backend + ')', async () => {
-      const engine = engines[backend]!;
-      const refs = corpusRefs[backend]!;
-      await engine.setConfig(QUERY_BUDGET_UNIT_CONFIG_KEY, 'auto');
-
-      const frozen = [
-        { source_id: 'default', slug: 'conversations/orion-q2-current', chunk_id: refs.get('default:conversations/orion-q2-current')!.chunk_id, score: 0.90 },
-        { source_id: 'default', slug: 'conversations/tuesday-standup', chunk_id: refs.get('default:conversations/tuesday-standup')!.chunk_id, score: 0.55 },
-        { source_id: 'default', slug: 'conversations/onboarding-notes', chunk_id: refs.get('default:conversations/onboarding-notes')!.chunk_id, score: 0.50 },
-        { source_id: 'default', slug: 'conversations/orion-exact-earlier', chunk_id: refs.get('default:conversations/orion-exact-earlier')!.chunk_id, score: 0.35 },
-        { source_id: 'default', slug: 'conversations/orion-paraphrase-contradict', chunk_id: refs.get('default:conversations/orion-paraphrase-contradict')!.chunk_id, score: 0.30 },
-        { source_id: 'default', slug: 'conversations/pasta-noise', chunk_id: refs.get('default:conversations/pasta-noise')!.chunk_id, score: 0.18 },
-      ];
-
-      await engine.setConfig(EVIDENCE_TAIL_TRIM_KEY, 'false');
-      const budgetOnly = await assembleEvidenceForHits(engine, {
-        hits: frozen,
-        return_unit: 'auto',
-        budget_tokens: 1500,
-        query: BUDGET_QUERY,
-        caller: { remote: false, sourceId: 'default' },
-      });
-
-      await engine.setConfig(EVIDENCE_TAIL_TRIM_KEY, 'true');
-      const withTailTrim = await assembleEvidenceForHits(engine, {
-        hits: frozen,
-        return_unit: 'auto',
-        budget_tokens: 1500,
-        query: BUDGET_QUERY,
-        caller: { remote: false, sourceId: 'default' },
-      });
+      const { budgetOnly, withTailTrim } = await runBudgetTailTrimCase(engines[backend]!, corpusRefs[backend]!);
 
       const outSlugs = withTailTrim.results.map(r => r.slug);
       expect(outSlugs).toEqual([
@@ -299,8 +340,6 @@ describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () 
       expect(withTailTrim.delivery!.dropped_reasons.tail_trim).toBe(1);
       expect(withTailTrim.delivery!.budget_used).toBeLessThanOrEqual(1500);
       expect(withTailTrim.delivery!.tokens_delivered).toBeLessThan(budgetOnly.delivery!.tokens_delivered);
-
-      paritySnapshots[backend] = { slugs: outSlugs, tailTrim: withTailTrim.delivery!.tail_trim };
     });
 
     test('calibrated semantic cosine retains pure paraphrase and drops low-cosine cancel noise (' + backend + ')', async () => {
@@ -368,12 +407,23 @@ describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () 
         sourceId: 'default',
         emitResponseMeta: (key, value) => { meta.push({ key, value: value as Record<string, unknown> }); },
       } as OperationContext;
-      const rows = await keyless(() => queryOp.handler(ctx, { query: BUDGET_QUERY, token_budget: 2000 })) as SearchResult[];
-      const retrieval = meta.find(m => m.key === 'retrieval')?.value as { delivery?: { applied_unit?: string; budget_used?: number; tail_trim?: unknown } } | undefined;
-      expect(rows.length).toBeGreaterThan(0);
+      const rows = await keyless(() => queryOp.handler(ctx, { query: 'Zephyr cache retention policy', token_budget: 2000 })) as SearchResult[];
+      const retrieval = meta.find(m => m.key === 'retrieval')?.value as {
+        delivery?: {
+          applied_unit?: string;
+          budget_used?: number;
+          tail_trim?: { dropped: number; kept_by_query_terms: number; kept_by_semantic_guard?: number };
+        };
+      } | undefined;
+      const liveSlugs = rows.map(r => r.slug);
+      expect(liveSlugs).toContain('conversations/zephyr-policy-v4');
+      expect(liveSlugs).toContain('conversations/zephyr-policy-v1-superseded');
+      expect(liveSlugs).not.toContain('conversations/zephyr-unrelated-tail');
+      expect(rows.some(r => r.slug === 'conversations/zephyr-policy-v1-superseded' && r.superseded === true)).toBe(true);
       expect(retrieval?.delivery?.applied_unit).toBe('auto');
       expect(retrieval?.delivery?.budget_used).toBeLessThanOrEqual(2000);
-      expect(retrieval?.delivery?.tail_trim).toBeDefined();
+      expect(retrieval?.delivery?.tail_trim?.dropped).toBeGreaterThanOrEqual(1);
+      expect(retrieval?.delivery?.tail_trim?.kept_by_semantic_guard).toBeGreaterThanOrEqual(1);
     });
 
     test('preserves private visibility, source isolation, secret redaction, and injection rejection (' + backend + ')', async () => {
@@ -432,8 +482,18 @@ describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () 
   }
 
   if (backends.length === 2) {
-    test('PGLite and Postgres 16 produce identical tail-trim results and metadata', () => {
-      expect(paritySnapshots.postgres).toEqual(paritySnapshots.pglite);
+    test('PGLite and Postgres 16 produce identical tail-trim results and metadata', async () => {
+      const [pgliteOut, postgresOut] = await Promise.all([
+        runBudgetTailTrimCase(engines.pglite!, corpusRefs.pglite!),
+        runBudgetTailTrimCase(engines.postgres!, corpusRefs.postgres!),
+      ]);
+      expect(pgliteOut.withTailTrim.results.length).toBeGreaterThan(0);
+      expect(postgresOut.withTailTrim.results.map(r => r.slug)).toEqual(
+        pgliteOut.withTailTrim.results.map(r => r.slug),
+      );
+      expect(postgresOut.withTailTrim.delivery!.tail_trim).toEqual(
+        pgliteOut.withTailTrim.delivery!.tail_trim,
+      );
     });
   }
 });

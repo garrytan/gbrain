@@ -38,7 +38,8 @@ import { LEADING_DATE_HEADER_LINE_RE, LEADING_DATE_HEADER_RE } from './evidence-
 import { RETRACTION } from './retraction-cues.ts';
 import { isChangeHistoryQuery, isExplicitPriorVersionQuery } from './supersession-chain.ts';
 import { asksForCurrentState } from './entity-anchor.ts';
-import { claimsDiverge } from '../facts/capture-dedup.ts';
+import { claimsDiverge, claimsDivergeWithVeto } from '../facts/capture-dedup.ts';
+import { evaluateDedupVeto } from '../facts/idf-veto.ts';
 
 export const EVIDENCE_TAIL_TRIM_KEY = 'search.evidence_tail_trim';
 export const TAIL_TRIM_PROTECTED = 3;
@@ -90,8 +91,10 @@ const NON_ENTITY_CAPITALS = new Set([
   'note', 'notes', 'chat', 'memo', 'plan', 'plans', 'review', 'check', 'checklist', 'new', 'old', 'current', 'previous',
 ]);
 
+const ECHO_BENIGN_GLUE = new Set(['a', 'an', 'the', 'please', 'thanks', 'thank', 'okay', 'ok', 'just', 'really', 'also', 'very', 'well', 'sure', 'hello', 'hey']);
+
 const REDACTED_MARKER_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/g;
-const SPEAKER_PREFIX_RE = /(?:^|\n)[ \t]*\*{0,2}(?:user|assistant|human|system|model)\*{0,2}:[ \t]*/gi;
+const SPEAKER_PREFIX_RE = /(?:^|\n)[ \t]*\*{0,2}(?:user|assistant|human|system|model)\*{0,2}:\*{0,2}[ \t]*/gi;
 const NEGATED_PREFIX_RE = /(?:^|[^\p{L}\p{N}'’])(?:not|never|no|nothing|without|[\p{L}]+n['’]t)\s+(?:[\p{L}\p{N}'’-]+\s+)?$/iu;
 
 const STRONG_CONTRADICTION_RE = new RegExp(
@@ -107,9 +110,11 @@ const PRIOR_STATE_HABITUAL_RE = /\b(?:used\s+to\s+[\p{L}]+|(?:previously|formerl
 
 const TRANSITION_OR_NEGATION_RE = /\b(?:not|never|no|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|don['’]t|doesn['’]t|didn['’]t|won['’]t|can['’]t|cannot|switched|moved|migrated|relocated|changed|replaced|reduced|cut|lowered|raised|increased|dropped|paused|froze|frozen|locked|stopped|stayed|kept|pushed\s+back|postponed|delayed|ended|left|quit|closed|denied|refused|prohibited|blocked|banned|disabled|instead)\b/i;
 
-const EPISTEMIC_UNCERTAINTY_RE = /\b(?:don['’]t\s+know|not\s+sure|no\s+idea|can['’]t\s+remember)\b/i;
+const EPISTEMIC_UNCERTAINTY_RE = /\b(?:(?:don['’]t|do\s+not)\s+know|not\s+sure|no\s+idea|(?:can['’]t|cannot|can\s+not)\s+remember)\b/i;
 
-const CLAIM_VALUE_OR_NEGATION_RE = /\b(?:no\s+longer|not|no|never|stopped|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|doesn['’]t|didn['’]t|won['’]t|can['’]t|cannot|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million|billion|dozen|half|twice|first|second|third|last|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tomorrow|yesterday)\b|[$€£¥]?\d/i;
+const NEGATION_POLARITY_RE = /\b(?:no\s+longer|not|never|stopped|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|don['’]t|doesn['’]t|didn['’]t|won['’]t|can['’]t|cannot)\b/i;
+const EXPLICIT_NUMERIC_RE = /[$€£¥]?\d[\d,.:/-]*|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million|billion|dozen|half|twice)\b/i;
+const EXPLICIT_CALENDAR_RE = /\b(?:\d{4}-\d{2}-\d{2}|(?:19|20)\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
 
 const HISTORICAL_QUERY_RE = /\b(?:previous|previously|prior|former|formerly|earlier|earliest|originally|initially|used\s+to|history|timeline|chronology|changed|before\s+and\s+after)\b/i;
 
@@ -193,6 +198,26 @@ function contentTerms(text: string): Set<string> {
   return out;
 }
 
+function exactNormalizedTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) out.add(w);
+  return out;
+}
+
+function isNonDivergingEcho(
+  candText: string,
+  candExact: ReadonlySet<string>,
+  headText: string,
+  headExact: ReadonlySet<string>,
+): boolean {
+  if (candExact.size < 3 || headExact.size < 3) return false;
+  if (jaccardSimilarity(candExact, headExact) < TAIL_TRIM_ECHO_JACCARD) return false;
+  if (claimsDivergeWithVeto(candText, headText)) return false;
+  for (const t of candExact) if (!headExact.has(t) && !ECHO_BENIGN_GLUE.has(t)) return false;
+  for (const t of headExact) if (!candExact.has(t) && !ECHO_BENIGN_GLUE.has(t)) return false;
+  return true;
+}
+
 function properAnchors(text: string): Set<string> {
   const out = new Set<string>();
   for (const m of text.matchAll(/(?<![\p{L}\p{N}_])([\p{Lu}][\p{L}\p{N}_-]{1,31})(?![\p{L}\p{N}_])/gu)) {
@@ -264,11 +289,32 @@ function hasDivergingTypedQuantity(cand: QuantityBuckets, head: QuantityBuckets)
   return false;
 }
 
+function hasSameDimensionDivergence(
+  candText: string,
+  headText: string,
+  candQty: QuantityBuckets,
+  headQty: QuantityBuckets,
+  multiTermGrounded: boolean,
+): boolean {
+  if (hasDivergingTypedQuantity(candQty, headQty)) return true;
+  const cleanCand = candText.replace(EPISTEMIC_UNCERTAINTY_RE, ' ');
+  const cleanHead = headText.replace(EPISTEMIC_UNCERTAINTY_RE, ' ');
+  if (NEGATION_POLARITY_RE.test(cleanCand) !== NEGATION_POLARITY_RE.test(cleanHead)) return true;
+  if (!multiTermGrounded) return false;
+  if (EXPLICIT_NUMERIC_RE.test(cleanCand) && EXPLICIT_NUMERIC_RE.test(cleanHead) && claimsDiverge(cleanCand, cleanHead)) {
+    return true;
+  }
+  if (EXPLICIT_CALENDAR_RE.test(cleanCand) && EXPLICIT_CALENDAR_RE.test(cleanHead) && claimsDiverge(cleanCand, cleanHead)) {
+    return true;
+  }
+  return evaluateDedupVeto(cleanCand, cleanHead).vetoed;
+}
+
 function isPureQuestionNoise(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed.endsWith('?')) return false;
-  const sentences = trimmed.split(/(?<=[.!?])\s+/).filter(Boolean);
-  return sentences.length > 0 && sentences.every(s => s.trim().endsWith('?'));
+  const segments = trimmed.split(/(?:(?<=[.!?])[ \t]+|\r?\n+)/).map(s => s.trim()).filter(Boolean);
+  return segments.length > 0 && segments.every(s => s.endsWith('?'));
 }
 
 function hasStrongContradictionCue(text: string): boolean {
@@ -326,16 +372,25 @@ function finiteCosine(r: DeliveredSearchResult): number | null {
   return typeof r.cosine === 'number' && Number.isFinite(r.cosine) ? r.cosine : null;
 }
 
+function normalizedEffectiveDay(d: string | null | undefined): string | null {
+  if (typeof d !== 'string') return null;
+  const trimmed = d.trim();
+  if (!trimmed) return null;
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(trimmed);
+  return isoDay ? isoDay[1]! : trimmed;
+}
+
 function hasDistinctEffectiveDate(a: DeliveredSearchResult, b: DeliveredSearchResult): boolean {
-  return typeof a.effective_date === 'string' && a.effective_date.length > 0
-    && typeof b.effective_date === 'string' && b.effective_date.length > 0
-    && a.effective_date !== b.effective_date;
+  const dayA = normalizedEffectiveDay(a.effective_date);
+  const dayB = normalizedEffectiveDay(b.effective_date);
+  return dayA !== null && dayB !== null && dayA !== dayB;
 }
 
 interface HeadAnchor {
   row: DeliveredSearchResult;
   focusedText: string;
   contentTerms: Set<string>;
+  exactTokens: Set<string>;
   properAnchors: Set<string>;
   quantities: QuantityBuckets;
 }
@@ -346,6 +401,7 @@ function buildHeadAnchor(row: DeliveredSearchResult): HeadAnchor {
     row,
     focusedText,
     contentTerms: contentTerms(focusedText),
+    exactTokens: exactNormalizedTokens(focusedText),
     properAnchors: properAnchors(focusedText),
     quantities: extractTypedQuantities(focusedText),
   };
@@ -362,8 +418,19 @@ export function trimEvidenceTail(results: DeliveredSearchResult[], query: string
   const guard = TAIL_TRIM_TERM_FRACTION * termShare(terms, results[0]!.chunk_text ?? '');
 
   const head = results.slice(0, TAIL_TRIM_PROTECTED);
-  const queryMatchedHead = head.filter(h => termShare(terms, h.chunk_text ?? '') > 0);
-  const headAnchors = (queryMatchedHead.length > 0 ? queryMatchedHead : head.slice(0, 1)).map(buildHeadAnchor);
+  const headAnchorCandidates = head.map(buildHeadAnchor);
+  const queryMatchedHead = headAnchorCandidates.filter(a => termShare(terms, a.focusedText) > 0);
+  const rankOne = headAnchorCandidates[0];
+  const rankOneNonLexical = rankOne !== undefined && (
+    hasAuthoritativeEvidenceSignal(rankOne.row)
+    || finiteNonRubricRerank(rankOne.row) !== null
+    || finiteCosine(rankOne.row) !== null
+  );
+  const headAnchors: HeadAnchor[] = [];
+  if (rankOne && (rankOneNonLexical || queryMatchedHead.length === 0 || queryMatchedHead.includes(rankOne))) {
+    headAnchors.push(rankOne);
+  }
+  for (const a of queryMatchedHead) if (a !== rankOne) headAnchors.push(a);
 
   const linkedSupersessionSlugs = new Set<string>();
   for (const h of results) {
@@ -410,16 +477,14 @@ export function trimEvidenceTail(results: DeliveredSearchResult[], query: string
 
     const focusedR = focusedEvidenceText(r);
     const rContent = contentTerms(focusedR);
+    const rExact = exactNormalizedTokens(focusedR);
     const supersessionLinked = hasSupersessionSignal(r, linkedSupersessionSlugs);
 
-    // Non-redundancy: never rescue a near-duplicate echo that introduces no factual divergence,
-    // distinct observation date, supersession link, or explicit retraction.
-    const isRedundantEcho = !supersessionLinked && rContent.size >= 3 && headAnchors.some(h =>
-      h.contentTerms.size >= 3
-      && jaccardSimilarity(rContent, h.contentTerms) >= TAIL_TRIM_ECHO_JACCARD
-      && !claimsDiverge(focusedR, h.focusedText)
-      && !hasDistinctEffectiveDate(r, h.row)
-      && !hasStrongContradictionCue(focusedR),
+    // Non-redundancy: drop only genuinely non-diverging verbatim/glue-variant echoes that carry
+    // no claim/entity/short-token flip, no distinct observation day, no supersession link, and no retraction cue.
+    const isRedundantEcho = !supersessionLinked && !hasStrongContradictionCue(focusedR) && headAnchors.some(h =>
+      isNonDivergingEcho(focusedR, rExact, h.focusedText, h.exactTokens)
+      && !hasDistinctEffectiveDate(r, h.row),
     );
     if (isRedundantEcho) { meta.dropped++; return false; }
 
@@ -443,8 +508,9 @@ export function trimEvidenceTail(results: DeliveredSearchResult[], query: string
       return keepSemantic();
     }
 
+    const positiveCrossEncoder = rerank !== null && rerank >= TAIL_TRIM_RERANK_MIN;
     const semanticallyRejected = rerankerRejected || (
-      cosine !== null && (
+      !positiveCrossEncoder && cosine !== null && (
         cosine < TAIL_TRIM_CONTRADICTION_COSINE_FLOOR
         || (topCosine > 0 && cosine < TAIL_TRIM_CONTRADICTION_COSINE_FRACTION * topCosine)
       )
@@ -457,18 +523,17 @@ export function trimEvidenceTail(results: DeliveredSearchResult[], query: string
       const rQty = extractTypedQuantities(focusedR);
       const rQueryTerms = queryTerms(focusedR);
       const sharedQueryTerms = terms.size > 0 ? setOverlapCount(terms, rQueryTerms) : 0;
-      const strongQueryGround = sharedQueryTerms >= 2 || setOverlapCount(rProper, queryProper) >= 1;
+      const queryProperGrounded = setOverlapCount(rProper, queryProper) >= 1;
       const cuePresent = hasContradictionOrUpdateCue(focusedR);
       const shiftOrNeg = cuePresent || hasTemporalShiftOrNegationCue(focusedR);
-      const candidateCarriesClaimValue = CLAIM_VALUE_OR_NEGATION_RE.test(focusedR.replace(EPISTEMIC_UNCERTAINTY_RE, ' '));
-
       for (const h of headAnchors) {
-        const lexicallyGrounded = strongQueryGround
-          || setOverlapCount(rContent, h.contentTerms) >= 2
-          || setOverlapCount(rProper, h.properAnchors) >= 1;
+        const multiTermGrounded = sharedQueryTerms >= 2 || setOverlapCount(rContent, h.contentTerms) >= 2;
+        const lexicallyGrounded = multiTermGrounded || queryProperGrounded || setOverlapCount(rProper, h.properAnchors) >= 1;
         if (lexicallyGrounded) {
           if (cuePresent) return keepSemantic();
-          if (!semanticallyRejected && candidateCarriesClaimValue && claimsDiverge(focusedR, h.focusedText)) return keepSemantic();
+          if (!semanticallyRejected && hasSameDimensionDivergence(focusedR, h.focusedText, rQty, h.quantities, multiTermGrounded)) {
+            return keepSemantic();
+          }
           if (!semanticallyRejected && temporalOrUpdateQuery && hasDistinctEffectiveDate(r, h.row)) return keepSemantic();
         } else if (!semanticallyRejected && hasDivergingTypedQuantity(rQty, h.quantities)) {
           if (shiftOrNeg || (temporalOrUpdateQuery && hasDistinctEffectiveDate(r, h.row))) return keepSemantic();
