@@ -633,12 +633,22 @@ fn apply_op_to_tail_mask(
                     }
                 }
             }
+            let clamped_by_tail = mask
+                .acl_policy_overrides
+                .get(acl_ref)
+                .filter(|a| *acl_ref != 0 || !a.is_public_world)
+                .is_none_or(|a| a.is_public_world);
+            let clamped_by_known = known_acl_policies
+                .get(acl_ref)
+                .filter(|a| *acl_ref != 0 || !a.is_public_world)
+                .is_none_or(|a| a.is_public_world);
+            let effective_public = *is_public_world && clamped_by_tail && clamped_by_known;
             for &slot in affected_slots {
                 mask.policy_overrides.insert(
                     slot,
                     WalPolicyOverride {
                         acl_ref: *acl_ref,
-                        is_public_world: *is_public_world,
+                        is_public_world: effective_public,
                         lsn,
                     },
                 );
@@ -794,16 +804,16 @@ impl WalEngine {
 
     fn load_acl_policy_state(
         fs: &dyn DurableFs,
-    ) -> Result<BTreeMap<u32, PersistedAclPolicy>, WalError> {
+    ) -> Result<(BTreeMap<u32, PersistedAclPolicy>, bool), WalError> {
         let p = Path::new(ACL_POLICY_STATE_PATH);
         let raw = match fs.read_all(p) {
             Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((BTreeMap::new(), false)),
             Err(e) => return Err(WalError::Io(e.to_string())),
         };
         let map: BTreeMap<u32, PersistedAclPolicy> = serde_json::from_slice(&raw)
             .map_err(|_| WalError::Contract(ContractError::CorruptHeader("corrupt WAL acl_policy_state.json")))?;
-        Ok(map)
+        Ok((map, true))
     }
 
     fn persist_acl_policy_state(
@@ -900,7 +910,7 @@ impl WalEngine {
         let mut segments: Vec<WalSegmentInfo> = Vec::new();
         let mut idempotency: HashMap<String, WriteRequestReceiptV2> =
             Self::load_idempotency_receipts(fs.as_ref())?;
-        let mut checkpoint_acl_policies: BTreeMap<u32, PersistedAclPolicy> =
+        let (mut checkpoint_acl_policies, acl_policy_state_existed) =
             Self::load_acl_policy_state(fs.as_ref())?;
         let max_persisted_receipt_lsn = idempotency
             .values()
@@ -912,7 +922,9 @@ impl WalEngine {
             .map(|p| p.lsn)
             .max()
             .unwrap_or(Lsn::ZERO);
+        let min_persisted_lsn = max_persisted_receipt_lsn.max(max_persisted_policy_lsn);
         let mut torn_tail_fenced = false;
+        let mut pending_zero_tail: Option<(PathBuf, usize, usize)> = None;
         let mut active_segment_id = 0_u64;
         let mut active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
         let mut first_seg_base_lsn: Option<Lsn> = None;
@@ -937,21 +949,10 @@ impl WalEngine {
             let is_last_seg = idx + 1 == total_segs;
             let rel = seg_rel_path(seg_id);
             let data = fs.read_all(&rel)?;
-            let sole_corrupt_history_loss =
-                idx == 0 && (seg_id > 1 || !idempotency.is_empty() || !checkpoint_acl_policies.is_empty());
-            let min_persisted_lsn = max_persisted_receipt_lsn.max(max_persisted_policy_lsn);
+            // Every published wal-*.log carries an atomically renamed, fsynced 64-byte header
+            // (and format.meta is published strictly after initial segment 1), so a truncated or
+            // invalid segment header always indicates storage corruption and fails closed.
             if data.len() < WAL_SEGMENT_HEADER_BYTES {
-                if is_last_seg
-                    && !sole_corrupt_history_loss
-                    && durable_lsn >= min_persisted_lsn
-                {
-                    torn_tail_fenced = true;
-                    if !cfg.read_only {
-                        fs.remove_file(&rel)?;
-                        fs.sync_dir(Path::new(WAL_DIR))?;
-                    }
-                    break;
-                }
                 return Err(WalError::Contract(ContractError::CorruptHeader(
                     "truncated WAL segment",
                 )));
@@ -959,23 +960,7 @@ impl WalEngine {
             let hdr_arr: [u8; WAL_SEGMENT_HEADER_BYTES] = data[0..WAL_SEGMENT_HEADER_BYTES]
                 .try_into()
                 .unwrap();
-            let sh = match WalSegmentHeader::decode(&hdr_arr) {
-                Ok(v) => v,
-                Err(_)
-                    if is_last_seg
-                        && !sole_corrupt_history_loss
-                        && durable_lsn >= min_persisted_lsn
-                        && data.iter().all(|&b| b == 0) =>
-                {
-                    torn_tail_fenced = true;
-                    if !cfg.read_only {
-                        fs.remove_file(&rel)?;
-                        fs.sync_dir(Path::new(WAL_DIR))?;
-                    }
-                    break;
-                }
-                Err(e) => return Err(WalError::Contract(e)),
-            };
+            let sh = WalSegmentHeader::decode(&hdr_arr).map_err(WalError::Contract)?;
             if sh.store_uuid != format_meta.store_uuid {
                 return Err(WalError::Contract(ContractError::StoreUuidMismatch));
             }
@@ -1005,19 +990,6 @@ impl WalEngine {
             let mut seg_last_lsn = Lsn(sh.base_lsn.get().saturating_sub(1));
             let mut saw_any_in_seg = false;
 
-            let zero_tail_full = |rel: &Path, start: usize, total: usize| -> Result<(), WalError> {
-                const CHUNK: usize = 256 * 1024;
-                let zeros = vec![0_u8; CHUNK];
-                let mut cur = start;
-                while cur < total {
-                    let n = (total - cur).min(CHUNK);
-                    fs.write_at(rel, cur as u64, &zeros[..n])?;
-                    cur += n;
-                }
-                fs.full_sync_file(rel)?;
-                Ok(())
-            };
-
             // Scan ahead for any valid committed frame after a corrupt offset: if a later valid
             // batch exists in the active segment, this is mid-segment corruption, NOT a torn tail.
             let has_later_valid_frame = |scan_start: usize, min_prev_lsn: Lsn| -> bool {
@@ -1025,7 +997,8 @@ impl WalEngine {
                 while pos + WAL_BATCH_HEADER_BYTES <= data.len() {
                     if let Ok(arr) = data[pos..pos + WAL_BATCH_HEADER_BYTES].try_into()
                         && let Ok(Some(cand)) = WalBatchHeader::decode(&arr)
-                        && cand.prev_lsn > min_prev_lsn
+                        && cand.prev_lsn >= min_prev_lsn
+                        && cand.payload_len >= cand.op_count
                     {
                         let flen = WalBatchHeader::aligned_frame_bytes(cand.payload_len);
                         if pos + flen <= data.len() {
@@ -1046,8 +1019,8 @@ impl WalEngine {
 
             let allow_torn_tail = |cur_durable: Lsn, saw_any: bool| -> bool {
                 is_last_seg
-                    && !(idx == 0 && sh.base_lsn > Lsn(1) && !saw_any)
-                    && cur_durable >= max_persisted_receipt_lsn
+                    && !(idx == 0 && total_segs == 1 && sh.base_lsn > Lsn(1) && !saw_any)
+                    && cur_durable >= min_persisted_lsn
             };
 
             while off + WAL_BATCH_HEADER_BYTES <= data.len() {
@@ -1061,7 +1034,7 @@ impl WalEngine {
                         {
                             torn_tail_fenced = true;
                             if !cfg.read_only {
-                                zero_tail_full(&rel, off, data.len())?;
+                                pending_zero_tail = Some((rel.clone(), off, data.len()));
                             }
                             break;
                         } else {
@@ -1076,7 +1049,7 @@ impl WalEngine {
                         {
                             torn_tail_fenced = true;
                             if !cfg.read_only {
-                                zero_tail_full(&rel, off, data.len())?;
+                                pending_zero_tail = Some((rel.clone(), off, data.len()));
                             }
                         } else {
                             return Err(WalError::Contract(ContractError::CorruptHeader(
@@ -1092,7 +1065,7 @@ impl WalEngine {
                     if allow_torn_tail(durable_lsn, saw_any_in_seg) {
                         torn_tail_fenced = true;
                         if !cfg.read_only {
-                            zero_tail_full(&rel, off, data.len())?;
+                            pending_zero_tail = Some((rel.clone(), off, data.len()));
                         }
                         break;
                     }
@@ -1113,7 +1086,7 @@ impl WalEngine {
                     {
                         torn_tail_fenced = true;
                         if !cfg.read_only {
-                            zero_tail_full(&rel, off, data.len())?;
+                            pending_zero_tail = Some((rel.clone(), off, data.len()));
                         }
                         break;
                     }
@@ -1246,19 +1219,13 @@ impl WalEngine {
                 if allow_torn_tail(durable_lsn, saw_any_in_seg) {
                     torn_tail_fenced = true;
                     if !cfg.read_only {
-                        zero_tail_full(&rel, off, data.len())?;
+                        pending_zero_tail = Some((rel.clone(), off, data.len()));
                     }
                 } else {
                     return Err(WalError::Contract(ContractError::CorruptHeader(
                         "non-zero truncated tail in WAL segment",
                     )));
                 }
-            }
-
-            if idx == 0 && sh.base_lsn > Lsn(1) && !saw_any_in_seg {
-                return Err(WalError::Contract(ContractError::CorruptHeader(
-                    "post-scrub WAL anchor segment recovered zero durable frames",
-                )));
             }
 
             segments.push(WalSegmentInfo {
@@ -1274,6 +1241,7 @@ impl WalEngine {
             }
         }
 
+        // Phase 2: validate ALL cross-segment and persisted-state invariants BEFORE mutating disk.
         if durable_lsn < max_persisted_receipt_lsn {
             return Err(WalError::Contract(ContractError::LsnDiscontinuity {
                 expected: max_persisted_receipt_lsn,
@@ -1286,13 +1254,36 @@ impl WalEngine {
                 found: durable_lsn,
             }));
         }
-        if let Some(first_base) = first_seg_base_lsn
-            && first_base.get() > checkpoint_lsn.get().saturating_add(1)
-        {
-            return Err(WalError::Contract(ContractError::LsnDiscontinuity {
-                expected: Lsn(checkpoint_lsn.get().saturating_add(1)),
-                found: first_base,
-            }));
+        if let Some(first_base) = first_seg_base_lsn {
+            if first_base > Lsn(1) && recovered_ops.is_empty() {
+                return Err(WalError::Contract(ContractError::CorruptHeader(
+                    "post-scrub WAL anchor segment recovered zero durable frames",
+                )));
+            }
+            if first_base.get() > checkpoint_lsn.get().saturating_add(1) {
+                return Err(WalError::Contract(ContractError::LsnDiscontinuity {
+                    expected: Lsn(checkpoint_lsn.get().saturating_add(1)),
+                    found: first_base,
+                }));
+            }
+            if first_base > Lsn(1) && !acl_policy_state_existed {
+                return Err(WalError::Contract(ContractError::CorruptHeader(
+                    "WAL acl_policy_state.json missing after prefix segment reclamation",
+                )));
+            }
+        }
+
+        // Phase 3: all invariants verified; fence any active-segment torn tail on disk.
+        if let Some((rel, start, total)) = pending_zero_tail {
+            const CHUNK: usize = 256 * 1024;
+            let zeros = vec![0_u8; CHUNK];
+            let mut cur = start;
+            while cur < total {
+                let n = (total - cur).min(CHUNK);
+                fs.write_at(&rel, cur as u64, &zeros[..n])?;
+                cur += n;
+            }
+            fs.full_sync_file(&rel)?;
         }
 
         for rec in idempotency.values_mut() {
@@ -2577,15 +2568,6 @@ impl WalEngine {
         // observe stale coordinates if receipt persistence or segment unlinking fails.
         self.publish_snapshot(&core);
 
-        // Persist checkpoint ACL policy flags and idempotency receipts BEFORE mutating core.segments
-        // or unlinking reclaimed segments so crash/reopen after reclamation preserves fail-closed clamps.
-        if !core.checkpoint_acl_policies.is_empty() && !self.cfg.read_only {
-            Self::persist_acl_policy_state(self.fs.as_ref(), &core.checkpoint_acl_policies)?;
-        }
-        if !core.idempotency.is_empty() && !self.cfg.read_only {
-            Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)?;
-        }
-
         let cp_lsn = core.checkpoint_lsn;
         let active_seg_id = core.active_segment_id;
         let segs_snapshot = core.segments.clone();
@@ -2599,6 +2581,15 @@ impl WalEngine {
         );
         reclaimed.retain(|&sid| sid != active_seg_id);
         reclaimed.sort_unstable();
+
+        // Persist idempotency receipts and checkpoint ACL policy flags (unconditionally before any
+        // prefix reclamation, even when empty) BEFORE unlinking any reclaimed segments.
+        if !core.idempotency.is_empty() && !self.cfg.read_only {
+            Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)?;
+        }
+        if !self.cfg.read_only && (!core.checkpoint_acl_policies.is_empty() || !reclaimed.is_empty()) {
+            Self::persist_acl_policy_state(self.fs.as_ref(), &core.checkpoint_acl_policies)?;
+        }
 
         // Unlink reclaimed segments strictly in ascending segment_id order with a per-unlink
         // directory barrier, stopping at the first error so surviving segments never have an LSN gap.
@@ -2819,16 +2810,16 @@ impl WalEngine {
             sealed: false,
         });
 
-        // Persist checkpoint ACL policy flags and idempotency receipts BEFORE unlinking any old segments.
-        if !core.checkpoint_acl_policies.is_empty()
-            && let Err(e) =
-                Self::persist_acl_policy_state(self.fs.as_ref(), &core.checkpoint_acl_policies)
+        // Persist idempotency receipts and checkpoint ACL policy flags (even when empty) BEFORE
+        // unlinking any old segments so reopen can require the sidecar whenever first_base > 1.
+        if !core.idempotency.is_empty()
+            && let Err(e) = Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)
         {
             self.publish_snapshot(&core);
             return Err(e);
         }
-        if !core.idempotency.is_empty()
-            && let Err(e) = Self::persist_idempotency_receipts(self.fs.as_ref(), &core.idempotency)
+        if let Err(e) =
+            Self::persist_acl_policy_state(self.fs.as_ref(), &core.checkpoint_acl_policies)
         {
             self.publish_snapshot(&core);
             return Err(e);

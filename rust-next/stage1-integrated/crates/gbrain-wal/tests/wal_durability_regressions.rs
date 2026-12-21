@@ -2114,3 +2114,247 @@ fn acl_ref_zero_demotions_propagate_without_promoting_private_default_slots() {
         "acl_ref=0 demotion clamp must persist across reclamation and reopen"
     );
 }
+
+#[test]
+fn truncated_or_zeroed_wal_segment_fails_closed_without_unlinking() {
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        ..Default::default()
+    };
+
+    // 1. Sole segment wal-1 truncated (<64B) with no receipts/policies must fail closed and remain on disk.
+    let sim1 = Arc::new(SimDiskFs::new());
+    let (wal1, _) = WalEngine::open_or_create(sim1.clone(), cfg.clone(), [0xF1; 16]).unwrap();
+    wal1.commit_op(sample_put(1, None, 64)).unwrap();
+    drop(wal1);
+    let seg1 = Path::new("wal/wal-00000000000000000001.log");
+    sim1.set_len(seg1, 8).unwrap();
+    sim1.full_sync_file(seg1).unwrap();
+    let err1 = WalEngine::open_or_create(sim1.clone(), cfg.clone(), [0xF1; 16])
+        .err()
+        .expect("truncated sole wal-1 must fail closed");
+    assert!(matches!(
+        err1,
+        WalError::Contract(ContractError::CorruptHeader(_))
+    ));
+    assert!(sim1.exists(seg1), "failed open must not unlink wal-1");
+
+    // 2. Trailing segment wal-2 all-zeroed in a 2-segment store must fail closed without unlinking wal-2.
+    let sim2 = Arc::new(SimDiskFs::new());
+    let (wal2, _) = WalEngine::open_or_create(sim2.clone(), cfg.clone(), [0xF2; 16]).unwrap();
+    wal2.commit_op(sample_put(1, None, 1500)).unwrap();
+    wal2.commit_op(sample_put(2, None, 1500)).unwrap();
+    drop(wal2);
+    let seg2 = Path::new("wal/wal-00000000000000000002.log");
+    let zeros = vec![0_u8; 128];
+    sim2.write_at(seg2, 0, &zeros).unwrap();
+    sim2.set_len(seg2, zeros.len() as u64).unwrap();
+    sim2.full_sync_file(seg2).unwrap();
+    let err2 = WalEngine::open_or_create(sim2.clone(), cfg, [0xF2; 16])
+        .err()
+        .expect("all-zero trailing wal-2 must fail closed");
+    assert!(matches!(err2, WalError::Contract(_)));
+    assert!(sim2.exists(seg2), "failed open must not unlink wal-2");
+}
+
+#[test]
+fn failed_recovery_never_mutates_wal_bytes_below_policy_floor_or_checkpoint_anchor() {
+    let cfg = WalConfig {
+        segment_bytes: 64 * 1024,
+        preallocate: true,
+        ..Default::default()
+    };
+
+    // 1. Corrupting frame 2 (a persisted UpdatePolicy with NO request_id) must fail closed AND
+    //    must NOT zero/overwrite the corrupted WAL bytes on disk before returning LsnDiscontinuity.
+    let sim1 = Arc::new(SimDiskFs::new());
+    let (wal1, _) = WalEngine::open_or_create(sim1.clone(), cfg.clone(), [0xF3; 16]).unwrap();
+    wal1.commit_op(sample_put(1, None, 64)).unwrap();
+    let r_pol = wal1
+        .commit_op(WalOp::UpdatePolicy {
+            acl_ref: 42,
+            policy_json: r#"{"scope":"private"}"#.into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 0,
+        })
+        .unwrap();
+    wal1.mark_checkpointed(r_pol.lsn, 1).unwrap();
+    drop(wal1);
+    let seg1 = Path::new("wal/wal-00000000000000000001.log");
+    let mut b1 = sim1.read_all(seg1).unwrap();
+    let h1: [u8; WAL_BATCH_HEADER_BYTES] = b1
+        [WAL_SEGMENT_HEADER_BYTES..WAL_SEGMENT_HEADER_BYTES + WAL_BATCH_HEADER_BYTES]
+        .try_into()
+        .unwrap();
+    let off2 = WAL_SEGMENT_HEADER_BYTES
+        + WalBatchHeader::aligned_frame_bytes(WalBatchHeader::decode(&h1).unwrap().unwrap().payload_len);
+    b1[off2..off2 + 64].fill(0xEE);
+    sim1.write_at(seg1, 0, &b1).unwrap();
+    sim1.full_sync_file(seg1).unwrap();
+    assert!(matches!(
+        WalEngine::open_or_create(sim1.clone(), cfg.clone(), [0xF3; 16]),
+        Err(WalError::Contract(ContractError::LsnDiscontinuity { .. }))
+            | Err(WalError::Contract(ContractError::CorruptHeader(_)))
+            | Err(WalError::Contract(ContractError::CrcMismatch(_)))
+    ));
+    assert_eq!(
+        &sim1.read_all(seg1).unwrap()[off2..off2 + 64],
+        &[0xEE; 64],
+        "failed recovery below persisted policy floor must leave on-disk WAL bytes untouched"
+    );
+
+    // 2. Corrupting the trailing CheckpointMarker in a post-reclamation segment must fail closed
+    //    AND must NOT zero the corrupted CheckpointMarker frame on disk before LsnDiscontinuity.
+    let sim2 = Arc::new(SimDiskFs::new());
+    let cfg2 = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 2048,
+        ..Default::default()
+    };
+    let (wal2, _) = WalEngine::open_or_create(sim2.clone(), cfg2.clone(), [0xF4; 16]).unwrap();
+    let r1 = wal2.commit_op(sample_put(1, None, 1500)).unwrap();
+    let r2 = wal2.commit_op(sample_put(2, None, 128)).unwrap();
+    assert!(r2.lsn > r1.lsn);
+    let reclaimed = wal2.mark_checkpointed(r1.lsn, 1).unwrap();
+    assert!(!reclaimed.is_empty());
+    drop(wal2);
+    let seg2 = Path::new("wal/wal-00000000000000000002.log");
+    let mut b2 = sim2.read_all(seg2).unwrap();
+    let h_put: [u8; WAL_BATCH_HEADER_BYTES] = b2
+        [WAL_SEGMENT_HEADER_BYTES..WAL_SEGMENT_HEADER_BYTES + WAL_BATCH_HEADER_BYTES]
+        .try_into()
+        .unwrap();
+    let off_cp = WAL_SEGMENT_HEADER_BYTES
+        + WalBatchHeader::aligned_frame_bytes(
+            WalBatchHeader::decode(&h_put).unwrap().unwrap().payload_len,
+        );
+    b2[off_cp..off_cp + 32].fill(0xDD);
+    sim2.write_at(seg2, 0, &b2).unwrap();
+    sim2.full_sync_file(seg2).unwrap();
+    assert!(WalEngine::open_or_create(sim2.clone(), cfg2, [0xF4; 16]).is_err());
+    assert_eq!(
+        &sim2.read_all(seg2).unwrap()[off_cp..off_cp + 32],
+        &[0xDD; 32],
+        "failed recovery on corrupted post-reclamation CheckpointMarker must not zero WAL bytes"
+    );
+}
+
+#[test]
+fn acl_ref_zero_affected_slots_matches_across_checkpoint_and_missing_sidecar_fails_closed() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 2048,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xF5; 16]).unwrap();
+
+    // Ordering A: blanket demote acl_ref=0, then UpdatePolicy(acl_ref=0, true, affected_slots=[7]).
+    let r1 = wal
+        .commit_op(WalOp::UpdatePolicy {
+            acl_ref: 0,
+            policy_json: r#"{"scope":"restrict-0"}"#.into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 0,
+        })
+        .unwrap();
+    let r_pad = wal.commit_op(sample_put(1, None, 1600)).unwrap();
+    // Force segment rollover so segment 1 (holding UpdatePolicy(0, false)) is sealed and reclaimed.
+    wal.commit_op(sample_put(2, None, 1600)).unwrap();
+    wal.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 0,
+        policy_json: r#"{"scope":"promote-7"}"#.into(),
+        is_public_world: true,
+        affected_slots: vec![7],
+        new_policy_epoch: 0,
+    })
+    .unwrap();
+    let pre = wal
+        .snapshot_with_tail_ops()
+        .4
+        .resolve_policy_override(7, 0)
+        .map(|(a, p, _)| (a, p));
+    assert_eq!(pre, Some((0, false)));
+
+    assert!(r_pad.lsn > r1.lsn);
+    let reclaimed = wal.mark_checkpointed(r_pad.lsn, 1).unwrap();
+    assert!(!reclaimed.is_empty());
+    let post_cp = wal
+        .snapshot_with_tail_ops()
+        .4
+        .resolve_policy_override(7, 0)
+        .map(|(a, p, _)| (a, p));
+    assert_eq!(
+        post_cp, pre,
+        "resolve_policy_override(7, 0) must stay identical across checkpoint pruning"
+    );
+    drop(wal);
+
+    let (wal2, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xF5; 16]).unwrap();
+    let post_reopen = wal2
+        .snapshot_with_tail_ops()
+        .4
+        .resolve_policy_override(7, 0)
+        .map(|(a, p, _)| (a, p));
+    assert_eq!(
+        post_reopen, pre,
+        "resolve_policy_override(7, 0) must stay identical after segment reclamation and reopen"
+    );
+    drop(wal2);
+
+    // Removing wal/acl_policy_state.json after prefix reclamation must fail closed!
+    sim.remove_file(Path::new("wal/acl_policy_state.json")).unwrap();
+    sim.sync_dir(Path::new("wal")).unwrap();
+    let err_missing = WalEngine::open_or_create(sim, cfg, [0xF5; 16])
+        .err()
+        .expect("missing acl_policy_state.json after prefix reclamation must fail closed");
+    assert!(matches!(
+        err_missing,
+        WalError::Contract(ContractError::CorruptHeader(_))
+    ));
+}
+
+#[test]
+fn empty_leading_segment_before_valid_scrub_anchor_recovers_cleanly() {
+    use gbrain_contract::{WAL_VERSION, WalSegmentHeader};
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 4096,
+        preallocate: false,
+        ..Default::default()
+    };
+    let uuid = [0xF6; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+    let r1 = wal.commit_op(sample_put(1, None, 64)).unwrap();
+    wal.mark_checkpointed(r1.lsn, 1).unwrap();
+    // Create an empty sealed segment right before the scrub anchor (e.g., crash mid-unlink during physical_scrub_wal).
+    wal.physical_scrub_wal(r1.lsn).unwrap();
+    let scrub_lsn = wal.durable_lsn();
+    drop(wal);
+
+    // Re-create an empty preceding segment wal-00000000000000000001.log whose base_lsn == scrub_lsn
+    // (0 frames), simulating an empty pre-scrub segment surviving alongside anchor wal-00000000000000000002.log!
+    let empty_hdr = WalSegmentHeader {
+        version: WAL_VERSION,
+        store_uuid: uuid,
+        segment_id: 1,
+        base_lsn: scrub_lsn,
+        segment_size_bytes: cfg.segment_bytes,
+        flags: 0,
+    }
+    .encode();
+    let seg1 = Path::new("wal/wal-00000000000000000001.log");
+    sim.write_at(seg1, 0, &empty_hdr).unwrap();
+    sim.full_sync_file(seg1).unwrap();
+    sim.sync_dir(Path::new("wal")).unwrap();
+
+    let (wal2, rec) = WalEngine::open_or_create(sim, cfg, uuid)
+        .expect("empty leading segment before intact post-scrub anchor segment must recover cleanly");
+    assert_eq!(rec.durable_lsn, scrub_lsn);
+    assert_eq!(wal2.checkpoint_lsn(), scrub_lsn);
+}
