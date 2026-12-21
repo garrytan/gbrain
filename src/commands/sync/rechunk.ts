@@ -24,7 +24,6 @@ import { embeddingSendBlocked } from '../../core/embedding-disabled.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { buildSegmentedProjection } from '../../core/page-body/projection.ts';
-import { runSegmentedRechunk } from '../../core/page-body/rechunk.ts';
 import {
   installPageProjection,
   preparePageProjection,
@@ -105,15 +104,15 @@ const CANDIDATE_SQL = `
        OR (p.page_kind = 'markdown' AND p.body_storage <> 'segmented' AND (
          p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
          OR COALESCE(p.chunker_version, 0) < ${SAFE_FENCE_CHUNKER_VERSION}
-         OR COALESCE(p.compiled_truth, '') LIKE '%\`\`\`%'
-         OR COALESCE(p.compiled_truth, '') LIKE '%~~~%'
-         OR COALESCE(p.timeline, '') LIKE '%\`\`\`%'
-         OR COALESCE(p.timeline, '') LIKE '%~~~%'
          OR EXISTS (
            SELECT 1
              FROM content_chunks c
             WHERE c.page_id = p.id
-              AND c.chunk_source = 'fenced_code'
+              AND (
+                c.chunk_source = 'fenced_code'
+                OR c.chunk_text LIKE '%\`\`\`%'
+                OR c.chunk_text LIKE '%~~~%'
+              )
               AND ${chunkGenerationFilter('p', 'c')}
          )
        ))
@@ -224,10 +223,11 @@ async function rechunkSegmentedPage(
     }
   }
   if ((row.chunker_version ?? 0) < SEGMENTED_CHUNKER_VERSION) {
+    const { runSegmentedRechunk } = await import('../../core/page-body/rechunk.ts');
     const receipt = await runSegmentedRechunk(engine, { sourceId, slug: row.slug, apply: true });
     for (const page of receipt.pages) {
       if (page.state === 'failed' || page.state === 'moved') {
-        throw new Error(page.reason ?? `Segmented rechunk ${page.state} for ${row.slug}`);
+        throw new Error(page.error ?? `Segmented rechunk ${page.state} for ${row.slug}`);
       }
       if (page.state === 'rechunked') {
         chunks += page.chunks_after;
@@ -247,7 +247,7 @@ async function embedRechunkedPages(
   if (pagesAffected.length === 0) return { embedded: 0 };
   if (noEmbed) return { embedded: 0 };
   if (await embeddingSendBlocked(engine)) {
-    return { embedded: 0, embedDeferralReason: 'no_embedding' };
+    return { embedded: 0 };
   }
   if (pagesAffected.length > AUTO_EMBED_PAGE_LIMIT) {
     slog(`Re-chunked ${pagesAffected.length} page(s). Run 'gbrain embed --stale --source ${sourceId}' to generate embeddings.`);

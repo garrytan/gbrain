@@ -83,12 +83,14 @@ function noteDoc(title: string, body: string, extraFrontmatter = ''): string {
   return `---\ntitle: ${title}\ntype: note\n${extra}---\n# ${title}\n\n${body}\n`;
 }
 
+const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
+
 function localCtx(engine: BrainEngine): OperationContext {
-  return { engine, remote: false };
+  return { engine, config: { engine: engine.kind }, logger: quietLogger, dryRun: false, sourceId: 'default', remote: false };
 }
 
 function remoteCtx(engine: BrainEngine): OperationContext {
-  return { engine, remote: true };
+  return { engine, config: { engine: engine.kind }, logger: quietLogger, dryRun: false, sourceId: 'default', remote: true };
 }
 
 async function putPageDbOnly(
