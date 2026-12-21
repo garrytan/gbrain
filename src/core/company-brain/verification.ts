@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ResolvedPack } from '../schema-pack/registry.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { explicitMarkdownTitle, parseMarkdown } from '../markdown.ts';
+import { alignLegacyFallbackTitle } from '../persistence/align-stored.ts';
 import { extractPageLinks, parseTimelineEntries } from '../link-extraction.ts';
 import { isSelfSupersedesLinkRow, loadEffectiveSlugAliases, loadLinkPageMetadata, makeIndexedLinkResolver } from '../link-reconciliation.ts';
 import { extractTimelineFromContent } from '../timeline-extract.ts';
@@ -36,6 +37,7 @@ export async function verifyCompanyBrain(engine: BrainEngine, sourceId: string, 
     const content = (await readCommittedBlob(plan.revision!, entry, plan.limits)).toString('utf8');
     const parsed = parseMarkdown(content, `${slug}.md`, { activePack: pack.manifest });
     const page = snapshot?.page;
+    if (page) alignLegacyFallbackTitle(parsed, page, slug, () => Boolean(explicitMarkdownTitle(content)));
     if (!page || Object.hasOwn(page.frontmatter, QUARANTINE_KEY) || Object.hasOwn(page.frontmatter, EMBED_SKIP_KEY) ||
       snapshot!.revision !== index.get(slug)?.knowledge_revision || page.source_path !== entry.path ||
       page.type !== parsed.type || page.title !== parsed.title || page.compiled_truth !== parsed.compiled_truth || (page.timeline ?? '') !== (parsed.timeline ?? '') ||

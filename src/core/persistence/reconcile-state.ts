@@ -296,7 +296,7 @@ export async function readReconcileState(engine: BrainEngine, sourceId: string, 
   const reading = reconcileFileReading(text, importPath, snapshot.page);
   const parsed = parseMarkdown(reading.content, `${slug}.md`, { validate: true, expectedSlug: slug });
   alignWithStored(parsed, snapshot.page, reading.inferred);
-  alignLegacyFallbackTitle(parsed, snapshot.page, slug, Boolean(explicitMarkdownTitle(reading.content)));
+  alignLegacyFallbackTitle(parsed, snapshot.page, slug, () => Boolean(explicitMarkdownTitle(reading.content)));
   const errors = parsed.errors?.filter(e => !['MISSING_OPEN', 'MISSING_CLOSE', 'EMPTY_FRONTMATTER'].includes(e.code)) ?? [];
   if (!errors.length && !parsed.errors?.some(e => e.code === 'MISSING_CLOSE') && parsed.slug !== slug) {
     // #5966 (W14 P1.7): a well-formed file whose path derives another slug is a legacy render of a slug the
@@ -419,7 +419,7 @@ export function readCanonicalFileText(state: Pick<ReconcileState, 'importPath' |
   const reading = reconcileFileReading(text, state.importPath, state.snapshot.page);
   const parsed = parseMarkdown(reading.content, `${slug}.md`, { validate: true, expectedSlug: slug });
   alignWithStored(parsed, state.snapshot.page, reading.inferred);
-  alignLegacyFallbackTitle(parsed, state.snapshot.page, slug, Boolean(explicitMarkdownTitle(reading.content)));
+  alignLegacyFallbackTitle(parsed, state.snapshot.page, slug, () => Boolean(explicitMarkdownTitle(reading.content)));
   return reconcileCanonical(parsed, parsed.tags);
 }
 export function reconcileFileReading(text: string, sourcePath: string, stored: { frontmatter?: Record<string, unknown> | null }): { content: string; inferred: boolean } {

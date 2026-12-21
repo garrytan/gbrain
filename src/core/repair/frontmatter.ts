@@ -301,7 +301,7 @@ function pageDamage(page: PageRow | undefined, content: string): string | null {
   if (EMBEDDED_BLOCK.test(page.head)) return 'its stored body begins with an embedded frontmatter block';
   const titleLine = /^---[^\n]*\n[\s\S]*?^title:[ \t]*\S/m.test(content.replace(/^\uFEFF/, ''));
   const fileTitle = titleLine ? explicitMarkdownTitle(content) : '';
-  if (titleLine && fileTitle !== page.title && isSlugFallbackTitle(page.slug, page.title)) return 'its stored title was derived from the slug although the file names a title';
+  if (titleLine && fileTitle && fileTitle !== page.title && isSlugFallbackTitle(page.slug, page.title)) return 'its stored title was derived from the slug although the file names a title';
   return null;
 }
 

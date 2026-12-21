@@ -99,16 +99,16 @@ export function alignLegacyFallbackTitle(
   parsed: { title: string },
   stored: { title?: string; source_path?: string | null },
   slug: string,
-  hasExplicitTitle: boolean,
+  hasExplicitTitle: boolean | (() => boolean),
   useSourcePath = false,
 ): void {
-  if (hasExplicitTitle || typeof stored.title !== 'string' || parsed.title === stored.title) return;
+  if (typeof stored.title !== 'string' || parsed.title === stored.title) return;
   const storedTrimmed = stored.title.trim();
   const sourcePath = useSourcePath ? stored.source_path : null;
-  if (
+  const matchesLegacy =
     storedTrimmed === legacyInferTitle(`${slug}.md`) ||
-    (sourcePath ? storedTrimmed === legacyInferTitle(sourcePath) || storedTrimmed === parseMarkdown('', sourcePath).title : false)
-  ) {
-    parsed.title = stored.title;
-  }
+    (sourcePath ? storedTrimmed === legacyInferTitle(sourcePath) || storedTrimmed === parseMarkdown('', sourcePath).title : false);
+  if (!matchesLegacy) return;
+  if (typeof hasExplicitTitle === 'function' ? hasExplicitTitle() : hasExplicitTitle) return;
+  parsed.title = stored.title;
 }

@@ -153,7 +153,7 @@ function canonicalFile(raw: Buffer, importPath: string, page: ExportSnapshot['pa
   if (parsed.errors?.some(e => !['MISSING_OPEN', 'EMPTY_FRONTMATTER'].includes(e.code))) return { state: 'unparseable', reason: 'frontmatter' };
   if (parsed.slug !== page.slug) return { state: 'differs', paths: ['/slug'] };
   alignWithStored(parsed, page, reading.inferred, retypeStamp);
-  alignLegacyFallbackTitle(parsed, page, page.slug, Boolean(explicitMarkdownTitle(reading.content)));
+  alignLegacyFallbackTitle(parsed, page, page.slug, () => Boolean(explicitMarkdownTitle(reading.content)));
   return { state: 'parsed', canonical: contentCanonical(parsed, parsed.tags) };
 }
 

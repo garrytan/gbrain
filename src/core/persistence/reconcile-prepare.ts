@@ -256,7 +256,7 @@ export async function prepareReconcileMutation(engine: BrainEngine, row: WriteRe
       const file = parseMarkdown(reading.content, `${row.slug}.md`);
       if (final) {
         alignWithStored(file, final.page, reading.inferred);
-        alignLegacyFallbackTitle(file, final.page, row.slug, Boolean(explicitMarkdownTitle(reading.content)));
+        alignLegacyFallbackTitle(file, final.page, row.slug, () => Boolean(explicitMarkdownTitle(reading.content)));
       }
       if (!sameCanonicalImport(final, prepared.result) || digest(reconcileCanonical(file, file.tags)) !== artifact.result_digest) {
         throw opError('storage_error', 'Reconciliation canonical readback did not match the reviewed result.',
