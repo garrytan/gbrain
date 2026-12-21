@@ -6,7 +6,7 @@
  * cross-slug database references atomically when a connector item moves slugs.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { SchemaPackManifest } from '../schema-pack/types.ts';
+import type { SchemaPackManifest } from '../schema-pack/manifest-v1.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
