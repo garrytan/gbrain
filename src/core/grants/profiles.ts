@@ -1,6 +1,6 @@
 import { operations } from '../operations.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../minions/tools/brain-allowlist.ts';
-import { operationScopesAllowed } from '../scope.ts';
+import { operationScopesAllowed, SKILLS_READ_OPERATIONS } from '../scope.ts';
 import { opAllowedForBoundClient } from '../ops/context.ts';
 import { addedOnlyByName } from '../ops/execution-prerequisites.ts';
 import { GrantError, type ClientGrant, type GrantPatch, type GrantProfileId, type GrantValidationContext } from './model.ts';
@@ -47,16 +47,18 @@ export function resolveGrantProfile(opts: {
   existing?: ClientGrant;
 }): GrantPatch {
   const scopes = {
-    'memory-reader': ['read'], 'memory-writer': ['read', 'write'],
+    'skills-reader': ['skills_read'], 'memory-reader': ['read'], 'memory-writer': ['read', 'write'],
     'coding-agent': ['read', 'write'], operator: ['admin'],
     'delegating-agent': ['read', 'write', 'agent'], full: ['admin', 'agent'],
   }[opts.profile];
   if (!scopes) throw new GrantError('invalid_grant', `Unknown profile: ${opts.profile}`);
   const delegated = scopes.includes('agent');
   if (delegated && !(opts.boundTools ?? opts.existing?.boundTools)?.length) throw new GrantError('invalid_grant', 'Delegating profiles require explicit non-empty --bound-tools');
-  const directPrefixes = opts.boundSlugPrefixes !== undefined ? opts.boundSlugPrefixes : opts.existing?.boundSlugPrefixes ?? null;
+  const skillsOnly = opts.profile === 'skills-reader';
+  if (skillsOnly && (opts.boundSlugPrefixes?.length || opts.boundTools?.length)) throw new GrantError('invalid_grant', 'skills-reader takes no write prefixes or tools; it reads published skills only');
+  const directPrefixes = skillsOnly ? null : opts.boundSlugPrefixes !== undefined ? opts.boundSlugPrefixes : opts.existing?.boundSlugPrefixes ?? null;
   if (opts.profile === 'coding-agent' && !directPrefixes?.length) throw new GrantError('invalid_grant', 'coding-agent requires an explicit isolated write namespace');
-  const allowedOperations = operations.filter(op => !op.localOnly
+  const allowedOperations = skillsOnly ? [...SKILLS_READ_OPERATIONS].sort() : operations.filter(op => !op.localOnly
     && operationScopesAllowed(scopes, op)
     && (!addedOnlyByName(op.name) || !!opts.existing?.allowedOperations?.includes(op.name))
     && opAllowedForBoundClient({ boundSlugPrefixes: directPrefixes ?? undefined }, op)).map(op => op.name).sort();
@@ -76,5 +78,6 @@ export function resolveGrantProfile(opts: {
     budgetUsdPerDay: opts.existing?.budgetUsdPerDay ?? null,
     tokenTtlSeconds: opts.existing?.tokenTtlSeconds ?? (opts.staticToken ? STATIC_GRANT_TTL_SECONDS : RENEWABLE_GRANT_TTL_SECONDS),
     repairReasons: [],
+    ...(skillsOnly && opts.existing ? { privatePages: 'none' as const, privateFacts: 'none' as const, ...(opts.existing.readShared ? { readShared: false } : {}) } : {}),
   };
 }

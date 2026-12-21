@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { opError, type OperationContext } from '../ops/contract.ts';
+import { opError, type OperationContext, type OperationError } from '../ops/contract.ts';
 import { readFix, scopeDeniedError } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
 import { localFederatedScope, sourceScopeOpts } from '../ops/context.ts';
-import { hasScope } from '../scope.ts';
+import { hasScope, operationScopesAllowed, SKILLS_READ_OPERATIONS, skillsReadOnly } from '../scope.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { READ_SOURCE_OWNER_ONLY_SQL } from '../access/owner-only.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess } from '../search/private-visibility.ts';
@@ -42,6 +42,16 @@ export function skillPrincipal(ctx: OperationContext): string {
   throw opError('permission_denied', 'A verified principal is required for shared skills.',
     'Connect through an authenticated MCP client (OAuth client or access token), or use the gbrain CLI on the brain host; shared skills apply per-principal grants, so anonymous connections are refused.');
 }
+/** `read` opens every skill read; `skills_read` opens its own three operations. */
+function mayReadSkills(scopes: readonly string[], operation: string): boolean {
+  return operationScopesAllowed(scopes, { scope: 'read', altReadScopes: SKILLS_READ_OPERATIONS.includes(operation) ? ['skills_read'] : [] });
+}
+/** The refusal for access that existed and is gone. A `skills_read` client drops its cached catalog on `skill_revoked`. */
+function accessGone(ctx: OperationContext, message: string, suggestion: string, fix: Action): OperationError {
+  return skillsReadOnly(ctx.auth?.scopes)
+    ? opError('skill_revoked', message, suggestion, { legacy_error: 'permission_denied', fix })
+    : opError('permission_denied', message, suggestion, { fix });
+}
 function intersect(original: string[], live: string[]): string[] { return original.filter(v => live.includes(v)); }
 
 async function remoteCallerSpeaksAsLiveOwner(
@@ -49,6 +59,7 @@ async function remoteCallerSpeaksAsLiveOwner(
   callerMemberId: string | null,
   slugFenced: boolean,
 ): Promise<boolean> {
+  if (skillsReadOnly(ctx.auth?.scopes)) return false;
   const access = currentCallerAccess();
   if (access.actor || access.audience !== null || ctx.viaSubagent === true) return false;
   if (slugFenced || ctx.allowedSlugPrefixes != null || ctx.auth?.boundSlugPrefixes != null || ctx.auth?.fenceProjectionDegraded) return false;
@@ -120,8 +131,9 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
       ...(filteredIds === null ? {} : { allowedSources: filteredIds }),
     } };
   }
-  if (!auth || !auth.principal || auth.grantProjectionDegraded || auth.fenceProjectionDegraded || !hasScope(auth.scopes, 'read') ||
-    auth.allowedOperations != null && !auth.allowedOperations.includes(operation) || auth.effectiveSurface === 'verbs' || auth.effectiveSurface === 'core') {
+  if (!auth || !auth.principal || auth.grantProjectionDegraded || auth.fenceProjectionDegraded || !mayReadSkills(auth.scopes, operation) ||
+    auth.allowedOperations != null && !auth.allowedOperations.includes(operation) ||
+    !skillsReadOnly(auth.scopes) && (auth.effectiveSurface === 'verbs' || auth.effectiveSurface === 'core')) {
     throw opError('permission_denied', 'The current grant does not permit shared skill discovery.',
       `${operation} needs read scope, the operation in this connection's allowed list and the full tool surface (not verbs or core). Ask the brain host's operator to review this connection's grant.`,
       { fix: grantFix(auth?.principal?.kind, `Shows each client's scopes and allowed operations; ${operation} needs read scope and the operation listed.`) });
@@ -134,10 +146,12 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   if (auth.principal.kind === 'oauth_client') {
     const [row] = await ctx.engine.executeRaw<{ scope: string; source_id: string; federated_read: string[] | null; allowed_operations: string[] | null; grant_revision: number; member_id: string | null }>(
       "SELECT scope,source_id,federated_read,allowed_operations,grant_revision,to_jsonb(oauth_clients)->>'member_id' AS member_id FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL", [auth.principal.id]);
-    if (!row || !hasScope(row.scope.split(/\s+/), 'read') || row.allowed_operations != null && !row.allowed_operations.includes(operation)) {
-      throw opError('permission_denied', 'The shared skill reader grant was revoked or narrowed.',
+    const granted = row?.scope?.split(/\s+/) ?? [];
+    if (!row || !mayReadSkills(granted, operation) || !mayReadSkills(auth.scopes.filter(scope => hasScope(granted, scope)), operation) ||
+      row.allowed_operations != null && !row.allowed_operations.includes(operation)) {
+      throw accessGone(ctx, 'The shared skill reader grant was revoked or narrowed.',
         `Client ${auth.principal.id} was deleted or no longer allows ${operation}. Ask the brain host's operator to restore its grant, then reconnect.`,
-        { fix: grantFix('oauth_client', `Shows whether client ${auth.principal.id} still exists and which operations it allows.`) });
+        grantFix('oauth_client', `Shows whether client ${auth.principal.id} still exists and which operations it allows.`));
     }
     callerMemberId = row.member_id ?? null;
     liveSources = [...new Set([row.source_id, ...(row.federated_read ?? [])])].filter(Boolean);
@@ -148,10 +162,10 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     const [row] = await ctx.engine.executeRaw<Record<string, unknown>>(
       'SELECT * FROM access_tokens WHERE id=$1 AND revoked_at IS NULL', [auth.principal.id]);
     const tokenGrant = row ? grantFromTokenRow(row) : undefined;
-    if (!tokenGrant || !hasScope(tokenGrant.scopes, 'read')) {
-      throw opError('permission_denied', 'The shared skill reader token was revoked.',
+    if (!tokenGrant || !mayReadSkills(tokenGrant.scopes, operation) || !mayReadSkills(auth.scopes.filter(scope => hasScope(tokenGrant.scopes, scope)), operation)) {
+      throw accessGone(ctx, 'The shared skill reader token was revoked.',
         'This access token was revoked or lost read scope. Ask the brain host\'s operator for a current token, then reconnect with it.',
-        { fix: grantFix('legacy_token', 'Shows the active tokens and clients with their scopes.') });
+        grantFix('legacy_token', 'Shows the active tokens and clients with their scopes.'));
     }
     if (tokenGrant.permissionsMalformed) {
       throw opError('permission_denied', 'Invalid reader projection.',
@@ -239,10 +253,18 @@ export function legacySharedSkillPolicy(legacyEnabled: boolean): { epoch: string
   return { epoch: legacyEnabled ? 'legacy-prose' : 'consent-required', policy: { version: 1, enabled: legacyEnabled,
     classes: ['prose'], audiences: ['readers'], requirements: [], allow_follow: false } };
 }
-export function approvedFiles(files: StoredSkillFile[], policy: SharedSkillPolicy, principal: string): StoredSkillFile[] {
+export function approvedFiles<T extends Pick<StoredSkillFile, 'file_class' | 'audience'>>(files: T[], policy: SharedSkillPolicy, principal: string): T[] {
   if (!policy.enabled) return [];
   const audience = (value: string) => (value === 'readers' || value === principal) && policy.audiences.includes(value);
   return files.filter(f => policy.classes.includes(f.file_class) && f.audience.some(audience));
+}
+/** Every policy a source has had, newest first: the current one, then the audited ones it replaced. */
+export async function sharedSkillPolicyHistory(engine: SqlEngine, sourceId: string, incarnation: string, legacyEnabled: boolean): Promise<SharedSkillPolicy[]> {
+  const current = await readSharedSkillPolicy(engine, sourceId, incarnation, legacyEnabled);
+  const rows = await engine.executeRaw<{ policy: SharedSkillPolicy; previous_epoch: string }>(
+    `SELECT policy,previous_epoch FROM shared_skill_policy_audit WHERE source_id=$1 AND source_incarnation=$2::uuid ORDER BY created_at DESC LIMIT 100`, [sourceId, incarnation]);
+  return [current.policy, ...rows.map(row => normalizePolicy(row.policy)),
+    ...(rows.some(row => row.previous_epoch === 'legacy-prose') ? [legacySharedSkillPolicy(true).policy] : [])];
 }
 export async function setSharedSkillPolicy(ctx: OperationContext, sourceId: string, input: SharedSkillPolicy, expectedEpoch?: string | null): Promise<{ policy_epoch: string }> {
   assertSkillCapability(ctx, 'skill_publisher', 'set_skill_policy');

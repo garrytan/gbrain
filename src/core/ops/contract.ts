@@ -939,6 +939,11 @@ export interface Operation {
    */
   scope?: 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent';
   requiredScopes?: readonly string[];
+  /**
+   * Narrower scopes that satisfy `scope` for this op alone. `skills_read` never implies `read`, so the three shared-skill
+   * reads name it here; `requiredScopes` still applies.
+   */
+  altReadScopes?: readonly string[];
   localOnly?: boolean;
   /**
    * Agent contract v1 (F5): the handler refuses every agent-facing caller,

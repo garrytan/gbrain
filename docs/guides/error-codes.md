@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1030 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1035 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -64,6 +64,11 @@ Under contract v1 an `error` value never changes. Where a surface sends a legacy
 | `invalid_params` | [`profile_metric_reserved`](../reference/error-codes-catalog.md#profile_metric_reserved) | remember's claim_metric used the reserved profile. prefix, or was passed together with facet; nothing was saved. |
 | `invalid_params` | [`result_too_large`](../reference/error-codes-catalog.md#result_too_large) | The tool's result is larger than this connection can carry in one response, so it was replaced by this error; nothing was cut. |
 | `invalid_params` | [`revision_changed`](../reference/error-codes-catalog.md#revision_changed) | The page changed since the cursor or chunk id was issued, so that position no longer names the same text. |
+| `permission_denied` | [`scope_insufficient`](../reference/error-codes-catalog.md#scope_insufficient) | A connection granted only skills_read called something other than the three skill reads; nothing was read or changed. |
+| `permission_denied` | [`skill_revoked`](../reference/error-codes-catalog.md#skill_revoked) | This connection's skill access was revoked, skill publication is off, or the pinned skill was deleted. |
+| `permission_denied` | [`skill_policy_changed`](../reference/error-codes-catalog.md#skill_policy_changed) | The owner narrowed who may read this pinned skill, or which of its files, after it was listed. |
+| `revision_unavailable` | [`skill_revision_mismatch`](../reference/error-codes-catalog.md#skill_revision_mismatch) | The pinned revision, source incarnation or digest does not match a retained revision this connection may read; no other revision was substituted. |
+| `permission_denied` | [`skill_dependency_denied`](../reference/error-codes-catalog.md#skill_dependency_denied) | A skill this one requires is not readable by this connection at its pinned revision, so neither was returned. |
 | `permission_denied` | [`trusted_local_only`](../reference/error-codes-catalog.md#trusted_local_only) | The operation runs only from the trusted local CLI on the brain host; no MCP connection can call it. |
 | `unknown_operation` | [`unknown_tool`](../reference/error-codes-catalog.md#unknown_tool) | The named tool does not exist or is not callable on this connection. |
 
@@ -336,6 +341,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="schedule_install_failed"></a>[`schedule_install_failed`](../reference/error-codes-catalog.md#schedule_install_failed) | host_only | 1 | gbrain maintain --schedule wrote its files, but the operating-system scheduler (launchctl, systemctl --user or crontab) refused the job. |
 | <a id="schedule_unsupported"></a>[`schedule_unsupported`](../reference/error-codes-catalog.md#schedule_unsupported) | caller | 1 | gbrain maintain --schedule installed nothing: on Windows and in containers it has no installer, and it schedules the host brain only. |
 | <a id="scope_denied"></a>[`scope_denied`](../reference/error-codes-catalog.md#scope_denied) | host_only | 1 | The connection lacks the scope this memory verb requires. |
+| <a id="scope_insufficient"></a>[`scope_insufficient`](../reference/error-codes-catalog.md#scope_insufficient) | host_only | 1 | A connection granted only skills_read called something other than the three skill reads; nothing was read or changed. |
 | <a id="scorecard_group_by_local_only"></a>[`scorecard_group_by_local_only`](../reference/error-codes-catalog.md#scorecard_group_by_local_only) | caller | 1 | An agent-facing caller asked takes_scorecard for group_by or min_n, which read the private forecast journal and run only from the trusted local CLI. |
 | <a id="search_cursor_requires_keyword"></a>[`search_cursor_requires_keyword`](../reference/error-codes-catalog.md#search_cursor_requires_keyword) | caller | 1 | A search cursor was sent without match: "keyword"; cursors continue keyword listings only (hybrid rows are a ranked top-K with no next page). |
 | <a id="search_mode_local_only"></a>[`search_mode_local_only`](../reference/error-codes-catalog.md#search_mode_local_only) | caller | 1 | An agent-facing caller set search's mode, which only the brain's operator chooses. |
@@ -367,8 +373,12 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="skill_asset_not_found"></a>[`skill_asset_not_found`](../reference/error-codes-catalog.md#skill_asset_not_found) | caller | 1 | The requested file is not in the approved revision manifest. |
 | <a id="skill_bundle_required"></a>[`skill_bundle_required`](../reference/error-codes-catalog.md#skill_bundle_required) | caller | 1 | Import cannot publish skill paths. |
 | <a id="skill_candidate_invalid"></a>[`skill_candidate_invalid`](../reference/error-codes-catalog.md#skill_candidate_invalid) | caller | 1 | The optimized candidate changed protected frontmatter or has an empty/invalid body. |
+| <a id="skill_dependency_denied"></a>[`skill_dependency_denied`](../reference/error-codes-catalog.md#skill_dependency_denied) | host_only | 1 | A skill this one requires is not readable by this connection at its pinned revision, so neither was returned. |
 | <a id="skill_not_found"></a>[`skill_not_found`](../reference/error-codes-catalog.md#skill_not_found) | caller | 1 | No authorized published skill matches this key. |
+| <a id="skill_policy_changed"></a>[`skill_policy_changed`](../reference/error-codes-catalog.md#skill_policy_changed) | host_only | 1 | The owner narrowed who may read this pinned skill, or which of its files, after it was listed. |
 | <a id="skill_retention_capacity"></a>[`skill_retention_capacity`](../reference/error-codes-catalog.md#skill_retention_capacity) | caller | 1 | Retained skill revisions exceed this source storage budget. |
+| <a id="skill_revision_mismatch"></a>[`skill_revision_mismatch`](../reference/error-codes-catalog.md#skill_revision_mismatch) | caller | 1 | The pinned revision, source incarnation or digest does not match a retained revision this connection may read; no other revision was substituted. |
+| <a id="skill_revoked"></a>[`skill_revoked`](../reference/error-codes-catalog.md#skill_revoked) | host_only | 1 | This connection's skill access was revoked, skill publication is off, or the pinned skill was deleted. |
 | <a id="slug_conflict"></a>[`slug_conflict`](../reference/error-codes-catalog.md#slug_conflict) | caller | 1 | Document admission refused to overwrite an existing unrelated page at the target slug, so nothing was written. |
 | <a id="slug_root_mode_mismatch"></a>[`slug_root_mode_mismatch`](../reference/error-codes-catalog.md#slug_root_mode_mismatch) | caller | 1 | A managed sync of a subdirectory source ran under one slug-root mode while the source pins the other (sources.config.slug_root_mode), so its checkpoint did not advance. |
 | <a id="source_binding_required"></a>[`source_binding_required`](../reference/error-codes-catalog.md#source_binding_required) | caller | 1 | A write needs an explicit source binding on this MCP server (--source-guard). |

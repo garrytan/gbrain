@@ -22,7 +22,7 @@
  * vs user-account-mgmt — neither implies the other).
  */
 
-export type Scope = 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent' | 'skill_editor' | 'skill_publisher' | 'skills_member_self' | 'memory_confirm' | 'known_names';
+export type Scope = 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin' | 'agent' | 'skill_editor' | 'skill_publisher' | 'skills_member_self' | 'skills_read' | 'memory_confirm' | 'known_names';
 
 export const ALLOWED_SCOPES: ReadonlySet<Scope> = new Set<Scope>([
   'read',
@@ -34,6 +34,7 @@ export const ALLOWED_SCOPES: ReadonlySet<Scope> = new Set<Scope>([
   'skill_editor',
   'skill_publisher',
   'skills_member_self',
+  'skills_read',
   'memory_confirm',
   'known_names',
 ]);
@@ -51,6 +52,7 @@ export const ALLOWED_SCOPES_LIST: ReadonlyArray<Scope> = Object.freeze([
   'skill_editor',
   'skill_publisher',
   'skills_member_self',
+  'skills_read',
   'sources_admin',
   'users_admin',
   'write',
@@ -160,6 +162,10 @@ export function scopesSupportedForDiscovery(opts: { enableDcr: boolean }): Scope
  * #5575: `memory_confirm` (confirm memory as the owner) is a sibling too:
  * admin never implies it, so grandfathered full-access tokens and admin
  * clients cannot raise a trust tier.
+ *
+ * `skills_read` reads published skills and nothing else. It never implies
+ * `read`; the operations that accept it instead of `read` name it in
+ * `altReadScopes`.
  */
 const IMPLIES: Record<Scope, ReadonlySet<Scope>> = {
   admin: new Set(['admin', 'sources_admin', 'users_admin', 'write', 'read', 'known_names']),
@@ -171,6 +177,7 @@ const IMPLIES: Record<Scope, ReadonlySet<Scope>> = {
   skill_editor: new Set(['skill_editor']),
   skill_publisher: new Set(['skill_publisher']),
   skills_member_self: new Set(['skills_member_self']),
+  skills_read: new Set(['skills_read']),
   memory_confirm: new Set(['memory_confirm']),
   known_names: new Set(['known_names']),
 };
@@ -195,11 +202,20 @@ export function hasScope(grantedScopes: readonly string[], requiredScope: string
   return false;
 }
 
+/** The only operations `skills_read` opens. */
+export const SKILLS_READ_OPERATIONS: readonly string[] = Object.freeze(['list_skills', 'get_skill', 'get_skill_asset']);
+
+/** A caller whose only way to the skill catalog is `skills_read`: it holds that scope and nothing that implies `read`. */
+export function skillsReadOnly(scopes: readonly string[] | null | undefined): boolean {
+  return !!scopes && hasScope(scopes, 'skills_read') && !hasScope(scopes, 'read');
+}
+
 export function operationScopesAllowed(
   grantedScopes: readonly string[],
-  operation: { scope?: string; requiredScopes?: readonly string[]; agentCallable?: boolean },
+  operation: { scope?: string; altReadScopes?: readonly string[]; requiredScopes?: readonly string[]; agentCallable?: boolean },
 ): boolean {
   return (hasScope(grantedScopes, operation.scope ?? 'read')
+    || (operation.altReadScopes ?? []).some(scope => hasScope(grantedScopes, scope))
     || (operation.agentCallable === true && hasScope(grantedScopes, 'agent')))
     && (operation.requiredScopes ?? []).every(scope => hasScope(grantedScopes, scope));
 }

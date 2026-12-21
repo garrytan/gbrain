@@ -6,11 +6,12 @@
  * import from '../operations.ts' here (cycle).
  */
 
-import type { Operation } from './contract.ts';
+import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
 import { localFederatedScope, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { skillsReadOnly } from '../scope.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
   GET_SKILL_DESCRIPTION,
@@ -23,6 +24,13 @@ import {
 // these over HTTP. The host-filesystem read is gated by mcp.publish_skills +
 // path confinement — see the trust-boundary memo in skill-catalog.ts.
 
+/** The version 1 paths can read the host's skills directory, so a `skills_read` caller gets version 2 only. */
+function refuseLegacyForSkillsRead(ctx: OperationContext): void {
+  if (ctx.remote !== false && skillsReadOnly(ctx.auth?.scopes)) {
+    throw opError('invalid_params', 'A skills_read connection reads the version 2 skill catalog only.', 'Pass schema_version: 2.');
+  }
+}
+
 const list_skills: Operation = {
   name: 'list_skills',
   mutating: false,
@@ -31,10 +39,11 @@ const list_skills: Operation = {
   description: LIST_SKILLS_DESCRIPTION,
   publishGateKey: 'mcp.publish_skills',
   params: {
-    schema_version: { type: 'number', minimum: 1, description: '2 for the source-qualified catalog.', fullSurfaceOnly: true },
+    schema_version: { type: 'number', minimum: 1, description: '2 for the source-qualified catalog.' },
     limit: { type: 'number', description: 'Page size or rank cap (1-100).' },
-    cursor: { type: 'string', description: 'Version 2 cursor.', fullSurfaceOnly: true },
-    source_id: { type: 'string', description: 'Version 2: one source.', fullSurfaceOnly: true },
+    cursor: { type: 'string', description: 'Version 2 cursor.' },
+    source_id: { type: 'string', description: 'Version 2: one source.' },
+    if_view_token: { type: 'string', description: 'Version 2: the view_token you hold; an unchanged catalog answers not_modified.' },
     section: {
       type: 'string',
       description: 'Only this routing section.',
@@ -57,6 +66,8 @@ const list_skills: Operation = {
       if (query) throw refuseQueryOnSharedCatalog('the version 2 catalog');
       return (await import('../shared-skills/catalog.ts')).listSharedSkills(ctx, p);
     }
+    refuseLegacyForSkillsRead(ctx);
+    if (p.if_view_token !== undefined) throw opError('invalid_params', 'if_view_token requires schema_version 2.', 'Pass schema_version: 2 with if_view_token, or drop if_view_token.');
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'list_skills', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
     const compatibility = await import('../shared-skills/compatibility.ts');
     if (await compatibility.sharedCatalogActive(ctx)) {
@@ -72,7 +83,7 @@ const list_skills: Operation = {
     const limit = typeof p.limit === 'number' ? p.limit : undefined;
     return sc.buildSkillCatalog(ctx, dir, source, { section, query, limit, gateDisabled: await sc.readSkillToolGates(ctx) });
   },
-  scope: 'read',
+  scope: 'read', altReadScopes: ['skills_read'],
   cliHints: { name: 'skills', positional: [] },
 };
 
@@ -84,12 +95,13 @@ const get_skill: Operation = {
   description: GET_SKILL_DESCRIPTION,
   publishGateKey: 'mcp.publish_skills',
   params: {
-    schema_version: { type: 'number', minimum: 1, description: '2 for an exact canonical revision.', fullSurfaceOnly: true },
-    qualified_id: { type: 'string', description: 'Version 2 skill id.', fullSurfaceOnly: true },
-    expected_brain_id: { type: 'string', description: 'Brain id to assert.', fullSurfaceOnly: true },
-    source_incarnation: { type: 'string', description: 'From discovery.', fullSurfaceOnly: true },
-    pack_id: { type: 'string', description: 'Pack id.', fullSurfaceOnly: true },
-    revision: { type: 'string', description: 'Exact revision (default: head).', fullSurfaceOnly: true },
+    schema_version: { type: 'number', minimum: 1, description: '2 for an exact canonical revision.' },
+    qualified_id: { type: 'string', description: 'Version 2 skill id.' },
+    expected_brain_id: { type: 'string', description: 'Brain id to assert.' },
+    source_incarnation: { type: 'string', description: 'From discovery.' },
+    pack_id: { type: 'string', description: 'Pack id.' },
+    revision: { type: 'string', description: 'Exact revision (default: head; required with skills_read).' },
+    expected_content_digest: { type: 'string', description: 'Version 2: sha256:<hex> digest from list_skills to assert.' },
     name: {
       type: 'string',
       description: 'Skill name from list_skills.',
@@ -101,6 +113,8 @@ const get_skill: Operation = {
   },
   handler: async (ctx, p) => {
     if (p.schema_version === 2) return (await import('../shared-skills/catalog.ts')).getSharedSkill(ctx, sharedSkillReadSelector(p));
+    refuseLegacyForSkillsRead(ctx);
+    if (p.expected_content_digest !== undefined) throw opError('invalid_params', 'expected_content_digest requires schema_version 2.', 'Pass schema_version: 2 with expected_content_digest, or drop expected_content_digest.');
     if (p.expected_brain_id !== undefined) throw opError('invalid_params', 'expected_brain_id requires schema_version 2; it asserts identity and never selects a brain connection.', 'Pass schema_version: 2 with expected_brain_id, or drop expected_brain_id.');
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'get_skill', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
     const compatibility = await import('../shared-skills/compatibility.ts');
@@ -119,7 +133,7 @@ const get_skill: Operation = {
     const name = typeof p.name === 'string' ? p.name : '';
     return sc.getSkillDetail(ctx, dir, name, { gateDisabled: await sc.readSkillToolGates(ctx) });
   },
-  scope: 'read',
+  scope: 'read', altReadScopes: ['skills_read'],
   cliHints: { name: 'skill', positional: ['name'] },
 };
 
@@ -133,7 +147,7 @@ function sharedSkillReadSelector(p: Record<string, unknown>) {
   return { name: p.name as string | undefined, qualified_id: p.qualified_id as string | undefined,
     brain_id: p.expected_brain_id as string | undefined, source_id: p.source_id as string | undefined,
     source_incarnation: p.source_incarnation as string | undefined, pack_id: p.pack_id as string | undefined,
-    revision: p.revision as string | undefined };
+    revision: p.revision as string | undefined, expected_content_digest: p.expected_content_digest as string | undefined };
 }
 const sharedSkillMutationParams: Operation['params'] = {
   ...sharedSkillKeyParams,
@@ -145,16 +159,21 @@ const get_skill_asset: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { exempt: 'skill catalog files are installed instructions read verbatim; redaction would corrupt approved revisions' },
-  scope: 'read', publishGateKey: 'mcp.publish_skills',
+  scope: 'read', altReadScopes: ['skills_read'], publishGateKey: 'mcp.publish_skills',
   cliHints: { name: 'skill-asset', positional: [] },
-  params: { source_id: sharedSkillKeyParams.source_id, source_incarnation: { ...sharedSkillKeyParams.source_incarnation, fullSurfaceOnly: true },
+  params: { schema_version: { type: 'number', minimum: 1, description: '2 (the only version).' },
+    source_id: sharedSkillKeyParams.source_id, source_incarnation: sharedSkillKeyParams.source_incarnation,
     name: { type: 'string', description: 'Skill name.' },
-    pack_id: { type: 'string', description: 'Pack id.', fullSurfaceOnly: true },
-    qualified_id: { type: 'string', description: 'Version 2 skill id.', fullSurfaceOnly: true },
-    expected_brain_id: { type: 'string', description: 'Brain id to assert.', fullSurfaceOnly: true },
+    pack_id: { type: 'string', description: 'Pack id.' },
+    qualified_id: { type: 'string', description: 'Version 2 skill id.' },
+    expected_brain_id: { type: 'string', description: 'Brain id to assert.' },
     revision: { type: 'string', required: true, description: 'Revision from get_skill.' },
-    path: { type: 'string', required: true, description: 'Path in that revision manifest.' } },
-  handler: async (ctx, p) => (await import('../shared-skills/catalog.ts')).getSharedSkillAsset(ctx, { ...sharedSkillReadSelector(p), path: String(p.path ?? '') }),
+    path: { type: 'string', required: true, description: 'Path in that revision manifest.' },
+    expected_sha256: { type: 'string', description: 'Hex sha256 from the manifest to assert.' } },
+  handler: async (ctx, p) => {
+    if (p.schema_version !== undefined && p.schema_version !== 2) throw invalidParam(ctx, 'get_skill_asset', 'schema_version', 'Skill assets are served by schema version 2 only.', { choices: ['2'], example: 2 });
+    return (await import('../shared-skills/catalog.ts')).getSharedSkillAsset(ctx, { ...sharedSkillReadSelector(p), path: String(p.path ?? ''), expected_sha256: p.expected_sha256 as string | undefined });
+  },
 };
 const put_skill: Operation = {
   name: 'put_skill', description: 'Publish a complete file-canonical skill revision with CAS and a durable receipt. Requires explicit skill editor authority; cannot expand publication policy.',

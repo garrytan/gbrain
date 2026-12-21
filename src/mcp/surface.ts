@@ -32,6 +32,7 @@
  * an explicit `--surface` restart.
  */
 
+import { SKILLS_READ_OPERATIONS, skillsReadOnly } from '../core/scope.ts';
 import type { OperationMeta, ParamDef } from '../core/ops/contract.ts';
 import type { Notice } from '../core/agent-output.ts';
 import type { GBrainConfig } from '../core/config.ts';
@@ -280,9 +281,11 @@ export function grantedCompatOpsForAuth(
   surface: McpSurface,
   ceiling?: McpSurface,
 ): ReadonlySet<string> {
-  if (surface !== 'starter' || ceiling !== 'full') return EMPTY_OP_SET;
   const forced = readForceSurfaceEnv();
   if (forced && forced !== 'full') return EMPTY_OP_SET;
+  // A skills_read grant is its own three-tool surface; the memory surface ladder never applies to it.
+  if (skillsReadOnly(auth?.scopes)) return new Set(SKILLS_READ_OPERATIONS.filter(name => auth?.allowedOperations == null || auth.allowedOperations.includes(name)));
+  if (surface !== 'starter' || ceiling !== 'full') return EMPTY_OP_SET;
   if (!auth || !Array.isArray(auth.allowedOperations) || auth.allowedOperations.length === 0) return EMPTY_OP_SET;
   const out = new Set<string>();
   if (auth.scopes?.includes('skills_member_self')) {

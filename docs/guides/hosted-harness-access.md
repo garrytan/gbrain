@@ -111,6 +111,7 @@ are one principal. See [shared brain skills](shared-brain-skills.md).
 
 | Profile | Access | Native MCP surface |
 | --- | --- | --- |
+| `skills-reader` | Read published skills in granted sources; no memory | Three skill reads only |
 | `memory-reader` | Read selected memory | Full, lists verbs |
 | `memory-writer` | Read and write selected memory | Full, lists verbs |
 | `coding-agent` | Isolated project writes and explicit project reads | Full, lists verbs |

@@ -134,7 +134,7 @@ describe('F3 refresh-token subset semantics under hasScope', () => {
 
 describe('ALLOWED_SCOPES — exact list pinned', () => {
   test('contains the 6 canonical scopes (v0.38: agent added)', () => {
-    expect(ALLOWED_SCOPES.size).toBe(11);
+    expect(ALLOWED_SCOPES.size).toBe(12);
     expect(ALLOWED_SCOPES.has('known_names')).toBe(true);
     expect(ALLOWED_SCOPES.has('read')).toBe(true);
     expect(ALLOWED_SCOPES.has('write')).toBe(true);
@@ -146,6 +146,7 @@ describe('ALLOWED_SCOPES — exact list pinned', () => {
     expect(ALLOWED_SCOPES.has('skill_publisher')).toBe(true);
     expect(ALLOWED_SCOPES.has('skills_member_self')).toBe(true);
     expect(ALLOWED_SCOPES.has('memory_confirm')).toBe(true);
+    expect(ALLOWED_SCOPES.has('skills_read')).toBe(true);
   });
   test('list is sorted alphabetically (deterministic for wire/drift check)', () => {
     expect([...ALLOWED_SCOPES_LIST]).toEqual([
@@ -157,6 +158,7 @@ describe('ALLOWED_SCOPES — exact list pinned', () => {
       'skill_editor',
       'skill_publisher',
       'skills_member_self',
+      'skills_read',
       'sources_admin',
       'users_admin',
       'write',
@@ -255,7 +257,7 @@ describe('scopesSupportedForDiscovery', () => {
   });
   test('DCR off: every scope except operator-only agent and local-CLI-only memory_confirm (the pre-ceiling advertisement)', () => {
     const list = scopesSupportedForDiscovery({ enableDcr: false });
-    expect(list).toEqual(['admin', 'known_names', 'read', 'skill_editor', 'skill_publisher', 'skills_member_self', 'sources_admin', 'users_admin', 'write']);
+    expect(list).toEqual(['admin', 'known_names', 'read', 'skill_editor', 'skill_publisher', 'skills_member_self', 'skills_read', 'sources_admin', 'users_admin', 'write']);
     expect(list).toEqual(ALLOWED_SCOPES_LIST.filter((s) => s !== 'agent' && s !== 'memory_confirm'));
   });
   test('neither list advertises agent (delegation bindings are operator-only)', () => {

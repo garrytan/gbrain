@@ -2,7 +2,7 @@ import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as load } from '../data-frontmatter.ts';
-import { SHARED_SKILL_LIMITS, type SharedSkillFileInput, type SkillFileClass, type SkillMetadata, type StoredSkillFile } from './model.ts';
+import { SHARED_SKILL_LIMITS, type SharedSkillFile, type SharedSkillFileInput, type SkillDependencyRef, type SkillFileClass, type SkillMetadata, type StoredSkillFile } from './model.ts';
 import { foldSkillPath } from './case-collisions.ts';
 
 export const FORBIDDEN_SKILL_FILE_RE = /(?:^|\/)(?:credentials?|secrets?|\.env)(?:[./]|$)/i;
@@ -135,6 +135,33 @@ export function normalizeSkillFiles(name: string, input: unknown): StoredSkillFi
   }
   return files;
 }
+/** The digest of one revision's readable files: any changed byte, added file or file the policy hides changes it. */
+export function skillContentDigest(files: ReadonlyArray<Pick<SharedSkillFile, 'path' | 'file_class' | 'sha256'>>): string {
+  const closure = files.map(f => ({ file_class: f.file_class, path: f.path, sha256: f.sha256 })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  return `sha256:${sha256(JSON.stringify(closure))}`;
+}
+const DEPENDENCY_FIELDS = ['qualified_id', 'source_incarnation', 'revision', 'content_digest', 'required'];
+const DEPENDENCY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Pinned skill dependencies from the frontmatter `depends_on` list. A list of plain names pins nothing and is not read as one. */
+function skillDependencies(name: string, value: unknown): SkillDependencyRef[] {
+  if (!Array.isArray(value) || !value.some(item => item && typeof item === 'object')) return [];
+  const refs = value.map((item): SkillDependencyRef | null => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const ref = item as Record<string, unknown>;
+    const required = ref.required ?? 'true';
+    if (Object.keys(ref).some(key => !DEPENDENCY_FIELDS.includes(key)) || typeof ref.qualified_id !== 'string' || ref.qualified_id.length > 1024 ||
+      !/^skill:[^:\s]+(?::[^:\s]+){4}$/.test(ref.qualified_id) || typeof ref.source_incarnation !== 'string' || !DEPENDENCY_UUID.test(ref.source_incarnation) ||
+      typeof ref.revision !== 'string' || !DEPENDENCY_UUID.test(ref.revision) || typeof ref.content_digest !== 'string' ||
+      !/^sha256:[0-9a-f]{64}$/.test(ref.content_digest) || !['true', 'false'].includes(String(required))) return null;
+    return { qualified_id: ref.qualified_id, source_incarnation: ref.source_incarnation, revision: ref.revision,
+      content_digest: ref.content_digest, required: String(required) === 'true' };
+  });
+  if (refs.length > SHARED_SKILL_LIMITS.files || refs.some(ref => ref === null)) {
+    throw opError('invalid_params', 'Invalid skill dependency.',
+      `Give each depends_on entry in skills/${name}/SKILL.md's frontmatter the qualified_id, source_incarnation, revision and content_digest list_skills returned for that skill (required: false makes it optional), at most ${SHARED_SKILL_LIMITS.files} entries.`);
+  }
+  return refs as SkillDependencyRef[];
+}
 /**
  * #5150: whether a stored skill declared its tools. Revisions published before
  * `tools_declared` was recorded are re-read from their SKILL.md; unreadable
@@ -201,7 +228,10 @@ export function skillMetadata(name: string, files: StoredSkillFile[], params: Re
     markers.set(canonical, ['true', 'yes'].includes(value.toLowerCase()));
   }
   const requirements = stringList([...stringList(params.requirements, 'requirements'), ...stringList(fm.requires, 'requires'), ...stringList(fm.tools, 'tools').map(t => `tool:${t}`)], 'requirements');
-  return { description, triggers: stringList(params.triggers ?? fm.triggers, 'triggers'), requirements,
+  const whenToUse = typeof fm.when_to_use === 'string' ? fm.when_to_use.replace(/\s+/g, ' ').trim() : '';
+  const dependencies = skillDependencies(name, fm.depends_on);
+  return { description, ...(whenToUse && whenToUse.length <= 2048 && !/[\x00-\x1f\x7f]/.test(whenToUse) ? { when_to_use: whenToUse } : {}),
+    ...(dependencies.length ? { depends_on: dependencies } : {}), triggers: stringList(params.triggers ?? fm.triggers, 'triggers'), requirements,
     tools_declared: Object.hasOwn(fm, 'tools') || requirements.some(requirement => requirement.startsWith('tool:')),
     private: params.private === true || markers.get('private') === true || markers.get('publish') === false || markers.get('mcp_publish') === false,
     audience: files.find(f => f.path === `skills/${name}/SKILL.md`)!.audience,

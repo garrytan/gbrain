@@ -3205,8 +3205,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "schema_version": {
         "type": "number",
         "minimum": 1,
-        "description": "2 for the source-qualified catalog.",
-        "fullSurfaceOnly": true
+        "description": "2 for the source-qualified catalog."
       },
       "limit": {
         "type": "number",
@@ -3214,13 +3213,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "cursor": {
         "type": "string",
-        "description": "Version 2 cursor.",
-        "fullSurfaceOnly": true
+        "description": "Version 2 cursor."
       },
       "source_id": {
         "type": "string",
-        "description": "Version 2: one source.",
-        "fullSurfaceOnly": true
+        "description": "Version 2: one source."
+      },
+      "if_view_token": {
+        "type": "string",
+        "description": "Version 2: the view_token you hold; an unchanged catalog answers not_modified."
       },
       "section": {
         "type": "string",
@@ -3234,6 +3235,9 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
+    "altReadScopes": [
+      "skills_read"
+    ],
     "cliHints": {
       "name": "skills",
       "positional": []
@@ -3255,33 +3259,31 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "schema_version": {
         "type": "number",
         "minimum": 1,
-        "description": "2 for an exact canonical revision.",
-        "fullSurfaceOnly": true
+        "description": "2 for an exact canonical revision."
       },
       "qualified_id": {
         "type": "string",
-        "description": "Version 2 skill id.",
-        "fullSurfaceOnly": true
+        "description": "Version 2 skill id."
       },
       "expected_brain_id": {
         "type": "string",
-        "description": "Brain id to assert.",
-        "fullSurfaceOnly": true
+        "description": "Brain id to assert."
       },
       "source_incarnation": {
         "type": "string",
-        "description": "From discovery.",
-        "fullSurfaceOnly": true
+        "description": "From discovery."
       },
       "pack_id": {
         "type": "string",
-        "description": "Pack id.",
-        "fullSurfaceOnly": true
+        "description": "Pack id."
       },
       "revision": {
         "type": "string",
-        "description": "Exact revision (default: head).",
-        "fullSurfaceOnly": true
+        "description": "Exact revision (default: head; required with skills_read)."
+      },
+      "expected_content_digest": {
+        "type": "string",
+        "description": "Version 2: sha256:<hex> digest from list_skills to assert."
       },
       "name": {
         "type": "string",
@@ -3293,6 +3295,9 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
+    "altReadScopes": [
+      "skills_read"
+    ],
     "cliHints": {
       "name": "skill",
       "positional": [
@@ -3361,20 +3366,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "exempt": "skill catalog files are installed instructions read verbatim; redaction would corrupt approved revisions"
     },
     "scope": "read",
+    "altReadScopes": [
+      "skills_read"
+    ],
     "publishGateKey": "mcp.publish_skills",
     "cliHints": {
       "name": "skill-asset",
       "positional": []
     },
     "params": {
+      "schema_version": {
+        "type": "number",
+        "minimum": 1,
+        "description": "2 (the only version)."
+      },
       "source_id": {
         "type": "string",
         "description": "Exactly one granted source."
       },
       "source_incarnation": {
         "type": "string",
-        "description": "From the qualified catalog.",
-        "fullSurfaceOnly": true
+        "description": "From the qualified catalog."
       },
       "name": {
         "type": "string",
@@ -3382,18 +3394,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "pack_id": {
         "type": "string",
-        "description": "Pack id.",
-        "fullSurfaceOnly": true
+        "description": "Pack id."
       },
       "qualified_id": {
         "type": "string",
-        "description": "Version 2 skill id.",
-        "fullSurfaceOnly": true
+        "description": "Version 2 skill id."
       },
       "expected_brain_id": {
         "type": "string",
-        "description": "Brain id to assert.",
-        "fullSurfaceOnly": true
+        "description": "Brain id to assert."
       },
       "revision": {
         "type": "string",
@@ -3404,6 +3413,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "required": true,
         "description": "Path in that revision manifest."
+      },
+      "expected_sha256": {
+        "type": "string",
+        "description": "Hex sha256 from the manifest to assert."
       }
     },
     "area": "skills",

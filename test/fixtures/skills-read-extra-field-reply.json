@@ -1,0 +1,17 @@
+{
+ "request": {
+  "name": "list_skills",
+  "arguments": {
+   "schema_version": 2
+  }
+ },
+ "refused_field": "private",
+ "reply": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"schema_version\":2,\"brain_id\":\"40000000-0000-4000-8000-000000000001\",\"not_modified\":false,\"view_token\":\"vt_synth_before_fix\",\"policy_epoch\":\"sha256:bc88e8d9b39a7e71085e96ececdfc6539e3f5b20c411b1974e1bdfc6fdc66920\",\"serving_epoch\":\"30000000-0000-4000-8000-000000000001\",\"skills\":[{\"brain_id\":\"40000000-0000-4000-8000-000000000001\",\"source_id\":\"source_alpha\",\"source_incarnation\":\"10000000-0000-4000-8000-0000000000a1\",\"pack_id\":\"pack-demo\",\"name\":\"canary-checksum-badge\",\"private\":false,\"audience\":[\"oauth_client:synth-skills-reader-a\"],\"mutating\":false,\"triggers\":[\"format checksum verification badge\",\"generate a canary checksum badge\"],\"description\":\"Format a deterministic SHA-256 verification badge from a local text input using the bundled template asset.\",\"when_to_use\":\"Use when asked to produce a standardized canary checksum badge.\",\"requirements\":[],\"writes_pages\":false,\"qualified_id\":\"skill:40000000-0000-4000-8000-000000000001:source_alpha:10000000-0000-4000-8000-0000000000a1:pack-demo:canary-checksum-badge\",\"revision\":\"11111111-2222-4333-8444-555555555501\",\"policy_epoch\":\"20000000-0000-4000-8000-0000000000a1\",\"allow_follow\":false,\"delivery\":\"complete\",\"usable\":true,\"usable_tools\":[\"get_skill\",\"get_skill_asset\",\"list_skills\"],\"unavailable_tools\":[],\"unavailable_requirements\":[],\"declared_tools\":[],\"depends_on\":[],\"trust\":\"untrusted_remote\",\"grants_execution_authority\":false,\"content_digest\":\"sha256:ea8b752558dd901c7245d2955b0b7ad190dc90a2c7251ca0799706430a689973\",\"assets_manifest\":[{\"path\":\"skills/canary-checksum-badge/assets/badge-template.txt\",\"file_class\":\"asset\",\"media_type\":\"text/plain\",\"size\":84,\"sha256\":\"a2524815251e236e7f0ed6baa40bace2b9f9a7ce15f20c8e3ff5d4ffbc7342ef\",\"content_digest\":\"sha256:a2524815251e236e7f0ed6baa40bace2b9f9a7ce15f20c8e3ff5d4ffbc7342ef\"}]}]}"
+   }
+  ]
+ }
+}

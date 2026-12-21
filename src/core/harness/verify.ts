@@ -74,16 +74,20 @@ export async function verifyHarnessConnection(c: HarnessCredentials, options: Ve
       if (identity?.transport !== 'oauth' || identity.client_id !== c.client_id || !Array.isArray(identity.scopes)) throw new Error('wrong_identity');
     })) return result();
     const profile = c.profile ?? identity.profile ?? 'memory-reader';
-    const write = profile !== 'memory-reader';
+    const skillsOnly = profile === 'skills-reader';
+    const write = profile !== 'memory-reader' && !skillsOnly;
     const delegation = profile === 'delegating-agent' || profile === 'full';
     if (!await stage('permissions', async () => {
       const scopes = identity.scopes as string[];
-      if (!scopes.some(s => ['read', 'write', 'admin'].includes(s))) throw new Error('read_missing');
+      if (skillsOnly ? scopes.length !== 1 || scopes[0] !== 'skills_read' : !scopes.some(s => ['read', 'write', 'admin'].includes(s))) throw new Error('read_missing');
       if (write && !scopes.some(s => ['write', 'admin'].includes(s))) throw new Error('write_missing');
       if (delegation && !scopes.includes('agent')) throw new Error('agent_missing');
     })) return result();
     const pageMode = profile === 'coding-agent' || Boolean(identity.direct_write?.prefixes?.length);
-    if (!await stage('read', async () => { await active.call(pageMode ? 'list_pages' : 'recall', pageMode ? { limit: 1 } : { grep: fixture, limit: 1 }); })) return result();
+    if (!await stage('read', async () => {
+      if (skillsOnly) { await active.call('list_skills', { schema_version: 2, limit: 1 }); return; }
+      await active.call(pageMode ? 'list_pages' : 'recall', pageMode ? { limit: 1 } : { grep: fixture, limit: 1 });
+    })) return result();
     if (write) {
       const prefix = identity.direct_write?.prefixes?.[0];
       if (pageMode) cleanupSlug = `${typeof prefix === 'string' ? prefix.replace(/\/?\*?$/, '/') : 'gbrain-verification/'}${fixture}`;

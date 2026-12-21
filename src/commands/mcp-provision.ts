@@ -80,7 +80,9 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
       delegatedNamespace: patch.delegatedNamespace,
     }) : {};
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
-    const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
+    const skillsReader = (resolved.profile ?? existing?.profile) === 'skills-reader';
+    if (skillsReader && input.sharedSkills === 'follow') throw new GrantError('invalid_grant', 'skills-reader reads published skills without enrolling; omit --shared-skills');
+    const follow = skillsReader ? undefined : input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
       : !existing || regrant && existing.scopes.includes('skills_member_self') ? 'follow' : undefined);
     if (follow === 'follow') {
       const scopes = resolved.scopes ?? existing?.scopes ?? [];

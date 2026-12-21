@@ -336,8 +336,8 @@ gbrain mcp verify --client CLIENT_ID --harness grok-bot \
   --credentials-file /private/bot-example.json --json
 ```
 
-Profiles (`memory-reader`, `memory-writer`, `coding-agent`, `operator`,
-`delegating-agent`, `full`), private handoff, repair and the honest
+Profiles (`skills-reader`, `memory-reader`, `memory-writer`, `coding-agent`,
+`operator`, `delegating-agent`, `full`), private handoff, repair and the honest
 verification bar are in [hosted harness access](hosted-harness-access.md).
 Per-client notes:
 

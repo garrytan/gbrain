@@ -1,10 +1,10 @@
-import { assertAllowedScopes, hasScope, parseScopeString } from '../scope.ts';
+import { assertAllowedScopes, hasScope, parseScopeString, SKILLS_READ_OPERATIONS } from '../scope.ts';
 import { coerceLegacyPermissions, normalizeTokenScopes, parseLegacyOperationGrant, parseLegacyTokenScope, parseTakesHoldersAllowList } from '../legacy-token-scope.ts';
 import { NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import { isMcpSurface } from '../mcp-surface-names.ts';
 import { pgArray } from './encoding.ts';
 
-export const GRANT_PROFILES = ['memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full'] as const;
+export const GRANT_PROFILES = ['skills-reader', 'memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full'] as const;
 export type GrantProfileId = typeof GRANT_PROFILES[number];
 export type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 /**
@@ -187,6 +187,8 @@ export function validateClientGrant(grant: ClientGrant, ctx: GrantValidationCont
   if (grant.tokenTtlSeconds !== null && (!Number.isSafeInteger(grant.tokenTtlSeconds) || grant.tokenTtlSeconds < TOKEN_TTL_MIN_SECONDS || grant.tokenTtlSeconds > TOKEN_TTL_MAX_SECONDS)) reasons.push('token_ttl_invalid');
   if (grant.surface !== null && !isMcpSurface(grant.surface)) reasons.push('surface_invalid');
   if (grant.profile !== null && !(GRANT_PROFILES as readonly string[]).includes(grant.profile)) reasons.push('profile_invalid');
+  if (grant.profile === 'skills-reader' && (grant.scopes.length !== 1 || grant.scopes[0] !== 'skills_read' || grant.boundSlugPrefixes !== null || grant.readShared === true
+    || !!grant.boundTools?.length || grant.allowedOperations?.some(name => !SKILLS_READ_OPERATIONS.includes(name)))) reasons.push('skills_reader_widened');
   if (grant.privatePages !== undefined && !PRIVATE_PAGES_GRANTS.includes(grant.privatePages)) reasons.push('private_pages_invalid');
   if (grant.privateFacts !== undefined && !PRIVATE_PAGES_GRANTS.includes(grant.privateFacts)) reasons.push('private_facts_invalid');
   if (!Number.isSafeInteger(grant.boundMaxConcurrent) || grant.boundMaxConcurrent < 1) reasons.push('concurrency_invalid');

@@ -137,6 +137,7 @@ node scripts/shared-skills-package/proof.mjs --install
 | Permission | What it permits | What it does not permit |
 | --- | --- | --- |
 | `read` plus discovery operation access | Read published content in permitted sources | Enrollment or editing |
+| `skills_read` (profile `skills-reader`) | `list_skills`, `get_skill` and `get_skill_asset` with `schema_version: 2` and an exact revision, in granted sources | Any memory, connector, write or admin operation, enrollment, or running what a skill describes |
 | `skills_member_self` plus `read` and membership operation access | Join, sync, acknowledge delivery, and leave this principal's membership | Memory writes, editing, or another principal's membership |
 | `skill_editor` plus `write` and explicit `put_skill`/`delete_skill` operation access | Publish permitted skill revisions within source and slug fences | Widening the disclosure or follow policy |
 | `skill_publisher` plus `admin` and explicit policy operation access | Inspect policy with `get_skill_policy`; approve classes, audiences, requirements, and following with `set_skill_policy` | Automatic execution or implicit editor authority |

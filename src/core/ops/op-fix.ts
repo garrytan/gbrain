@@ -9,6 +9,7 @@
  */
 import type { Action, Effect, McpCall, Transport } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
+import { SKILLS_READ_OPERATIONS, skillsReadOnly } from '../scope.ts';
 import { opError, type AuthInfo, type OperationContext, type OperationError, type ParamDef } from './contract.ts';
 
 type TransportCtx = Pick<OperationContext, 'remote' | 'transport'>;
@@ -145,6 +146,18 @@ export function invalidParam(
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The refusal for a `skills_read` connection calling anything but the three skill reads, unknown names included.
+ * It names no operation, source or wider grant: the connection was made to read skills and nothing else.
+ */
+export function skillsReadRefusal(op: string, auth: Pick<AuthInfo, 'scopes' | 'allowedOperations'> | undefined): OperationError | null {
+  if (!auth || !skillsReadOnly(auth.scopes)) return null;
+  if (SKILLS_READ_OPERATIONS.includes(op) && (auth.allowedOperations == null || auth.allowedOperations.includes(op))) return null;
+  return opError('scope_insufficient', 'This connection reads published skills only.',
+    'Do not retry. Only list_skills, get_skill and get_skill_asset (schema_version 2) are open to a skills_read connection.',
+    { legacy_error: 'permission_denied', reason: 'skills_read_only', retryable: false });
+}
 
 /**
  * B5: the one scope-denial error. Code `insufficient_scope` (the caller's

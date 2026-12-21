@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **804 flags**, **4 `--json` fields**, **597 config keys**, and **1030 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **808 flags**, **4 `--json` fields**, **597 config keys**, and **1035 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -310,8 +310,8 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain set-skill-policy` | `--expected-policy-epoch`, `--policy`, `--source-id` | Explicitly approve a versioned shared-skill disclosure and follow policy. |
 | `gbrain setup` | `--skill-loading` | Subcommands: claude-code, codex, verify. |
 | `gbrain since` | `--date`, `--kind`, `--limit` | Life Chronicle: events + timeline entries on or after a date, optionally filtered by event kind. |
-| `gbrain skill` | `--expected-brain-id`, `--name`, `--pack-id`, `--qualified-id`, `--revision`, `--schema-version`, `--source-id`, `--source-incarnation` | Fetch a skill's prose and follow it: when it says search or store, call the same-named MCP tool here. |
-| `gbrain skill-asset` | `--expected-brain-id`, `--name`, `--pack-id`, `--path`, `--qualified-id`, `--revision`, `--source-id`, `--source-incarnation` | Read an approved file from an exact skill revision (data, never executed). |
+| `gbrain skill` | `--expected-brain-id`, `--expected-content-digest`, `--name`, `--pack-id`, `--qualified-id`, `--revision`, `--schema-version`, `--source-id`, `--source-incarnation` | Fetch a skill's prose and follow it: when it says search or store, call the same-named MCP tool here. |
+| `gbrain skill-asset` | `--expected-brain-id`, `--expected-sha256`, `--name`, `--pack-id`, `--path`, `--qualified-id`, `--revision`, `--schema-version`, `--source-id`, `--source-incarnation` | Read an approved file from an exact skill revision (data, never executed). |
 | `gbrain skill-policy` | `--source-id` | Read the owner publication policy and CAS epoch, including when sharing is disabled. |
 | `gbrain skill-resolver` | — | Run `gbrain skill-resolver --help`. |
 | `gbrain skill-retention` | `--source-id` | Inspect retained shared-skill revision counts, protected leases and source storage capacity. |
@@ -321,7 +321,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain skillpack doctor` | — | Run `gbrain skillpack doctor --help`. |
 | `gbrain skillpack health` | — | Run `gbrain skillpack health --help`. |
 | `gbrain skillpack-check` | — | Run `gbrain skillpack-check --help`. |
-| `gbrain skills` | `--cursor`, `--limit`, `--query`, `--schema-version`, `--section`, `--source-id` | Skills: prose instruction sets (NOT executable code) for tasks with this server's tools, with triggers, usable_tools and unavailable_tools. |
+| `gbrain skills` | `--cursor`, `--if-view-token`, `--limit`, `--query`, `--schema-version`, `--section`, `--source-id` | Skills: prose instruction sets (NOT executable code) for tasks with this server's tools, with triggers, usable_tools and unavailable_tools. |
 | `gbrain skills activate` | `--agent`, `--harness`, `--json`, `--no-publish`, `--skills-dir`, `--source` | Run `gbrain skills activate --help`. |
 | `gbrain skills candidates` | `--agent`, `--dismiss`, `--harness`, `--json`, `--skills-dir` | Run `gbrain skills candidates --help`. |
 | `gbrain skills check` | `--example`, `--harness`, `--json`, `--target` | Run `gbrain skills check --help`. |
@@ -521,12 +521,12 @@ All 597 contracted configuration keys grouped by namespace (read/write via `gbra
 
 ## Exit codes
 
-Summary of all 1030 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of all 1035 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 944 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +939 more |
+| 1 | 949 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +944 more |
 | 2 | 39 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +34 more |
 | 3 | 22 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +17 more |
 | 4 | 1 | `push_unconfirmed` |

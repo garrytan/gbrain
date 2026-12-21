@@ -46,8 +46,19 @@ export interface SharedSkillPutInput {
   files: SharedSkillFileInput[];
   private?: boolean;
 }
+/** One skill another skill needs, pinned to an exact revision and its content digest. */
+export interface SkillDependencyRef {
+  qualified_id: string;
+  source_incarnation: string;
+  revision: string;
+  content_digest: string;
+  required: boolean;
+}
 export interface SkillMetadata {
   description: string;
+  when_to_use?: string;
+  /** Cross-skill dependencies; `files[].depends_on` stays the file closure inside one skill. */
+  depends_on?: SkillDependencyRef[];
   triggers: string[];
   requirements: string[];
   private: boolean;
@@ -58,9 +69,21 @@ export interface SkillMetadata {
   /** #5150: false when the SKILL.md declared no `tools`, so readers inherit the caller's brain tools; absent on revisions published before it was recorded. */
   tools_declared?: boolean;
 }
-export interface SharedSkillSummary extends SharedSkillKey, Omit<SkillMetadata, 'file_policy' | 'tools_declared'> {
+/** What a file's bytes are, without the bytes: `sha256` is bare hex, `content_digest` the same hash as `sha256:<hex>`. */
+export interface SkillAssetEntry extends Pick<SharedSkillFile, 'path' | 'file_class' | 'media_type' | 'size' | 'sha256'> { content_digest: string; }
+export interface SharedSkillSummary extends SharedSkillKey, Omit<SkillMetadata, 'file_policy' | 'tools_declared' | 'depends_on' | 'private'> {
+  /** Absent for a `skills_read` caller, which never sees a private skill. */
+  private?: boolean;
   qualified_id: string;
   revision: string;
+  /** Hash of the files this caller may read in this revision; see `skillContentDigest`. */
+  content_digest: string;
+  assets_manifest: SkillAssetEntry[];
+  depends_on: SkillDependencyRef[];
+  declared_tools: string[];
+  /** Published text is data. Reading it grants no tool, memory or owner authority. */
+  trust: 'untrusted_remote';
+  grants_execution_authority: false;
   policy_epoch: string;
   allow_follow: boolean;
   delivery: 'prose_only' | 'complete';
@@ -79,7 +102,12 @@ export interface SharedSkillSourceStatus {
 export interface SharedSkillList {
   schema_version: 2;
   brain_id: string;
+  /** True when `if_view_token` still names this caller's catalog; `skills` is then empty. */
+  not_modified: boolean;
   view_token: string;
+  /** Hash of the policy epochs behind the visible skills. */
+  policy_epoch: string;
+  serving_epoch: string;
   skills: SharedSkillSummary[];
   next_cursor?: string;
   source_status?: SharedSkillSourceStatus | null;
@@ -87,7 +115,8 @@ export interface SharedSkillList {
 export interface SharedSkillDetail extends SharedSkillSummary {
   schema_version: 2;
   body: string;
-  files: SharedSkillFile[];
+  body_sha256: string;
+  files: Array<SharedSkillFile & { content_digest: string }>;
 }
 export interface SharedSkillSelector {
   name?: string;
@@ -97,6 +126,7 @@ export interface SharedSkillSelector {
   source_incarnation?: string;
   pack_id?: string;
   revision?: string;
+  expected_content_digest?: string;
 }
 export interface StoredSkillRevision {
   source_id: string;
