@@ -154,7 +154,7 @@ even if a custom base URL still serves its old model.
    `CREATE INDEX CONCURRENTLY` (writes continue), PGLite a plain build. Loading
    vectors before building the graph is several times faster than inserting
    each vector into a live HNSW index. A `vector` column above 2,000 dimensions
-   (`halfvec` above 4,000) gets no HNSW index (pgvector's cap; exact scans stay correct). The marker
+   (`halfvec` above 4,000) gets no direct `fp32` HNSW index (pgvector's cap; exact scans stay correct), while on Postgres any existing `idx_chunks_embedding_halfvec` expression index is preserved and rebuilt as a typed `chunks_embedding_halfvec` deferred recipe up to 4,000 dimensions (compact-only brains preserve compact-only mode without recreating `idx_chunks_embedding`). The marker
    clears only after every recorded index exists and is valid.
 
 ## Recovery

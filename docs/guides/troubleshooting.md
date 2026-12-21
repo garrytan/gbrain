@@ -523,9 +523,10 @@ agent runs `gbrain doctor` and reads the `vector_plan` check.
 `gbrain doctor` reports `vector_plan` (Postgres only):
 
 - `ok`: the statement vector search sends uses the HNSW index.
-- skipped: PGLite, a column wider than pgvector's HNSW cap (exact scan by
-  design), or fewer than 10,000 embedded chunks (a sequential scan is right
-  for a small brain).
+- skipped: PGLite, a column wider than pgvector's HNSW cap (above 4,000 dims
+  on `content_chunks.embedding` with halfvec enabled, or above 2,000 dims for
+  fp32-only; exact scan by design), or fewer than 10,000 embedded chunks (a
+  sequential scan is right for a small brain).
 - warn, index unused: the message names the plan the planner chose and whether
   the HNSW index exists and is valid. Fix in this order: upgrade gbrain on the
   brain host (`gbrain upgrade`) and rerun `gbrain doctor`; if the index is
@@ -534,6 +535,12 @@ agent runs `gbrain doctor` and reads the `vector_plan` check.
 - warn, stale text above 5%: run `gbrain embed --stale` so chunks edited after
   embedding get fresh vectors.
 - warn, legacy guard: see below.
+- warn, halfvec upgrade deferred or fallback (`halfvec_deferred_disk`,
+  `halfvec_deferred_dsm`, `halfvec_retry_exhausted`, `halfvec_fallback`):
+  search stays on canonical fp32; follow the printed `gbrain maintain --safe`
+  or `gbrain embeddings halfvec build` command, or opt out with
+  `gbrain config set search.vector_halfvec_index false`
+  ([halfvec expression index](../ENGINES.md#vector-halfvec-index)).
 
 **Legacy guard (temporary rollback).** Vector search checks content freshness
 outside the HNSW candidate scan. `search.vector_legacy_guard` restores the older
