@@ -34,9 +34,13 @@ afterAll(async () => {
 });
 
 test('renamed plain-slug file warns until stamped, while matching .mdx and code pages are not scanned as candidates (#12901)', async () => {
-  const run = async () => (await slugPathMismatchEntry.run({
-    engine, sourceId: 'orchard', sourceIds: ['orchard'], remote: false,
-  } as DoctorContext))[0] as Check & { details: { count: number; inspected: number; files: Record<string, number> } };
+  const run = async () => {
+    const res = await slugPathMismatchEntry.run({
+      engine, sourceId: 'orchard', sourceIds: ['orchard'], remote: false,
+    } as unknown as DoctorContext);
+    if (!Array.isArray(res)) throw new Error('expected Check[]');
+    return res[0] as Check & { details: { count: number; inspected: number; files: Record<string, number> } };
+  };
 
   writeFileSync(join(root, 'cherry.md'), '---\ntitle: Plum\n---\nSpring\n');
   const unstamped = await run();
