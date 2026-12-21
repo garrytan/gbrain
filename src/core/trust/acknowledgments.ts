@@ -343,7 +343,7 @@ export async function applyAcknowledgeTarget(
          FROM write_gate_receipts
         WHERE target_table = $1 AND target_id = $2 AND verdict = 'flag'
           AND reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
-        ORDER BY id
+        ORDER BY write_gate_receipts.id
         FOR UPDATE`,
       [target.table, String(target.targetId)],
     );
