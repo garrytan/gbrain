@@ -7,11 +7,13 @@ import { pageIdentityError } from './page-identity.ts';
 import { preparePageMutation } from './page-prepare.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
-import { LINKS_FENCE_ORIGIN_FIELD, LinksFenceRewriteRefusal, MANAGED_LINK_SOURCES, linksFenceSection, readPageLinksFence, removeLinksFenceRows,
+import { LINKS_FENCE_ORIGIN_FIELD, LinksFenceInvalidRowError, LinksFencePeriodConflictError, LinksFenceRewriteRefusal, MANAGED_LINK_SOURCES, linksFenceSection, readPageLinksFence, removeLinksFenceRows,
   renderLinksFence, replaceOrInsertLinksFence, upsertLinksFenceRow, type LinksFenceRow } from '../links-fence.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { removeManualTransitions } from '../link-temporal-apply.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
+import { relationSemantics } from '../link-validity.ts';
+import { primeRelationSemantics } from '../link-semantics-pack.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { authorizePageVisibility, pageNotVisibleError } from './page-visibility.ts';
 
@@ -60,17 +62,50 @@ function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string
  * `link_dates_unattributed` instead of guessing. Statements of a source with no kept row belonged to a removed row and
  * are not rendered.
  */
+function reconstructAttributedRows(edge: FencedEdge, own: Statement[]): LinksFenceRow[] {
+  const base = { to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' };
+  const starts = [...new Set(own.filter(s => s.kind === 'start').map(s => s.on))].sort();
+  const ends = [...new Set(own.filter(s => s.kind === 'end').map(s => s.on))].sort();
+  if (starts.length <= 1 && ends.length <= 1 && (!starts[0] || !ends[0] || starts[0] <= ends[0])) {
+    return [{ ...base, ...(starts[0] ? { validFrom: starts[0] } : {}), ...(ends[0] ? { validUntil: ends[0] } : {}) }];
+  }
+  if (relationSemantics(edge.type) === 'event' && ends.length === 0) {
+    return starts.map(validFrom => ({ ...base, validFrom }));
+  }
+  const events = [
+    ...starts.map(on => ({ kind: 'start' as const, on })),
+    ...ends.map(on => ({ kind: 'end' as const, on })),
+  ].sort((a, b) => a.on < b.on ? -1 : a.on > b.on ? 1 : a.kind === b.kind ? 0 : a.kind === 'end' ? -1 : 1);
+  const periods: Array<{ validFrom?: string; validUntil?: string }> = [];
+  let open: { validFrom?: string; validUntil?: string } | null = null;
+  for (const e of events) {
+    if (e.kind === 'start') {
+      if (!open) { open = { validFrom: e.on }; periods.push(open); }
+    } else if (open) {
+      open.validUntil = e.on;
+      open = null;
+    } else if (periods.length === 0) {
+      periods.push({ validUntil: e.on });
+    }
+  }
+  return periods.length ? periods.map(period => ({ ...base, ...period })) : [base];
+}
+
 async function keptLinksFenceRows(engine: BrainEngine, pageId: number): Promise<LinksFenceRow[]> {
   const { edges, statements } = await storedFenceState(engine, pageId);
-  return edges.map(edge => {
+  return edges.flatMap(edge => {
     const siblings = edges.filter(other => relationship(other) === relationship(edge)).length;
     const related = statements.filter(statement => relationship(statement) === relationship(edge));
     if (siblings > 1 && related.some(statement => statement.source === null)) throw linkDatesUnattributed(edge, siblings, 'add_link', 'several_rows');
     const own = related.filter(statement => statement.source === edge.source || statement.source === null);
-    const starts = own.filter(statement => statement.kind === 'start'), ends = own.filter(statement => statement.kind === 'end');
-    if (starts.length > 1 || ends.length > 1 || (starts[0] && ends[0] && ends[0].on < starts[0].on)) throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit');
-    return { to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '',
-      ...(starts[0] ? { validFrom: starts[0].on } : {}), ...(ends[0] ? { validUntil: ends[0].on } : {}) };
+    if (!own.length) return [{ to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' }];
+    if (own.some(statement => statement.source === null)) {
+      const starts = own.filter(statement => statement.kind === 'start'), ends = own.filter(statement => statement.kind === 'end');
+      if (starts.length > 1 || ends.length > 1 || (starts[0] && ends[0] && ends[0].on < starts[0].on)) throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit');
+      return [{ to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '',
+        ...(starts[0] ? { validFrom: starts[0].on } : {}), ...(ends[0] ? { validUntil: ends[0].on } : {}) }];
+    }
+    return reconstructAttributedRows(edge, own);
   });
 }
 
@@ -126,6 +161,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   }
   const linkType = optional(p.link_type), linkSource = optional(p.link_source);
   const validFrom = optional(p.valid_from), validUntil = optional(p.valid_until);
+  await primeRelationSemantics(engine);
   const pageId = Number(stored.page.id);
   const absent = readPageLinksFence(snapshot.page).state === 'absent';
   if (row.operation === 'add_link' && absent && row.authority.remote) {
@@ -142,13 +178,26 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   let body: string;
   try {
     body = row.operation === 'add_link'
-      ? upsertLinksFenceRow(current, { to, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
-        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }).body
+      ? upsertLinksFenceRow(
+        current,
+        { to, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
+          ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) },
+        { semantics: relationSemantics(linkType ?? '') },
+      ).body
       : removeLinksFenceRows(snapshot.page[section] ?? '', { to, type: linkType, source: linkSource }).body;
   } catch (error) {
+    if (error instanceof LinksFencePeriodConflictError) {
+      const fix = `Update the page's ## Links rows for ${to} with edit_page, or call remove_link before submitting add_link again.`;
+      throw opError('invalid_params', `${error.message} Nothing was changed. ${fix}`,
+        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. ${fix}`, { detail: 'period_overlap_conflict' });
+    }
+    if (error instanceof LinksFenceInvalidRowError) {
+      throw opError('invalid_params', error.message,
+        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. Pass valid calendar dates (YYYY-MM-DD, with valid_until >= valid_from) and try ${row.operation} again.`);
+    }
     if (!(error instanceof LinksFenceRewriteRefusal)) throw error;
     throw opError('invalid_params', error.message,
-      `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. Fix the page's ## Links table with edit_page (one row per to, type and source; dates YYYY-MM-DD), then submit ${row.operation} again.`);
+      `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. Fix the page's ## Links table with edit_page (valid rows and YYYY-MM-DD dates), then submit ${row.operation} again.`);
   }
   const page = { ...snapshot.page, [section]: body };
   const fence = await linksFenceProjectionRows(engine, row.source_id, page);

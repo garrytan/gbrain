@@ -9,19 +9,22 @@
  *   | companies/acme-example | works_at | manual | 2025-03-01 |  | met at a conference |
  *   <!--- gbrain:links:end -->
  *
- * Each row is one edge from the page that holds the fence, keyed by
- * (to, type, source); `source` defaults to `manual`. The `links` rows are
- * projected from it (links-fence-projection.ts): link_source = the row's
+ * Each row is one edge (or one dated period / event occurrence of an edge)
+ * from the page that holds the fence, keyed by (to, type, source, valid_from,
+ * valid_until); `source` defaults to `manual`. The `links` rows are projected
+ * from it (links-fence-projection.ts), one `links` row per (to, type, source)
+ * plus one `link_transitions` statement per dated cell: link_source = the row's
  * source, origin_page_id = this page, origin_field = `links_fence`. A body
  * with no fence projects nothing and removes nothing.
  *
  * Pure module (no engine imports), like facts-fence.ts: the row helpers come
  * from fence-shared.ts and the marker scan from fence-scan.ts. The renderer
- * is deterministic (rows sorted by key), so a parse/render round trip of a
- * clean fence is byte-stable.
+ * is deterministic (rows sorted by key and period), so a parse/render round
+ * trip of a clean fence is byte-stable.
  */
 import { escapeFenceCell, isSeparatorRow, parseRowCells } from './fence-shared.ts';
 import { locateOutsideCode, unclosedCodeFenceStart } from './fence-scan.ts';
+import { relationSemantics, type RelationSemantics } from './link-validity.ts';
 
 export const LINKS_FENCE_BEGIN = '<!--- gbrain:links:begin -->';
 export const LINKS_FENCE_END = '<!--- gbrain:links:end -->';
@@ -57,6 +60,8 @@ export interface LinksFenceParseResult {
 }
 
 export const linksFenceKey = (row: Pick<LinksFenceRow, 'to' | 'type' | 'source'>) => `${row.to}\u0000${row.type}\u0000${row.source}`;
+export const linksFenceRowKey = (row: Pick<LinksFenceRow, 'to' | 'type' | 'source' | 'validFrom' | 'validUntil'>) =>
+  `${row.to}\u0000${row.type}\u0000${row.source}\u0000${row.validFrom ?? ''}\u0000${row.validUntil ?? ''}`;
 
 /** YYYY-MM-DD naming a real calendar day. */
 export function isFenceDate(value: string): boolean {
@@ -133,24 +138,37 @@ export function parseLinksFence(body: string): LinksFenceParseResult {
       warnings.push(`LINKS_ROW_INVALID: ${problem}: "${line.trim()}"`);
       continue;
     }
-    if (seen.has(linksFenceKey(row))) {
-      warnings.push(`LINKS_ROW_DUPLICATE: a second row for ${row.to} ${row.type || '(untyped)'} ${row.source}: "${line.trim()}"`);
+    const rowKey = linksFenceRowKey(row);
+    if (seen.has(rowKey)) {
+      const dates = row.validFrom || row.validUntil ? ` (${row.validFrom ?? ''}..${row.validUntil ?? ''})` : '';
+      warnings.push(`LINKS_ROW_DUPLICATE: a second row for ${row.to} ${row.type || '(untyped)'} ${row.source}${dates}: "${line.trim()}"`);
       continue;
     }
-    seen.add(linksFenceKey(row));
+    seen.add(rowKey);
     rows.push(row);
   }
   if (!layout) return { state: 'malformed', rows: [], warnings: [...warnings, 'LINKS_TABLE_MALFORMED: no header row'] };
   return { state: 'parsed', rows, warnings };
 }
 
-const compareRows = (a: LinksFenceRow, b: LinksFenceRow) => a.to < b.to ? -1 : a.to > b.to ? 1
-  : a.type < b.type ? -1 : a.type > b.type ? 1 : a.source < b.source ? -1 : a.source > b.source ? 1 : 0;
+const comparePeriod = (a: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>, b: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>) => {
+  const af = a.validFrom ?? '', bf = b.validFrom ?? '';
+  if (af !== bf) return af < bf ? -1 : 1;
+  const au = a.validUntil ?? '\uffff', bu = b.validUntil ?? '\uffff';
+  return au < bu ? -1 : au > bu ? 1 : 0;
+};
 
-/** The fence block (markers included), rows sorted by (to, type, source). */
+/** Deterministic row order: (to, type, source, valid_from, valid_until with open end last). */
+export const compareLinksFenceRows = (a: LinksFenceRow, b: LinksFenceRow) =>
+  a.to < b.to ? -1 : a.to > b.to ? 1
+  : a.type < b.type ? -1 : a.type > b.type ? 1
+  : a.source < b.source ? -1 : a.source > b.source ? 1
+  : comparePeriod(a, b);
+
+/** The fence block (markers included), rows sorted by (to, type, source, valid_from, valid_until). */
 export function renderLinksFence(rows: readonly LinksFenceRow[]): string {
   const lines = [LINKS_FENCE_BEGIN, `| ${COLUMNS.join(' | ')} |`, `|${COLUMNS.map(() => '---').join('|')}|`];
-  for (const row of [...rows].sort(compareRows)) {
+  for (const row of [...rows].sort(compareLinksFenceRows)) {
     lines.push(`| ${[row.to, row.type, row.source, row.validFrom ?? '', row.validUntil ?? '', row.context].map(encodeCell).join(' | ')} |`);
   }
   lines.push(LINKS_FENCE_END);
@@ -178,26 +196,142 @@ export class LinksFenceRewriteRefusal extends Error {
   }
 }
 
+/** The incoming row itself failed validation (the stored fence was not at fault). */
+export class LinksFenceInvalidRowError extends Error {
+  constructor(readonly problem: string) {
+    super(`Invalid links row (${problem}), so nothing was written.`);
+    this.name = 'LinksFenceInvalidRowError';
+  }
+}
+
+/** Incoming dates overlap several stored periods in an ambiguous way that cannot be merged without losing boundaries. */
+export class LinksFencePeriodConflictError extends Error {
+  constructor(readonly incoming: LinksFenceRow, readonly conflicting: readonly LinksFenceRow[]) {
+    const fmt = (r: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>) =>
+      `${r.validFrom ?? 'open start'}..${r.validUntil ?? 'open end'}`;
+    super(
+      `The dates (${fmt(incoming)}) for ${incoming.to} (${incoming.type || 'untyped'}, link_source ${incoming.source}) `
+      + `overlap ${conflicting.length} stored periods (${conflicting.map(fmt).join(', ')}) and cannot be merged without losing period boundaries.`,
+    );
+    this.name = 'LinksFencePeriodConflictError';
+  }
+}
+
+export interface UpsertLinksFenceOptions {
+  semantics?: RelationSemantics;
+}
+
 function rewritableRows(body: string): LinksFenceRow[] {
   const parsed = parseLinksFence(body);
   if (parsed.warnings.length) throw new LinksFenceRewriteRefusal(parsed.warnings);
   return parsed.rows;
 }
 
-/**
- * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
- * An identical row leaves the body unchanged (`changed` false).
- */
-export function upsertLinksFenceRow(body: string, row: LinksFenceRow): { body: string; changed: boolean; row: LinksFenceRow } {
-  const rows = rewritableRows(body);
-  const existing = rows.find(r => linksFenceKey(r) === linksFenceKey(row));
-  const next: LinksFenceRow = existing ? { ...existing, context: row.context || existing.context,
-    ...(row.validFrom ? { validFrom: row.validFrom } : {}), ...(row.validUntil ? { validUntil: row.validUntil } : {}) } : row;
+/** Whether two dated half-open periods [from, until) strictly overlap (touching [a, b) and [b, c) do not). */
+function periodsOverlap(a: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>, b: Pick<LinksFenceRow, 'validFrom' | 'validUntil'>): boolean {
+  const bStartsBeforeAEnds = a.validUntil === undefined || b.validFrom === undefined || b.validFrom < a.validUntil;
+  const aStartsBeforeBEnds = b.validUntil === undefined || a.validFrom === undefined || a.validFrom < b.validUntil;
+  return bStartsBeforeAEnds && aStartsBeforeBEnds;
+}
+
+function replaceFenceRow(body: string, rows: LinksFenceRow[], target: LinksFenceRow, next: LinksFenceRow) {
   const problem = linksFenceRowProblem(next);
-  if (problem) throw new LinksFenceRewriteRefusal([`LINKS_ROW_INVALID: ${problem}`]);
-  if (existing && renderLinksFence([existing]) === renderLinksFence([next])) return { body, changed: false, row: next };
-  const updated = existing ? rows.map(r => r === existing ? next : r) : [...rows, next];
+  if (problem) throw new LinksFenceInvalidRowError(problem);
+  if (renderLinksFence([target]) === renderLinksFence([next])) return { body, changed: false, row: next };
+  const updated = rows.map(r => r === target ? next : r);
   return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next };
+}
+
+function appendFenceRow(body: string, rows: LinksFenceRow[], next: LinksFenceRow) {
+  const problem = linksFenceRowProblem(next);
+  if (problem) throw new LinksFenceInvalidRowError(problem);
+  return { body: replaceOrInsertLinksFence(body, renderLinksFence([...rows, next])), changed: true, row: next };
+}
+
+function assertNoSiblingCollision(incoming: LinksFenceRow, dated: readonly LinksFenceRow[], target: LinksFenceRow, next: LinksFenceRow): void {
+  if (next.validFrom === target.validFrom && next.validUntil === target.validUntil) return;
+  const extra = dated.filter(r => r !== target && (linksFenceRowKey(r) === linksFenceRowKey(next) || periodsOverlap(r, next)));
+  if (extra.length) throw new LinksFencePeriodConflictError(incoming, [target, ...extra]);
+}
+
+/**
+ * Add or update a row for (to, type, source) while preserving multi-period history and earliest-start semantics
+ * matching `buildRelationshipState`:
+ * - Undated calls keep stored dates and update context on the latest sibling.
+ * - A single undated sibling upgrades in place when dates arrive.
+ * - Event relations keep one row per distinct dated occurrence so follow-on events never overwrite the earliest date.
+ * - State relations append disjoint periods (later closed stints, rejoins after closed stints, earlier ends), absorb
+ *   a later start inside an existing stint to keep its earliest start, move a start earlier when discovered, update
+ *   the matching stint's end date, and refuse ambiguous overlaps spanning multiple stored periods without corrupting rows.
+ */
+export function upsertLinksFenceRow(body: string, row: LinksFenceRow, opts: UpsertLinksFenceOptions = {}): { body: string; changed: boolean; row: LinksFenceRow } {
+  const rows = rewritableRows(body);
+  const incomingProblem = linksFenceRowProblem(row);
+  if (incomingProblem) throw new LinksFenceInvalidRowError(incomingProblem);
+
+  const siblings = rows.filter(r => linksFenceKey(r) === linksFenceKey(row)).sort(compareLinksFenceRows);
+  if (!siblings.length) return appendFenceRow(body, rows, row);
+
+  const dated = siblings.filter(r => r.validFrom !== undefined || r.validUntil !== undefined);
+  const undated = siblings.find(r => r.validFrom === undefined && r.validUntil === undefined);
+
+  if (!row.validFrom && !row.validUntil) {
+    const target = siblings[siblings.length - 1]!;
+    return replaceFenceRow(body, rows, target, { ...target, context: row.context || target.context });
+  }
+
+  if (!dated.length && undated) {
+    return replaceFenceRow(body, rows, undated, {
+      ...undated,
+      context: row.context || undated.context,
+      ...(row.validFrom ? { validFrom: row.validFrom } : {}),
+      ...(row.validUntil ? { validUntil: row.validUntil } : {}),
+    });
+  }
+
+  const semantics = opts.semantics ?? relationSemantics(row.type);
+
+  if (semantics === 'event') {
+    const exact = dated.find(r => r.validFrom === row.validFrom && r.validUntil === row.validUntil);
+    if (exact) return replaceFenceRow(body, rows, exact, { ...exact, context: row.context || exact.context });
+    return appendFenceRow(body, rows, row);
+  }
+
+  // State relation (or dated custom type): [validFrom, validUntil) period merge.
+  if (row.validFrom && row.validUntil) {
+    const exact = dated.find(r => r.validFrom === row.validFrom && r.validUntil === row.validUntil);
+    if (exact) return replaceFenceRow(body, rows, exact, { ...exact, context: row.context || exact.context });
+    const overlapping = dated.filter(r => periodsOverlap(r, row));
+    if (overlapping.length === 0) return appendFenceRow(body, rows, row);
+    if (overlapping.length > 1) throw new LinksFencePeriodConflictError(row, overlapping);
+    const target = overlapping[0]!;
+    const nextFrom = target.validFrom && target.validFrom < row.validFrom ? target.validFrom : row.validFrom;
+    const next: LinksFenceRow = { ...target, context: row.context || target.context, validFrom: nextFrom, validUntil: row.validUntil };
+    assertNoSiblingCollision(row, dated, target, next);
+    return replaceFenceRow(body, rows, target, next);
+  }
+
+  if (row.validFrom) {
+    const inFrom = row.validFrom;
+    const target = dated.find(r => r.validUntil === undefined || inFrom < r.validUntil);
+    if (!target) return appendFenceRow(body, rows, row);
+    const nextFrom = target.validFrom !== undefined && target.validFrom <= inFrom ? target.validFrom : inFrom;
+    const next: LinksFenceRow = { ...target, context: row.context || target.context, validFrom: nextFrom };
+    assertNoSiblingCollision(row, dated, target, next);
+    return replaceFenceRow(body, rows, target, next);
+  }
+
+  const inUntil = row.validUntil!;
+  let target: LinksFenceRow | undefined;
+  for (const r of dated) {
+    if (r.validFrom === undefined || (r.validUntil === undefined ? r.validFrom <= inUntil : r.validFrom < inUntil)) {
+      target = r;
+    }
+  }
+  if (!target) return appendFenceRow(body, rows, row);
+  const next: LinksFenceRow = { ...target, context: row.context || target.context, validUntil: inUntil };
+  assertNoSiblingCollision(row, dated, target, next);
+  return replaceFenceRow(body, rows, target, next);
 }
 
 /** Remove the rows to `to` (optionally only one type and/or source). The fence stays, empty, when no row is left. */

@@ -1,0 +1,714 @@
+/**
+ * Issue #13059: Managed manual-link mutations must preserve multi-period temporal history
+ * and earliest-start semantics matching buildRelationshipState and unmanaged brains.
+ *
+ * Covers:
+ * 1. Multi-period closed stints (stint 1 closed, later stint 2 added; also reverse arrival order)
+ *    with exact managed == unmanaged parity across link_transitions, link_relationships,
+ *    get_links/get_backlinks, canonical Markdown files, and fresh re-import.
+ * 2. Rejoin with valid_from only after a prior closed stint (plus closing the rejoin and
+ *    earlier valid_until before an existing stint) without bogus "does not parse cleanly" refusals.
+ * 3. Repeated add_link with a later valid_from only (follow-on invested_in event and later
+ *    sighting/promotion on an open works_at stint), preserving earliest valid_from and
+ *    matching unmanaged brains (plus earlier valid_from moving start back).
+ * 4. Controls (in-place valid_until adjustment), genuine multi-period overlap refusal without
+ *    corrupting stored rows or blaming a valid fence, dropped-fence reconstruction
+ *    (keptLinksFenceRows), and orthogonal remove_link selectors.
+ * 5. Pack-declared temporal semantics (state + event) primed inside coordinator/worker
+ *    preparation (prepareManualLinkMutation and prepareCanonicalProjections) even when the
+ *    worker process has not run CLI/serve add_link validation.
+ * 6. memory_propose link approvals through the same prepareManualLinkMutation path.
+ *
+ * Runs on PGLite and, with DATABASE_URL (and test/postgres-unit-arms.txt), real PostgreSQL 16.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { linkMember } from '../src/core/access/actor.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { approveMemoryProposal } from '../src/core/persistence/memory-proposals.ts';
+import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
+import { admitPageMutation, awaitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { parseLinksFence, readPageLinksFence, type LinksFenceRow } from '../src/core/links-fence.ts';
+import { parseMultirange, relationSemantics, setPackRelationSemantics, type Stint } from '../src/core/link-validity.ts';
+import { __setPackLocatorForTests, _resetPackCacheForTests, _resetPackLocatorForTests } from '../src/core/schema-pack/index.ts';
+import { bundledPackPath } from '../src/core/schema-pack/bundled-assets.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+
+const ALICE = 'people/alice-example';
+const BOB = 'people/bob-example';
+const ACME = 'companies/acme-example';
+const BETA = 'companies/beta-example';
+const ATTEST_OPS = ['cancel_write_request', 'get_write_request', 'list_write_requests', 'memory_propose', 'memory_recall', 'memory_write'];
+
+const PERSON_MD = (title: string, body = 'Example person notes.') =>
+  `---\ntype: person\ntitle: ${title}\n---\n\n# ${title}\n\n${body}\n`;
+const COMPANY_MD = (title: string) =>
+  `---\ntype: company\ntitle: ${title}\n---\n\n# ${title}\n\nExample company notes.\n`;
+
+const gitSetup = ({ root }: { root: string }) => {
+  writeFileSync(join(root, '.gitignore'), '\n');
+  durableGitRepo(root, ['.gitignore']);
+};
+
+const op = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
+  operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, unknown>>;
+
+async function putManaged(ctx: OperationContext, slug: string, content: string) {
+  const prior = await ctx.engine.readPageSnapshot(slug, { sourceId: ctx.sourceId ?? 'default' });
+  await op(ctx, 'put_page', { slug, content, ...(prior ? { expected_revision: prior.revision } : {}) });
+}
+
+interface RelSnapshot {
+  transitions: string[];
+  stints: Stint[];
+  statusNow: string | null;
+  firstStart: string | null;
+  lastStart: string | null;
+  lastEnd: string | null;
+  semantics: string | null;
+}
+
+async function readRelState(engine: BrainEngine, from: string, to: string, linkType: string, sourceId = 'default'): Promise<RelSnapshot> {
+  const transitions = (await engine.executeRaw<{ t: string }>(
+    `SELECT lt.kind || ' ' || to_char(lt.occurred_on, 'YYYY-MM-DD') AS t
+       FROM link_transitions lt
+       JOIN pages f ON f.id = lt.from_page_id
+       JOIN pages t ON t.id = lt.to_page_id
+      WHERE f.source_id = $1 AND f.slug = $2 AND t.source_id = $1 AND t.slug = $3
+        AND lt.link_type = $4 AND lt.producer = 'manual'
+      ORDER BY lt.occurred_on, lt.kind`,
+    [sourceId, from, to, linkType],
+  )).map(r => r.t);
+  const [rel] = await engine.executeRaw<{
+    valid_ranges: string; status_now: string; semantics: string;
+    first_start: string | null; last_start: string | null; last_end: string | null;
+  }>(
+    `SELECT lr.valid_ranges::text AS valid_ranges, lr.status_now, lr.semantics,
+            to_char(lr.first_start, 'YYYY-MM-DD') AS first_start,
+            to_char(lr.last_start, 'YYYY-MM-DD') AS last_start,
+            to_char(lr.last_end, 'YYYY-MM-DD') AS last_end
+       FROM link_relationships lr
+       JOIN pages f ON f.id = lr.from_page_id
+       JOIN pages t ON t.id = lr.to_page_id
+      WHERE f.source_id = $1 AND f.slug = $2 AND t.source_id = $1 AND t.slug = $3
+        AND lr.link_type = $4 AND lr.scope = 'all'`,
+    [sourceId, from, to, linkType],
+  );
+  return {
+    transitions,
+    stints: rel ? parseMultirange(rel.valid_ranges) : [],
+    statusNow: rel?.status_now ?? null,
+    firstStart: rel?.first_start ?? null,
+    lastStart: rel?.last_start ?? null,
+    lastEnd: rel?.last_end ?? null,
+    semantics: rel?.semantics ?? null,
+  };
+}
+
+async function getLinksTargets(ctx: OperationContext, slug: string, extra: Record<string, unknown> = {}): Promise<string[]> {
+  const rows = await op(ctx, 'get_links', { slug, ...extra }) as unknown as Array<{ to_slug: string }>;
+  return rows.map(r => r.to_slug).sort();
+}
+
+async function getBacklinksSources(ctx: OperationContext, slug: string, extra: Record<string, unknown> = {}): Promise<string[]> {
+  const rows = await op(ctx, 'get_backlinks', { slug, ...extra }) as unknown as Array<{ from_slug: string }>;
+  return rows.map(r => r.from_slug).sort();
+}
+
+async function runUnmanaged(
+  open: () => Promise<{ engine: BrainEngine; close(): Promise<void> }>,
+  fn: (ctx: OperationContext, engine: BrainEngine) => Promise<void>,
+): Promise<void> {
+  const { engine, close } = await open();
+  try {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    const ctx: OperationContext = {
+      engine,
+      config: { engine: engine.kind, embedding_disabled: true } as never,
+      sourceId: 'default',
+      remote: false,
+      dryRun: false,
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    await importFromContent(engine, ALICE, PERSON_MD('Alice Example'), { sourceId: 'default' });
+    await importFromContent(engine, BOB, PERSON_MD('Bob Example'), { sourceId: 'default' });
+    await importFromContent(engine, ACME, COMPANY_MD('Acme Example'), { sourceId: 'default' });
+    await importFromContent(engine, BETA, COMPANY_MD('Beta Example'), { sourceId: 'default' });
+    await fn(ctx, engine);
+  } finally {
+    await disposePersistenceConsumer(engine).catch(() => undefined);
+    await close();
+  }
+}
+
+async function seedManaged(ctx: OperationContext) {
+  await putManaged(ctx, ALICE, PERSON_MD('Alice Example'));
+  await putManaged(ctx, BOB, PERSON_MD('Bob Example'));
+  await putManaged(ctx, ACME, COMPANY_MD('Acme Example'));
+  await putManaged(ctx, BETA, COMPANY_MD('Beta Example'));
+}
+
+async function remoteWriteCtx(ctx: OperationContext, engine: BrainEngine): Promise<OperationContext> {
+  const clientId = `agent-${randomUUID().slice(0, 8)}`;
+  await engine.executeRaw(
+    `INSERT INTO oauth_clients(client_id, client_secret_hash, client_name, scope, source_id) VALUES ($1, 'fixture-hash', 'Example Agent', 'read write', 'default')`,
+    [clientId],
+  );
+  return {
+    ...ctx,
+    remote: true,
+    transport: 'http',
+    auth: {
+      token: 'fixture-token',
+      clientId,
+      principal: { kind: 'oauth_client', id: clientId },
+      scopes: ['read', 'write'],
+      sourceId: 'default',
+      allowedSources: ['default'],
+    },
+  };
+}
+
+for (const backend of testBackends()) {
+  let pgTemplate: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+  const open = async (): Promise<{ engine: BrainEngine; close(): Promise<void> }> => {
+    if (backend === 'postgres') return pgTemplate!.clone();
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    return { engine, close: () => engine.disconnect() };
+  };
+
+  describe(`managed manual-links temporal history #13059 (${backend})`, () => {
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        pgTemplate = await persistencePostgresTemplate(requirePostgresTestDatabase());
+      }
+    }, 180_000);
+
+    afterAll(async () => {
+      await pgTemplate?.dispose();
+    });
+
+    test('failure 1: multi-period closed stints preserve earlier stint (managed == unmanaged, git rebuild, and reverse arrival order)', async () => {
+      const sequence = async (ctx: OperationContext) => {
+        await op(ctx, 'add_link', {
+          from: ALICE, to: ACME, link_type: 'works_at',
+          valid_from: '2020-01-01', valid_until: '2022-06-30', context: 'first stint',
+        });
+        await op(ctx, 'add_link', {
+          from: ALICE, to: ACME, link_type: 'works_at',
+          valid_from: '2024-01-01', valid_until: '2025-06-30', context: 'second stint',
+        });
+      };
+
+      let unmanaged!: RelSnapshot;
+      await runUnmanaged(open, async (ctx, engine) => {
+        await sequence(ctx);
+        unmanaged = await readRelState(engine, ALICE, ACME, 'works_at');
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2021' })).toEqual([ACME]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2023' })).toEqual([]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2024' })).toEqual([ACME]);
+      });
+
+      let savedMarkdown = '';
+      await managedBrain(async ({ engine, ctx, root }) => {
+        await seedManaged(ctx);
+        const remote = await remoteWriteCtx(ctx, engine);
+        await sequence(remote);
+        await settleManagedGitEffects(engine);
+
+        const managed = await readRelState(engine, ALICE, ACME, 'works_at');
+        expect(managed).toEqual(unmanaged);
+        expect(managed.transitions).toEqual(['start 2020-01-01', 'end 2022-06-30', 'start 2024-01-01', 'end 2025-06-30']);
+        expect(managed.stints).toEqual([
+          { from: '2020-01-01', until: '2022-06-30' },
+          { from: '2024-01-01', until: '2025-06-30' },
+        ]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2021' })).toEqual([ACME]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2023' })).toEqual([]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2024' })).toEqual([ACME]);
+        expect(await getBacklinksSources(ctx, ACME, { link_type: 'works_at', as_of: '2021-03-01' })).toEqual([ALICE]);
+        expect(await getBacklinksSources(ctx, ACME, { link_type: 'works_at', as_of: '2023-03-01' })).toEqual([]);
+        expect(await getBacklinksSources(ctx, ACME, { link_type: 'works_at', as_of: '2024-06-01' })).toEqual([ALICE]);
+
+        savedMarkdown = readFileSync(join(root, `${ALICE}.md`), 'utf8');
+        const parsed = parseLinksFence(savedMarkdown);
+        expect(parsed).toEqual({
+          state: 'parsed',
+          warnings: [],
+          rows: [
+            { to: ACME, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'first stint' },
+            { to: ACME, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2025-06-30', context: 'second stint' },
+          ],
+        });
+      }, { open, setup: gitSetup });
+
+      // Fresh managed brain rebuilt from the canonical Markdown keeps both periods intact.
+      await managedBrain(async ({ engine, ctx }) => {
+        await putManaged(ctx, ACME, COMPANY_MD('Acme Example'));
+        await putManaged(ctx, ALICE, savedMarkdown);
+        expect(await readRelState(engine, ALICE, ACME, 'works_at')).toEqual(unmanaged);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2021' })).toEqual([ACME]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', during: '2024' })).toEqual([ACME]);
+      }, { open });
+
+      // Reverse arrival order (later stint added first, earlier stint added second) is order-invariant.
+      await managedBrain(async ({ engine, ctx }) => {
+        await seedManaged(ctx);
+        await op(ctx, 'add_link', {
+          from: ALICE, to: ACME, link_type: 'works_at',
+          valid_from: '2024-01-01', valid_until: '2025-06-30', context: 'second stint',
+        });
+        await op(ctx, 'add_link', {
+          from: ALICE, to: ACME, link_type: 'works_at',
+          valid_from: '2020-01-01', valid_until: '2022-06-30', context: 'first stint',
+        });
+        expect(await readRelState(engine, ALICE, ACME, 'works_at')).toEqual(unmanaged);
+        const rows = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
+        expect(rows.map(r => [r.validFrom, r.validUntil])).toEqual([
+          ['2020-01-01', '2022-06-30'],
+          ['2024-01-01', '2025-06-30'],
+        ]);
+      }, { open });
+    }, 180_000);
+
+    test('failure 2: rejoin with valid_from only after closed stint succeeds (managed == unmanaged), closing rejoin keeps first stint, and earlier valid_until works', async () => {
+      let unmanagedRejoin!: RelSnapshot;
+      let unmanagedEarlierEnd!: RelSnapshot;
+      await runUnmanaged(open, async (ctx, engine) => {
+        await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30' });
+        await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2024-01-01' });
+        unmanagedRejoin = await readRelState(engine, ALICE, ACME, 'works_at');
+
+        await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30' });
+        await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_until: '2019-06-30' });
+        unmanagedEarlierEnd = await readRelState(engine, BOB, ACME, 'works_at');
+      });
+
+      await managedBrain(async ({ engine, ctx, root }) => {
+        await seedManaged(ctx);
+        const remote = await remoteWriteCtx(ctx, engine);
+
+        // Rejoin after closed stint (previously failed with bogus "does not parse cleanly").
+        await op(remote, 'add_link', {
+          from: ALICE, to: ACME, link_type: 'works_at',
+          valid_from: '2020-01-01', valid_until: '2022-06-30', context: 'stint 1',
+        });
+        await op(remote, 'add_link', {
+          from: ALICE, to: ACME, link_type: 'works_at',
+          valid_from: '2024-01-01', context: 'rejoined',
+        });
+        await settleManagedGitEffects(engine);
+
+        expect(await readRelState(engine, ALICE, ACME, 'works_at')).toEqual(unmanagedRejoin);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at' })).toEqual([ACME]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', as_of: '2021-03-01' })).toEqual([ACME]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', as_of: '2023-03-01' })).toEqual([]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', as_of: '2025-01-01' })).toEqual([ACME]);
+
+        const fileRows = parseLinksFence(readFileSync(join(root, `${ALICE}.md`), 'utf8')).rows;
+        expect(fileRows).toEqual([
+          { to: ACME, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'stint 1' },
+          { to: ACME, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'rejoined' },
+        ]);
+
+        // Closing the open rejoin leaves stint 1 untouched.
+        await op(remote, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_until: '2025-06-30' });
+        const afterClose = await readRelState(engine, ALICE, ACME, 'works_at');
+        expect(afterClose.stints).toEqual([
+          { from: '2020-01-01', until: '2022-06-30' },
+          { from: '2024-01-01', until: '2025-06-30' },
+        ]);
+        expect(afterClose.statusNow).toBe('ended');
+
+        // Earlier valid_until alone before an existing stint (previously failed with bogus "does not parse cleanly").
+        await op(remote, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30' });
+        await op(remote, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_until: '2019-06-30' });
+        expect(await readRelState(engine, BOB, ACME, 'works_at')).toEqual(unmanagedEarlierEnd);
+      }, { open, setup: gitSetup });
+    }, 180_000);
+
+    test('failure 3: repeated add_link with later valid_from preserves earliest start on event (invested_in) and open state (works_at) relations', async () => {
+      let unmanagedEvent!: RelSnapshot;
+      let unmanagedOpenState!: RelSnapshot;
+      await runUnmanaged(open, async (ctx, engine) => {
+        await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2021-03-01', context: 'Seed' });
+        await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2023-06-01', context: 'Series A' });
+        unmanagedEvent = await readRelState(engine, ALICE, ACME, 'invested_in');
+
+        await op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', context: 'Engineer' });
+        await op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'works_at', valid_from: '2023-01-01', context: 'Staff Engineer' });
+        unmanagedOpenState = await readRelState(engine, ALICE, BETA, 'works_at');
+      });
+
+      let savedMarkdown = '';
+      await managedBrain(async ({ engine, ctx, root }) => {
+        await seedManaged(ctx);
+        const remote = await remoteWriteCtx(ctx, engine);
+
+        // Event relation: follow-on investment round keeps earliest start (and both round dates).
+        await op(remote, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2021-03-01', context: 'Seed' });
+        await op(remote, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2023-06-01', context: 'Series A' });
+
+        // Open state relation: later sighting / promotion keeps earliest valid_from.
+        await op(remote, 'add_link', { from: ALICE, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', context: 'Engineer' });
+        await op(remote, 'add_link', { from: ALICE, to: BETA, link_type: 'works_at', valid_from: '2023-01-01', context: 'Staff Engineer' });
+
+        // Control: earlier valid_from discovered later moves open state start earlier.
+        await op(remote, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-01-01' });
+        await op(remote, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01' });
+
+        await settleManagedGitEffects(engine);
+
+        const managedEvent = await readRelState(engine, ALICE, ACME, 'invested_in');
+        expect(managedEvent).toEqual(unmanagedEvent);
+        expect(managedEvent.firstStart).toBe('2021-03-01');
+        expect(managedEvent.stints).toEqual([{ from: '2021-03-01', until: null }]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'invested_in', as_of: '2022-01-01' })).toEqual([ACME]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'invested_in', as_of: '2020-01-01' })).toEqual([]);
+
+        const managedOpenState = await readRelState(engine, ALICE, BETA, 'works_at');
+        expect(managedOpenState.stints).toEqual(unmanagedOpenState.stints);
+        expect(managedOpenState.firstStart).toBe('2020-01-01');
+        expect(managedOpenState.statusNow).toBe('live');
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', as_of: '2021-06-01' })).toEqual([BETA]);
+        expect(await getLinksTargets(ctx, ALICE, { link_type: 'works_at', as_of: '2019-06-01' })).toEqual([]);
+
+        const bobState = await readRelState(engine, BOB, BETA, 'works_at');
+        expect(bobState.stints).toEqual([{ from: '2020-01-01', until: null }]);
+        expect(bobState.firstStart).toBe('2020-01-01');
+
+        savedMarkdown = readFileSync(join(root, `${ALICE}.md`), 'utf8');
+        const rows = parseLinksFence(savedMarkdown).rows;
+        expect(rows).toEqual([
+          { to: ACME, type: 'invested_in', source: 'manual', validFrom: '2021-03-01', context: 'Seed' },
+          { to: ACME, type: 'invested_in', source: 'manual', validFrom: '2023-06-01', context: 'Series A' },
+          { to: BETA, type: 'works_at', source: 'manual', validFrom: '2020-01-01', context: 'Staff Engineer' },
+        ]);
+
+        // Closing the open state stint after absorbed later sighting closes from 2020-01-01 cleanly.
+        await op(remote, 'add_link', { from: ALICE, to: BETA, link_type: 'works_at', valid_until: '2025-06-30' });
+        expect((await readRelState(engine, ALICE, BETA, 'works_at')).stints).toEqual([{ from: '2020-01-01', until: '2025-06-30' }]);
+      }, { open, setup: gitSetup });
+
+      // Fresh rebuild from canonical Markdown keeps earliest starts for both invested_in and works_at.
+      await managedBrain(async ({ engine, ctx }) => {
+        await putManaged(ctx, ACME, COMPANY_MD('Acme Example'));
+        await putManaged(ctx, BETA, COMPANY_MD('Beta Example'));
+        await putManaged(ctx, ALICE, savedMarkdown);
+        expect(await readRelState(engine, ALICE, ACME, 'invested_in')).toEqual(unmanagedEvent);
+        expect((await readRelState(engine, ALICE, BETA, 'works_at')).stints).toEqual([{ from: '2020-01-01', until: null }]);
+      }, { open });
+    }, 180_000);
+
+    test('controls, ambiguous overlap refusal, dropped-fence reconstruction, and 2D remove_link selectors', () => managedBrain(async ({ engine, ctx }) => {
+      await seedManaged(ctx);
+
+      // Control: adjusting valid_until on an existing closed period updates it in place.
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30' });
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_until: '2023-01-01' });
+      expect((await readRelState(engine, ALICE, ACME, 'works_at')).stints).toEqual([{ from: '2020-01-01', until: '2023-01-01' }]);
+
+      // Add a second closed stint and a second source, plus two invested_in rounds.
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2024-01-01', valid_until: '2025-06-30' });
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'works_at', link_source: 'crm-import', valid_from: '2018-01-01', valid_until: '2019-01-01' });
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2021-03-01', context: 'Seed' });
+      await op(ctx, 'add_link', { from: ALICE, to: ACME, link_type: 'invested_in', valid_from: '2023-06-01', context: 'Series A' });
+
+      // Genuine unrepresentable overlap spanning two distinct stored periods refuses cleanly without blaming the table.
+      const beforeRows = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
+      const conflictErr = await op(ctx, 'add_link', {
+        from: ALICE, to: ACME, link_type: 'works_at', valid_from: '2021-01-01', valid_until: '2024-06-01',
+      }).then(() => null, err => err as { code?: string; message?: string });
+      expect(conflictErr).not.toBeNull();
+      expect(conflictErr!.code).toBe('invalid_params');
+      expect(conflictErr!.message).not.toContain('does not parse cleanly');
+      expect(conflictErr!.message).toContain('2020-01-01');
+      expect(conflictErr!.message).toContain('2024-01-01');
+      expect(readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows).toEqual(beforeRows);
+
+      // Page rewrite drops ## Links section -> next add_link rebuilds ALL multi-period & multi-round rows cleanly!
+      await putManaged(ctx, ALICE, PERSON_MD('Alice Example', 'Rewritten without links section.'));
+      await op(ctx, 'add_link', { from: ALICE, to: BETA, link_type: 'advises', valid_from: '2025-01-01' });
+      const rebuilt = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
+      expect(rebuilt.map((r: LinksFenceRow) => [r.to, r.type, r.source, r.validFrom ?? '', r.validUntil ?? ''])).toEqual([
+        [ACME, 'invested_in', 'manual', '2021-03-01', ''],
+        [ACME, 'invested_in', 'manual', '2023-06-01', ''],
+        [ACME, 'works_at', 'crm-import', '2018-01-01', '2019-01-01'],
+        [ACME, 'works_at', 'manual', '2020-01-01', '2023-01-01'],
+        [ACME, 'works_at', 'manual', '2024-01-01', '2025-06-30'],
+        [BETA, 'advises', 'manual', '2025-01-01', ''],
+      ]);
+
+      // 2D remove_link removes only (works_at x manual) periods while keeping (works_at x crm-import) and (invested_in x manual).
+      expect(await op(ctx, 'remove_link', { from: ALICE, to: ACME, link_type: 'works_at', link_source: 'manual' })).toEqual({ status: 'ok', removed: 1 });
+      const afterRemove = readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows;
+      expect(afterRemove.map((r: LinksFenceRow) => [r.to, r.type, r.source, r.validFrom ?? '', r.validUntil ?? ''])).toEqual([
+        [ACME, 'invested_in', 'manual', '2021-03-01', ''],
+        [ACME, 'invested_in', 'manual', '2023-06-01', ''],
+        [ACME, 'works_at', 'crm-import', '2018-01-01', '2019-01-01'],
+        [BETA, 'advises', 'manual', '2025-01-01', ''],
+      ]);
+      expect((await readRelState(engine, ALICE, ACME, 'works_at')).stints).toEqual([{ from: '2018-01-01', until: '2019-01-01' }]);
+    }, { open }), 180_000);
+
+    test('pack-declared temporal semantics are primed inside coordinator/worker preparation (prepareManualLinkMutation and put_page)', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-pack-13059-'));
+      const customPack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'org-temporal-13059',
+        version: '1.0.0',
+        extends: null,
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [
+          { name: 'reports_to', inverse: 'manages', temporal: 'state' },
+          { name: 'promoted', temporal: 'event' },
+          { name: 'works_at', temporal: 'state' },
+        ],
+      };
+      writeFileSync(join(packDir, 'pack.json'), JSON.stringify(customPack));
+      __setPackLocatorForTests(name => name === customPack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      try {
+        await managedBrain(async ({ engine, ctx }) => {
+          await engine.setConfig('schema_pack', customPack.name);
+          await seedManaged(ctx);
+
+          // Seed first event and first state period.
+          await op(ctx, 'add_link', { from: ALICE, to: BOB, link_type: 'promoted', valid_from: '2021-03-01', context: 'L5' });
+          await op(ctx, 'add_link', { from: ALICE, to: BOB, link_type: 'reports_to', valid_from: '2020-01-01', valid_until: '2022-06-30' });
+          await op(ctx, 'add_link', { from: ALICE, to: BOB, link_type: 'reports_to', valid_from: '2024-01-01' });
+
+          // 1. Pack-declared event (promoted): stop any background consumer from the seed writes first so it
+          //    cannot race with clearing packSemantics, then verify BOTH direct worker preparation AND a fresh
+          //    unprimed PersistenceConsumer commit prime pack semantics.
+          await disposePersistenceConsumer(engine);
+          const admittedEvent = await admitPageMutation(ctx, {
+            operation: 'add_link',
+            params: { request_id: randomUUID(), slug: ALICE, to: BOB, link_type: 'promoted', link_source: 'manual', context: 'L6', valid_from: '2023-06-01' },
+          });
+          setPackRelationSemantics(new Map());
+          expect(relationSemantics('promoted')).toBe('reference');
+          const preparedEvent = await prepareManualLinkMutation(
+            engine,
+            admittedEvent.row,
+            { engine: engine.kind, embedding_disabled: true } as never,
+          );
+          expect(relationSemantics('promoted')).toBe('event');
+          const eventContent = typeof preparedEvent.file?.content === 'string' ? preparedEvent.file.content : '';
+          expect(parseLinksFence(eventContent).rows.filter(r => r.type === 'promoted').map(r => r.validFrom)).toEqual(['2021-03-01', '2023-06-01']);
+
+          setPackRelationSemantics(new Map());
+          expect(relationSemantics('promoted')).toBe('reference');
+          await awaitPageMutation(ctx, { operation: 'add_link', params: {} }, admittedEvent);
+          const alicePromoted = await readRelState(engine, ALICE, BOB, 'promoted');
+          expect(alicePromoted.semantics).toBe('event');
+          expect(alicePromoted.firstStart).toBe('2021-03-01');
+          expect(alicePromoted.lastStart).toBe('2023-06-01');
+
+          // 2. Pack-declared state (reports_to): stop background consumer, verify direct worker preparation
+          //    AND a fresh unprimed consumer commit prime semantics and absorb a later open valid_from
+          //    (keeping earliest start 2024-01-01 alongside 2020..2022).
+          await disposePersistenceConsumer(engine);
+          const admittedState = await admitPageMutation(ctx, {
+            operation: 'add_link',
+            params: { request_id: randomUUID(), slug: ALICE, to: BOB, link_type: 'reports_to', link_source: 'manual', context: 'org check', valid_from: '2025-01-01' },
+          });
+          setPackRelationSemantics(new Map());
+          expect(relationSemantics('reports_to')).toBe('reference');
+          const preparedState = await prepareManualLinkMutation(
+            engine,
+            admittedState.row,
+            { engine: engine.kind, embedding_disabled: true } as never,
+          );
+          expect(relationSemantics('reports_to')).toBe('state');
+          const stateContent = typeof preparedState.file?.content === 'string' ? preparedState.file.content : '';
+          expect(parseLinksFence(stateContent).rows.filter(r => r.type === 'reports_to').map(r => [r.validFrom, r.validUntil])).toEqual([
+            ['2020-01-01', '2022-06-30'],
+            ['2024-01-01', undefined],
+          ]);
+
+          setPackRelationSemantics(new Map());
+          expect(relationSemantics('reports_to')).toBe('reference');
+          await awaitPageMutation(ctx, { operation: 'add_link', params: {} }, admittedState);
+          const aliceReports = await readRelState(engine, ALICE, BOB, 'reports_to');
+          expect(aliceReports.semantics).toBe('state');
+          expect(aliceReports.stints).toEqual([
+            { from: '2020-01-01', until: '2022-06-30' },
+            { from: '2024-01-01', until: null },
+          ]);
+
+          // 3. Canonical projection (put_page with a ## Links fence) in an unprimed worker must refresh link_relationships for pack-declared types!
+          await disposePersistenceConsumer(engine);
+          setPackRelationSemantics(new Map());
+          const withCustomLinks = [
+            PERSON_MD('Bob Example', 'Bob notes.'),
+            '## Links',
+            '',
+            '<!--- gbrain:links:begin -->',
+            '| to | type | source | valid_from | valid_until | context |',
+            '|---|---|---|---|---|---|',
+            `| ${ALICE} | reports_to | manual | 2020-01-01 | 2022-06-30 | stint 1 |`,
+            `| ${ALICE} | reports_to | manual | 2024-01-01 |  | stint 2 |`,
+            `| ${ALICE} | promoted | manual | 2021-03-01 |  | L5 |`,
+            `| ${ALICE} | promoted | manual | 2023-06-01 |  | L6 |`,
+            '<!--- gbrain:links:end -->',
+            '',
+          ].join('\n');
+          await putManaged(ctx, BOB, withCustomLinks);
+          const bobReports = await readRelState(engine, BOB, ALICE, 'reports_to');
+          expect(bobReports.semantics).toBe('state');
+          expect(bobReports.stints).toEqual([
+            { from: '2020-01-01', until: '2022-06-30' },
+            { from: '2024-01-01', until: null },
+          ]);
+          const bobPromoted = await readRelState(engine, BOB, ALICE, 'promoted');
+          expect(bobPromoted.semantics).toBe('event');
+          expect(bobPromoted.firstStart).toBe('2021-03-01');
+          expect(bobPromoted.lastStart).toBe('2023-06-01');
+        }, { open, setup: gitSetup });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 180_000);
+
+    test('memory_propose link approvals preserve multi-period history, rejoin, earliest start, and pack-declared semantics', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-propose-pack-13059-'));
+      const customPack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'org-propose-13059',
+        version: '1.0.0',
+        extends: null,
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [
+          { name: 'works_at', temporal: 'state' },
+          { name: 'invested_in', temporal: 'event' },
+          { name: 'promoted', temporal: 'event' },
+        ],
+      };
+      writeFileSync(join(packDir, 'pack.json'), JSON.stringify(customPack));
+      __setPackLocatorForTests(name => name === customPack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      try {
+        await managedBrain(async ({ engine, ctx }) => {
+          __resetPrivateVisibilityCacheForTests();
+          await engine.setConfig('schema_pack', customPack.name);
+          await seedManaged(ctx);
+          await addMember(engine, 'alice-example');
+          const provider = new GBrainOAuthProvider({
+            sql: sqlQueryForEngine(engine),
+            transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+          });
+          const qm = await provider.registerClientManual(`qm-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], 'default');
+          await bindCredential(engine, { kind: 'client', id: qm.clientId }, { attestActor: 'qm', attestOps: ATTEST_OPS });
+          const accessToken = (await provider.exchangeClientCredentials(qm.clientId, qm.clientSecret ?? '')).access_token;
+          await linkMember(engine, 'alice-example', 'qm', 'alice-example@acme.test');
+
+          const proposeAndApprove = async (params: Record<string, unknown>, resetPackBeforeApprove = false) => {
+            const auth = await provider.verifyAccessToken(accessToken) as unknown as AuthInfo;
+            const out: ToolResult = await dispatchToolCall(engine, 'memory_propose', {
+              idempotency_key: randomUUID(),
+              kind: 'link',
+              target: ALICE,
+              ...params,
+            }, {
+              remote: true,
+              transport: 'http',
+              auth,
+              sourceId: 'default',
+              takesHoldersAllowList: ['world'],
+              actor: { header: 'alice-example@acme.test' },
+            });
+            expect(out.isError).not.toBe(true);
+            const requestId = (out.structuredContent as { request_id: string }).request_id;
+            if (resetPackBeforeApprove) {
+              await disposePersistenceConsumer(engine);
+              setPackRelationSemantics(new Map());
+            }
+            const approved = await approveMemoryProposal(ctx, requestId, { decidedBy: 'cli:test', waitMs: 30_000 });
+            expect(approved).toMatchObject({ status: 'approved', write_request: { state: 'committed' } });
+          };
+
+          // 1. Two works_at stints + rejoin through memory_propose (all share link_source = 'qm-proposal').
+          await proposeAndApprove({ to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-06-30', context: 'first stint' });
+          await proposeAndApprove({ to: ACME, link_type: 'works_at', valid_from: '2024-01-01', context: 'rejoined' });
+          await proposeAndApprove({ to: ACME, link_type: 'works_at', valid_from: '2025-01-01', context: 'promoted' });
+
+          const worksState = await readRelState(engine, ALICE, ACME, 'works_at');
+          expect(worksState.stints).toEqual([
+            { from: '2020-01-01', until: '2022-06-30' },
+            { from: '2024-01-01', until: null },
+          ]);
+          expect(worksState.statusNow).toBe('live');
+
+          // 2. Two invested_in rounds through memory_propose.
+          await proposeAndApprove({ to: BETA, link_type: 'invested_in', valid_from: '2021-03-01', context: 'Seed' });
+          await proposeAndApprove({ to: BETA, link_type: 'invested_in', valid_from: '2023-06-01', context: 'Series A' });
+          const invState = await readRelState(engine, ALICE, BETA, 'invested_in');
+          expect(invState.firstStart).toBe('2021-03-01');
+          expect(invState.lastStart).toBe('2023-06-01');
+          expect(invState.stints).toEqual([{ from: '2021-03-01', until: null }]);
+
+          // 3. Pack-declared event (promoted) approved in an unprimed owner/worker process.
+          await proposeAndApprove({ to: BOB, link_type: 'promoted', valid_from: '2021-05-01', context: 'L5' }, true);
+          await proposeAndApprove({ to: BOB, link_type: 'promoted', valid_from: '2023-08-01', context: 'L6' }, true);
+          const promState = await readRelState(engine, ALICE, BOB, 'promoted');
+          expect(promState.semantics).toBe('event');
+          expect(promState.firstStart).toBe('2021-05-01');
+          expect(promState.lastStart).toBe('2023-08-01');
+
+          // 4. Direct remote=true MCP add_link (OAuth write client) preserves multi-period stints, rejoins,
+          //    and refuses ambiguous multi-period overlap cleanly without corrupting stored rows.
+          const writer = await provider.registerClientManual(`writer-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], 'default');
+          const writerToken = (await provider.exchangeClientCredentials(writer.clientId, writer.clientSecret ?? '')).access_token;
+          const remoteAdd = async (params: Record<string, unknown>) => {
+            const auth = await provider.verifyAccessToken(writerToken) as unknown as AuthInfo;
+            return dispatchToolCall(engine, 'add_link', params, {
+              remote: true,
+              transport: 'http',
+              auth,
+              sourceId: 'default',
+            });
+          };
+          expect((await remoteAdd({ from: BOB, to: ACME, link_type: 'works_at', valid_from: '2019-01-01', valid_until: '2021-06-30', context: 'stint 1' })).isError).not.toBe(true);
+          expect((await remoteAdd({ from: BOB, to: ACME, link_type: 'works_at', valid_from: '2023-01-01', context: 'rejoined' })).isError).not.toBe(true);
+          expect((await remoteAdd({ from: BOB, to: ACME, link_type: 'works_at', valid_from: '2024-01-01', context: 'still here' })).isError).not.toBe(true);
+          const overlapRemote = await remoteAdd({ from: BOB, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2024-06-01' });
+          expect(overlapRemote.isError).toBe(true);
+          const bobAcme = await readRelState(engine, BOB, ACME, 'works_at');
+          expect(bobAcme.stints).toEqual([
+            { from: '2019-01-01', until: '2021-06-30' },
+            { from: '2023-01-01', until: null },
+          ]);
+        }, { open });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 180_000);
+  });
+}

@@ -79,12 +79,17 @@ the page states:
   a dated start stays open until a dated end, whatever the prose says. On one page, a
   present-tense mention wins ("previously at Acme, now runs Acme's EU team" stays live).
 - **Manual edges:** `add_link` accepts `valid_from` and `valid_until` (YYYY-MM-DD).
-  Re-run `add_link` with `valid_until` to record that a relationship ended. On a
-  managed brain the edge and its dates are a row of the from page's `## Links` table
-  (`<!--- gbrain:links:begin -->`); editing or deleting that row edits or removes the edge.
-  Each row (target, type, source) keeps its own dates: if a rewrite drops the section,
-  the next `add_link` puts every kept row back with its own dates, and `remove_link`
-  with a `link_source` removes that row's dates only. Dates stored before rows kept
+  Re-run `add_link` with `valid_until` to record that a relationship ended, or add
+  another disjoint period to record a rejoin or follow-on event. On a managed brain the
+  edge and its dated periods live in the from page's `## Links` table
+  (`<!--- gbrain:links:begin -->`); editing or deleting rows edits or removes the edge.
+  State relations keep one row per disjoint stint, preserve the earliest `valid_from`
+  when a later start falls inside an existing stint, and refuse an ambiguous date range
+  that overlaps several stored periods (`period_overlap_conflict`); event relations keep
+  one row per distinct date so follow-on events never overwrite the earliest date.
+  Each (target, type, source) keeps its own dated rows: if a rewrite drops the section,
+  the next `add_link` rebuilds every kept row with its dated periods, and `remove_link`
+  with a `link_source` removes that source's dates only. Dates stored before rows kept
   their source have none; when such dates sit on a target and type with several rows and the section
   is gone, `add_link` and `remove_link` refuse `link_dates_unattributed` and ask you to
   add the section back with `edit_page`, one row per source with its own dates.

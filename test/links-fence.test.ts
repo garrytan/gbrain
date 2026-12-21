@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   LINKS_FENCE_BEGIN, LINKS_FENCE_END, maskLinksFence, parseLinksFence, readPageLinksFence, removeLinksFenceRows,
-  renderLinksFence, replaceOrInsertLinksFence, upsertLinksFenceRow, LinksFenceRewriteRefusal, type LinksFenceRow,
+  renderLinksFence, replaceOrInsertLinksFence, upsertLinksFenceRow, LinksFenceInvalidRowError,
+  LinksFencePeriodConflictError, LinksFenceRewriteRefusal, type LinksFenceRow,
 } from '../src/core/links-fence.ts';
 import { extractPageLinks } from '../src/core/link-extraction.ts';
 
@@ -105,5 +106,56 @@ describe('links fence', () => {
     const resolver = { async resolve() { return null; } };
     const { candidates } = await extractPageLinks('people/alice-example', body, {}, 'person' as never, resolver as never);
     expect(candidates.map(c => c.targetSlug)).toEqual(['companies/beta-example']);
+  });
+
+  test('multi-period rows for the same (to, type, source) sort chronologically, round-trip, and catch identical duplicates', () => {
+    const stint1: LinksFenceRow = { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'first' };
+    const stint2: LinksFenceRow = { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'rejoined' };
+    const earlierEnd: LinksFenceRow = { to: acme.to, type: 'works_at', source: 'manual', validUntil: '2019-06-30', context: 'prior' };
+    const block = renderLinksFence([stint2, stint1, earlierEnd]);
+    expect(block).toBe(renderLinksFence([earlierEnd, stint1, stint2]));
+    const parsed = parseLinksFence(block);
+    expect(parsed).toEqual({ state: 'parsed', rows: [earlierEnd, stint1, stint2], warnings: [] });
+    expect(renderLinksFence(parsed.rows)).toBe(block);
+
+    const withDup = [
+      LINKS_FENCE_BEGIN, '| to | type | source | valid_from | valid_until | context |', '|---|---|---|---|---|---|',
+      '| companies/acme-example | works_at | manual | 2020-01-01 | 2022-06-30 | first |',
+      '| companies/acme-example | works_at | manual | 2020-01-01 | 2022-06-30 | dup |',
+      LINKS_FENCE_END,
+    ].join('\n');
+    expect(parseLinksFence(withDup).warnings.map(w => w.split(':')[0])).toEqual(['LINKS_ROW_DUPLICATE']);
+  });
+
+  test('upsert preserves multi-period state stints, rejoins, earliest open starts, and multi-date events, and refuses ambiguous overlaps', () => {
+    const s1 = upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'first' });
+    const s2 = upsertLinksFenceRow(s1.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'rejoined' });
+    expect(parseLinksFence(s2.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'first' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'rejoined' },
+    ]);
+    // Later sighting inside open rejoin keeps earliest valid_from 2024-01-01.
+    const s3 = upsertLinksFenceRow(s2.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2025-01-01', context: 'promoted' });
+    expect(parseLinksFence(s3.body).rows[1]).toEqual({ to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', context: 'promoted' });
+    // Closing the open rejoin leaves stint 1 intact.
+    const s4 = upsertLinksFenceRow(s3.body, { to: acme.to, type: 'works_at', source: 'manual', validUntil: '2025-06-30', context: '' });
+    expect(parseLinksFence(s4.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'first' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2025-06-30', context: 'promoted' },
+    ]);
+    // Ambiguous overlap spanning both stored periods throws LinksFencePeriodConflictError, not LinksFenceRewriteRefusal.
+    expect(() => upsertLinksFenceRow(s4.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2021-01-01', validUntil: '2024-06-01', context: '' }))
+      .toThrow(LinksFencePeriodConflictError);
+    // Invalid incoming row throws LinksFenceInvalidRowError, not LinksFenceRewriteRefusal.
+    expect(() => upsertLinksFenceRow(s4.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2025-01-01', validUntil: '2024-01-01', context: '' }))
+      .toThrow(LinksFenceInvalidRowError);
+
+    // Event relation preserves both distinct event dates.
+    const e1 = upsertLinksFenceRow('Alice.', { to: acme.to, type: 'invested_in', source: 'manual', validFrom: '2021-03-01', context: 'Seed' }, { semantics: 'event' });
+    const e2 = upsertLinksFenceRow(e1.body, { to: acme.to, type: 'invested_in', source: 'manual', validFrom: '2023-06-01', context: 'Series A' }, { semantics: 'event' });
+    expect(parseLinksFence(e2.body).rows).toEqual([
+      { to: acme.to, type: 'invested_in', source: 'manual', validFrom: '2021-03-01', context: 'Seed' },
+      { to: acme.to, type: 'invested_in', source: 'manual', validFrom: '2023-06-01', context: 'Series A' },
+    ]);
   });
 });
