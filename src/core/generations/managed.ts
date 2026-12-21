@@ -30,7 +30,7 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from './contract.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../chronicle/contract.ts';
-import { readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
+import { heldGenerationStillActive, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { activateGeneration, bumpValve, exhaustedHold, generationKeyLock, generationFenced, liveConflict, planPublication, publishOperationId,
   readLiveGeneration, recordHeld, requestSetHash, type LedgerItem, type PublishOutcome, type PublishRequest } from './publish.ts';
 
@@ -161,6 +161,12 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
       const live = await readLiveGeneration(tx, p.key);
       if ((live?.generation ?? 0) !== p.expectedGeneration) {
         throw generationFenced('stale_generation', p.key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${p.expectedGeneration} (activation ${p.activationId})`);
+      }
+      if (p.key.kind === 'chronicle_event' && typeof p.note?.released === 'string' && typeof p.runId === 'string' && p.runId.startsWith('release:')) {
+        const releaseHoldId = p.runId.slice('release:'.length);
+        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId)) {
+          throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held (activation ${p.activationId})`);
+        }
       }
       const input = await adapter.readInput(tx, p.key, p.context);
       const proven = p.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(tx, p.key, p.proof) === true && (!p.input || input?.pin === p.input.pin)

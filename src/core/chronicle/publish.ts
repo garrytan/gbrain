@@ -52,12 +52,12 @@ import { assessTimelineForGate, type WriteGateAssessment } from '../write-gate.t
 import { recordWriteGateReceipt } from '../write-gate-store.ts';
 import type { InputState, ProposedItem } from '../generations/contract.ts';
 import { originGone, type EmptySourceProof } from '../generations/proofs.ts';
-import { generationKeyLock, publishGeneration, type PublishOutcome, type PublishRequest } from '../generations/publish.ts';
+import { generationFenced, generationKeyLock, publishGeneration, readLiveGeneration, type PublishOutcome, type PublishRequest } from '../generations/publish.ts';
 import { planManagedGeneration, recordActivation, type ActivationIntent } from '../generations/managed.ts';
 import { pageIdentityHash } from '../generations/adapters/page.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
-import { clearHeldGenerationRow, listLiveRecordedGenerationItems, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
+import { clearHeldGenerationRow, heldGenerationStillActive, listLiveRecordedGenerationItems, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { CHRONICLE_EVENT_KIND, CHRONICLE_RETIRED_BY, chronicleEventAdapter, chronicleEventItem, chronicleOwnerKey, depthInputPin, depthPinBroken,
   eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleEventContent, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
 import type { HeldReason } from '../generations/contract.ts';
@@ -209,18 +209,26 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
   const owned = ownedOverride ? new Set(ownedOverride) : (pin ? await ownedEventHashes(engine, request.key.sourceId, pin.pageId) : new Set<string>());
   const derivation = pin ? await deriveTrust(engine, [{ table: 'pages', id: pin.pageId }], { channel: 'derive:chronicle' }) : null;
   const gateCfg = pin ? await derivedGateConfig(engine) : null;
+  const pinnedRequest: PublishRequest<ChronicleGenerationContext> = retryableScope && request.expectedGeneration === undefined
+    ? { ...request, expectedGeneration: (await readLiveGeneration(engine, request.key))?.generation ?? 0 }
+    : request;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0 && pinnedRequest.release) {
+      if (!await heldGenerationStillActive(engine.executeRaw.bind(engine), pinnedRequest.key, pinnedRequest.release.holdId)) {
+        throw generationFenced('stale_generation', pinnedRequest.key, `held generation ${pinnedRequest.release.holdId} was already released or superseded`);
+      }
+    }
     const scope = retryableScope
       ? (attempt === 0 ? retryableScope : `${retryableScope}:retry:${attempt}`)
       : (scopeOverride !== undefined ? scopeOverride : decisionRequestId);
-    const plan = await planManagedGeneration(engine, chronicleEventAdapter, request, { scope });
+    const plan = await planManagedGeneration(engine, chronicleEventAdapter, pinnedRequest, { scope });
     if (plan.kind === 'held') return plan.outcome;
     if (plan.kind === 'unchanged') {
-      if (request.release) {
+      if (pinnedRequest.release) {
         await engine.transaction(async tx => {
-          await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(request.key));
-          await clearHeldGenerationRow(tx.executeRaw.bind(tx), request.key, request.release!.holdId);
+          await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(pinnedRequest.key));
+          await clearHeldGenerationRow(tx.executeRaw.bind(tx), pinnedRequest.key, pinnedRequest.release!.holdId);
         });
       }
       return { state: 'unchanged', generation: null, retired: [], protected: [] };
@@ -239,11 +247,19 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
             const gen = Number((outcome as { generation?: unknown } | null)?.generation ?? plan.intent.expectedGeneration + 1);
             return { state: 'published', generationId: 0, generation: gen, puts: [], kept: [], adopted: [], retired, protected: [] };
           } catch (error) {
-            if (error instanceof OperationError && error.code === 'write_pending') throw error;
+            if ((error instanceof OperationError && error.code === 'write_pending') || isSupersession(error)) throw error;
             const refreshed = await getWriteRequest(engine, maintenance.writer.principal, plan.intent.activationId);
-            if (refreshed && isTerminal(refreshed) && refreshed.state !== 'committed') continue;
+            if (refreshed && isTerminal(refreshed) && refreshed.state !== 'committed') {
+              if (refreshed.error_code && ['generation_fenced', 'generation_live_conflict', 'revision_conflict', 'page_identity_changed', 'page_not_found'].includes(refreshed.error_code)) {
+                throw generationFenced('stale_generation', pinnedRequest.key, refreshed.error_message ?? `prior activation failed with ${refreshed.error_code}`);
+              }
+              continue;
+            }
             throw error;
           }
+        }
+        if (priorAct.error_code && ['generation_fenced', 'generation_live_conflict', 'revision_conflict', 'page_identity_changed', 'page_not_found'].includes(priorAct.error_code)) {
+          throw generationFenced('stale_generation', pinnedRequest.key, priorAct.error_message ?? `prior activation failed with ${priorAct.error_code}`);
         }
         continue;
       }
@@ -534,10 +550,12 @@ export async function releaseChronicleHold(
   if (!input || input.pin !== depthInputPin(pin)) {
     return { applied: false, outcome: 'changed_since_preview', reason: `${opts.ownerKey}: depth page ${depthSlug} changed since preview` };
   }
+  const liveGen = await readLiveGeneration(engine, key);
   const request: PublishRequest<ChronicleGenerationContext> = {
     key,
     items,
     input,
+    expectedGeneration: liveGen?.generation ?? 0,
     ...(opts.partial ? { partial: true } : {}),
     runId: `release:${opts.holdId}`,
     release: { holdId: opts.holdId, reason: opts.reason },

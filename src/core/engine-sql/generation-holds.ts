@@ -320,3 +320,20 @@ export async function readLivePageContentHashes(
   const rows = await raw<{ slug: string; content_hash: string }>(text, params);
   return new Map(rows.map(row => [row.slug, row.content_hash]));
 }
+
+/** #13086: checks whether a specific held generation row is still active before retrying or activating a release. */
+export async function heldGenerationStillActive(
+  raw: EngineRawRead,
+  key: { sourceId: string; kind: string; ownerKey: string },
+  holdId: string,
+): Promise<boolean> {
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT 1 AS ok
+      FROM derived_generations
+      WHERE source_id = ${key.sourceId} AND kind = ${key.kind} AND owner_key = ${key.ownerKey}
+        AND state = 'held' AND hold_id = ${holdId}
+      LIMIT 1`,
+  );
+  const rows = await raw<{ ok: number }>(text, params);
+  return rows.length > 0;
+}

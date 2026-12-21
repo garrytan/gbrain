@@ -721,6 +721,53 @@ for (const backend of backends) {
         const retryOwned = await ownedEventHashes(engine, 'default', Number(retryDepthRow!.id));
         expect(retryOwned.has(taraRow!.content_hash)).toBe(true);
 
+        // p4/red-team#1: a prior activation that failed with generation_fenced must NOT silently rebase onto a newer generation via :retry:1
+        const fencedDepth = 'meetings/fenced-act-sync';
+        await operationsByName.put_page.handler(ctx, {
+          slug: fencedDepth,
+          content: `---\ntype: meeting\ntitle: Fenced Sync\ndate: ${today}\n---\n\n${BODY}`,
+        });
+        await runChroniclePhase(engine, ['A1 owns one', 'A2 owns two', 'A3 owns three', 'A4 owns four']);
+        const fCur = (await engine.readPageSnapshot(fencedDepth, { sourceId: 'default' }))!;
+        await operationsByName.put_page.handler(ctx, {
+          slug: fencedDepth,
+          expected_revision: fCur.revision,
+          content: `---\ntype: meeting\ntitle: Fenced Sync\ndate: ${today}\n---\n\n${BODY} Fenced revision.`,
+        });
+        await runChroniclePhase(engine, ['B1 owns fenced retry']);
+        const [fencedHold] = await engine.executeRaw<{ hold_id: string; proposal: Array<{ key: string; content: string; identityHash: string }> }>(
+          "SELECT hold_id, proposal FROM derived_generations WHERE state='held' AND kind='chronicle_event' AND owner_key=$1",
+          [`depth:${fencedDepth}`],
+        );
+        const fKey = { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${fencedDepth}` };
+        const fInput = await chronicleEventAdapter.readInput(engine, fKey, { decisionRequestId: null });
+        const fPlan = await planManagedGeneration(engine, chronicleEventAdapter, {
+          key: fKey,
+          items: fencedHold!.proposal,
+          input: fInput,
+          expectedGeneration: 1,
+          runId: `release:${fencedHold!.hold_id}`,
+          release: { holdId: fencedHold!.hold_id, reason: 'shrunk' },
+          note: { released: 'shrunk' },
+          context: { decisionRequestId: null, planned: { [fencedHold!.proposal[0]!.key]: fencedHold!.proposal[0]!.identityHash } },
+        }, { scope: `release:${fencedHold!.hold_id}` });
+        expect(fPlan.kind).toBe('publish');
+        const fActId = fPlan.kind === 'publish' ? fPlan.intent.activationId : '';
+        await engine.transaction(async tx => {
+          await declareDurablePersistence(tx);
+          await tx.executeRaw(
+            `INSERT INTO persistence_requests (
+               principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, error_code, error_message, completed_at
+             ) VALUES ($1, $2, $3::uuid, 'submit_job', 'default', $4::uuid, $5, 'fenced-attempt-1-digest', '{}'::jsonb, $6::text::jsonb, 'failed', 2, 0, 'generation_fenced', 'stale_generation: superseded by G2', now())`,
+            [maint.writer.principal.kind, maint.writer.principal.id, fActId, maint.writer.sourceIncarnation, fencedDepth, JSON.stringify(maint.writer)],
+          );
+        });
+        const pFenced = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
+        const aFenced = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true }, pFenced.preview_hash!);
+        expect(aFenced.outcome_items).toEqual([expect.objectContaining({ item: `default:depth:${fencedDepth}`, outcome: 'changed_since_preview' })]);
+        await engine.executeRaw("DELETE FROM derived_generations WHERE state='held' AND owner_key=$1", [`depth:${fencedDepth}`]);
+
         // p3/specialist-batched#1: managed partial atom release-held preserves previously live atoms and does not stamp full completion
         const atomOriginSlug = 'notes/partial-atoms-13086';
         await putManagedNote(ctx, atomOriginSlug, 'Long source page for partial managed atom release-held verification.');
