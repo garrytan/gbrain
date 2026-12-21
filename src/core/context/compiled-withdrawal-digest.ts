@@ -486,10 +486,18 @@ export function confirmDiskLeakLocally(
       ? (removedLower.includes(lower) || removedLower.includes(escaped) || (norm.length >= 4 && removedNorm.includes(norm)))
       : removedLines.some(line => line.trim().toLowerCase() === lower);
     if (!inRemoved) continue;
-    const exceedsLive =
+    // Issue 12954: a raw-form hit only confirms a removal when the live text
+    // does not still hold a whitespace-equivalent copy of the claim. When the
+    // normalized occurrence counts are equal and non-zero on both sides, the
+    // raw delta came from spacing or case, not from a removed instance.
+    const liveHoldsEquivalentCopy = norm.length >= 4
+      && countOccurrences(diskNorm, norm) === countOccurrences(liveNorm, norm)
+      && countOccurrences(diskNorm, norm) > 0;
+    const exceedsLive = !liveHoldsEquivalentCopy && (
       countOccurrences(diskLower, lower) > countOccurrences(liveLower, lower) ||
       countOccurrences(diskLower, escaped) > countOccurrences(liveLower, escaped) ||
-      (norm.length >= 4 && countOccurrences(diskNorm, norm) > countOccurrences(liveNorm, norm));
+      (norm.length >= 4 && countOccurrences(diskNorm, norm) > countOccurrences(liveNorm, norm))
+    );
     if (exceedsLive) textMatches++;
   }
   if (textMatches > 0) return { confirmation: 'withdrawn_text', matches: textMatches };
