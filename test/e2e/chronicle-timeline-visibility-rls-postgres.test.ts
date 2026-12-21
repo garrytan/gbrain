@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
+import { withWriteTrust } from '../../src/core/persistence/context.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 
@@ -194,6 +195,26 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
       }, { sourceId: src });
     }
 
+    // Seed an operator_curated chat page + event projection in src-a via real write-trust context to verify post-query quoting runs under RLS.
+    await engine.transaction((tx) => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'sync' } }, async () => {
+      await seedPage(tx, { slug: 'chats/rls-quoted', title: 'RLS Quoted Chat', type: 'chat', sourceId: 'src-a' });
+      await seedPage(tx, {
+        slug: 'chats/rls-quoted-event',
+        title: 'RLS Quoted Event',
+        type: 'chat',
+        sourceId: 'src-a',
+        effectiveDate: '2026-04-12T12:00:00Z',
+        frontmatter: { event: { kind: 'chat-summary', who: ['chats/rls-quoted'] } },
+      });
+      await tx.upsertEventProjection({
+        depthSlug: 'chats/rls-quoted',
+        eventSlug: 'chats/rls-quoted-event',
+        date: '2026-04-12',
+        summary: 'chat-operator-curated-row',
+        sourceId: 'src-a',
+      });
+    }));
+
     const [state] = await engine.executeRaw<{ rowsecurity: boolean }>(
       `SELECT rowsecurity FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'pages'`);
     hadRowSecurity = state.rowsecurity;
@@ -292,6 +313,21 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
       otd: ['rls-otd-src-b'],
       lastSeen: '2026-05-10',
     });
+
+    // Remote post-query quoting & trust stamping must also run under RLS so operator_curated chat rows stay fenced.
+    const quotedUnderRls = await asRole(engine, async (tx) => {
+      const ctx = makeCtx(tx, { remote: true, sourceId: 'src-a' });
+      const day = await operationsByName.chronicle_day.handler(ctx, { date: '2026-04-12', limit: 5 }) as Array<{ summary: string; kind?: string | null; quoted?: string }>;
+      const tl = await operationsByName.get_timeline.handler(ctx, { slug: 'chats/rls-quoted', source_id: 'src-a' }) as Array<{ summary: string; quoted?: string }>;
+      return { day, tl };
+    });
+    expect(quotedUnderRls.day).toHaveLength(1);
+    expect(quotedUnderRls.day[0]!.quoted).toBe('transcript');
+    expect(quotedUnderRls.day[0]!.summary).toContain('quoted');
+    expect(quotedUnderRls.day[0]!.kind ?? '').toContain('quoted');
+    expect(quotedUnderRls.tl).toHaveLength(1);
+    expect(quotedUnderRls.tl[0]!.quoted).toBe('transcript');
+    expect(quotedUnderRls.tl[0]!.summary).toContain('quoted');
 
     // Control: with GBRAIN_RLS_SCOPE_BINDING=0 and empty app.scopes, RLS admits zero rows on all five reads.
     process.env.GBRAIN_RLS_SCOPE_BINDING = '0';

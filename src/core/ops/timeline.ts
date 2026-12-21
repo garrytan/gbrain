@@ -18,6 +18,7 @@ import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/pr
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
 import {
   enforceSubagentSlugFence,
@@ -155,7 +156,8 @@ const get_timeline: Operation = {
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
-    return quoteTimelineRows(ctx, targetSlug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
+    const stamped = await withScopedEngineRead(ctx.engine, scope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => (e as { id: number }).id));
+    return quoteTimelineRows(ctx, targetSlug, stamped, scope);
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },

@@ -29,6 +29,7 @@ import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
 import { currentValidTime } from '../valid-time.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
@@ -230,8 +231,9 @@ const get_page: Operation = {
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true); // #6259
     let timelineEntries;
     if (includeTimelineEntries && !quarantined?.body_omitted) {
-      const entries = await ctx.engine.getTimeline(page.slug, { ...await readPolicyOpts(ctx, { sourceId: page.source_id }), eligibility: readable.eligibility });
-      const rows = await quoteTimelineRows(ctx, page.slug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => e.id));
+      const tlScope = await readPolicyOpts(ctx, { sourceId: page.source_id });
+      const entries = await ctx.engine.getTimeline(page.slug, { ...tlScope, eligibility: readable.eligibility });
+      const rows = await quoteTimelineRows(ctx, page.slug, await withScopedEngineRead(ctx.engine, tlScope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => e.id)), tlScope);
       timelineEntries = redactRetrievalOutput(rows, {}, { uncapped: true }).results;
     }
     // Read-only, over the same visibility-filtered body the reader gets.

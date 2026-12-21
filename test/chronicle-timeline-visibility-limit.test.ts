@@ -8,6 +8,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadChronicleContext } from '../src/core/context/chronicle-context.ts';
+import { quoteTimelineRows } from '../src/core/ops/timeline-quote.ts';
 
 const ENTITY = 'people/alex-example';
 const DIARY_PAGE = 'life/diary/2026-06-18';
@@ -85,6 +86,8 @@ describe('chronicle timeline visibility filtering before LIMIT (PGLite)', () => 
       await engine.addTimelineEntry(DIARY_PAGE, { date: TODAY, source: `recent-diary-${i}`, summary: `recent-diary-row-${i}`, detail: '' });
     }
     await engine.addTimelineEntry(ENTITY, { date: TODAY, source: 'meetings/today-sync', summary: 'recent-public-row', detail: '' });
+    await engine.mergeOntologyFact({ entitySlug: ENTITY, dimension: 'role', value: 'advisor', source: 'meetings/today-sync', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: ENTITY, dimension: 'mood', value: 'focused', source: DIARY_PAGE, status: 'active', visibility: 'world' });
   });
 
   afterAll(async () => { await engine.disconnect(); });
@@ -126,5 +129,32 @@ describe('chronicle timeline visibility filtering before LIMIT (PGLite)', () => 
 
     const direct = await loadChronicleContext(engine, { days: 2, limit: 10, remote: false });
     expect(direct.recent_timeline.some((r) => r.summary === 'recent-diary-row-1')).toBe(true);
+  });
+
+  test('excludeDiary cannot be weakened remotely, applies consistently to ontology, and missing metadata fails closed', async () => {
+    const remoteAttempt = await loadChronicleContext(engine, { days: 2, limit: 1, entities: [ENTITY], remote: true, excludeDiary: false });
+    expectSingleSummary(remoteAttempt.recent_timeline, 'recent-public-row');
+    expect((remoteAttempt.ontologies[ENTITY] ?? []).map((v) => v.dimension)).toEqual(['role']);
+
+    const localOptIn = await loadChronicleContext(engine, { days: 2, limit: 1, entities: [ENTITY], remote: false, excludeDiary: true });
+    expectSingleSummary(localOptIn.recent_timeline, 'recent-public-row');
+    expect((localOptIn.ontologies[ENTITY] ?? []).map((v) => v.dimension)).toEqual(['role']);
+
+    const emptyGrantCtx: OperationContext = {
+      ...ctx(true),
+      sourceId: undefined as unknown as string,
+      auth: { allowedSources: [] } as unknown as OperationContext['auth'],
+    };
+    await expect(
+      operationsByName.chronicle_last_seen.handler(emptyGrantCtx, { entity: DIARY_PAGE, asof: '2026-06-21' }),
+    ).rejects.toMatchObject({ code: 'permission_denied' });
+
+    const quotedMissing = await quoteTimelineRows(
+      { engine, remote: true },
+      'chat/missing-page',
+      [{ page_id: 999_999, summary: 'unverified payload', trust_tier: 'operator_curated' }],
+    );
+    expect(quotedMissing[0]).toMatchObject({ quoted: 'transcript' });
+    expect(quotedMissing[0]!.summary).toContain('quoted');
   });
 });

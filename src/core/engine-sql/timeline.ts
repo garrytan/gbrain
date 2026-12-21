@@ -138,7 +138,7 @@ function chronicleSourceCond(opts?: PageReadScope, ep = false) {
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${privateTimelineEventFilterForCaller('te')}`)
       : null;
     const diary = opts?.excludeDiary && !ep
-      ? trustedSql(`AND NOT starts_with(p.slug, 'life/diary/') AND (ep.slug IS NULL OR NOT starts_with(ep.slug, 'life/diary/')) AND (te.event_page_id IS NULL OR NOT EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND starts_with(dep.slug, 'life/diary/'))) AND strpos(COALESCE(te.source, ''), 'life/diary/') = 0`)
+      ? trustedSql(`AND NOT starts_with(p.slug, 'life/diary/') AND (ep.slug IS NULL OR NOT starts_with(ep.slug, 'life/diary/')) AND (te.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND NOT starts_with(dep.slug, 'life/diary/'))) AND strpos(COALESCE(te.source, ''), 'life/diary/') = 0`)
       : null;
     const filters = privacy && diary ? sqlFragment`${privacy} ${diary}` : diary ?? privacy ?? sqlFragment``;
     if (opts?.sourceIds && opts.sourceIds.length > 0)
