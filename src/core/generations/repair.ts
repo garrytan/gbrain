@@ -362,9 +362,10 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
   if (approved.refused.length) return { applied: false, outcome: 'refused', reason: approved.refused.join(', ') };
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   if (approved.mode === 'release-held') {
-    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string }>(
-      `SELECT proposal, hold_id FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
+    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string; held_context: { partial?: boolean } | null }>(
+      `SELECT proposal, hold_id, held_context FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
     if (!row || row.hold_id !== approved.hold_id || !row.proposal) return changed('the held result changed or was released since the preview');
+    const partial = row.held_context?.partial === true;
     const managed = await managedPersistenceEnabled(ctx.engine);
     if (adapter.kind === 'chronicle_event') {
       const { releaseChronicleHold } = await import('../chronicle/publish.ts');
@@ -376,10 +377,17 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
         proposal: row.proposal,
         managed,
         inputPin: approved.input_pin,
+        partial,
       });
     }
     if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
-    const outcome = await publishGeneration(ctx.engine, adapter, { key, items: row.proposal, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+    const outcome = await publishGeneration(ctx.engine, adapter, {
+      key,
+      items: row.proposal,
+      ...(partial ? { partial: true } : {}),
+      runId: `release:${approved.hold_id}`,
+      release: { holdId: approved.hold_id, reason: approved.reason },
+    });
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
     return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...(outcome.state === 'published' ? { retired: outcome.retired.length } : {}) } };
   }

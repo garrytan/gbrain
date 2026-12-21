@@ -30,6 +30,7 @@ import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import type { ChronicleJudgeResult } from '../src/core/chronicle/extract-events.ts';
 import { CHRONICLE_EVENT_INTENT, ownedEventHashes, prepareChronicleMutation } from '../src/core/chronicle/publish.ts';
 import { GENERATION_ACTIVATE_INTENT, prepareGenerationActivation } from '../src/core/generations/managed.ts';
+import { publishExtractedFacts } from '../src/core/generations/adapters/extracted-facts.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -153,26 +154,55 @@ for (const backend of backends) {
           'gbrain', 'repair', 'generations', '--kind', 'atom', '--mode', 'release-held', '--source', 'default', '--held', '--json',
         ]);
 
-        // Managed & unmanaged release-held refusal parity for non-self-contained kinds (fact_fence, take_fence, dream_summary, think_synthesis, drift_report) + extracted_facts managed refusal
-        await seedHeldRow(engine, { kind: 'extracted_facts', ownerKey: 'page:notes/live-page:conversation', holdId: 'h-ef-rel', proposal: [{ key: 'fact:1', content: '{}', identityHash: 'f1' }] });
+        // Managed & unmanaged release-held refusal parity for all non-self-contained kinds (fact_fence, take_fence, dream_summary, think_synthesis, drift_report, synthesis, consolidation)
         for (const k of ['dream_summary', 'think_synthesis', 'drift_report'] as const) {
-          await seedHeldRow(engine, { kind: k, ownerKey: 'page:notes/live-page', holdId: `h-${k}-rel`, proposal: [{ key: 'notes/live-page', content: '{}', identityHash: 's1' }] });
+          await seedHeldRow(engine, { kind: k, ownerKey: 'page:notes/live-page', holdId: `h-${k}-rel`, proposal: [{ ['key']: 'notes/live-page', content: '{}', identityHash: 's1' }] });
         }
+        await seedHeldRow(engine, { kind: 'synthesis', ownerKey: 'subject:s1', holdId: 'h-syn-rel', proposal: [{ ['key']: 'concepts/c1', content: '{}', identityHash: 's2' }] });
+        await seedHeldRow(engine, { kind: 'consolidation', ownerKey: 'entity:e1:cluster:1', holdId: 'h-con-rel', proposal: [{ ['key']: 'fact:1', content: '{}', identityHash: 's3' }] });
         for (const fk of ['fact_fence', 'take_fence'] as const) {
           await seedHeldRow(engine, { kind: fk, ownerKey: 'page:notes/live-page', holdId: `h-${fk}-rel`, reason: 'no_proof', proposal: null });
         }
-        for (const k of ['extracted_facts', 'dream_summary', 'think_synthesis', 'drift_report', 'fact_fence', 'take_fence'] as const) {
-          const prev = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true });
-          expect(prev.listing?.[0]?.class).toBe('refused');
-        }
-        // Flip persistence_brain off to verify unmanaged brains also refuse non-self-contained kinds (dream_summary/think_synthesis/drift_report/fences) instead of crashing with context=undefined, while allowing extracted_facts
+        // Create a real held extracted_facts generation (4 -> 1 shrink) and verify managed refuses while unmanaged releases end-to-end
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        for (const k of ['dream_summary', 'think_synthesis', 'drift_report', 'fact_fence', 'take_fence'] as const) {
+        const efInput = { pin: 'ef-pin-v1', size: 100 };
+        await publishExtractedFacts(engine, {
+          sourceId: 'default', slug: 'notes/live-page', writer: 'conversation', coverage: 'whole_body', input: efInput,
+          facts: [
+            { fact: 'Fact alpha from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
+            { fact: 'Fact beta from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
+            { fact: 'Fact gamma from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
+            { fact: 'Fact delta from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
+          ],
+        });
+        const efHeld = await publishExtractedFacts(engine, {
+          sourceId: 'default', slug: 'notes/live-page', writer: 'conversation', coverage: 'whole_body', input: { pin: 'ef-pin-v2', size: 100 },
+          facts: [{ fact: 'Fact epsilon kept after shrink', visibility: 'world', source_markdown_slug: 'notes/live-page' }],
+        });
+        expect(efHeld.state).toBe('held');
+
+        // Re-enable managed to verify managed refuses extracted_facts + all non-self-contained kinds leaving held rows intact
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        for (const k of ['extracted_facts', 'dream_summary', 'think_synthesis', 'drift_report', 'fact_fence', 'take_fence', 'synthesis', 'consolidation'] as const) {
           const prev = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true });
           expect(prev.listing?.[0]?.class).toBe('refused');
         }
-        const efUnmanagedPrev = await runGenRepair(engine, { kind: 'extracted_facts', mode: 'release-held', held: true });
-        expect(efUnmanagedPrev.listing?.[0]?.class).toBe('release-held');
+        // Unmanaged: still refuses non-self-contained kinds (incl. synthesis & consolidation) and leaves held rows untouched, while releasing extracted_facts end-to-end!
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        for (const k of ['dream_summary', 'think_synthesis', 'drift_report', 'fact_fence', 'take_fence', 'synthesis', 'consolidation'] as const) {
+          const prev = await runGenRepair(engine, { kind: k, mode: 'release-held', held: true });
+          expect(prev.listing?.[0]?.class).toBe('refused');
+        }
+        const synAfter = await engine.executeRaw<{ hold_id: string }>("SELECT hold_id FROM derived_generations WHERE kind IN ('synthesis','consolidation') AND state='held' ORDER BY kind");
+        expect(synAfter.map(r => r.hold_id)).toEqual(['h-con-rel', 'h-syn-rel']);
+
+        const efPrev = await runGenRepair(engine, { kind: 'extracted_facts', mode: 'release-held', held: true });
+        expect(efPrev.listing?.[0]?.class).toBe('release-held');
+        const efApplied = await runGenRepair(engine, { kind: 'extracted_facts', mode: 'release-held', held: true }, efPrev.preview_hash!);
+        expect(efApplied.outcome_items).toEqual([expect.objectContaining({ outcome: 'released' })]);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE kind='extracted_facts' AND state='held'")).toEqual([]);
+        const liveEf = await engine.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE source_id='default' AND source_markdown_slug='notes/live-page' AND expired_at IS NULL");
+        expect(liveEf.map(f => f.fact)).toEqual(['Fact epsilon kept after shrink']);
       }, { databaseUrl });
     }, 120_000);
 
@@ -343,6 +373,7 @@ for (const backend of backends) {
         ops: {
           putMeeting: (slug: string, body: string, vis?: 'world' | 'private') => Promise<void>;
           editEvent: (slug: string, body: string) => Promise<void>;
+          putEventMarkdown: (slug: string, markdown: string, parsed: { title: string; compiledTruth: string; frontmatter: Record<string, unknown> }) => Promise<void>;
         },
       ) => {
         const depth = 'meetings/launch-sync';
@@ -512,6 +543,49 @@ for (const backend of backends) {
         const crossPrev = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
         expect(crossPrev.listing?.[0]?.class).toBe('refused');
         expect(crossPrev.listing?.[0]?.detail).toContain('different depth page');
+        await engine.executeRaw("DELETE FROM derived_generations WHERE state='held' AND owner_key=$1", [`depth:${guardDepth}`]);
+
+        // Red Team p2#1 + p2#2: partial hold (held_context.partial=true) preserves previously live events and retries cleanly even if member page already committed at item.identityHash!
+        const partialDepth = 'meetings/partial-sync';
+        await ops.putMeeting(partialDepth, BODY);
+        await runChroniclePhase(engine, ['Kim owns baseline rollout', 'Leo owns monitoring', 'Noah owns alerts', 'Opal owns runbook']);
+        await ops.putMeeting(partialDepth, `${BODY} Partial addendum.`);
+        // Create a held shrink proposal (4 -> 1) for a new event 'Mia owns partial patch' and mark held_context.partial=true
+        await runChroniclePhase(engine, ['Mia owns partial patch']);
+        const [partHold] = await engine.executeRaw<{ id: number; proposal: Array<{ key: string; content: string; identityHash: string }> }>(
+          "SELECT id, proposal FROM derived_generations WHERE state='held' AND kind='chronicle_event' AND owner_key=$1",
+          [`depth:${partialDepth}`],
+        );
+        expect(partHold?.proposal?.length).toBe(1);
+        await engine.executeRaw(
+          `UPDATE derived_generations SET held_context = held_context || '{"partial":true}'::jsonb WHERE id=$1`,
+          [partHold!.id],
+        );
+        // Simulate crash between member commit and activation commit: pre-write Mia's event page at exact proposal identity while absent from chronicle_page_state & derived_generation_items!
+        const miaItem = partHold!.proposal[0]!;
+        const miaParsed = JSON.parse(miaItem.content) as { markdown: string; title: string; compiledTruth: string; frontmatter: Record<string, unknown> };
+        await ops.putEventMarkdown(miaItem.key, miaParsed.markdown, miaParsed);
+        const pPart = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
+        expect(pPart.listing).toEqual([expect.objectContaining({ item: `default:depth:${partialDepth}`, class: 'release-held' })]);
+        const aPart = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true }, pPart.preview_hash!);
+        expect(aPart.outcome_items).toEqual([expect.objectContaining({ item: `default:depth:${partialDepth}`, outcome: 'released' })]);
+        // All 3 events (Kim, Leo carried + Mia released) remain live and recorded in chronicle_page_state!
+        const livePartialEvents = await engine.executeRaw<{ what: string; content_hash: string }>(
+          "SELECT frontmatter->'event'->>'what' AS what, content_hash FROM pages WHERE source_id='default' AND type='event' AND deleted_at IS NULL AND frontmatter->'event'->>'depth'=$1 ORDER BY what",
+          [partialDepth],
+        );
+        expect(livePartialEvents.map(e => e.what)).toEqual([
+          'Kim owns baseline rollout',
+          'Leo owns monitoring',
+          'Mia owns partial patch',
+          'Noah owns alerts',
+          'Opal owns runbook',
+        ]);
+        const [partDepthRow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug=$1", [partialDepth]);
+        const partOwned = await ownedEventHashes(engine, 'default', Number(partDepthRow!.id));
+        for (const ev of livePartialEvents) {
+          expect(partOwned.has(ev.content_hash)).toBe(true);
+        }
       };
 
       // Managed arm
@@ -534,6 +608,9 @@ for (const backend of backends) {
               expected_revision: cur.revision,
               content: `---\ntype: event\ntitle: ${cur.page.title}\nevent:\n  when: ${today}\n  who:\n    - people/alice-example\n  what: Bob owns launch communications\n  kind: commitment\n  depth: meetings/launch-sync\nevent_date: ${today}\ncaptured_via: life-chronicle:v1\nvisibility: world\n---\n\n${body}`,
             });
+          },
+          putEventMarkdown: async (slug, markdown) => {
+            await operationsByName.put_page.handler(ctx, { slug, content: markdown });
           },
         });
       }, { databaseUrl });
@@ -560,6 +637,12 @@ for (const backend of backends) {
                 await maintenanceTransaction(engine, tx => tx.putPage(slug, {
                   type: 'event', title: cur.page.title, compiled_truth: body,
                   frontmatter: { ...(cur.page.frontmatter ?? {}) },
+                }, { sourceId: 'default' }));
+              },
+              putEventMarkdown: async (slug, _markdown, parsed) => {
+                await maintenanceTransaction(engine, tx => tx.putPage(slug, {
+                  type: 'event', title: parsed.title, compiled_truth: parsed.compiledTruth,
+                  frontmatter: parsed.frontmatter,
                 }, { sourceId: 'default' }));
               },
             });

@@ -186,7 +186,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
 }
 
 /** The live content hash of each proposed event (what the chronicle ledger records as the extractor's). */
-async function writtenEvents(engine: BrainEngine, sourceId: string, items: readonly ProposedItem[]): Promise<Array<{ slug: string; hash: string }>> {
+async function writtenEvents(engine: BrainEngine, sourceId: string, items: ReadonlyArray<Pick<ProposedItem, 'key'>>): Promise<Array<{ slug: string; hash: string }>> {
   if (!items.length) return [];
   const rows = await engine.executeRaw<{ slug: string; content_hash: string | null }>(
     'SELECT slug, content_hash FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL', [sourceId, items.map(item => item.key)]);
@@ -413,6 +413,7 @@ export async function releaseChronicleHold(
     proposal: readonly ProposedItem[];
     managed: boolean;
     inputPin?: string | null;
+    partial?: boolean;
   },
 ): Promise<ReleaseChronicleOutcome> {
   const refused = (reason: string): ReleaseChronicleOutcome => ({ applied: false, outcome: 'refused', reason: `${opts.ownerKey}: ${reason}` });
@@ -435,15 +436,22 @@ export async function releaseChronicleHold(
   for (const { item, event } of parsed.entries) {
     const existing = await engine.readPageSnapshot(item.key, { sourceId: opts.sourceId, includeDeleted: true });
     if (existing && !existing.page.deleted_at && existing.page.type === 'event' && existing.page.content_hash) {
-      const recordedIdentity = recorded.get(item.key);
-      if (recordedIdentity && recordedIdentity === pageIdentityHash({
+      const existingIdentity = pageIdentityHash({
         type: existing.page.type,
         title: existing.page.title,
         compiled_truth: existing.page.compiled_truth,
         timeline: existing.page.timeline,
         frontmatter: existing.page.frontmatter,
         tags: existing.tags,
-      })) {
+      });
+      const recordedIdentity = recorded.get(item.key);
+      const fm = existing.page.frontmatter ?? {};
+      const isChronicleOrigin = String(fm.captured_via ?? '').startsWith('life-chronicle:')
+        && (fm.event as { depth?: unknown } | undefined)?.depth === depthSlug;
+      if (
+        (recordedIdentity && recordedIdentity === existingIdentity)
+        || (isChronicleOrigin && existingIdentity === item.identityHash)
+      ) {
         owned.add(existing.page.content_hash);
       }
     }
@@ -480,6 +488,7 @@ export async function releaseChronicleHold(
     key,
     items,
     input,
+    ...(opts.partial ? { partial: true } : {}),
     runId: `release:${opts.holdId}`,
     release: { holdId: opts.holdId, reason: opts.reason },
     note: { released: opts.reason },
@@ -503,7 +512,10 @@ export async function releaseChronicleHold(
   }
 
   if (outcome?.state === 'held') return refused(`still held (${outcome.reason})`);
-  const written = await writtenEvents(engine, opts.sourceId, items);
+  const syncedItems: Array<Pick<ProposedItem, 'key'>> = opts.partial
+    ? [...new Set([...recorded.keys(), ...items.map(item => item.key)])].map(slug => ({ key: slug }))
+    : items;
+  const written = await writtenEvents(engine, opts.sourceId, syncedItems);
   await syncChroniclePageStateEvents(engine.executeRaw.bind(engine), {
     sourceId: opts.sourceId,
     pageId: pin.pageId,
