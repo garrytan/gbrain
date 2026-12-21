@@ -656,6 +656,76 @@ export async function phantomHasResidue(engine: BrainEngine, page: Page): Promis
   return (await engine.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [page.id])).length > 0;
 }
 
+function unlinkVerifiedClassicStubFile(args: {
+  slug: string;
+  sourceId: string;
+  phantomPath: string;
+  phantomRoot: string;
+  expectedFileBytes: string | null;
+  canonicalFilePath: string | null;
+  verifiedPhantomClaimRoot: string | null;
+  verifiedCanonicalPhantomPath: string | null;
+}): string | undefined {
+  const {
+    slug,
+    sourceId,
+    phantomPath,
+    phantomRoot,
+    expectedFileBytes,
+    canonicalFilePath,
+    verifiedPhantomClaimRoot,
+    verifiedCanonicalPhantomPath,
+  } = args;
+  let stat: fs.Stats | null = null;
+  try { stat = fs.lstatSync(phantomPath); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return phantomFileDriftToken(slug, sourceId, 'during');
+    }
+  }
+  if (!stat) return undefined;
+
+  let targetToUnlink = phantomPath;
+  let preUnlinkSafe = stat.isFile()
+    && isWriteTargetContained(phantomPath, phantomRoot)
+    && (canonicalFilePath === null || !pathsReferToSameFile(phantomPath, canonicalFilePath));
+  if (preUnlinkSafe && verifiedPhantomClaimRoot && verifiedCanonicalPhantomPath) {
+    try {
+      const currentRoot = fs.realpathSync(phantomRoot);
+      const relToRoot = path.relative(path.resolve(phantomRoot), path.resolve(phantomPath));
+      const recheckedNative = nativeFileTarget(currentRoot, path.join(currentRoot, relToRoot));
+      const currentCanonical = fs.realpathSync(recheckedNative);
+      preUnlinkSafe = currentRoot === verifiedPhantomClaimRoot
+        && currentCanonical === verifiedCanonicalPhantomPath;
+      if (preUnlinkSafe) targetToUnlink = recheckedNative;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      preUnlinkSafe = false;
+    }
+  }
+  if (!preUnlinkSafe) return phantomFileDriftToken(slug, sourceId, 'during');
+
+  let current: string | null = null;
+  try { current = fs.readFileSync(targetToUnlink, 'utf-8'); } catch { /* vanished: nothing to remove */ }
+  if (current === null) return undefined;
+  if (current !== expectedFileBytes) return phantomFileDriftToken(slug, sourceId, 'during');
+
+  try {
+    fs.unlinkSync(targetToUnlink);
+  } catch (err) {
+    // ENOENT is fine (someone else got there first). Anything else
+    // is logged but doesn't unwind the redirect — the next sync will
+    // notice the dangling .md and soft-delete-on-disk-miss it.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        `[gbrain] phantom-redirect: unlink ${phantomPath} failed (${msg}); cycle continues\n`,
+      );
+    }
+  }
+  return undefined;
+}
+
 /**
  * Single-phantom redirect. Caller (the pass) is responsible for the
  * outer lock + the audit-log cap.
@@ -900,60 +970,18 @@ export async function tryRedirectPhantom(
   // a normal deletion (not a regression). The file is re-read right before
   // the unlink: one that changed since it was compared is kept and reported.
   await maintenanceTransaction(engine, tx => tx.softDeletePage(page.slug, { sourceId }));
-  let held: string | undefined;
-  if (phantomFile && phantomPath && phantomRoot) {
-    let stat: fs.Stats | null = null;
-    try { stat = fs.lstatSync(phantomPath); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        held = phantomFileDriftToken(page.slug, sourceId, 'during');
-      }
-    }
-    if (stat) {
-      let targetToUnlink = phantomPath;
-      let preUnlinkSafe = stat.isFile()
-        && isWriteTargetContained(phantomPath, phantomRoot)
-        && (canonicalFilePath === null || !pathsReferToSameFile(phantomPath, canonicalFilePath));
-      if (preUnlinkSafe && verifiedPhantomClaimRoot && verifiedCanonicalPhantomPath) {
-        try {
-          const currentRoot = fs.realpathSync(phantomRoot);
-          const relToRoot = path.relative(path.resolve(phantomRoot), path.resolve(phantomPath));
-          const recheckedNative = nativeFileTarget(currentRoot, path.join(currentRoot, relToRoot));
-          const currentCanonical = fs.realpathSync(recheckedNative);
-          preUnlinkSafe = currentRoot === verifiedPhantomClaimRoot
-            && currentCanonical === verifiedCanonicalPhantomPath;
-          if (preUnlinkSafe) targetToUnlink = recheckedNative;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'ENOENT') stat = null;
-          else preUnlinkSafe = false;
-        }
-      }
-      if (!stat) {
-        // File vanished between lstatSync and realpathSync; nothing to remove.
-      } else if (!preUnlinkSafe) {
-        held = phantomFileDriftToken(page.slug, sourceId, 'during');
-      } else {
-        let current: string | null = null;
-        try { current = fs.readFileSync(targetToUnlink, 'utf-8'); } catch { /* vanished: nothing to remove */ }
-        if (current !== null && current !== phantomFile.expectedFileBytes) held = phantomFileDriftToken(page.slug, sourceId, 'during');
-        else if (current !== null) {
-          try {
-            fs.unlinkSync(targetToUnlink);
-          } catch (err) {
-            // ENOENT is fine (someone else got there first). Anything else
-            // is logged but doesn't unwind the redirect — the next sync will
-            // notice the dangling .md and soft-delete-on-disk-miss it.
-            const code = (err as NodeJS.ErrnoException).code;
-            if (code !== 'ENOENT') {
-              const msg = err instanceof Error ? err.message : String(err);
-              process.stderr.write(
-                `[gbrain] phantom-redirect: unlink ${phantomPath} failed (${msg}); cycle continues\n`,
-              );
-            }
-          }
-        }
-      }
-    }
-  }
+  const held = phantomFile && phantomPath && phantomRoot
+    ? unlinkVerifiedClassicStubFile({
+        slug: page.slug,
+        sourceId,
+        phantomPath,
+        phantomRoot,
+        expectedFileBytes: phantomFile.expectedFileBytes,
+        canonicalFilePath,
+        verifiedPhantomClaimRoot,
+        verifiedCanonicalPhantomPath,
+      })
+    : undefined;
 
   logPhantomEvent({
     phantom_slug: page.slug,
