@@ -25,10 +25,10 @@ import { testBackends } from './helpers/test-backends.ts';
 import { withEnv, envForFile } from './helpers/with-env.ts';
 import { page, withRefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
-/** GST-2988: these tests pin the publish refusal, which secrets.on_push refuse keeps. */
-envForFile({ GBRAIN_SECRETS_ON_PUSH: 'refuse' });
-
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-reconcile-')));
+
+/** GST-2988: these tests pin the publish refusal, which secrets.on_push refuse keeps. */
+envForFile({ GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_HOME: dir });
 const identity = { GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
   '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -51,8 +51,10 @@ afterAll(async () => {
 });
 
 interface Repo { remote: string; root: string; sibling: string }
-function repo(name: string): Repo {
-  const remote = join(dir, `${name}.git`), root = join(dir, name), sibling = join(dir, `${name}-sibling`);
+function repo(name: string, opts: { managedClone?: boolean } = {}): Repo {
+  const clonesBase = join(dir, '.gbrain', 'clones');
+  if (opts.managedClone) mkdirSync(clonesBase, { recursive: true });
+  const remote = join(dir, `${name}.git`), root = opts.managedClone ? join(clonesBase, name) : join(dir, name), sibling = join(dir, `${name}-sibling`);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, root], { stdio: 'ignore' });
   git(root, 'checkout', '-q', '-b', 'main');
@@ -248,7 +250,7 @@ test('a brain whose sources have no Git checkout reports no_repo', async () => {
 test('with automatic publishing turned off, local commits stay unpublished while a checkout behind still fast-forwards', async () => {
   const engine = plain;
   try {
-    const r = repo('optout');
+    const r = repo('optout', { managedClone: true });
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::jsonb)', ['optout-source', r.root, JSON.stringify({ remote_url: r.remote, managed_clone: true })]);
     await engine.setConfig(REFRESH_PUBLISH_DIVERGED_KEY, 'false');
     const theirs = siblingPush(r, 'notes/theirs.md', 'from the sibling\n');
@@ -287,7 +289,7 @@ test('a checkout gbrain did not clone for the source is never published by defau
 
 test('a checkout that fails with a plain error is reported for that checkout and the other checkouts still reconcile', async () => {
   const engine = plain;
-  const broken = repo('plain-error'), healthy = repo('plain-healthy');
+  const broken = repo('plain-error', { managedClone: true }), healthy = repo('plain-healthy', { managedClone: true });
   try {
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$4::jsonb),($3,$3,$5,$6::jsonb)',
       ['broken-source', broken.root, 'healthy-source', JSON.stringify({ remote_url: broken.remote, managed_clone: true }), healthy.root, JSON.stringify({ remote_url: healthy.remote, managed_clone: true })]);
@@ -306,7 +308,7 @@ test('a checkout that fails with a plain error is reported for that checkout and
 
 test('a commit-push child stopped before it finished (git_command_stopped) is a retryable failure, not a question for the user', async () => {
   const engine = plain;
-  const r = repo('child-stopped');
+  const r = repo('child-stopped', { managedClone: true });
   const stoppedCli = join(dir, 'bin', 'gbrain-stopped');
   const envelope = { code: 'git_command_stopped', message: 'git ls-files in the checkout did not finish: it ran past its 60 s limit and was stopped.', suggestion: 'Rerun the same command once.', reason: 'timeout' };
   writeFileSync(stoppedCli, `#!/bin/sh\necho '${JSON.stringify(envelope)}'\nexit 1\n`);
@@ -327,7 +329,7 @@ test('a commit-push child stopped by its output limit or a git crash goes to the
   ];
   try {
     for (const { id, stop } of stops) {
-      const r = repo(id);
+      const r = repo(id, { managedClone: true });
       const stoppedCli = join(dir, 'bin', `gbrain-${id}`);
       const envelope = { code: 'git_command_stopped', message: 'git ls-files in the checkout did not finish.', suggestion: 'Rerun the same command once.', detail: JSON.stringify(stop) };
       writeFileSync(stoppedCli, `#!/bin/sh\necho '${JSON.stringify(envelope)}'\nexit 1\n`);
@@ -350,5 +352,14 @@ test('a checkout with a recorded remote that gbrain did not clone keeps its loca
     expect(await reconcileAll(engine)).toMatchObject([{ sources: ['recorded-remote'], status: 'unpublished', ahead: 1 }]);
     expect(tip(r)).toBe(before);
     expect(onRemote(r, local)).toBe(false);
+
+    // #13013: even a pre-upgrade external row carrying stale managed_clone:true outside clones/ must stay unpublished by default
+    const ext = repo('stale-external-managed');
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::jsonb)', ['stale-external-managed', ext.root, JSON.stringify({ remote_url: ext.remote, managed_clone: true })]);
+    const extBefore = tip(ext);
+    const extLocal = commit(ext.root, 'notes/private.md', 'never auto-push external tree\n');
+    expect(await reconcileAll(engine, ['stale-external-managed'])).toMatchObject([{ sources: ['stale-external-managed'], status: 'unpublished', ahead: 1 }]);
+    expect(tip(ext)).toBe(extBefore);
+    expect(onRemote(ext, extLocal)).toBe(false);
   } finally { await resetPlain(); }
 }, 120_000);

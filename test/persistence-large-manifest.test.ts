@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -97,7 +97,7 @@ for (const backend of testBackends()) describe(`large worktree manifests (${back
 
   test('a 12k-file repository clones and reclones from a local bare repository', () => fixture(async home => {
     const bare = largeBareRepository(home, FILES);
-    const target = join(home, 'cloned');
+    const target = join(home, '.gbrain', 'clones', 'large-clone');
     const clone = async (_url: string, stage: string) => { execFileSync('git', ['clone', '--quiet', bare, stage], { stdio: ['ignore', 'ignore', 'pipe'] }); };
     const principal = await topologyPrincipal(engine);
     const add = { operation: 'add' as const, sourceId: 'large-clone', path: target, remoteUrl: REMOTE, requestId: randomUUID() };
@@ -108,12 +108,12 @@ for (const backend of testBackends()) describe(`large worktree manifests (${back
     expect(await runManagedSourceClone(engine, reclone, principal, reclone.requestId, { ...reclone, requestId: undefined, dryRun: undefined }, { clone }))
       .toMatchObject({ state: 'committed', cloned: true });
     await expectCompact('large-clone', target);
-    expect(readdirSync(home).some(name => name.includes('gbrain-old') || name.startsWith('.gbrain-clone'))).toBe(false);
+    expect(readdirSync(dirname(target)).some(name => name.includes('gbrain-old') || name.startsWith('.gbrain-clone'))).toBe(false);
   }), 240_000);
 
   test('a legacy manifest with a per-file map past 1 MiB is accepted by reclone recovery and compacted', () => fixture(async home => {
     const bare = largeBareRepository(home, 20);
-    const target = join(home, 'cloned');
+    const target = join(home, '.gbrain', 'clones', 'legacy-clone');
     const clone = async (_url: string, stage: string) => { execFileSync('git', ['clone', '--quiet', bare, stage], { stdio: ['ignore', 'ignore', 'pipe'] }); };
     const principal = await topologyPrincipal(engine);
     const add = { operation: 'add' as const, sourceId: 'legacy-clone', path: target, remoteUrl: REMOTE, requestId: randomUUID() };

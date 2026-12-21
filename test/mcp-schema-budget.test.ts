@@ -204,20 +204,22 @@ describe('served core tool list (<5K token profile for non-reloading hosts)', ()
 });
 
 describe('served starter tool list (Cat 40 configuration)', () => {
-  test('publish_skills on (the fresh-init default): 35 pure-memory/core/agent/discovery tools within the character ceiling', async () => {
+  test('publish_skills on (the fresh-init default): 33 stdio-callable pure-memory/core/discovery tools within the character ceiling', async () => {
     const ops = await served(true);
-    for (const moved of ['household_due', 'at_risk', 'policy_check', 'log_action', 'get_action', 'list_skills', 'get_skill']) {
+    for (const moved of ['household_due', 'at_risk', 'policy_check', 'log_action', 'get_action', 'list_skills', 'get_skill', 'submit_agent', 'get_agent_job']) {
       expect(ops.map(o => o.name)).not.toContain(moved);
     }
-    expect(ops.length).toBe(35); // GST-4984 (B2): trimmed 9 served (14 total) household, action-policy/action-ledger, and skill-management ops into opt-in packs
+    expect(ops.length).toBe(33); // STARTER_OPS (35) minus the 2 OAuth-only scope='agent' ops hidden on stdio
     expect(size(ops)).toBeLessThanOrEqual(SERVED_STARTER_MAX_CHARS);
     expect(json(ops)).toBeLessThanOrEqual(SERVED_STARTER_MAX_JSON_CHARS);
   });
 
-  test('publish_skills off: identical 35 tools within the character ceiling', async () => {
+  test('publish_skills off: identical 33 stdio-callable tools within the character ceiling', async () => {
     const ops = await served(false);
     expect(ops.map(o => o.name)).not.toContain('get_skill');
-    expect(ops.length).toBe(35);
+    expect(ops.map(o => o.name)).not.toContain('submit_agent');
+    expect(ops.map(o => o.name)).not.toContain('get_agent_job');
+    expect(ops.length).toBe(33);
     expect(size(ops)).toBeLessThanOrEqual(SERVED_STARTER_MAX_CHARS);
   });
 
