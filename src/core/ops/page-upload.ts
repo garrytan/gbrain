@@ -400,7 +400,7 @@ const commit_page_upload: Operation = {
         await abortUpload(ctx.engine, row.id);
         throw revisionChanged(row.slug, row.source_id);
       }
-      if (ctx.remote !== false) await assertLargePageAdmission(ctx.engine, row.slug, row.source_id, params);
+      if (ctx.remote !== false) await assertLargePageAdmission(ctx.engine, row.slug, row.source_id, params, ctx.config);
     }
     try {
       // pages-02: the source was fixed at begin, so a commit that names none re-checks that a new page was not meanwhile written in one other source.

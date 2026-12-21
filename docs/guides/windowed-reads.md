@@ -196,12 +196,17 @@ it again; other windows and the outline still work.
 
 ## page_shrink_refused
 
-A remote `put_page` would replace a page over the inline size with content under
-half its size. That is most often a window sent back as the page, which would
-delete the unread rest, so nothing was written. Change part of the page with
-`edit_page`. When the smaller content really is the intended complete page,
-resend it with `allow_shrink: true` and the page's `expected_revision`. Replacing
-a page over the inline size always needs `expected_revision`; `force` does not
+A remote `put_page`, `put_pages`, `commit_page_upload`, or `capture` write
+would replace a page over the active inline read threshold with content under
+half its size. The active threshold is `min(256 KB, mcp.inline_body_bytes)`
+(default 256 KB; raising `mcp.inline_body_bytes` above 256 KB never lowers the
+256 KB safety floor, and invalid or unset values fall back to 256 KB), and the
+refusal message and `detail.inline_body_bytes` report the active threshold. That
+is most often a window sent back as the page, which would delete the unread
+rest, so nothing was written. Change part of the page with `edit_page`. When
+the smaller content really is the intended complete page, resend it with
+`allow_shrink: true` and the page's `expected_revision`. Replacing a page over
+the active inline size always needs `expected_revision`; `force` does not
 stand in for it.
 
 ## result_too_large

@@ -307,13 +307,18 @@ export async function resolveSlugLineAnchor(
   return { slug: anchorInfo.anchor.baseSlug, bodyRequest: parseBodyRequest(ctx, p, anchorInfo.anchor) };
 }
 
-export async function inlineBodyBytes(ctx: Pick<OperationContext, 'engine' | 'config'>): Promise<number> {
+function positiveInlineBytes(raw: unknown): number | null {
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
+}
+
+export async function inlineBodyBytes(ctx: { engine: Pick<OperationContext['engine'], 'getConfig'>; config?: OperationContext['config'] }): Promise<number> {
   try {
-    const n = Number(await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY));
-    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    const n = positiveInlineBytes(await ctx.engine.getConfig(INLINE_BODY_BYTES_KEY));
+    if (n !== null) return n;
   } catch { /* config unreadable: the file plane, then the default */ }
-  const file = Number((ctx.config?.mcp as Record<string, unknown> | undefined)?.inline_body_bytes);
-  return Number.isFinite(file) && file > 0 ? Math.floor(file) : DEFAULT_INLINE_BODY_BYTES;
+  return positiveInlineBytes((ctx.config?.mcp as Record<string, unknown> | undefined)?.inline_body_bytes) ?? DEFAULT_INLINE_BODY_BYTES;
 }
 
 /** Bytes of the body a full read returns (compiled truth plus timeline). */
