@@ -539,9 +539,9 @@ src/core/persistence/canonical-projections.ts	safeBody	field	STREAM	per-page pro
 src/core/persistence/concept-rebuild.ts	STATED_SQL	sql	INLINE	reads only an inline page timeline for emptiness; a segmented page counts as unread and stays hidden
 src/core/persistence/connector-google-receipts.ts	prepareGoogleReceiptPatch	call:contentHash	META	
 src/core/persistence/connector-google-receipts.ts	prepareGoogleReceiptPatch	call:serializePageToMarkdown	SEGW	
+src/core/persistence/connector-sync-move.ts	prepareMovedConnectorContent	field	SEGW	peeled from connector-sync.ts prepareConnectorMutation; reads materializedSnapshot
 src/core/persistence/connector-sync.ts	ManagedConnectorSync.page	call:serializePageToMarkdown	SEGW	
 src/core/persistence/connector-sync.ts	prepareConnectorMutation	call:serializePageToMarkdown	SEGW	
-src/core/persistence/connector-sync.ts	prepareConnectorMutation	field	SEGW	
 src/core/persistence/content-author-schema.ts	text	sql	STREAM	trigger DDL: the content-author trigger compares the body columns of inline rows (both NULL on a segmented row) and body_generation for segmented rows (GST-4056)
 src/core/persistence/core-guard.ts	prepareCoreGuard	field	INLINE	
 src/core/persistence/effect-facts.ts	bodyAlreadyOffered	field	META	

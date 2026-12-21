@@ -1398,6 +1398,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const { moved, carry, content } = await prepareMovedConnectorContent(engine, {
     row, connector: p.connector, sourcePath: p.sourcePath, rawContent: p.content, carryFrom: p.carryFrom,
     rawPurgeContent: p.rawPurgeContent, liveSnapshot, activePack,
+    serialize: (pg, t) => serializePageToMarkdown(pg as Page, t),
     makeRefusal: connectorPublicationRefusal, makeFenceRefusal: connectorFenceRefusal,
   });
   let prepared: PreparedContentImport | undefined;

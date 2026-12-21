@@ -8,11 +8,10 @@
 import type { BrainEngine } from '../engine.ts';
 import type { SchemaPackManifest } from '../schema-pack/manifest-v1.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { ConnectorKind } from './connector-identity.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { materializeTimeline } from './canonical-projections.ts';
 import { preparePrivateTransition } from './page-prepare.ts';
@@ -60,7 +59,7 @@ export async function strictPrivateFile(
   sourcePath: string,
   snapshot: PageSnapshot | null,
   movedSnapshot: PageSnapshot | null = null,
-): Promise<{ file: PreparedMutation['file'] } | null> {
+): Promise<{ file: Awaited<ReturnType<typeof preparePrivateTransition>> | undefined } | null> {
   if (!await strictPrivateImport(engine, row.source_id, content, sourcePath, snapshot, movedSnapshot)) return null;
   const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: snapshot.page.frontmatter });
   return { file: turning ? await preparePrivateTransition(engine, row, snapshot) : undefined };
@@ -77,11 +76,12 @@ export async function prepareMovedConnectorContent(
     rawPurgeContent?: string;
     liveSnapshot: PageSnapshot | null;
     activePack?: SchemaPackManifest;
+    serialize: (page: Parameters<typeof carryOwnerTranscriptFence>[0] & Record<string, unknown>, tags: string[]) => string;
     makeRefusal: (code: RegistryCode, message: string, row: WriteRequest, cause: string) => OperationError;
     makeFenceRefusal: (sourceId: string, slug: string, hold: string) => OperationError;
   },
 ): Promise<{ moved: PageSnapshot | null; carry: PageSnapshot | null; content: string }> {
-  const { row, connector, sourcePath, rawContent, carryFrom, rawPurgeContent, liveSnapshot, activePack, makeRefusal, makeFenceRefusal } = opts;
+  const { row, connector, sourcePath, rawContent, carryFrom, rawPurgeContent, liveSnapshot, activePack, serialize, makeRefusal, makeFenceRefusal } = opts;
   const moved = !liveSnapshot && typeof carryFrom === 'string' && carryFrom !== row.slug
     ? await materializedSnapshot(engine, await engine.readPageSnapshot(carryFrom, { sourceId: row.source_id }))
     : null;
@@ -117,7 +117,7 @@ export async function prepareMovedConnectorContent(
   const content = carryOwnerTranscriptFence(
     connector === 'published-works' ? (carry?.page ?? null) : null,
     (carried.materialized || withLinks !== parsed.compiled_truth) && carry
-      ? serializePageToMarkdown({ ...carry.page, ...parsed, compiled_truth: withLinks, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : carry.page.type }, parsed.tags)
+      ? serialize({ ...carry.page, ...parsed, compiled_truth: withLinks, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : carry.page.type }, parsed.tags)
       : rawContent,
     sourcePath,
   );
