@@ -822,12 +822,12 @@ const retry_job: Operation = {
     if (ctx.dryRun) return { dry_run: true, action: 'retry_job', id: p.id };
     const owner = agentOwnerFence(ctx, 'retry_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
-    const { MinionQueue } = await import('../minions/queue.ts');
+    const { MinionQueue, retryMinionJobWithGuard } = await import('../minions/queue.ts');
     const queue = new MinionQueue(ctx.engine);
     const prior = await queue.getJob(p.id as number);
     if (!prior) throw jobNotFound('Job not found');
     await assertRemoteJobControl(ctx, prior);
-    const retried = await queue.retryJob(p.id as number);
+    const retried = await retryMinionJobWithGuard(ctx.engine, p.id as number, undefined, { resetHeldCoverage: true });
     if (!retried) throw jobStateError(p.id, `Cannot retry job ${p.id} (must be failed or dead)`, 'Only failed or dead jobs can be re-queued.');
     // private_queue_owner_token is a capability credential (lease renewal /
     // attach), not job data — never expose it over MCP envelopes.
