@@ -716,11 +716,17 @@ fn encrypted_restore_all_four_adversarial_fail_closed_tests() {
 /// Verifies COND-04 syscall-level proof via strace on Linux:
 /// EVERY restored file AND EVERY created subdirectory AND staging dir receives explicit fsync(2)
 /// BEFORE atomic rename/renameat/renameat2 into target, followed by explicit fsync(2) on parent dir!
+#[cfg(target_os = "linux")]
 #[test]
 fn encrypted_restore_strace_proves_every_file_and_dir_fsynced_before_rename() {
-    if Command::new("strace").arg("--version").output().is_err() {
-        return;
-    }
+    let strace_ok = Command::new("strace")
+        .arg("--version")
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(
+        strace_ok,
+        "strace must be installed on Linux so COND-04 fsync-before-rename proof cannot silently skip"
+    );
     let work = temp_dir("strace_fsync");
     let src_db = work.join("src_db");
     let backup_dir = work.join("backup");

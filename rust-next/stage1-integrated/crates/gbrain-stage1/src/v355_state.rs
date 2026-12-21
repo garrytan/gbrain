@@ -969,22 +969,37 @@ impl V355StateStore {
                 Ok(())
             }
             V355MutationOp::AssertFact { fact, .. } => {
-                let fh = if fact.fact_hash.is_empty() {
-                    v355_fact_hash(&fact.fact)
-                } else {
-                    fact.fact_hash.clone()
-                };
+                let fh = v355_fact_hash(&fact.fact);
                 let subj = fact.entity_slug.as_deref().unwrap_or("*");
-                for candidate_subj in [subj, "*"] {
-                    let wk = withdrawal_key(&fact.source_id, &fact.visibility, candidate_subj, &fh);
-                    if g.fact_purges.contains_key(&wk) {
+                if g.fact_purges.values().any(|p| {
+                    p.source_id == fact.source_id
+                        && p.fact_hash == fh
+                        && (p.subject == "*" || p.subject == subj)
+                }) {
+                    return Err(format!(
+                        "fact_purged: refusing to resurrect purged fact_hash {fh}"
+                    ));
+                }
+                if g.fact_withdrawals.values().any(|w| {
+                    w.source_id == fact.source_id
+                        && w.fact_hash == fh
+                        && (w.subject == "*" || w.subject == subj)
+                }) {
+                    return Err(format!(
+                        "fact_withdrawn: refusing to resurrect withdrawn fact_hash {fh}"
+                    ));
+                }
+                Ok(())
+            }
+            V355MutationOp::RecordWriteGate { receipts, .. } => {
+                for r in receipts {
+                    let has_ack = r.acknowledged_at.is_some()
+                        || r.acknowledged_by.is_some()
+                        || r.acknowledged_revision.is_some();
+                    if has_ack && r.verdict != "flag" {
                         return Err(format!(
-                            "fact_purged: refusing to resurrect purged fact_hash {fh}"
-                        ));
-                    }
-                    if g.fact_withdrawals.contains_key(&wk) {
-                        return Err(format!(
-                            "fact_withdrawn: refusing to resurrect withdrawn fact_hash {fh}"
+                            "write_gate_receipt_not_flaggable: verdict={} cannot carry acknowledgement fields",
+                            r.verdict
                         ));
                     }
                 }
@@ -1087,9 +1102,7 @@ impl V355StateStore {
                 }
                 for mut f in facts {
                     f.lsn = lsn;
-                    if f.fact_hash.is_empty() {
-                        f.fact_hash = v355_fact_hash(&f.fact);
-                    }
+                    f.fact_hash = v355_fact_hash(&f.fact);
                     let fk = f.write_request_id.clone().unwrap_or_else(|| {
                         format!(
                             "{}\u{001f}{}\u{001f}{}",
@@ -1330,9 +1343,7 @@ impl V355StateStore {
                 persistence_effects,
             } => {
                 fact.lsn = lsn;
-                if fact.fact_hash.is_empty() {
-                    fact.fact_hash = v355_fact_hash(&fact.fact);
-                }
+                fact.fact_hash = v355_fact_hash(&fact.fact);
                 let fh = fact.fact_hash.clone();
                 let fk = fact.write_request_id.clone().unwrap_or_else(|| {
                     format!(
@@ -1386,17 +1397,46 @@ impl V355StateStore {
                 let fh = purge.fact_hash.clone();
                 let subj = purge.subject.clone();
                 g.fact_purges.insert(pk, purge);
-                // Hard-erase matching fact payload & strip intent text so ZERO canary bytes survive!
+                // Hard-erase matching fact payload, holds, effects & request intents/outcomes so ZERO canary bytes survive!
+                let mut scrubbed_req_ids = std::collections::HashSet::new();
                 g.facts.retain(|_, f| {
-                    !(f.source_id == src
+                    let drop_it = f.source_id == src
                         && f.fact_hash == fh
-                        && (subj == "*" || f.entity_slug.as_deref() == Some(subj.as_str())))
+                        && (subj == "*" || f.entity_slug.as_deref() == Some(subj.as_str()));
+                    if drop_it
+                        && let Some(ref wrid) = f.write_request_id
+                    {
+                        scrubbed_req_ids.insert(wrid.clone());
+                    }
+                    !drop_it
+                });
+                g.write_gate_holds.retain(|_, h| {
+                    let payload_matches = h
+                        .payload
+                        .get("fact")
+                        .or_else(|| h.payload.get("claim"))
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|txt| v355_fact_hash(txt) == fh);
+                    let subj_matches = subj == "*"
+                        || h.slug == subj
+                        || h.target_slug.as_deref() == Some(subj.as_str());
+                    !(h.source_id == src
+                        && (h.fingerprint == fh || (payload_matches && subj_matches)))
                 });
                 for pr in g.persistence_requests.values_mut() {
-                    if pr.digest == fh {
+                    if pr.digest == fh
+                        || scrubbed_req_ids.contains(&pr.request_id)
+                        || scrubbed_req_ids.contains(&pr.id)
+                    {
+                        scrubbed_req_ids.insert(pr.request_id.clone());
+                        scrubbed_req_ids.insert(pr.id.clone());
                         pr.intent = None;
+                        pr.outcome = None;
                     }
                 }
+                g.persistence_effects.retain(|_, eff| {
+                    !scrubbed_req_ids.contains(&eff.request_id)
+                });
                 Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
                 serde_json::json!({ "fact_hash": fh, "purged": true, "lsn": lsn })
             }
@@ -1411,7 +1451,15 @@ impl V355StateStore {
                 for mut r in receipts {
                     r.lsn = lsn;
                     let k = receipt_key(&r.target_table, &r.target_id, &r.content_hash, r.detector_version);
-                    if let Some(prev) = g.write_gate_receipts.get(&k)
+                    if r.verdict != "flag" {
+                        r.acknowledged_at = None;
+                        r.acknowledged_by = None;
+                        r.acknowledged_revision = None;
+                    } else if let Some(prev) = g.write_gate_receipts.get(&k)
+                        && prev.verdict == "flag"
+                        && prev.tier == r.tier
+                        && prev.detector_error == r.detector_error
+                        && prev.reason_families == r.reason_families
                         && r.acknowledged_at.is_none()
                         && r.acknowledged_by.is_none()
                         && r.acknowledged_revision.is_none()
@@ -1508,11 +1556,29 @@ impl V355StateStore {
                         && (f.entity_slug.as_deref() == Some(slug.as_str())
                             || f.source_markdown_slug.as_deref() == Some(slug.as_str())))
                 });
+                g.slug_aliases.retain(|_, a| {
+                    !(a.source_id == source_id
+                        && (a.alias_slug == slug || a.canonical_slug == slug))
+                });
+                g.write_gate_holds.retain(|_, h| {
+                    !(h.source_id == source_id
+                        && (h.slug == slug || h.target_slug.as_deref() == Some(slug.as_str())))
+                });
+                let mut scrubbed_req_ids = std::collections::HashSet::new();
                 for pr in g.persistence_requests.values_mut() {
                     if pr.source_id == source_id && pr.slug == slug {
+                        scrubbed_req_ids.insert(pr.request_id.clone());
+                        scrubbed_req_ids.insert(pr.id.clone());
                         pr.intent = None;
+                        pr.outcome = None;
                     }
                 }
+                g.persistence_effects.retain(|_, eff| {
+                    !(scrubbed_req_ids.contains(&eff.request_id)
+                        || (eff.source_id.as_deref() == Some(source_id.as_str())
+                            && eff.data.get("slug").and_then(|v| v.as_str())
+                                == Some(slug.as_str())))
+                });
                 g.page_purges.insert(
                     format!("{source_id}\u{001f}{content_hash}"),
                     V355PagePurge {

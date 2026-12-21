@@ -695,6 +695,9 @@ pub struct StructuredAssertionRecord {
     pub entity_slug: Option<String>,
     /// Originating page slug (honoring `GST-2346` `memory/members/<id>` isolation).
     pub source_markdown_slug: Option<String>,
+    /// Originating page dense slot resolved at ingestion for Policy-5 ACL enforcement and purge cascade.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub origin_dense_slot: Option<u32>,
     /// Schema-agnostic predicate identifier (e.g., `renewal_signature_status`).
     pub predicate_key: String,
     /// Four-valued epistemic state.
@@ -1389,6 +1392,22 @@ pub trait DurableFs: Send + Sync {
 
     /// Returns `true` iff `rel_path` exists.
     fn exists(&self, rel_path: &Path) -> bool;
+
+    /// Atomically writes a `0600` marker file (`temp + chmod 0600 + full_sync_file + rename + sync_dir`).
+    fn write_atomic_0600(&self, rel_path: &Path, data: &[u8]) -> io::Result<()> {
+        let tmp_name = format!(
+            "{}.tmp.{}",
+            rel_path.file_name().and_then(|s| s.to_str()).unwrap_or("tmp"),
+            std::process::id()
+        );
+        let tmp_rel = rel_path.with_file_name(tmp_name);
+        self.write_at(&tmp_rel, 0, data)?;
+        self.full_sync_file(&tmp_rel)?;
+        self.atomic_rename(&tmp_rel, rel_path)?;
+        let parent_rel = rel_path.parent().unwrap_or_else(|| Path::new(""));
+        self.sync_dir(parent_rel)?;
+        Ok(())
+    }
 }
 
 // ============================================================================

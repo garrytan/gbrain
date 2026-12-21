@@ -198,7 +198,10 @@ fn gate1_obs02_startup_prewarm_and_live_tier2_http_compaction() {
     // Trigger live non-blocking Tier-2 compaction over HTTP while serving reads!
     let (st, body) = send_http(
         &addr,
-        "POST /admin/compact?tier=2&rate_mbps=64 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        &format!(
+            "POST /admin/compact?tier=2&rate_mbps=64 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\n\r\n",
+            srv.auth_token
+        ),
     );
     assert_eq!(st, 200, "body={body}");
     assert!(body.contains("\"tier\":2"), "body={body}");

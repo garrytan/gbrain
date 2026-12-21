@@ -632,9 +632,12 @@ fn probe6_sa04_http_unknown_routes_return_404() {
 
     let (st_compact, _) = send_raw_http(
         &addr,
-        "POST /admin/compact HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        &format!(
+            "POST /admin/compact HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\n\r\n",
+            srv.auth_token
+        ),
     );
-    assert_eq!(st_compact, 200, "POST /admin/compact must return 200");
+    assert_eq!(st_compact, 200, "authenticated POST /admin/compact must return 200");
 
     let (st_404_a, _) = send_raw_http(
         &addr,
@@ -731,7 +734,10 @@ fn probe7_sa05_http_op_runs_vector_and_multilink_workload_when_vectors_present()
     for i in 0..2 {
         let (st, _) = send_raw_http(
             &addr,
-            &format!("GET /op?rw=w&c={i} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"),
+            &format!(
+                "POST /op?rw=w&c={i} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\n\r\n",
+                srv.auth_token
+            ),
         );
         assert_eq!(st, 200);
     }

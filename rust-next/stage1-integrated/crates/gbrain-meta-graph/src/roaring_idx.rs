@@ -115,19 +115,42 @@ impl DemandRoaringIndex {
         let mut toc = HashMap::new();
         let file = if path.exists() {
             let f = File::open(&path)?;
+            let flen = f.metadata()?.len();
             let mut hdr = [0_u8; 12];
-            if f.read_exact_at(&mut hdr, 0).is_ok() && &hdr[0..8] == ROARING_MAGIC {
-                let count = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
-                let mut toc_buf = vec![0_u8; count * 17];
-                f.read_exact_at(&mut toc_buf, 12)?;
-                for i in 0..count {
-                    let o = i * 17;
-                    let kind = toc_buf[o];
-                    let key = u32::from_le_bytes(toc_buf[o + 1..o + 5].try_into().unwrap());
-                    let offset = u64::from_le_bytes(toc_buf[o + 5..o + 13].try_into().unwrap());
-                    let len = u32::from_le_bytes(toc_buf[o + 13..o + 17].try_into().unwrap());
-                    toc.insert((kind, key), TocEntry { offset, len });
+            f.read_exact_at(&mut hdr, 0).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated roaring_idx.bin header")
+            })?;
+            if &hdr[0..8] != ROARING_MAGIC {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupt roaring_idx.bin magic",
+                ));
+            }
+            let count = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+            let toc_bytes = count
+                .checked_mul(17)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "roaring_idx.bin TOC overflow"))?;
+            if 12_u64.saturating_add(toc_bytes as u64) > flen {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated roaring_idx.bin TOC",
+                ));
+            }
+            let mut toc_buf = vec![0_u8; toc_bytes];
+            f.read_exact_at(&mut toc_buf, 12)?;
+            for i in 0..count {
+                let o = i * 17;
+                let kind = toc_buf[o];
+                let key = u32::from_le_bytes(toc_buf[o + 1..o + 5].try_into().unwrap());
+                let offset = u64::from_le_bytes(toc_buf[o + 5..o + 13].try_into().unwrap());
+                let len = u32::from_le_bytes(toc_buf[o + 13..o + 17].try_into().unwrap());
+                if offset.checked_add(u64::from(len)).is_none_or(|end| end > flen) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "roaring_idx.bin entry out of bounds",
+                    ));
                 }
+                toc.insert((kind, key), TocEntry { offset, len });
             }
             Some(Arc::new(f))
         } else {
@@ -215,9 +238,72 @@ impl DemandRoaringIndex {
             pc_buf.extend_from_slice(&r.encode());
         }
         write_atomic_file(root, "page_chunks.bin", &pc_buf)?;
+        if !input.by_tag.is_empty() {
+            let mut tag_map: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for (&tag_id, bm) in &input.by_tag {
+                tag_map.insert(tag_id, bm.iter().collect());
+            }
+            let tag_json = serde_json::to_vec(&tag_map)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            write_atomic_file(root, "page_tags_auth.json", &tag_json)?;
+        }
         sync_dir_path(root)?;
 
         Self::open_or_empty(root)
+    }
+
+    /// Loads persisted authoritative `by_tag` mappings for derived index rebuilds.
+    pub fn load_authoritative_tags(root: &Path) -> io::Result<HashMap<u32, RoaringBitmap>> {
+        let p = root.join("page_tags_auth.json");
+        if !p.exists() {
+            return Ok(HashMap::new());
+        }
+        let raw = std::fs::read(&p)?;
+        let map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt page_tags_auth.json: {e}"),
+            )
+        })?;
+        let mut out = HashMap::with_capacity(map.len());
+        for (tag_id, slots) in map {
+            let mut bm = RoaringBitmap::new();
+            for s in slots {
+                bm.insert(s);
+            }
+            out.insert(tag_id, bm);
+        }
+        Ok(out)
+    }
+
+    /// Removes a physically purged slot from `page_tags_auth.json` if present.
+    pub fn purge_slot_from_authoritative_tags(root: &Path, dense_slot: u32) -> io::Result<()> {
+        let p = root.join("page_tags_auth.json");
+        if !p.exists() {
+            return Ok(());
+        }
+        let raw = std::fs::read(&p)?;
+        let mut map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("corrupt page_tags_auth.json: {e}"),
+            )
+        })?;
+        let mut changed = false;
+        for slots in map.values_mut() {
+            let before = slots.len();
+            slots.retain(|&s| s != dense_slot);
+            if slots.len() != before {
+                changed = true;
+            }
+        }
+        map.retain(|_, slots| !slots.is_empty());
+        if changed {
+            let tag_json = serde_json::to_vec(&map)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            write_atomic_file_synced(root, "page_tags_auth.json", &tag_json)?;
+        }
+        Ok(())
     }
 
     pub fn disk_bytes(&self) -> u64 {
@@ -263,14 +349,25 @@ impl DemandRoaringIndex {
                 chunks,
                 ..
             } => {
-                d.removed_live.remove(*dense_slot);
-                d.added_live.insert(*dense_slot);
-                if *is_public_world {
-                    d.removed_public.remove(*dense_slot);
-                    d.added_public.insert(*dense_slot);
-                } else {
+                let all_quarantined = !chunks.is_empty()
+                    && chunks
+                        .iter()
+                        .all(|c| c.emb_state == crate::EMB_QUARANTINED);
+                if all_quarantined {
+                    d.added_live.remove(*dense_slot);
+                    d.removed_live.insert(*dense_slot);
                     d.added_public.remove(*dense_slot);
                     d.removed_public.insert(*dense_slot);
+                } else {
+                    d.removed_live.remove(*dense_slot);
+                    d.added_live.insert(*dense_slot);
+                    if *is_public_world {
+                        d.removed_public.remove(*dense_slot);
+                        d.added_public.insert(*dense_slot);
+                    } else {
+                        d.added_public.remove(*dense_slot);
+                        d.removed_public.insert(*dense_slot);
+                    }
                 }
                 if let Some(tid) = type_id {
                     d.by_type_add.entry(u32::from(tid)).or_default().insert(*dense_slot);
@@ -550,7 +647,10 @@ impl DemandRoaringIndex {
         }
         let raw = std::fs::read(path)?;
         if raw.len() < 8 || &raw[0..8] != ROARING_DELTAS_MAGIC {
-            return Ok(d);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt roaring_deltas.bin header/magic",
+            ));
         }
         let mut pos = 8_usize;
         d.added_live = Self::read_bm(&raw, &mut pos)?;
@@ -561,31 +661,61 @@ impl DemandRoaringIndex {
         d.by_source_add = Self::read_bm_map(&raw, &mut pos)?;
         d.by_acl_add = Self::read_bm_map(&raw, &mut pos)?;
         d.by_acl_rem = Self::read_bm_map(&raw, &mut pos)?;
-        if pos + 4 <= raw.len() {
+        if pos < raw.len() {
+            if pos + 4 > raw.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated roaring_deltas.bin slot_acl_override count",
+                ));
+            }
             let n_ov = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
             pos += 4;
+            let need = n_ov.checked_mul(8).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "roaring_deltas.bin slot_acl_override overflow")
+            })?;
+            if pos.checked_add(need).is_none_or(|end| end > raw.len()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated roaring_deltas.bin slot_acl_override entries",
+                ));
+            }
             for _ in 0..n_ov {
-                if pos + 8 > raw.len() {
-                    break;
-                }
                 let slot = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
                 let acl_ref = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
                 pos += 8;
                 d.slot_acl_override.insert(slot, acl_ref);
             }
         }
-        if pos + 4 <= raw.len() {
+        if pos < raw.len() {
+            if pos + 4 > raw.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated roaring_deltas.bin page_chunks_overlay count",
+                ));
+            }
             let n_pc = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
             pos += 4;
+            let need = n_pc.checked_mul(12).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "roaring_deltas.bin page_chunks_overlay overflow")
+            })?;
+            if pos.checked_add(need).is_none_or(|end| end > raw.len()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated roaring_deltas.bin page_chunks_overlay entries",
+                ));
+            }
             for _ in 0..n_pc {
-                if pos + 12 > raw.len() {
-                    break;
-                }
                 let slot = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
                 let range = PageChunkRange::decode(raw[pos + 4..pos + 12].try_into().unwrap());
                 pos += 12;
                 d.page_chunks_overlay.insert(slot, range);
             }
+        }
+        if pos != raw.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trailing garbage in roaring_deltas.bin",
+            ));
         }
         Ok(d)
     }
@@ -902,8 +1032,14 @@ impl Policy5AclCache {
                 new_caller_grant_epoch,
                 ..
             } => {
-                let parsed_ref = revoked_rule_id.as_deref().and_then(|s| s.parse::<u32>().ok());
-                self.revoke_principal(principal_id, parsed_ref);
+                match revoked_rule_id.as_deref() {
+                    None => self.revoke_principal(principal_id, None),
+                    Some(s) => {
+                        if let Ok(rule_ref) = s.parse::<u32>() {
+                            self.revoke_principal(principal_id, Some(rule_ref));
+                        }
+                    }
+                }
                 self.caller_grant_epoch
                     .fetch_max(*new_caller_grant_epoch, Ordering::AcqRel);
             }

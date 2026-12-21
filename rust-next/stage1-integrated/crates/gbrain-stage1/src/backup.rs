@@ -402,7 +402,7 @@ fn build_manifest_aad(header_prefix_72: &[u8; 72]) -> Vec<u8> {
     aad
 }
 
-fn validate_rel_path(rel: &str) -> io::Result<PathBuf> {
+pub fn validate_rel_path(rel: &str) -> io::Result<PathBuf> {
     if rel.is_empty() || rel.contains('\0') || rel.starts_with('/') || rel.starts_with('\\') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -601,12 +601,21 @@ pub fn backup_store_encrypted(
     let (fact_count, withdrawal_count, fact_purge_count) = engine.facts.counts();
     let (acl_policy_count, acl_grant_count) = engine.acl.counts();
     let link_count_approx = engine.csr.live_edge_count_approx();
+    let chunk_size = opts.chunk_size.unwrap_or(DEFAULT_BACKUP_CHUNK_SIZE);
+    if !(4096..=16 * 1024 * 1024).contains(&chunk_size) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid backup chunk_size {chunk_size} (must be 4096..=16777216)"),
+        ));
+    }
+
     let slot_count = engine.meta.slot_count();
     let chunk_count = u64::from(engine.vector.fp16.num_vectors())
         .max(engine.bm25.l0_chunk_count() as u64)
         .max(live_pages);
-    drop(engine);
 
+    // Hold `engine` (and its exclusive `store.lock`) across file enumeration and encryption
+    // so no concurrent writer can mutate files mid-backup!
     let all_files = collect_store_files(db_dir)?;
     let selected: Vec<(String, PathBuf, FileRole)> = all_files
         .into_iter()
@@ -619,8 +628,6 @@ pub fn backup_store_encrypted(
             }
         })
         .collect();
-
-    let chunk_size = opts.chunk_size.unwrap_or(DEFAULT_BACKUP_CHUNK_SIZE);
     let mut kdf_salt = [0_u8; 32];
     let mut base_nonce = [0_u8; 12];
     let mut stage_rand = [0_u8; 8];
@@ -741,6 +748,7 @@ pub fn backup_store_encrypted(
             ciphertext_sha256: encode_hex(&ct_dig),
         });
     }
+    drop(engine);
 
     let manifest = BackupManifest {
         format_version: BACKUP_FORMAT_VERSION,
@@ -1003,6 +1011,18 @@ fn rebuild_derived_indexes_from_authoritative(
             r_in.page_chunk_ranges[slot as usize] = range;
         }
     }
+    let auth_tags = DemandRoaringIndex::load_authoritative_tags(staging_dir)?;
+    for (tag_id, slots) in auth_tags {
+        let mut live_tagged = roaring::RoaringBitmap::new();
+        for s in slots {
+            if !purged_slots.contains(&s) && (r_in.live_pages.contains(s) || r_in.deleted_pages.contains(s)) {
+                live_tagged.insert(s);
+            }
+        }
+        if !live_tagged.is_empty() {
+            r_in.by_tag.insert(tag_id, live_tagged);
+        }
+    }
 
     let _roaring = DemandRoaringIndex::build(staging_dir, &r_in)?;
     let rd = staging_dir.join("roaring_deltas.bin");
@@ -1131,6 +1151,7 @@ pub fn restore_store_encrypted(
         ));
     }
 
+    let effective_rebuild = opts.rebuild_indexes || manifest.authoritative_only;
     let mut seen_paths = HashSet::new();
     let mut to_restore = Vec::new();
     let mut derived_skipped = 0_usize;
@@ -1142,7 +1163,7 @@ pub fn restore_store_encrypted(
                 format!("duplicate path in backup manifest: {}", entry.rel_path),
             ));
         }
-        if opts.rebuild_indexes && entry.role == FileRole::DerivedIndex {
+        if effective_rebuild && entry.role == FileRole::DerivedIndex {
             derived_skipped += 1;
             continue;
         }
@@ -1314,7 +1335,7 @@ pub fn restore_store_encrypted(
     let decrypt_write_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
 
     let t_reb = Instant::now();
-    let (bm25_rebuilt, csr_rebuilt, ivfpq_rebuilt) = if opts.rebuild_indexes {
+    let (bm25_rebuilt, csr_rebuilt, ivfpq_rebuilt) = if effective_rebuild {
         rebuild_derived_indexes_from_authoritative(&staging_dir, &manifest)?
     } else {
         (0, 0, 0)
@@ -1339,18 +1360,29 @@ pub fn restore_store_encrypted(
         let verify = eng.verify_integrity()?;
         let ok = verify["ok"].as_bool().unwrap_or(false);
         let d_lsn = eng.snapshot().durable_lsn.get();
-        if !ok || d_lsn < manifest.backup_durable_lsn {
+        let restored_live = verify["live_pages"].as_u64().unwrap_or(u64::MAX);
+        let (meta_live, meta_del, meta_purged, _) = eng.meta.count_page_states()?;
+        if !ok
+            || d_lsn < manifest.backup_durable_lsn
+            || restored_live != manifest.live_pages
+            || meta_live != manifest.live_pages
+            || meta_del != manifest.deleted_pages
+            || meta_purged != manifest.purged_pages
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "post-restore verification failed: ok={ok} restored_lsn={d_lsn} expected>={}",
-                    manifest.backup_durable_lsn
+                    "post-restore verification failed: ok={ok} restored_lsn={d_lsn} expected>={} live={restored_live}/{meta_live} expected_live={} del={meta_del}/{} purged={meta_purged}/{}",
+                    manifest.backup_durable_lsn,
+                    manifest.live_pages,
+                    manifest.deleted_pages,
+                    manifest.purged_pages
                 ),
             ));
         }
         (d_lsn, true)
     } else {
-        (manifest.backup_durable_lsn, true)
+        (manifest.backup_durable_lsn, false)
     };
     let open_verify_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
@@ -1358,7 +1390,7 @@ pub fn restore_store_encrypted(
         target_dir: target_dir.display().to_string(),
         backup_durable_lsn: manifest.backup_durable_lsn,
         restored_durable_lsn,
-        rebuild_indexes: opts.rebuild_indexes,
+        rebuild_indexes: effective_rebuild,
         files_restored: total_to_restore,
         derived_segments_skipped: derived_skipped,
         derived_ivfpq_vectors_rebuilt: ivfpq_rebuilt,

@@ -345,7 +345,7 @@ pub struct PartitionedIvfPqIndex {
     cluster_bm_len: u32,
     /// Lazily loaded & lazily deserialized per-cluster slot bitmaps (0 ms cold open impact; cold
     /// first filtered query only deserializes the ~100-180 probed clusters instead of all K=4096!).
-    cluster_slots: OnceLock<ClusterSlotsLazy>,
+    cluster_slots: RwLock<Option<Arc<ClusterSlotsLazy>>>,
     /// Sharded bounded partition list cache with partial eviction (low lock contention + no wipe thrash).
     part_cache: Vec<RwLock<HashMap<usize, Arc<Vec<u8>>>>>,
     max_cached_bytes_per_shard: usize,
@@ -782,7 +782,9 @@ impl PartitionedIvfPqIndex {
             let l1g_ref = &l1_groups;
             let cb_ref = &codebooks;
             let ks_eff = PQ_KS.min(pq_train_n.max(1));
+            let first_err: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
             std::thread::scope(|sc| {
+                let first_err_ref = &first_err;
                 let mut a_chunks = assignments.chunks_mut(chunk_sz);
                 let mut code_chunks = all_codes.chunks_mut(chunk_sz * PQ_M);
                 for t in 0..n_threads {
@@ -802,10 +804,16 @@ impl PartitionedIvfPqIndex {
                                     &mut v,
                                 );
                             } else if let Some(f) = fp16_file {
-                                let _ = f.read_exact_at(
+                                if let Err(e) = f.read_exact_at(
                                     &mut rbuf,
                                     (vi as u64) * (FP16_VEC_BYTES as u64),
-                                );
+                                ) {
+                                    let mut guard = first_err_ref.lock().unwrap();
+                                    if guard.is_none() {
+                                        *guard = Some(e);
+                                    }
+                                    return;
+                                }
                                 decode_fp16_bytes_into_f32(&rbuf, &mut v);
                             }
                             let best_c = assign_coarse_hier(&v, c_ref, l1c_ref, l1g_ref, 6);
@@ -835,6 +843,9 @@ impl PartitionedIvfPqIndex {
                     });
                 }
             });
+            if let Some(e) = first_err.into_inner().unwrap() {
+                return Err(e);
+            }
         }
 
         // 7. Pack contiguous per-cluster partition lists (136 B/vec) & per-cluster Roaring bitmaps
@@ -946,7 +957,7 @@ impl PartitionedIvfPqIndex {
             let crc = crc32c(&hdr[0..92]);
             hdr[92..96].copy_from_slice(&crc.to_le_bytes());
             file.write_all_at(&hdr, 0)?;
-            file.sync_data()?;
+            crate::sync_file_strict(&file)?;
             drop(file);
         } else {
             // Write GBIVFPQ1 (exact backward-compatible flat layout for K <= 512!)
@@ -1024,12 +1035,12 @@ impl PartitionedIvfPqIndex {
             let crc = crc32c(&hdr[0..68]);
             hdr[68..72].copy_from_slice(&crc.to_le_bytes());
             file.write_all_at(&hdr, 0)?;
-            file.sync_data()?;
+            crate::sync_file_strict(&file)?;
             drop(file);
         }
 
         std::fs::rename(&tmp_path, &path)?;
-        File::open(root)?.sync_all()?;
+        crate::sync_dir_strict(root)?;
 
         Self::open(&path, 128)
     }
@@ -1180,7 +1191,7 @@ impl PartitionedIvfPqIndex {
             part_toc,
             cluster_bm_off,
             cluster_bm_len,
-            cluster_slots: OnceLock::new(),
+            cluster_slots: RwLock::new(None),
             part_cache: (0..PART_CACHE_SHARDS)
                 .map(|_| RwLock::new(HashMap::new()))
                 .collect(),
@@ -1195,37 +1206,48 @@ impl PartitionedIvfPqIndex {
         std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
     }
 
-    fn get_cluster_slots(&self) -> &ClusterSlotsLazy {
-        self.cluster_slots.get_or_init(|| {
-            let mut raw = Vec::new();
-            let mut spans = Vec::with_capacity(self.num_clusters);
-            if self.cluster_bm_len > 0 {
-                let mut buf = vec![0_u8; self.cluster_bm_len as usize];
-                if self.file.read_exact_at(&mut buf, self.cluster_bm_off).is_ok() {
-                    let mut pos = 0;
-                    for _ in 0..self.num_clusters {
-                        if pos + 4 > buf.len() {
-                            break;
-                        }
-                        let sz =
-                            u32::from_le_bytes(buf[pos..pos + 4].try_into().unwrap()) as usize;
-                        pos += 4;
-                        if pos + sz > buf.len() {
-                            break;
-                        }
-                        spans.push((pos, pos + sz));
-                        pos += sz;
-                    }
-                    raw = buf;
+    fn get_cluster_slots(&self) -> io::Result<Arc<ClusterSlotsLazy>> {
+        if let Some(cached) = self.cluster_slots.read().unwrap().as_ref() {
+            return Ok(Arc::clone(cached));
+        }
+        let mut raw = Vec::new();
+        let mut spans = Vec::with_capacity(self.num_clusters);
+        if self.cluster_bm_len > 0 {
+            let mut buf = vec![0_u8; self.cluster_bm_len as usize];
+            self.file.read_exact_at(&mut buf, self.cluster_bm_off)?;
+            let mut pos = 0;
+            for _ in 0..self.num_clusters {
+                if pos + 4 > buf.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "truncated ivfpq cluster bitmap length prefix",
+                    ));
                 }
+                let sz = u32::from_le_bytes(buf[pos..pos + 4].try_into().unwrap()) as usize;
+                pos += 4;
+                if pos + sz > buf.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "truncated ivfpq cluster bitmap payload",
+                    ));
+                }
+                spans.push((pos, pos + sz));
+                pos += sz;
             }
-            let decoded = (0..self.num_clusters).map(|_| OnceLock::new()).collect();
-            ClusterSlotsLazy {
-                raw,
-                spans,
-                decoded,
-            }
-        })
+            raw = buf;
+        }
+        let decoded = (0..self.num_clusters).map(|_| OnceLock::new()).collect();
+        let built = Arc::new(ClusterSlotsLazy {
+            raw,
+            spans,
+            decoded,
+        });
+        let mut w = self.cluster_slots.write().unwrap();
+        if let Some(existing) = w.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        *w = Some(Arc::clone(&built));
+        Ok(built)
     }
 
     #[inline]
@@ -1325,7 +1347,7 @@ impl PartitionedIvfPqIndex {
         }
 
         let cluster_bms = if allowed_pages.is_some() {
-            Some(self.get_cluster_slots())
+            Some(self.get_cluster_slots()?)
         } else {
             None
         };
@@ -1681,7 +1703,7 @@ impl PartitionedIvfPqIndex {
     }
 
     pub fn physical_purge_slot(&self, target_slot: u32) -> io::Result<usize> {
-        let bms = self.get_cluster_slots();
+        let bms = self.get_cluster_slots()?;
         let rw = OpenOptions::new().read(true).write(true).open(&self.path)?;
         let mut scrubbed = 0_usize;
         let mut tomb = [0_u8; ENTRY_BYTES];
@@ -1709,7 +1731,7 @@ impl PartitionedIvfPqIndex {
             }
         }
         if scrubbed > 0 {
-            rw.sync_data()?;
+            crate::sync_file_strict(&rw)?;
         }
         Ok(scrubbed)
     }

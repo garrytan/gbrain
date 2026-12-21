@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::codec::{decode_ops, encode_ops};
+use crate::codec::{decode_ops, encode_op, encode_ops};
+use sha2::{Digest, Sha256};
 use crate::fs::trigger_failpoint;
 use gbrain_contract::{
     CheckpointState, ContractError, CrashFailpoint, DEFAULT_GROUP_COMMIT_MAX_OPS,
@@ -208,13 +209,97 @@ fn parse_seg_id(name: &str) -> Option<u64> {
     rest.parse::<u64>().ok()
 }
 
-fn op_request_id_and_hash(op: &WalOp) -> (Option<&str>, Option<&str>) {
+fn hex_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn canonical_op_payload_sha256(op: &WalOp) -> String {
+    let mut normalized = op.clone();
+    match &mut normalized {
+        WalOp::PutPage {
+            effective_date_us,
+            request_id,
+            payload_sha256,
+            ..
+        } => {
+            *effective_date_us = 0;
+            *request_id = None;
+            *payload_sha256 = None;
+        }
+        WalOp::DeletePage {
+            deleted_at_us,
+            request_id,
+            ..
+        } => {
+            *deleted_at_us = 0;
+            *request_id = None;
+        }
+        WalOp::PurgePage {
+            purged_at_us,
+            request_id,
+            ..
+        } => {
+            *purged_at_us = 0;
+            *request_id = None;
+        }
+        WalOp::MutateEdgesPacked { request_id, .. } => {
+            *request_id = None;
+        }
+        WalOp::AssertStructuredFact { record, request_id } => {
+            record.recorded_at_us = 0;
+            *request_id = None;
+        }
+        WalOp::AddSupersedesEdge { edge, request_id } => {
+            edge.recorded_at_us = 0;
+            *request_id = None;
+        }
+        WalOp::WithdrawFact {
+            withdrawn_at_us,
+            request_id,
+            ..
+        } => {
+            *withdrawn_at_us = 0;
+            *request_id = None;
+        }
+        WalOp::PurgeFact {
+            purged_at_us,
+            request_id,
+            ..
+        } => {
+            *purged_at_us = 0;
+            *request_id = None;
+        }
+        WalOp::V355Mutation { request_id, .. } => {
+            *request_id = None;
+        }
+        _ => {}
+    }
+    let mut buf = Vec::with_capacity(256);
+    encode_op(&normalized, &mut buf);
+    hex_sha256(&buf)
+}
+
+fn op_request_id_and_hash(op: &WalOp) -> (Option<&str>, Option<String>) {
     match op {
         WalOp::PutPage {
             request_id,
             payload_sha256,
             ..
-        } => (request_id.as_deref(), payload_sha256.as_deref()),
+        } => match request_id.as_deref() {
+            Some(rid) => {
+                let h = payload_sha256
+                    .clone()
+                    .unwrap_or_else(|| canonical_op_payload_sha256(op));
+                (Some(rid), Some(h))
+            }
+            None => (None, None),
+        },
         WalOp::DeletePage { request_id, .. }
         | WalOp::PurgePage { request_id, .. }
         | WalOp::MutateEdgesPacked { request_id, .. }
@@ -222,7 +307,10 @@ fn op_request_id_and_hash(op: &WalOp) -> (Option<&str>, Option<&str>) {
         | WalOp::AddSupersedesEdge { request_id, .. }
         | WalOp::WithdrawFact { request_id, .. }
         | WalOp::PurgeFact { request_id, .. }
-        | WalOp::V355Mutation { request_id, .. } => (request_id.as_deref(), None),
+        | WalOp::V355Mutation { request_id, .. } => match request_id.as_deref() {
+            Some(rid) => (Some(rid), Some(canonical_op_payload_sha256(op))),
+            None => (None, None),
+        },
         WalOp::UpdatePolicy { .. }
         | WalOp::RevokeGrant { .. }
         | WalOp::GrantPrincipal { .. }
@@ -284,6 +372,23 @@ pub fn validate_wal_op(op: &WalOp) -> Result<(), WalError> {
         WalOp::GrantPrincipal { principal_id, .. } => {
             if principal_id.is_empty() {
                 return Err(WalError::InvalidOp("principal_id must be non-empty".into()));
+            }
+            Ok(())
+        }
+        WalOp::RevokeGrant {
+            principal_id,
+            revoked_rule_id,
+            ..
+        } => {
+            if principal_id.is_empty() {
+                return Err(WalError::InvalidOp("principal_id must be non-empty".into()));
+            }
+            if let Some(rule_id) = revoked_rule_id
+                && rule_id.parse::<u32>().is_err()
+            {
+                return Err(WalError::InvalidOp(format!(
+                    "revoked_rule_id must be a numeric u32 acl_ref, got '{rule_id}'"
+                )));
             }
             Ok(())
         }
@@ -614,7 +719,7 @@ impl WalEngine {
                                 epoch: Some(op_lsn.get()),
                                 lsn: Some(op_lsn),
                                 checkpoint_state: Some(CheckpointState::WalDurable),
-                                payload_sha256: hash.map(|s| s.to_string()),
+                                payload_sha256: hash,
                                 committed_at_us: Some(bh.tx_timestamp_us),
                             },
                         );
@@ -658,7 +763,7 @@ impl WalEngine {
             }
         }
 
-        if active_segment_id == 0 {
+        if active_segment_id == 0 && !cfg.read_only {
             active_segment_id = 1;
             active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
             Self::create_segment_on_fs(
@@ -878,6 +983,51 @@ impl WalEngine {
             return Err(WalError::Poisoned(reason.clone()));
         }
 
+        // Validate idempotency across every op in the atomic batch before writing.
+        let mut seen_in_atomic: HashMap<String, String> = HashMap::new();
+        let mut all_req_ids = 0usize;
+        let mut all_replays = 0usize;
+        let mut replay_lsn = Lsn::ZERO;
+        for op in &ops {
+            let (req_id, hash) = op_request_id_and_hash(op);
+            if let Some(rid) = req_id {
+                all_req_ids += 1;
+                let h = hash.unwrap_or_default();
+                if let Some(existing) = core.idempotency.get(rid) {
+                    if existing.payload_sha256.as_deref() == Some(h.as_str()) {
+                        all_replays += 1;
+                        replay_lsn = replay_lsn.max(existing.lsn.unwrap_or(Lsn::ZERO));
+                    } else {
+                        return Err(WalError::IdempotencyConflict(format!(
+                            "request_id {rid} payload_sha256 mismatch"
+                        )));
+                    }
+                } else if let Some(prev_h) = seen_in_atomic.get(rid) {
+                    if prev_h != &h {
+                        return Err(WalError::IdempotencyConflict(format!(
+                            "duplicate request_id {rid} in atomic batch with different payload"
+                        )));
+                    }
+                } else {
+                    seen_in_atomic.insert(rid.to_string(), h);
+                }
+            }
+        }
+        if all_req_ids > 0 && all_replays == all_req_ids {
+            return Ok(CommitReceipt {
+                lsn: replay_lsn,
+                policy_epoch: core.policy_epoch,
+                caller_grant_epoch: core.caller_grant_epoch,
+                batch_size: 1,
+                idempotent_replay: true,
+            });
+        }
+        if all_replays > 0 {
+            return Err(WalError::IdempotencyConflict(
+                "mixed committed and uncommitted request_ids in atomic batch".into(),
+            ));
+        }
+
         let mut next_policy_epoch = core.policy_epoch;
         let mut next_grant_epoch = core.caller_grant_epoch;
         let mut to_write = ops;
@@ -964,8 +1114,9 @@ impl WalEngine {
         if let Err(e) = self.fs.full_sync_file(&seg_path) {
             let reason = format!("full_sync_file failed: {e}");
             core.poisoned = Some(reason.clone());
-            let _ = self.fs.write_at(Path::new(POISON_MARKER_PATH), 0, reason.as_bytes());
-            let _ = self.fs.sync_dir(Path::new(""));
+            let _ = self
+                .fs
+                .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
             return Err(WalError::OutcomeUnknown {
                 request_id: None,
                 reason,
@@ -1001,7 +1152,7 @@ impl WalEngine {
                         epoch: Some(op_lsn.get()),
                         lsn: Some(op_lsn),
                         checkpoint_state: Some(CheckpointState::WalDurable),
-                        payload_sha256: hash.map(|s| s.to_string()),
+                        payload_sha256: hash,
                         committed_at_us: Some(tx_ts),
                     },
                 );
@@ -1030,43 +1181,108 @@ impl WalEngine {
 
         // Track (waiter_idx, op_count_for_waiter) so multi-op P0-full puts stay atomic inside the batch!
         let mut to_write_waiters: Vec<(usize, usize)> = Vec::with_capacity(waiters.len());
+        let mut same_batch_dups: Vec<(usize, usize)> = Vec::new();
         let mut to_write_ops: Vec<WalOp> = Vec::with_capacity(waiters.len() * 2);
         let mut pre_results: Vec<Option<Result<CommitReceipt, WalError>>> =
             vec![None; waiters.len()];
-        let mut batch_seen_req_ids: HashMap<String, Option<String>> = HashMap::new();
+        let mut batch_seen_req_ids: HashMap<String, (String, usize)> = HashMap::new();
 
         let mut next_policy_epoch = core.policy_epoch;
         let mut next_grant_epoch = core.caller_grant_epoch;
 
         for (idx, w) in waiters.iter().enumerate() {
-            let (req_id, hash) = op_request_id_and_hash(&w.ops[0]);
-            if let Some(rid) = req_id {
-                if let Some(existing) = core.idempotency.get(rid) {
-                    if existing.payload_sha256.as_deref() == hash || hash.is_none() {
-                        pre_results[idx] = Some(Ok(CommitReceipt {
-                            lsn: existing.lsn.unwrap_or(Lsn::ZERO),
-                            policy_epoch: core.policy_epoch,
-                            caller_grant_epoch: core.caller_grant_epoch,
-                            batch_size: 1,
-                            idempotent_replay: true,
-                        }));
-                    } else {
-                        pre_results[idx] = Some(Err(WalError::IdempotencyConflict(format!(
-                            "request_id {rid} payload_sha256 mismatch"
-                        ))));
-                    }
-                    continue;
-                }
-                if let Some(prev_hash) = batch_seen_req_ids.get(rid) {
-                    if prev_hash.as_deref() != hash {
-                        pre_results[idx] = Some(Err(WalError::IdempotencyConflict(format!(
-                            "duplicate request_id {rid} in same batch with different payload"
-                        ))));
+            let mut waiter_req_pairs: Vec<(String, String)> = Vec::new();
+            let mut conflict: Option<String> = None;
+            let mut existing_replays = 0usize;
+            let mut existing_replay_lsn = Lsn::ZERO;
+            let mut same_batch_primary: Option<usize> = None;
+            let mut same_batch_matches = 0usize;
+            let mut local_seen: HashMap<String, String> = HashMap::new();
+
+            for op in &w.ops {
+                let (req_id, hash) = op_request_id_and_hash(op);
+                if let Some(rid) = req_id {
+                    let h = hash.unwrap_or_default();
+                    if let Some(prev_local) = local_seen.get(rid) {
+                        if prev_local != &h {
+                            conflict = Some(format!(
+                                "duplicate request_id {rid} within same waiter with different payload"
+                            ));
+                            break;
+                        }
                         continue;
                     }
-                } else {
-                    batch_seen_req_ids.insert(rid.to_string(), hash.map(|s| s.to_string()));
+                    local_seen.insert(rid.to_string(), h.clone());
+                    if let Some(existing) = core.idempotency.get(rid) {
+                        if existing.payload_sha256.as_deref() == Some(h.as_str()) {
+                            existing_replays += 1;
+                            existing_replay_lsn =
+                                existing_replay_lsn.max(existing.lsn.unwrap_or(Lsn::ZERO));
+                        } else {
+                            conflict = Some(format!("request_id {rid} payload_sha256 mismatch"));
+                            break;
+                        }
+                    } else if let Some((prev_hash, primary_idx)) = batch_seen_req_ids.get(rid) {
+                        if prev_hash != &h {
+                            conflict = Some(format!(
+                                "duplicate request_id {rid} in same batch with different payload"
+                            ));
+                            break;
+                        }
+                        same_batch_matches += 1;
+                        if let Some(prev_primary) = same_batch_primary {
+                            if prev_primary != *primary_idx {
+                                conflict = Some(format!(
+                                    "request_id {rid} spans multiple waiters in same batch"
+                                ));
+                                break;
+                            }
+                        } else {
+                            same_batch_primary = Some(*primary_idx);
+                        }
+                    } else {
+                        waiter_req_pairs.push((rid.to_string(), h));
+                    }
                 }
+            }
+
+            if let Some(msg) = conflict {
+                pre_results[idx] = Some(Err(WalError::IdempotencyConflict(msg)));
+                continue;
+            }
+            let total_unique_rids = local_seen.len();
+            if total_unique_rids > 0 && existing_replays == total_unique_rids {
+                pre_results[idx] = Some(Ok(CommitReceipt {
+                    lsn: existing_replay_lsn,
+                    policy_epoch: core.policy_epoch,
+                    caller_grant_epoch: core.caller_grant_epoch,
+                    batch_size: 1,
+                    idempotent_replay: true,
+                }));
+                continue;
+            }
+            if existing_replays > 0 {
+                pre_results[idx] = Some(Err(WalError::IdempotencyConflict(
+                    "mixed committed and uncommitted request_ids in waiter".into(),
+                )));
+                continue;
+            }
+            if total_unique_rids > 0
+                && same_batch_matches == total_unique_rids
+                && let Some(primary_idx) = same_batch_primary
+                && waiters[primary_idx].ops.len() == w.ops.len()
+            {
+                same_batch_dups.push((idx, primary_idx));
+                continue;
+            }
+            if same_batch_matches > 0 {
+                pre_results[idx] = Some(Err(WalError::IdempotencyConflict(
+                    "partial duplicate request_id overlap in same batch".into(),
+                )));
+                continue;
+            }
+            for (rid, h) in waiter_req_pairs {
+                batch_seen_req_ids.insert(rid, (h, idx));
             }
 
             let count = w.ops.len();
@@ -1132,6 +1348,9 @@ impl WalEngine {
                 for &(idx, _) in &to_write_waiters {
                     waiters[idx].complete(Err(e.clone()));
                 }
+                for &(dup_idx, _) in &same_batch_dups {
+                    waiters[dup_idx].complete(Err(e.clone()));
+                }
                 return;
             }
             core.active_segment_id = new_seg_id;
@@ -1164,6 +1383,9 @@ impl WalEngine {
                 for &(idx, _) in &to_write_waiters {
                     waiters[idx].complete(Err(WalError::Contract(e.clone())));
                 }
+                for &(dup_idx, _) in &same_batch_dups {
+                    waiters[dup_idx].complete(Err(WalError::Contract(e.clone())));
+                }
                 return;
             }
         };
@@ -1180,6 +1402,9 @@ impl WalEngine {
             for &(idx, _) in &to_write_waiters {
                 waiters[idx].complete(Err(WalError::Io(e.to_string())));
             }
+            for &(dup_idx, _) in &same_batch_dups {
+                waiters[dup_idx].complete(Err(WalError::Io(e.to_string())));
+            }
             return;
         }
 
@@ -1188,11 +1413,19 @@ impl WalEngine {
         if let Err(e) = self.fs.full_sync_file(&seg_path) {
             let reason = format!("full_sync_file failed: {e}");
             core.poisoned = Some(reason.clone());
-            let _ = self.fs.write_at(Path::new(POISON_MARKER_PATH), 0, reason.as_bytes());
-            let _ = self.fs.sync_dir(Path::new(""));
+            let _ = self
+                .fs
+                .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
             for &(idx, _) in &to_write_waiters {
                 let (rid, _) = op_request_id_and_hash(&waiters[idx].ops[0]);
                 waiters[idx].complete(Err(WalError::OutcomeUnknown {
+                    request_id: rid.map(|s| s.to_string()),
+                    reason: reason.clone(),
+                }));
+            }
+            for &(dup_idx, _) in &same_batch_dups {
+                let (rid, _) = op_request_id_and_hash(&waiters[dup_idx].ops[0]);
+                waiters[dup_idx].complete(Err(WalError::OutcomeUnknown {
                     request_id: rid.map(|s| s.to_string()),
                     reason: reason.clone(),
                 }));
@@ -1239,7 +1472,7 @@ impl WalEngine {
                             epoch: Some(op_lsn.get()),
                             lsn: Some(op_lsn),
                             checkpoint_state: Some(CheckpointState::WalDurable),
-                            payload_sha256: hash.map(|s| s.to_string()),
+                            payload_sha256: hash,
                             committed_at_us: Some(tx_ts),
                         },
                     );
@@ -1250,13 +1483,25 @@ impl WalEngine {
         }
         self.publish_snapshot(&core);
         drop(core);
+        let mut primary_lsns: HashMap<usize, Lsn> = HashMap::with_capacity(completions.len());
         for (w_idx, waiter_last_lsn) in completions {
+            primary_lsns.insert(w_idx, waiter_last_lsn);
             waiters[w_idx].complete(Ok(CommitReceipt {
                 lsn: waiter_last_lsn,
                 policy_epoch: next_policy_epoch,
                 caller_grant_epoch: next_grant_epoch,
                 batch_size: batch_writers,
                 idempotent_replay: false,
+            }));
+        }
+        for (dup_idx, primary_idx) in same_batch_dups {
+            let lsn = primary_lsns.get(&primary_idx).copied().unwrap_or(last_lsn);
+            waiters[dup_idx].complete(Ok(CommitReceipt {
+                lsn,
+                policy_epoch: next_policy_epoch,
+                caller_grant_epoch: next_grant_epoch,
+                batch_size: batch_writers,
+                idempotent_replay: true,
             }));
         }
     }

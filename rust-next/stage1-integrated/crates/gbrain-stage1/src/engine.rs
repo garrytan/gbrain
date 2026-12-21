@@ -20,6 +20,7 @@ use gbrain_vector::{
     encode_f32_slice_to_fp16,
 };
 use crate::v355_state::{V355MutationOp, V355StateStore};
+use gbrain_contract::DurableFs;
 use gbrain_wal::{CommitReceipt, OsDurableFs, WalConfig, WalEngine, WalError};
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,44 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const PENDING_PURGES_FILE: &str = "pending_purges.json";
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct PendingPurges {
+    #[serde(default)]
+    page_slots: Vec<u32>,
+    #[serde(default)]
+    scrub_up_to_lsn: u64,
+}
+
+fn load_pending_purges(root: &Path) -> io::Result<PendingPurges> {
+    let p = root.join(PENDING_PURGES_FILE);
+    if !p.exists() {
+        return Ok(PendingPurges::default());
+    }
+    let raw = std::fs::read(&p)?;
+    serde_json::from_slice(&raw).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt {PENDING_PURGES_FILE}: {e}"),
+        )
+    })
+}
+
+fn save_pending_purges(fs: &dyn DurableFs, pp: &PendingPurges) -> io::Result<()> {
+    let raw = serde_json::to_vec(pp).map_err(|e| io::Error::other(e.to_string()))?;
+    fs.write_atomic_0600(Path::new(PENDING_PURGES_FILE), &raw)
+}
+
+fn clear_pending_purges(root: &Path, fs: &dyn DurableFs) -> io::Result<()> {
+    let p = root.join(PENDING_PURGES_FILE);
+    if p.exists() {
+        std::fs::remove_file(&p)?;
+        fs.sync_dir(Path::new(""))?;
+    }
+    Ok(())
+}
 
 pub fn now_us() -> i64 {
     SystemTime::now()
@@ -349,6 +388,7 @@ impl IntegratedEngine {
         let v355 = Arc::new(V355StateStore::open_or_empty(&root)?);
         let v355_cp_lsn = v355.checkpoint_lsn();
 
+        let mut pending_purges = load_pending_purges(&root)?;
         let mut max_page_id = u64::from(meta.slot_count()) + 1;
         let mut max_chunk_id = u64::from(vector.fp16.num_vectors()) + 1;
 
@@ -366,8 +406,16 @@ impl IntegratedEngine {
                         op_lsn.get()
                     ))
                 })?;
+                let is_v355_purge = matches!(
+                    mut_op,
+                    V355MutationOp::PurgePage { .. } | V355MutationOp::PurgeFact { .. }
+                );
                 if op_lsn.get() > v355_cp_lsn {
                     v355.apply_committed(mut_op, op_lsn.get(), request_id.as_deref());
+                }
+                if is_v355_purge {
+                    pending_purges.scrub_up_to_lsn =
+                        pending_purges.scrub_up_to_lsn.max(op_lsn.get());
                 }
                 continue;
             }
@@ -419,13 +467,23 @@ impl IntegratedEngine {
                     vector.remove_slot_l0(*dense_slot);
                 }
                 WalOp::PurgePage { dense_slot, .. } => {
+                    let origin = meta.slug_and_source_for_slot(*dense_slot).ok().flatten();
                     meta.apply_wal_op(op);
                     roaring.apply_wal_op(op, None, None);
                     acl.apply_wal_op(op);
                     csr.mark_slot_purged(*dense_slot);
-                    facts.apply_wal_op(op);
+                    facts.purge_page_by_slot_or_slug(
+                        *dense_slot,
+                        origin.as_ref().map(|(s, _)| s.as_str()),
+                        origin.as_ref().map(|(_, sl)| sl.as_str()),
+                    );
                     bm25.apply_delete_or_purge_page(*dense_slot, *op_lsn);
                     vector.remove_slot_l0(*dense_slot);
+                    if !pending_purges.page_slots.contains(dense_slot) {
+                        pending_purges.page_slots.push(*dense_slot);
+                    }
+                    pending_purges.scrub_up_to_lsn =
+                        pending_purges.scrub_up_to_lsn.max(op_lsn.get());
                 }
                 WalOp::UpdatePolicy {
                     acl_ref,
@@ -470,13 +528,60 @@ impl IntegratedEngine {
                         vector_bytes.clone(),
                     );
                 }
-                WalOp::AssertStructuredFact { .. }
-                | WalOp::WithdrawFact { .. }
-                | WalOp::PurgeFact { .. } => {
+                WalOp::AssertStructuredFact { .. } | WalOp::WithdrawFact { .. } => {
                     facts.apply_wal_op(op);
+                }
+                WalOp::PurgeFact { .. } => {
+                    facts.apply_wal_op(op);
+                    pending_purges.scrub_up_to_lsn =
+                        pending_purges.scrub_up_to_lsn.max(op_lsn.get());
                 }
                 _ => {}
             }
+        }
+
+        let mut initial_purged_slots: HashSet<u32> = HashSet::new();
+        for &slot in &pending_purges.page_slots {
+            initial_purged_slots.insert(slot);
+        }
+
+        // Complete any interrupted physical purge before accepting new traffic so crashed purges
+        // NEVER leave surviving plaintext canary bytes in disk files or WAL segments!
+        if !cfg.wal.read_only
+            && (!pending_purges.page_slots.is_empty() || pending_purges.scrub_up_to_lsn > 0)
+        {
+            let scrub_lsn = Lsn(pending_purges
+                .scrub_up_to_lsn
+                .max(wal.durable_lsn().get()));
+            let _ = meta.checkpoint_flush(wal.fs().as_ref())?;
+            for &slot in &pending_purges.page_slots {
+                meta.physical_purge_slot(slot)?;
+                csr.mark_slot_purged(slot);
+                facts.purge_page_by_slot_or_slug(slot, None, None);
+            }
+            roaring.persist_acl_and_live_updates()?;
+            let (pe, ge) = wal.epochs();
+            acl.persist(pe, ge)?;
+            if !pending_purges.page_slots.is_empty() {
+                csr.compact_contraction(meta.slot_count())?;
+            } else {
+                csr.persist_deltas()?;
+            }
+            facts.persist()?;
+            bm25.flush_and_compact_uncancellable(
+                !pending_purges.page_slots.is_empty(),
+                &initial_purged_slots,
+            )?;
+            for &slot in &pending_purges.page_slots {
+                vector.physical_purge_slot(slot)?;
+            }
+            vector.persist_l0()?;
+            v355.persist(scrub_lsn.get())?;
+            v355.mark_wal_scrubbed(scrub_lsn.get())?;
+            wal.fs().sync_dir(Path::new(""))?;
+            wal.physical_scrub_wal(scrub_lsn)?;
+            acl.invalidate_cache();
+            clear_pending_purges(&root, wal.fs().as_ref())?;
         }
 
         Ok(Arc::new(Self {
@@ -494,7 +599,7 @@ impl IntegratedEngine {
             v355_write_lock: Mutex::new(()),
             next_page_id: AtomicU64::new(max_page_id),
             next_chunk_id: AtomicU64::new(max_chunk_id),
-            purged_slots: RwLock::new(HashSet::new()),
+            purged_slots: RwLock::new(initial_purged_slots),
             _owner_lock: owner_lock,
             write_apply_lock: Mutex::new(()),
             checkpoint_lock: Mutex::new(()),
@@ -906,7 +1011,14 @@ impl IntegratedEngine {
                 chunks: wal_chunks.clone(),
                 edge_deltas: input.edge_deltas.clone(),
                 request_id: input.request_id.clone(),
-                payload_sha256: None,
+                payload_sha256: input.request_id.as_ref().map(|_| {
+                    let mut h = Sha256::new();
+                    h.update(input.slug.as_bytes());
+                    h.update(b"|");
+                    h.update(input.body.as_bytes());
+                    let dig: [u8; 32] = h.finalize().into();
+                    dig.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                }),
             };
             all_wal_ops.push(put_op.clone());
             all_wal_ops.extend(vec_ops);
@@ -921,37 +1033,39 @@ impl IntegratedEngine {
         let receipt = self.wal.commit_ops_grouped(all_wal_ops)?;
         let mut results = Vec::with_capacity(prepared.len());
         for p in prepared {
-            self.meta.apply_wal_op(&p.put_op);
-            let tid = self.meta.lookup_type_id(&p.input.page_type);
-            let sid = self.meta.lookup_source_id(&p.input.source_id);
-            self.roaring.apply_wal_op(&p.put_op, tid, sid);
-            self.acl.apply_wal_op(&p.put_op);
-            self.csr.apply_deltas(&p.input.edge_deltas);
+            if !receipt.idempotent_replay {
+                self.meta.apply_wal_op(&p.put_op);
+                let tid = self.meta.lookup_type_id(&p.input.page_type);
+                let sid = self.meta.lookup_source_id(&p.input.source_id);
+                self.roaring.apply_wal_op(&p.put_op, tid, sid);
+                self.acl.apply_wal_op(&p.put_op);
+                self.csr.apply_deltas(&p.input.edge_deltas);
 
-            let bm_chunks: Vec<(u64, u16, u8, String)> = p
-                .input
-                .chunks
-                .iter()
-                .zip(p.wal_chunks.iter())
-                .map(|((_, sec, est, txt, _), wc)| (wc.chunk_id, *sec, *est, txt.clone()))
-                .collect();
-            self.bm25.apply_put_page(
-                p.dense_slot,
-                receipt.lsn,
-                p.input.is_public_world,
-                bm_chunks,
-            );
-            self.vector.remove_slot_l0(p.dense_slot);
-            for (idx, (_, _, est, _, vec_opt)) in p.input.chunks.iter().enumerate() {
-                let cid = p.wal_chunks[idx].chunk_id;
-                let _ = self.vector.upsert_l0_vector(
-                    cid,
+                let bm_chunks: Vec<(u64, u16, u8, String)> = p
+                    .input
+                    .chunks
+                    .iter()
+                    .zip(p.wal_chunks.iter())
+                    .map(|((_, sec, est, txt, _), wc)| (wc.chunk_id, *sec, *est, txt.clone()))
+                    .collect();
+                self.bm25.apply_put_page(
                     p.dense_slot,
-                    *est,
-                    1,
                     receipt.lsn,
-                    vec_opt.clone(),
+                    p.input.is_public_world,
+                    bm_chunks,
                 );
+                self.vector.remove_slot_l0(p.dense_slot);
+                for (idx, (_, _, est, _, vec_opt)) in p.input.chunks.iter().enumerate() {
+                    let cid = p.wal_chunks[idx].chunk_id;
+                    let _ = self.vector.upsert_l0_vector(
+                        cid,
+                        p.dense_slot,
+                        *est,
+                        1,
+                        receipt.lsn,
+                        vec_opt.clone(),
+                    );
+                }
             }
             results.push((p.dense_slot, receipt.lsn.get()));
         }
@@ -969,11 +1083,13 @@ impl IntegratedEngine {
             request_id,
         };
         let receipt = self.wal.commit_op(op.clone())?;
-        self.meta.apply_wal_op(&op);
-        self.roaring.apply_wal_op(&op, None, None);
-        self.acl.apply_wal_op(&op);
-        self.bm25.apply_delete_or_purge_page(dense_slot, receipt.lsn);
-        self.vector.remove_slot_l0(dense_slot);
+        if !receipt.idempotent_replay {
+            self.meta.apply_wal_op(&op);
+            self.roaring.apply_wal_op(&op, None, None);
+            self.acl.apply_wal_op(&op);
+            self.bm25.apply_delete_or_purge_page(dense_slot, receipt.lsn);
+            self.vector.remove_slot_l0(dense_slot);
+        }
         Ok(receipt)
     }
 
@@ -982,6 +1098,7 @@ impl IntegratedEngine {
     /// excluding `dense_slot`, syncs all files + directory, and ONLY THEN invokes `physical_scrub_wal`.
     pub fn purge_page(&self, dense_slot: u32, request_id: Option<String>) -> Result<CommitReceipt, WalError> {
         let _purge_guard = self.purge_lock.write().unwrap();
+        let origin_source_slug = self.meta.slug_and_source_for_slot(dense_slot).ok().flatten();
         let op = WalOp::PurgePage {
             dense_slot,
             page_id: u64::from(dense_slot) + 1,
@@ -989,12 +1106,26 @@ impl IntegratedEngine {
             request_id,
         };
         let receipt = self.wal.commit_op(op.clone())?;
+        if receipt.idempotent_replay {
+            return Ok(receipt);
+        }
+        let mut pp = load_pending_purges(&self.root)?;
+        if !pp.page_slots.contains(&dense_slot) {
+            pp.page_slots.push(dense_slot);
+        }
+        pp.scrub_up_to_lsn = pp.scrub_up_to_lsn.max(receipt.lsn.get());
+        save_pending_purges(self.wal.fs().as_ref(), &pp)?;
+
         self.purged_slots.write().unwrap().insert(dense_slot);
         self.meta.apply_wal_op(&op);
         self.roaring.apply_wal_op(&op, None, None);
         self.acl.apply_wal_op(&op);
         self.csr.mark_slot_purged(dense_slot);
-        self.facts.apply_wal_op(&op);
+        self.facts.purge_page_by_slot_or_slug(
+            dense_slot,
+            origin_source_slug.as_ref().map(|(s, _)| s.as_str()),
+            origin_source_slug.as_ref().map(|(_, sl)| sl.as_str()),
+        );
         self.bm25.apply_delete_or_purge_page(dense_slot, receipt.lsn);
         self.vector.remove_slot_l0(dense_slot);
 
@@ -1007,13 +1138,14 @@ impl IntegratedEngine {
         self.csr.compact_contraction(self.meta.slot_count())?;
         self.facts.persist()?;
         let purged_set = self.purged_slots.read().unwrap().clone();
-        self.bm25.flush_and_compact(true, &purged_set)?;
+        self.bm25.flush_and_compact_uncancellable(true, &purged_set)?;
         self.vector.physical_purge_slot(dense_slot)?;
         self.v355.persist(receipt.lsn.get())?;
         self.v355.mark_wal_scrubbed(receipt.lsn.get())?;
         self.wal.fs().sync_dir(Path::new(""))?;
 
         self.wal.physical_scrub_wal(receipt.lsn)?;
+        clear_pending_purges(&self.root, self.wal.fs().as_ref())?;
         self.acl.invalidate_cache();
         Ok(receipt)
     }
@@ -1105,6 +1237,8 @@ impl IntegratedEngine {
         {
             *new_caller_grant_epoch = receipt.caller_grant_epoch;
         }
+        self.meta.apply_wal_op(&op);
+        self.roaring.apply_wal_op(&op, None, None);
         self.acl.apply_wal_op(&op);
         Ok(receipt)
     }
@@ -1122,12 +1256,23 @@ impl IntegratedEngine {
         let _flight = self.begin_write_flight();
         let _apply_guard = self.write_apply_lock.lock().unwrap();
         let snap = self.snapshot();
+        let origin_dense_slot = source_markdown_slug
+            .as_deref()
+            .or(entity_slug.as_deref())
+            .and_then(|sl| {
+                self.meta
+                    .lookup_slug_in_source(source_id, sl)
+                    .ok()
+                    .flatten()
+                    .or_else(|| self.meta.lookup_slug(sl).ok().flatten())
+            });
         let op = WalOp::AssertStructuredFact {
             record: StructuredAssertionRecord {
                 assertion_id,
                 source_id: source_id.to_string(),
                 entity_slug,
                 source_markdown_slug,
+                origin_dense_slot,
                 predicate_key: "claim".to_string(),
                 predicate_state: PredicateState::ExplicitPositive,
                 claim_text: claim_text.to_string(),
@@ -1180,12 +1325,19 @@ impl IntegratedEngine {
                 request_id,
             };
             let receipt = self.wal.commit_op(op.clone())?;
+            if receipt.idempotent_replay {
+                return Ok(receipt);
+            }
+            let mut pp = load_pending_purges(&self.root)?;
+            pp.scrub_up_to_lsn = pp.scrub_up_to_lsn.max(receipt.lsn.get());
+            save_pending_purges(self.wal.fs().as_ref(), &pp)?;
+
             self.facts.apply_wal_op(&op);
 
             // Durably flush & checkpoint ALL surviving uncheckpointed state across EVERY subsystem
             // BEFORE scrubbing WAL segments (zero lost unrelated acked writes!).
             let purged = self.purged_slots.read().unwrap().clone();
-            let _ = self.bm25.flush_and_compact(false, &purged)?;
+            let _ = self.bm25.flush_and_compact_uncancellable(false, &purged)?;
             let _ = self.meta.checkpoint_flush(self.wal.fs().as_ref())?;
             self.roaring.persist_acl_and_live_updates()?;
             let (pe, ge) = self.wal.epochs();
@@ -1198,6 +1350,7 @@ impl IntegratedEngine {
             self.wal.fs().sync_dir(Path::new(""))?;
 
             self.wal.physical_scrub_wal(receipt.lsn)?;
+            clear_pending_purges(&self.root, self.wal.fs().as_ref())?;
             self.acl.invalidate_cache();
             Ok(receipt)
         } else {
@@ -1214,7 +1367,9 @@ impl IntegratedEngine {
                 request_id,
             };
             let receipt = self.wal.commit_op(op.clone())?;
-            self.facts.apply_wal_op(&op);
+            if !receipt.idempotent_replay {
+                self.facts.apply_wal_op(&op);
+            }
             Ok(receipt)
         }
     }
@@ -1842,7 +1997,11 @@ impl IntegratedEngine {
         self.facts.persist()?;
         self.v355.persist(safe_lsn.get())?;
         self.wal.fs().sync_dir(Path::new(""))?;
-        let cp_lsn = safe_lsn.max(bm_lsn.min(safe_lsn));
+        let cp_lsn = if self.bm25.l0_chunk_count() > 0 && bm_lsn < safe_lsn {
+            bm_lsn
+        } else {
+            safe_lsn
+        };
         let _reclaimed = self.wal.mark_checkpointed(cp_lsn, mgen)?;
         self.acl.invalidate_cache();
         Ok((mgen, cp_lsn))
@@ -1865,19 +2024,71 @@ impl IntegratedEngine {
         if let Err(msg) = self.v355.check_preconditions(&op) {
             return Err(WalError::InvalidOp(msg));
         }
+        let is_v355_purge = matches!(
+            op,
+            V355MutationOp::PurgePage { .. } | V355MutationOp::PurgeFact { .. }
+        );
         let payload_json =
             serde_json::to_string(&op).map_err(|e| WalError::InvalidOp(e.to_string()))?;
-        let _purge_guard = self.purge_lock.read().unwrap();
-        let _flight = self.begin_write_flight();
         let wal_op = WalOp::V355Mutation {
             request_id: request_id.clone(),
             payload_json,
         };
-        let receipt = self.wal.commit_op(wal_op)?;
-        let res = self
-            .v355
-            .apply_committed(op, receipt.lsn.get(), request_id.as_deref());
-        Ok((res, receipt.lsn.get(), receipt.idempotent_replay))
+        if is_v355_purge {
+            let _purge_guard = self.purge_lock.write().unwrap();
+            let receipt = self.wal.commit_op(wal_op)?;
+            if receipt.idempotent_replay {
+                let res = request_id
+                    .as_deref()
+                    .and_then(|rid| self.v355.lookup_committed_request(rid))
+                    .map(|c| c.result_json)
+                    .unwrap_or_else(|| serde_json::json!({ "idempotent_replay": true, "lsn": receipt.lsn.get() }));
+                return Ok((res, receipt.lsn.get(), true));
+            }
+            let mut pp = load_pending_purges(&self.root)?;
+            pp.scrub_up_to_lsn = pp.scrub_up_to_lsn.max(receipt.lsn.get());
+            save_pending_purges(self.wal.fs().as_ref(), &pp)?;
+
+            let res = self
+                .v355
+                .apply_committed(op, receipt.lsn.get(), request_id.as_deref());
+
+            // Durably flush ALL surviving state + scrubbed v355 state BEFORE scrubbing WAL segments
+            // so ZERO purged v355 canary bytes remain in WAL frames!
+            let purged = self.purged_slots.read().unwrap().clone();
+            let _ = self.bm25.flush_and_compact_uncancellable(false, &purged)?;
+            let _ = self.meta.checkpoint_flush(self.wal.fs().as_ref())?;
+            self.roaring.persist_acl_and_live_updates()?;
+            let (pe, ge) = self.wal.epochs();
+            self.acl.persist(pe, ge)?;
+            self.csr.persist_deltas()?;
+            self.vector.persist_l0()?;
+            self.facts.persist()?;
+            self.v355.persist(receipt.lsn.get())?;
+            self.v355.mark_wal_scrubbed(receipt.lsn.get())?;
+            self.wal.fs().sync_dir(Path::new(""))?;
+
+            self.wal.physical_scrub_wal(receipt.lsn)?;
+            clear_pending_purges(&self.root, self.wal.fs().as_ref())?;
+            self.acl.invalidate_cache();
+            Ok((res, receipt.lsn.get(), false))
+        } else {
+            let _purge_guard = self.purge_lock.read().unwrap();
+            let _flight = self.begin_write_flight();
+            let receipt = self.wal.commit_op(wal_op)?;
+            if receipt.idempotent_replay {
+                let res = request_id
+                    .as_deref()
+                    .and_then(|rid| self.v355.lookup_committed_request(rid))
+                    .map(|c| c.result_json)
+                    .unwrap_or_else(|| serde_json::json!({ "idempotent_replay": true, "lsn": receipt.lsn.get() }));
+                return Ok((res, receipt.lsn.get(), true));
+            }
+            let res = self
+                .v355
+                .apply_committed(op, receipt.lsn.get(), request_id.as_deref());
+            Ok((res, receipt.lsn.get(), false))
+        }
     }
 
     pub fn get_write_request(&self, request_id: &str) -> WriteRequestReceiptV2 {

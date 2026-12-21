@@ -275,6 +275,10 @@ impl DurableFs for OsDurableFs {
     fn exists(&self, rel_path: &Path) -> bool {
         self.resolve(rel_path).map(|p| p.exists()).unwrap_or(false)
     }
+
+    fn write_atomic_0600(&self, rel_path: &Path, data: &[u8]) -> io::Result<()> {
+        OsDurableFs::write_atomic_0600(self, rel_path, data)
+    }
 }
 
 /// Co-clocked in-memory power-loss simulator (`SimDiskFs`) implementing `DurableFs`.

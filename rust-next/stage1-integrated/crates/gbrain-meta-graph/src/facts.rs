@@ -128,6 +128,8 @@ pub struct FactRecord {
     pub fingerprint_v1: [u8; 32],
     pub vector_state: FactVectorState,
     pub vector_space_id: u32,
+    #[serde(default)]
+    pub is_v2_structured: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -161,7 +163,12 @@ impl FactStore {
         let path = root.join("facts_store.json");
         let inner = if path.exists() {
             let raw = std::fs::read(&path)?;
-            serde_json::from_slice(&raw).unwrap_or_default()
+            serde_json::from_slice(&raw).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("corrupt facts_store.json: {e}"),
+                )
+            })?
         } else {
             FactStoreDisk::default()
         };
@@ -203,6 +210,7 @@ impl FactStore {
             fingerprint_v1: fact_fingerprint_v1(claim_text),
             vector_state,
             vector_space_id,
+            is_v2_structured: false,
         };
         self.inner.write().unwrap().facts.push(rec);
         self.dirty_gen.fetch_add(1, Ordering::AcqRel);
@@ -221,12 +229,13 @@ impl FactStore {
                     source_id: record.source_id.clone(),
                     entity_slug: record.entity_slug.clone(),
                     source_markdown_slug: record.source_markdown_slug.clone(),
-                    origin_dense_slot: None,
+                    origin_dense_slot: record.origin_dense_slot,
                     claim_text: record.claim_text.clone(),
                     fingerprint_v2: record.fingerprint_v2,
                     fingerprint_v1: record.fingerprint_v1,
                     vector_state: FactVectorState::Missing,
                     vector_space_id: 0,
+                    is_v2_structured: true,
                 });
                 }
             }
@@ -286,6 +295,34 @@ impl FactStore {
         }
     }
 
+    /// Cascades hard page purge across both `origin_dense_slot` and matching `(source_id, slug)`.
+    pub fn purge_page_by_slot_or_slug(
+        &self,
+        dense_slot: u32,
+        source_id: Option<&str>,
+        slug: Option<&str>,
+    ) {
+        let mut st = self.inner.write().unwrap();
+        let before = st.facts.len();
+        st.facts.retain(|f| {
+            if f.origin_dense_slot == Some(dense_slot) {
+                return false;
+            }
+            if let (Some(src), Some(sl)) = (source_id, slug)
+                && f.source_id == src
+                && (f.source_markdown_slug.as_deref() == Some(sl)
+                    || f.entity_slug.as_deref() == Some(sl))
+            {
+                return false;
+            }
+            true
+        });
+        if st.facts.len() != before {
+            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+            self.dirty.store(true, Ordering::Release);
+        }
+    }
+
     pub fn subject_covers_fact(w_subject: &str, f: &FactRecord) -> bool {
         let src_slug = f.source_markdown_slug.as_deref().unwrap_or("");
         if src_slug.starts_with("memory/members/") {
@@ -324,6 +361,9 @@ impl FactStore {
                 && !allow.contains(slot) {
                     return true;
                 }
+        } else if allowed_slots.is_some() && f.source_markdown_slug.is_some() {
+            // Fail closed: page-backed fact with unresolved origin_dense_slot MUST NOT leak to scoped callers.
+            return true;
         }
         for wt in &snap.wal_tail_mask.fact_tombstones {
             if wt.source_id == f.source_id {
@@ -440,6 +480,7 @@ impl FactStore {
             fingerprint_v1: fact_fingerprint_v1(claim_text),
             vector_state: FactVectorState::Missing,
             vector_space_id: 0,
+            is_v2_structured: false,
         };
         let st = self.inner.read().unwrap();
         Self::is_fact_suppressed(&st, &probe, snap, None)
@@ -452,6 +493,18 @@ impl FactStore {
             st.withdrawals_v2.len() as u64,
             st.purges.len() as u64,
         )
+    }
+
+    /// Counts persisted + replayed v2-only structured assertions (`WalOp::AssertStructuredFact`)
+    /// so format-v1 downgrade detects them even after checkpoint WAL reclamation.
+    pub fn structured_assertion_count(&self) -> usize {
+        self.inner
+            .read()
+            .unwrap()
+            .facts
+            .iter()
+            .filter(|f| f.is_v2_structured)
+            .count()
     }
 
     pub fn persist(&self) -> io::Result<()> {

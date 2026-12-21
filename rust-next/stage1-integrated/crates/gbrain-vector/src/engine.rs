@@ -122,6 +122,7 @@ pub struct VectorEngine {
     l0_persisted_gen: std::sync::atomic::AtomicU64,
     l0_persist_lock: std::sync::Mutex<()>,
     purged_slots: RwLock<HashSet<u32>>,
+    cleared_disk_slots: RwLock<HashSet<u32>>,
     active_searches: AtomicUsize,
     effective_vcpus: usize,
 }
@@ -141,6 +142,7 @@ impl VectorEngine {
             None
         };
         let l0_map = Self::load_l0_file(&root.join("l0_vectors.bin"))?;
+        let cleared_disk = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
         Ok(Arc::new(Self {
             root,
             fp16,
@@ -152,6 +154,7 @@ impl VectorEngine {
             l0_persisted_gen: std::sync::atomic::AtomicU64::new(0),
             l0_persist_lock: std::sync::Mutex::new(()),
             purged_slots: RwLock::new(HashSet::new()),
+            cleared_disk_slots: RwLock::new(cleared_disk),
             active_searches: AtomicUsize::new(0),
             effective_vcpus: crate::cpu_quota::detect_effective_vcpus(),
         }))
@@ -213,6 +216,7 @@ impl VectorEngine {
             l0_persisted_gen: std::sync::atomic::AtomicU64::new(0),
             l0_persist_lock: std::sync::Mutex::new(()),
             purged_slots: RwLock::new(HashSet::new()),
+            cleared_disk_slots: RwLock::new(HashSet::new()),
             active_searches: AtomicUsize::new(0),
             effective_vcpus: crate::cpu_quota::detect_effective_vcpus(),
         }))
@@ -222,12 +226,13 @@ impl VectorEngine {
     pub fn load_embedded_chunk_ids(root: &Path) -> io::Result<HashSet<u64>> {
         use crate::fp16_store::FP16_DIR_ENTRY_BYTES;
         let mut out = HashSet::new();
+        let cleared = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
         let dir_path = root.join("fp16_dir.bin");
         if dir_path.exists() {
             let raw = std::fs::read(&dir_path)?;
             for chunk in raw.as_chunks::<FP16_DIR_ENTRY_BYTES>().0 {
                 let e = Fp16DirEntry::decode(chunk);
-                if e.chunk_id != 0 && e.emb_state == EMB_READY {
+                if e.chunk_id != 0 && e.emb_state == EMB_READY && !cleared.contains(&e.dense_slot) {
                     out.insert(e.chunk_id);
                 }
             }
@@ -256,12 +261,13 @@ impl VectorEngine {
         let vec_raw = std::fs::read(&vec_path)?;
         let n_entries = (dir_raw.len() / FP16_DIR_ENTRY_BYTES)
             .min(vec_raw.len() / FP16_VEC_BYTES);
+        let cleared = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
         let mut ready_slots = Vec::new();
         let mut ready_orig = Vec::new();
         for vi in 0..n_entries {
             let eo = vi * FP16_DIR_ENTRY_BYTES;
             let e = Fp16DirEntry::decode(dir_raw[eo..eo + FP16_DIR_ENTRY_BYTES].try_into().unwrap());
-            if e.chunk_id != 0 && e.emb_state == EMB_READY {
+            if e.chunk_id != 0 && e.emb_state == EMB_READY && !cleared.contains(&e.dense_slot) {
                 ready_slots.push(e.dense_slot);
                 ready_orig.push(vi as u32);
             }
@@ -331,12 +337,24 @@ impl VectorEngine {
         vector_bytes: Option<Vec<u8>>,
     ) -> Result<(), String> {
         if emb_state == EMB_QUARANTINED {
-            self.l0_by_slot.write().unwrap().remove(&dense_slot);
+            self.clear_slot_vectors(dense_slot);
             return Ok(());
         }
         let Some(bytes) = vector_bytes else {
-            if let Some(v) = self.l0_by_slot.write().unwrap().get_mut(&dense_slot) {
+            let mut l0 = self.l0_by_slot.write().unwrap();
+            let mut changed = false;
+            if let Some(v) = l0.get_mut(&dense_slot) {
+                let before = v.len();
                 v.retain(|e| e.chunk_id != chunk_id);
+                changed = v.len() != before;
+                if v.is_empty() {
+                    l0.remove(&dense_slot);
+                }
+            }
+            drop(l0);
+            if changed {
+                self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
+                self.l0_dirty.store(true, Ordering::Release);
             }
             return Ok(());
         };
@@ -360,17 +378,28 @@ impl VectorEngine {
             fp16_bytes: bytes,
             vec_f32,
         });
+        drop(l0);
         self.purged_slots.write().unwrap().remove(&dense_slot);
+        self.cleared_disk_slots.write().unwrap().remove(&dense_slot);
         self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.l0_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
-    pub fn remove_slot_l0(&self, dense_slot: u32) {
-        if self.l0_by_slot.write().unwrap().remove(&dense_slot).is_some() {
+    /// Clears all L0 vectors for `dense_slot` AND durably shadows any pre-existing on-disk
+    /// FP16/IVF-PQ vectors for `dense_slot` so quarantined or vectorless `PutPage` replacements
+    /// never resurrect stale on-disk vectors after checkpoint/restart.
+    pub fn clear_slot_vectors(&self, dense_slot: u32) {
+        let removed_l0 = self.l0_by_slot.write().unwrap().remove(&dense_slot).is_some();
+        let inserted_cleared = self.cleared_disk_slots.write().unwrap().insert(dense_slot);
+        if removed_l0 || inserted_cleared {
             self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
-        self.l0_dirty.store(true, Ordering::Release);
+            self.l0_dirty.store(true, Ordering::Release);
         }
+    }
+
+    pub fn remove_slot_l0(&self, dense_slot: u32) {
+        self.clear_slot_vectors(dense_slot);
     }
 
     pub fn persist_l0(&self) -> io::Result<()> {
@@ -382,8 +411,9 @@ impl VectorEngine {
         if !is_dirty {
             return Ok(());
         }
-        let (snap_gen, buf_opt): (u64, Option<Vec<u8>>) = {
+        let (snap_gen, buf_opt, cleared_buf_opt): (u64, Option<Vec<u8>>, Option<Vec<u8>>) = {
             let l0 = self.l0_by_slot.read().unwrap();
+            let cleared = self.cleared_disk_slots.read().unwrap();
             let cur_gen = self.l0_dirty_gen.load(Ordering::Acquire);
             let total: u32 = l0.values().map(|v| v.len() as u32).sum();
             let buf = if total == 0 {
@@ -404,7 +434,19 @@ impl VectorEngine {
                 }
                 Some(buf)
             };
-            (cur_gen, buf)
+            let cleared_buf = if cleared.is_empty() {
+                None
+            } else {
+                let mut sorted: Vec<u32> = cleared.iter().copied().collect();
+                sorted.sort_unstable();
+                let mut cbuf = Vec::with_capacity(4 + sorted.len() * 4);
+                cbuf.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+                for s in sorted {
+                    cbuf.extend_from_slice(&s.to_le_bytes());
+                }
+                Some(cbuf)
+            };
+            (cur_gen, buf, cleared_buf)
         };
         let tmp = self.root.join("l0_vectors.bin.tmp");
         let dst = self.root.join("l0_vectors.bin");
@@ -412,16 +454,14 @@ impl VectorEngine {
             None => {
                 if dst.exists() {
                     std::fs::remove_file(&dst)?;
-                    if let Ok(d) = std::fs::File::open(&self.root) {
-                        d.sync_all()?;
-                    }
+                    crate::sync_dir_strict(&self.root)?;
                 }
             }
             Some(buf) => {
                 let wres: io::Result<()> = (|| {
                     let mut f = std::fs::File::create(&tmp)?;
                     f.write_all(&buf)?;
-                    f.sync_all()?;
+                    crate::sync_file_strict(&f)?;
                     Ok(())
                 })();
                 if let Err(e) = wres {
@@ -431,7 +471,33 @@ impl VectorEngine {
                     return Err(e);
                 }
                 std::fs::rename(&tmp, &dst)?;
-                std::fs::File::open(&self.root)?.sync_all()?;
+                crate::sync_dir_strict(&self.root)?;
+            }
+        }
+        let ctmp = self.root.join("cleared_vector_slots.bin.tmp");
+        let cdst = self.root.join("cleared_vector_slots.bin");
+        match cleared_buf_opt {
+            None => {
+                if cdst.exists() {
+                    std::fs::remove_file(&cdst)?;
+                    crate::sync_dir_strict(&self.root)?;
+                }
+            }
+            Some(cbuf) => {
+                let wres: io::Result<()> = (|| {
+                    let mut f = std::fs::File::create(&ctmp)?;
+                    f.write_all(&cbuf)?;
+                    crate::sync_file_strict(&f)?;
+                    Ok(())
+                })();
+                if let Err(e) = wres {
+                    if ctmp.is_file() {
+                        let _ = std::fs::remove_file(&ctmp);
+                    }
+                    return Err(e);
+                }
+                std::fs::rename(&ctmp, &cdst)?;
+                crate::sync_dir_strict(&self.root)?;
             }
         }
         self.l0_persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
@@ -444,6 +510,50 @@ impl VectorEngine {
         Ok(())
     }
 
+    fn load_cleared_slots_file(path: &Path) -> io::Result<HashSet<u32>> {
+        let mut out = HashSet::new();
+        if !path.exists() {
+            return Ok(out);
+        }
+        let raw = std::fs::read(path)?;
+        if raw.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated cleared_vector_slots.bin header",
+            ));
+        }
+        let count = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
+        let expected_len = 4_usize
+            .checked_add(count.checked_mul(4).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cleared_vector_slots.bin count overflow",
+                )
+            })?)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cleared_vector_slots.bin size overflow",
+                )
+            })?;
+        if raw.len() != expected_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "corrupt cleared_vector_slots.bin: len {} != expected {}",
+                    raw.len(),
+                    expected_len
+                ),
+            ));
+        }
+        out.reserve(count);
+        for i in 0..count {
+            let o = 4 + i * 4;
+            out.insert(u32::from_le_bytes(raw[o..o + 4].try_into().unwrap()));
+        }
+        Ok(out)
+    }
+
     fn load_l0_file(path: &Path) -> io::Result<HashMap<u32, Vec<L0VectorEntry>>> {
         let mut out: HashMap<u32, Vec<L0VectorEntry>> = HashMap::new();
         if !path.exists() {
@@ -451,13 +561,19 @@ impl VectorEngine {
         }
         let raw = std::fs::read(path)?;
         if raw.len() < 4 {
-            return Ok(out);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated l0_vectors.bin header",
+            ));
         }
         let count = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
         let mut pos = 4_usize;
         for _ in 0..count {
             if pos + 29 > raw.len() {
-                break;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated l0_vectors.bin entry header",
+                ));
             }
             let chunk_id = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
             let dense_slot = u32::from_le_bytes(raw[pos + 8..pos + 12].try_into().unwrap());
@@ -468,15 +584,19 @@ impl VectorEngine {
             ));
             let vlen = u32::from_le_bytes(raw[pos + 25..pos + 29].try_into().unwrap()) as usize;
             pos += 29;
-            if pos + vlen > raw.len() {
-                break;
+            if vlen != FP16_VEC_BYTES || pos + vlen > raw.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "corrupt l0_vectors.bin entry vector len {} (expected {})",
+                        vlen, FP16_VEC_BYTES
+                    ),
+                ));
             }
             let fp16_bytes = raw[pos..pos + vlen].to_vec();
             pos += vlen;
             let mut vec_f32 = Box::new([0.0_f32; DIM]);
-            if fp16_bytes.len() == FP16_VEC_BYTES {
-                decode_fp16_bytes_into_f32(&fp16_bytes, &mut vec_f32);
-            }
+            decode_fp16_bytes_into_f32(&fp16_bytes, &mut vec_f32);
             out.entry(dense_slot).or_default().push(L0VectorEntry {
                 chunk_id,
                 dense_slot,
@@ -487,11 +607,22 @@ impl VectorEngine {
                 vec_f32,
             });
         }
+        if pos != raw.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "trailing bytes in l0_vectors.bin: parsed {} of {} bytes",
+                    pos,
+                    raw.len()
+                ),
+            ));
+        }
         Ok(out)
     }
 
     pub fn physical_purge_slot(&self, dense_slot: u32) -> io::Result<()> {
         self.l0_by_slot.write().unwrap().remove(&dense_slot);
+        self.cleared_disk_slots.write().unwrap().remove(&dense_slot);
         self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.l0_dirty.store(true, Ordering::Release);
         self.purged_slots.write().unwrap().insert(dense_slot);
@@ -545,9 +676,13 @@ impl VectorEngine {
 
         let idx_lsn = *self.index_lsn.read().unwrap();
         let purged = self.purged_slots.read().unwrap().clone();
+        let cleared_disk = self.cleared_disk_slots.read().unwrap().clone();
         let l0_guard = self.l0_by_slot.read().unwrap();
 
         let mut shadowed_slots: HashSet<u32> = purged;
+        for &slot in &cleared_disk {
+            shadowed_slots.insert(slot);
+        }
         for &slot in l0_guard.keys() {
             shadowed_slots.insert(slot);
         }
@@ -571,14 +706,14 @@ impl VectorEngine {
             let mut exact_vec_ids: Vec<u32> = Vec::new();
 
             if let Some(allow) = allowed_pages {
-                if allow.len() <= 4_500 {
+                if allow.len() <= 4_500 || ivf_opt.is_none() {
                     let ids = self.fp16.vec_indices_for_slots(allow)?;
-                    if ids.len() < EXACT_FALLBACK_CHUNK_LIMIT {
+                    if ids.len() < EXACT_FALLBACK_CHUNK_LIMIT || ivf_opt.is_none() {
                         try_exact = true;
                         exact_vec_ids = ids;
                     }
                 }
-            } else if ivf_opt.is_none() && total_disk_vecs < EXACT_FALLBACK_CHUNK_LIMIT {
+            } else if ivf_opt.is_none() {
                 try_exact = true;
                 exact_vec_ids = (0..total_disk_vecs as u32).collect();
             }

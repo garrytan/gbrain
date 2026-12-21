@@ -22,6 +22,32 @@ pub type HttpQuerySample = (String, [f32; DIM], Vec<u8>);
 const STATE_QUEUED: u8 = 0;
 const STATE_CLAIMED: u8 = 1;
 const STATE_TIMED_OUT: u8 = 2;
+const MAX_HTTP_CONNS: usize = 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
+
+fn generate_random_hex_token() -> io::Result<String> {
+    let mut raw = [0_u8; 24];
+    let mut f = std::fs::File::open("/dev/urandom")?;
+    f.read_exact(&mut raw)?;
+    let mut out = String::with_capacity(48);
+    for b in raw {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 #[derive(Debug, Clone)]
 pub struct HttpServerConfig {
@@ -36,6 +62,9 @@ pub struct HttpServerConfig {
     pub disable_fair_queue: bool,
     /// OBS-01: fail-closed loopback-only HTTP bind by default; explicit opt-in required for non-loopback.
     pub allow_non_loopback: bool,
+    /// Optional explicit bearer token required for state-mutating HTTP endpoints (`/admin/compact`, `POST /op?rw=w`).
+    /// When `None`, a cryptographic random token is generated at server start and exposed via `FairHttpServer::auth_token`.
+    pub auth_token: Option<String>,
     /// Optional real corpus query pool (5-word text + 1024d f32 vector + FP16 bytes) for matched sustained benchmarks.
     pub custom_queries: Option<Vec<HttpQuerySample>>,
 }
@@ -53,6 +82,7 @@ impl HttpServerConfig {
             background_compact_interval_ms: 4_000,
             disable_fair_queue: false,
             allow_non_loopback: false,
+            auth_token: None,
             custom_queries: None,
         }
     }
@@ -420,6 +450,7 @@ pub struct FairHttpServer {
     shutdown: Arc<AtomicBool>,
     join_handle: Option<std::thread::JoinHandle<()>>,
     pub bound_addr: String,
+    pub auth_token: String,
     pub compactions_triggered: Arc<AtomicU64>,
     pub tier2_compactions_triggered: Arc<AtomicU64>,
 }
@@ -428,6 +459,12 @@ impl FairHttpServer {
     pub fn start(engine: Arc<IntegratedEngine>, cfg: HttpServerConfig) -> io::Result<Self> {
         // OBS-01: fail-closed loopback-only HTTP bind guard
         validate_http_bind_addr(&cfg.bind_addr, cfg.allow_non_loopback)?;
+
+        let auth_token = match cfg.auth_token.clone() {
+            Some(t) if !t.is_empty() => t,
+            _ => generate_random_hex_token()?,
+        };
+        let auth_token_srv = auth_token.clone();
 
         let listener = TcpListener::bind(&cfg.bind_addr)?;
         let bound_addr = listener.local_addr()?.to_string();
@@ -579,6 +616,18 @@ impl FairHttpServer {
                     loop {
                         match listener.accept() {
                             Ok((stream, _)) => {
+                                if conns.len() >= MAX_HTTP_CONNS {
+                                    let _ = stream.set_nonblocking(true);
+                                    let w = Arc::new(Mutex::new(stream));
+                                    send_http_json(
+                                        &w,
+                                        503,
+                                        "Service Unavailable",
+                                        Some("Retry-After: 1"),
+                                        "{\"ok\":false,\"error\":\"too_many_connections\"}",
+                                    );
+                                    continue;
+                                }
                                 let _ = stream.set_nodelay(true);
                                 let _ = stream.set_nonblocking(true);
                                 if let Ok(w) = stream.try_clone() {
@@ -608,13 +657,27 @@ impl FairHttpServer {
                         continue;
                     }
                     let mut closed = false;
+                    let max_buf_cap = MAX_HTTP_HEADER_BYTES + 4 + MAX_HTTP_BODY_BYTES;
                     loop {
                         match conns[ci].reader.read(&mut tmp) {
                             Ok(0) => {
                                 closed = true;
                                 break;
                             }
-                            Ok(n) => conns[ci].buf.extend_from_slice(&tmp[..n]),
+                            Ok(n) => {
+                                if conns[ci].buf.len().saturating_add(n) > max_buf_cap {
+                                    send_http_json(
+                                        &conns[ci].writer,
+                                        413,
+                                        "Payload Too Large",
+                                        None,
+                                        "{\"ok\":false,\"error\":\"request_too_large\"}",
+                                    );
+                                    closed = true;
+                                    break;
+                                }
+                                conns[ci].buf.extend_from_slice(&tmp[..n]);
+                            }
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                             Err(_) => {
                                 closed = true;
@@ -623,19 +686,105 @@ impl FairHttpServer {
                         }
                     }
 
-                    // Process every complete HTTP/1.1 header frame (`\r\n\r\n`)
-                    while let Some(pos) = conns[ci].buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    // Process every complete HTTP/1.1 header frame (`\r\n\r\n`) with strict bounds
+                    loop {
+                        let Some(pos) = conns[ci].buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            if conns[ci].buf.len() > MAX_HTTP_HEADER_BYTES {
+                                send_http_json(
+                                    &conns[ci].writer,
+                                    431,
+                                    "Request Header Fields Too Large",
+                                    None,
+                                    "{\"ok\":false,\"error\":\"headers_too_large\"}",
+                                );
+                                closed = true;
+                            }
+                            break;
+                        };
+                        if pos > MAX_HTTP_HEADER_BYTES {
+                            send_http_json(
+                                &conns[ci].writer,
+                                431,
+                                "Request Header Fields Too Large",
+                                None,
+                                "{\"ok\":false,\"error\":\"headers_too_large\"}",
+                            );
+                            closed = true;
+                            break;
+                        }
                         let hdr_bytes = &conns[ci].buf[..pos];
                         let hdr_str = String::from_utf8_lossy(hdr_bytes).into_owned();
-                        // Check Content-Length if any
-                        let mut content_len = 0_usize;
+                        let mut content_len_opt: Option<usize> = None;
+                        let mut bad_frame: Option<(u16, &'static str, &'static str)> = None;
+                        let mut has_origin = false;
+                        let mut cross_site_fetch = false;
+                        let mut auth_header: Option<String> = None;
                         for line in hdr_str.lines().skip(1) {
-                            if let Some((k, v)) = line.split_once(':')
-                                && k.trim().eq_ignore_ascii_case("content-length") {
-                                    content_len = v.trim().parse().unwrap_or(0);
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let Some((k, v)) = line.split_once(':') else {
+                                bad_frame = Some((400, "Bad Request", "malformed_header"));
+                                break;
+                            };
+                            let key = k.trim();
+                            let val = v.trim();
+                            if key.eq_ignore_ascii_case("transfer-encoding") {
+                                bad_frame = Some((400, "Bad Request", "transfer_encoding_unsupported"));
+                                break;
+                            } else if key.eq_ignore_ascii_case("content-length") {
+                                match val.parse::<usize>() {
+                                    Ok(n) if n <= MAX_HTTP_BODY_BYTES => {
+                                        if let Some(prev) = content_len_opt
+                                            && prev != n
+                                        {
+                                            bad_frame = Some((400, "Bad Request", "conflicting_content_length"));
+                                            break;
+                                        }
+                                        content_len_opt = Some(n);
+                                    }
+                                    Ok(_) => {
+                                        bad_frame = Some((413, "Payload Too Large", "content_length_too_large"));
+                                        break;
+                                    }
+                                    Err(_) => {
+                                        bad_frame = Some((400, "Bad Request", "invalid_content_length"));
+                                        break;
+                                    }
                                 }
+                            } else if key.eq_ignore_ascii_case("origin") {
+                                has_origin = true;
+                            } else if key.eq_ignore_ascii_case("sec-fetch-site") {
+                                if !val.eq_ignore_ascii_case("none") && !val.eq_ignore_ascii_case("same-origin") {
+                                    cross_site_fetch = true;
+                                }
+                            } else if key.eq_ignore_ascii_case("authorization") {
+                                auth_header = Some(val.to_string());
+                            }
                         }
-                        let total_frame = pos + 4 + content_len;
+                        if let Some((code, reason, err_key)) = bad_frame {
+                            send_http_json(
+                                &conns[ci].writer,
+                                code,
+                                reason,
+                                None,
+                                &format!("{{\"ok\":false,\"error\":\"{err_key}\"}}"),
+                            );
+                            closed = true;
+                            break;
+                        }
+                        let content_len = content_len_opt.unwrap_or(0);
+                        let Some(total_frame) = pos.checked_add(4).and_then(|v| v.checked_add(content_len)) else {
+                            send_http_json(
+                                &conns[ci].writer,
+                                413,
+                                "Payload Too Large",
+                                None,
+                                "{\"ok\":false,\"error\":\"frame_length_overflow\"}",
+                            );
+                            closed = true;
+                            break;
+                        };
                         if conns[ci].buf.len() < total_frame {
                             break;
                         }
@@ -643,9 +792,47 @@ impl FairHttpServer {
 
                         let req_line = hdr_str.lines().next().unwrap_or("");
                         let mut parts = req_line.split_whitespace();
-                        let _method = parts.next().unwrap_or("GET");
+                        let method = parts.next().unwrap_or("");
                         let target = parts.next().unwrap_or("/");
                         let (path, qstr) = target.split_once('?').unwrap_or((target, ""));
+
+                        let check_mutation_auth = |w: &Arc<Mutex<TcpStream>>| -> bool {
+                            if method != "POST" {
+                                send_http_json(
+                                    w,
+                                    405,
+                                    "Method Not Allowed",
+                                    None,
+                                    "{\"ok\":false,\"error\":\"method_not_allowed_use_post\"}",
+                                );
+                                return false;
+                            }
+                            if has_origin || cross_site_fetch {
+                                send_http_json(
+                                    w,
+                                    403,
+                                    "Forbidden",
+                                    None,
+                                    "{\"ok\":false,\"error\":\"cross_origin_forbidden\"}",
+                                );
+                                return false;
+                            }
+                            let authorized = auth_header
+                                .as_deref()
+                                .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+                                .is_some_and(|tok| ct_eq_bytes(tok.as_bytes(), auth_token_srv.as_bytes()));
+                            if !authorized {
+                                send_http_json(
+                                    w,
+                                    401,
+                                    "Unauthorized",
+                                    None,
+                                    "{\"ok\":false,\"error\":\"bearer_token_required\"}",
+                                );
+                                return false;
+                            }
+                            true
+                        };
 
                         match path {
                             "/health" => {
@@ -658,6 +845,9 @@ impl FairHttpServer {
                                 send_http_json(&conns[ci].writer, 200, "OK", None, &body);
                             }
                             "/admin/compact" => {
+                                if !check_mutation_auth(&conns[ci].writer) {
+                                    continue;
+                                }
                                 let is_tier2 = parse_query_param(qstr, "tier") == Some("2");
                                 let rate_mbps: u64 = parse_query_param(qstr, "rate_mbps")
                                     .and_then(|s| s.parse().ok())
@@ -707,6 +897,9 @@ impl FairHttpServer {
                             }
                             "/op" => {
                                 let is_read = parse_query_param(qstr, "rw").unwrap_or("r") != "w";
+                                if !is_read && !check_mutation_auth(&conns[ci].writer) {
+                                    continue;
+                                }
                                 let force_hybrid5 =
                                     parse_query_param(qstr, "qmode") == Some("hybrid5");
                                 let client_id = parse_query_param(qstr, "c").unwrap_or("0").to_string();
@@ -813,6 +1006,7 @@ impl FairHttpServer {
             shutdown,
             join_handle: Some(join_handle),
             bound_addr,
+            auth_token,
             compactions_triggered,
             tier2_compactions_triggered,
         })

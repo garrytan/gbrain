@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use gbrain_contract::{ConsistentSnapshot, DurableFs, WalOp};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -188,6 +189,54 @@ struct MetaOverlay {
     next_slot: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MetaGenPointer {
+    generation: u64,
+    meta_fixed: String,
+    slug_pool: String,
+    bodies: String,
+}
+
+fn load_meta_gen_pointer(root: &Path) -> io::Result<Option<MetaGenPointer>> {
+    let ptr_path = root.join("meta_gen.json");
+    if !ptr_path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read(&ptr_path)?;
+    let ptr: MetaGenPointer = serde_json::from_slice(&raw).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt meta_gen.json: {e}"),
+        )
+    })?;
+    for name in [&ptr.meta_fixed, &ptr.slug_pool, &ptr.bodies] {
+        if name.is_empty() || name.contains('/') || name.contains("\\") || name.contains("..") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid filename in meta_gen.json: {name}"),
+            ));
+        }
+    }
+    Ok(Some(ptr))
+}
+
+/// Returns active crash-atomic `(meta_fixed, slug_pool, bodies)` paths for `root`.
+pub fn active_meta_paths(root: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
+    if let Some(ptr) = load_meta_gen_pointer(root)? {
+        Ok((
+            root.join(ptr.meta_fixed),
+            root.join(ptr.slug_pool),
+            root.join(ptr.bodies),
+        ))
+    } else {
+        Ok((
+            root.join("meta_fixed.bin"),
+            root.join("slug_pool.bin"),
+            root.join("bodies.bin"),
+        ))
+    }
+}
+
 /// Pure-safe demand-paged 64B FixedPageMeta + open-addressed slug hash + LZ4 body store.
 /// Never loads full PAGE_META into RAM at `open()`.
 pub struct DemandMetaStore {
@@ -205,10 +254,8 @@ impl DemandMetaStore {
     pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root)?;
-        let meta_path = root.join("meta_fixed.bin");
+        let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(&root)?;
         let slug_hash_path = root.join("slug_hash.bin");
-        let slug_pool_path = root.join("slug_pool.bin");
-        let bodies_path = root.join("bodies.bin");
 
         let (meta_file, disk_slot_count) = if meta_path.exists() {
             let f = File::open(&meta_path)?;
@@ -240,14 +287,19 @@ impl DemandMetaStore {
         let mut type_names = HashMap::new();
         let mut source_names = HashMap::new();
         let dict_path = root.join("meta_dicts.json");
-        if dict_path.exists()
-            && let Ok(raw) = std::fs::read(&dict_path)
-                && let Ok((t, s)) =
-                    serde_json::from_slice::<(HashMap<String, u16>, HashMap<String, u16>)>(&raw)
-                {
-                    type_names = t;
-                    source_names = s;
-                }
+        if dict_path.exists() {
+            let raw = std::fs::read(&dict_path)?;
+            let (t, s) =
+                serde_json::from_slice::<(HashMap<String, u16>, HashMap<String, u16>)>(&raw)
+                    .map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("corrupt meta_dicts.json: {e}"),
+                        )
+                    })?;
+            type_names = t;
+            source_names = s;
+        }
 
         let slot_by_slug = Self::load_slug_deltas(&root.join("slug_deltas.bin"))?;
         let authoritative_chunks = Self::load_authoritative_chunks(&root)?;
@@ -376,16 +428,20 @@ impl DemandMetaStore {
         }
 
         slug_pool.flush()?;
-        slug_pool.get_ref().sync_data()?;
+        gbrain_wal::fs::sync_file_strict(slug_pool.get_ref())?;
         drop(slug_pool);
         bodies_out.flush()?;
-        bodies_out.get_ref().sync_data()?;
+        gbrain_wal::fs::sync_file_strict(bodies_out.get_ref())?;
         drop(bodies_out);
 
         write_atomic_file(root, "meta_fixed.bin", &fixed_buf)?;
         write_atomic_file(root, "slug_hash.bin", &hash_buf)?;
         std::fs::rename(root.join("slug_pool.bin.tmp"), root.join("slug_pool.bin"))?;
         std::fs::rename(root.join("bodies.bin.tmp"), root.join("bodies.bin"))?;
+        let gen_ptr = root.join("meta_gen.json");
+        if gen_ptr.exists() {
+            let _ = std::fs::remove_file(&gen_ptr);
+        }
         let dict_json = serde_json::to_vec(&(type_names, source_names))
             .map_err(|e| io::Error::other(e.to_string()))?;
         write_atomic_file(root, "meta_dicts.json", &dict_json)?;
@@ -469,6 +525,13 @@ impl DemandMetaStore {
                 }
                 if chunks.len() >= 32 {
                     flags |= FLAG_OVERSIZED;
+                }
+                if !chunks.is_empty()
+                    && chunks
+                        .iter()
+                        .all(|c| c.emb_state == crate::EMB_QUARANTINED)
+                {
+                    flags |= FLAG_QUARANTINED;
                 }
                 let fm = FixedPageMeta {
                     page_id: *page_id,
@@ -747,6 +810,34 @@ impl DemandMetaStore {
 
     /// Resolves a slug to `dense_slot` via overlay or demand-paged `slug_hash.bin` probe
     /// (checks default source first, then falls back to an exact suffix match across sources).
+    pub fn slug_and_source_for_slot(&self, dense_slot: u32) -> io::Result<Option<(String, String)>> {
+        {
+            let ov = self.overlay.read().unwrap();
+            if let Some(p) = ov.pages_by_slot.get(&dense_slot) {
+                if (p.meta.flags & FLAG_PURGED) == 0 {
+                    return Ok(Some((p.source_name.clone(), p.slug.clone())));
+                }
+                return Ok(None);
+            }
+        }
+        let Some(fm) = self.read_fixed_meta(dense_slot)? else {
+            return Ok(None);
+        };
+        if (fm.page_id == 0 && fm.flags == 0) || (fm.flags & FLAG_PURGED) != 0 {
+            return Ok(None);
+        }
+        let slug = self.read_disk_slug(fm.slug_offset)?;
+        let src = self
+            .overlay
+            .read()
+            .unwrap()
+            .source_names
+            .iter()
+            .find_map(|(name, &id)| (id == fm.source_id).then(|| name.clone()))
+            .unwrap_or_else(|| "default".to_string());
+        Ok(Some((src, slug)))
+    }
+
     pub fn lookup_slug(&self, slug: &str) -> io::Result<Option<u32>> {
         if let Some(slot) = self.lookup_slug_in_source("default", slug)? {
             return Ok(Some(slot));
@@ -839,7 +930,12 @@ impl DemandMetaStore {
                 let mut raw = vec![0_u8; fm.body_len as usize];
                 bf.read_exact_at(&mut raw, fm.body_offset)?;
                 let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
-                    lz4_flex::decompress_size_prepended(&raw).unwrap_or(raw)
+                    lz4_flex::decompress_size_prepended(&raw).map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("corrupt LZ4 body for slot {dense_slot}: {e}"),
+                        )
+                    })?
                 } else {
                     raw
                 };
@@ -901,24 +997,43 @@ impl DemandMetaStore {
         }
         let raw = std::fs::read(path)?;
         if raw.len() < 4 {
-            return Ok(out);
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated slug_deltas.bin header",
+            ));
         }
         let count = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
         let mut pos = 4_usize;
         for _ in 0..count {
             if pos + 6 > raw.len() {
-                break;
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated slug_deltas.bin entry header",
+                ));
             }
             let slot = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
             let slen = u16::from_le_bytes([raw[pos + 4], raw[pos + 5]]) as usize;
             pos += 6;
             if pos + slen > raw.len() {
-                break;
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated slug_deltas.bin slug bytes",
+                ));
             }
-            if let Ok(s) = std::str::from_utf8(&raw[pos..pos + slen]) {
-                out.insert(s.to_string(), slot);
-            }
+            let s = std::str::from_utf8(&raw[pos..pos + slen]).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid UTF-8 in slug_deltas.bin: {e}"),
+                )
+            })?;
+            out.insert(s.to_string(), slot);
             pos += slen;
+        }
+        if pos != raw.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trailing garbage in slug_deltas.bin",
+            ));
         }
         Ok(out)
     }
@@ -984,7 +1099,8 @@ impl DemandMetaStore {
             ov.slug_deltas_persisted_gen = ov.slug_deltas_persisted_gen.max(snap_gen);
             ov.slug_deltas_dirty = ov.slug_deltas_gen != ov.slug_deltas_persisted_gen;
         }
-        let meta_path = self.root.join("meta_fixed.bin");
+        let prev_ptr = load_meta_gen_pointer(&self.root)?;
+        let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(&self.root)?;
         let disk_count = *self.disk_slot_count.read().unwrap();
         if dense_slot >= disk_count {
             // Persist explicit zero-payload purge tombstone so purge intent survives reopen/backup/restore!
@@ -1003,13 +1119,31 @@ impl DemandMetaStore {
                 &tombstone.encode(),
                 u64::from(dense_slot) * FixedPageMeta::ENCODED_BYTES as u64,
             )?;
-            mf.sync_data()?;
+            gbrain_wal::fs::sync_file_strict(&mf)?;
+            sync_dir_path(&self.root)?;
             *self.meta_file.write().unwrap() = Some(Arc::new(File::open(&meta_path)?));
             *self.disk_slot_count.write().unwrap() = disk_count.max(dense_slot + 1);
+            crate::roaring_idx::DemandRoaringIndex::purge_slot_from_authoritative_tags(
+                &self.root,
+                dense_slot,
+            )?;
+            let chunks_snap = {
+                let mut ov = self.overlay.write().unwrap();
+                ov.authoritative_chunks.remove(&dense_slot);
+                if ov.authoritative_chunks.is_empty() && !self.root.join("chunks_auth.json").exists() {
+                    None
+                } else {
+                    Some((ov.chunks_gen, ov.authoritative_chunks.clone()))
+                }
+            };
+            if let Some((snap_gen, cmap)) = chunks_snap {
+                self.persist_authoritative_chunks(&cmap)?;
+                let mut ov = self.overlay.write().unwrap();
+                ov.chunks_persisted_gen = ov.chunks_persisted_gen.max(snap_gen);
+                ov.chunks_dirty = ov.chunks_gen != ov.chunks_persisted_gen;
+            }
             return Ok(());
         }
-        let slug_pool_path = self.root.join("slug_pool.bin");
-        let bodies_path = self.root.join("bodies.bin");
         if let Some(mut fm) = self.read_fixed_meta(dense_slot)? {
             // Only scrub on-disk body/slug bytes when this slot actually owned a live/deleted disk record.
             // An uncheckpointed slot gap (all-zero FixedPageMeta) or an already-purged tombstone has
@@ -1021,7 +1155,7 @@ impl DemandMetaStore {
                 let bf = OpenOptions::new().read(true).write(true).open(&bodies_path)?;
                 let zeros = vec![0_u8; fm.body_len as usize];
                 bf.write_all_at(&zeros, fm.body_offset)?;
-                bf.sync_data()?;
+                gbrain_wal::fs::sync_file_strict(&bf)?;
             }
             // 2. Overwrite slug bytes with zeros on disk
             if slot_has_disk_payload && slug_pool_path.exists() {
@@ -1034,7 +1168,7 @@ impl DemandMetaStore {
                     let slen = u16::from_le_bytes(len_b) as usize;
                     let zeros = vec![0_u8; 2 + slen];
                     sf.write_all_at(&zeros, u64::from(fm.slug_offset))?;
-                    sf.sync_data()?;
+                    gbrain_wal::fs::sync_file_strict(&sf)?;
                 }
             }
             // 3. Persist explicit zero-offset purge tombstone so repeated purges remain safe and idempotent
@@ -1048,7 +1182,7 @@ impl DemandMetaStore {
                 &fm.encode(),
                 u64::from(dense_slot) * FixedPageMeta::ENCODED_BYTES as u64,
             )?;
-            mf.sync_data()?;
+            gbrain_wal::fs::sync_file_strict(&mf)?;
         }
 
         // 4. Rewrite bodies.bin, slug_pool.bin, and meta_fixed.bin atomically from ONLY surviving
@@ -1115,16 +1249,52 @@ impl DemandMetaStore {
                 new_meta[off..off + FixedPageMeta::ENCODED_BYTES].copy_from_slice(&fm.encode());
             }
 
+            let next_gen = prev_ptr.as_ref().map(|p| p.generation).unwrap_or(0) + 1;
+            let next_meta_name = format!("meta_fixed.gen{next_gen}.bin");
+            let next_slug_name = format!("slug_pool.gen{next_gen}.bin");
+            let next_bodies_name = format!("bodies.gen{next_gen}.bin");
+
             if old_slug_f.is_some() {
-                write_atomic_file_synced(&self.root, "slug_pool.bin", &new_slugs)?;
-                *self.slug_pool_file.write().unwrap() = Some(Arc::new(File::open(&slug_pool_path)?));
+                write_atomic_file_synced(&self.root, &next_slug_name, &new_slugs)?;
+            } else {
+                write_atomic_file_synced(&self.root, &next_slug_name, &[])?;
             }
             if old_body_f.is_some() {
-                write_atomic_file_synced(&self.root, "bodies.bin", &new_bodies)?;
-                *self.bodies_file.write().unwrap() = Some(Arc::new(File::open(&bodies_path)?));
+                write_atomic_file_synced(&self.root, &next_bodies_name, &new_bodies)?;
+            } else {
+                write_atomic_file_synced(&self.root, &next_bodies_name, &[])?;
             }
-            write_atomic_file_synced(&self.root, "meta_fixed.bin", &new_meta)?;
-            *self.meta_file.write().unwrap() = Some(Arc::new(File::open(&meta_path)?));
+            write_atomic_file_synced(&self.root, &next_meta_name, &new_meta)?;
+
+            let next_ptr = MetaGenPointer {
+                generation: next_gen,
+                meta_fixed: next_meta_name.clone(),
+                slug_pool: next_slug_name.clone(),
+                bodies: next_bodies_name.clone(),
+            };
+            let ptr_json = serde_json::to_vec(&next_ptr)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            write_atomic_file_synced(&self.root, "meta_gen.json", &ptr_json)?;
+
+            let new_meta_path = self.root.join(&next_meta_name);
+            let new_slug_path = self.root.join(&next_slug_name);
+            let new_bodies_path = self.root.join(&next_bodies_name);
+            *self.slug_pool_file.write().unwrap() = Some(Arc::new(File::open(&new_slug_path)?));
+            *self.bodies_file.write().unwrap() = Some(Arc::new(File::open(&new_bodies_path)?));
+            *self.meta_file.write().unwrap() = Some(Arc::new(File::open(&new_meta_path)?));
+
+            drop(old_slug_f);
+            drop(old_body_f);
+            if meta_path != new_meta_path && meta_path.exists() {
+                let _ = std::fs::remove_file(&meta_path);
+            }
+            if slug_pool_path != new_slug_path && slug_pool_path.exists() {
+                let _ = std::fs::remove_file(&slug_pool_path);
+            }
+            if bodies_path != new_bodies_path && bodies_path.exists() {
+                let _ = std::fs::remove_file(&bodies_path);
+            }
+            sync_dir_path(&self.root)?;
 
             // Rebuild slug_hash.bin if present so slug_offsets match compacted slug_pool.bin
             let slug_hash_path = self.root.join("slug_hash.bin");
@@ -1137,6 +1307,10 @@ impl DemandMetaStore {
             }
         }
 
+        crate::roaring_idx::DemandRoaringIndex::purge_slot_from_authoritative_tags(
+            &self.root,
+            dense_slot,
+        )?;
         // 5. Rewrite chunks_auth.json without purged slot so zero purged chunk text persists!
         let chunks_snap = {
             let mut ov = self.overlay.write().unwrap();
@@ -1202,9 +1376,7 @@ impl DemandMetaStore {
         };
 
         // Append newly updated bodies & slugs and patch fixed_meta in-place (zero full-corpus rewrite!)
-        let meta_path = self.root.join("meta_fixed.bin");
-        let slug_pool_path = self.root.join("slug_pool.bin");
-        let bodies_path = self.root.join("bodies.bin");
+        let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(&self.root)?;
         let mf = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1290,9 +1462,10 @@ impl DemandMetaStore {
             }
         }
 
-        sp.sync_data()?;
-        bf.sync_data()?;
-        mf.sync_data()?;
+        gbrain_wal::fs::sync_file_strict(&sp)?;
+        gbrain_wal::fs::sync_file_strict(&bf)?;
+        gbrain_wal::fs::sync_file_strict(&mf)?;
+        sync_dir_path(&self.root)?;
 
         if let Some((_, ref type_names, ref source_names)) = dicts_snap_opt {
             let dict_json = serde_json::to_vec(&(type_names, source_names))
@@ -1357,7 +1530,7 @@ impl DemandMetaStore {
     }
 
     pub fn count_page_states_at(root: &Path) -> io::Result<(u64, u64, u64, Vec<u32>)> {
-        let meta_path = root.join("meta_fixed.bin");
+        let (meta_path, _, _) = active_meta_paths(root)?;
         if !meta_path.exists() {
             return Ok((0, 0, 0, Vec::new()));
         }
@@ -1396,9 +1569,7 @@ impl DemandMetaStore {
         F: FnMut(u32, FixedPageMeta, String, String, String),
     {
         use std::collections::HashSet;
-        let meta_path = root.join("meta_fixed.bin");
-        let slug_pool_path = root.join("slug_pool.bin");
-        let bodies_path = root.join("bodies.bin");
+        let (meta_path, slug_pool_path, bodies_path) = active_meta_paths(root)?;
         if !meta_path.exists() {
             return Ok((0, HashSet::new()));
         }
@@ -1469,7 +1640,12 @@ impl DemandMetaStore {
                 let mut raw = vec![0_u8; fm.body_len as usize];
                 if bf.read_exact_at(&mut raw, fm.body_offset).is_ok() {
                     let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
-                        lz4_flex::decompress_size_prepended(&raw).unwrap_or(raw)
+                        lz4_flex::decompress_size_prepended(&raw).map_err(|e| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("corrupt LZ4 body for slot {slot} during rebuild: {e}"),
+                            )
+                        })?
                     } else {
                         raw
                     };
@@ -1510,7 +1686,7 @@ pub(crate) fn write_atomic_file(root: &Path, name: &str, data: &[u8]) -> io::Res
     let write_res: io::Result<()> = (|| {
         let mut f = File::create(&tmp)?;
         f.write_all(data)?;
-        f.sync_data()?;
+        gbrain_wal::fs::sync_file_strict(&f)?;
         Ok(())
     })();
     if let Err(e) = write_res {
@@ -1529,7 +1705,7 @@ pub(crate) fn write_atomic_file_synced(root: &Path, name: &str, data: &[u8]) -> 
     let write_res: io::Result<()> = (|| {
         let mut f = File::create(&tmp)?;
         f.write_all(data)?;
-        f.sync_all()?;
+        gbrain_wal::fs::sync_file_strict(&f)?;
         Ok(())
     })();
     if let Err(e) = write_res {

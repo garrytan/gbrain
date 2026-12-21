@@ -52,6 +52,16 @@ fn write_opt_i64(buf: &mut Vec<u8>, v: Option<i64>) {
     }
 }
 
+fn write_opt_u32(buf: &mut Vec<u8>, v: Option<u32>) {
+    match v {
+        None => write_u8(buf, 0),
+        Some(x) => {
+            write_u8(buf, 1);
+            write_u32(buf, x);
+        }
+    }
+}
+
 fn write_opt_u64(buf: &mut Vec<u8>, v: Option<u64>) {
     match v {
         None => write_u8(buf, 0),
@@ -94,12 +104,30 @@ impl<'a> Cursor<'a> {
         Self { data, pos: 0 }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], ContractError> {
-        if self.pos + n > self.data.len() {
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    fn checked_cap(&self, count: usize, min_elem_bytes: usize) -> Result<usize, ContractError> {
+        let min_bytes = count
+            .checked_mul(min_elem_bytes)
+            .ok_or(ContractError::CorruptHeader("WAL element count overflow"))?;
+        if min_bytes > self.remaining() {
             return Err(ContractError::CorruptHeader("truncated WAL op payload"));
         }
-        let s = &self.data[self.pos..self.pos + n];
-        self.pos += n;
+        Ok(count)
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], ContractError> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or(ContractError::CorruptHeader("WAL length overflow"))?;
+        if end > self.data.len() {
+            return Err(ContractError::CorruptHeader("truncated WAL op payload"));
+        }
+        let s = &self.data[self.pos..end];
+        self.pos = end;
         Ok(s)
     }
 
@@ -151,6 +179,14 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    fn opt_u32(&mut self) -> Result<Option<u32>, ContractError> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.u32()?)),
+            _ => Err(ContractError::CorruptHeader("invalid option tag")),
+        }
+    }
+
     fn opt_u64(&mut self) -> Result<Option<u64>, ContractError> {
         match self.u8()? {
             0 => Ok(None),
@@ -186,7 +222,8 @@ impl<'a> Cursor<'a> {
         let structured_evidence_completeness = self.u8()? != 0;
         let originating_document_completeness = self.u8()? != 0;
         let n = self.u32()? as usize;
-        let mut incomplete_reasons = Vec::with_capacity(n);
+        let cap = self.checked_cap(n, 1)?;
+        let mut incomplete_reasons = Vec::with_capacity(cap);
         for _ in 0..n {
             let r = match self.u8()? {
                 1 => IncompleteReason::InterruptedPagination,
@@ -361,6 +398,7 @@ pub fn encode_op(op: &WalOp, buf: &mut Vec<u8>) {
             write_str(buf, &record.source_id);
             write_opt_str(buf, &record.entity_slug);
             write_opt_str(buf, &record.source_markdown_slug);
+            write_opt_u32(buf, record.origin_dense_slot);
             write_str(buf, &record.predicate_key);
             let ps = match record.predicate_state {
                 PredicateState::ExplicitPositive => 1,
@@ -478,7 +516,8 @@ pub fn encode_ops(ops: &[WalOp]) -> Vec<u8> {
 
 pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractError> {
     let mut c = Cursor::new(bytes);
-    let mut out = Vec::with_capacity(op_count);
+    let op_cap = c.checked_cap(op_count, 1)?;
+    let mut out = Vec::with_capacity(op_cap);
     for _ in 0..op_count {
         let tag = c.u8()?;
         let op = match tag {
@@ -496,7 +535,8 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
                 let effective_date_us = c.i64()?;
                 let revision = c.u64()?;
                 let cn = c.u32()? as usize;
-                let mut chunks = Vec::with_capacity(cn);
+                let chunk_cap = c.checked_cap(cn, 15)?;
+                let mut chunks = Vec::with_capacity(chunk_cap);
                 for _ in 0..cn {
                     let chunk_id = c.u64()?;
                     let section_id = c.u16()?;
@@ -510,7 +550,8 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
                     });
                 }
                 let en = c.u32()? as usize;
-                let mut edge_deltas = Vec::with_capacity(en);
+                let edge_cap = c.checked_cap(en, PackedEdgeDelta::ENCODED_BYTES)?;
+                let mut edge_deltas = Vec::with_capacity(edge_cap);
                 for _ in 0..en {
                     edge_deltas.push(c.packed_edge()?);
                 }
@@ -552,7 +593,8 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
                 let policy_json = c.string()?;
                 let is_public_world = c.u8()? != 0;
                 let an = c.u32()? as usize;
-                let mut affected_slots = Vec::with_capacity(an);
+                let aff_cap = c.checked_cap(an, 4)?;
+                let mut affected_slots = Vec::with_capacity(aff_cap);
                 for _ in 0..an {
                     affected_slots.push(c.u32()?);
                 }
@@ -573,7 +615,8 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
             },
             6 => {
                 let n = c.u32()? as usize;
-                let mut deltas = Vec::with_capacity(n);
+                let dcap = c.checked_cap(n, PackedEdgeDelta::ENCODED_BYTES)?;
+                let mut deltas = Vec::with_capacity(dcap);
                 for _ in 0..n {
                     deltas.push(c.packed_edge()?);
                 }
@@ -606,6 +649,7 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
                 let source_id = c.string()?;
                 let entity_slug = c.opt_string()?;
                 let source_markdown_slug = c.opt_string()?;
+                let origin_dense_slot = c.opt_u32()?;
                 let predicate_key = c.string()?;
                 let predicate_state = match c.u8()? {
                     1 => PredicateState::ExplicitPositive,
@@ -632,6 +676,7 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
                         source_id,
                         entity_slug,
                         source_markdown_slug,
+                        origin_dense_slot,
                         predicate_key,
                         predicate_state,
                         claim_text,

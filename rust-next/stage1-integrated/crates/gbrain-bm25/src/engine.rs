@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 use crate::segment::{
-    Bm25ChunkInput, Bm25Segment, ParsedPostingBlob, WandBlockMeta, decode_varint,
+    BM25_B, BM25_K1, BM25_PLUS_DELTA, Bm25ChunkInput, Bm25Segment, ParsedPostingBlob,
+    WandBlockMeta, decode_varint,
 };
 use crate::tokenizer::{tokenize_query, tokenize_tf};
 use gbrain_contract::{ConsistentSnapshot, CrashFailpoint, Lsn};
@@ -17,9 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-const K1: f64 = 1.2;
-const B: f64 = 0.45;
-const BM25_PLUS_DELTA: f64 = 0.5;
+const K1: f64 = BM25_K1;
+const B: f64 = BM25_B;
 pub const RARE_PUSHDOWN_THRESHOLD: u64 = 512;
 const TIER2_BASE_MIN_DOCS: u32 = 25_000;
 
@@ -402,8 +402,9 @@ impl TieredBm25Engine {
         let tmp_path = bm25_dir.join(format!("{seg_name}.tmp"));
         let final_path = bm25_dir.join(&seg_name);
         Bm25Segment::build_to_path(&tmp_path, 1, Lsn(1), lsn, inputs)?;
-        File::open(&tmp_path)?.sync_data()?;
+        gbrain_wal::fs::sync_file_strict(&File::open(&tmp_path)?)?;
         std::fs::rename(&tmp_path, &final_path)?;
+        gbrain_wal::fs::sync_dir_strict(&bm25_dir)?;
 
         let manifest = CurrentManifest {
             version: gbrain_contract::SEGMENT_MANIFEST_VERSION,
@@ -443,11 +444,11 @@ impl TieredBm25Engine {
         {
             let mut f = File::create(&tmp)?;
             f.write_all(&raw)?;
-            f.sync_data()?;
+            gbrain_wal::fs::sync_file_strict(&f)?;
         }
         trigger_failpoint(CrashFailpoint::PreCurrentRename);
         std::fs::rename(&tmp, &dst)?;
-        File::open(bm25_dir)?.sync_all()?;
+        gbrain_wal::fs::sync_dir_strict(bm25_dir)?;
         Ok(())
     }
 
@@ -535,7 +536,11 @@ impl TieredBm25Engine {
                 terms,
             });
         }
-        self.l0.write().unwrap().put_slot(dense_slot, lsn, l0_chunks);
+        if l0_chunks.is_empty() {
+            self.l0.write().unwrap().delete_slot(dense_slot, lsn);
+        } else {
+            self.l0.write().unwrap().put_slot(dense_slot, lsn, l0_chunks);
+        }
     }
 
     pub fn apply_delete_or_purge_page(&self, dense_slot: u32, lsn: Lsn) {
@@ -553,7 +558,18 @@ impl TieredBm25Engine {
         io_rate_limit_bps: u64,
         purged_slots: &HashSet<u32>,
     ) -> io::Result<(u64, Lsn)> {
-        self.flush_and_compact_with_rate(true, purged_slots, io_rate_limit_bps)
+        self.flush_and_compact_with_rate(true, purged_slots, io_rate_limit_bps, true)
+    }
+
+    /// Uncancellable full Tier-2 compaction used by physical purges so an external
+    /// `request_cancel()` cannot abort irreversible purge rewrites.
+    pub fn flush_and_compact_uncancellable(
+        &self,
+        merge_all_tiers: bool,
+        purged_slots: &HashSet<u32>,
+    ) -> io::Result<(u64, Lsn)> {
+        let rate = self.tier2_io_rate_limit_bps.load(Ordering::Relaxed);
+        self.flush_and_compact_with_rate(merge_all_tiers, purged_slots, rate, false)
     }
 
     /// Flushes L0 into a new immutable `GBBM2503` segment and optionally merges tiers out-of-lock,
@@ -565,7 +581,7 @@ impl TieredBm25Engine {
         purged_slots: &HashSet<u32>,
     ) -> io::Result<(u64, Lsn)> {
         let rate = self.tier2_io_rate_limit_bps.load(Ordering::Relaxed);
-        self.flush_and_compact_with_rate(merge_all_tiers, purged_slots, rate)
+        self.flush_and_compact_with_rate(merge_all_tiers, purged_slots, rate, true)
     }
 
     fn flush_and_compact_with_rate(
@@ -573,6 +589,7 @@ impl TieredBm25Engine {
         merge_all_tiers: bool,
         purged_slots: &HashSet<u32>,
         io_rate_limit_bps: u64,
+        allow_cancel: bool,
     ) -> io::Result<(u64, Lsn)> {
         let _cg = self.compact_lock.lock().unwrap();
         let _inline_guard = if self.inline_compaction_bug.load(Ordering::SeqCst) {
@@ -580,7 +597,13 @@ impl TieredBm25Engine {
         } else {
             None
         };
-        self.cancel_flag.store(false, Ordering::SeqCst);
+        let never_cancel = AtomicBool::new(false);
+        let cancel_ref: &AtomicBool = if allow_cancel {
+            self.cancel_flag.store(false, Ordering::SeqCst);
+            &self.cancel_flag
+        } else {
+            &never_cancel
+        };
 
         // Snapshot L0 + current SegmentSet without blocking readers!
         let (l0_inputs, l0_max_lsn, l0_deleted, l0_flushed_slots) = {
@@ -622,8 +645,11 @@ impl TieredBm25Engine {
         if l0_inputs.is_empty() && l0_deleted.is_empty() && !full_merge && !tier1_merge {
             return Ok((cur_set.manifest_gen, cur_set.checkpoint_lsn));
         }
-        if self.cancel_flag.load(Ordering::SeqCst) {
-            return Ok((cur_set.manifest_gen, cur_set.checkpoint_lsn));
+        if cancel_ref.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "bm25 compaction cancelled",
+            ));
         }
 
         let mut new_segs_list: Vec<Arc<Bm25Segment>> = Vec::new();
@@ -658,13 +684,16 @@ impl TieredBm25Engine {
                 &cur_set.segments,
                 &l0_inputs,
                 &merged_deleted,
-                &self.cancel_flag,
+                cancel_ref,
                 io_rate_limit_bps,
             )?;
 
-            if self.cancel_flag.load(Ordering::SeqCst) {
+            if cancel_ref.load(Ordering::SeqCst) {
                 let _ = std::fs::remove_file(&tmp_path);
-                return Ok((cur_set.manifest_gen, cur_set.checkpoint_lsn));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "bm25 compaction cancelled",
+                ));
             }
 
             for seg in &cur_set.segments {
@@ -673,9 +702,10 @@ impl TieredBm25Engine {
 
             if merged_hdr.is_some() {
                 trigger_failpoint(CrashFailpoint::PreSegmentFsync);
-                File::open(&tmp_path)?.sync_data()?;
+                gbrain_wal::fs::sync_file_strict(&File::open(&tmp_path)?)?;
                 trigger_failpoint(CrashFailpoint::PreSegmentRename);
                 std::fs::rename(&tmp_path, &final_path)?;
+                gbrain_wal::fs::sync_dir_strict(&self.bm25_dir)?;
                 let opened = Bm25Segment::open(&final_path)?;
                 new_segs_list.push(opened);
             }
@@ -711,18 +741,22 @@ impl TieredBm25Engine {
                 &delta_segs,
                 &l0_inputs,
                 &merged_deleted,
-                &self.cancel_flag,
+                cancel_ref,
                 0,
             )?;
-            if self.cancel_flag.load(Ordering::SeqCst) {
+            if cancel_ref.load(Ordering::SeqCst) {
                 let _ = std::fs::remove_file(&tmp_path);
-                return Ok((cur_set.manifest_gen, cur_set.checkpoint_lsn));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "bm25 compaction cancelled",
+                ));
             }
             if merged_hdr.is_some() {
                 trigger_failpoint(CrashFailpoint::PreSegmentFsync);
-                File::open(&tmp_path)?.sync_data()?;
+                gbrain_wal::fs::sync_file_strict(&File::open(&tmp_path)?)?;
                 trigger_failpoint(CrashFailpoint::PreSegmentRename);
                 std::fs::rename(&tmp_path, &final_path)?;
+                gbrain_wal::fs::sync_dir_strict(&self.bm25_dir)?;
                 let opened = Bm25Segment::open(&final_path)?;
                 new_segs_list.push(opened);
             }
@@ -742,9 +776,10 @@ impl TieredBm25Engine {
                     &l0_inputs,
                 )?;
                 trigger_failpoint(CrashFailpoint::PreSegmentFsync);
-                File::open(&tmp_path)?.sync_data()?;
+                gbrain_wal::fs::sync_file_strict(&File::open(&tmp_path)?)?;
                 trigger_failpoint(CrashFailpoint::PreSegmentRename);
                 std::fs::rename(&tmp_path, &final_path)?;
+                gbrain_wal::fs::sync_dir_strict(&self.bm25_dir)?;
                 let opened = Bm25Segment::open(&final_path)?;
                 new_segs_list.push(opened);
             }
@@ -874,7 +909,7 @@ impl TieredBm25Engine {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
-        let _ = File::open(&self.bm25_dir).and_then(|d| d.sync_all());
+        gbrain_wal::fs::sync_dir_strict(&self.bm25_dir)?;
         self.compactions_completed.fetch_add(1, Ordering::Relaxed);
         if did_tier2 {
             self.tier2_compactions_completed.fetch_add(1, Ordering::Relaxed);

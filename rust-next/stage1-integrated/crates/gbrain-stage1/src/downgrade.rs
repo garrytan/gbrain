@@ -318,12 +318,55 @@ pub fn downgrade_store_to_v1(
         ));
     }
     let canon_db = std::fs::canonicalize(db_dir)?;
-    if out_dir == db_dir || out_dir.starts_with(&canon_db) {
+    let canon_out_check = {
+        let mut cur = out_dir.to_path_buf();
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        while !cur.exists() {
+            if let Some(name) = cur.file_name() {
+                suffix.push(name.to_os_string());
+                match cur.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => cur = p.to_path_buf(),
+                    _ => {
+                        cur = PathBuf::from(".");
+                        break;
+                    }
+                }
+            } else {
+                cur = PathBuf::from(".");
+                break;
+            }
+        }
+        let mut resolved = std::fs::canonicalize(&cur)?;
+        for seg in suffix.into_iter().rev() {
+            resolved.push(seg);
+        }
+        resolved
+    };
+    if out_dir == db_dir || canon_out_check == canon_db || canon_out_check.starts_with(&canon_db) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "target --out directory must be distinct from and outside source --db directory",
         ));
     }
+
+    // Hold exclusive `store.lock` across format validation, v2-only audit, and copy_dir_recursive
+    // so no concurrent writer can mutate `db_dir` between audit and snapshot copy!
+    let src_lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(db_dir.join("store.lock"))?;
+    rustix::fs::flock(&src_lock_file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "store_lock_busy ({}): cannot downgrade while active writer holds lock ({e})",
+                    db_dir.display()
+                ),
+            )
+        })?;
 
     // 1. Validate format.meta strictly as STORE_FORMAT_VERSION = 2 (fail-closed on v1 or >2!)
     let fmt_raw = std::fs::read(db_dir.join("format.meta")).map_err(|e| {
@@ -354,19 +397,25 @@ pub fn downgrade_store_to_v1(
     let has_v355_state = src_eng.v355.has_any_state()
         || db_dir.join("v355_state.json").exists()
         || db_dir.join("v355_checkpointed").exists();
-    let structured_assertion_ops = src_eng
+    let wal_other_v2_ops = src_eng
         .wal
         .tail_ops_since(Lsn::ZERO)
         .iter()
         .filter(|(_, op)| {
             matches!(
                 op,
-                WalOp::AssertStructuredFact { .. }
-                    | WalOp::AddSupersedesEdge { .. }
-                    | WalOp::RecordCompletenessCheckpoint { .. }
+                WalOp::AddSupersedesEdge { .. } | WalOp::RecordCompletenessCheckpoint { .. }
             )
         })
         .count();
+    let wal_assert_ops = src_eng
+        .wal
+        .tail_ops_since(Lsn::ZERO)
+        .iter()
+        .filter(|(_, op)| matches!(op, WalOp::AssertStructuredFact { .. }))
+        .count();
+    let structured_assertion_ops = wal_other_v2_ops
+        .saturating_add(wal_assert_ops.max(src_eng.facts.structured_assertion_count()));
 
     let v2_audit = V2OnlyFeatureAudit {
         supersedes_edges: supersedes_pairs.len(),
@@ -409,8 +458,10 @@ pub fn downgrade_store_to_v1(
     std::fs::create_dir_all(&staging_dir)?;
     let mut guard = StagingCleanupGuard::new(staging_dir.clone());
 
-    // 4. Copy source v2 store cleanly into staging (source remains untouched)
+    // 4. Copy source v2 store cleanly into staging (source remains untouched under exclusive lock)
     copy_dir_recursive(db_dir, &staging_dir)?;
+    let _ = rustix::fs::flock(&src_lock_file, rustix::fs::FlockOperation::Unlock);
+    drop(src_lock_file);
     maybe_trigger_downgrade_failpoint("mid_stage");
 
     // 5. Open staged copy, drain 100% of WAL ops & materialize single-segment v1 state
@@ -570,7 +621,7 @@ pub fn downgrade_store_to_v1(
         }
         true
     } else {
-        true
+        false
     };
 
     Ok(DowngradeStoreReceipt {
@@ -646,7 +697,16 @@ pub fn verify_v1_store(v1_dir: &Path) -> io::Result<V1VerifyReport> {
             ));
         }
         for (rel, expected_sha) in &mf.files_sha256 {
-            let actual_sha = sha256_file(&v1_dir.join(rel))?;
+            let clean_rel = crate::backup::validate_rel_path(rel)?;
+            let full_path = v1_dir.join(&clean_rel);
+            let sym_meta = std::fs::symlink_metadata(&full_path)?;
+            if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing non-regular or symlink file in v1_manifest.json: {rel:?}"),
+                ));
+            }
+            let actual_sha = sha256_file(&full_path)?;
             if &actual_sha != expected_sha {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

@@ -151,7 +151,7 @@ impl NonResidentFp16Store {
             let mut f = io::BufWriter::new(File::create(&vec_tmp)?);
             f.write_all(fp16_bytes)?;
             f.flush()?;
-            f.get_ref().sync_data()?;
+            crate::sync_file_strict(f.get_ref())?;
         }
         std::fs::rename(&vec_tmp, root.join("fp16_vectors.bin"))?;
 
@@ -198,7 +198,7 @@ impl NonResidentFp16Store {
         {
             let mut f = File::create(&dir_tmp)?;
             f.write_all(&dir_buf)?;
-            f.sync_data()?;
+            crate::sync_file_strict(&f)?;
         }
         std::fs::rename(&dir_tmp, root.join("fp16_dir.bin"))?;
 
@@ -210,7 +210,7 @@ impl NonResidentFp16Store {
         {
             let mut f = File::create(&off_tmp)?;
             f.write_all(&off_bytes)?;
-            f.sync_data()?;
+            crate::sync_file_strict(&f)?;
         }
         std::fs::rename(&off_tmp, root.join("fp16_slot_off.bin"))?;
 
@@ -222,10 +222,10 @@ impl NonResidentFp16Store {
         {
             let mut f = File::create(&sv_tmp)?;
             f.write_all(&sv_bytes)?;
-            f.sync_data()?;
+            crate::sync_file_strict(&f)?;
         }
         std::fs::rename(&sv_tmp, root.join("fp16_slot_vecs.bin"))?;
-        File::open(root)?.sync_all()?;
+        crate::sync_dir_strict(root)?;
 
         Self::open_or_empty(root, cache_mb)
     }
@@ -625,8 +625,8 @@ impl NonResidentFp16Store {
             let dshard = (page_id as usize) & (CACHE_SHARDS - 1);
             self.dir_shards[dshard].write().unwrap().remove(&page_id);
         }
-        vf.sync_data()?;
-        df.sync_data()?;
+        crate::sync_file_strict(&vf)?;
+        crate::sync_file_strict(&df)?;
         Ok(vec_ids.len())
     }
 }

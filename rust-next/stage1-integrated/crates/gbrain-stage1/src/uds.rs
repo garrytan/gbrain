@@ -20,6 +20,17 @@ use std::time::{Duration, Instant};
 const STATE_QUEUED: u8 = 0;
 const STATE_CLAIMED: u8 = 1;
 const STATE_TIMED_OUT: u8 = 2;
+const MAX_UDS_CONNS: usize = 1024;
+const MAX_UDS_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+fn is_privileged_admin_caller(caller_id: Option<&str>) -> bool {
+    match caller_id {
+        None => true,
+        Some("__admin__") => true,
+        Some(c) if c.starts_with("admin:") => true,
+        Some(_) => false,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct UdsServerConfig {
@@ -302,6 +313,8 @@ impl FairLaneQueue {
         for c in empty_clients {
             self.per_client.remove(&c);
         }
+        self.client_order
+            .retain(|c| self.per_client.contains_key(c));
         expired
     }
 }
@@ -343,6 +356,23 @@ fn send_json_line(conn: &Arc<Mutex<UnixStream>>, resp: &UdsResponse) {
 }
 
 fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
+    let requires_admin = matches!(
+        req.op.as_str(),
+        "set_acl" | "grant_principal" | "revoke_grant" | "purge" | "compact"
+    ) || (req.op == "retract_fact" && req.physical_purge.unwrap_or(false));
+    if requires_admin && !is_privileged_admin_caller(req.caller_id.as_deref()) {
+        return UdsResponse {
+            id: req.id.clone(),
+            status: 403,
+            side_effects: "none".into(),
+            retry_after_ms: None,
+            data: None,
+            error: Some(format!(
+                "forbidden: caller {:?} lacks admin authority for op {}",
+                req.caller_id, req.op
+            )),
+        };
+    }
     match req.op.as_str() {
         "ping" => UdsResponse {
             id: req.id.clone(),
@@ -892,7 +922,31 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                     data: None,
                     error: Some(format!("invalid v355_op: {e}")),
                 },
-                Ok(mut_op) => match engine.apply_v355_op(mut_op, req.request_id.clone()) {
+                Ok(mut_op) => {
+                    let is_v355_admin = matches!(
+                        mut_op,
+                        crate::v355_state::V355MutationOp::SeedBatch { .. }
+                            | crate::v355_state::V355MutationOp::UpsertMember { .. }
+                            | crate::v355_state::V355MutationOp::UpsertGroup { .. }
+                            | crate::v355_state::V355MutationOp::UpsertAccessRule { .. }
+                            | crate::v355_state::V355MutationOp::SetPageAcl { .. }
+                            | crate::v355_state::V355MutationOp::PurgePage { .. }
+                            | crate::v355_state::V355MutationOp::PurgeFact { .. }
+                    );
+                    if is_v355_admin && !is_privileged_admin_caller(req.caller_id.as_deref()) {
+                        return UdsResponse {
+                            id: req.id.clone(),
+                            status: 403,
+                            side_effects: "none".into(),
+                            retry_after_ms: None,
+                            data: None,
+                            error: Some(format!(
+                                "forbidden: caller {:?} lacks admin authority for privileged v355_op",
+                                req.caller_id
+                            )),
+                        };
+                    }
+                    match engine.apply_v355_op(mut_op, req.request_id.clone()) {
                     Ok((res, lsn, replay)) => UdsResponse {
                         id: req.id.clone(),
                         status: 200,
@@ -917,13 +971,32 @@ fn execute_request(engine: &IntegratedEngine, req: &UdsRequest) -> UdsResponse {
                             error: Some(msg),
                         }
                     }
-                },
+                }
+                }
             }
         }
         "v355_get_page" => {
             let src = req.source_name.as_deref().unwrap_or("default");
             let slug = req.slug.as_deref().unwrap_or_default();
-            let page = engine.v355.get_page(src, slug);
+            let mut page = engine.v355.get_page(src, slug);
+            if let (Some(caller), Some(p)) = (req.caller_id.as_deref(), page.as_ref()) {
+                let snap = engine.snapshot();
+                let acl_allowed = engine
+                    .acl
+                    .allowed_pages(Some(caller), &engine.roaring, &snap)
+                    .map(|bm| bm.contains(p.dense_slot))
+                    .unwrap_or(false);
+                let policy_public = engine.acl.policy_is_public(p.acl_ref);
+                let eff_public = match policy_public {
+                    Some(false) => false,
+                    Some(true) if p.acl_ref != 0 => true,
+                    _ => p.is_public_world,
+                };
+                let direct_readable = p.readable_by.iter().any(|r| r == caller);
+                if !(eff_public || direct_readable || acl_allowed) {
+                    page = None;
+                }
+            }
             UdsResponse {
                 id: req.id.clone(),
                 status: 200,
@@ -983,11 +1056,25 @@ pub struct FairUdsServer {
 
 impl FairUdsServer {
     pub fn start(engine: Arc<IntegratedEngine>, cfg: UdsServerConfig) -> io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let _ = std::fs::remove_file(&cfg.socket_path);
-        if let Some(parent) = cfg.socket_path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if let Some(parent) = cfg.socket_path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
         }
         let listener = UnixListener::bind(&cfg.socket_path)?;
+        if let Err(e) = std::fs::set_permissions(
+            &cfg.socket_path,
+            std::fs::Permissions::from_mode(0o600),
+        ) {
+            let _ = std::fs::remove_file(&cfg.socket_path);
+            return Err(e);
+        }
         listener.set_nonblocking(true)?;
 
         // W1 positive control toggles inline locking compaction
@@ -1091,6 +1178,20 @@ impl FairUdsServer {
                     loop {
                         match listener.accept() {
                             Ok((stream, _)) => {
+                                if conns.len() >= MAX_UDS_CONNS {
+                                    let _ = stream.set_nonblocking(true);
+                                    let w = Arc::new(Mutex::new(stream));
+                                    let resp = UdsResponse {
+                                        id: String::new(),
+                                        status: 503,
+                                        side_effects: "none".into(),
+                                        retry_after_ms: Some(50),
+                                        data: None,
+                                        error: Some("backpressure: too_many_connections".into()),
+                                    };
+                                    send_json_line(&w, &resp);
+                                    continue;
+                                }
                                 // Keep O_NONBLOCK=true on the shared open file description!
                                 // (Clearing O_NONBLOCK on dup'd w_clone would make reader block!)
                                 let _ = stream.set_nonblocking(true);
@@ -1125,19 +1226,39 @@ impl FairUdsServer {
                         continue;
                     }
                     let mut closed = false;
+                    let mut oversized_frame = false;
                     loop {
                         match conns[ci].reader.read(&mut tmp) {
                             Ok(0) => {
                                 closed = true;
                                 break;
                             }
-                            Ok(n) => conns[ci].buf.extend_from_slice(&tmp[..n]),
+                            Ok(n) => {
+                                if conns[ci].buf.len().saturating_add(n) > MAX_UDS_FRAME_BYTES {
+                                    oversized_frame = true;
+                                    closed = true;
+                                    break;
+                                }
+                                conns[ci].buf.extend_from_slice(&tmp[..n]);
+                            }
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                             Err(_) => {
                                 closed = true;
                                 break;
                             }
                         }
+                    }
+                    if oversized_frame {
+                        let resp = UdsResponse {
+                            id: String::new(),
+                            status: 413,
+                            side_effects: "none".into(),
+                            retry_after_ms: None,
+                            data: None,
+                            error: Some("frame_too_large: exceeded max UDS line buffer".into()),
+                        };
+                        send_json_line(&conns[ci].writer, &resp);
+                        conns[ci].buf.clear();
                     }
 
                     // Extract complete newline-delimited JSON requests

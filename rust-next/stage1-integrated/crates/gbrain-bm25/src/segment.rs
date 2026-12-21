@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 pub const BM25_SEG_MAGIC: &[u8; 8] = b"GBBM2503";
 pub const BLOCK_SIZE: usize = 128;
+pub const BM25_K1: f64 = 1.2;
+pub const BM25_B: f64 = 0.45;
+pub const BM25_PLUS_DELTA: f64 = 0.5;
 pub const CHUNK_META_BYTES: usize = 24;
 pub const HEADER_BYTES: usize = 120;
 const PAGE_SIZE: usize = 4096;
@@ -813,7 +816,7 @@ impl Bm25Segment {
         let maybe_pace_sync = |out_w: &mut io::BufWriter<File>, off: u64, last: &mut u64| -> io::Result<()> {
             if io_rate_limit_bps > 0 && off.saturating_sub(*last) >= PACED_SYNC_STEP_BYTES {
                 out_w.flush()?;
-                let _ = out_w.get_ref().sync_data();
+                gbrain_wal::fs::sync_file_strict(out_w.get_ref())?;
                 *last = off;
             }
             Ok(())
@@ -1304,6 +1307,23 @@ impl Bm25Segment {
         }
         let mut buf = vec![0_u8; entry.postings_len as usize];
         self.file.read_exact_at(&mut buf, entry.postings_off)?;
+        if buf.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated posting blob header",
+            ));
+        }
+        let declared_blocks = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+        let max_blocks = (buf.len() - 4) / 20;
+        if declared_blocks > max_blocks {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "posting blob declares {} blocks exceeding buffer capacity ({})",
+                    declared_blocks, max_blocks
+                ),
+            ));
+        }
         let (blocks, data_start) = parse_wand_blocks(&buf);
         let seg_avgdl = if self.header.doc_count > 0 {
             (self.header.total_doc_len as f64) / f64::from(self.header.doc_count)
@@ -1315,9 +1335,9 @@ impl Bm25Segment {
             .map(|blk| {
                 let tf = f64::from(blk.max_tf);
                 let dl = f64::from(blk.min_dl.max(1));
-                (tf * (1.2 + 1.0))
-                    / (tf + 1.2 * (1.0 - 0.75 + 0.75 * (dl / seg_avgdl.max(1e-9))))
-                    + 0.5
+                (tf * (BM25_K1 + 1.0))
+                    / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / seg_avgdl.max(1e-9))))
+                    + BM25_PLUS_DELTA
             })
             .collect();
         let mut norm_suffix_ubs = vec![0.0_f64; norm_block_ubs.len()];
@@ -1521,6 +1541,10 @@ pub fn parse_wand_blocks(blob: &[u8]) -> (Vec<WandBlockMeta>, usize) {
         return (Vec::new(), 0);
     }
     let num_blocks = u32::from_le_bytes(blob[0..4].try_into().unwrap()) as usize;
+    let max_blocks = (blob.len() - 4) / 20;
+    if num_blocks > max_blocks {
+        return (Vec::new(), 0);
+    }
     let mut blocks = Vec::with_capacity(num_blocks);
     let mut pos = 4;
     for _ in 0..num_blocks {

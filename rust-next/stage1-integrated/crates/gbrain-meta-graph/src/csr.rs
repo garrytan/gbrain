@@ -76,22 +76,24 @@ impl PackedCsrGraph {
         let meta_path = root.join("csr_meta.bin");
         let disk = if meta_path.exists() {
             let hdr = std::fs::read(&meta_path)?;
-            if hdr.len() >= 28 && &hdr[0..8] == CSR_MAGIC {
-                let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
-                let num_fwd_edges = u64::from_le_bytes(hdr[12..20].try_into().unwrap());
-                let num_rev_edges = u64::from_le_bytes(hdr[20..28].try_into().unwrap());
-                Some(CsrDisk {
-                    num_nodes,
-                    num_fwd_edges,
-                    _num_rev_edges: num_rev_edges,
-                    fwd_off: Arc::new(File::open(root.join("csr_fwd_off.bin"))?),
-                    fwd_edges: Arc::new(File::open(root.join("csr_fwd_edges.bin"))?),
-                    rev_off: Arc::new(File::open(root.join("csr_rev_off.bin"))?),
-                    rev_edges: Arc::new(File::open(root.join("csr_rev_edges.bin"))?),
-                })
-            } else {
-                None
+            if hdr.len() < 28 || &hdr[0..8] != CSR_MAGIC {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupt csr_meta.bin header/magic",
+                ));
             }
+            let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+            let num_fwd_edges = u64::from_le_bytes(hdr[12..20].try_into().unwrap());
+            let num_rev_edges = u64::from_le_bytes(hdr[20..28].try_into().unwrap());
+            Some(CsrDisk {
+                num_nodes,
+                num_fwd_edges,
+                _num_rev_edges: num_rev_edges,
+                fwd_off: Arc::new(File::open(root.join("csr_fwd_off.bin"))?),
+                fwd_edges: Arc::new(File::open(root.join("csr_fwd_edges.bin"))?),
+                rev_off: Arc::new(File::open(root.join("csr_rev_off.bin"))?),
+                rev_edges: Arc::new(File::open(root.join("csr_rev_edges.bin"))?),
+            })
         } else {
             None
         };
@@ -268,14 +270,34 @@ impl PackedCsrGraph {
         }
         let raw = std::fs::read(path)?;
         if raw.len() < 12 {
-            return Ok(st);
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated csr_deltas.bin header",
+            ));
         }
         let n_add = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
         let n_rem = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
         let n_prg = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
+        let expected_len = 12_usize
+            .checked_add(n_add.checked_mul(9).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "csr_deltas.bin n_add overflow")
+            })?)
+            .and_then(|v| v.checked_add(n_rem.checked_mul(9)?))
+            .and_then(|v| v.checked_add(n_prg.checked_mul(4)?))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "csr_deltas.bin length overflow")
+            })?;
+        if raw.len() != expected_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "corrupt/truncated csr_deltas.bin: len={} expected={expected_len}",
+                    raw.len()
+                ),
+            ));
+        }
         let mut pos = 12_usize;
         for _ in 0..n_add {
-            if pos + 9 > raw.len() { break; }
             let s = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
             let d = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
             let k = match raw[pos + 8] {
@@ -290,7 +312,6 @@ impl PackedCsrGraph {
             st.added_rev.entry(d).or_default().push(CsrEdge { neighbor: s, kind: k });
         }
         for _ in 0..n_rem {
-            if pos + 9 > raw.len() { break; }
             let s = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
             let d = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
             let k = raw[pos + 8];
@@ -298,7 +319,6 @@ impl PackedCsrGraph {
             st.removed.insert((s, d, k));
         }
         for _ in 0..n_prg {
-            if pos + 4 > raw.len() { break; }
             let p = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
             pos += 4;
             st.purged_slots.insert(p);
