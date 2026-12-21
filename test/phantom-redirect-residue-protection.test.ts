@@ -402,7 +402,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           injected = true;
           await engine.putRawData(stub, 'race:concurrent', { urgent: true }, { sourceId: 'default' });
         }
-        return origTx.call(this, fn);
+        return origTx.call(this, fn) as Promise<T>;
       }) as BrainEngine['transaction'];
 
       let res: Awaited<ReturnType<typeof tryRedirectPhantom>>;
@@ -437,7 +437,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           injectedProse = true;
           await engine.putPage(proseStub, { title: proseStub, type: 'person' as never, compiled_truth: `# ${proseStub}\n\nConcurrent user prose.\n`, frontmatter: { custom_key: 'keep' }, timeline: '' });
         }
-        return origTx.call(this, fn);
+        return origTx.call(this, fn) as Promise<T>;
       }) as BrainEngine['transaction'];
       let proseRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
       try {
@@ -465,7 +465,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           injectedGone = true;
           await engine.softDeletePage(goneStub, { sourceId: 'default' });
         }
-        return origTx.call(this, fn);
+        return origTx.call(this, fn) as Promise<T>;
       }) as BrainEngine['transaction'];
       let goneRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
       try {
@@ -555,7 +555,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           injected = true;
           await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'race:recorded', '{}'::jsonb)", [p.id]);
         }
-        return origTx.call(this, fn);
+        return origTx.call(this, fn) as Promise<T>;
       }) as BrainEngine['transaction'];
 
       let res: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
@@ -614,7 +614,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           injectedPurgeRace = true;
           await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'race:purge', '{}'::jsonb)", [raced.id]);
         }
-        return origTx.call(this, fn);
+        return origTx.call(this, fn) as Promise<T>;
       }) as BrainEngine['transaction'];
 
       let autoRes: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
