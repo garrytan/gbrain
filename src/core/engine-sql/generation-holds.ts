@@ -289,3 +289,34 @@ export async function syncChroniclePageStateEvents(
   );
   await raw(text, params);
 }
+
+/** #13086: reads a live depth page's identity needed to sync chronicle_page_state during managed chronicle release activation. */
+export async function readLiveDepthPageForChronicleSync(
+  raw: EngineRawRead,
+  sourceId: string,
+  slug: string,
+): Promise<{ id: number; slug: string; content_hash: string } | null> {
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT id, slug, content_hash
+      FROM pages
+      WHERE source_id = ${sourceId} AND slug = ${slug} AND deleted_at IS NULL AND content_hash IS NOT NULL`,
+  );
+  const [row] = await raw<{ id: number | string; slug: string; content_hash: string }>(text, params);
+  return row ? { id: Number(row.id), slug: row.slug, content_hash: row.content_hash } : null;
+}
+
+/** #13086: reads current live content_hash values for a set of page slugs. */
+export async function readLivePageContentHashes(
+  raw: EngineRawRead,
+  sourceId: string,
+  slugs: readonly string[],
+): Promise<Map<string, string>> {
+  if (!slugs.length) return new Map();
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT slug, content_hash
+      FROM pages
+      WHERE source_id = ${sourceId} AND slug = ANY(${[...slugs]}::text[]) AND deleted_at IS NULL AND content_hash IS NOT NULL`,
+  );
+  const rows = await raw<{ slug: string; content_hash: string }>(text, params);
+  return new Map(rows.map(row => [row.slug, row.content_hash]));
+}

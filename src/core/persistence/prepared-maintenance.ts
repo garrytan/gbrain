@@ -376,6 +376,17 @@ export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, autho
   return submitMaintenance(engine, authority, slug, intent, requestId, false, signal);
 }
 
+/** #13086: awaits an already-admitted maintenance request without re-submitting a mutated intent. */
+export async function awaitExistingMaintenanceRequest(
+  engine: BrainEngine,
+  authority: MaintenanceAuthority,
+  row: WriteRequest,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  await authorizeStoredRequest(engine, row);
+  return awaitMaintenance(engine, authority, row, signal);
+}
+
 /** The dream provenance stamp of a maintenance output page's frontmatter (seat null drops a seat an earlier run stamped). */
 export function maintenanceStampFrontmatter(frontmatter: Record<string, unknown>, cycleDate: string, rawSource?: string, rawTraceExemptReason?: string,
   seat?: string | null): Record<string, unknown> {

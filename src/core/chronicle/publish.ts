@@ -32,12 +32,13 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
-import type { WriteRequest } from '../persistence/model.ts';
+import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { computeContentHash } from '../ingestion/types.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { digest } from '../persistence/digest.ts';
-import { maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
+import { awaitExistingMaintenanceRequest, maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { stampDerivedRetirement } from '../persistence/derived-retirement-hold.ts';
 import type { Visibility } from '../search/private-visibility.ts';
@@ -203,39 +204,88 @@ async function writtenEvents(engine: BrainEngine, sourceId: string, items: Reado
 async function publishManagedChronicle(engine: BrainEngine, maintenance: MaintenanceAuthority, request: PublishRequest<ChronicleGenerationContext>,
   pin: ChronicleDepthPin | null, members: Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>,
   decisionRequestId: string | null, scopeOverride?: string | null, ownedOverride?: ReadonlySet<string>): Promise<PublishOutcome | null> {
-  const plan = await planManagedGeneration(engine, chronicleEventAdapter, request, { scope: scopeOverride !== undefined ? scopeOverride : decisionRequestId });
-  if (plan.kind === 'held') return plan.outcome;
-  if (plan.kind === 'unchanged') {
-    if (request.release) {
-      await engine.transaction(async tx => {
-        await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(request.key));
-        await clearHeldGenerationRow(tx.executeRaw.bind(tx), request.key, request.release!.holdId);
-      });
-    }
-    return { state: 'unchanged', generation: null, retired: [], protected: [] };
-  }
-  await engine.transaction(tx => recordActivation(tx, plan.intent));
+  const retryableScope = typeof scopeOverride === 'string' && scopeOverride.length > 0 ? scopeOverride : null;
+  const maxAttempts = retryableScope ? 64 : 1;
   const owned = ownedOverride ? new Set(ownedOverride) : (pin ? await ownedEventHashes(engine, request.key.sourceId, pin.pageId) : new Set<string>());
   const derivation = pin ? await deriveTrust(engine, [{ table: 'pages', id: pin.pageId }], { channel: 'derive:chronicle' }) : null;
   const gateCfg = pin ? await derivedGateConfig(engine) : null;
-  for (const member of plan.members) {
-    if (member.action === 'retire' || !pin || !derivation || !gateCfg) continue;
-    const { event, verdict, markdown } = members.get(member.slug)!;
-    if (member.action === 'overwrite' && member.identity === member.before) continue;
-    // #5575 B3: the event's summary lands on the depth page's timeline; a quarantined or rejected one projects nothing.
-    const gate = assessTimelineForGate({ summary: event.summary, source: `life-chronicle:event:${event.slug}` }, derivedGateInput(derivation.trust), gateCfg);
-    const projection = timelineRowAllowed(gate) ? { depth_slug: pin.slug, date: event.day, summary: event.summary } : undefined;
-    const intent = { kind: CHRONICLE_EVENT_INTENT, content: markdown, expected_revision: verdict.expectedRevision,
-      restore_retired: verdict.restore, depth: pin, decision_request_id: decisionRequestId, activation_id: plan.intent.activationId,
-      owned_hashes: [...owned], ...(projection ? { event_projection: projection } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs) };
-    await submitDatabaseMaintenanceIntent(engine, maintenance, event.slug, intent, requestIdFor({ writer: maintenance.writer.principal, slug: event.slug, intent }));
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const scope = retryableScope
+      ? (attempt === 0 ? retryableScope : `${retryableScope}:retry:${attempt}`)
+      : (scopeOverride !== undefined ? scopeOverride : decisionRequestId);
+    const plan = await planManagedGeneration(engine, chronicleEventAdapter, request, { scope });
+    if (plan.kind === 'held') return plan.outcome;
+    if (plan.kind === 'unchanged') {
+      if (request.release) {
+        await engine.transaction(async tx => {
+          await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(request.key));
+          await clearHeldGenerationRow(tx.executeRaw.bind(tx), request.key, request.release!.holdId);
+        });
+      }
+      return { state: 'unchanged', generation: null, retired: [], protected: [] };
+    }
+    const retired = plan.members.filter(member => member.action === 'retire').map(member => member.slug);
+    if (retryableScope) {
+      const priorAct = await getWriteRequest(engine, maintenance.writer.principal, plan.intent.activationId);
+      if (priorAct) {
+        if (priorAct.state === 'committed') {
+          const gen = Number((priorAct.outcome as { generation?: unknown } | null)?.generation ?? plan.intent.expectedGeneration + 1);
+          return { state: 'published', generationId: 0, generation: gen, puts: [], kept: [], adopted: [], retired, protected: [] };
+        }
+        if (!isTerminal(priorAct)) {
+          try {
+            const outcome = await awaitExistingMaintenanceRequest(engine, maintenance, priorAct);
+            const gen = Number((outcome as { generation?: unknown } | null)?.generation ?? plan.intent.expectedGeneration + 1);
+            return { state: 'published', generationId: 0, generation: gen, puts: [], kept: [], adopted: [], retired, protected: [] };
+          } catch (error) {
+            if (error instanceof OperationError && error.code === 'write_pending') throw error;
+            const refreshed = await getWriteRequest(engine, maintenance.writer.principal, plan.intent.activationId);
+            if (refreshed && isTerminal(refreshed) && refreshed.state !== 'committed') continue;
+            throw error;
+          }
+        }
+        continue;
+      }
+    }
+
+    const memberSubmissions: Array<{ slug: string; intent: Record<string, unknown> & { kind: string; expected_revision: string | null }; requestId: string }> = [];
+    let priorMemberFailed = false;
+    for (const member of plan.members) {
+      if (member.action === 'retire' || !pin || !derivation || !gateCfg) continue;
+      const { event, verdict, markdown } = members.get(member.slug)!;
+      if (member.action === 'overwrite' && member.identity === member.before) continue;
+      // #5575 B3: the event's summary lands on the depth page's timeline; a quarantined or rejected one projects nothing.
+      const gate = assessTimelineForGate({ summary: event.summary, source: `life-chronicle:event:${event.slug}` }, derivedGateInput(derivation.trust), gateCfg);
+      const projection = timelineRowAllowed(gate) ? { depth_slug: pin.slug, date: event.day, summary: event.summary } : undefined;
+      const intent = { kind: CHRONICLE_EVENT_INTENT, content: markdown, expected_revision: verdict.expectedRevision,
+        restore_retired: verdict.restore, depth: pin, decision_request_id: decisionRequestId, activation_id: plan.intent.activationId,
+        owned_hashes: [...owned], ...(projection ? { event_projection: projection } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs) };
+      const requestId = requestIdFor({ writer: maintenance.writer.principal, slug: event.slug, intent });
+      if (retryableScope) {
+        const priorMember = await getWriteRequest(engine, maintenance.writer.principal, requestId);
+        if (priorMember && isTerminal(priorMember) && priorMember.state !== 'committed') {
+          priorMemberFailed = true;
+          break;
+        }
+      }
+      memberSubmissions.push({ slug: event.slug, intent, requestId });
+    }
+    if (priorMemberFailed) continue;
+
+    await engine.transaction(tx => recordActivation(tx, plan.intent));
+    for (const submission of memberSubmissions) {
+      await submitDatabaseMaintenanceIntent(engine, maintenance, submission.slug, submission.intent, submission.requestId);
+    }
+    const depth = await engine.readPageSnapshot(request.key.ownerKey.slice('depth:'.length), { sourceId: request.key.sourceId, includeDeleted: true });
+    const activation: ActivationIntent & { expected_revision: string | null } = { ...plan.intent, runKey: plan.intent.activationId,
+      expected_revision: depth?.revision ?? null, ...(depth?.page.deleted_at ? { deleted_page: true } : {}) };
+    await submitDatabaseMaintenanceIntent(engine, maintenance, request.key.ownerKey.slice('depth:'.length), activation, plan.intent.activationId);
+    return { state: 'published', generationId: 0, generation: plan.intent.expectedGeneration + 1, puts: [], kept: [], adopted: [], retired, protected: [] };
   }
-  const depth = await engine.readPageSnapshot(request.key.ownerKey.slice('depth:'.length), { sourceId: request.key.sourceId, includeDeleted: true });
-  const activation: ActivationIntent & { expected_revision: string | null } = { ...plan.intent, runKey: plan.intent.activationId,
-    expected_revision: depth?.revision ?? null, ...(depth?.page.deleted_at ? { deleted_page: true } : {}) };
-  await submitDatabaseMaintenanceIntent(engine, maintenance, request.key.ownerKey.slice('depth:'.length), activation, plan.intent.activationId);
-  const retired = plan.members.filter(member => member.action === 'retire').map(member => member.slug);
-  return { state: 'published', generationId: 0, generation: plan.intent.expectedGeneration + 1, puts: [], kept: [], adopted: [], retired, protected: [] };
+
+  throw opError('storage_error', 'Chronicle release retry limit reached.',
+    `Chronicle release for ${request.key.ownerKey} in source ${request.key.sourceId} exhausted ${maxAttempts} prior terminal activation attempts.`);
 }
 
 /** C-6: retires the events of up to `limit` depth pages of `sourceId` that are gone, each through `originGone`; returns the count. */
@@ -512,8 +562,28 @@ export async function releaseChronicleHold(
   }
 
   if (outcome?.state === 'held') return refused(`still held (${outcome.reason})`);
+  const carriedOwnedItems: Array<Pick<ProposedItem, 'key'>> = [];
+  if (opts.partial) {
+    const proposedSlugs = new Set(items.map(item => item.key));
+    for (const [slug, recordedIdentity] of recorded.entries()) {
+      if (proposedSlugs.has(slug)) continue;
+      const liveSnap = await engine.readPageSnapshot(slug, { sourceId: opts.sourceId, includeDeleted: true });
+      if (!liveSnap || liveSnap.page.deleted_at || liveSnap.page.type !== 'event' || !liveSnap.page.content_hash) continue;
+      const liveIdentity = pageIdentityHash({
+        type: liveSnap.page.type,
+        title: liveSnap.page.title,
+        compiled_truth: liveSnap.page.compiled_truth,
+        timeline: liveSnap.page.timeline,
+        frontmatter: liveSnap.page.frontmatter,
+        tags: liveSnap.tags,
+      });
+      if (liveIdentity === recordedIdentity || ownsEventPage(liveSnap.page, owned, liveSnap.tags)) {
+        carriedOwnedItems.push({ key: slug });
+      }
+    }
+  }
   const syncedItems: Array<Pick<ProposedItem, 'key'>> = opts.partial
-    ? [...new Set([...recorded.keys(), ...items.map(item => item.key)])].map(slug => ({ key: slug }))
+    ? [...carriedOwnedItems, ...items]
     : items;
   const written = await writtenEvents(engine, opts.sourceId, syncedItems);
   await syncChroniclePageStateEvents(engine.executeRaw.bind(engine), {

@@ -351,6 +351,8 @@ export interface ManagedAtomGeneration {
   approved?: { retire: string[]; retiredBy: DerivedRetiredBy; expect?: Record<string, string> };
   /** An operator release of the held row this result matches (gbrain repair generations --mode release-held). */
   release?: { holdId: string; reason: HeldReason };
+  /** #13086: preserves partial-generation semantics when releasing a held partial atom generation. */
+  partial?: boolean;
   /** GST-4061: the live generation the caller's decision was read from; another one refuses (generation_fenced). */
   expectedGeneration?: number;
   /** #10922: non-private rename retirement binds to the new slug's replacement activation or live generation. */
@@ -389,13 +391,16 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
       preparedAtoms.push(atom);
     }
   }
-  const context: AtomGenerationContext = { ...generation.context, ...(origin.kind === 'transcript' ? { locator: origin.locator, verifyFile: true } : {}) };
-  const claim = atomClaim(session, origin);
+  const effectiveOrigin: AtomOrigin = generation.partial === true && !origin.partialInputChars
+    ? { ...origin, partialInputChars: Math.max(1, (generation.content ?? '').length) }
+    : origin;
+  const context: AtomGenerationContext = { ...generation.context, ...(effectiveOrigin.kind === 'transcript' ? { locator: effectiveOrigin.locator, verifyFile: true } : {}) };
+  const claim = atomClaim(session, effectiveOrigin);
   const plan = await planManagedGeneration(engine, atomGenerationAdapter, { key: generation.key, items: preparedAtoms.map(atom => markdownItem(atom.slug, atom.content)),
-    input: generation.approved ? undefined : originInput(origin, generation.content), partial: Boolean(origin.partialInputChars), context, runId: generation.runId,
-    approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (origin.kind === 'transcript' ? origin.locator : null) });
+    input: generation.approved ? undefined : originInput(effectiveOrigin, generation.content), partial: Boolean(effectiveOrigin.partialInputChars), context, runId: generation.runId,
+    approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
   if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
-  if (plan.kind === 'unchanged') return { state: 'unchanged', receipts: generation.approved ? [] : await publishManagedAtoms(engine, session, origin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined) };
+  if (plan.kind === 'unchanged') return { state: 'unchanged', receipts: generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined) };
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
     : generation.release ? digest(['managed-atoms-release', plan.intent.activationId]) : claim.runKey;
@@ -409,7 +414,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     await authorizeWrite(engine, session.authority, member.action === 'retire' ? 'delete_page' : 'put_page', member.slug);
     const snapshot = await engine.readPageSnapshot(member.slug, { sourceId: session.sourceId, includeDeleted: true });
     const requestId = memberRequestId(activationId, member.slug, member.action);
-    const shared = { runKey, origin, activationId, generationKey: generation.key, ...advance };
+    const shared = { runKey, origin: effectiveOrigin, activationId, generationKey: generation.key, ...advance };
     if (member.action === 'retire') {
       if (!snapshot || snapshot.page.deleted_at) throw opError('page_identity_changed', 'An atom the generation retires changed before admission.',
         `Atom ${member.slug} in source ${session.sourceId} was removed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
@@ -437,7 +442,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const children: string[] = [];
     const accepted: WriteRequest[] = [];
     const complete: Admission[] = generation.approved ? [] : [{ slug: '__managed_atom_complete__', pageId: null, requestId: atomRequestId(runKey, '__managed_atom_complete__'), child: false,
-      intent: { kind: 'managed_atom_complete', runKey, origin, children, activationId, generationKey: generation.key, ...advance } }];
+      intent: { kind: 'managed_atom_complete', runKey, origin: effectiveOrigin, children, activationId, generationKey: generation.key, ...advance } }];
     for (const input of [...inputs, ...complete]) {
       const row = await admitWriteInTransaction(tx, { principal: session.authority.principal, authority: session.authority,
         operation: 'submit_job', sourceId: session.sourceId, sourceIncarnation: session.incarnation,

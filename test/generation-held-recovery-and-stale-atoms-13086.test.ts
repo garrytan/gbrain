@@ -29,9 +29,14 @@ import { generationsSelectionRefusal, type GenerationsSelection } from '../src/c
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import type { ChronicleJudgeResult } from '../src/core/chronicle/extract-events.ts';
 import { CHRONICLE_EVENT_INTENT, ownedEventHashes, prepareChronicleMutation } from '../src/core/chronicle/publish.ts';
-import { GENERATION_ACTIVATE_INTENT, prepareGenerationActivation } from '../src/core/generations/managed.ts';
+import { GENERATION_ACTIVATE_INTENT, planManagedGeneration, prepareGenerationActivation } from '../src/core/generations/managed.ts';
+import { chronicleEventAdapter } from '../src/core/generations/adapters/chronicle-events.ts';
+import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { publishExtractedFacts } from '../src/core/generations/adapters/extracted-facts.ts';
+import { managedAtomSession, publishManagedAtomGeneration, readAtomOrigin } from '../src/core/persistence/atom-maintenance.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { maintenancePreflight } from '../src/core/persistence/prepared-maintenance.ts';
+import { declareDurablePersistence } from '../src/core/persistence/protocol.ts';
 import { managedPersistenceEnabled } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
@@ -203,6 +208,40 @@ for (const backend of backends) {
         expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE kind='extracted_facts' AND state='held'")).toEqual([]);
         const liveEf = await engine.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE source_id='default' AND source_markdown_slug='notes/live-page' AND expired_at IS NULL");
         expect(liveEf.map(f => f.fact)).toEqual(['Fact epsilon kept after shrink']);
+
+        // p3/specialist-batched#3: unmanaged partial extracted_facts release-held keeps prior live facts unexpired
+        await publishExtractedFacts(engine, {
+          sourceId: 'default', slug: 'notes/live-page', writer: 'conversation', coverage: 'whole_body', input: { pin: 'ef-pin-v3', size: 100 },
+          facts: [
+            { fact: 'Fact one live baseline', visibility: 'world' },
+            { fact: 'Fact two live baseline', visibility: 'world' },
+            { fact: 'Fact three live baseline', visibility: 'world' },
+            { fact: 'Fact four live baseline', visibility: 'world' },
+          ],
+        });
+        const efPartialHeld = await publishExtractedFacts(engine, {
+          sourceId: 'default', slug: 'notes/live-page', writer: 'conversation', coverage: 'whole_body', input: { pin: 'ef-pin-v4', size: 100 },
+          facts: [{ fact: 'Fact five appended partial', visibility: 'world' }],
+        });
+        expect(efPartialHeld.state).toBe('held');
+        await engine.executeRaw(
+          `UPDATE derived_generations SET held_context = held_context || '{"partial":true}'::jsonb WHERE kind='extracted_facts' AND state='held'`,
+        );
+        const efPartPrev = await runGenRepair(engine, { kind: 'extracted_facts', mode: 'release-held', held: true });
+        expect(efPartPrev.listing?.[0]?.class).toBe('release-held');
+        const efPartApplied = await runGenRepair(engine, { kind: 'extracted_facts', mode: 'release-held', held: true }, efPartPrev.preview_hash!);
+        expect(efPartApplied.outcome_items).toEqual([expect.objectContaining({ outcome: 'released' })]);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE kind='extracted_facts' AND state='held'")).toEqual([]);
+        const livePartialEf = await engine.executeRaw<{ fact: string }>(
+          "SELECT fact FROM facts WHERE source_id='default' AND source_markdown_slug='notes/live-page' AND expired_at IS NULL ORDER BY fact",
+        );
+        expect(livePartialEf.map(f => f.fact)).toEqual([
+          'Fact five appended partial',
+          'Fact four live baseline',
+          'Fact one live baseline',
+          'Fact three live baseline',
+          'Fact two live baseline',
+        ]);
       }, { databaseUrl });
     }, 120_000);
 
@@ -561,6 +600,12 @@ for (const backend of backends) {
           `UPDATE derived_generations SET held_context = held_context || '{"partial":true}'::jsonb WHERE id=$1`,
           [partHold!.id],
         );
+        // p3/specialist-batched#2: operator-edit carried event 'Kim owns baseline rollout' BEFORE partial release — its edited hash must NEVER be laundered into event_hashes!
+        const [kimBefore] = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND type='event' AND deleted_at IS NULL AND frontmatter->'event'->>'what'='Kim owns baseline rollout'",
+        );
+        expect(kimBefore?.slug).toBeTruthy();
+        await ops.editEvent(kimBefore!.slug, 'Operator manually edited Kim baseline rollout.');
         // Simulate crash between member commit and activation commit: pre-write Mia's event page at exact proposal identity while absent from chronicle_page_state & derived_generation_items!
         const miaItem = partHold!.proposal[0]!;
         const miaParsed = JSON.parse(miaItem.content) as { markdown: string; title: string; compiledTruth: string; frontmatter: Record<string, unknown> };
@@ -569,9 +614,8 @@ for (const backend of backends) {
         expect(pPart.listing).toEqual([expect.objectContaining({ item: `default:depth:${partialDepth}`, class: 'release-held' })]);
         const aPart = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true }, pPart.preview_hash!);
         expect(aPart.outcome_items).toEqual([expect.objectContaining({ item: `default:depth:${partialDepth}`, outcome: 'released' })]);
-        // All 3 events (Kim, Leo carried + Mia released) remain live and recorded in chronicle_page_state!
-        const livePartialEvents = await engine.executeRaw<{ what: string; content_hash: string }>(
-          "SELECT frontmatter->'event'->>'what' AS what, content_hash FROM pages WHERE source_id='default' AND type='event' AND deleted_at IS NULL AND frontmatter->'event'->>'depth'=$1 ORDER BY what",
+        const livePartialEvents = await engine.executeRaw<{ slug: string; what: string; content_hash: string }>(
+          "SELECT slug, frontmatter->'event'->>'what' AS what, content_hash FROM pages WHERE source_id='default' AND type='event' AND deleted_at IS NULL AND frontmatter->'event'->>'depth'=$1 ORDER BY what",
           [partialDepth],
         );
         expect(livePartialEvents.map(e => e.what)).toEqual([
@@ -584,7 +628,11 @@ for (const backend of backends) {
         const [partDepthRow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug=$1", [partialDepth]);
         const partOwned = await ownedEventHashes(engine, 'default', Number(partDepthRow!.id));
         for (const ev of livePartialEvents) {
-          expect(partOwned.has(ev.content_hash)).toBe(true);
+          if (ev.slug === kimBefore!.slug) {
+            expect(partOwned.has(ev.content_hash)).toBe(false);
+          } else {
+            expect(partOwned.has(ev.content_hash)).toBe(true);
+          }
         }
       };
 
@@ -603,16 +651,119 @@ for (const backend of backends) {
           },
           editEvent: async (slug, body) => {
             const cur = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+            const evFm = (cur.page.frontmatter?.event ?? {}) as { what?: string; depth?: string };
             await operationsByName.put_page.handler(ctx, {
               slug,
               expected_revision: cur.revision,
-              content: `---\ntype: event\ntitle: ${cur.page.title}\nevent:\n  when: ${today}\n  who:\n    - people/alice-example\n  what: Bob owns launch communications\n  kind: commitment\n  depth: meetings/launch-sync\nevent_date: ${today}\ncaptured_via: life-chronicle:v1\nvisibility: world\n---\n\n${body}`,
+              content: `---\ntype: event\ntitle: ${cur.page.title}\nevent:\n  when: ${today}\n  who:\n    - people/alice-example\n  what: ${evFm.what ?? 'Bob owns launch communications'}\n  kind: commitment\n  depth: ${evFm.depth ?? 'meetings/launch-sync'}\nevent_date: ${today}\ncaptured_via: life-chronicle:v1\nvisibility: world\n---\n\n${body}`,
             });
           },
           putEventMarkdown: async (slug, markdown) => {
             await operationsByName.put_page.handler(ctx, { slug, content: markdown });
           },
         });
+
+        // p3/red-team#1: managed chronicle_event release-held retry recovers after member commit + terminal failed Attempt 1 activation without idempotency_conflict
+        const retryDepth = 'meetings/retry-act-sync';
+        await operationsByName.put_page.handler(ctx, {
+          slug: retryDepth,
+          content: `---\ntype: meeting\ntitle: Retry Sync\ndate: ${today}\n---\n\n${BODY}`,
+        });
+        await runChroniclePhase(engine, ['Uma owns alpha', 'Vic owns beta', 'Wes owns gamma', 'Zoe owns delta']);
+        const rCur = (await engine.readPageSnapshot(retryDepth, { sourceId: 'default' }))!;
+        await operationsByName.put_page.handler(ctx, {
+          slug: retryDepth,
+          expected_revision: rCur.revision,
+          content: `---\ntype: meeting\ntitle: Retry Sync\ndate: ${today}\n---\n\n${BODY} Retry revision.`,
+        });
+        await runChroniclePhase(engine, ['Tara owns retry recovery']);
+        const [retryHold] = await engine.executeRaw<{ hold_id: string; proposal: Array<{ key: string; content: string; identityHash: string }> }>(
+          "SELECT hold_id, proposal FROM derived_generations WHERE state='held' AND kind='chronicle_event' AND owner_key=$1",
+          [`depth:${retryDepth}`],
+        );
+        expect(retryHold?.proposal?.length).toBe(1);
+        const taraItem = retryHold!.proposal[0]!;
+        const taraParsed = JSON.parse(taraItem.content) as { markdown: string };
+        // Pre-commit member event page as Attempt 1 did, AND insert terminal 'failed' Attempt 1 activation request in persistence_requests!
+        await operationsByName.put_page.handler(ctx, { slug: taraItem.key, content: taraParsed.markdown });
+        const retryKey = { kind: 'chronicle_event', sourceId: 'default', ownerKey: `depth:${retryDepth}` };
+        const retryInput = await chronicleEventAdapter.readInput(engine, retryKey, { decisionRequestId: null });
+        const attempt1Plan = await planManagedGeneration(engine, chronicleEventAdapter, {
+          key: retryKey,
+          items: retryHold!.proposal,
+          input: retryInput,
+          runId: `release:${retryHold!.hold_id}`,
+          release: { holdId: retryHold!.hold_id, reason: 'shrunk' },
+          note: { released: 'shrunk' },
+          context: { decisionRequestId: null, planned: { [taraItem.key]: taraItem.identityHash } },
+        }, { scope: `release:${retryHold!.hold_id}` });
+        expect(attempt1Plan.kind).toBe('publish');
+        const attempt1ActId = attempt1Plan.kind === 'publish' ? attempt1Plan.intent.activationId : '';
+        const maint = (await maintenancePreflight(engine, 'default'))!;
+        await engine.transaction(async tx => {
+          await declareDurablePersistence(tx);
+          await tx.executeRaw(
+            `INSERT INTO persistence_requests (
+               principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, error_code, error_message, completed_at
+             ) VALUES ($1, $2, $3::uuid, 'submit_job', 'default', $4::uuid, $5, 'stale-attempt-1-digest', '{}'::jsonb, $6::text::jsonb, 'failed', 2, 0, 'storage_error', 'simulated attempt 1 failure', now())`,
+            [maint.writer.principal.kind, maint.writer.principal.id, attempt1ActId, maint.writer.sourceIncarnation, retryDepth, JSON.stringify(maint.writer)],
+          );
+        });
+
+        const pRetry = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true });
+        expect(pRetry.listing).toEqual([expect.objectContaining({ item: `default:depth:${retryDepth}`, class: 'release-held' })]);
+        const aRetry = await runGenRepair(engine, { kind: 'chronicle_event', mode: 'release-held', held: true }, pRetry.preview_hash!);
+        expect(aRetry.outcome_items).toEqual([expect.objectContaining({ item: `default:depth:${retryDepth}`, outcome: 'released' })]);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE state='held' AND owner_key=$1", [`depth:${retryDepth}`])).toEqual([]);
+        const [retryDepthRow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug=$1", [retryDepth]);
+        const [taraRow] = await engine.executeRaw<{ content_hash: string }>("SELECT content_hash FROM pages WHERE source_id='default' AND slug=$1 AND deleted_at IS NULL", [taraItem.key]);
+        const retryOwned = await ownedEventHashes(engine, 'default', Number(retryDepthRow!.id));
+        expect(retryOwned.has(taraRow!.content_hash)).toBe(true);
+
+        // p3/specialist-batched#1: managed partial atom release-held preserves previously live atoms and does not stamp full completion
+        const atomOriginSlug = 'notes/partial-atoms-13086';
+        await putManagedNote(ctx, atomOriginSlug, 'Long source page for partial managed atom release-held verification.');
+        const atomOriginPage = (await engine.getPage(atomOriginSlug, { sourceId: 'default' }))!;
+        const atomSession = (await managedAtomSession(engine, 'default'))!;
+        const atomOrigin = await readAtomOrigin(engine, atomSession, {
+          kind: 'page', slug: atomOriginSlug, content: atomOriginPage.compiled_truth, contentHash: atomOriginPage.content_hash!,
+        });
+        const mkAtomMd = (title: string, claim: string) =>
+          `---\ntype: atom\ntitle: ${title}\nsource_slug: ${atomOriginSlug}\nsource_hash: ${atomOriginPage.content_hash}\n---\n${claim}\n`;
+        const atomKey = { kind: 'atom', sourceId: 'default', ownerKey: `source_slug:${atomOriginSlug}` };
+        const atomLivePub = await publishManagedAtomGeneration(engine, atomSession, atomOrigin, [
+          { slug: 'atoms/2026-01-01/part-alpha', content: mkAtomMd('Part Alpha', 'Alpha claim.'), links: [] },
+          { slug: 'atoms/2026-01-01/part-beta', content: mkAtomMd('Part Beta', 'Beta claim.'), links: [] },
+        ], { key: atomKey, content: atomOriginPage.compiled_truth });
+        expect(atomLivePub.state).toBe('admitted');
+        await engine.executeRaw("DELETE FROM extract_atoms_page_state WHERE page_id=$1", [atomOriginPage.id]);
+        const gammaMd = mkAtomMd('Part Gamma', 'Gamma partial claim.');
+        const gammaItem = markdownItem('atoms/2026-01-01/part-gamma', gammaMd);
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
+           VALUES ('default', 'atom', $1, 0, 'held', 'held:h-atom-partial', 'h-atom-partial', 'partial-set', 'oversize', '{"partial":true}'::jsonb, $2::text::jsonb, $3, 1)`,
+          [atomKey.ownerKey, JSON.stringify([gammaItem]), Buffer.byteLength(JSON.stringify([gammaItem]))],
+        );
+        const pAtomPart = await runGenRepair(engine, { kind: 'atom', mode: 'release-held', held: true });
+        expect(pAtomPart.listing).toEqual([expect.objectContaining({ item: `default:${atomKey.ownerKey}`, class: 'release-held' })]);
+        const aAtomPart = await runGenRepair(engine, { kind: 'atom', mode: 'release-held', held: true }, pAtomPart.preview_hash!);
+        expect(aAtomPart.outcome_items).toEqual([expect.objectContaining({ item: `default:${atomKey.ownerKey}`, outcome: 'released' })]);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE state='held' AND owner_key=$1", [atomKey.ownerKey])).toEqual([]);
+        const livePartAtoms = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND type='atom' AND deleted_at IS NULL AND frontmatter->>'source_slug'=$1 ORDER BY slug",
+          [atomOriginSlug],
+        );
+        expect(livePartAtoms.map(r => r.slug)).toEqual([
+          'atoms/2026-01-01/part-alpha',
+          'atoms/2026-01-01/part-beta',
+          'atoms/2026-01-01/part-gamma',
+        ]);
+        const completeStamp = await engine.executeRaw<{ page_id: number }>(
+          "SELECT page_id FROM extract_atoms_page_state WHERE page_id=$1 AND partial_input_chars IS NULL",
+          [atomOriginPage.id],
+        );
+        expect(completeStamp).toEqual([]);
       }, { databaseUrl });
 
       // Unmanaged arm

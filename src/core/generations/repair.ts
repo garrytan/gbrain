@@ -380,7 +380,7 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
         partial,
       });
     }
-    if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
+    if (managed) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal, partial);
     const outcome = await publishGeneration(ctx.engine, adapter, {
       key,
       items: row.proposal,
@@ -619,7 +619,7 @@ export async function evaluateHeldRefusals(
  * retained proposal is admitted as one activation batch against the origin's current input. Chronicle holds use
  * `releaseChronicleHold`; a transcript key's held result clears when its next extraction lands on a different result.
  */
-async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: ReleaseEntry, proposal: ProposedItem[]): Promise<RepairItemOutcome> {
+async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, approved: ReleaseEntry, proposal: ProposedItem[], partial = false): Promise<RepairItemOutcome> {
   const refused = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'refused', reason: `${approved.owner_key}: ${reason}` });
   if (!managedReleasable(adapter.kind, key.ownerKey)) return refused(MANAGED_RELEASE_SUPPORTED_ONLY);
   const atoms = await import('../persistence/atom-maintenance.ts');
@@ -631,7 +631,7 @@ async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<un
   assertInlineBody(page, 'repair generations release-held');
   const origin = await atoms.readAtomOrigin(engine, session, { kind: 'page', slug, content: page.compiled_truth, contentHash: page.content_hash });
   const outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
-    { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+    { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason }, ...(partial ? { partial: true } : {}) });
   if (outcome.state === 'held') return refused(`still held (${outcome.reason})`);
   const failed = outcome.receipts.filter(receipt => receipt.state !== 'committed');
   if (failed.length) return refused(`${failed.length} request(s) of the release did not commit (${failed.map(receipt => receipt.request_id).join(', ')})`);

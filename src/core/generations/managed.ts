@@ -29,6 +29,8 @@ import { generationAdapter } from './adapters/index.ts';
 import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from './contract.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
+import { CHRONICLE_EXTRACTOR_VERSION } from '../chronicle/contract.ts';
+import { readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { activateGeneration, bumpValve, exhaustedHold, generationKeyLock, generationFenced, liveConflict, planPublication, publishOperationId,
   readLiveGeneration, recordHeld, requestSetHash, type LedgerItem, type PublishOutcome, type PublishRequest } from './publish.ts';
 
@@ -189,6 +191,39 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
         completeness: { complete: !p.partial, proof: p.proof?.kind ?? null, managed: true, ...(p.approved ? { approved: p.retiredBy } : {}), ...p.note },
         activationId: p.activationId, locator: p.locator }, items);
       await tx.executeRaw(`UPDATE derived_generation_activations SET state='activated', generation_id=$2, updated_at=now() WHERE id=$1`, [p.activationId, activated.id]);
+      if (p.key.kind === 'chronicle_event' && p.key.ownerKey.startsWith('depth:') && typeof p.note?.released === 'string') {
+        const raw = tx.executeRaw.bind(tx);
+        const depth = await readLiveDepthPageForChronicleSync(raw, p.key.sourceId, p.key.ownerKey.slice('depth:'.length));
+        if (depth) {
+          const carriedSet = new Set(p.carried);
+          const memberLiveSlugs = items
+            .filter(item => item.action !== 'retired' && !carriedSet.has(item.key))
+            .map(item => item.key);
+          const carriedRows = p.carried.length ? await adapter.readItems(tx, p.key, p.carried, p.context) : new Map();
+          const carriedVerifiedSlugs = p.carried.filter(slug => {
+            const liveId = live?.items.get(slug);
+            const cur = carriedRows.get(slug);
+            return Boolean(liveId && cur?.live && cur.identityHash === liveId);
+          });
+          const verifiedSlugs = [...new Set([...carriedVerifiedSlugs, ...memberLiveSlugs])];
+          const hashMap = await readLivePageContentHashes(raw, p.key.sourceId, verifiedSlugs);
+          const eventSlugs: string[] = [];
+          const eventHashes: string[] = [];
+          for (const slug of verifiedSlugs) {
+            const h = hashMap.get(slug);
+            if (h) { eventSlugs.push(slug); eventHashes.push(h); }
+          }
+          await syncChroniclePageStateEvents(raw, {
+            sourceId: p.key.sourceId,
+            pageId: depth.id,
+            slug: depth.slug,
+            contentHash: depth.content_hash,
+            extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
+            eventSlugs,
+            eventHashes,
+          });
+        }
+      }
       const retires = p.members.filter(member => member.action === 'retire').length;
       if (retires) await bumpValve(tx, p.key, p.runId ?? undefined, retires);
       return { activation_id: p.activationId, generation: activated.generation, members: p.members.length, pending: items.filter(item => item.pending).length };
