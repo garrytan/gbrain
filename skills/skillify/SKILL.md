@@ -330,10 +330,10 @@ Exit code 2; CI wrappers should treat this as "did not run cleanly", not
 
 ```
 CYCLE 1:
-  Eval → scores + top 10 improvements
+  Eval → scores + concrete improvements (if any)
   IF pass: → done, write tests
   ELSE:
-    Apply top 10 improvements to the actual file
+    Apply verified improvements to the actual file
     Log: which improvements applied, what changed
 
 CYCLE 2:
