@@ -195,6 +195,8 @@ export interface FactsBackstopCtx {
   readRevision?: string;
   /** Durable coverage attempt lease id held by the caller, if any. */
   attemptId?: string | null;
+  /** Policy hash bound to the active durable coverage attempt, if any. */
+  policyHash?: string | null;
   /** When true, fail closed on extraction watermark/coverage DB write errors instead of swallowing. */
   strictCoverage?: boolean;
 }
@@ -585,7 +587,7 @@ export async function runFactsBackstop(
     if (!queueModel) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_unavailable' };
     }
-    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility };
+    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: queuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
     const enqueued = queue.enqueue(async (signal) => {
@@ -728,6 +730,7 @@ async function runPipeline(
         pageId,
         readRevision: ctx.readRevision,
         extractableHash: computeExtractableContentHash(parsedPage.compiled_truth),
+        policyHash: ctx.policyHash ?? null,
         attemptId: ctx.attemptId ?? null,
         forceBodyUnchanged: stored !== null,
         wasTruncated: Boolean(inputTruncated),

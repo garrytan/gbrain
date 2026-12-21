@@ -28,6 +28,7 @@ export interface DerivedCoverageWritePolicy {
   origin_kind: string;
   authority_revision?: string;
   authority_extractable_hash?: string;
+  authority_raw_body_sha256?: string;
   authority_body_generation?: number;
   notability_filter?: 'all' | 'medium-and-up' | 'high-only';
   visibility?: string;
@@ -338,10 +339,12 @@ export function transitionMarkPending(
 export interface AdvanceNonBodyWriteInput {
   readRevision: string;
   extractableHash: string | null;
+  rawBodySha256?: string | null;
   bodyGeneration?: number | null;
   forceBodyUnchanged?: boolean;
   previousRevision?: string | null;
   previousBodyGeneration?: number | null;
+  coveredOnly?: boolean;
 }
 
 export function transitionAdvanceNonBodyWrite(
@@ -354,6 +357,9 @@ export function transitionAdvanceNonBodyWrite(
     return { write: null, result: false };
   }
   if (existing.outcome === 'skipped_policy') {
+    return { write: null, result: false };
+  }
+  if (input.coveredOnly && !isContentCoveredOutcome(existing.outcome)) {
     return { write: null, result: false };
   }
 
@@ -377,8 +383,11 @@ export function transitionAdvanceNonBodyWrite(
     if (isContentCoveredOutcome(existing.outcome)) {
       bodyMatches = existing.covered_extractable_hash !== null && existing.covered_extractable_hash === input.extractableHash;
     } else if (existing.write_policy !== null) {
-      bodyMatches = existing.write_policy.authority_extractable_hash != null
+      const hashMatch = existing.write_policy.authority_extractable_hash != null
         && existing.write_policy.authority_extractable_hash === input.extractableHash;
+      const rawMatch = !existing.write_policy.authority_raw_body_sha256
+        || (input.rawBodySha256 != null && existing.write_policy.authority_raw_body_sha256 === input.rawBodySha256);
+      bodyMatches = hashMatch && rawMatch;
     } else {
       // Fail-closed: write_policy IS NULL requires a proven non-null covered_extractable_hash match.
       bodyMatches = existing.covered_extractable_hash !== null && existing.covered_extractable_hash === input.extractableHash;
@@ -448,14 +457,21 @@ export function transitionClearAuthorityOnSkip(
     input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
   );
 
-  if (input.preserveCovered && existing && (existing.outcome === null || existing.outcome === 'pending' || isContentCoveredOutcome(existing.outcome))) {
+  if (
+    input.preserveCovered
+    && (
+      (existing && (existing.outcome === null || existing.outcome === 'pending' || isContentCoveredOutcome(existing.outcome)))
+      || (!existing && input.extractableHash != null)
+    )
+  ) {
+    const baseCovered = existing ?? blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso);
     return {
       write: {
-        ...existing,
+        ...baseCovered,
         pipeline_version: targetVer,
-        outcome: isContentCoveredOutcome(existing.outcome) ? existing.outcome : 'covered_populated',
+        outcome: existing && isContentCoveredOutcome(existing.outcome) ? existing.outcome : 'covered_populated',
         covered_revision: input.revision,
-        covered_extractable_hash: input.extractableHash ?? existing.covered_extractable_hash,
+        covered_extractable_hash: input.extractableHash ?? baseCovered.covered_extractable_hash,
         first_pending_at: null,
         next_retry_at: null,
         in_flight_owner: null,

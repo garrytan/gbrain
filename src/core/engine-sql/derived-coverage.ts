@@ -78,10 +78,6 @@ function rootEngineOf(engine: BrainEngine): EngineWithSchemaCache {
   return cur as EngineWithSchemaCache;
 }
 
-export function __resetDerivedCoverageSchemaCacheForTests(engine?: BrainEngine): void {
-  if (engine) delete rootEngineOf(engine)[DERIVED_COVERAGE_SCHEMA_SYM];
-}
-
 /**
  * Non-aborting v358 schema probe (pg_catalog only — never raises 42P01/42703 or aborts a transaction with 25P02).
  * Caches true permanently per root engine and false for 30s so rolling upgrades pick up v358 without restart.

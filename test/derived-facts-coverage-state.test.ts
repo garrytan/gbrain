@@ -35,7 +35,7 @@ import { hasUncoveredDerivedAuthoritySql } from '../src/core/engine-sql/derived-
 import { listCompactableReceipts } from '../src/core/engine-sql/persistence-housekeeping.ts';
 import { commitExtractionPlan, planExtraction, setExtractionReceipt } from '../src/core/extraction-watermark.ts';
 import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
-import { computeExtractableContentHash, FACTS_DURABLE_SINCE_KEY } from '../src/core/facts/durable-coverage.ts';
+import { computeExtractableContentHash, computeRawBodySha256, FACTS_DURABLE_SINCE_KEY } from '../src/core/facts/durable-coverage.ts';
 import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
@@ -1024,6 +1024,63 @@ for (const backend of testBackends()) {
         expect(afterRow!.in_flight_attempt_id).toBeNull();
       }
 
+      // 4. Confined/private fence write on pending page NEVER advances authority_revision (coveredOnly + rawBodySha256).
+      const pFence = await seedPage(engine, {
+        slug: 'confined-fence-pending-page',
+        body: 'Original public body written under unconfined authority for testing fence isolation.',
+      });
+      const origRawSha = computeRawBodySha256(pFence.body);
+      await markDerivedPendingSql(engine, {
+        pageId: pFence.id, revision: pFence.revision, extractableHash: pFence.hash, policyHash: 'pol1',
+        authorityRequestId: randomUUID(),
+        writePolicy: {
+          origin_kind: 'mcp:put_page',
+          authority_revision: pFence.revision,
+          authority_raw_body_sha256: origRawSha,
+          notability_filter: 'all',
+          visibility: 'world',
+          remote_write: true,
+        },
+      });
+      const fencedBody = replaceOrInsertFactsFence(
+        pFence.body,
+        renderFactsTable([{ rowNum: 1, claim: 'Private confined secret claim', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2026-01-01', validUntil: undefined, source: 'remember', context: '', active: true, supersededBy: undefined, forgotten: false }]),
+      );
+      expect(computeExtractableContentHash(fencedBody)).toBe(pFence.hash);
+      expect(computeRawBodySha256(fencedBody)).not.toBe(origRawSha);
+      const revFenced = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1`, [pFence.id, fencedBody, revFenced]);
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pFence.id, readRevision: revFenced, extractableHash: pFence.hash,
+        rawBodySha256: computeRawBodySha256(fencedBody), coveredOnly: true,
+      })).toBe(false);
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pFence.id, readRevision: revFenced, extractableHash: pFence.hash,
+        rawBodySha256: computeRawBodySha256(fencedBody), coveredOnly: false,
+      })).toBe(false);
+      expect((await readDerivedCoverageRowSql(engine, pFence.id))!.write_policy?.authority_revision).toBe(pFence.revision);
+
+      // On an ALREADY-COVERED page, coveredOnly: true still advances covered_revision safely.
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pFence.id, readRevision: revFenced, outcome: 'covered_populated',
+        extractableHash: pFence.hash, policyHash: 'pol1',
+      });
+      const revFenced2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1`, [pFence.id, revFenced2]);
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pFence.id, readRevision: revFenced2, extractableHash: pFence.hash, coveredOnly: true,
+      })).toBe(true);
+      expect((await readDerivedCoverageRowSql(engine, pFence.id))!.covered_revision).toBe(revFenced2);
+
+      // 5. Grandfathered page with no prior row records covered_populated + covered_extractable_hash on preserveCovered skip.
+      const pGrand = await seedPage(engine, { slug: 'grandfathered-preserve-covered' });
+      expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pGrand.id, revision: pGrand.revision, reason: 'body_unchanged',
+        preserveCovered: true, extractableHash: pGrand.hash,
+      })).toBe(true);
+      const grandRow = await readDerivedCoverageRowSql(engine, pGrand.id);
+      expect(grandRow!.outcome).toBe('covered_populated');
+      expect(grandRow!.covered_extractable_hash).toBe(pGrand.hash);
     });
   });
 }

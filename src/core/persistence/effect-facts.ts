@@ -159,7 +159,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       throw error;
     }
   }
-  return { page: snapshot.page };
+  return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 
 /** Job insertion and outbox completion commit together; losing their ACK cannot create another job. */

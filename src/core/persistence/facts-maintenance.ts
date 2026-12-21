@@ -311,7 +311,7 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
       let authorizedRevisionMatches = original.outcome?.revision === snapshot.revision;
       if (!authorizedRevisionMatches) {
         const { readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
-        const { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        const { computeExtractableContentHash, computeRawBodySha256, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
         const { isSegmentedPage } = await import('../page-body/page-shape.ts');
         const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
           .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
@@ -322,7 +322,9 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
             authorizedRevisionMatches = gen !== null && wp.authority_body_generation === gen;
           } else {
             authorizedRevisionMatches = wp.authority_extractable_hash != null
-              && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+              && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth)
+              && wp.authority_raw_body_sha256 != null
+              && wp.authority_raw_body_sha256 === computeRawBodySha256(snapshot.page.compiled_truth);
           }
         }
       }

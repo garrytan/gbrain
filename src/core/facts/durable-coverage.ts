@@ -169,6 +169,17 @@ export async function markFactsPending(
   const extractableHash = !params.segmented && params.compiledTruth !== null
     ? computeExtractableContentHash(params.compiledTruth)
     : null;
+  const rawBodySha256 = !params.segmented && params.compiledTruth !== null
+    ? computeRawBodySha256(params.compiledTruth)
+    : null;
+  const writePolicy = params.writePolicy
+    ? {
+        ...params.writePolicy,
+        ...(rawBodySha256 && !params.writePolicy.authority_raw_body_sha256
+          ? { authority_raw_body_sha256: rawBodySha256 }
+          : {}),
+      }
+    : null;
   return markDerivedPendingSql(engine, {
     pageId: params.pageId,
     pipeline: 'facts_backstop',
@@ -177,7 +188,7 @@ export async function markFactsPending(
     bodyGeneration: params.bodyGeneration ?? null,
     policyHash: params.policyHash,
     authorityRequestId: params.authorityRequestId ?? null,
-    writePolicy: params.writePolicy ?? null,
+    writePolicy,
     inTransaction: params.inTransaction,
     lockedPage: params.lockedPage,
   });
@@ -293,7 +304,7 @@ export async function claimAndReconcileFactsAttempt(
     });
 
     if (probe.landed) {
-      await recordDerivedCoverageOutcomeSql(engine, {
+      const settled = await recordDerivedCoverageOutcomeSql(engine, {
         pageId: params.pageId,
         pipeline: 'facts_backstop',
         readRevision: params.readRevision,
@@ -303,48 +314,55 @@ export async function claimAndReconcileFactsAttempt(
         policyHash: params.policyHash,
         clearProviderBatchRef: true,
       });
+      if (!settled.applied) return { action: 'skip_revision_changed' };
       return { action: 'settled_from_receipt', matchedCount: probe.matchedCount };
     }
 
     if (probe.inProgress) {
-      await recordDerivedCoverageOutcomeSql(engine, {
+      const deferred = await recordDerivedCoverageOutcomeSql(engine, {
         pageId: params.pageId,
         pipeline: 'facts_backstop',
         readRevision: params.readRevision,
         attemptId: claim.attemptId,
         outcome: 'deferred',
+        policyHash: params.policyHash,
         errorCode: 'remote_batch_in_progress',
         retryDelayMs: 60_000,
         budgetDelta: 0,
         preserveDispatchedAt: true,
       });
+      if (!deferred.applied) return { action: 'skip_revision_changed' };
       return { action: 'wait_remote_batch' };
     }
 
-    await recordDerivedCoverageOutcomeSql(engine, {
+    const held = await recordDerivedCoverageOutcomeSql(engine, {
       pageId: params.pageId,
       pipeline: 'facts_backstop',
       readRevision: params.readRevision,
       attemptId: claim.attemptId,
       outcome: 'ambiguous_held',
+      policyHash: params.policyHash,
       errorCode: probe.terminalFailure ? 'remote_batch_item_not_applied' : 'post_dispatch_unknown',
       budgetDelta: 1,
       preserveDispatchedAt: true,
       clearProviderBatchRef: true,
     });
+    if (!held.applied) return { action: 'skip_revision_changed' };
     return { action: 'held_ambiguous' };
   }
 
   if (claim.row.last_attempted_revision === params.readRevision && claim.row.failure_budget_spent >= maxFailureBudget) {
-    await recordDerivedCoverageOutcomeSql(engine, {
+    const exhausted = await recordDerivedCoverageOutcomeSql(engine, {
       pageId: params.pageId,
       pipeline: 'facts_backstop',
       readRevision: params.readRevision,
       attemptId: claim.attemptId,
       outcome: 'budget_exhausted',
+      policyHash: params.policyHash,
       errorCode: claim.row.last_error_code ?? 'failure_budget_exhausted',
       budgetDelta: 0,
     });
+    if (!exhausted.applied) return { action: 'skip_revision_changed' };
     return { action: 'held_budget_exhausted' };
   }
 
@@ -508,6 +526,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     slug: params.slug,
     readRevision,
     extractableHash: params.queuedExtractableHash,
+    bodyGeneration: params.unmanaged.segmented ? (live.bodyGeneration ?? null) : null,
     policyHash: params.policyHash,
     segmented: params.unmanaged.segmented,
     bodySha256: params.queuedBodySha256,

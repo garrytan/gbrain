@@ -250,11 +250,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
 
     if (readRevision) {
-      const bodyGeneration = segmented
-        ? (typeof (page as { body_generation?: unknown }).body_generation === 'number'
-          ? Number((page as { body_generation?: unknown }).body_generation)
-          : null)
-        : null;
+      const bodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
       const claim = await claimAndReconcileFactsAttempt(engine, {
         pageId,
         sourceId,
@@ -379,6 +375,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           deadlineAtMs: job.deadlineAtMs,
           readRevision: readRevision || undefined,
           attemptId,
+          policyHash,
           strictCoverage: attemptId !== null,
           onBeforeLlmDispatch: async () => {
             if (attemptId) {

@@ -370,7 +370,9 @@ for (const backend of testBackends()) {
 
       // Case 2: Non-body write on pending put_page advances authority_revision to nbRev2 and converges.
       const advanced = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
-        pageId: pNonBody.id, readRevision: nbRev2, extractableHash: computeExtractableContentHash(pNonBody.body),
+        pageId: pNonBody.id, readRevision: nbRev2,
+        extractableHash: computeExtractableContentHash(pNonBody.body),
+        rawBodySha256: computeRawBodySha256(pNonBody.body),
       });
       expect(advanced).toBe(true);
       const nbRow = await readDerivedCoverageRowSql(engine, pNonBody.id);
@@ -734,6 +736,46 @@ for (const backend of testBackends()) {
       } finally {
         rmSync(claimedDir, { recursive: true, force: true });
       }
+
+      // 8. Handler-level segmented Cut C: live-lease non-body write preserves dispatched_at + provider_batch_ref -> 0 LLM calls -> ambiguous_held.
+      const segCutRev1 = randomUUID();
+      const [segCutRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages (slug, title, type, compiled_truth, timeline, source_id, knowledge_revision, body_storage, body_generation, body_bytes)
+         VALUES ('seg-cut-c-handler', 'Seg Cut C', 'note', NULL, NULL, 'default', $1::uuid, 'segmented', 5, 128) RETURNING id`,
+        [segCutRev1],
+      );
+      const segCutId = Number(segCutRow!.id);
+      await markFactsPending(engine, {
+        pageId: segCutId, revision: segCutRev1, compiledTruth: null, segmented: true,
+        bodyGeneration: 5, policyHash: guardPolicy,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: segCutRev1, notability_filter: 'all', visibility: 'private' },
+      });
+      const segCl = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: segCutId, readRevision: segCutRev1, extractableHash: null, bodyGeneration: 5, policyHash: guardPolicy, owner: 'w-seg-crash',
+      });
+      expect(segCl.claimed).toBe(true);
+      if (!segCl.claimed) throw new Error('expected segmented claim');
+      expect(await markDerivedDispatchedSql(engine, segCutId, segCl.attemptId)).toBe(true);
+      expect(await attachDerivedProviderBatchRefSql(engine, segCutId, segCl.attemptId, 'batch-seg-live-1')).toBe(true);
+      const segCutRev2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET title = 'Seg Cut C Renamed', knowledge_revision = $2::uuid WHERE id = $1`, [segCutId, segCutRev2]);
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: segCutId, readRevision: segCutRev2, extractableHash: null, bodyGeneration: 5,
+      })).toBe(true);
+      await engine.executeRaw(`UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '1 minute' WHERE page_id = $1`, [segCutId]);
+      transportCalled = 0;
+      let segHeldErr: unknown = null;
+      try {
+        await handler(makeJob(704, { id: segCutId, slug: 'seg-cut-c-handler', sourceId: 'default', revision: segCutRev2 }));
+      } catch (e) {
+        segHeldErr = e;
+      }
+      expect(segHeldErr).toBeInstanceOf(UnrecoverableError);
+      expect(String((segHeldErr as Error).message)).toContain('facts_coverage_ambiguous_held');
+      expect(transportCalled).toBe(0);
+      const afterSegCut = await readDerivedCoverageRowSql(engine, segCutId);
+      expect(afterSegCut!.outcome).toBe('ambiguous_held');
+      expect(afterSegCut!.dispatched_at).not.toBeNull();
     });
   });
 }
