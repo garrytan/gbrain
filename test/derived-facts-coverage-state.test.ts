@@ -15,6 +15,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import {
+  advanceCoverageOnFactsFenceRewriteSql,
   advanceCoveredRevisionNoopSql,
   advanceCoveredRevisionOnNonBodyWriteSql,
   attachDerivedProviderBatchRefSql,
@@ -48,6 +49,11 @@ import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-f
 import { replaceOrInsertLinksFence, renderLinksFence, LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../src/core/links-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
+import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import type { Check } from '../src/commands/doctor.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
 import { recoverStrandedFactsAbsorb } from '../src/core/facts/stranded-recovery.ts';
 import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
@@ -1575,6 +1581,181 @@ for (const backend of testBackends()) {
         snapRefNull,
       );
       expect(backstopStatus).toEqual({ skipped: 'body_unchanged' });
+    });
+
+    test('C13: Cut C revision_changed preserves dispatch markers, advanceCoverageOnFactsFenceRewriteSql, and doctor durable_facts_coverage branches', async () => {
+      // 1. Rejected revision_changed during Cut C settlement preserves dispatched_at + provider_batch_ref (zero double-extract race).
+      const pRace = await seedPage(engine, { slug: 'c13-cutc-rev-race' });
+      const pastLeaseIso = new Date(Date.now() - 10 * 60_000).toISOString();
+      await markDerivedPendingSql(engine, {
+        pageId: pRace.id, revision: pRace.revision, extractableHash: pRace.hash, policyHash: 'pol1',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: pRace.revision },
+      });
+      const cl1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pRace.id, readRevision: pRace.revision, owner: 'w1', leaseMs: 60_000, policyHash: 'pol1',
+      });
+      if (!cl1.claimed) throw new Error('expected claim 1');
+      await markDerivedDispatchedSql(engine, pRace.id, cl1.attemptId, 'facts_backstop', { readRevision: pRace.revision, policyHash: 'pol1' });
+      await attachDerivedProviderBatchRefSql(engine, pRace.id, cl1.attemptId, 'batch-cutc-race');
+      await engine.executeRaw(
+        'UPDATE page_extraction_state SET in_flight_lease_expires_at = $2::timestamptz WHERE page_id = $1',
+        [pRace.id, pastLeaseIso],
+      );
+      const cl2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pRace.id, readRevision: pRace.revision, owner: 'w2', leaseMs: 60_000, policyHash: 'pol1',
+      });
+      if (!cl2.claimed) throw new Error('expected claim 2');
+      expect(cl2.expiredAfterDispatch).not.toBeNull();
+      // Concurrent non-body write bumps knowledge_revision rev1 -> rev2 before Worker 2 records Cut C settlement.
+      const raceRev2 = randomUUID();
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [pRace.id, raceRev2]);
+      await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pRace.id, readRevision: raceRev2, extractableHash: pRace.hash,
+      });
+      const rej = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pRace.id, attemptId: cl2.attemptId, readRevision: pRace.revision,
+        outcome: 'covered_populated', extractableHash: pRace.hash, policyHash: 'pol1',
+        clearProviderBatchRef: true,
+      });
+      expect(rej.applied).toBe(false);
+      expect(rej.reason).toBe('revision_changed');
+      const afterRej = await readDerivedCoverageRowSql(engine, pRace.id);
+      expect(afterRej!.in_flight_attempt_id).toBeNull();
+      expect(afterRej!.dispatched_at).not.toBeNull();
+      expect(afterRej!.provider_batch_ref).toBe('batch-cutc-race');
+      // Worker 3 claiming rev2 still observes Cut C expiredAfterDispatch instead of double-extracting.
+      const cl3 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pRace.id, readRevision: raceRev2, extractableHash: pRace.hash, owner: 'w3', leaseMs: 60_000, policyHash: 'pol1',
+      });
+      if (!cl3.claimed) throw new Error('expected claim 3');
+      expect(cl3.expiredAfterDispatch).not.toBeNull();
+      expect(cl3.expiredAfterDispatch!.previousProviderBatchRef).toBe('batch-cutc-race');
+
+      // 2. advanceCoverageOnFactsFenceRewriteSql covers inline + segmented withdrawal advances and refuses mismatches / skipped_policy.
+      const pInlineW = await seedPage(engine, { slug: 'c13-inline-withdraw' });
+      await markDerivedPendingSql(engine, {
+        pageId: pInlineW.id, revision: pInlineW.revision, extractableHash: pInlineW.hash, policyHash: 'pol1',
+      });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pInlineW.id, readRevision: pInlineW.revision, outcome: 'covered_populated',
+        extractableHash: pInlineW.hash, policyHash: 'pol1',
+      });
+      const wRev2 = randomUUID();
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [pInlineW.id, wRev2]);
+      expect(await advanceCoverageOnFactsFenceRewriteSql(engine, {
+        pageId: pInlineW.id, readRevision: wRev2, previousRevision: randomUUID(),
+      })).toBe(false);
+      expect(await advanceCoverageOnFactsFenceRewriteSql(engine, {
+        pageId: pInlineW.id, readRevision: wRev2, previousRevision: pInlineW.revision,
+      })).toBe(true);
+      expect((await readDerivedCoverageRowSql(engine, pInlineW.id))!.covered_revision).toBe(wRev2);
+      const pSkipW = await seedPage(engine, { slug: 'c13-skip-withdraw' });
+      await markDerivedPendingSql(engine, {
+        pageId: pSkipW.id, revision: pSkipW.revision, extractableHash: pSkipW.hash, policyHash: 'pol1',
+      });
+      await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pSkipW.id, revision: pSkipW.revision, reason: 'opted_out',
+      });
+      const skipRev2 = randomUUID();
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [pSkipW.id, skipRev2]);
+      expect(await advanceCoverageOnFactsFenceRewriteSql(engine, {
+        pageId: pSkipW.id, readRevision: skipRev2, previousRevision: pSkipW.revision,
+      })).toBe(false);
+      const pSegW = await seedPage(engine, { slug: 'c13-seg-withdraw' });
+      await engine.executeRaw("UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, body_bytes = 128, body_generation = 2 WHERE id = $1", [pSegW.id]);
+      const [segWCur] = await engine.executeRaw<{ rev: string }>('SELECT knowledge_revision::text AS rev FROM pages WHERE id = $1', [pSegW.id]);
+      const segWRev1 = segWCur!.rev;
+      await markDerivedPendingSql(engine, {
+        pageId: pSegW.id, revision: segWRev1, policyHash: 'pol1',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: segWRev1, authority_body_generation: 2 },
+      });
+      const segWRev2 = randomUUID();
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid, body_generation = 3 WHERE id = $1', [pSegW.id, segWRev2]);
+      // Pending segmented withdrawal refuses mismatched previousBodyGeneration and advances on exact match.
+      expect(await advanceCoverageOnFactsFenceRewriteSql(engine, {
+        pageId: pSegW.id, readRevision: segWRev2, previousRevision: segWRev1,
+        previousBodyGeneration: 1, bodyGeneration: 3,
+      })).toBe(false);
+      expect(await advanceCoverageOnFactsFenceRewriteSql(engine, {
+        pageId: pSegW.id, readRevision: segWRev2, previousRevision: segWRev1,
+        previousBodyGeneration: 2, bodyGeneration: 3,
+      })).toBe(true);
+      const segWAfterPending = await readDerivedCoverageRowSql(engine, pSegW.id);
+      expect(segWAfterPending!.write_policy?.authority_revision).toBe(segWRev2);
+      expect(segWAfterPending!.write_policy?.authority_body_generation).toBe(3);
+      // Covered segmented withdrawal also advances covered_revision cleanly.
+      const segRec = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pSegW.id, readRevision: segWRev2, outcome: 'covered_populated', policyHash: 'pol1',
+      });
+      expect(segRec.applied).toBe(true);
+      const segWRev3 = randomUUID();
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid, body_generation = 4 WHERE id = $1', [pSegW.id, segWRev3]);
+      expect(await advanceCoverageOnFactsFenceRewriteSql(engine, {
+        pageId: pSegW.id, readRevision: segWRev3, previousRevision: segWRev2,
+        previousBodyGeneration: 3, bodyGeneration: 4,
+      })).toBe(true);
+      expect((await readDerivedCoverageRowSql(engine, pSegW.id))!.covered_revision).toBe(segWRev3);
+
+      // 3. Doctor facts_extraction_health durable_facts_coverage: keyed vs keyless filtering + 42501 RLS warning.
+      const pDocPend = await seedPage(engine, { slug: 'c13-doc-pending' });
+      await markDerivedPendingSql(engine, {
+        pageId: pDocPend.id, revision: pDocPend.revision, extractableHash: pDocPend.hash, policyHash: 'pol1',
+      });
+      await engine.executeRaw(
+        "UPDATE page_extraction_state SET first_pending_at = now() - interval '3 hours' WHERE page_id = $1",
+        [pDocPend.id],
+      );
+      const pDocHeld = await seedPage(engine, { slug: 'c13-doc-held' });
+      await markDerivedPendingSql(engine, {
+        pageId: pDocHeld.id, revision: pDocHeld.revision, extractableHash: pDocHeld.hash, policyHash: 'pol1',
+      });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pDocHeld.id, readRevision: pDocHeld.revision, outcome: 'ambiguous_held',
+        errorCode: 'ambiguous_provider_state', policyHash: 'pol1',
+      });
+      try {
+        await withEnv({ OPENAI_API_KEY: 'sk-test-c13-keyed' }, async () => {
+          __setChatTransportForTests(async () => ({
+            text: '{"facts":[]}', blocks: [], stopReason: 'end', model: 'openai:gpt-4o-mini', providerId: 'openai',
+            usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          }));
+          configureGateway({ env: { OPENAI_API_KEY: 'sk-test-c13-keyed' } });
+          const keyedChecks = await factsExtractionEntry.run({ engine, progress: { heartbeat() {} } } as unknown as DoctorContext) as Check[];
+          const keyedHealth = keyedChecks.find(c => c.name === 'facts_extraction_health')!;
+          expect(keyedHealth.status).toBe('warn');
+          expect(keyedHealth.message).toContain('pending >1h');
+          expect(keyedHealth.message).toContain('ambiguous provider held');
+          expect((keyedHealth.details as { durable_facts_coverage?: unknown[] })?.durable_facts_coverage?.length).toBeGreaterThan(0);
+        });
+
+        await withEnv({ OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, GEMINI_API_KEY: undefined, XAI_API_KEY: undefined }, async () => {
+          __setChatTransportForTests(null);
+          resetGateway();
+          const keylessChecks = await factsExtractionEntry.run({ engine, progress: { heartbeat() {} } } as unknown as DoctorContext) as Check[];
+          const keylessHealth = keylessChecks.find(c => c.name === 'facts_extraction_health')!;
+          expect(keylessHealth.status).toBe('warn');
+          expect(keylessHealth.message).not.toContain('pending >1h');
+          expect(keylessHealth.message).toContain('ambiguous provider held');
+        });
+
+        const rlsProxy = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+          executeRaw: async (sql: string, params?: unknown[]) => {
+            if (sql.includes('page_extraction_state') && sql.includes('pending_stalled')) {
+              const e = new Error('permission denied for table page_extraction_state') as Error & { code?: string };
+              e.code = '42501';
+              throw e;
+            }
+            return engine.executeRaw(sql, params);
+          },
+        });
+        const rlsChecks = await factsExtractionEntry.run({ engine: rlsProxy, progress: { heartbeat() {} } } as unknown as DoctorContext) as Check[];
+        const rlsHealth = rlsChecks.find(c => c.name === 'facts_extraction_health')!;
+        expect(rlsHealth.status).toBe('warn');
+        expect(rlsHealth.message).toContain('RLS denies SELECT on page_extraction_state');
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+      }
     });
   });
 }

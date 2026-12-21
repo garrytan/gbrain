@@ -34,6 +34,12 @@ import { queuePublicationEffects } from '../src/core/persistence/effect-journal.
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
 import { segmentPage } from './helpers/segmented-chunks-fixture.ts';
+import { initialEntryState } from '../src/core/page-body/entry-state.ts';
+import { segmentString, SEGMENTER_VERSION } from '../src/core/page-body/segmenter.ts';
+import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { runSegmentedBackstop } from '../src/core/facts/backstop-segments.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { JobDeferredError, UnrecoverableError, type MinionJobContext } from '../src/core/minions/types.ts';
 import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
@@ -1054,6 +1060,9 @@ for (const backend of testBackends()) {
       expect(segWindowsCalled).toBe(2);
       const segFinal = await readDerivedCoverageRowSql(engine, segId);
       expect(segFinal!.in_flight_attempt_id).toBeNull();
+      // Slice 1b fails closed when body_generation bumps mid-extraction (never false-covering rev2 without Slice 1c carry).
+      expect(segFinal!.outcome).toBe('pending');
+      expect(segFinal!.covered_revision).toBeNull();
       // Fail-closed: concurrent segmented body_generation bump during in-process extraction must NOT stamp unextracted revision covered_populated.
       const { pageId: segRaceId } = await segmentPage(engine, 'seg-inproc-race', {
         generation: 2,
@@ -1202,6 +1211,131 @@ for (const backend of testBackends()) {
       );
       expect(healthyJobs.length).toBe(1);
       await engine.executeRaw(`UPDATE persistence_brain SET enabled = false WHERE singleton = 1`);
+    });
+
+    test('privacy boundary: >8,000-char inline tail/window and segmented window/cross-segment extractions never leak protected rows to the LLM', async () => {
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      const capturedPrompts: string[] = [];
+      __setChatTransportForTests(async (opts): Promise<ChatResult> => {
+        capturedPrompts.push(JSON.stringify(opts.messages));
+        return {
+          text: JSON.stringify({ facts: [] }),
+          model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test',
+          usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        };
+      });
+
+      // 1. Inline unpaired FACTS_FENCE_BEGIN + >8k tail append never leaks private rows past the tail slice.
+      const longProseHead = Array.from({ length: 120 }, (_, i) => 'Public note paragraph ' + i + ': Alice Example works at Acme Example on durable sync.').join('\n');
+      const shortProseHead = Array.from({ length: 50 }, (_, i) => 'Public note paragraph ' + i + ': Alice Example works at Acme Example on durable sync.').join('\n');
+      const unpairedInitBody = longProseHead + '\n\n## Facts\n' + FACTS_FENCE_BEGIN + '\n| 1 | SECRET_UNPAIRED_ROW_1 | fact | 0.9 | private | high | 2026-01-01 | | note | |\n';
+      const pUnpaired = await insertPage(engine, { slug: 'privacy-inline-unpaired', body: unpairedInitBody });
+      await runFactsBackstop(
+        { slug: pUnpaired.slug, type: 'note', compiled_truth: unpairedInitBody, frontmatter: {} },
+        { engine, sourceId: 'default', source: 'mcp:put_page', sessionId: 'priv-1', mode: 'inline', visibility: 'world' },
+      );
+      expect(capturedPrompts.length).toBe(1);
+      expect(capturedPrompts.join('\n')).not.toContain('SECRET_UNPAIRED_ROW_1');
+
+      const appendedSecrets = Array.from({ length: 40 }, (_, i) => '| ' + (i + 2) + ' | SECRET_UNPAIRED_APPEND_' + i + ' | fact | 0.9 | private | high | 2026-01-01 | | note | |').join('\n');
+      const unpairedUpdatedBody = unpairedInitBody + appendedSecrets + '\n';
+      await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [pUnpaired.id, unpairedUpdatedBody, randomUUID()]);
+      capturedPrompts.length = 0;
+      await runFactsBackstop(
+        { slug: pUnpaired.slug, type: 'note', compiled_truth: unpairedUpdatedBody, frontmatter: {} },
+        { engine, sourceId: 'default', source: 'mcp:put_page', sessionId: 'priv-1', mode: 'inline', visibility: 'world' },
+      );
+      expect(capturedPrompts.length).toBe(0);
+
+      // 2. Inline balanced code-wrapped ## Facts fence straddling an 8,000-char window boundary never leaks to LLM.
+      const codeWrappedSecretRows = Array.from({ length: 120 }, (_, i) => '| ' + (i + 1) + ' | SECRET_CODEFENCED_PRIVATE_' + i + ' | fact | 0.9 | private | high | 2026-01-01 | | note | |').join('\n');
+      const tripleTick = '```';
+      const codeWrappedBody = shortProseHead + '\n\n' + tripleTick + 'markdown\n## Facts\n' + FACTS_FENCE_BEGIN + '\n' + codeWrappedSecretRows + '\n' + FACTS_FENCE_END + '\n' + tripleTick + '\n\nTrailing public summary after code fence.\n';
+      const pCodeFence = await insertPage(engine, { slug: 'privacy-inline-codefence', body: codeWrappedBody });
+      capturedPrompts.length = 0;
+      await runFactsBackstop(
+        { slug: pCodeFence.slug, type: 'note', compiled_truth: codeWrappedBody, frontmatter: {} },
+        { engine, sourceId: 'default', source: 'mcp:put_page', sessionId: 'priv-2', mode: 'inline', visibility: 'world' },
+      );
+      expect(capturedPrompts.length).toBeGreaterThan(0);
+      expect(capturedPrompts.join('\n')).toContain('Trailing public summary after code fence.');
+      expect(capturedPrompts.join('\n')).not.toContain('SECRET_CODEFENCED_PRIVATE_');
+
+      // 3. Real segmented page with a 10,000-char private ## Facts fence spanning an 8,000-char window boundary never leaks to LLM.
+      const segPrivateRows = Array.from({ length: 140 }, (_, i) => '| ' + (i + 1) + ' | SECRET_SEG_WINDOW_PRIVATE_' + i + ' | fact | 0.9 | private | high | 2026-01-01 | | note | |').join('\n');
+      const segRawDoc = [
+        'Public segmented opening line: Alice Example ships durable derived state at Acme Example.',
+        '',
+        '## Facts',
+        FACTS_FENCE_BEGIN,
+        segPrivateRows,
+        FACTS_FENCE_END,
+        '',
+        'Public segmented closing line: Bob Example verified the segmented privacy fix.',
+      ].join('\n');
+      const segChunks = segmentString(segRawDoc, initialEntryState({ region: 'truth' }), {
+        byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof',
+      });
+      const pRealSeg = await insertPage(engine, { slug: 'privacy-real-segmented', body: 'placeholder' });
+      const totalSegBytes = segChunks.reduce((n, s) => n + s.bytes.length, 0);
+      await engine.executeRaw(
+        "UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, body_bytes = $2, body_generation = 1, segmenter_version = $3, body_flags = '{\"fence_trust\":\"trusted\"}'::jsonb WHERE id = $1",
+        [pRealSeg.id, totalSegBytes, SEGMENTER_VERSION],
+      );
+      for (const [idx, s] of segChunks.entries()) {
+        await engine.executeRaw(
+          "INSERT INTO page_segment_texts (source_id, sha256, byte_len, line_count, body) VALUES ('default', $1, $2, $3, $4) ON CONFLICT DO NOTHING",
+          [s.sha256, s.bytes.length, s.lineCount, Buffer.from(s.bytes)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, gen_to, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind, entry_state, protected_regions, static_proj_bytes, static_proj_lines, hash_state) VALUES ($1, $2, 1, NULL, $3, 'truth', 'default', $4, $5, $6, $7, $8, $9, $10::text::jsonb, $11::text::jsonb, $12, $13, '\\x00'::bytea)",
+          [
+            pRealSeg.id, 900 + idx, idx, s.sha256, s.byteStart, s.bytes.length, s.lineStart, s.lineCount,
+            s.cutKind, JSON.stringify(s.entryState), JSON.stringify(s.protectedRegions), s.bytes.length, s.lineCount,
+          ],
+        );
+      }
+      const seenSegWindows: string[] = [];
+      await runSegmentedBackstop({
+        engine,
+        page: { id: pRealSeg.id, body_storage: 'segmented' },
+        model: 'gpt-4o-mini',
+        observation: null,
+        extract: async (windowText) => {
+          seenSegWindows.push(windowText);
+          return { inserted: 0 };
+        },
+      });
+      expect(seenSegWindows.length).toBeGreaterThan(0);
+      expect(seenSegWindows.join('\n')).toContain('Public segmented opening line');
+      expect(seenSegWindows.join('\n')).toContain('Public segmented closing line');
+      expect(seenSegWindows.join('\n')).not.toContain('SECRET_SEG_WINDOW_PRIVATE_');
+
+      // 4. Synthetic segmented fixture with cross-occurrence orphan end marker strips fail-closed before windowing.
+      const orphanOcc1 = 'Public occ1 prose.\n' + TAKES_FENCE_BEGIN + '\nSECRET_CROSS_OCC_TAKE_1\n';
+      const orphanOcc2 = 'SECRET_CROSS_OCC_TAKE_2\n' + TAKES_FENCE_END + '\nPublic occ2 prose.\n';
+      const { pageId: orphanSegId } = await segmentPage(engine, 'privacy-orphan-end-seg', {
+        generation: 1,
+        occurrences: [
+          { id: 951, byteStart: 0, genFrom: 1, chunks: [{ text: orphanOcc1 }] },
+          { id: 952, byteStart: Buffer.byteLength(orphanOcc1, 'utf8'), genFrom: 1, chunks: [{ text: orphanOcc2 }] },
+        ],
+      });
+      const seenOrphanWindows: string[] = [];
+      await runSegmentedBackstop({
+        engine,
+        page: { id: orphanSegId, body_storage: 'segmented' },
+        model: 'gpt-4o-mini',
+        observation: null,
+        extract: async (windowText) => {
+          seenOrphanWindows.push(windowText);
+          return { inserted: 0 };
+        },
+      });
+      expect(seenOrphanWindows.join('\n')).toContain('Public occ1 prose.');
+      expect(seenOrphanWindows.join('\n')).toContain('Public occ2 prose.');
+      expect(seenOrphanWindows.join('\n')).not.toContain('SECRET_CROSS_OCC_TAKE_1');
+      expect(seenOrphanWindows.join('\n')).not.toContain('SECRET_CROSS_OCC_TAKE_2');
     });
   });
 }

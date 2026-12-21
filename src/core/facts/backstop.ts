@@ -729,8 +729,8 @@ async function runPipeline(
   // Large pages A7: past the watermark the extractor reads only the appended
   // tail; without a usable one it reads the head and the receipt says so.
   const { MAX_TURN_TEXT_CHARS } = await import('./extract.ts');
-  const { stripManagedFencesForExtraction } = await import('./durable-coverage.ts');
-  const extractableBody = stripManagedFencesForExtraction(parsedPage.compiled_truth);
+  const { stripProtectedFencesForLlmExtraction } = await import('./durable-coverage.ts');
+  const extractableBody = stripProtectedFencesForLlmExtraction(parsedPage.compiled_truth);
   const { pageId, stored, inputTruncated } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
   const plan = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
   if (!plan.text) {

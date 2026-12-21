@@ -45,6 +45,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
 import { indexOfOutsideCode, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
+import { sanitizeText } from '../batch-rows.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
@@ -109,11 +110,20 @@ export function stripManagedFencesForExtraction(body: string): string {
     scanCursor = regionEnd;
   }
   if (liveRegions.length === 0) return body;
+  return removeRegionsWithEmptyHeadings(body, liveRegions);
+}
+
+function removeRegionsWithEmptyHeadings(
+  body: string,
+  regions: readonly { pair: number; start: number; end: number }[],
+  truncatedAt = -1,
+): string {
+  const effectiveBody = truncatedAt === -1 ? body : body.slice(0, truncatedAt);
   let out = '';
   let cursor = 0;
-  for (const region of liveRegions) {
-    let prefix = body.slice(cursor, region.start);
-    const after = body.slice(region.end);
+  for (const region of regions) {
+    let prefix = effectiveBody.slice(cursor, region.start);
+    const after = effectiveBody.slice(region.end);
     const headingRe = MANAGED_FENCE_HEADING_RES[region.pair];
     const headingMatch = headingRe ? headingRe.exec(prefix) : null;
     if (headingMatch && EMPTY_AFTER_FENCE_RE.test(after)) {
@@ -122,31 +132,39 @@ export function stripManagedFencesForExtraction(body: string): string {
     out += prefix;
     cursor = region.end;
     if (out.length === 0 || /(?:\r?\n){2}$/.test(out)) {
-      while (cursor < body.length && (body[cursor] === '\n' || body[cursor] === '\r')) cursor++;
+      while (cursor < effectiveBody.length && (effectiveBody[cursor] === '\n' || effectiveBody[cursor] === '\r')) cursor++;
     } else if (/^[ \t]*\r?\n$/.test(after)) {
-      cursor = body.length;
+      cursor = effectiveBody.length;
     }
   }
-  out += body.slice(cursor);
+  let tail = effectiveBody.slice(cursor);
+  if (truncatedAt !== -1) {
+    for (let i = 0; i < PROTECTED_PAIRS.length; i++) {
+      const headingRe = MANAGED_FENCE_HEADING_RES[i];
+      const headingMatch = headingRe ? headingRe.exec(tail) : null;
+      if (headingMatch) {
+        tail = tail.slice(0, headingMatch.index);
+        break;
+      }
+    }
+  }
+  out += tail;
   return out;
 }
 
 /**
  * Fail-closed privacy strip for LLM extraction input (parity with sanitizeRemoteBody):
- * strips every protected ## Facts and ## Takes region via protectedRegions (never skipping
- * balanced code fences and truncating at unpaired begin markers), then removes remaining
- * managed fences/headings.
+ * sanitizes NUL bytes first, strips every protected ## Facts and ## Takes region via
+ * protectedRegions (never skipping balanced code fences and truncating at unpaired begin
+ * markers) along with empty headings, then removes remaining managed fences/headings.
  */
 export function stripProtectedFencesForLlmExtraction(body: string): string {
-  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const region of regions) {
-    parts.push(body.slice(cursor, region.start));
-    cursor = region.end;
-  }
-  parts.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
-  return stripManagedFencesForExtraction(parts.join(''));
+  const clean = sanitizeText(body);
+  const { regions, truncatedAt } = protectedRegions(clean, PROTECTED_PAIRS);
+  const strippedProtected = regions.length > 0 || truncatedAt !== -1
+    ? removeRegionsWithEmptyHeadings(clean, regions, truncatedAt)
+    : clean;
+  return stripManagedFencesForExtraction(strippedProtected);
 }
 
 export function computeExtractableContentHash(compiledTruth: string): string {
@@ -155,11 +173,11 @@ export function computeExtractableContentHash(compiledTruth: string): string {
 }
 
 export function computeExtractableWatermarkSha256(compiledTruth: string): string {
-  return createHash('sha256').update(stripManagedFencesForExtraction(compiledTruth), 'utf8').digest('hex');
+  return createHash('sha256').update(stripProtectedFencesForLlmExtraction(compiledTruth), 'utf8').digest('hex');
 }
 
 export function computeExtractableWatermarkSha256Variants(compiledTruth: string): string[] {
-  const stripped = stripManagedFencesForExtraction(compiledTruth);
+  const stripped = stripProtectedFencesForLlmExtraction(compiledTruth);
   const exact = createHash('sha256').update(stripped, 'utf8').digest('hex');
   const trimmed = stripped.replace(/(?:\r?\n)+$/, '');
   const withNl = `${trimmed}\n`;

@@ -470,7 +470,9 @@ export function transitionAdvanceFactsFenceRewrite(
 
   let matchesPrior = false;
   if (isContentCoveredOutcome(existing.outcome)) {
-    matchesPrior = existing.covered_revision !== null && existing.covered_revision === input.previousRevision;
+    const genOk = existing.write_policy?.authority_body_generation == null
+      || (input.previousBodyGeneration != null && existing.write_policy.authority_body_generation === input.previousBodyGeneration);
+    matchesPrior = existing.covered_revision !== null && existing.covered_revision === input.previousRevision && genOk;
   } else {
     const scopeRev = policyScopeRevision(existing.write_policy);
     if (scopeRev !== null) {
@@ -850,8 +852,6 @@ export function transitionRecordOutcome(
           in_flight_owner: null,
           in_flight_lease_expires_at: null,
           in_flight_attempt_id: null,
-          dispatched_at: input.preserveDispatchedAt ? existing.dispatched_at : null,
-          provider_batch_ref: input.clearProviderBatchRef ? null : existing.provider_batch_ref,
           updated_at: clock.nowIso,
         },
         result: { applied: false, outcome: input.outcome, reason: 'revision_changed' },
