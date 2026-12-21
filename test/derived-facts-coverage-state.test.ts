@@ -534,7 +534,7 @@ for (const backend of testBackends()) {
       expect(calls[3]!.includes('watermark_updated_at')).toBe(false);
     });
 
-    test('resetHeldDerivedCoverageForRetrySql full 10-cell state matrix + foreign live-lease protection', async () => {
+    test('resetHeldDerivedCoverageForRetrySql full 12-cell state matrix + foreign live-lease protection', async () => {
       // 1. budget_exhausted_transient x all & transient_budget_only
       for (const mode of ['all', 'transient_budget_only'] as const) {
         const p = await seedPage(engine, { slug: `sm-bet-${mode}` });
@@ -571,6 +571,34 @@ for (const backend of testBackends()) {
         expect(rowAll!.outcome).toBe('pending');
         expect(rowAll!.failure_budget_spent).toBe(0);
         expect(rowAll!.last_error_code).toBeNull();
+      }
+
+      // 2b. budget_exhausted_post_dispatch x all & transient_budget_only (Cut C protection on automated retry)
+      for (const mode of ['all', 'transient_budget_only'] as const) {
+        const p = await seedPage(engine, { slug: `sm-bepd-${mode}` });
+        const c = await claimDerivedCoverageLeaseSql(engine, { pageId: p.id, readRevision: p.revision, owner: 'job:1' });
+        if (!c.claimed) throw new Error('expected claim');
+        await markDerivedDispatchedSql(engine, p.id, c.attemptId);
+        await attachDerivedProviderBatchRefSql(engine, p.id, c.attemptId, 'batch-post-dispatch');
+        await recordDerivedCoverageOutcomeSql(engine, {
+          pageId: p.id, readRevision: p.revision, attemptId: c.attemptId,
+          outcome: 'budget_exhausted', errorCode: 'aborted_post_dispatch', budgetDelta: 5, preserveDispatchedAt: true,
+        });
+        const count = await resetHeldDerivedCoverageForRetrySql(engine, { pageId: p.id, mode });
+        const row = await readDerivedCoverageRowSql(engine, p.id);
+        if (mode === 'all') {
+          expect(count).toBe(1);
+          expect(row!.outcome).toBe('pending');
+          expect(row!.failure_budget_spent).toBe(0);
+          expect(row!.dispatched_at).toBeNull();
+          expect(row!.provider_batch_ref).toBeNull();
+          expect(row!.in_flight_idempotency_key).toBeNull();
+        } else {
+          expect(count).toBe(0);
+          expect(row!.outcome).toBe('budget_exhausted');
+          expect(row!.dispatched_at).not.toBeNull();
+          expect(row!.provider_batch_ref).toBe('batch-post-dispatch');
+        }
       }
 
       // 3. ambiguous_held x all & transient_budget_only

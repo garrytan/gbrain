@@ -36,6 +36,7 @@ import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
 import { segmentPage } from './helpers/segmented-chunks-fixture.ts';
 import { initialEntryState } from '../src/core/page-body/entry-state.ts';
 import { segmentString, SEGMENTER_VERSION } from '../src/core/page-body/segmenter.ts';
+import { readConversationOccurrences, readOccurrenceExtractableText } from '../src/core/page-body/segment-conversation.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { runSegmentedBackstop } from '../src/core/facts/backstop-segments.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
@@ -944,6 +945,35 @@ for (const backend of testBackends()) {
       expect(String((cutCErr as Error).message)).toContain('facts_coverage_ambiguous_held');
       expect(calls).toBe(1);
 
+      // 2b. Local in-process queue: post-dispatch thrown AbortError with unaborted signal preserves dispatched_at.
+      const pInprocAbort = await insertPage(engine, { slug: 'inproc-abort-unaborted-signal' });
+      await markFactsPending(engine, {
+        pageId: pInprocAbort.id, revision: pInprocAbort.revision, compiledTruth: pInprocAbort.body, policyHash,
+      });
+      const unabortedSignal = new AbortController().signal;
+      let inprocAbortErr: unknown = null;
+      try {
+        await runInProcessQueuedExtractionWithCoverage(engine, {
+          sourceId: pInprocAbort.sourceId, slug: pInprocAbort.slug, policyHash,
+          queuedExtractableHash: null, queuedBodySha256: null,
+          unmanaged: { pageId: pInprocAbort.id, revision: pInprocAbort.revision, segmented: false },
+          signal: unabortedSignal,
+          matchesSnapshot: () => true,
+          execute: async ({ onBeforeLlmDispatch }) => {
+            await onBeforeLlmDispatch?.();
+            throw new DOMException('provider request timeout', 'AbortError');
+          },
+        });
+      } catch (err) {
+        inprocAbortErr = err;
+      }
+      expect(inprocAbortErr).not.toBeNull();
+      const afterInprocAbort = await readDerivedCoverageRowSql(engine, pInprocAbort.id);
+      expect(afterInprocAbort!.outcome).toBe('failed');
+      expect(afterInprocAbort!.last_error_code).toBe('aborted_post_dispatch');
+      expect(afterInprocAbort!.dispatched_at).not.toBeNull();
+      await engine.executeRaw(`UPDATE page_extraction_state SET outcome = 'covered_empty', covered_revision = $2, first_pending_at = NULL, next_retry_at = NULL WHERE page_id = $1`, [pInprocAbort.id, pInprocAbort.revision]);
+
       // 3. Security regression: confined add_timeline_entry on a segmented page NEVER carries an unconfined pending authority_request_id.
       await ensureSource(engine, 'default');
       const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation FROM sources WHERE id = 'default'`);
@@ -1022,6 +1052,11 @@ for (const backend of testBackends()) {
           { id: 102, byteStart: Buffer.byteLength(segWin1Text, 'utf8'), genFrom: 2, chunks: [{ text: segWin2Text }] },
         ],
       });
+      const segWin1Out = segmentString(segWin1Text, initialEntryState({ region: 'truth' }), { byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof' })[0]!;
+      const segWin2Out = segmentString(segWin2Text, segWin1Out.exitState, { byteStart: segWin1Out.bytes.length, lineStart: segWin1Out.lineCount, fenceTrust: 'trusted', end: 'eof' })[0]!;
+      await engine.executeRaw(`UPDATE pages SET segmenter_version = $2, body_flags = '{"fence_trust":"trusted"}'::jsonb WHERE id = $1`, [segId, SEGMENTER_VERSION]);
+      await engine.executeRaw('UPDATE page_body_manifest SET entry_state = $2::text::jsonb, protected_regions = $3::text::jsonb WHERE page_id = $1 AND occurrence_id = 101', [segId, JSON.stringify(segWin1Out.entryState), JSON.stringify(segWin1Out.protectedRegions)]);
+      await engine.executeRaw('UPDATE page_body_manifest SET entry_state = $2::text::jsonb, protected_regions = $3::text::jsonb WHERE page_id = $1 AND occurrence_id = 102', [segId, JSON.stringify(segWin2Out.entryState), JSON.stringify(segWin2Out.protectedRegions)]);
       const [segInit] = await engine.executeRaw<{ knowledge_revision: string }>(
         `SELECT knowledge_revision::text AS knowledge_revision FROM pages WHERE id = $1`,
         [segId],
@@ -1311,31 +1346,133 @@ for (const backend of testBackends()) {
       expect(seenSegWindows.join('\n')).toContain('Public segmented closing line');
       expect(seenSegWindows.join('\n')).not.toContain('SECRET_SEG_WINDOW_PRIVATE_');
 
-      // 4. Synthetic segmented fixture with cross-occurrence orphan end marker strips fail-closed before windowing.
-      const orphanOcc1 = 'Public occ1 prose.\n' + TAKES_FENCE_BEGIN + '\nSECRET_CROSS_OCC_TAKE_1\n';
-      const orphanOcc2 = 'SECRET_CROSS_OCC_TAKE_2\n' + TAKES_FENCE_END + '\nPublic occ2 prose.\n';
-      const { pageId: orphanSegId } = await segmentPage(engine, 'privacy-orphan-end-seg', {
-        generation: 1,
-        occurrences: [
-          { id: 951, byteStart: 0, genFrom: 1, chunks: [{ text: orphanOcc1 }] },
-          { id: 952, byteStart: Buffer.byteLength(orphanOcc1, 'utf8'), genFrom: 1, chunks: [{ text: orphanOcc2 }] },
-        ],
+      // 4. Trusted segmented page with code-fenced end marker inside reader-visible ## Facts + code-wrapped ## Facts never leaks (both fresh and stale-recompute paths).
+      const codeEndInFactsDoc = [
+        'Public trusted intro.',
+        '',
+        '## Facts',
+        '',
+        FACTS_FENCE_BEGIN,
+        '| 1 | a | fact | 0.9 | private | high | 2026-01-01 | | note | |',
+        tripleTick,
+        FACTS_FENCE_END,
+        tripleTick,
+        '| 2 | PRIVATE_SECRET_AFTER_CODE_END | fact | 0.9 | private | high | 2026-01-01 | | note | |',
+        FACTS_FENCE_END,
+        '',
+        tripleTick + 'markdown',
+        FACTS_FENCE_BEGIN,
+        '| 3 | PRIVATE_SECRET_IN_CODE_BLOCK | fact | 0.9 | private | high | 2026-01-01 | | note | |',
+        FACTS_FENCE_END,
+        tripleTick,
+        '',
+        'Public trusted outro.',
+      ].join('\n');
+      const codeEndSegs = segmentString(codeEndInFactsDoc, initialEntryState({ region: 'truth' }), {
+        byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof',
       });
-      const seenOrphanWindows: string[] = [];
+      const pCodeEndSeg = await insertPage(engine, { slug: 'privacy-seg-code-end', body: 'placeholder' });
+      const codeEndTotalBytes = codeEndSegs.reduce((n, s) => n + s.bytes.length, 0);
+      await engine.executeRaw(
+        `UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, body_bytes = $2, body_generation = 1, segmenter_version = $3, body_flags = '{"fence_trust":"trusted"}'::jsonb WHERE id = $1`,
+        [pCodeEndSeg.id, codeEndTotalBytes, SEGMENTER_VERSION],
+      );
+      for (const [idx, s] of codeEndSegs.entries()) {
+        await engine.executeRaw(
+          "INSERT INTO page_segment_texts (source_id, sha256, byte_len, line_count, body) VALUES ('default', $1, $2, $3, $4) ON CONFLICT DO NOTHING",
+          [s.sha256, s.bytes.length, s.lineCount, Buffer.from(s.bytes)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, gen_to, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind, entry_state, protected_regions, static_proj_bytes, static_proj_lines, hash_state) VALUES ($1, $2, 1, NULL, $3, 'truth', 'default', $4, $5, $6, $7, $8, $9, $10::text::jsonb, $11::text::jsonb, $12, $13, '\\x00'::bytea)",
+          [
+            pCodeEndSeg.id, 920 + idx, idx, s.sha256, s.byteStart, s.bytes.length, s.lineStart, s.lineCount,
+            s.cutKind, JSON.stringify(s.entryState), JSON.stringify(s.protectedRegions), s.bytes.length, s.lineCount,
+          ],
+        );
+      }
+      for (const staleFlag of [false, true]) {
+        if (staleFlag) {
+          await engine.executeRaw('UPDATE pages SET segmenter_version = 0 WHERE id = $1', [pCodeEndSeg.id]);
+        }
+        const { body: opened, occurrences } = await readConversationOccurrences(engine, pCodeEndSeg.id);
+        const extractedParts: string[] = [];
+        for (const occ of occurrences) {
+          extractedParts.push(await readOccurrenceExtractableText(engine, opened, occ));
+        }
+        const joined = extractedParts.join('\n');
+        expect(joined).toContain('Public trusted intro.');
+        expect(joined).toContain('Public trusted outro.');
+        expect(joined).not.toContain('PRIVATE_SECRET_AFTER_CODE_END');
+        expect(joined).not.toContain('PRIVATE_SECRET_IN_CODE_BLOCK');
+      }
+
+      // 5. Real multi-segment cross-occurrence ## Takes fence strips fail-closed across >=3 segments; stale page with incompatible entry_state={v:0} throws page_projection_stale instead of leaking middle segment.
+      const padCell = 'x'.repeat(240);
+      const bigTakeFiller = Array.from({ length: 7800 }, (_, i) => '| ' + i + ' | PRIVATE_SECRET_MIDDLE_SEGMENT_' + i + ' | take | 0.9 | private | high | 2026-01-01 | | ' + padCell + ' | |').join('\n');
+      const crossDoc = [
+        'Public occ1 prose.',
+        '',
+        '## Takes',
+        TAKES_FENCE_BEGIN,
+        'SECRET_CROSS_OCC_TAKE_1',
+        bigTakeFiller,
+        'SECRET_CROSS_OCC_TAKE_2',
+        TAKES_FENCE_END,
+        '',
+        'Public occ3 prose.',
+      ].join('\n');
+      const crossSegs = segmentString(crossDoc, initialEntryState({ region: 'truth' }), {
+        byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof',
+      });
+      expect(crossSegs.length).toBeGreaterThanOrEqual(3);
+      const pCrossSeg = await insertPage(engine, { slug: 'privacy-cross-occ-seg', body: 'placeholder' });
+      const crossTotalBytes = crossSegs.reduce((n, s) => n + s.bytes.length, 0);
+      await engine.executeRaw(
+        `UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, body_bytes = $2, body_generation = 1, segmenter_version = $3, body_flags = '{"fence_trust":"trusted"}'::jsonb WHERE id = $1`,
+        [pCrossSeg.id, crossTotalBytes, SEGMENTER_VERSION],
+      );
+      for (const [idx, s] of crossSegs.entries()) {
+        await engine.executeRaw(
+          "INSERT INTO page_segment_texts (source_id, sha256, byte_len, line_count, body) VALUES ('default', $1, $2, $3, $4) ON CONFLICT DO NOTHING",
+          [s.sha256, s.bytes.length, s.lineCount, Buffer.from(s.bytes)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, gen_to, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind, entry_state, protected_regions, static_proj_bytes, static_proj_lines, hash_state) VALUES ($1, $2, 1, NULL, $3, 'truth', 'default', $4, $5, $6, $7, $8, $9, $10::text::jsonb, $11::text::jsonb, $12, $13, '\\x00'::bytea)",
+          [
+            pCrossSeg.id, 950 + idx, idx, s.sha256, s.byteStart, s.bytes.length, s.lineStart, s.lineCount,
+            s.cutKind, JSON.stringify(s.entryState), JSON.stringify(s.protectedRegions), s.bytes.length, s.lineCount,
+          ],
+        );
+      }
+      const seenCrossWindows: string[] = [];
       await runSegmentedBackstop({
         engine,
-        page: { id: orphanSegId, body_storage: 'segmented' },
+        page: { id: pCrossSeg.id, body_storage: 'segmented' },
         model: 'gpt-4o-mini',
         observation: null,
         extract: async (windowText) => {
-          seenOrphanWindows.push(windowText);
+          seenCrossWindows.push(windowText);
           return { inserted: 0 };
         },
       });
-      expect(seenOrphanWindows.join('\n')).toContain('Public occ1 prose.');
-      expect(seenOrphanWindows.join('\n')).toContain('Public occ2 prose.');
-      expect(seenOrphanWindows.join('\n')).not.toContain('SECRET_CROSS_OCC_TAKE_1');
-      expect(seenOrphanWindows.join('\n')).not.toContain('SECRET_CROSS_OCC_TAKE_2');
+      expect(seenCrossWindows.join('\n')).toContain('Public occ1 prose.');
+      expect(seenCrossWindows.join('\n')).toContain('Public occ3 prose.');
+      expect(seenCrossWindows.join('\n')).not.toContain('SECRET_CROSS_OCC_TAKE_1');
+      expect(seenCrossWindows.join('\n')).not.toContain('PRIVATE_SECRET_MIDDLE_SEGMENT_');
+      expect(seenCrossWindows.join('\n')).not.toContain('SECRET_CROSS_OCC_TAKE_2');
+
+      // Downgrade to stale segmenter_version=0 with incompatible entry_state={v:0}: MUST throw page_projection_stale, NEVER leaking middle segment.
+      await engine.executeRaw('UPDATE pages SET segmenter_version = 0 WHERE id = $1', [pCrossSeg.id]);
+      await engine.executeRaw(`UPDATE page_body_manifest SET entry_state = '{"v":0}'::jsonb WHERE page_id = $1`, [pCrossSeg.id]);
+      const { body: staleOpened, occurrences: staleOccs } = await readConversationOccurrences(engine, pCrossSeg.id);
+      let staleErr: unknown = null;
+      try {
+        await readOccurrenceExtractableText(engine, staleOpened, staleOccs[1]!);
+      } catch (err) {
+        staleErr = err;
+      }
+      expect(staleErr).not.toBeNull();
+      expect(String((staleErr as { code?: string; message?: string }).code ?? (staleErr as Error).message)).toContain('page_projection_stale');
     });
   });
 }

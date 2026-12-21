@@ -20,9 +20,8 @@ import { readEntryState } from './entry-state.ts';
 import { openSegmentedBody, readBodyRange, type BodyRow, type SegmentedBody } from './read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './segment-blocks.ts';
 import { projectionStaleError } from './segment-projection.ts';
-import { segmentProjectionParts, segmentString, type StoredRegion } from './segmenter.ts';
+import { regionTrust, segmentProjectionParts, segmentString, type StoredRegion } from './segmenter.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
 import type { BodyRegion } from './types.ts';
 
@@ -152,24 +151,6 @@ function parseManifestJson(raw: unknown): unknown {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-function stripOrphanProtectedEndPrefix(text: string): string {
-  let out = text;
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const pair of PROTECTED_PAIRS) {
-      const endAt = out.indexOf(pair.end);
-      if (endAt === -1) continue;
-      const beginAt = out.indexOf(pair.begin);
-      if (beginAt === -1 || endAt < beginAt) {
-        out = out.slice(endAt + pair.end.length);
-        changed = true;
-      }
-    }
-  }
-  return out;
-}
-
 /**
  * One occurrence's LLM-extractable text with all protected ## Facts / ## Takes / truncated
  * regions stripped fail-closed BEFORE windowing using stored segmenter entry_state and
@@ -187,35 +168,25 @@ export async function readOccurrenceExtractableText(
   const cleanRaw = sanitizeText(raw);
   const entry = readEntryState(occurrence.entryState);
   const storedRegions = occurrence.protectedRegions ?? [];
-  let stripped: string;
-  if (entry && entry.region === row.region) {
-    const needsVoidScan =
-      body.stale
-      || cleanRaw !== raw
-      || entry.untrusted.open !== null
-      || entry.untrusted.truncatedAt !== null
-      || entry.untrusted.long !== null
-      || cleanRaw.includes('gbrain:facts:')
-      || cleanRaw.includes('gbrain:takes:');
-    const parts = needsVoidScan
-      ? segmentString(cleanRaw, entry, {
-          byteStart: row.byteStart,
-          lineStart: row.lineStart,
-          fenceTrust: 'void',
-          end: 'eof',
-        }).flatMap(out => segmentProjectionParts(utf8Strict.decode(out.bytes), out.protectedRegions, out.byteStart))
-      : segmentProjectionParts(cleanRaw, storedRegions, row.byteStart);
-    stripped = parts.filter(p => p.kind === 'text' || p.kind === 'pem').map(p => p.text).join('');
-  } else if (!body.stale) {
-    throw projectionStaleError(row.byteStart, 'its entry state is missing or of another version');
-  } else {
-    const projected = storedRegions.length > 0 && cleanRaw === raw
-      ? segmentProjectionParts(cleanRaw, storedRegions, row.byteStart)
-          .filter(p => p.kind === 'text' || p.kind === 'pem')
-          .map(p => p.text)
-          .join('')
-      : cleanRaw;
-    stripped = stripOrphanProtectedEndPrefix(projected);
+  if (!entry || entry.region !== row.region) {
+    const singleWholeRegion =
+      row.byteStart === 0
+      && body.rows.filter(r => r.region === row.region).length === 1;
+    if (!singleWholeRegion) {
+      throw projectionStaleError(row.byteStart, 'its entry state is missing or of another version');
+    }
+    return stripProtectedFencesForLlmExtraction(cleanRaw);
   }
+  const fenceTrust = regionTrust(body.flags, row.region);
+  const recompute = body.stale || cleanRaw !== raw;
+  const parts = recompute
+    ? segmentString(cleanRaw, entry, {
+        byteStart: row.byteStart,
+        lineStart: row.lineStart,
+        fenceTrust,
+        end: 'eof',
+      }).flatMap(out => segmentProjectionParts(utf8Strict.decode(out.bytes), out.protectedRegions, out.byteStart))
+    : segmentProjectionParts(cleanRaw, storedRegions, row.byteStart);
+  const stripped = parts.filter(p => p.kind === 'text' || p.kind === 'pem').map(p => p.text).join('');
   return stripProtectedFencesForLlmExtraction(stripped);
 }

@@ -733,7 +733,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
       }
       return;
     }
-    const aborted = params.signal?.aborted === true;
+    const aborted = params.signal?.aborted === true || (err instanceof Error && err.name === 'AbortError');
     await recordFactsCoverageOutcome(engine, {
       pageId: params.unmanaged.pageId,
       attemptId,
