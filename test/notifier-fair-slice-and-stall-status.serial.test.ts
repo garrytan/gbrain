@@ -27,7 +27,7 @@ import {
   startDelegatedSync,
 } from '../src/core/serve-sync-runner.ts';
 import { startCommitNotifier, type JobStatus } from '../src/core/commit-notifier.ts';
-import { startResidentNotifier } from '../src/core/notifier/resident.ts';
+import { delegatedStatusToJobStatus, residentNotifierOptions, startResidentNotifier } from '../src/core/notifier/resident.ts';
 import { readNotifierBlock } from '../src/core/notifier/status.ts';
 import { claimLease, readDueMarkers, upsertMarker, writeCoverage, writeState } from '../src/core/notifier/store.ts';
 import { commitNotifierEntry } from '../src/commands/doctor/checks/commit-notifier.ts';
@@ -896,6 +896,111 @@ describe('review regression guards: drainHeld deferral, drain_lease_held settle,
       expect(finishedStatus.drain?.outcome).toBe('synced');
       const markersAfter = await readDueMarkers(engine, [f.id]);
       expect(markersAfter.some(m => m.intent === 'full')).toBe(false);
+
+      // Non-abort error thrown during a yield MUST fail the job (state='error'), never silently convert to resumable.
+      __resetDelegatedSyncForTests();
+      commitNote(f.root, 'notes/yield-err-doc.md', 'Yield Err', 'Trigger non-abort error during yield.');
+      let errHit!: () => void;
+      const errHitP = new Promise<void>(r => { errHit = r; });
+      let errRelease!: () => void;
+      const errReleaseP = new Promise<void>(r => { errRelease = r; });
+      installFaultHook(async (point, ctx) => {
+        if (point === 'sync:round_start' && ctx?.sourceId === f.id) {
+          errHit();
+          await errReleaseP;
+          throw new Error('simulated non-abort db failure');
+        }
+      });
+      try {
+        const errStart = await startDelegatedSync(engine, { sourceId: f.id, noPull: true, timeoutSeconds: 60, origin: 'background' }, `err-yield-${randomUUID()}`, { registration: localReg });
+        expect(errStart.ok).toBe(true);
+        await errHitP;
+        abortDelegatedSync(errStart.jobId!, 'yield');
+        setTimeout(() => errRelease(), 50);
+        const errStatus = await waitForJob(errStart.jobId!, 20_000);
+        expect(errStatus.state).toBe('error');
+        expect(errStatus.jobError).toContain('simulated non-abort db failure');
+      } finally {
+        errRelease?.();
+        installFaultHook(undefined);
+      }
+
+      // runnerStart.drainHeld treats aged classic lock (kind='unknown') as held (true), never 'stalled'.
+      const prodOpts = residentNotifierOptions(engine, { resident: 'serve', log: () => {} });
+      await withRefreshingLock(engine, `gbrain-sync:${f.id}`, async () => {
+        const oldStarted = new Date(Date.now() - HOLDER_STALL_MS - 120_000).toISOString();
+        await engine.executeRaw(`UPDATE gbrain_cycle_locks SET acquired_at = $2::timestamptz WHERE id = $1`, [`gbrain-sync:${f.id}`, oldStarted]);
+        expect(await prodOpts.drainHeld!(f.id)).toBe(true);
+      }, { ttlMinutes: 2 });
     }
   }), 180_000);
+
+  test('delegatedStatusToJobStatus uses filesImported/pagesAffectedTotal (not planned diff counts) for non-drain committed, and refreshSources/lease regain rescan markers before reconciling', async () => {
+    const zeroProgress = delegatedStatusToJobStatus({
+      ok: true, protocol: 2, state: 'done',
+      result: {
+        status: 'partial', reason: 'checkpoint_unavailable',
+        added: 2, modified: 5, deleted: 0, unchanged: 0, errors: 0,
+        filesImported: 0, pagesAffected: [], pagesAffectedTotal: 0, durationMs: 100,
+      } as never,
+    });
+    expect(zeroProgress).toEqual({ state: 'done', outcome: 'resumable', committed: false, reason: 'checkpoint_unavailable' });
+
+    const realProgress = delegatedStatusToJobStatus({
+      ok: true, protocol: 2, state: 'done',
+      result: {
+        status: 'partial', reason: 'timeout',
+        added: 0, modified: 0, deleted: 0, unchanged: 0, errors: 0,
+        filesImported: 1, pagesAffected: ['notes/a'], pagesAffectedTotal: 1, durationMs: 100,
+      } as never,
+    });
+    expect(realProgress).toEqual({ state: 'done', outcome: 'resumable', committed: true, reason: 'timeout' });
+
+    let clock = 100_000;
+    let includeBeta = false;
+    const store = memoryNotifierStore();
+    await store.writeState('beta-example', {
+      state: 'retry', reason: 'sync_failed', firstDue: 'keep', attempts: 2, nextRetryInMs: 60_000,
+      error: { code: 'sync_failed', message: 'prior failure', tracePath: null },
+    });
+    store.upsert('beta-example', 'full', null);
+
+    const notifier = startCommitNotifier({
+      resident: 'autopilot',
+      hostId: 'host-fresh-marker',
+      store,
+      now: () => clock,
+      pollMs: 60_000,
+      quietMs: 0,
+      maxConcurrent: 1,
+      sliceSeconds: 120,
+      readFlag: async () => true,
+      listSources: async () => [
+        { sourceId: 'acme-example', root: '/tmp/acme-fm', gitDir: null, kind: 'managed', lastCommit: A },
+        ...(includeBeta ? [{ sourceId: 'beta-example', root: '/tmp/beta-fm', gitDir: null, kind: 'managed' as const, lastCommit: A }] : []),
+      ],
+      revParse: async () => A,
+      lastCommit: async () => A,
+      startSync: async () => ({ jobId: 'never' }),
+      jobStatus: () => null,
+      setTimeout: () => ({}),
+      clearTimeout: () => {},
+      setInterval: () => ({}),
+      clearInterval: () => {},
+      log: () => {},
+    });
+
+    try {
+      await notifier.tick();
+      clock += 25_000;
+      notifier.nudge();
+      await notifier.tick();
+      includeBeta = true;
+      clock += 6_000;
+      await notifier.tick();
+      expect(store.states.get('beta-example')).toMatchObject({ state: 'retry', attempts: 2, last_error_code: 'sync_failed' });
+    } finally {
+      await notifier.stop();
+    }
+  });
 });

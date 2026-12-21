@@ -669,6 +669,8 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     await reportSkippedSources(skipped, owner, opts.store, skippedBlockedKeys, { hostId: opts.hostId, resident: opts.resident, pid }, logOnce, guard);
     const fresh = mergeListed(sources, rows);
     if (fresh.length) {
+      markersFresh = false;
+      markersAt = -Infinity;
       const states = await guard('reading the notifier states', () => opts.store.readStates(fresh.map(r => r.sourceId)), [] as NotifierSourceRow[]);
       restoreStates(sources, states, now());
       for (const rt of fresh) rt.watched = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled;
@@ -791,7 +793,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       }
     }
     if (stopped) return;
-    if (t - leaseAt >= heartbeatMs) { leaseAt = t; const was = owner; await ownership(); if (owner && !was && sources.size) restoreStates(sources, await guard('reading the notifier states', () => opts.store.readStates([...sources.keys()]), []), now()); }
+    if (t - leaseAt >= heartbeatMs) { leaseAt = t; const was = owner; await ownership(); if (owner && !was) { markersFresh = false; markersAt = -Infinity; if (sources.size) restoreStates(sources, await guard('reading the notifier states', () => opts.store.readStates([...sources.keys()]), []), now()); } }
     const refreshed = t - listedAt >= LIST_EVERY_MS;
     if (refreshed) { listedAt = t; await refreshSources(); }
     if (stopped) return;
