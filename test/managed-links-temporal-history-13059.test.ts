@@ -146,10 +146,10 @@ async function runUnmanaged(
       dryRun: false,
       logger: { info() {}, warn() {}, error() {} },
     };
-    await importFromContent(engine, ALICE, PERSON_MD('Alice Example'), { sourceId: 'default' });
-    await importFromContent(engine, BOB, PERSON_MD('Bob Example'), { sourceId: 'default' });
-    await importFromContent(engine, ACME, COMPANY_MD('Acme Example'), { sourceId: 'default' });
-    await importFromContent(engine, BETA, COMPANY_MD('Beta Example'), { sourceId: 'default' });
+    await importFromContent(engine, ALICE, PERSON_MD('Alice Example'), { sourceId: 'default', noEmbed: true });
+    await importFromContent(engine, BOB, PERSON_MD('Bob Example'), { sourceId: 'default', noEmbed: true });
+    await importFromContent(engine, ACME, COMPANY_MD('Acme Example'), { sourceId: 'default', noEmbed: true });
+    await importFromContent(engine, BETA, COMPANY_MD('Beta Example'), { sourceId: 'default', noEmbed: true });
     await fn(ctx, engine);
   } finally {
     await disposePersistenceConsumer(engine).catch(() => undefined);
@@ -464,6 +464,55 @@ for (const backend of testBackends()) {
         [BETA, 'advises', 'manual', '2025-01-01', ''],
       ]);
       expect((await readRelState(engine, ALICE, ACME, 'works_at')).stints).toEqual([{ from: '2018-01-01', until: '2019-01-01' }]);
+
+      // Replaying a same-day valid_until close is idempotent and never corrupts an earlier closed stint.
+      await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2022-01-01', context: 'stint 1' });
+      await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_from: '2025-03-01', context: 'stint 2' });
+      await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_until: '2025-03-01', context: 'canceled same day' });
+      await op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'works_at', valid_until: '2025-03-01', context: 'canceled same day' });
+      const bobAcmeRows = readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
+        .filter(r => r.to === ACME && r.type === 'works_at');
+      expect(bobAcmeRows).toEqual([
+        { to: ACME, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 'stint 1' },
+        { to: ACME, type: 'works_at', source: 'manual', validFrom: '2025-03-01', validUntil: '2025-03-01', context: 'canceled same day' },
+      ]);
+
+      // Dropped-fence reconstruction of a same-day rejoin ([, D) + [D, )) preserves both rows so closing
+      // the rejoin later with valid_until: D2 keeps the pre-D stint intact.
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2023-01-01', context: 'prior stint' });
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2023-01-01', context: 'same-day rejoin' });
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Rewritten without links section.'));
+      await op(ctx, 'add_link', { from: BOB, to: ALICE, link_type: 'advises', context: 'rebuild bob fence' });
+      expect(readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
+        .filter(r => r.to === BETA && r.type === 'works_at')
+        .map(r => [r.validFrom, r.validUntil])).toEqual([
+        [undefined, '2023-01-01'],
+        ['2023-01-01', undefined],
+      ]);
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2025-01-01' });
+      expect(readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
+        .filter(r => r.to === BETA && r.type === 'works_at')
+        .map(r => [r.validFrom, r.validUntil])).toEqual([
+        [undefined, '2023-01-01'],
+        ['2023-01-01', '2025-01-01'],
+      ]);
+      const bobBeta = await readRelState(engine, BOB, BETA, 'works_at');
+      expect(bobBeta.transitions).toEqual(['end 2023-01-01', 'start 2023-01-01', 'end 2025-01-01']);
+      // Postgres datemultirange coalesces touching [,2023-01-01) and [2023-01-01,2025-01-01) to [,2025-01-01), preserving the pre-2023 stint.
+      expect(bobBeta.stints).toEqual([{ from: null, until: '2025-01-01' }]);
+
+      // Direct worker preparation with inverted dates throws LinksFenceInvalidRowError mapped to invalid_params
+      // without blaming the stored fence.
+      await disposePersistenceConsumer(engine);
+      const badRow = await admitPageMutation(ctx, {
+        operation: 'add_link',
+        params: { request_id: randomUUID(), slug: BOB, to: ACME, link_type: 'works_at', link_source: 'manual', valid_from: '2025-01-01', valid_until: '2024-01-01' },
+      });
+      const badErr = await prepareManualLinkMutation(engine, badRow.row, { engine: engine.kind, embedding_disabled: true } as never)
+        .then(() => null, e => e as { code?: string; message?: string });
+      expect(badErr?.code).toBe('invalid_params');
+      expect(badErr?.message).toContain('Invalid links row');
+      expect(badErr?.message).not.toContain('does not parse cleanly');
     }, { open }), 180_000);
 
     test('pack-declared temporal semantics are primed inside coordinator/worker preparation (prepareManualLinkMutation and put_page)', async () => {

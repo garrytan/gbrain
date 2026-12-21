@@ -158,4 +158,58 @@ describe('links fence', () => {
       { to: acme.to, type: 'invested_in', source: 'manual', validFrom: '2023-06-01', context: 'Series A' },
     ]);
   });
+
+  test('upsert handles single-overlap merge, touching periods, undated multi-period updates, sibling collision, and same-day close replays idempotently', () => {
+    // Single-overlap merge keeps earliest start and updates end/context; touching half-open [a,b)/[b,c) stay distinct.
+    const a1 = upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-06-30', context: 'v1' });
+    const merged = upsertLinksFenceRow(a1.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2021-01-01', validUntil: '2023-01-01', context: 'v2' });
+    expect(parseLinksFence(merged.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2023-01-01', context: 'v2' },
+    ]);
+    const touching = upsertLinksFenceRow(merged.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2023-01-01', validUntil: '2024-01-01', context: 'v3' });
+    expect(parseLinksFence(touching.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2023-01-01', context: 'v2' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2023-01-01', validUntil: '2024-01-01', context: 'v3' },
+    ]);
+
+    // Undated call on multi-period siblings updates only the latest sibling's context and keeps all dates.
+    const undated = upsertLinksFenceRow(touching.body, { to: acme.to, type: 'works_at', source: 'manual', context: 'v3-updated' });
+    expect(parseLinksFence(undated.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2023-01-01', context: 'v2' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2023-01-01', validUntil: '2024-01-01', context: 'v3-updated' },
+    ]);
+
+    // Backdating stint 2's start across stint 1 triggers assertNoSiblingCollision (LinksFencePeriodConflictError).
+    const gapped = upsertLinksFenceRow(
+      upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 's1' }).body,
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2024-01-01', validUntil: '2025-01-01', context: 's2' },
+    ).body;
+    expect(() => upsertLinksFenceRow(gapped, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2021-06-01', validUntil: '2025-01-01', context: '' }))
+      .toThrow(LinksFencePeriodConflictError);
+
+    // Same-day close replay (valid_until === valid_from) is idempotent and never corrupts an earlier stint or spawns a phantom row.
+    const openRejoin = upsertLinksFenceRow(
+      upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 'stint 1' }).body,
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2025-03-01', context: 'stint 2' },
+    ).body;
+    const closedSameDay = upsertLinksFenceRow(openRejoin, { to: acme.to, type: 'works_at', source: 'manual', validUntil: '2025-03-01', context: 'canceled same day' });
+    const replayedSameDay = upsertLinksFenceRow(closedSameDay.body, { to: acme.to, type: 'works_at', source: 'manual', validUntil: '2025-03-01', context: 'canceled same day' });
+    expect(replayedSameDay.changed).toBe(false);
+    expect(parseLinksFence(replayedSameDay.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 'stint 1' },
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2025-03-01', validUntil: '2025-03-01', context: 'canceled same day' },
+    ]);
+
+    // Zero-length two-date [D, D) inside [a, c) truncates to [a, D) and replays idempotently without appending [D, D).
+    const base = upsertLinksFenceRow('Alice.', { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2022-01-01', context: 's1' }).body;
+    const trunc = upsertLinksFenceRow(base, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2021-01-01', validUntil: '2021-01-01', context: 'cut' });
+    expect(parseLinksFence(trunc.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2021-01-01', context: 'cut' },
+    ]);
+    const truncReplay = upsertLinksFenceRow(trunc.body, { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2021-01-01', validUntil: '2021-01-01', context: 'cut' });
+    expect(truncReplay.changed).toBe(false);
+    expect(parseLinksFence(truncReplay.body).rows).toEqual([
+      { to: acme.to, type: 'works_at', source: 'manual', validFrom: '2020-01-01', validUntil: '2021-01-01', context: 'cut' },
+    ]);
+  });
 });

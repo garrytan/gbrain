@@ -85,7 +85,7 @@ the page states:
   (`<!--- gbrain:links:begin -->`); editing or deleting rows edits or removes the edge.
   State relations keep one row per disjoint stint, preserve the earliest `valid_from`
   when a later start falls inside an existing stint, and refuse an ambiguous date range
-  that overlaps several stored periods (`period_overlap_conflict`); event relations keep
+  that overlaps several stored periods (`invalid_params`); event relations keep
   one row per distinct date so follow-on events never overwrite the earliest date.
   Each (target, type, source) keeps its own dated rows: if a rewrite drops the section,
   the next `add_link` rebuilds every kept row with its dated periods, and `remove_link`

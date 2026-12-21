@@ -66,7 +66,7 @@ function reconstructAttributedRows(edge: FencedEdge, own: Statement[]): LinksFen
   const base = { to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' };
   const starts = [...new Set(own.filter(s => s.kind === 'start').map(s => s.on))].sort();
   const ends = [...new Set(own.filter(s => s.kind === 'end').map(s => s.on))].sort();
-  if (starts.length <= 1 && ends.length <= 1 && (!starts[0] || !ends[0] || starts[0] <= ends[0])) {
+  if (starts.length <= 1 && ends.length <= 1 && (!starts[0] || !ends[0] || starts[0] < ends[0])) {
     return [{ ...base, ...(starts[0] ? { validFrom: starts[0] } : {}), ...(ends[0] ? { validUntil: ends[0] } : {}) }];
   }
   if (relationSemantics(edge.type) === 'event' && ends.length === 0) {
@@ -189,7 +189,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     if (error instanceof LinksFencePeriodConflictError) {
       const fix = `Update the page's ## Links rows for ${to} with edit_page, or call remove_link before submitting add_link again.`;
       throw opError('invalid_params', `${error.message} Nothing was changed. ${fix}`,
-        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. ${fix}`, { detail: 'period_overlap_conflict' });
+        `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing. ${fix}`);
     }
     if (error instanceof LinksFenceInvalidRowError) {
       throw opError('invalid_params', error.message,

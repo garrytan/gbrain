@@ -302,7 +302,13 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, opts: Upse
     const exact = dated.find(r => r.validFrom === row.validFrom && r.validUntil === row.validUntil);
     if (exact) return replaceFenceRow(body, rows, exact, { ...exact, context: row.context || exact.context });
     const overlapping = dated.filter(r => periodsOverlap(r, row));
-    if (overlapping.length === 0) return appendFenceRow(body, rows, row);
+    if (overlapping.length === 0) {
+      if (row.validFrom === row.validUntil) {
+        const touchingEnd = dated.find(r => r.validUntil === row.validUntil);
+        if (touchingEnd) return replaceFenceRow(body, rows, touchingEnd, { ...touchingEnd, context: row.context || touchingEnd.context });
+      }
+      return appendFenceRow(body, rows, row);
+    }
     if (overlapping.length > 1) throw new LinksFencePeriodConflictError(row, overlapping);
     const target = overlapping[0]!;
     const nextFrom = target.validFrom && target.validFrom < row.validFrom ? target.validFrom : row.validFrom;
@@ -324,7 +330,7 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, opts: Upse
   const inUntil = row.validUntil!;
   let target: LinksFenceRow | undefined;
   for (const r of dated) {
-    if (r.validFrom === undefined || (r.validUntil === undefined ? r.validFrom <= inUntil : r.validFrom < inUntil)) {
+    if (r.validFrom === undefined || ((r.validUntil === undefined || r.validFrom === r.validUntil) ? r.validFrom <= inUntil : r.validFrom < inUntil)) {
       target = r;
     }
   }
