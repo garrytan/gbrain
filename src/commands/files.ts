@@ -6,6 +6,16 @@ import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
 import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../core/sql-query.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import {
+  claimUnboundFileOwner,
+  FILES_OWNERSHIP_UPSERT_WHERE_SQL,
+  inspectFileUploadOwnership,
+  normalizeFileHash,
+  readActivePageId,
+  storagePathConcurrentClaimError,
+  storagePathExistsError,
+} from '../core/engine-sql/file-upload-guard.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -202,39 +212,88 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   const storagePath = pageSlug ? `${pageSlug}/${filename}` : `unsorted/${hash.slice(0, 8)}-${filename}`;
   const mimeType = getMimeType(filePath);
 
-  const sql = sqlQueryForEngine(engine);
+  const sourceId = 'default';
+  const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
+  const ownership = await inspectFileUploadOwnership(engine, {
+    storagePath,
+    sourceId,
+    pageSlug,
+    targetPageId,
+    filename,
+    remote: false,
+  });
+  if (ownership.kind === 'conflict') throw ownership.error;
 
-  // Check for existing file by hash — but only trust the row when the
-  // BACKEND really holds the object (#4302); vanished bytes must re-upload.
-  const existing = await sql`SELECT id FROM files WHERE content_hash = ${hash} AND storage_path = ${storagePath}`;
-  if (existing.length > 0 && (await storage.exists(storagePath).catch(() => false))) {
-    console.log(`File already uploaded (hash match): ${storagePath}`);
-    return;
+  // Check for existing file by hash — but only trust the row when it belongs
+  // to this target AND the BACKEND really holds the object (#4302); vanished
+  // bytes must re-upload.
+  if (ownership.kind === 'owned' && normalizeFileHash(ownership.row.content_hash) === hash) {
+    let inBackend = false;
+    try {
+      inBackend = await storage.exists(storagePath);
+    } catch { /* probe failure → treat as absent, re-upload below */ }
+    if (inBackend) {
+      if (targetPageId !== null && ownership.row.page_id === null) {
+        const claimed = await claimUnboundFileOwner(engine, {
+          storagePath,
+          sourceId,
+          targetPageId,
+          pageSlug,
+          filename,
+        });
+        if (!claimed) throw storagePathConcurrentClaimError(storagePath);
+      }
+      console.log(`File already uploaded (hash match): ${storagePath}`);
+      return;
+    }
   }
 
+  const exclusive = ownership.kind === 'free';
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
-  await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined);
+  try {
+    await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
+  } catch (uploadErr) {
+    if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
+    throw uploadErr;
+  }
 
   // files.metadata is JSONB — bind a real object via executeRawJsonb instead
   // of casting a string into ::jsonb (the #2339 double-encode class).
   // #4910: stamp the lane so readers (doctor image_assets, files verify)
   // know storage_path is a bucket key; the upsert merges metadata so a
   // legacy `{}` row heals on its next content change.
-  await executeRawJsonb(
-    engine,
-    `INSERT INTO files (page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
-     VALUES ($1, (SELECT id FROM pages WHERE source_id = 'default' AND slug = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7::jsonb)
-     ON CONFLICT (storage_path) DO UPDATE SET
-       content_hash = EXCLUDED.content_hash,
-       size_bytes = EXCLUDED.size_bytes,
-       mime_type = EXCLUDED.mime_type,
-       page_id = COALESCE(EXCLUDED.page_id, files.page_id),
-       page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-       ${FILES_METADATA_MERGE_SQL}`,
-    [pageSlug, filename, storagePath, mimeType, stat.size, hash],
-    [{ storage: storageConfig.backend }],
-  );
+  let written: Record<string, unknown>[];
+  try {
+    written = await executeRawJsonb(
+      engine,
+      `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
+       VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       ON CONFLICT (storage_path) DO UPDATE SET
+         content_hash = EXCLUDED.content_hash,
+         size_bytes = EXCLUDED.size_bytes,
+         mime_type = EXCLUDED.mime_type,
+         source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
+         page_id = COALESCE(EXCLUDED.page_id, files.page_id),
+         page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
+         ${FILES_METADATA_MERGE_SQL}
+       WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
+       RETURNING 1`,
+      [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId, targetPageId],
+      [{ storage: storageConfig.backend }],
+    );
+  } catch (dbErr) {
+    rethrowCapabilityRefusal(dbErr);
+    if (exclusive) {
+      try {
+        await storage.delete(storagePath);
+      } catch { /* best effort cleanup */ }
+    }
+    throw dbErr;
+  }
+  if (!written.length) {
+    throw storagePathConcurrentClaimError(storagePath);
+  }
 
   console.log(`Uploaded: ${storagePath} (${humanSize(stat.size)})`);
 }
@@ -325,30 +384,69 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       }));
       return;
     }
+    const storagePath = relative(target.writeRoot, dest);
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- identity comparison only (skip self-copy when source already IS the dest); no fs path is derived from this expression
-    if (resolve(dest) !== resolve(filePath)) {
+    const needsCopy = resolve(dest) !== resolve(filePath);
+    if (needsCopy) {
       // #5963: refuse on a managed root before mkdir, so a refused upload leaves no empty .raw/ directory.
       const refusal = (await import('../core/raw-file-upload.ts')).managedRawUploadRefusal(dest, filePath, pageSlug);
       if (refusal) throw refusal;
+    }
+    const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
+    const ownership = await inspectFileUploadOwnership(engine, {
+      storagePath,
+      sourceId,
+      pageSlug,
+      targetPageId,
+      filename,
+      remote: false,
+    });
+    if (ownership.kind === 'conflict') throw ownership.error;
+
+    const exclusive = ownership.kind === 'free';
+    let copiedExclusively = false;
+    if (needsCopy) {
       mkdirSync(destDir, { recursive: true });
-      atomicCopyFileSync(filePath, dest);
+      try {
+        atomicCopyFileSync(filePath, dest, { exclusive });
+        copiedExclusively = exclusive;
+      } catch (copyErr) {
+        if (isStorageAlreadyExistsError(copyErr)) throw storagePathExistsError(storagePath);
+        throw copyErr;
+      }
     }
     const hash = fileHash(filePath);
-    const storagePath = relative(target.writeRoot, dest);
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
-       VALUES ($1, $2, (SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL), $3, $4, $5, $6, $7, $8::jsonb)
-       ON CONFLICT (storage_path) DO UPDATE SET
-         content_hash = EXCLUDED.content_hash,
-         size_bytes = EXCLUDED.size_bytes,
-         mime_type = EXCLUDED.mime_type,
-         page_id = COALESCE(EXCLUDED.page_id, files.page_id),
-         page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-         ${FILES_METADATA_MERGE_SQL}`,
-      [sourceId, pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash],
-      [{ storage: 'git', ...(fileType ? { type: fileType } : {}) }],
-    );
+    let written: Record<string, unknown>[];
+    try {
+      written = await executeRawJsonb(
+        engine,
+        `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
+         VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         ON CONFLICT (storage_path) DO UPDATE SET
+           content_hash = EXCLUDED.content_hash,
+           size_bytes = EXCLUDED.size_bytes,
+           mime_type = EXCLUDED.mime_type,
+           source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
+           page_id = COALESCE(EXCLUDED.page_id, files.page_id),
+           page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
+           ${FILES_METADATA_MERGE_SQL}
+         WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
+         RETURNING 1`,
+        [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash, sourceId, targetPageId],
+        [{ storage: 'git', ...(fileType ? { type: fileType } : {}) }],
+      );
+    } catch (dbErr) {
+      rethrowCapabilityRefusal(dbErr);
+      if (copiedExclusively) {
+        try {
+          unlinkSync(dest);
+        } catch { /* best effort cleanup */ }
+      }
+      throw dbErr;
+    }
+    if (!written.length) {
+      throw storagePathConcurrentClaimError(storagePath);
+    }
     console.log(JSON.stringify({
       success: true,
       storage: 'git',
@@ -398,9 +496,63 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   const backend = (config.storage as StorageConfig).backend;
   const reference = `${backend}://${bucket}/${storagePath}`;
 
+  const sourceId = 'default';
+  const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
+  const ownership = await inspectFileUploadOwnership(engine, {
+    storagePath,
+    sourceId,
+    pageSlug,
+    targetPageId,
+    filename,
+    remote: false,
+  });
+  if (ownership.kind === 'conflict') throw ownership.error;
+
+  const exclusive = ownership.kind === 'free';
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
-  await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined);
+  try {
+    await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
+  } catch (uploadErr) {
+    if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
+    throw uploadErr;
+  }
+
+  // Record in DB before writing the .redirect.yaml pointer so a concurrent
+  // ownership conflict never leaves a pointer referencing another page's blob.
+  // files.metadata is JSONB — pass the object via executeRawJsonb with an
+  // explicit ::jsonb cast so post-v0.31 reads see an actual object (D1 wave).
+  let written: Record<string, unknown>[];
+  try {
+    written = await executeRawJsonb(
+      engine,
+      `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
+       VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       ON CONFLICT (storage_path) DO UPDATE SET
+         content_hash = EXCLUDED.content_hash,
+         size_bytes = EXCLUDED.size_bytes,
+         mime_type = EXCLUDED.mime_type,
+         source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
+         page_id = COALESCE(EXCLUDED.page_id, files.page_id),
+         page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
+         ${FILES_METADATA_MERGE_SQL}
+       WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
+       RETURNING 1`,
+      [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash, sourceId, targetPageId],
+      [{ storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method }],
+    );
+  } catch (dbErr) {
+    rethrowCapabilityRefusal(dbErr);
+    if (exclusive) {
+      try {
+        await storage.delete(storagePath);
+      } catch { /* best effort cleanup */ }
+    }
+    throw dbErr;
+  }
+  if (!written.length) {
+    throw storagePathConcurrentClaimError(storagePath);
+  }
 
   // Create .redirect.yaml pointer in the brain repo
   let pointerPath: string | null = null;
@@ -422,24 +574,6 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     atomicWriteFileSync(pointerPath, pointer);
     console.error(`Pointer written: ${pointerPath}`);
   }
-
-  // Record in DB. files.metadata is JSONB — pass the object via
-  // executeRawJsonb with an explicit ::jsonb cast so post-v0.31 reads see
-  // an actual object, not a JSON-encoded string (D1 wave).
-  await executeRawJsonb(
-    engine,
-    `INSERT INTO files (page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
-     VALUES ($1, (SELECT id FROM pages WHERE source_id = 'default' AND slug = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7::jsonb)
-     ON CONFLICT (storage_path) DO UPDATE SET
-       content_hash = EXCLUDED.content_hash,
-       size_bytes = EXCLUDED.size_bytes,
-       mime_type = EXCLUDED.mime_type,
-       page_id = COALESCE(EXCLUDED.page_id, files.page_id),
-       page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-       ${FILES_METADATA_MERGE_SQL}`,
-    [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash],
-    [{ storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method }],
-  );
 
   // Output JSON for scripting
   console.log(JSON.stringify({

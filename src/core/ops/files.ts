@@ -13,6 +13,16 @@ import { privatePagesFilterForCaller, resolveExcludePrivatePages } from '../sear
 import { legacySpellings } from './slug-params.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import {
+  claimUnboundFileOwner,
+  FILES_OWNERSHIP_UPSERT_WHERE_SQL,
+  inspectFileUploadOwnership,
+  normalizeFileHash,
+  readActivePageId,
+  storagePathConcurrentClaimError,
+  storagePathExistsError,
+} from '../engine-sql/file-upload-guard.ts';
 
 // --- File Operations ---
 
@@ -73,7 +83,7 @@ const file_upload: Operation = {
 
     const { statSync } = await import('fs');
     const { basename, extname, resolve } = await import('path');
-    const { hashStorageFile, uploadUnchangedFile } = await import('../storage.ts');
+    const { hashStorageFile, isStorageAlreadyExistsError, uploadUnchangedFile } = await import('../storage.ts');
 
     // A relative path means the session directory a launcher-started serve records, the same root it is confined to (#8426).
     const filePath = resolve(hookSessionCwd(), p.path as string);
@@ -130,14 +140,19 @@ const file_upload: Operation = {
     const sourceId = ctx.sourceId ?? 'default';
     if (!(await ctx.engine.executeRaw('SELECT 1 FROM sources WHERE id = $1', [sourceId])).length) throw opError('unknown_source',
       `No source "${sourceId}", so nothing was uploaded.`, 'Upload under a registered source (gbrain sources list).');
-    const [page] = pageSlug ? await ctx.engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1 AND source_id = $2', [pageSlug, sourceId]) : [];
+    const targetPageId = await readActivePageId(ctx.engine, sourceId, pageSlug);
+    const ownership = await inspectFileUploadOwnership(ctx.engine, {
+      storagePath,
+      sourceId,
+      pageSlug,
+      targetPageId,
+      filename,
+      remote: strict,
+    });
+    if (ownership.kind === 'conflict') throw ownership.error;
 
     const { executeRawJsonb, FILES_METADATA_MERGE_SQL } = await import('../sql-query.ts');
-    const [owner] = await ctx.engine.executeRaw<{ source_id: string; page_id: number | null; content_hash: string }>(
-      'SELECT source_id, page_id, content_hash FROM files WHERE storage_path = $1', [storagePath]);
-    // A row with a live page in another source is that source's attachment: an upload never moves it or replaces its bytes.
-    const foreign = owner !== undefined && owner.page_id !== null && owner.source_id !== sourceId;
-    if (owner?.content_hash === hash) {
+    if (ownership.kind === 'owned' && normalizeFileHash(ownership.row.content_hash) === hash) {
       // #4302: only claim already_exists when the BACKEND really holds the
       // object — a DB row whose bytes vanished must re-upload, not lie.
       let inBackend = false;
@@ -145,22 +160,31 @@ const file_upload: Operation = {
         inBackend = await storage.exists(storagePath);
       } catch { /* probe failure → treat as absent, re-upload below */ }
       if (inBackend) {
-        if (page && !foreign) await ctx.engine.executeRaw('UPDATE files SET source_id = $2, page_id = $3 WHERE storage_path = $1', [storagePath, sourceId, page.id]);
+        if (targetPageId !== null && ownership.row.page_id === null) {
+          const claimed = await claimUnboundFileOwner(ctx.engine, {
+            storagePath,
+            sourceId,
+            targetPageId,
+            pageSlug,
+            filename,
+          });
+          if (!claimed) throw storagePathConcurrentClaimError(storagePath);
+        }
         return { status: 'already_exists', storage_path: storagePath };
       }
     }
-    if (foreign) throw opError('invalid_params', `${storagePath} holds the attachment of a page in source '${owner!.source_id}', so nothing was uploaded.`,
-      'Upload it under another filename; an upload never replaces another source\'s attachment.');
 
+    const exclusive = ownership.kind === 'free';
     try {
-      await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined);
+      await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
     } catch (uploadErr) {
+      if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
       throw opError('storage_error', `Upload failed: ${uploadErr instanceof Error ? uploadErr.message : String(uploadErr)}`,
         'Nothing was recorded. Check the storage backend (credentials, bucket, disk) with `gbrain doctor --json`, then upload again; the upload is keyed by content hash, so repeating it is safe.');
     }
 
+    let written: Record<string, unknown>[];
     try {
-      // The bytes at storagePath are now the caller's, so a conflicting row takes the caller's source and page id when that source has the page.
       // The row names the page's slug as it is now, read by its id (FOR SHARE waits for a rename in flight), not the slug read
       // before the storage wait: a page renamed while the bytes uploaded is listed under its new slug, also when the row already
       // existed (the conflict branch takes the resolved slug whenever the upload binds a page).
@@ -168,10 +192,10 @@ const file_upload: Operation = {
       // classify on it) and merge metadata on conflict so legacy `{}` rows
       // heal on their next content change. Real object via executeRawJsonb —
       // never a JSON string into ::jsonb (#2339).
-      await executeRawJsonb(
+      written = await executeRawJsonb(
         ctx.engine,
         `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
-         VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
          ON CONFLICT (storage_path) DO UPDATE SET
            content_hash = EXCLUDED.content_hash,
            size_bytes = EXCLUDED.size_bytes,
@@ -179,16 +203,24 @@ const file_upload: Operation = {
            source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
            page_id = COALESCE(EXCLUDED.page_id, files.page_id),
            page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
-           ${FILES_METADATA_MERGE_SQL}`,
-        [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId, page?.id ?? null],
+           ${FILES_METADATA_MERGE_SQL}
+         WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
+         RETURNING 1`,
+        [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId, targetPageId],
         [embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend }],
       );
     } catch (dbErr) {
-      // Rollback: clean up storage if DB write failed
-      try {
-        await storage.delete(storagePath);
-      } catch { /* best effort cleanup */ }
+      rethrowCapabilityRefusal(dbErr);
+      // Rollback only a brand-new exclusive object; never delete a pre-existing object we replaced.
+      if (exclusive) {
+        try {
+          await storage.delete(storagePath);
+        } catch { /* best effort cleanup */ }
+      }
       throw dbErr;
+    }
+    if (!written.length) {
+      throw storagePathConcurrentClaimError(storagePath);
     }
 
     return { status: 'uploaded', storage_path: storagePath, size_bytes: stat.size };

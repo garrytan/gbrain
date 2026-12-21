@@ -1,0 +1,242 @@
+/**
+ * Shared attachment ownership guard for file_upload, gbrain files upload, and
+ * gbrain files upload-raw (cloud and git-storage lanes).
+ *
+ * A page rename keeps stored bytes at <old_slug>/<filename> (or the git
+ * sidecar path under <old_slug>) while moving files.page_slug to the new slug.
+ * Every upload entrypoint checks key ownership before touching storage or disk
+ * and guards its ON CONFLICT (storage_path) upsert with the same predicate, so
+ * uploading to a reused or soft-deleted page slug can never overwrite another
+ * page's stored bytes or steal its files row.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+
+type RawExec = Pick<BrainEngine, 'executeRaw'>;
+
+export interface FileUploadOwnerRow {
+  source_id: string;
+  page_id: number | null;
+  page_slug: string | null;
+  filename: string;
+  content_hash: string;
+  owner_page_slug: string | null;
+  owner_page_deleted_at: unknown;
+  slug_page_id: number | null;
+  slug_page_deleted_at: unknown;
+}
+
+export interface FileUploadTarget {
+  storagePath: string;
+  sourceId: string;
+  pageSlug: string | null;
+  targetPageId: number | null;
+  filename: string;
+  /** True for untrusted/remote callers: suppresses other pages' slugs and source names in errors. */
+  remote: boolean;
+}
+
+export type FileUploadOwnership =
+  | { kind: 'free' }
+  | { kind: 'owned'; row: FileUploadOwnerRow }
+  | { kind: 'conflict'; row: FileUploadOwnerRow; error: OperationError };
+
+const ACTIVE_PAGE_ID_SQL = 'SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL';
+
+const FILE_UPLOAD_OWNER_SQL = `SELECT
+  f.source_id,
+  f.page_id,
+  f.page_slug,
+  f.filename,
+  f.content_hash,
+  p.slug AS owner_page_slug,
+  p.deleted_at AS owner_page_deleted_at,
+  slug_p.id AS slug_page_id,
+  slug_p.deleted_at AS slug_page_deleted_at
+FROM files f
+LEFT JOIN pages p ON p.id = f.page_id
+LEFT JOIN pages slug_p
+  ON f.page_id IS NULL
+ AND f.page_slug IS NOT NULL
+ AND slug_p.source_id = f.source_id
+ AND slug_p.slug = f.page_slug
+WHERE f.storage_path = $1`;
+
+const CLAIM_UNBOUND_FILE_OWNER_SQL = `UPDATE files
+SET source_id = $2, page_id = $3
+WHERE storage_path = $1
+  AND page_id IS NULL
+  AND page_slug IS NOT DISTINCT FROM $4
+  AND filename = $5
+  AND NOT EXISTS (
+    SELECT 1 FROM pages sp
+    WHERE sp.source_id = files.source_id
+      AND sp.slug = files.page_slug
+      AND (sp.id <> $3 OR sp.deleted_at IS NOT NULL)
+  )
+RETURNING 1`;
+
+/**
+ * Conditional ON CONFLICT (storage_path) DO UPDATE guard shared by all upload
+ * entrypoints (each binds $1 = original target pageSlug). Mirrors
+ * classifyFileUploadOwnership at write time so concurrent races cannot steal a
+ * row bound to another page, another source, or a soft-deleted recoverable page.
+ */
+export const FILES_OWNERSHIP_UPSERT_WHERE_SQL = `files.filename = EXCLUDED.filename
+  AND (
+    (
+      EXCLUDED.page_id IS NOT NULL
+      AND files.page_id = EXCLUDED.page_id
+      AND files.source_id = EXCLUDED.source_id
+      AND EXISTS (SELECT 1 FROM pages p WHERE p.id = EXCLUDED.page_id AND p.deleted_at IS NULL)
+    )
+    OR (
+      files.page_id IS NULL
+      AND files.page_slug IS NOT DISTINCT FROM $1
+      AND (
+        (
+          EXCLUDED.page_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM pages sp
+            WHERE sp.source_id = files.source_id
+              AND sp.slug = files.page_slug
+              AND (sp.id <> EXCLUDED.page_id OR sp.deleted_at IS NOT NULL)
+          )
+        )
+        OR (
+          EXCLUDED.page_id IS NULL
+          AND files.source_id = EXCLUDED.source_id
+          AND (
+            files.page_slug IS NULL
+            OR NOT EXISTS (
+              SELECT 1 FROM pages sp
+              WHERE sp.source_id = files.source_id
+                AND sp.slug = files.page_slug
+            )
+          )
+        )
+      )
+    )
+  )`;
+
+const UPLOAD_CONFLICT_SUGGESTION =
+  "Upload under a different filename; an upload never overwrites or steals another page's attachment.";
+
+export function normalizeFileHash(hash: string): string {
+  return hash.replace(/^sha256:/, '');
+}
+
+export function storagePathExistsError(storagePath: string): OperationError {
+  return opError(
+    'invalid_params',
+    `${storagePath} already exists in storage and is not owned by this page, so nothing was uploaded.`,
+    UPLOAD_CONFLICT_SUGGESTION,
+  );
+}
+
+export function storagePathConcurrentClaimError(storagePath: string): OperationError {
+  return opError(
+    'invalid_params',
+    `${storagePath} was claimed by another page or source meanwhile, so nothing was recorded.`,
+    UPLOAD_CONFLICT_SUGGESTION,
+  );
+}
+
+function fileUploadOwnerConflictError(row: FileUploadOwnerRow, target: FileUploadTarget): OperationError {
+  if (target.remote) {
+    return opError(
+      'invalid_params',
+      `${target.storagePath} is already owned by another page or source, so nothing was uploaded.`,
+      UPLOAD_CONFLICT_SUGGESTION,
+    );
+  }
+  const ownerSlug = row.owner_page_slug ?? row.page_slug;
+  const isSoftDeleted = row.owner_page_deleted_at != null || (row.page_id === null && row.slug_page_deleted_at != null);
+  if (isSoftDeleted) {
+    return opError(
+      'invalid_params',
+      `${target.storagePath} is still held by a soft-deleted (recoverable) page${ownerSlug ? ` ('${ownerSlug}')` : ''}, so nothing was uploaded.`,
+      UPLOAD_CONFLICT_SUGGESTION,
+    );
+  }
+  if (row.source_id !== target.sourceId) {
+    return opError(
+      'invalid_params',
+      `${target.storagePath} holds the attachment of a page in source '${row.source_id}', so nothing was uploaded.`,
+      UPLOAD_CONFLICT_SUGGESTION,
+    );
+  }
+  return opError(
+    'invalid_params',
+    `${target.storagePath} already belongs to another page${ownerSlug ? ` ('${ownerSlug}')` : ''}, so nothing was uploaded.`,
+    UPLOAD_CONFLICT_SUGGESTION,
+  );
+}
+
+export async function readActivePageId(exec: RawExec, sourceId: string, pageSlug: string | null): Promise<number | null> {
+  if (!pageSlug) return null;
+  const [row] = await exec.executeRaw<{ id: number }>(ACTIVE_PAGE_ID_SQL, [pageSlug, sourceId]);
+  return row ? Number(row.id) : null;
+}
+
+export async function readFileUploadOwner(exec: RawExec, storagePath: string): Promise<FileUploadOwnerRow | null> {
+  const [row] = await exec.executeRaw<FileUploadOwnerRow>(FILE_UPLOAD_OWNER_SQL, [storagePath]);
+  if (!row) return null;
+  return {
+    ...row,
+    page_id: row.page_id == null ? null : Number(row.page_id),
+    slug_page_id: row.slug_page_id == null ? null : Number(row.slug_page_id),
+  };
+}
+
+export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, target: FileUploadTarget): FileUploadOwnership {
+  if (!row) return { kind: 'free' };
+
+  if (row.page_id !== null) {
+    const sameBoundPage =
+      row.source_id === target.sourceId
+      && target.targetPageId !== null
+      && row.page_id === target.targetPageId
+      && row.owner_page_deleted_at == null
+      && row.filename === target.filename;
+    return sameBoundPage
+      ? { kind: 'owned', row }
+      : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
+  }
+
+  if (row.slug_page_id !== null) {
+    const sameLegacyPage =
+      row.source_id === target.sourceId
+      && target.targetPageId !== null
+      && row.slug_page_id === target.targetPageId
+      && row.slug_page_deleted_at == null
+      && row.filename === target.filename;
+    return sameLegacyPage
+      ? { kind: 'owned', row }
+      : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
+  }
+
+  const sameUnboundTarget =
+    row.page_slug === target.pageSlug
+    && row.filename === target.filename
+    && (row.source_id === target.sourceId || target.targetPageId !== null);
+  return sameUnboundTarget
+    ? { kind: 'owned', row }
+    : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
+}
+
+export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
+  const row = await readFileUploadOwner(exec, target.storagePath);
+  return classifyFileUploadOwnership(row, target);
+}
+
+export async function claimUnboundFileOwner(
+  exec: RawExec,
+  params: { storagePath: string; sourceId: string; targetPageId: number; pageSlug: string | null; filename: string },
+): Promise<boolean> {
+  const rows = await exec.executeRaw(
+    CLAIM_UNBOUND_FILE_OWNER_SQL,
+    [params.storagePath, params.sourceId, params.targetPageId, params.pageSlug, params.filename],
+  );
+  return rows.length > 0;
+}
