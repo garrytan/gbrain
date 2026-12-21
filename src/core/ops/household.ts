@@ -26,6 +26,7 @@ import { assertReplayIntent, getWriteRequest, intentDigest } from '../persistenc
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
+import { isStrictIsoDateTime } from '../utils.ts';
 import { slugifySegment } from '../sync.ts';
 import { isAgentVerb } from '../agent-verbs.ts';
 import {
@@ -66,7 +67,7 @@ async function brainDay(ctx: OperationContext, asOf: unknown, tool: string): Pro
   if (asOf === undefined || asOf === null) return { day: calendarDay(Date.now(), timezone), timezone, unset };
   const strict = strictDate(asOf);
   if (strict) return { day: strict, timezone, unset };
-  const ms = typeof asOf === 'string' ? Date.parse(asOf) : NaN;
+  const ms = isStrictIsoDateTime(asOf) ? Date.parse(asOf) : NaN;
   if (!Number.isFinite(ms)) throw invalidParam(ctx, tool, 'as_of', `${tool}: as_of must be a date (YYYY-MM-DD) or an ISO 8601 time.`, { example: '2026-12-01' });
   return { day: calendarDay(ms, timezone), timezone, unset };
 }
