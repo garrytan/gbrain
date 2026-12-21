@@ -285,7 +285,7 @@ for (const backend of testBackends()) {
         "INSERT INTO oauth_clients (client_id, client_name, scope, source_id) VALUES ('agent-13044-skill', 'Synthetic Skill Agent', 'read write skill_editor', 'default') ON CONFLICT (client_id) DO NOTHING",
       );
       remoteAuth = {
-        token: 'tok-13044',
+        token: 'synthetic',
         clientId: 'agent-13044',
         principal: { kind: 'oauth_client', id: 'agent-13044' },
         scopes: ['read', 'write'],
@@ -804,7 +804,7 @@ for (const backend of testBackends()) {
 
     test('delete_skill refuses explicit source_id "" / null at validation instead of falling back to default', async () => {
       const skillEditorAuth: AuthInfo = {
-        token: 'tok-13044-skill',
+        token: 'synthetic',
         clientId: 'agent-13044-skill',
         principal: { kind: 'oauth_client', id: 'agent-13044-skill' },
         scopes: ['read', 'write', 'skill_editor'],
