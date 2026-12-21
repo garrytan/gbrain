@@ -185,7 +185,7 @@ src/commands/extract-timeline-db.ts	execute_raw	2
 src/commands/extract-tree.ts	execute_raw	1	#13032: reads (slug, source_path, type) for live file-backed pages of the source to preserve off-disk sparse/symlink link targets and types without detoasting bodies; moves behind a typed engine method with extract.ts
 src/commands/extract.ts	execute_raw	3
 src/commands/files.ts	execute_raw	4
-src/commands/files.ts	sql_template	6
+src/commands/files.ts	sql_template	5
 src/commands/frontmatter-install-hook.ts	execute_raw	3
 src/commands/git.ts	execute_raw	1	GST-2988 PR 2 gbrain git redact-unpushed: reads sources.local_path for --source; branched before the #9641 ratchet; no typed engine method for a source's local path exists yet
 src/commands/google-attachments.ts	execute_raw	3
@@ -691,7 +691,7 @@ src/core/ops/chronicle.ts	execute_raw	1
 src/core/ops/context.ts	execute_raw	1
 src/core/ops/extraction.ts	execute_raw	1
 src/core/ops/facts.ts	execute_raw	1
-src/core/ops/files.ts	execute_raw	13
+src/core/ops/files.ts	execute_raw	10
 src/core/ops/get-page-projection.ts	execute_raw	1
 src/core/ops/graph-rank.ts	execute_raw	3
 src/core/ops/jobs.ts	execute_raw	4
