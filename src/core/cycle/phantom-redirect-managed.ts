@@ -19,7 +19,10 @@ import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
-import type { WriteRequest } from '../persistence/model.ts';
+import { digest } from '../persistence/digest.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
+import { isTerminal, type WriteRequest } from '../persistence/model.ts';
+import { isWriteTargetContained } from '../path-confine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
@@ -33,9 +36,9 @@ import { hashFile } from '../persistence/large-file.ts';
 import { prepareFileTarget, preparePageMutation } from '../persistence/page-prepare.ts';
 import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
+import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
   try {
@@ -49,6 +52,8 @@ async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, rem
 const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
   CANONICAL_FILE_MISSING,
   'file_database_drift',
+  'raw_file_changed',
+  'path_escapes_source_root',
   'pending_import',
   'sync_held',
   'uncommitted_local_edit',
@@ -57,6 +62,29 @@ const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
   'sync_lag_file_ahead',
   'true_divergence',
 ]);
+
+function phantomMergeRequestId(
+  authority: MaintenanceAuthority,
+  slug: string,
+  intent: Record<string, unknown>,
+  attempt: number,
+): string {
+  const key = digest({ authority: authority.writer, slug, intent, ...(attempt ? { attempt } : {}) });
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
+}
+
+async function nextPhantomMergeRequestId(
+  engine: BrainEngine,
+  authority: MaintenanceAuthority,
+  slug: string,
+  intent: Record<string, unknown>,
+): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    const requestId = phantomMergeRequestId(authority, slug, intent, attempt);
+    const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
+    if (!prior || prior.state === 'committed' || !isTerminal(prior)) return requestId;
+  }
+}
 
 function isPhantomFileDriftRefusal(err: unknown): err is OperationError {
   if (!(err instanceof OperationError) || err.code !== 'source_changed') return false;
@@ -89,17 +117,53 @@ async function verifyManagedPhantomFileTarget(
   );
 }
 
-function reverifyManagedPhantomFile(
+export function reverifyManagedPhantomFile(
   phantomFile: PreparedMutation['file'],
   sourceId: string,
   phantomSlug: string,
 ): void {
   if (!phantomFile) return;
+  if (!isWriteTargetContained(phantomFile.path, phantomFile.root)) {
+    throw opError(
+      'source_changed',
+      'The canonical file target is outside its registered source.',
+      `Nothing was written for ${phantomSlug} in '${sourceId}': the resolved file path escaped its source worktree root.`,
+      { detail: 'path_escapes_source_root' },
+    );
+  }
+  const kind = inspectRegularFile(phantomFile.path);
+  if (kind === 'not_regular') {
+    throw opError(
+      'source_changed',
+      'The canonical file contains an uncoordinated local edit.',
+      `Nothing was written for ${phantomSlug} in '${sourceId}': the target on disk is no longer a regular file. Inspect the worktree and retry with a new request_id.`,
+      { detail: 'file_database_drift' },
+    );
+  }
   let currentHash: string | null = null;
-  try {
-    currentHash = hashFile(phantomFile.path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  if (kind === 'regular') {
+    try {
+      currentHash = hashFile(phantomFile.path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
+  if (phantomFile.expectedBeforeHash === undefined) return;
+  const driftError = () => opError(
+    'source_changed',
+    'The canonical file contains an uncoordinated local edit.',
+    `On the brain host, run gbrain sources reconcile ${sourceId} ${phantomSlug} --brain <brain id, host by default> --preview, review and apply the resolved preview, then retry this write with a new request_id. Neither copy was overwritten.`,
+    {
+      detail: 'file_database_drift',
+      fix: readFix(
+        `Previews how page ${phantomSlug}'s canonical file and database copy reconcile; a preview never changes canonical content.`,
+        { argv: ['gbrain', 'sources', 'reconcile', sourceId, phantomSlug, '--brain', 'host', '--preview'] },
+      ),
+    },
+  );
+  if (phantomFile.expectedBeforeHash === null) {
+    if (currentHash !== null) throw driftError();
+    return;
   }
   if (currentHash === null) {
     throw opError(
@@ -109,19 +173,8 @@ function reverifyManagedPhantomFile(
       { detail: CANONICAL_FILE_MISSING },
     );
   }
-  if (phantomFile.expectedBeforeHash && currentHash !== phantomFile.expectedBeforeHash) {
-    throw opError(
-      'source_changed',
-      'The canonical file contains an uncoordinated local edit.',
-      `On the brain host, run gbrain sources reconcile ${sourceId} ${phantomSlug} --brain <brain id, host by default> --preview, review and apply the resolved preview, then retry this write with a new request_id. Neither copy was overwritten.`,
-      {
-        detail: 'file_database_drift',
-        fix: readFix(
-          `Previews how page ${phantomSlug}'s canonical file and database copy reconcile; a preview never changes canonical content.`,
-          { argv: ['gbrain', 'sources', 'reconcile', sourceId, phantomSlug, '--brain', 'host', '--preview'] },
-        ),
-      },
-    );
+  if (currentHash !== phantomFile.expectedBeforeHash) {
+    throw driftError();
   }
 }
 
@@ -167,13 +220,15 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const canonicalBody = (await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline })).compiled_truth;
   const merged = mergePhantomFenceRows(canonicalBody, phantomFence.facts, Number(dbMax?.n ?? 0));
   if (merged.body !== null && parseFactsFence(merged.body).warnings.length > 0) return drift('rendered fence failed re-parse');
+  const mergeIntent = {
+    kind: 'managed_maintenance_phantom_merge', expected_revision: target.revision,
+    content: serializePageToMarkdown({ ...target.page, compiled_truth: merged.body ?? target.page.compiled_truth }, target.tags),
+    phantom_slug: page.slug, phantom_page_id: page.id, phantom_revision: phantom.revision, row_map: [...merged.renumber],
+  };
+  const mergeRequestId = await nextPhantomMergeRequestId(engine, authority, canonical, mergeIntent);
   let outcome: Record<string, unknown>;
   try {
-    outcome = await submitMaintenanceIntent(engine, authority, canonical, {
-      kind: 'managed_maintenance_phantom_merge', expected_revision: target.revision,
-      content: serializePageToMarkdown({ ...target.page, compiled_truth: merged.body ?? target.page.compiled_truth }, target.tags),
-      phantom_slug: page.slug, phantom_page_id: page.id, phantom_revision: phantom.revision, row_map: [...merged.renumber],
-    });
+    outcome = await submitMaintenanceIntent(engine, authority, canonical, mergeIntent, mergeRequestId);
   } catch (err) {
     if (isPhantomFileDriftRefusal(err)) return drift(err.message);
     throw err;
