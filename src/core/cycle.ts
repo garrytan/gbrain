@@ -1337,9 +1337,10 @@ async function runPhaseSync(
       ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
-    // #3068/#12104: pull_failed and unreadable_paths partials do not self-heal on retry;
+    // #3068/#12104/#13100: pull_failed, behind_other_host and unreadable_paths partials do not self-heal on retry;
     // surface them as 'warn' (timeout-class partials keep 'ok' and converge on retry).
     const pullFailedPartial = result.status === 'partial' && result.reason === 'pull_failed';
+    const behindOtherHostPartial = result.status === 'partial' && result.reason === 'behind_other_host';
     const unreadablePartial = result.status === 'partial' && result.reason === 'unreadable_paths';
     const pullBlock = pullFailedPartial && sourceId ? await urlClonePullBlock(engine, sourceId) : null;
     // Untracked-gap fix: uncommitted working-tree drift (files invisible to
@@ -1356,12 +1357,13 @@ async function runPhaseSync(
     const upstreamNote = warning ? `; upstream not refreshed (${warning.code}): ${warning.fix} (${warning.docs})` : '';
     return {
       phase: 'sync',
-      status: result.status === 'blocked_by_failures' || pullFailedPartial || unreadablePartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
+      status: result.status === 'blocked_by_failures' || pullFailedPartial || behindOtherHostPartial || unreadablePartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
       duration_ms: 0,
       summary: dryRun
         ? `${syncedCount} page(s) would sync, ${result.deleted} would delete`
         : pullBlock ? urlClonePullBlockSummary(pullBlock) : pullFailedPartial
           ? `git pull failed, nothing imported — source may be behind its remote (sync anchor unchanged)`
+          : behindOtherHostPartial ? `another host synced this source ahead of this checkout — pull that host's commits and re-run sync (sync anchor unchanged)`
           : unreadablePartial ? (result.extract_error ? `unreadable path(s) prevented link/timeline extraction — saved links preserved (sync anchor unchanged)` : `unreadable path(s) could not be checked — kept live pages (sync anchor unchanged)`)
             : `+${result.added} added, ~${result.modified} modified, -${result.deleted} deleted${uncommittedNote}${upstreamNote}`,
       details: {

@@ -142,7 +142,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
     if (refresh && !opts.dryRun && (result.pagesAffected.length > 0 || result.deleted > 0)) {
       await refreshProjectionStatistics(engine, result.pagesAffected.length + result.deleted);
     }
-    if (refresh && !opts.dryRun) await recordUpstreamObservation(engine, opts.sourceId ?? 'default', opts.repoPath);
+    if (refresh && !opts.dryRun && !(result.status === 'partial' && result.reason === 'behind_other_host')) await recordUpstreamObservation(engine, opts.sourceId ?? 'default', opts.repoPath);
     return refresh && !opts.dryRun ? noteIdentityDowngrades(engine, opts.sourceId ?? 'default', result, serr) : result;
   };
   const interruptedBeforeWork = async (): Promise<SyncResult> => {

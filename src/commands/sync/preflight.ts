@@ -63,6 +63,9 @@ import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } 
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
 import { formatUpstreamNotice, recordUpstreamBeforeFetch, settleUpstreamAfterPull } from '../../core/sync-upstream-rewrite.ts';
+import { readRecordedSyncerHost } from '../../core/notifier/store.ts';
+import { OperationError } from '../../core/ops/contract.ts';
+import { existingHostIdFor } from '../../core/persistence/identity.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
 
@@ -75,6 +78,10 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
   const { detachedHead, lastCommit, pullFailed, headCommit } = head;
+  const otherHostStop = await guardAgainstOtherHostBookmark(engine, {
+    sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitContextRoot, lastCommit, headCommit, company,
+  });
+  if (otherHostStop) return { done: otherHostStop };
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
   if (!opts.dryRun) await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
@@ -1287,4 +1294,51 @@ function dryRunResult(input: {
     embedded: 0,
     pagesAffected: [],
   };
+}
+
+/**
+ * #13100: guard classic incremental sync when another host last advanced the source's bookmark
+ * (for the current source incarnation) and this checkout's HEAD does not contain that commit
+ * (either absent because the other host has not pushed, or fetched without merging). Runs
+ * before `syncAccessPolicyAt`, full-sync fallback, and tree-to-tree diffing; uses
+ * `existingHostIdFor` so `--dry-run` and refused runs never mint `host.json`.
+ */
+async function guardAgainstOtherHostBookmark(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    gitContextRoot: string;
+    lastCommit: string | null;
+    headCommit: string;
+    company: ReturnType<typeof currentCompanyBrainSync>;
+  },
+): Promise<SyncResult | null> {
+  const { sourceId, gitContextRoot, lastCommit, headCommit, company } = input;
+  if (!lastCommit || lastCommit === headCommit || company) return null;
+  const recordedSyncer = await readRecordedSyncerHost(engine, sourceId);
+  if (!recordedSyncer) return null;
+  let localHost: string | null = null;
+  try {
+    localHost = existingHostIdFor(engine);
+  } catch (error) {
+    if (!(error instanceof OperationError && error.code === 'engine_host_missing')) throw error;
+  }
+  if (recordedSyncer === localHost) return null;
+  const containsBookmark = await gitAsync(gitContextRoot, ['merge-base', '--is-ancestor', lastCommit, headCommit], { silenceStderr: true })
+    .then(() => true, () => false);
+  if (containsBookmark) return null;
+  serr(
+    `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
+    `which this checkout does not contain. Pull that host's commits, then sync again ` +
+    `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`,
+  );
+  return buildPartialResult({
+    fromCommit: lastCommit,
+    toCommit: lastCommit,
+    filesImported: 0,
+    pagesAffected: [],
+    chunksCreated: 0,
+    added: 0, modified: 0, deleted: 0, renamed: 0,
+    reason: 'behind_other_host',
+  });
 }

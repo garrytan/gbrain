@@ -1,0 +1,619 @@
+/**
+ * #13100: Multi-host classic sync guard against stale-host full-sync fallback
+ * and reverse tree-to-tree soft-deletes.
+ *
+ * When two hosts sync the same classic source into one shared brain, a host
+ * whose checkout HEAD does not contain the bookmark commit recorded by another
+ * host must stop BEFORE syncAccessPolicyAt, full-sync fallback, or tree-to-tree
+ * diffing, returning partial/behind_other_host without mutating pages, access
+ * policy, working tree, sync anchor, or minting host.json on --dry-run.
+ *
+ * Dual-backend: PGLite always, and real PostgreSQL 16 when DATABASE_URL is set
+ * (registered in test/e2e/sync-two-hosts-bookmark-13100-postgres.test.ts).
+ * Synthetic fixtures only.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { performSync, type SyncResult } from '../src/commands/sync.ts';
+import { isFailedPartial, printSyncResult } from '../src/commands/sync/report.ts';
+import { syncOutcome } from '../src/core/persistence/sync-drain.ts';
+import { setEngineHostId } from '../src/core/persistence/identity.ts';
+import { buildPartialResult } from '../src/core/sync-lock.ts';
+import { readRecordedSyncerHost } from '../src/core/notifier/store.ts';
+import { delegatedStatusToJobStatus } from '../src/core/notifier/resident.ts';
+import { toWireSyncResult } from '../src/core/context/sync-ipc.ts';
+import { operations, type OperationContext } from '../src/core/operations.ts';
+import { runCycle } from '../src/core/cycle.ts';
+import { listRevisions } from '../src/core/access/policy.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const backends = testBackends();
+const engines: Array<{ name: string; engine: BrainEngine; fileIdEngine: BrainEngine }> = [];
+let closePostgres: (() => Promise<void>) | undefined;
+let home: string;
+
+const HOST_A = '00000000-0000-4000-8000-00000000000a';
+const HOST_B = '00000000-0000-4000-8000-00000000000b';
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function commitAll(cwd: string, msg: string): string {
+  git(cwd, 'add', '-A');
+  git(cwd, '-c', 'user.name=Example User', '-c', 'user.email=example@example.invalid', 'commit', '-qm', msg);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+function noteDoc(title: string, body: string): string {
+  return `---\ntitle: ${title}\ntype: note\n---\n\n${body}\n`;
+}
+
+function writeRel(root: string, rel: string, content: string): void {
+  const full = join(root, rel);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, content, 'utf8');
+}
+
+interface TwoHostFixture {
+  sourceId: string;
+  origin: string;
+  brain: string;
+  mount: (host: string, applyEngineHostId?: boolean) => void;
+  sync: (extra?: Record<string, unknown>, envHome?: string) => Promise<SyncResult>;
+  livePages: () => Promise<Record<string, string>>;
+  lastCommit: () => Promise<string | null>;
+}
+
+async function createTwoHostFixture(
+  engine: BrainEngine,
+  seedFiles: Record<string, string>,
+  opts: { useEngineHostIds?: boolean } = {},
+): Promise<TwoHostFixture> {
+  const base = mkdtempSync(join(home, 'fixture-'));
+  const seed = join(base, 'seed');
+  mkdirSync(seed, { recursive: true });
+  for (const [rel, content] of Object.entries(seedFiles)) writeRel(seed, rel, content);
+  git(seed, 'init', '-q');
+  commitAll(seed, 'c0 seed');
+
+  const origin = join(base, 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', seed, origin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+  const brain = join(base, 'brain');
+  const clones: Record<string, string> = {
+    [HOST_A]: join(base, 'clone-a'),
+    [HOST_B]: join(base, 'clone-b'),
+  };
+  for (const c of Object.values(clones)) {
+    execFileSync('git', ['clone', '-q', origin, c], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  let mounted: string | null = null;
+  const mount = (host: string, applyEngineHostId = opts.useEngineHostIds ?? true) => {
+    if (mounted === host) {
+      if (applyEngineHostId) setEngineHostId(engine, host);
+      return;
+    }
+    if (mounted) renameSync(brain, clones[mounted]!);
+    renameSync(clones[host]!, brain);
+    mounted = host;
+    if (applyEngineHostId) setEngineHostId(engine, host);
+  };
+
+  const sourceId = `acme-example-${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+  await engine.executeRaw(
+    'INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)',
+    [sourceId, brain],
+  );
+
+  const sync = (extra: Record<string, unknown> = {}, envHome = home) =>
+    withEnv({ GBRAIN_HOME: envHome, GBRAIN_SYNC_FAILURES_DIR: envHome }, () =>
+      performSync(engine, {
+        repoPath: brain,
+        sourceId,
+        noPull: true,
+        noEmbed: true,
+        noExtract: true,
+        concurrency: 1,
+        ...extra,
+      } as never),
+    );
+
+  const livePages = async () => {
+    const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
+      'SELECT slug, compiled_truth FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug',
+      [sourceId],
+    );
+    return Object.fromEntries(rows.map(r => [r.slug, r.compiled_truth.trim()]));
+  };
+
+  const lastCommit = async () =>
+    (await engine.executeRaw<{ last_commit: string | null }>(
+      'SELECT last_commit FROM sources WHERE id = $1',
+      [sourceId],
+    ))[0]?.last_commit ?? null;
+
+  return { sourceId, origin, brain, mount, sync, livePages, lastCommit };
+}
+
+beforeAll(async () => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13100-')));
+  if (backends.includes('pglite')) {
+    const pglite = new PGLiteEngine();
+    await pglite.connect({});
+    await pglite.initSchema();
+    await pglite.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    const fileIdPglite = new PGLiteEngine();
+    await fileIdPglite.connect({});
+    await fileIdPglite.initSchema();
+    await fileIdPglite.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    engines.push({ name: 'pglite', engine: pglite, fileIdEngine: fileIdPglite });
+  }
+  if (backends.includes('postgres')) {
+    const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+    await pg.engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    const fileIdPg = new PostgresEngine();
+    await fileIdPg.connect({ database_url: pg.databaseUrl });
+    engines.push({ name: 'postgres', engine: pg.engine, fileIdEngine: fileIdPg });
+    closePostgres = pg.close;
+  }
+}, 120_000);
+
+afterAll(async () => {
+  for (const { engine, fileIdEngine } of engines) {
+    await fileIdEngine.disconnect();
+    if (engine.kind === 'pglite') await engine.disconnect();
+  }
+  await closePostgres?.();
+  if (home) rmSync(home, { recursive: true, force: true });
+}, 60_000);
+
+const eachEngine = (fn: (engine: BrainEngine, backend: string, fileIdEngine: BrainEngine) => Promise<void>) => async () => {
+  for (const { name, engine, fileIdEngine } of engines) {
+    await fn(engine, name, fileIdEngine);
+  }
+};
+
+describe('#13100: multi-host classic sync guard against stale-host fallback & reverse-diff deletes', () => {
+  test('1. missing bookmark fallback: behind Host B stops with partial/behind_other_host, leaves pages & checkout clean, and git pull --ff-only succeeds after push', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha first text.'),
+      'notes/retired.md': noteDoc('Retired', 'Note to retire.'),
+    });
+
+    f.mount(HOST_A);
+    await f.sync();
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'Written on host A.'));
+    writeRel(f.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha second text from host A.'));
+    rmSync(join(f.brain, 'notes/retired.md'));
+    const commitL = commitAll(f.brain, 'L on host A (unpushed)');
+    const resA = await f.sync();
+    expect(resA.status).toBe('synced');
+    const afterA = await f.livePages();
+    expect(afterA).toEqual({
+      'notes/alpha': 'Alpha second text from host A.',
+      'notes/from-a': 'Written on host A.',
+    });
+
+    // Host B lacks commit L completely (A has not pushed).
+    f.mount(HOST_B);
+    const resB = await f.sync();
+    expect(resB.status).toBe('partial');
+    expect(resB.reason).toBe('behind_other_host');
+    expect(resB.fromCommit).toBe(commitL);
+    expect(resB.toCommit).toBe(commitL);
+    expect(resB.added + resB.modified + resB.deleted + resB.renamed).toBe(0);
+    expect(await f.livePages()).toEqual(afterA);
+    expect(await f.lastCommit()).toBe(commitL);
+    // Crucial: Host B's working tree must stay clean (no untracked notes/from-a.md from dbOnlySlugs re-export).
+    expect(git(f.brain, 'status', '--porcelain', '--untracked-files=all')).toBe('');
+
+    // Host A pushes L; Host B's git pull --ff-only must succeed cleanly and subsequent sync is up_to_date.
+    f.mount(HOST_A);
+    git(f.brain, 'push', '-q', 'origin', 'HEAD');
+    f.mount(HOST_B);
+    git(f.brain, 'pull', '-q', '--ff-only');
+    const afterPull = await f.sync();
+    expect(afterPull.status).toBe('up_to_date');
+    expect(await f.livePages()).toEqual(afterA);
+  }), 120_000);
+
+  test('2. fetched-but-unmerged & diverged Host B: prevents reverse tree-to-tree soft-delete and protects DB-only takes across purge', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha first text.'),
+      'notes/retired.md': noteDoc('Retired', 'Note to retire.'),
+    });
+
+    f.mount(HOST_A);
+    await f.sync();
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'Written on host A.'));
+    writeRel(f.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha second text from host A.'));
+    rmSync(join(f.brain, 'notes/retired.md'));
+    const commitL = commitAll(f.brain, 'L on host A');
+    await f.sync();
+    git(f.brain, 'push', '-q', 'origin', 'HEAD');
+
+    // Attach a DB-only take on notes/from-a so we prove purge cannot destroy DB-only rows.
+    const [pageA] = await engine.executeRaw<{ id: number | string }>(
+      'SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
+      [f.sourceId, 'notes/from-a'],
+    );
+    expect(pageA).toBeDefined();
+    await engine.addTakesBatch([{
+      page_id: Number(pageA!.id),
+      row_num: 1,
+      claim: 'Host A note carries durable database-only take',
+      kind: 'position',
+      holder: 'alice-example',
+      weight: 0.8,
+    }]);
+    const afterA = await f.livePages();
+
+    // Case 2a: Host B fetched L (objects present) but HEAD stays behind at c0.
+    f.mount(HOST_B);
+    git(f.brain, 'fetch', '-q');
+    const fetchedUnmerged = await f.sync();
+    expect(fetchedUnmerged.status).toBe('partial');
+    expect(fetchedUnmerged.reason).toBe('behind_other_host');
+    expect(await f.livePages()).toEqual(afterA);
+
+    // Purge any soft-deleted rows immediately: notes/from-a and its take MUST survive!
+    await engine.purgeDeletedPages(0);
+    const takesAfterFetch = await engine.listTakes({ page_id: Number(pageA!.id) });
+    expect(takesAfterFetch).toHaveLength(1);
+    expect(takesAfterFetch[0]?.claim).toContain('durable database-only take');
+
+    // Case 2b: Host B commits diverged commit M on top of c0 while L is fetched in object store.
+    writeRel(f.brain, 'notes/from-b.md', noteDoc('From B', 'Diverged local note on host B.'));
+    commitAll(f.brain, 'M diverged on host B');
+    const divergedRes = await f.sync();
+    expect(divergedRes.status).toBe('partial');
+    expect(divergedRes.reason).toBe('behind_other_host');
+    expect(await f.livePages()).toEqual(afterA);
+    expect(await f.lastCommit()).toBe(commitL);
+    expect(await engine.listTakes({ page_id: Number(pageA!.id) })).toHaveLength(1);
+  }), 120_000);
+
+  test('3. Catch #1: stale-host guard runs BEFORE syncAccessPolicyAt so behind Host B never evaluates stale .gbrain/access.yml', eachEngine(async (engine) => {
+    const widerAccessYml = [
+      'version: 1',
+      'rules:',
+      '  - id: restricted-folder',
+      '    prefix: restricted/',
+      '    readable_by: [alice-example, bob-example]',
+      '',
+    ].join('\n');
+    const narrowerAccessYml = [
+      'version: 1',
+      'rules:',
+      '  - id: restricted-folder',
+      '    prefix: restricted/',
+      '    readable_by: [alice-example]',
+      '',
+    ].join('\n');
+
+    const f = await createTwoHostFixture(engine, {
+      'restricted/plan.md': noteDoc('Plan', 'Restricted plan text.'),
+      '.gbrain/access.yml': widerAccessYml,
+    });
+
+    f.mount(HOST_A);
+    await f.sync();
+    writeRel(f.brain, '.gbrain/access.yml', narrowerAccessYml);
+    writeRel(f.brain, 'restricted/plan.md', noteDoc('Plan', 'Narrowed restricted plan.'));
+    const commitL = commitAll(f.brain, 'narrow access policy on host A');
+    const resA = await f.sync();
+    expect(resA.status).toBe('synced');
+
+    const revisionsBeforeB = await listRevisions(engine, f.sourceId);
+    expect(revisionsBeforeB.length).toBeGreaterThanOrEqual(2);
+
+    // Host B is still at c0 with the WIDER .gbrain/access.yml.
+    f.mount(HOST_B);
+    const resB = await f.sync();
+    expect(resB.status).toBe('partial');
+    expect(resB.reason).toBe('behind_other_host');
+    expect(await f.lastCommit()).toBe(commitL);
+
+    // Crucial: syncAccessPolicyAt must NOT have run on Host B's stale HEAD (no new widening revision recorded).
+    const revisionsAfterB = await listRevisions(engine, f.sourceId);
+    expect(revisionsAfterB).toEqual(revisionsBeforeB);
+  }), 120_000);
+
+  test('4. Catch #2: real host.json identities + --dry-run on behind Host B with no host.json never mints host.json', eachEngine(async (_engine, _backend, fileIdEngine) => {
+    const homeA = mkdtempSync(join(home, 'host-a-home-'));
+    const homeB = mkdtempSync(join(home, 'host-b-home-'));
+    const f = await createTwoHostFixture(
+      fileIdEngine,
+      {
+        'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+        'notes/retired.md': noteDoc('Retired', 'Retired note.'),
+      },
+      { useEngineHostIds: false },
+    );
+
+    // Host A syncs c0 and L using real host.json under homeA.
+    f.mount(HOST_A, false);
+    await f.sync({}, homeA);
+    expect(existsSync(join(homeA, '.gbrain', 'persistence', 'host.json'))).toBe(true);
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'From host A with real host.json.'));
+    writeRel(f.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha v2 from host A.'));
+    rmSync(join(f.brain, 'notes/retired.md'));
+    commitAll(f.brain, 'L on host A');
+    await f.sync({}, homeA);
+    const afterA = await f.livePages();
+
+    // Host B has a brand-new GBRAIN_HOME with NO persistence/host.json yet.
+    f.mount(HOST_B, false);
+    const hostBIdentityPath = join(homeB, '.gbrain', 'persistence', 'host.json');
+    expect(existsSync(hostBIdentityPath)).toBe(false);
+
+    // --dry-run must NOT mint host.json AND must stop with behind_other_host.
+    const dryRes = await f.sync({ dryRun: true }, homeB);
+    expect(dryRes.status).toBe('partial');
+    expect(dryRes.reason).toBe('behind_other_host');
+    expect(existsSync(hostBIdentityPath)).toBe(false);
+    expect(await f.livePages()).toEqual(afterA);
+
+    // Plain sync on brand-new Host B (still no host.json) also stops cleanly without minting host.json or reverting A.
+    const liveRes = await f.sync({}, homeB);
+    expect(liveRes.status).toBe('partial');
+    expect(liveRes.reason).toBe('behind_other_host');
+    expect(existsSync(hostBIdentityPath)).toBe(false);
+    expect(await f.livePages()).toEqual(afterA);
+
+    // Pre-create a distinct real host.json under homeB and verify both missing-L and fetched-unmerged-L still block.
+    mkdirSync(join(homeB, '.gbrain', 'persistence'), { recursive: true });
+    writeFileSync(hostBIdentityPath, JSON.stringify({ version: 1, id: randomUUID() }), 'utf8');
+    const missingWithHostBJson = await f.sync({}, homeB);
+    expect(missingWithHostBJson.status).toBe('partial');
+    expect(missingWithHostBJson.reason).toBe('behind_other_host');
+    expect(await f.livePages()).toEqual(afterA);
+
+    f.mount(HOST_A, false);
+    git(f.brain, 'push', '-q', 'origin', 'HEAD');
+    f.mount(HOST_B, false);
+    git(f.brain, 'fetch', '-q');
+    const fetchedWithHostBJson = await f.sync({}, homeB);
+    expect(fetchedWithHostBJson.status).toBe('partial');
+    expect(fetchedWithHostBJson.reason).toBe('behind_other_host');
+    expect(await f.livePages()).toEqual(afterA);
+  }), 120_000);
+
+  test('5. Catch #3: dedicated behind_other_host reason wired across report, syncOutcome, and dream cycle (never lies git pull failed)', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+
+    f.mount(HOST_A);
+    await f.sync();
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'Host A unpushed note.'));
+    const commitL = commitAll(f.brain, 'L unpushed on host A');
+    await f.sync();
+    const afterA = await f.livePages();
+
+    // Consumer helpers treat behind_other_host as failed/blocked and never claim git pull failed.
+    const samplePartial = buildPartialResult({
+      fromCommit: commitL,
+      toCommit: commitL,
+      filesImported: 0,
+      pagesAffected: [],
+      chunksCreated: 0,
+      added: 0, modified: 0, deleted: 0, renamed: 0,
+      reason: 'behind_other_host',
+    });
+    expect(samplePartial.status).toBe('partial');
+    expect(samplePartial.reason).toBe('behind_other_host');
+    expect(isFailedPartial(samplePartial)).toBe(true);
+    expect(syncOutcome(samplePartial)).toBe('blocked');
+    let printed = '';
+    printSyncResult(samplePartial, { write: (s: string) => { printed += s; return true; } } as unknown as NodeJS.WriteStream);
+    expect(printed).not.toContain('git pull failed');
+    expect(printed).toContain('another host');
+    expect(printed).toContain('--full');
+
+    // Dream cycle sync phase on behind Host B reports warn + behind_other_host and never says git pull failed.
+    f.mount(HOST_B);
+    const cycle = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      runCycle(engine, {
+        brainDir: f.brain,
+        sourceId: f.sourceId,
+        phases: ['sync'],
+        pull: false,
+      }),
+    );
+    expect(cycle.status).toBe('partial');
+    const syncPhase = cycle.phases.find(p => p.phase === 'sync');
+    expect(syncPhase?.status).toBe('warn');
+    expect(syncPhase?.details?.syncStatus).toBe('partial');
+    expect(syncPhase?.details?.syncReason).toBe('behind_other_host');
+    expect(syncPhase?.summary).not.toContain('git pull failed');
+    expect(await f.livePages()).toEqual(afterA);
+  }), 120_000);
+
+  test('6. Catch #4: preserves all 3 positive/control paths (single-host reset, Host B ff+commit M on top of L, and explicit --full override)', eachEngine(async (engine) => {
+    // Control 1: Single-host git reset --hard HEAD~1 still diffs tree-to-tree and reverts dropped commit.
+    const c1 = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+    c1.mount(HOST_A);
+    await c1.sync();
+    writeRel(c1.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha v2 dropped.'));
+    writeRel(c1.brain, 'notes/temp.md', noteDoc('Temp', 'Dropped commit note.'));
+    commitAll(c1.brain, 'L to be dropped on same host');
+    await c1.sync();
+    expect(await c1.livePages()).toEqual({
+      'notes/alpha': 'Alpha v2 dropped.',
+      'notes/temp': 'Dropped commit note.',
+    });
+    git(c1.brain, 'reset', '--hard', 'HEAD~1');
+    const resetRes = await c1.sync();
+    expect(resetRes.status).toBe('synced');
+    expect(await c1.livePages()).toEqual({ 'notes/alpha': 'Alpha v1.' });
+
+    // Control 2: Host B fast-forwards to L and commits M on top of L (merge-base --is-ancestor L M is true).
+    const c2 = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+    c2.mount(HOST_A);
+    await c2.sync();
+    writeRel(c2.brain, 'notes/from-a.md', noteDoc('From A', 'Committed by host A.'));
+    commitAll(c2.brain, 'L on host A');
+    await c2.sync();
+    git(c2.brain, 'push', '-q', 'origin', 'HEAD');
+
+    c2.mount(HOST_B);
+    git(c2.brain, 'pull', '-q', '--ff-only');
+    expect((await c2.sync()).status).toBe('up_to_date');
+    writeRel(c2.brain, 'notes/from-b.md', noteDoc('From B', 'Committed on top of L by host B.'));
+    const commitM = commitAll(c2.brain, 'M on top of L on host B');
+    const resM = await c2.sync();
+    expect(resM.status).toBe('synced');
+    expect(resM.toCommit).toBe(commitM);
+    expect(await c2.livePages()).toEqual({
+      'notes/alpha': 'Alpha v1.',
+      'notes/from-a': 'Committed by host A.',
+      'notes/from-b': 'Committed on top of L by host B.',
+    });
+
+    // Control 3: Explicit gbrain sync --full operator override still lets Host B's checkout win.
+    const c3 = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+    c3.mount(HOST_A);
+    await c3.sync();
+    writeRel(c3.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha v2 from host A.'));
+    commitAll(c3.brain, 'L unpushed on host A');
+    await c3.sync();
+
+    c3.mount(HOST_B);
+    const fullRes = await c3.sync({ full: true });
+    expect(fullRes.status).toBe('first_sync');
+    expect(await c3.livePages()).toEqual({ 'notes/alpha': 'Alpha v1.' });
+  }), 120_000);
+
+  test('7. incarnation-aware readRecordedSyncerHost, fail-closed error handling, and upstream_commit preservation', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+
+    f.mount(HOST_A);
+    await f.sync();
+    expect(await readRecordedSyncerHost(engine, f.sourceId)).toBe(HOST_A);
+
+    writeRel(f.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha v2.'));
+    const commitL = commitAll(f.brain, 'L on host A');
+    await f.sync();
+    git(f.brain, 'push', '-q', 'origin', 'HEAD');
+    // Stamp upstream_commit as Host A's fresh observation.
+    await engine.executeRaw(
+      'UPDATE sources SET upstream_commit = $2, upstream_behind = 0, upstream_checked_at = now() WHERE id = $1',
+      [f.sourceId, commitL],
+    );
+
+    // Behind Host B must NOT overwrite Host A's upstream_commit observation.
+    f.mount(HOST_B);
+    const blocked = await f.sync();
+    expect(blocked.status).toBe('partial');
+    expect(blocked.reason).toBe('behind_other_host');
+    const [srcAfterB] = await engine.executeRaw<{ upstream_commit: string | null; upstream_behind: number | null }>(
+      'SELECT upstream_commit, upstream_behind FROM sources WHERE id = $1',
+      [f.sourceId],
+    );
+    expect(srcAfterB?.upstream_commit).toBe(commitL);
+    expect(srcAfterB?.upstream_behind).toBe(0);
+
+    // Incarnation mismatch: a sync_notifier_sources row from a prior source incarnation is ignored.
+    await engine.executeRaw('UPDATE sync_notifier_sources SET source_incarnation = $2 WHERE source_id = $1', [f.sourceId, randomUUID()]);
+    expect(await readRecordedSyncerHost(engine, f.sourceId)).toBeNull();
+
+    // Missing table (pre-v262) returns null; any other database error fails closed (rethrows).
+    const missingTableExec = {
+      executeRaw: async () => {
+        const err = new Error('relation "sync_notifier_sources" does not exist') as Error & { code?: string };
+        err.code = '42P01';
+        throw err;
+      },
+    };
+    expect(await readRecordedSyncerHost(missingTableExec, f.sourceId)).toBeNull();
+
+    const realDbErrorExec = {
+      executeRaw: async () => {
+        throw new Error('connection terminated unexpectedly');
+      },
+    };
+    await expect(readRecordedSyncerHost(realDbErrorExec, f.sourceId)).rejects.toThrow('connection terminated unexpectedly');
+  }), 120_000);
+
+  test('8. remote=true sync_brain MCP op, --include-gitignored, and delegated notifier mapping enforce behind_other_host', eachEngine(async (engine) => {
+    const syncBrainOp = operations.find(o => o.name === 'sync_brain')!;
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+
+    f.mount(HOST_A);
+    await f.sync();
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'From host A.'));
+    writeRel(f.brain, 'notes/alpha.md', noteDoc('Alpha', 'Alpha v2 from A.'));
+    const commitL = commitAll(f.brain, 'L on host A');
+    await f.sync();
+    const afterA = await f.livePages();
+
+    // Host B calling sync_brain through MCP with remote=true must still hit behind_other_host.
+    f.mount(HOST_B);
+    const mcpCtx = {
+      engine,
+      config: { engine: engine.kind },
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      dryRun: false,
+      remote: true,
+      sourceId: f.sourceId,
+    } as unknown as OperationContext;
+    const mcpRes = await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+      syncBrainOp.handler(mcpCtx, {
+        repo: f.brain,
+        source_id: f.sourceId,
+        no_pull: true,
+        no_embed: true,
+      }),
+    ) as SyncResult;
+    expect(mcpRes.status).toBe('partial');
+    expect(mcpRes.reason).toBe('behind_other_host');
+    expect(mcpRes.fromCommit).toBe(commitL);
+    expect(await f.livePages()).toEqual(afterA);
+
+    // --include-gitignored on behind Host B is also blocked before full-sync fallback.
+    const gitignoredRes = await f.sync({ includeGitignored: true });
+    expect(gitignoredRes.status).toBe('partial');
+    expect(gitignoredRes.reason).toBe('behind_other_host');
+    expect(await f.livePages()).toEqual(afterA);
+
+    // Delegated sync IPC -> resident notifier maps behind_other_host to blocked (never synced/retried endlessly).
+    const jobStatus = delegatedStatusToJobStatus({
+      ok: true,
+      protocol: 2,
+      state: 'done',
+      sourceId: f.sourceId,
+      result: toWireSyncResult(mcpRes),
+    });
+    expect(jobStatus).toMatchObject({
+      state: 'done',
+      outcome: 'blocked',
+      committed: false,
+      reason: 'behind_other_host',
+    });
+  }), 120_000);
+});
