@@ -1079,6 +1079,7 @@ test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
+test/remove-link-strict-optional-13044.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts
@@ -1172,6 +1173,7 @@ test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
 test/source-purge-stranded-pages-7072.test.ts
+test/source-resolver-auxiliary-sources-13025.test.ts
 test/source-resolver-default-tombstone-11856.test.ts
 test/source-resolver-null-path.test.ts
 test/source-retire-missing-checkout.test.ts
@@ -1210,6 +1212,7 @@ test/sync-drift-history-gst3328.test.ts
 test/sync-drift-rescreen-progress-gst2515.test.ts
 test/sync-dry-run-drain-7167.test.ts
 test/sync-exits-l4-6712.test.ts
+test/sync-extract-sparse-symlink-links-13032.test.ts
 test/sync-fence-trend-open-9646.test.ts
 test/sync-fenced-slices-gbra133.test.ts
 test/sync-file-drift-agrees-7931.test.ts
@@ -1221,6 +1224,7 @@ test/sync-frontmatter-recovery.test.ts
 test/sync-frontmatter-slug-conflict.test.ts
 test/sync-full-committed-progress-gbra133.test.ts
 test/sync-full-cursor-slices-6349.test.ts
+test/sync-full-sparse-symlink-preserve-13029.test.ts
 test/sync-full-untracked-import-5459.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
