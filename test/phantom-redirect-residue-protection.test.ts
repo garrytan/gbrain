@@ -721,7 +721,18 @@ for (const backend of backends) {
               canonical_slug: 'people/emil-example',
             });
 
-            await new Promise(r => setTimeout(r, 150));
+            const waitForLock = async () => {
+              const deadline = Date.now() + 10_000;
+              while (Date.now() < deadline) {
+                const blocked = await engine.executeRaw<{ n: number }>(
+                  `SELECT 1 AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`,
+                );
+                if (blocked.length > 0) return;
+                await Bun.sleep(10); // gstack-timing-ok: yields event loop while polling pg_stat_activity for PostgreSQL row-lock contention
+              }
+              throw new Error('Timed out waiting for FOR UPDATE to block on concurrent FOR KEY SHARE transaction');
+            };
+            await waitForLock();
             releaseWriter();
             await writerTx;
 
@@ -759,7 +770,7 @@ for (const backend of backends) {
               params: { slug: 'ivan', source_id: sourceId, purge: true, retention: true, automatic_retention: true, expected_revision: ivanSnap.revision, request_id: randomUUID() },
             });
 
-            await new Promise(r => setTimeout(r, 150));
+            await waitForLock();
             releasePurgeWriter();
             await purgeWriterTx;
 
