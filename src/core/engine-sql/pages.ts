@@ -248,6 +248,9 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       `);
       const deleted = rows.map(r => r.slug);
       const gone = new Set(rows.map(r => Number(r.id)));
+      // The deleted pages' facts are expired with them, as the retention purge does (facts have no foreign key to pages).
+      const raw: EngineRawRead = (sql, params) => tx.executeRaw(sql, params);
+      if (deleted.length) await factsPurge.expireFactsOfGonePages(raw, deleted.map(() => opts.sourceId), deleted);
       await scrubPurgedSlugs(tx, opts.sourceId, deleted);
       await scrubPurgedNameStores(tx, opts.sourceId, deleted);
       // The holds go first: an unbound hold finds the purged page through the rename record, which the slug stores' scrub removes.

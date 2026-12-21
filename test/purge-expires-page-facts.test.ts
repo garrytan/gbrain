@@ -8,7 +8,7 @@
  *    purged page, and facts about other pages.
  * 2. Fails when: a purge deletes the page row and leaves its facts with expired_at NULL (facts have no foreign key to
  *    pages), on the bulk purge (purgeDeletedPages) or the belief-ledger purge of a recorded source
- *    (expireRecordedTombstones); or the fix deletes a fact row instead of expiring it, or expires it with no write attribution. The managed purge, which already
+ *    (expireRecordedTombstones) or the immediate hard delete (deletePages); or the fix deletes a fact row instead of expiring it, or expires it with no write attribution. The managed purge, which already
  *    sweeps the facts filed on the page, is pinned alongside.
  * 3. Real seams: writes and reads dispatched through MCP dispatch, remote reads with a minted token verified by the
  *    OAuth provider; a repo-less source, an unmanaged source the belief ledger records, and a managed brain; embeddings stubbed.
@@ -22,6 +22,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -160,6 +161,17 @@ for (const kind of testBackends()) {
           return result.slugs;
         });
       }, { managed: false, databaseUrl });
+    }, 240_000);
+
+    test('immediate hard delete (deletePages, the connector and stale-part delete): the page\'s facts are expired with it', async () => {
+      let engine: BrainEngine, close: () => Promise<void>;
+      if (databaseUrl) ({ engine, close } = await isolatedPersistencePostgres(databaseUrl));
+      else { const pglite = new PGLiteEngine(); await pglite.connect({ engine: 'pglite' } as never); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect(); }
+      try {
+        await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'source-a') ON CONFLICT (id) DO NOTHING");
+        // Each unmanaged caller (connector, GitHub, Google, transcript stale-part delete) runs it under the maintenance principal.
+        await purgedPageScenario(engine, 'source-a', () => maintenanceTransaction(engine, tx => tx.deletePages([SLUG], { sourceId: 'source-a' })), { remoteReader: true });
+      } finally { await close(); }
     }, 240_000);
 
     test('managed source: the purge sweeps the facts filed on the page and leaves none active', async () => {
