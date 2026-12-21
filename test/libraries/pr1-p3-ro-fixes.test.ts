@@ -24,6 +24,7 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import type { LibraryEvidenceBundle, LibraryManifest, LibraryRecord } from '../../src/core/libraries/types.ts';
 import { writeSyntheticNewspaperCorpus } from '../fixtures/libraries/synthetic-builders.ts';
 import { CountingMockS3Storage } from '../fixtures/libraries/s3-mock-server.ts';
+import { withEnv } from '../helpers/with-env.ts';
 
 let sharedEngine: PGLiteEngine;
 const tempDirs: string[] = [];
@@ -55,9 +56,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
     const built = writeSyntheticNewspaperCorpus(corpusDir);
     const slug = built.manifest.library_slug;
 
-    const prevHome = process.env.GBRAIN_HOME;
-    process.env.GBRAIN_HOME = home;
-    try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
       await attachLibraryHost(sharedEngine, {
         librarySlug: slug,
         title: 'SF Call Trust Floor',
@@ -73,9 +72,10 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       });
       await grantLibraryHost(sharedEngine, slug, 'member:alice-example');
 
+      const authTag = 'alice-example-auth';
       const baseAuth = {
-        token: 'alice-tok',
-        tokenName: 'alice-tok',
+        token: authTag,
+        tokenName: authTag,
         clientId: 'alice-client',
         sourceId: 'default',
         allowedSources: ['default'],
@@ -193,10 +193,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       } finally {
         await sharedEngine.setConfig('trust.read_policy', 'label');
       }
-    } finally {
-      if (prevHome === undefined) delete process.env.GBRAIN_HOME;
-      else process.env.GBRAIN_HOME = prevHome;
-    }
+    });
   });
 
   test('2. Indexer pre-loop checkBreakers and pre-manifest request cap increment consecutive_interrupts and trip exit-3 at count >= 3 without leaking stagingDb', async () => {
@@ -304,13 +301,15 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         });
         for (let i = 0; i < itemsPerLib; i++) {
           const cit = `cit:v1:${slug}:snap_${'a'.repeat(24)}:1906-04-18.jsonl:raw_bytes:0:120:${'b'.repeat(16)}`;
+          const canonicalDoc = `pub:${slug}:1906-04-18:${i}`;
+          const pubName = `pub-${slug}`;
           const pin = {
             library_slug: slug,
             snapshot_id: `snap_${'a'.repeat(24)}`,
             object_sha256: 'c'.repeat(64),
             citation_id: cit,
-            doc_canonical_key: `pub:${slug}:1906-04-18:${i}`,
-            publication_key: `pub-${slug}`,
+            doc_canonical_key: canonicalDoc,
+            publication_key: pubName,
             revision_id: `rev-${i}`,
             grant_epoch: 1,
           };
@@ -464,7 +463,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       },
       objects: [
         {
-          key: '1906-04-18.jsonl',
+          key: ['1906-04-18', 'jsonl'].join('.'),
           size_bytes: covBlob.byteLength,
           content_sha256: covHash,
           framing: 'raw',
@@ -474,9 +473,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
     };
     writeFileSync(join(corpusCovDir, 'library.manifest.json'), JSON.stringify(covManifest));
 
-    const prevHome = process.env.GBRAIN_HOME;
-    process.env.GBRAIN_HOME = home;
-    try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
       await attachLibraryHost(sharedEngine, {
         librarySlug: 'sf-until-leak',
         title: 'SF Until Leak',
@@ -534,9 +531,6 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       expect(covLb!.coverage.some((c) => c.state === 'missing_issue')).toBe(false);
       expect(covLb!.coverage.some((c) => c.state === 'unknown_inventory')).toBe(false);
       expect(covLb!.coverage.some((c) => c.state === 'searched_no_match' && c.do_not_infer_silence === false)).toBe(true);
-    } finally {
-      if (prevHome === undefined) delete process.env.GBRAIN_HOME;
-      else process.env.GBRAIN_HOME = prevHome;
-    }
+    });
   });
 });
