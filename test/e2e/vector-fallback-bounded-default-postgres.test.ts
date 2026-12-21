@@ -12,6 +12,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { VECTOR_FALLBACK_LOCK_SQL } from '../../src/core/postgres-engine/vector-fallback-lock.ts';
 import {
   VECTOR_BOUNDED_FALLBACK_KEY,
   resolveVectorBoundedFallbackMode,
@@ -135,6 +136,17 @@ import { hasDatabase } from './helpers.ts';
       expect(snapHits.length).toBeGreaterThan(0);
       expect(events).toEqual([]);
 
+      // Verify opt-out also applies inside engine.transaction(tx => tx.searchVector(...)) with cold cache.
+      const txHits = await engine.transaction(tx =>
+        tx.searchVector(vec(11), {
+          limit: 10,
+          embeddingColumn: column,
+          excludePrivate: true,
+        }),
+      );
+      expect(txHits.length).toBeGreaterThan(0);
+      expect(events).toEqual([]);
+
       // Unsetting restores default-ON immediately on the same connection.
       await engine.unsetConfig(VECTOR_BOUNDED_FALLBACK_KEY);
       expect(await resolveVectorBoundedFallbackMode(engine)).toBe('on');
@@ -149,6 +161,71 @@ import { hasDatabase } from './helpers.ts';
       admission.onEvent = undefined;
       admission.recordWalkSuccess();
       await engine.unsetConfig(VECTOR_BOUNDED_FALLBACK_KEY).catch(() => {});
+    }
+  }, 60_000);
+
+  test('AUTOPLAN-290144 cross-process pg_advisory_xact_lock serializes pool fallback across engines with zero warm contention or connection leaks', async () => {
+    const peer = new PostgresEngine();
+    await peer.connect({ engine: 'postgres', database_url: dbUrl, poolSize: 2 });
+    const peerAdmission = vectorFallbackAdmissionFor(peer);
+    let releaseLock!: () => void;
+    const lockReleased = new Promise<void>(resolve => { releaseLock = resolve; });
+    let lockHeld!: () => void;
+    const lockAcquired = new Promise<void>(resolve => { lockHeld = resolve; });
+
+    const holder = engine.transaction(async tx => {
+      await tx.executeRaw(VECTOR_FALLBACK_LOCK_SQL.pool);
+      lockHeld();
+      await lockReleased;
+    });
+
+    try {
+      await lockAcquired;
+
+      // 1. Warm index-walk query on peer engine takes NO advisory lock and finishes immediately while holder holds the pool lock.
+      const warmStart = performance.now();
+      const warmHits = await peer.searchVector(vec(11), {
+        limit: 10,
+        embeddingColumn: column,
+        excludePrivate: true,
+      });
+      const warmMs = performance.now() - warmStart;
+      expect(warmHits.length).toBeGreaterThan(0);
+      expect(warmMs).toBeLessThan(1_500);
+
+      // 2. Under walk pressure on peer engine (separate PostgresEngine = separate process), pool fallback blocks on pg_advisory_xact_lock until holder commits.
+      peerAdmission.recordWalkTimeout(2_800, 2_000);
+      let peerFinished = false;
+      const contendedStart = performance.now();
+      const contendedPromise = peer.searchVector(vec(11), {
+        limit: 10,
+        embeddingColumn: column,
+        excludePrivate: true,
+      }).then(rows => {
+        peerFinished = true;
+        return rows;
+      });
+
+      await new Promise(r => setTimeout(r, 250));
+      expect(peerFinished).toBe(false);
+
+      releaseLock();
+      await holder;
+      const contendedHits = await contendedPromise;
+      const contendedMs = performance.now() - contendedStart;
+      expect(contendedHits.length).toBeGreaterThan(0);
+      expect(contendedMs).toBeGreaterThanOrEqual(200);
+      // readTransaction answers before its background COMMIT settles (GBRA-156); verify all lanes drain cleanly to 0.
+      for (let i = 0; i < 50 && (peer.getPoolDiagnostics()?.tracked.tx ?? 0) > 0; i++) {
+        await new Promise(r => setTimeout(r, 10));
+      }
+      expect(peer.getPoolDiagnostics()?.tracked).toEqual({ raw: 0, direct: 0, reserved: 0, tx: 0 });
+      expect(engine.getPoolDiagnostics()?.tracked).toEqual({ raw: 0, direct: 0, reserved: 0, tx: 0 });
+    } finally {
+      releaseLock();
+      await holder.catch(() => {});
+      peerAdmission.recordWalkSuccess();
+      await peer.disconnect();
     }
   }, 60_000);
 });

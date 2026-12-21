@@ -234,7 +234,7 @@ import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { holdSchemaMigrationSessionLock, holdSchemaMigrationTransactionLock } from './postgres-engine/init-schema-lock.ts';
 import { readSchemaReplayState, schemaReplayFingerprint, stampSchemaReplayIfAtHead, trySkipSchemaReplay } from './postgres-engine/schema-replay.ts';
 import { retryReadOnlyOnDeadlock } from './deadlock-retry.ts';
-import { isPipelinableSearchRead, SEARCH_JIT_OFF, withSearchJitOff, withSearchSettings, type SearchSettings } from './postgres-engine/search-settings.ts';
+import { deadlineReadSettings, isPipelinableSearchRead, SEARCH_JIT_OFF, withSearchJitOff, withSearchSettings, type SearchSettings } from './postgres-engine/search-settings.ts';
 import { loadKeywordStatementTimeout } from './postgres-engine/keyword-statement-timeout.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
 import * as factsImpl from './engine-sql/facts.ts';
@@ -323,7 +323,7 @@ import { insertEvalCandidate } from './feedback/store.ts';
 import * as entityReadsImpl from './engine-sql/entity-reads.ts';
 import type { TrustTier } from './trust/tier.ts';
 import type { InitSchemaOptions, PageTrustLookup, RowTrustLookup } from './engine.ts';
-import { deadlineReadSettings } from './postgres-engine/search-settings.ts';
+import { acquireVectorFallbackLock } from './postgres-engine/vector-fallback-lock.ts';
 import * as syncReasonReadsImpl from './engine-sql/sync-reason-reads.ts';
 import * as trustWithdrawalsImpl from './engine-sql/trust-withdrawals.ts';
 import * as beliefLedgerImpl from './engine-sql/belief-ledger.ts';
@@ -1971,7 +1971,7 @@ export class PostgresEngine implements BrainEngine {
 
   private runVectorAttempt(
     statementFor: (chunkManifest: boolean) => VectorSearchStatement,
-    { innerLimit, maxScanTuples, remainingMs, exact, indexWalk, scopeScan }: VectorPoolAttempt,
+    { innerLimit, maxScanTuples, remainingMs, exact, indexWalk, scopeScan, advisoryLock }: VectorPoolAttempt,
     iterative: boolean,
     opts: SearchOpts | undefined,
     run: (tx: ReturnType<typeof postgres>, sql: string, bound: Parameters<ReturnType<typeof postgres>['unsafe']>[1]) => Promise<Record<string, unknown>[]>,
@@ -1980,6 +1980,7 @@ export class PostgresEngine implements BrainEngine {
     const shape = statementFor(true);
     const { walk, joined, materialOff } = vectorAttemptFlags(shape, { exact, indexWalk, scopeScan });
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async tx => {
+      if (advisoryLock) await acquireVectorFallbackLock(tx, advisoryLock, deadline);
       const stmt = statementFor(await chunkManifestReads(this, this.engineSqlOn(tx)));
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;

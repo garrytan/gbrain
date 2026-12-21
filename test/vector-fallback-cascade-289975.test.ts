@@ -3,12 +3,14 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { hybridSearch } from '../src/core/search/hybrid.ts';
+import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
 import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { HybridSearchMeta, VectorPoolMeta } from '../src/core/types.ts';
 import {
   VECTOR_BOUNDED_FALLBACK_KEY,
   VectorFallbackAdmission,
+  configureVectorFallbackAdmission,
   createVectorCascadeState,
   invalidateVectorBoundedFallback,
   parseVectorBoundedFallback,
@@ -588,6 +590,143 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       expect(reEnabled.every(r => r.length === 5)).toBe(true);
       expect(peakPool).toBe(1);
       expect(events.some(e => e.kind === 'walk_timeout' && e.bypassArmed)).toBe(true);
+    });
+
+    test('AUTOPLAN-290144 no-deadline-only user config invariant: only the coupled on/off switch exists in KNOWN_CONFIG_KEYS', () => {
+      const vectorFallbackKeys = KNOWN_CONFIG_KEYS.filter(k =>
+        k.startsWith('search.vector_bounded') || k.includes('vector_deadline') || k.includes('walk_cooldown') || k.includes('walk_bypass'),
+      );
+      expect(vectorFallbackKeys).toEqual([VECTOR_BOUNDED_FALLBACK_KEY]);
+      // No config value can enable deadline-only; anything other than on/off is refused by validation.
+      expect(vectorBoundedFallbackValueProblem('deadline_only')).not.toBeNull();
+      expect(vectorBoundedFallbackValueProblem('cooldown_only')).not.toBeNull();
+      expect(vectorBoundedFallbackValueProblem('admission_only')).not.toBeNull();
+    });
+
+    test('AUTOPLAN-290144 scopeScanSql still executes during active walk-pressure cooldown (selective queries never starved)', async () => {
+      const admission = new VectorFallbackAdmission({ walkBypassCooldownMs: 15_000 });
+      admission.recordWalkTimeout(2_800, 2_000);
+      expect(admission.isWalkBypassActive()).toBe(true);
+
+      const events: VectorCascadeEvent[] = [];
+      const cascade = createVectorCascadeState({}, { admission, onEvent: e => events.push(e) });
+      const stmt = {
+        indexWalkSql: 'SELECT 1 /* walk */',
+        scopeScanSql: 'SELECT 1 /* scope */',
+        innerLimit: 250,
+        indexWalkOverfetch: 2,
+      };
+      const attempts: VectorPoolAttempt[] = [];
+      const rows = await searchIndexWalk(stmt, 5, async attempt => {
+        attempts.push(attempt);
+        return { rows: Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 5 };
+      }, cascade);
+      expect(rows).toHaveLength(5);
+      expect(attempts.map(a => ({ walk: !!a.indexWalk, scope: !!a.scopeScan }))).toEqual([{ walk: false, scope: true }]);
+      expect(events.map(e => e.kind)).toContain('walk_bypassed_pressure');
+      expect(events.map(e => e.kind)).toContain('scope_ok');
+    });
+
+    test('AUTOPLAN-290144 ablation seam cleanly separates admission-only (with advisoryLock) vs cooldown-only (without advisoryLock)', async () => {
+      // Admission-only: walkBypassCooldownMs=0, maxPostTimeoutPool=1 -> pool attempts carry advisoryLock='pool' and peakPool=1.
+      const seenAdmissionOnly: Array<VectorPoolAttempt['advisoryLock']> = [];
+      let peakAdm = 0;
+      let activeAdm = 0;
+      const engAdm = makeFakePgEngine(async (attempt) => {
+        if (attempt.indexWalk) throw timeout57014();
+        seenAdmissionOnly.push(attempt.advisoryLock);
+        activeAdm++;
+        peakAdm = Math.max(peakAdm, activeAdm);
+        try {
+          await delay(25);
+          return Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+        } finally {
+          activeAdm--;
+        }
+      });
+      configureVectorFallbackAdmission(engAdm, { walkBypassCooldownMs: 0 });
+      await Promise.all([engAdm.searchVector(Q, { limit: 5 }), engAdm.searchVector(Q, { limit: 5 })]);
+      expect(peakAdm).toBe(1);
+      expect(seenAdmissionOnly).toEqual(['pool', 'pool']);
+      expect(vectorFallbackAdmissionFor(engAdm).isWalkBypassActive()).toBe(false);
+
+      // Cooldown-only: maxPostTimeoutPool=64, default cooldown -> walkBypass arms, pool runs without advisoryLock.
+      const seenCooldownOnly: Array<VectorPoolAttempt['advisoryLock']> = [];
+      const engCool = makeFakePgEngine(async (attempt) => {
+        if (attempt.indexWalk) throw timeout57014();
+        seenCooldownOnly.push(attempt.advisoryLock);
+        return Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+      });
+      configureVectorFallbackAdmission(engCool, { maxPostTimeoutPool: 64, maxExact: 64 });
+      await Promise.all([engCool.searchVector(Q, { limit: 5 }), engCool.searchVector(Q, { limit: 5 })]);
+      expect(vectorFallbackAdmissionFor(engCool).isWalkBypassActive()).toBe(true);
+      expect(seenCooldownOnly.every(v => v === undefined)).toBe(true);
+    });
+
+    test('Capy R1 regression: older in-flight walk success never erases a newly armed cooldown, and underfilled widening never clears probe early', async () => {
+      const admission = new VectorFallbackAdmission({ walkBypassCooldownMs: 15_000, walkOverrunThresholdMs: 500 });
+      const olderGate = admission.beginIndexWalkAttempt(1_000);
+      expect(olderGate.bypass).toBe(false);
+      if (olderGate.bypass) throw new Error('expected non-bypass');
+
+      // Another walk hits an overrun timeout while olderGate is in flight -> arms cooldown at generation 1.
+      const rec = admission.recordWalkTimeout(2_800, 2_000, 1_100);
+      expect(rec).toEqual({ bypassArmed: true, overran: true });
+      expect(admission.isWalkBypassActive(1_200)).toBe(true);
+
+      // Older in-flight walk finishes cleanly with stale generation 0 -> must NOT clear the newly armed cooldown.
+      admission.recordWalkSuccess(olderGate.generation);
+      olderGate.finish();
+      expect(admission.isWalkBypassActive(1_200)).toBe(true);
+
+      // After cooldown expires, a recovery probe that underfills on attempt 1 and times out on widened attempt 2 keeps cooldown armed.
+      const probeCascade = createVectorCascadeState({}, { admission, totalBudgetMs: 8_000 });
+      // Advance cooldown directly by invoking beginIndexWalkAttempt at future timestamp via a short-cooldown admission.
+      const shortAdm = new VectorFallbackAdmission({ walkBypassCooldownMs: 25, walkOverrunThresholdMs: 10 });
+      shortAdm.recordWalkTimeout(100, 20);
+      expect(shortAdm.isWalkBypassActive()).toBe(true);
+      await delay(35);
+
+      let walkAttemptNum = 0;
+      const underfilledProbe = createVectorCascadeState({}, { admission: shortAdm, totalBudgetMs: 8_000 });
+      const walked = await searchIndexWalk(
+        { indexWalkSql: 'SELECT 1', scopeScanSql: undefined, innerLimit: 10, indexWalkOverfetch: 2 },
+        10,
+        async () => {
+          walkAttemptNum++;
+          if (walkAttemptNum === 1) {
+            // Full candidatePool=10 (eligible=10 >= limit), but only 3 distinct pages -> triggers widening!
+            return { rows: [makeRow(1, 1), makeRow(2, 2), makeRow(3, 3)], candidatePool: 10, eligiblePool: 10 };
+          }
+          throw timeout57014();
+        },
+        underfilledProbe,
+      );
+      expect(walked).toBeNull();
+      expect(walkAttemptNum).toBe(2);
+      // Cooldown must remain armed (backed off) because attempt 1's partial batch did NOT clear recovery state.
+      expect(shortAdm.isWalkBypassActive()).toBe(true);
+      expect(probeCascade.admission.isWalkBypassActive(1_200)).toBe(true);
+    });
+
+    test('Capy R1 regression: transaction clone (tx.searchVector) honors search.vector_bounded_fallback=off even with cold cache', async () => {
+      const configRows: Record<string, string> = { [VECTOR_BOUNDED_FALLBACK_KEY]: 'off' };
+      const parent = makeFakePgEngine(async () => Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), true, configRows);
+      invalidateVectorBoundedFallback(parent);
+      const txEngine = Object.create(parent) as PostgresEngine;
+      (txEngine as unknown as Record<string, unknown>)._pageTransaction = true;
+
+      // Without request snapshot and with cold cache, txEngine reads config through tx and honors 'off'.
+      expect(await resolveVectorBoundedFallbackMode(txEngine)).toBe('off');
+      expect(await resolveVectorCascadeState(txEngine)).toBeUndefined();
+
+      // Under parent's withRequestConfigSnapshot, txEngine also sees parent's snapshot synchronously.
+      const snapOff = await withRequestConfigSnapshot(
+        parent,
+        () => resolveVectorBoundedFallbackMode(txEngine),
+        { [VECTOR_BOUNDED_FALLBACK_KEY]: 'off' },
+      );
+      expect(snapOff).toBe('off');
     });
   });
 });

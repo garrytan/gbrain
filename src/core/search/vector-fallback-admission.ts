@@ -228,6 +228,7 @@ export class VectorFallbackAdmission {
   private walkBypassUntil = 0;
   private walkBypassStreak = 0;
   private walkProbeInFlight = false;
+  private walkPressureGeneration = 0;
   private recentWalkTimeouts: number[] = [];
   /** Optional observer invoked for every cascade stage event on this engine (zero overhead when unset). */
   onEvent?: (event: VectorCascadeEvent) => void;
@@ -262,17 +263,22 @@ export class VectorFallbackAdmission {
     return this.walkBypassCooldownMs > 0 && now < this.walkBypassUntil;
   }
 
-  beginIndexWalkAttempt(now = performance.now()): { bypass: true } | { bypass: false; finish: () => void } {
+  beginIndexWalkAttempt(
+    now = performance.now(),
+  ): { bypass: true } | { bypass: false; isProbe: boolean; generation: number; finish: () => void } {
     if (this.walkBypassCooldownMs <= 0 || this.walkBypassUntil === 0) {
-      return { bypass: false, finish: () => {} };
+      return { bypass: false, isProbe: false, generation: this.walkPressureGeneration, finish: () => {} };
     }
     if (now < this.walkBypassUntil || this.walkProbeInFlight) {
       return { bypass: true };
     }
     this.walkProbeInFlight = true;
+    const generation = this.walkPressureGeneration;
     let done = false;
     return {
       bypass: false,
+      isProbe: true,
+      generation,
       finish: () => {
         if (done) return;
         done = true;
@@ -283,6 +289,7 @@ export class VectorFallbackAdmission {
 
   recordWalkTimeout(elapsedMs: number, budgetMs: number, now = performance.now()): { bypassArmed: boolean; overran: boolean } {
     const overran = elapsedMs > budgetMs + this.walkOverrunThresholdMs;
+    this.walkPressureGeneration++;
     if (this.walkBypassCooldownMs <= 0) return { bypassArmed: false, overran };
     const cutoff = now - this.walkTimeoutBurstWindowMs;
     this.recentWalkTimeouts = this.recentWalkTimeouts.filter(ts => ts >= cutoff);
@@ -300,7 +307,10 @@ export class VectorFallbackAdmission {
     return { bypassArmed: false, overran };
   }
 
-  recordWalkSuccess(): void {
+  recordWalkSuccess(expectedGeneration?: number): void {
+    if (expectedGeneration !== undefined && expectedGeneration !== this.walkPressureGeneration) {
+      return;
+    }
     this.walkBypassUntil = 0;
     this.walkBypassStreak = 0;
     this.recentWalkTimeouts.length = 0;
@@ -384,8 +394,23 @@ export function vectorFallbackAdmissionFor(engine: object): VectorFallbackAdmiss
   let admission = key[VECTOR_FALLBACK_ADMISSION];
   if (!admission) {
     admission = new VectorFallbackAdmission();
-    Object.defineProperty(key, VECTOR_FALLBACK_ADMISSION, { value: admission, enumerable: false, configurable: true });
+    Object.defineProperty(key, VECTOR_FALLBACK_ADMISSION, { value: admission, enumerable: false, configurable: true, writable: true });
   }
+  return admission;
+}
+
+/**
+ * @internal Programmatic test and offline-ablation seam (e.g. admission-only vs
+ * cooldown-only benchmarks). Never exposed as a user config key so user config
+ * cannot construct a deadline-only configuration.
+ */
+export function configureVectorFallbackAdmission(
+  engine: object,
+  config: VectorFallbackAdmissionConfig,
+): VectorFallbackAdmission {
+  const key = admissionKeyFor(engine);
+  const admission = new VectorFallbackAdmission(config);
+  Object.defineProperty(key, VECTOR_FALLBACK_ADMISSION, { value: admission, enumerable: false, configurable: true, writable: true });
   return admission;
 }
 
@@ -398,11 +423,18 @@ export async function resolveVectorBoundedFallbackMode(
   engine: object,
   now: () => number = () => performance.now(),
 ): Promise<VectorBoundedFallbackMode> {
+  const inTransaction = (engine as { _pageTransaction?: boolean })._pageTransaction === true;
   const peek = peekRequestConfigValue(engine, VECTOR_BOUNDED_FALLBACK_KEY);
   if (peek !== undefined) {
     return parseVectorBoundedFallback(peek) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
   }
-  const inTransaction = (engine as { _pageTransaction?: boolean })._pageTransaction === true;
+  const proto = inTransaction ? Object.getPrototypeOf(engine) : null;
+  if (proto && typeof proto === 'object') {
+    const parentPeek = peekRequestConfigValue(proto, VECTOR_BOUNDED_FALLBACK_KEY);
+    if (parentPeek !== undefined) {
+      return parseVectorBoundedFallback(parentPeek) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
+    }
+  }
   const reader = engine as Partial<BulkConfigReader>;
   if (!inTransaction && typeof reader.getConfig === 'function') {
     const snap = await requestConfigValue(reader as BulkConfigReader, VECTOR_BOUNDED_FALLBACK_KEY);
@@ -416,18 +448,20 @@ export async function resolveVectorBoundedFallbackMode(
   if (cached && ts - cached.at <= VECTOR_BOUNDED_FALLBACK_CACHE_TTL_MS) {
     return cached.mode;
   }
-  if (inTransaction || typeof reader.getConfig !== 'function') {
+  if (typeof reader.getConfig !== 'function') {
     return VECTOR_BOUNDED_FALLBACK_DEFAULT;
   }
   try {
     const raw = await reader.getConfig(VECTOR_BOUNDED_FALLBACK_KEY);
     const mode = parseVectorBoundedFallback(raw) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
-    Object.defineProperty(key, VECTOR_BOUNDED_FALLBACK_CACHE, {
-      value: { mode, at: ts },
-      enumerable: false,
-      configurable: true,
-      writable: true,
-    });
+    if (!inTransaction) {
+      Object.defineProperty(key, VECTOR_BOUNDED_FALLBACK_CACHE, {
+        value: { mode, at: ts },
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
     return mode;
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
