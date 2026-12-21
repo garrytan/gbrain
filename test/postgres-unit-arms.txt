@@ -1236,6 +1236,7 @@ test/sync-legacy-retry-actions-6696.test.ts
 test/sync-legacy-slug-adoption-6727.test.ts
 test/sync-legacy-sweep-resume-7189.test.ts
 test/sync-level-reuse-across-gbra133.test.ts
+test/sync-managed-rename-tombstone-13015.test.ts
 test/sync-metafile-foreign-slug-7341.test.ts
 test/sync-mirror-catchup-gst2515.test.ts
 test/sync-mirror-parked-gst2843.test.ts

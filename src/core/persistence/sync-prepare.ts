@@ -28,6 +28,7 @@ import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
+import { isTombstoneRenameTarget, renamePageKeys, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
 import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -886,7 +887,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const snapshot = p.body_ref ? read : await materializedSnapshot(engine, read);
   assertPageRevision(snapshot, { expectedRevision: p.expected_revision }); // null asserts the admitted-absent page is still absent (#5385)
   const recordedOrigin = moved?.slug === row.slug ? moved.sourcePath : p.sourcePath!;
-  const foreignOrigin = snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recordedOrigin, originScope, snapshot.page.slug);
+  const tombstoneTarget = isTombstoneRenameTarget(moved, row.slug, snapshot);
+  const foreignOrigin = !tombstoneTarget && snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recordedOrigin, originScope, snapshot.page.slug);
   if ((snapshot?.page.id ?? null) !== row.page_id || (p.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
     throw syncPublicationRefusal('page_identity_changed', 'The imported path no longer names the accepted page.', row, p,
       `Page ${row.slug} was recreated, or its recorded origin moved, after this sync was admitted.`);
@@ -894,7 +896,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   if (p.unownedDeletion) return { observedRevision: snapshot!.revision, noop: true, validate,
     apply: async tx => { await releaseHold(tx); return { status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, reason: 'unowned_deleted_path' }; } };
   enterClaimStep(clock, 'unbound_source_check', undefined, 'db');
-  if (snapshot && snapshot.page.source_path == null && await isUnboundSourcePage(engine, row.source_id, row.slug)) {
+  if (!tombstoneTarget && snapshot && snapshot.page.source_path == null && await isUnboundSourcePage(engine, row.source_id, row.slug)) {
     throw syncPublicationRefusal('source_changed', UNBOUND_COLLISION_MESSAGE, row, p,
       `A canonical file now occupies the path of page ${row.slug}, written while ${row.source_id} was unbound; neither copy was overwritten. Rename or remove the file and commit, or copy what you need into the page first.`);
   }
@@ -1030,7 +1032,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
     contentUnchanged: ready.noop && !moved && !writeback,
     pageUnchanged: ready.noop && !moved,
-    ...(renamed ? { additionalPageKeys: [{ sourceId: row.source_id, slug: renamed.slug }] } : {}),
+    ...(renamed ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, renamed, snapshot) } : {}),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
     ...(ready.afterCommit || renamed ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
@@ -1039,6 +1041,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     apply: async (tx, preimage) => {
       let applied = ready;
       if (renamed) {
+        if (tombstoneTarget) await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
+          onMissing: () => syncPublicationRefusal('page_identity_changed', 'The destination tombstone changed before the rename applied.', row, p, `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`) });
         // The page moves first, keeping its id, inbound links and history and leaving
         // `old -> new` in slug_aliases; the file content is then prepared against it.
         if (await tx.updateSlug(renamed.slug, row.slug, source) !== 1) throw syncPublicationRefusal('page_identity_changed', 'The renamed page could not move to its new slug.', row, p,

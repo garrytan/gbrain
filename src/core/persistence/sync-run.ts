@@ -454,7 +454,7 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     }
     occupantRebound = occupant !== null;
     const recorded = moved?.slug === slug ? moved.sourcePath : entry.sourcePath;
-    const foreignOrigin = snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recorded, originScope, snapshot.page.slug);
+    const foreignOrigin = !(moved && moved.slug !== slug && snapshot?.page.deleted_at != null && snapshot.page.id !== moved.pageId) && snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recorded, originScope, snapshot.page.slug);
     if ((snapshot?.page.id ?? null) !== pageId || (snapshot?.revision ?? null) !== revision || (entry.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
       if (!holdsOn) throw syncRunRefusal('revision_conflict', 'A page changed after this sync cursor was enumerated.', retry,
         `Page ${slug} in source ${cursor.sourceId} was edited, deleted or re-bound after this sync enumerated ${entry.path}, so the run stopped before admitting it.`);
@@ -883,7 +883,7 @@ function cursorIntent(cursor: Cursor, key: string): Pick<SyncIntent, 'cursorKey'
 function countCommitted(counts: Cursor['counts'], pending: Pending, outcome: WriteRequest['outcome']): void {
   if (outcome?.noop !== true) {
     if (pending.intent.kind === 'managed_sync_delete') counts.deleted++;
-    else { if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1; else if (pending.pageId === null) counts.added++; else counts.modified++; recordF6SyncCommitted(pending.slug, { pageId: pending.pageId, revision: typeof outcome?.revision === 'string' && outcome.revision ? outcome.revision : null }); }
+    else { if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1; else if (pending.pageId === null) counts.added++; else counts.modified++; recordF6SyncCommitted(pending.slug, { pageId: pending.intent.renameFrom?.pageId ?? pending.pageId, revision: typeof outcome?.revision === 'string' && outcome.revision ? outcome.revision : null }); }
   }
   counts.chunks += Number(outcome?.chunks ?? 0); if (outcome?.pass_stamp === 'folded') counts.folded = true;
   if ((outcome?.recovered_frontmatter || outcome?.comment_value) && pending.intent.path) counts.recovered = addRecovered(counts.recovered,
