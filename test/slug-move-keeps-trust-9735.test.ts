@@ -45,6 +45,7 @@ const UPDATE_SLUG_CALLERS = [
   'src/commands/sync/rename-collision.ts',
   'src/core/import-file.ts',
   'src/core/persistence/file-repair.ts',
+  'src/core/persistence/sync-image.ts',
   'src/core/persistence/sync-prepare.ts',
   'src/core/persistence/sync-streamed.ts',
   'src/core/repair/frontmatter.ts',
