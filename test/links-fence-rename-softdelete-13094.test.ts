@@ -37,6 +37,8 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { loadEffectiveScopedSlugAliases, loadScopedLiveSlugAliases, resolveLinksFenceTargets, resolveLinkTargetWithAliases, retireStaleSlugAlias } from '../src/core/engine-sql/links-fence-targets.ts';
 import { prepareManualLinkMutation } from '../src/core/persistence/manual-links.ts';
+import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { projectLinksFence } from '../src/core/links-fence-projection.ts';
 import { setPackRelationSemantics } from '../src/core/link-validity.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
@@ -577,7 +579,7 @@ for (const backend of testBackends()) {
         frontmatter: {},
       }, { sourceId: 'alpha' });
     }, 120_000);
-    afterAll(async () => { await close(); });
+    afterAll(async () => { await close?.(); });
 
     test('denies cross-source alias resolution when origin is not federated and cross_source flag is off', () => withEnv(OFF, async () => {
       await setFederated('alpha', false);
@@ -743,7 +745,7 @@ for (const backend of testBackends()) {
         await settleManagedGitEffects(engine);
 
         git('mv', `${SECRET_V1}.md`, `${SECRET_V2}.md`);
-        git('commit', '-m', 'rename secret target');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-m', 'rename secret target');
         await sync();
 
         const ownerMinted = await mintLegacyToken(engine, { name: 'owner-alice', scopes: ['read', 'write'], takesHolders: ['world'] });
@@ -819,6 +821,42 @@ for (const backend of testBackends()) {
         const bobAdd = await callAs(bobAuth, 'add_link', { from: PUB, to: SECRET_V2, link_type: 'advises', request_id: randomUUID() });
         expect(bobAdd.isError).toBe(true);
         expect(bobAdd.json.code).toBe('page_not_found');
+
+        // 6. Alias-set lock + validate(tx) check: targetAliases are included in additionalPageKeys and mid-prep alias changes fail with revision_conflict.
+        const ALIAS_OLD = 'companies/alias-lock-v1-example';
+        const ALIAS_NEW = 'companies/alias-lock-v2-example';
+        writeAndCommit(ALIAS_OLD, note('Alias Lock', 'Public target.', ['type: company']), 'add alias lock');
+        await sync();
+        git('mv', `${ALIAS_OLD}.md`, `${ALIAS_NEW}.md`);
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-m', 'rename alias lock');
+        await sync();
+        const aliasAddPrep = await prepareManualLinkMutation(engine, makeRow('add_link', bobMinted.id, ALIAS_NEW), config);
+        expect(aliasAddPrep.additionalPageKeys).toContainEqual({ sourceId: 'default', slug: ALIAS_NEW });
+        expect(aliasAddPrep.additionalPageKeys).toContainEqual({ sourceId: 'default', slug: ALIAS_OLD });
+        await putManagedPage(engine, 'default', ALIAS_OLD, note('Reused Alias Lock', 'Claims old alias.', ['type: company']));
+        await settleManagedGitEffects(engine);
+        await expect(engine.transaction(tx => aliasAddPrep.validate!(tx))).rejects.toMatchObject({ code: 'revision_conflict' });
+
+        // 7. Restoring a soft-deleted tombstone that had a slug_aliases redirect retires the stale alias so a later soft-delete never resurrects it.
+        const REV_OLD = 'companies/revive-old-example';
+        const REV_CANON = 'companies/revive-canon-example';
+        writeAndCommit(REV_OLD, note('Revive Old', 'Will be tombstoned.', ['type: company']), 'add rev old');
+        writeAndCommit(REV_CANON, note('Revive Canon', 'Survivor.', ['type: company']), 'add rev canon');
+        await sync();
+        const revOldSnap = (await engine.readPageSnapshot(REV_OLD, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: REV_OLD, expected_revision: revOldSnap.revision });
+        await settleManagedGitEffects(engine);
+        const attr = await maintenanceAttribution(engine);
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'twin_merge') ON CONFLICT DO NOTHING", [REV_OLD, REV_CANON]), attr));
+        const revDelSnap = (await engine.readPageSnapshot(REV_OLD, { sourceId: 'default', includeDeleted: true }))!;
+        await restorePage.handler(ctx, { slug: REV_OLD, expected_revision: revDelSnap.revision });
+        await settleManagedGitEffects(engine);
+        expect(await engine.executeRaw("SELECT 1 FROM slug_aliases WHERE source_id = 'default' AND alias_slug = $1", [REV_OLD])).toEqual([]);
+        const revRestoredSnap = (await engine.readPageSnapshot(REV_OLD, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: REV_OLD, expected_revision: revRestoredSnap.revision });
+        await settleManagedGitEffects(engine);
+        const revAfterRedel = await resolveLinksFenceTargets(engine, 'default', [REV_OLD]);
+        expect(revAfterRedel.get(REV_OLD)).toMatchObject({ slug: REV_OLD, rank: 3, deleted: true });
       });
     }, 120_000);
 

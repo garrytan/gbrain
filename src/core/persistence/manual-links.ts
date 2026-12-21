@@ -180,16 +180,14 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const prepared = await preparePageMutation(engine, row, config, {
     expectedRevision: snapshot.revision, content: serializePageToMarkdown(page, snapshot.tags),
   }, undefined, { boundedChunkWrites: true });
-  const targetKeys: Array<{ sourceId: string; slug: string }> = [
-    { sourceId: row.source_id, slug: canonicalTo },
-    ...(canonicalTo !== to ? [{ sourceId: row.source_id, slug: to }] : []),
-  ];
+  const targetKeys = [...new Set([canonicalTo, to, ...targetAliases])].map(slug => ({ sourceId: row.source_id, slug }));
   const additionalPageKeys = [...(prepared.additionalPageKeys ?? []), ...targetKeys];
   const validate = async (tx: BrainEngine) => {
     await prepared.validate?.(tx);
     const liveTarget = await resolveLinkTargetWithAliases(tx, row.source_id, to);
     const liveCanonical = liveTarget?.slug ?? to;
-    if (liveCanonical !== canonicalTo) {
+    const liveAliases = liveTarget?.aliases ?? [];
+    if (liveCanonical !== canonicalTo || liveAliases.length !== targetAliases.length || liveAliases.some((a, i) => a !== targetAliases[i])) {
       throw opError('revision_conflict', `Link target ${to} changed during preparation.`,
         `Submit ${row.operation} again with a new request_id.`);
     }

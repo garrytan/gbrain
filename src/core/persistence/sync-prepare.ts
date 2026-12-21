@@ -1072,7 +1072,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       await pipelined(tx, [
         async () => {
           if (!applied.noop || p.companyApproval) await project(tx, final?.page.id);
-          if (!snapshot && !moved && live) await retireStaleSlugAlias(tx, row.source_id, row.slug);
+          if ((!snapshot || snapshot.page.deleted_at != null) && !moved && live) await retireStaleSlugAlias(tx, row.source_id, row.slug);
           if (snapshot?.page.deleted_at != null && live) await refreshRelationshipsForPages(tx, [Number(live.page.id)]);
         },
         async () => {

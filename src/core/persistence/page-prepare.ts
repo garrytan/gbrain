@@ -972,7 +972,7 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
-      await tx.restorePage(row.slug, source); await refreshRelationshipsForPages(tx, [pageId]);
+      await tx.restorePage(row.slug, source); await retireStaleSlugAlias(tx, row.source_id, row.slug); await refreshRelationshipsForPages(tx, [pageId]);
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
       if (complete) await sealSegmentedPage(tx, pageId);
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
@@ -997,7 +997,7 @@ async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snaps
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
-      await tx.restorePage(row.slug, source); await refreshRelationshipsForPages(tx, [Number(snapshot.page.id)]);
+      await tx.restorePage(row.slug, source); await retireStaleSlugAlias(tx, row.source_id, row.slug); await refreshRelationshipsForPages(tx, [Number(snapshot.page.id)]);
       await sealPageTextProjection(tx, row.slug, row.source_id);
       return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false };
     } };
@@ -1398,7 +1398,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       // Mandatory metadata shares publication rollback; exact no-ops never heal it. These, and the
       // projections (facts, takes, timeline rows of the page the import just wrote live), are independent and sent together.
       const [, pinned] = await pipelined(tx, [
-        async () => { if (sourcePath && !snapshot?.page.source_path) await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath, onlyIfUnset: true }); if (!snapshot && !targetDeleted) await retireStaleSlugAlias(tx, row.source_id, row.slug); },
+        async () => { if (sourcePath && !snapshot?.page.source_path) await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath, onlyIfUnset: true }); if ((!snapshot || snapshot.page.deleted_at != null) && !targetDeleted) await retireStaleSlugAlias(tx, row.source_id, row.slug); },
         async () => pinMode ? (await tx.executeRaw<{ mode: string | null }>(`UPDATE sources SET config=CASE WHEN config->>'slug_root_mode' IS NULL
           THEN jsonb_set(${SOURCE_CONFIG_OBJECT_SQL},'{slug_root_mode}',to_jsonb($2::text)) ELSE config END WHERE id=$1 RETURNING config->>'slug_root_mode' AS mode`,
         [row.source_id, pinMode]))[0] : undefined,
