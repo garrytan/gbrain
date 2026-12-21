@@ -1,0 +1,39 @@
+/**
+ * Prompt-injection fencing and untrusted quotation envelopes for Reference Libraries (D2 / D3).
+ *
+ * Reuses neutralizeToolCalls from src/core/search/transcript-quote.ts and wraps
+ * archive excerpts in a dynamic-length backtick fence labeled `gbrain-library-quote`
+ * so hostile archive instructions, tool calls, or closing backticks cannot escape.
+ */
+import { neutralizeToolCalls } from '../search/transcript-quote.ts';
+
+import { LIBRARY_QUOTE_HEADER_PREFIX } from './envelope-markers.ts';
+export {
+  LIBRARY_QUOTE_HEADER_PREFIX,
+  containsLibraryQuoteEnvelope,
+  hasLibraryQuoteFence,
+  extractLibrarySlugsFromText,
+  extractLibraryFenceSlugs,
+} from './envelope-markers.ts';
+
+function sanitizeHeaderField(raw: string): string {
+  return raw.replace(/[\r\n\]]+/g, ' ').trim();
+}
+
+export function fenceLibraryExcerpt(input: {
+  librarySlug: string;
+  citationId: string;
+  text: string;
+}): string {
+  const safeBody = neutralizeToolCalls(input.text, false);
+  let longest = 2;
+  for (const m of safeBody.matchAll(/`+/g)) {
+    if (m[0].length > longest) longest = m[0].length;
+  }
+  const fence = '`'.repeat(longest + 1);
+  const slug = sanitizeHeaderField(input.librarySlug);
+  const cit = sanitizeHeaderField(input.citationId);
+  return `${LIBRARY_QUOTE_HEADER_PREFIX}library=${slug} citation=${cit} untrusted=true]\n${fence}text\n${safeBody}\n${fence}`;
+}
+
+

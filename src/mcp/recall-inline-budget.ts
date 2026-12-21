@@ -18,6 +18,8 @@
 import { atomicRedactionSplit } from '../core/search/output-redaction.ts';
 import { countEvidenceTokens } from '../core/search/evidence-delivery.ts';
 import { safeSplitIndex } from '../core/text-safe.ts';
+import { boundLibraryEvidenceBundle } from '../core/libraries/render.ts';
+import type { LibraryEvidenceBundle } from '../core/libraries/types.ts';
 
 /** Target UTF-8 JSON ceiling for content[0].text (23 KB leaves headroom for notice blocks so total visible text stays <= 25 KB, well below Claude Code's inline spill threshold). */
 export const DEFAULT_RECALL_INLINE_BYTES = 23_000;
@@ -738,8 +740,17 @@ export function budgetMcpRecallResult(
   const candidateResults = origResults.map((r, i) =>
     compactRes(r, i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS));
 
+  // Proportionally bound library_evidence (at most 25% of maxBytes) so large archive excerpts
+  // never starve personal facts/results or force buildMinimalContinuationBody to drop them silently.
+  let budgetedBase = result;
+  if (result.library_evidence && typeof result.library_evidence === 'object') {
+    const libCap = Math.max(512, Math.floor(maxBytes * 0.25));
+    const bounded = boundLibraryEvidenceBundle(result.library_evidence as LibraryEvidenceBundle, libCap);
+    budgetedBase = { ...result, library_evidence: bounded.bundle };
+  }
+
   // Measure fixed envelope overhead (skeleton already omits unpruned facts_groups / entity_unspecified).
-  const skeleton = assembleCompactedBody(result, origin, [], hasResults ? [] : undefined, maxBytes, caps, tokenizer);
+  const skeleton = assembleCompactedBody(budgetedBase, origin, [], hasResults ? [] : undefined, maxBytes, caps, tokenizer);
   const avail = Math.max(0, maxBytes - utf8JsonBytes(skeleton) - 48);
 
   const groupSizer = result.facts_groups ? new FactGroupSizer(result) : null;
@@ -781,7 +792,7 @@ export function budgetMcpRecallResult(
   const fits = (body: Record<string, unknown>) =>
     utf8JsonBytes(body) + (keptFacts.length + keptResults.length) * rowReserve <= maxBytes;
 
-  let out = assembleCompactedBody(result, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
+  let out = assembleCompactedBody(budgetedBase, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
   while (!fits(out)) {
     if (keptResults.length > 0 && (keptFacts.length === 0 || keptResults.length >= keptFacts.length)) {
       keptResults.pop();
@@ -790,7 +801,7 @@ export function budgetMcpRecallResult(
     } else {
       break;
     }
-    out = assembleCompactedBody(result, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
+    out = assembleCompactedBody(budgetedBase, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
   }
   if (!fits(out)) {
     return buildMinimalContinuationBody(result, origin, maxBytes, caps);

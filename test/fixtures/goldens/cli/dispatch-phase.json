@@ -1234,6 +1234,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "library": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "lint": {
         "hasSwitchCase": false,
         "phase": "pre-connect",

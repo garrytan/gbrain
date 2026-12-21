@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 358;
+export const PGLITE_FRESH_SCHEMA_VERSION = 359;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -3317,6 +3317,57 @@ CREATE TABLE public."learning_items" (
 
 ALTER TABLE public."learning_items" ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE public."libraries" (
+  library_id text NOT NULL,
+  library_slug text NOT NULL,
+  title text NOT NULL,
+  backend text NOT NULL,
+  endpoint text,
+  region text,
+  bucket text,
+  prefix text DEFAULT ''::text NOT NULL,
+  local_path text,
+  credential_ref text,
+  adapter_id text NOT NULL,
+  manifest_path text,
+  status text DEFAULT 'attached'::text NOT NULL,
+  access_epoch bigint DEFAULT 1 NOT NULL,
+  disconnect_epoch bigint DEFAULT 0 NOT NULL,
+  active_snapshot_id text,
+  metadata_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+  attached_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL,
+  disconnected_at timestamp with time zone
+);
+
+ALTER TABLE public."libraries" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."libraries" FROM PUBLIC;
+
+CREATE TABLE public."library_grants" (
+  library_id text NOT NULL,
+  principal text NOT NULL,
+  granted_by text,
+  granted_at timestamp with time zone DEFAULT now() NOT NULL,
+  revoked_at timestamp with time zone,
+  revoked_by text
+);
+
+ALTER TABLE public."library_grants" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."library_grants" FROM PUBLIC;
+
+CREATE TABLE public."library_session_taint" (
+  session_id text NOT NULL,
+  library_slug text NOT NULL,
+  tainted_from_ts timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."library_session_taint" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."library_session_taint" FROM PUBLIC;
+
 CREATE TABLE public."link_edge_proposals" (
   id bigint DEFAULT nextval('link_edge_proposals_id_seq'::regclass) NOT NULL,
   source_id text NOT NULL,
@@ -5517,7 +5568,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '358');
+INSERT INTO public.config (key, value) VALUES ('version', '359');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5830,6 +5881,18 @@ ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_state_check CHEC
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_target_table_check CHECK ((target_table = ANY (ARRAY['facts'::text, 'decide_proposals'::text, 'open_loops'::text, 'page_versions'::text, 'pages'::text])));
 
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_target_uniq UNIQUE (kind, target_table, target_id);
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_backend_check CHECK ((backend = ANY (ARRAY['s3'::text, 'local'::text])));
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_library_slug_key UNIQUE (library_slug);
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_pkey PRIMARY KEY (library_id);
+
+ALTER TABLE public.libraries ADD CONSTRAINT libraries_status_check CHECK ((status = ANY (ARRAY['attached'::text, 'disconnected'::text])));
+
+ALTER TABLE public.library_grants ADD CONSTRAINT library_grants_pkey PRIMARY KEY (library_id, principal);
+
+ALTER TABLE public.library_session_taint ADD CONSTRAINT library_session_taint_pkey PRIMARY KEY (session_id, library_slug);
 
 ALTER TABLE public.link_edge_proposals ADD CONSTRAINT link_edge_proposals_from_page_id_a_to_page_id_b_to_page_id__key UNIQUE (from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash);
 
@@ -6813,6 +6876,12 @@ CREATE INDEX idx_files_source_id ON public.files USING btree (source_id);
 
 CREATE INDEX idx_ingest_log_source_type_created ON public.ingest_log USING btree (source_id, source_type, created_at DESC);
 
+CREATE INDEX idx_libraries_status ON public.libraries USING btree (status);
+
+CREATE INDEX idx_library_grants_principal_active ON public.library_grants USING btree (principal, library_id) WHERE (revoked_at IS NULL);
+
+CREATE INDEX idx_library_session_taint_slug ON public.library_session_taint USING btree (library_slug, tainted_from_ts);
+
 CREATE INDEX idx_links_from ON public.links USING btree (from_page_id);
 
 CREATE INDEX idx_links_origin ON public.links USING btree (origin_page_id);
@@ -7356,6 +7425,8 @@ ALTER TABLE public.guest_promotions ADD CONSTRAINT guest_promotions_guest_page_i
 ALTER TABLE public.guest_sources ADD CONSTRAINT guest_sources_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
+
+ALTER TABLE public.library_grants ADD CONSTRAINT library_grants_library_id_fkey FOREIGN KEY (library_id) REFERENCES libraries(library_id) ON DELETE CASCADE;
 
 ALTER TABLE public.link_edge_proposals ADD CONSTRAINT link_edge_proposals_a_to_page_id_fkey FOREIGN KEY (a_to_page_id) REFERENCES pages(id) ON DELETE CASCADE;
 

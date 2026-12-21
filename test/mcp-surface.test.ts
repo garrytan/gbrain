@@ -351,7 +351,7 @@ describe('stdio surface resolution: GBRAIN_SURFACE > --surface > config > full',
     const full = allowedOpNames(operations, 'full');
     expect(core.size).toBe(CORE_OPS.size);
     expect(core.size).toBeGreaterThanOrEqual(18);
-    expect(core.size).toBeLessThanOrEqual(26);
+    expect(core.size).toBeLessThanOrEqual(28); // includes library_list + library_cite (GBLIB-289767)
     for (const op of verbs) expect(core.has(op)).toBe(true);
     for (const op of core) expect(starter.has(op)).toBe(true);
     for (const op of starter) expect(full.has(op)).toBe(true);

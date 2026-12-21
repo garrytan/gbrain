@@ -177,7 +177,7 @@ const SELF_HELP_WITHOUT_ENGINE: Record<string, true | (() => Promise<(engine: ne
   founder: true, profile: true, 'graph-query': true, orphans: true, salience: true, think: true,
   brainstorm: true, lsd: true, migrate: true, pages: true, pricing: true, 'retrieval-upgrade': true, whoknows: true, core: true, trust: true, wakeshift: true,
   secrets: true,
-  dedupe: true, identity: true, 'apple-contacts': true, works: true, onboarding: true, value: true, propose: true,
+  dedupe: true, identity: true, 'apple-contacts': true, works: true, library: true, onboarding: true, value: true, propose: true,
 };
 
 /** Returns true when the command's own help was printed. */
@@ -1609,25 +1609,17 @@ export function formatResult(
         if (incompleteNotice) process.stderr.write(incompleteNotice);
         // --explain --json: the same per-row score_details object MCP `explain: true` returns.
         if (getCliOptions().explain) for (const r of results) r.score_details ??= require('../core/search/explain-formatter.ts').buildScoreDetails(r);
-        return JSON.stringify(room.wrap(withExplainTargetJson(params, meta, searchTimingsDocument(answerId ? results.map(r => ({ ...r, answer_id: answerId })) : results, meta))), null, 2) + '\n';
+        return JSON.stringify(require('../core/libraries/render.ts').withCliLibraryEvidenceJson(room.wrap(withExplainTargetJson(params, meta, searchTimingsDocument(answerId ? results.map(r => ({ ...r, answer_id: answerId })) : results, meta))), getCliOptions().room === undefined ? meta : null), null, 2) + '\n';
       }
-      // T15/FOV-1: an empty result names its cause when the pipeline told us
-      // (degradation stages from _meta.retrieval / the local meta capture) —
-      // a bare "No results." was indistinguishable from a degraded pipeline.
-      const cliOpts = getCliOptions();
+      const cliOpts = getCliOptions(), libBlock: string = require('../core/libraries/render.ts').formatCliLibraryEvidenceBlock(cliOpts.room === undefined ? meta : null);
       process.stderr.write(searchTimingsLine(meta));
       const timingsLine = cliOpts.explain && meta?.timings ? require('../core/search/stage-timings.ts').formatTimingsSummary(meta.timings) + '\n' : '';
-      if (results.length === 0) return savedFacts ? `No page results.\n${savedFacts}${timingsLine}` : `No results.${describeEmptyRetrieval()}\n` + timingsLine;
-      // v0.40.4 — --explain switches to per-stage attribution formatter.
+      if (results.length === 0) return (savedFacts || libBlock) ? `No page results.\n${savedFacts}${libBlock}${timingsLine}` : `No results.${describeEmptyRetrieval()}\n` + timingsLine;
       if (cliOpts.explain) {
-        // Lazy import keeps formatResult's startup hot path narrow for
-        // the common non-explain case.
         const { formatResultsExplain } = require('../core/search/explain-formatter.ts');
-        // v0.48.2: thread the captured retrieval meta so the header lines
-        // (autocut decision, `degraded: reranker_skipped (no_key)`) render.
-        return formatResultsExplain(results, meta ?? undefined) + savedFacts;
+        return formatResultsExplain(results, meta ?? undefined) + savedFacts + libBlock;
       }
-      return retrievalIncompleteLine(meta) + results.map(require('./search-row-format.ts').formatSearchRow).join('\n') + '\n' + savedFacts;
+      return retrievalIncompleteLine(meta) + results.map(require('./search-row-format.ts').formatSearchRow).join('\n') + '\n' + savedFacts + libBlock;
     }
     case 'get_tags': {
       const tags = result as string[];
@@ -1821,6 +1813,7 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   export: 'export dumps the host brain to disk and has no MCP equivalent. Run `gbrain export` on the host, or read pages with the `get_page` MCP tool.',
   wakeshift: '`wakeshift watch job|write|cron` and `wakeshift accept-terms` route to the brain host automatically (watch_job / watch_write_request / watch_cron / accept_wakeshift_terms MCP tools). enable, disable, status and test read or change the brain host\'s Wakeshift key and settings: run those on the brain host.',
   works: 'Published-works registration and sync run on the brain host; remote agents read published works via search and get_page.',
+  library: 'Reference library attach/index/grant/revoke/disconnect run on the brain host; remote agents read authorized libraries via query, search, recall, library_list, and library_cite.',
   'extraction-review': 'extraction-review is localOnly and runs on the brain host. Remote callers can use `gbrain extract-entities` / `gbrain extraction-pending` (CLI + MCP) or the MCP-only `extract_facts` tool; ask the host operator to run `gbrain extraction-review` on the brain host.',
   agent: 'agent subcommands (`register`, `run`, `logs`) run on the brain host. For remote delegation with a `delegating-agent` grant, call the `submit_agent` and `get_agent_job` MCP tools instead.',
   import: 'import reads files on the brain host. With an admin grant on a git-backed filesystem source you can queue a host import via `gbrain jobs submit import`; otherwise ask the host operator to run `gbrain import` on the brain host.',

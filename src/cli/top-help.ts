@@ -78,6 +78,8 @@ FILES
   files list [slug]                  List stored files
   files upload <file> --page <slug>  Upload file to storage
   files upload-raw <file> --page <s> Smart upload (size routing + .redirect.yaml)
+  library <inspect|attach|index|list|cite|grant|revoke|disconnect|cache>
+                                     Read-only external B2/S3/local reference libraries (cit:v1 citations)
   files signed-url <path>            Generate signed URL (1-hour)
   files sync <dir>                   Bulk upload directory
   files verify                       Verify all uploads

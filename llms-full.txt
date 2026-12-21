@@ -60,6 +60,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
 | Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
@@ -391,6 +392,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
 | Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
@@ -2086,6 +2088,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
 | Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
@@ -2129,6 +2132,7 @@ off until the user opts in, and paid enrichment is a separate choice.
 | "turn on System One", "enable Jev", "TypeSafe decide", "why is the evidence gate inactive", "turn System One off" | `gbrain decide probe/status/enable/disable` directly (brain host only). See `docs/guides/system-one.md` |
 | "eval results", "search benchmark", "haters-immune methodology", "regression check on retrieval" | `gbrain eval longmemeval <dataset.jsonl> --mode <mode> --record` per mode, `gbrain eval run-all` (BrainBench), then `gbrain eval compare`. See `docs/eval/SEARCH_MODE_METHODOLOGY.md` |
 | "bulk delete", "wipe the", "rm -rf", "purge the", "bulk forget" | `skills/data-loss-gate/SKILL.md` |
+| "attach a reference library", "attach this b2 bucket", "index this newspaper archive", "gbrain library" | `skills/archive-to-library/SKILL.md` |
 | "fact check", "fact-check", "verify the facts", "check the claims" | `skills/fact-check/SKILL.md` |
 | "resolve before asking", "before asking the user", "unidentified contact", "unknown relationship" | `skills/resolve-before-asking/SKILL.md` |
 | "move this to brain", "migrate to brain", "copy these files into the brain", "is this already in the brain" | `skills/brain-ingest-gate/SKILL.md` |

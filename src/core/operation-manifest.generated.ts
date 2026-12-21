@@ -129,6 +129,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
         "fullSurfaceOnly": true
+      },
+      "promote_from_library": {
+        "type": "boolean",
+        "description": "Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).",
+        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
@@ -1669,6 +1674,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ],
         "description": "Lowest trust tier to return (the connection floor still applies).",
         "fullSurfaceOnly": true
+      },
+      "libraries": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Scope search to specific reference library slugs.",
+        "fullSurfaceOnly": true
+      },
+      "include_libraries": {
+        "type": "boolean",
+        "description": "Include attached reference libraries (default true; pass false for personal brain only).",
+        "fullSurfaceOnly": true
+      },
+      "library_pins": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "Stateless follow-up pins from a prior library_evidence response.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",
@@ -1852,6 +1878,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "adaptive_return": {
         "type": "boolean",
         "description": "true for one answer (fewer rows, never empty); omit for breadth.",
+        "fullSurfaceOnly": true
+      },
+      "libraries": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Scope search to specific reference library slugs.",
+        "fullSurfaceOnly": true
+      },
+      "include_libraries": {
+        "type": "boolean",
+        "description": "Include attached reference libraries (default true; pass false for personal brain only).",
+        "fullSurfaceOnly": true
+      },
+      "library_pins": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "Stateless follow-up pins from a prior library_evidence response.",
         "fullSurfaceOnly": true
       },
       "autocut": {
@@ -7947,6 +7994,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "minimum": 200,
         "description": "Cap on fact (then results) text, 200-12000; whole items only, truncated says if cut.",
         "fullSurfaceOnly": true
+      },
+      "libraries": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Scope search to specific reference library slugs.",
+        "fullSurfaceOnly": true
+      },
+      "include_libraries": {
+        "type": "boolean",
+        "description": "Include attached reference libraries (default true; pass false for personal brain only).",
+        "fullSurfaceOnly": true
+      },
+      "library_pins": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "Stateless follow-up pins from a prior library_evidence response.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",
@@ -9316,6 +9384,49 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": false,
     "area": "admin",
     "effect": "brain",
+    "destructive": false
+  },
+  {
+    "name": "library_list",
+    "idempotent": true,
+    "mutating": false,
+    "scope": "read",
+    "outputRedaction": "no_stored_text",
+    "description": "List attached external reference libraries authorized for this caller (read-only).",
+    "params": {},
+    "annotations": {
+      "title": "list reference libraries",
+      "readOnlyHint": true
+    },
+    "area": "libraries",
+    "effect": "read",
+    "destructive": false
+  },
+  {
+    "name": "library_cite",
+    "idempotent": true,
+    "mutating": false,
+    "scope": "read",
+    "outputRedaction": "retrieval",
+    "description": "Reopen and cryptographically verify a cit:v1 reference-library citation from read-only storage or local cache.",
+    "params": {
+      "citation_id": {
+        "type": "string",
+        "required": true,
+        "description": "Portable cit:v1 citation ID returned by query, search, or recall."
+      },
+      "session_id": {
+        "type": "string",
+        "description": "Optional session ID for taint tracking.",
+        "fullSurfaceOnly": true
+      }
+    },
+    "annotations": {
+      "title": "reopen library citation",
+      "readOnlyHint": true
+    },
+    "area": "libraries",
+    "effect": "read",
     "destructive": false
   },
   {

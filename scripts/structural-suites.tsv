@@ -251,6 +251,7 @@ test/jobs-thin-client-date-rehydration.test.ts	thin-client unpack sites route th
 test/jobs-worker-startup-recovery.test.ts	work-handler recovery placement (structural)	1	source-surface-helper
 test/large-pages-skill-guidance.test.ts	large-page guidance in shipped skills	3	readFileSync
 test/large-pages/segmented-writer-floor.test.ts	(file-level)	1	readFileSync
+test/libraries/pass4-review-regressions.test.ts	Pass 4 review regressions (B1-B8 + zero-library safeguard + companions)	5	readFileSync
 test/link-source-check-repair.test.ts	regex literal drift guard (#4613)	1	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)	2	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 11: article-enrichment/SKILL.md snapshot-self hash & locked compare-and-replace (<16,384 B, [0, 4096) locked)	1	readFileSync

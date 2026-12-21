@@ -1,0 +1,304 @@
+/**
+ * Pure reference library query sanitizer, zero-LLM relevance gate, and
+ * 4-state data-coverage classifier (D2 / Clarification #3).
+ *
+ * Pure module under src/core/libraries/ — zero fs/env/spawn dependencies.
+ */
+import type {
+  LibraryCoverageDeclarations,
+  LibraryCoverageNotice,
+  LibraryEvidenceItem,
+} from './types.ts';
+
+const STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'did', 'do', 'does',
+  'for', 'from', 'had', 'has', 'have', 'he', 'her', 'here', 'him', 'his', 'how', 'i',
+  'if', 'in', 'into', 'is', 'it', 'its', 'just', 'me', 'my', 'no', 'not', 'of', 'on',
+  'only', 'or', 'our', 'out', 'say', 'she', 'so', 'some', 'tell', 'that', 'the', 'their',
+  'them', 'then', 'there', 'these', 'they', 'this', 'to', 'too', 'up', 'us', 'vs', 'was',
+  'we', 'were', 'what', 'when', 'where', 'which', 'who', 'why', 'will', 'with', 'would',
+  'you', 'your', 'about', 'actually', 'versus', 'compare', 'compared', 'account', 'modern',
+]);
+
+export interface QuerySignals {
+  rawQuery: string;
+  sanitizedFtsQuery: string;
+  terms: string[];
+  meaningfulTerms: string[];
+  quotedPhrases: string[];
+  hasDateOrProperNoun: boolean;
+}
+
+const MAX_FTS_TOKENS = 32;
+const MAX_PREFIX_WILDCARDS = 3;
+
+/**
+ * Sanitize an arbitrary natural-language query into a safe, bounded SQLite FTS5
+ * MATCH expression (<=32 tokens, <=3 prefix wildcards, never throws syntax errors).
+ */
+export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
+  const quotedPhrases: string[] = [];
+  for (const m of rawQuery.matchAll(/"([^"]{2,120})"/g)) {
+    if (m[1]) quotedPhrases.push(m[1].trim().toLowerCase());
+  }
+
+  // Extract alphanumeric/hyphen tokens cleanly
+  const rawTokens = rawQuery
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}_*'-]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const terms: string[] = [];
+  const meaningfulTerms: string[] = [];
+  const ftsParts: string[] = [];
+  let wildcards = 0;
+  let hasDateOrProperNoun = false;
+
+  for (const tok of rawTokens) {
+    if (terms.length >= MAX_FTS_TOKENS) break;
+    const isWildcard = tok.endsWith('*') && tok.length >= 3;
+    const bare = tok.replace(/\*+/g, '').replace(/^[-']+|[-']+$/g, '');
+    if (bare.length < 2) continue;
+    const lower = bare.toLowerCase();
+    if (/^(?:1[0-9]{3}|20[0-9]{2})$/.test(bare)) hasDateOrProperNoun = true;
+    if (/^[A-Z][a-z]{2,}$/.test(bare) && !STOPWORDS.has(lower)) hasDateOrProperNoun = true;
+
+    terms.push(lower);
+    if (!STOPWORDS.has(lower)) {
+      meaningfulTerms.push(lower);
+      const escaped = lower.replace(/"/g, '""');
+      if (isWildcard && wildcards < MAX_PREFIX_WILDCARDS) {
+        wildcards++;
+        ftsParts.push(`"${escaped}"*`);
+      } else {
+        ftsParts.push(`"${escaped}"`);
+      }
+    }
+  }
+
+  // Fallback if every token was a stopword (use raw terms safely)
+  if (ftsParts.length === 0 && terms.length > 0) {
+    for (const t of terms.slice(0, 8)) {
+      ftsParts.push(`"${t.replace(/"/g, '""')}"`);
+    }
+  }
+
+  const uniqueParts = [...new Set(ftsParts)];
+  return {
+    rawQuery,
+    sanitizedFtsQuery: uniqueParts.join(' OR '),
+    terms: [...new Set(terms)],
+    meaningfulTerms: [...new Set(meaningfulTerms)],
+    quotedPhrases,
+    hasDateOrProperNoun,
+  };
+}
+
+export interface RelevanceCandidate {
+  title: string;
+  body: string;
+  bm25Rank: number; // SQLite bm25() is negative (more negative = better)
+}
+
+/**
+ * Deterministic zero-LLM relevance gate (CEO F1):
+ * - Unscoped default-ON queries require >=2 distinct meaningful query terms matched
+ *   in (title + body), OR (>=1 matched meaningful term that is a year/exact-phrase/rare >=5-char
+ *   proper/content token AND strong BM25 score) so ordinary personal questions emit 0 library noise.
+ * - Explicitly scoped queries (libraries: [...] / libraries_only / library_pins) accept >=1 match.
+ */
+export function evaluateLibraryRelevance(
+  signals: QuerySignals,
+  candidate: RelevanceCandidate,
+  opts: { explicitScope: boolean },
+): { passed: boolean; normalizedScore: number; matchedTerms: number } {
+  const hay = `${candidate.title} ${candidate.body}`.toLowerCase();
+  let matched = 0;
+  let strongTermHit = false;
+  for (const term of signals.meaningfulTerms) {
+    // Prefix stem tolerance (e.g., refugee / refugees)
+    const stem = term.length >= 5 ? term.slice(0, Math.max(4, term.length - 1)) : term;
+    if (hay.includes(term) || (stem.length >= 4 && hay.includes(stem))) {
+      matched++;
+      if (/^(?:1[0-9]{3}|20[0-9]{2})$/.test(term) || term.length >= 7) {
+        strongTermHit = true;
+      }
+    }
+  }
+  const phraseHit = signals.quotedPhrases.some((p) => hay.includes(p));
+  const rawScore = Math.max(0, -candidate.bm25Rank);
+  const normalizedScore = Math.min(1, rawScore / (rawScore + 2.5));
+
+  if (opts.explicitScope) {
+    return {
+      passed: matched >= 1 || phraseHit || rawScore > 0.05,
+      normalizedScore,
+      matchedTerms: matched,
+    };
+  }
+
+  if (phraseHit) {
+    return { passed: true, normalizedScore: Math.max(normalizedScore, 0.75), matchedTerms: Math.max(1, matched) };
+  }
+  if (matched >= 2) {
+    return { passed: true, normalizedScore, matchedTerms: matched };
+  }
+  if (matched === 1 && strongTermHit && signals.meaningfulTerms.length <= 2 && rawScore >= 0.4) {
+    return { passed: true, normalizedScore, matchedTerms: matched };
+  }
+  return { passed: false, normalizedScore, matchedTerms: matched };
+}
+
+function isoDatePrefix(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim());
+  return m ? m[1]! : null;
+}
+
+function rangesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  return aStart <= bEnd && bStart <= aEnd;
+}
+
+/**
+ * Pure 4-state data-coverage classifier (D2):
+ * Emits ONLY relevant states for the queried date window / matched documents:
+ * 1. missing_issue (complete inventory proves requested date range is absent -> do_not_infer_silence)
+ * 2. unknown_inventory (ONLY when inventory_complete=false OR query date falls outside declared date_bounds)
+ * 3. incomplete_ocr (matched or in-window docs have partial/missing_text_layer OCR)
+ * 4. searched_no_match (verified coverage & OCR complete for queried scope, 0 matched passages)
+ */
+export function classifyLibraryCoverage(input: {
+  librarySlug: string;
+  declarations: LibraryCoverageDeclarations;
+  since?: string | null;
+  until?: string | null;
+  matchedItems: readonly LibraryEvidenceItem[];
+  inWindowIncompleteOcrDocs?: ReadonlyArray<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
+  explicitScope: boolean;
+}): LibraryCoverageNotice[] {
+  const notices: LibraryCoverageNotice[] = [];
+  const rawSince = isoDatePrefix(input.since);
+  const rawUntil = isoDatePrefix(input.until);
+  const hasDateWindow = rawSince !== null || rawUntil !== null;
+  const effSince = rawSince ?? '0000-01-01';
+  const effUntil = rawUntil ?? '9999-12-31';
+  const reqFields = {
+    ...(rawSince ? { requested_since: rawSince } : {}),
+    ...(rawUntil ? { requested_until: rawUntil } : {}),
+  };
+  const decl = input.declarations;
+
+  // 1. Check declared known_missing_issues against requested window (honoring open-ended since/until)
+  let hitMissingIssue = false;
+  if (hasDateWindow && decl.known_missing_issues && decl.known_missing_issues.length > 0) {
+    for (const gap of decl.known_missing_issues) {
+      const gStart = isoDatePrefix(gap.date_from ?? gap.date);
+      const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
+      if (gStart && gEnd && rangesOverlap(effSince, effUntil, gStart, gEnd)) {
+        hitMissingIssue = true;
+        notices.push({
+          library_slug: input.librarySlug,
+          state: 'missing_issue',
+          message: `Archive missing issue(s) for ${gStart}${gEnd !== gStart ? ` to ${gEnd}` : ''}: ${gap.reason} Do NOT infer silence from missing issues.`,
+          do_not_infer_silence: true,
+          ...reqFields,
+          ...(gap.nearest_available ? { nearest_available: gap.nearest_available } : {}),
+        });
+      }
+    }
+  }
+
+  // 2. Check unknown_inventory (ONLY when undeclared / outside declared bounds)
+  let hitUnknownInventory = false;
+  if (!decl.inventory_complete && (input.explicitScope || hasDateWindow || input.matchedItems.length > 0)) {
+    hitUnknownInventory = true;
+    notices.push({
+      library_slug: input.librarySlug,
+      state: 'unknown_inventory',
+      message: `Inventory completeness for "${input.librarySlug}" is undeclared; unindexed dates or items may exist outside this archive. Do NOT infer silence.`,
+      do_not_infer_silence: true,
+      ...reqFields,
+    });
+  } else if (hasDateWindow && decl.date_bounds) {
+    const minD = isoDatePrefix(decl.date_bounds.min_date);
+    const maxD = isoDatePrefix(decl.date_bounds.max_date);
+    const outsideBounds = Boolean(
+      minD && maxD && (
+        (rawSince !== null && (rawSince < minD || rawSince > maxD))
+        || (rawUntil !== null && (rawUntil > maxD || rawUntil < minD))
+      ),
+    );
+    if (outsideBounds && minD && maxD) {
+      hitUnknownInventory = true;
+      const winLabel = rawSince && rawUntil
+        ? (rawSince !== rawUntil ? `${rawSince}..${rawUntil}` : rawSince)
+        : rawSince
+          ? `${rawSince}..*`
+          : `*..${rawUntil}`;
+      notices.push({
+        library_slug: input.librarySlug,
+        state: 'unknown_inventory',
+        message: `Requested window ${winLabel} extends outside declared inventory bounds (${minD}..${maxD}). Do NOT infer silence outside covered dates.`,
+        do_not_infer_silence: true,
+        ...reqFields,
+        nearest_available: [minD, maxD],
+      });
+    }
+  }
+
+  // 3. Check incomplete_ocr on matched items, in-window docs, or declared incomplete_ocr_issues
+  const scanRefs = new Set<string>();
+  let hitIncompleteOcr = false;
+  for (const item of input.matchedItems) {
+    if (item.ocr_status === 'partial' || item.ocr_status === 'missing_text_layer') {
+      hitIncompleteOcr = true;
+      if (item.scan_ref) scanRefs.add(item.scan_ref);
+    }
+  }
+  for (const d of input.inWindowIncompleteOcrDocs ?? []) {
+    if (d.ocr_status === 'partial' || d.ocr_status === 'missing_text_layer') {
+      hitIncompleteOcr = true;
+      if (d.scan_ref) scanRefs.add(d.scan_ref);
+    }
+  }
+  if (hasDateWindow && decl.incomplete_ocr_issues) {
+    for (const gap of decl.incomplete_ocr_issues) {
+      const gStart = isoDatePrefix(gap.date_from ?? gap.date);
+      const gEnd = isoDatePrefix(gap.date_to ?? gap.date) ?? gStart;
+      if (gStart && gEnd && rangesOverlap(effSince, effUntil, gStart, gEnd)) {
+        hitIncompleteOcr = true;
+      }
+    }
+  }
+  if (hitIncompleteOcr) {
+    notices.push({
+      library_slug: input.librarySlug,
+      state: 'incomplete_ocr',
+      message: `OCR text layer is incomplete or degraded in this scope; original page scans were not visually inspected. Do NOT infer silence from missing OCR words.`,
+      do_not_infer_silence: true,
+      ...reqFields,
+      ...(scanRefs.size > 0 ? { scan_refs: [...scanRefs].sort() } : {}),
+    });
+  }
+
+  // 4. Emit searched_no_match when coverage + OCR were verified complete and explicit/dated search yielded 0 hits
+  if (
+    input.matchedItems.length === 0
+    && !hitMissingIssue
+    && !hitUnknownInventory
+    && !hitIncompleteOcr
+    && (input.explicitScope || hasDateWindow)
+  ) {
+    notices.push({
+      library_slug: input.librarySlug,
+      state: 'searched_no_match',
+      message: `Verified complete coverage and OCR for the requested scope in "${input.librarySlug}"; full-text body search succeeded with zero matching passages.`,
+      do_not_infer_silence: false,
+      ...reqFields,
+    });
+  }
+
+  return notices;
+}

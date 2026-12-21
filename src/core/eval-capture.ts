@@ -45,6 +45,7 @@ import type {
 import type { GBrainConfig } from './config.ts';
 import { scrubPii } from './eval-capture-scrub.ts';
 import { deferUntilResponse, registerBackgroundWorkDrainer } from './background-work.ts';
+import { isLibraryTaintedText } from './libraries/taint.ts';
 
 // HybridSearchMeta is canonical in src/core/types.ts and exported via the
 // public `gbrain/types` subpath. Surfaced from hybridSearch via the
@@ -63,6 +64,8 @@ export interface CaptureContext {
   meta: HybridSearchMeta;
   /** How long the underlying op took, in milliseconds. */
   latency_ms: number;
+  /** Set when attached reference-library evidence was emitted (never captured into personal eval rows). */
+  libraryEvidencePresent?: boolean;
   /** OperationContext.remote — true for MCP callers, false for local CLI. */
   remote: boolean;
   /** The raw `expand` param the caller passed (query-only): null when unset (the mode decided) and for search. What ran is `meta.expansion_applied`. */
@@ -161,6 +164,7 @@ export async function captureEvalCandidate(
   opts: { scrub_pii?: boolean } = {},
 ): Promise<void> {
   if (isReadOnlyEngine(engine)) return;
+  if (ctx.libraryEvidencePresent || isLibraryTaintedText(ctx.query)) return;
   // v0.42.20.0 — track the fire-and-forget promise so the background-work
   // registry can drain it before CLI disconnect. Callers still `void` this; the
   // returned promise is back-compat for any awaiter. The async DB write

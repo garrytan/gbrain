@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362626,
-    "stdoutSha256": "88f554d609006db06dd0cfa6ad0ddbf3424212ca2a815f47774538da68dde206",
+    "stdoutBytes": 366159,
+    "stdoutSha256": "f28edb10ac13e6cdb8055bee401206e7f0f0dec3d14f345d559157f4011ddc64",
     "toolNames": [
       "remember",
       "entity",
@@ -216,6 +216,8 @@
       "reload_schema_pack",
       "run_onboard",
       "run_skillopt",
+      "library_list",
+      "library_cite",
       "open_loops",
       "loops_close",
       "loops_mute",
@@ -262,6 +264,7 @@
           "infer_entity": "boolean?",
           "items": "array?",
           "kind": "string?",
+          "promote_from_library": "boolean?",
           "provenance": "string?",
           "replaces": "string?",
           "request_id": "string?",
@@ -340,6 +343,10 @@
                 "fact"
               ],
               "type": "string"
+            },
+            "promote_from_library": {
+              "description": "Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).",
+              "type": "boolean"
             },
             "provenance": {
               "description": "Source (≤500 chars).",
@@ -1853,7 +1860,10 @@
         "parameters": {
           "cursor": "string?",
           "fields": "string?",
+          "include_libraries": "boolean?",
           "include_meta": "boolean?",
+          "libraries": "array?",
+          "library_pins": "array?",
           "limit": "number?",
           "match": "string?",
           "min_trust": "string?",
@@ -1888,9 +1898,27 @@
               ],
               "type": "string"
             },
+            "include_libraries": {
+              "description": "Include attached reference libraries (default true; pass false for personal brain only).",
+              "type": "boolean"
+            },
             "include_meta": {
               "description": "Full _meta.",
               "type": "boolean"
+            },
+            "libraries": {
+              "description": "Scope search to specific reference library slugs.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "library_pins": {
+              "description": "Stateless follow-up pins from a prior library_evidence response.",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "limit": {
               "description": "Default 20.",
@@ -2025,8 +2053,11 @@
           "fields": "string?",
           "image": "string?",
           "image_mime": "string?",
+          "include_libraries": "boolean?",
           "include_meta": "boolean?",
           "lang": "string?",
+          "libraries": "array?",
+          "library_pins": "array?",
           "limit": "number?",
           "min_trust": "string?",
           "mode": "string?",
@@ -2106,6 +2137,10 @@
               "description": "MIME type of image.",
               "type": "string"
             },
+            "include_libraries": {
+              "description": "Include attached reference libraries (default true; pass false for personal brain only).",
+              "type": "boolean"
+            },
             "include_meta": {
               "description": "Full _meta.",
               "type": "boolean"
@@ -2113,6 +2148,20 @@
             "lang": {
               "description": "Code language.",
               "type": "string"
+            },
+            "libraries": {
+              "description": "Scope search to specific reference library slugs.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "library_pins": {
+              "description": "Stateless follow-up pins from a prior library_evidence response.",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "limit": {
               "description": "Default 10/25/50 by search mode.",
@@ -8564,9 +8613,12 @@
           "entity": "string?",
           "grep": "string?",
           "include_expired": "boolean?",
+          "include_libraries": "boolean?",
           "include_meta": "boolean?",
           "include_pending": "boolean?",
           "include_undated": "boolean?",
+          "libraries": "array?",
+          "library_pins": "array?",
           "limit": "number?",
           "max_chars": "integer?",
           "min_trust": "string?",
@@ -8607,6 +8659,10 @@
               "description": "Also expired; question ranks them.",
               "type": "boolean"
             },
+            "include_libraries": {
+              "description": "Include attached reference libraries (default true; pass false for personal brain only).",
+              "type": "boolean"
+            },
             "include_meta": {
               "description": "Full _meta.",
               "type": "boolean"
@@ -8618,6 +8674,20 @@
             "include_undated": {
               "description": "With since: also facts with no event date saved inside the window.",
               "type": "boolean"
+            },
+            "libraries": {
+              "description": "Scope search to specific reference library slugs.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "library_pins": {
+              "description": "Stateless follow-up pins from a prior library_evidence response.",
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
             },
             "limit": {
               "description": "Per-arm max (default 50, cap 100).",
@@ -10168,6 +10238,50 @@
           "type": "object"
         },
         "scope": "admin"
+      },
+      {
+        "description": "List attached external reference libraries authorized for this caller (read-only).",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "library_list",
+        "parameters": {},
+        "required_scopes": [],
+        "schema": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Reopen and cryptographically verify a cit:v1 reference-library citation from read-only storage or local cache.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "library_cite",
+        "parameters": {
+          "citation_id": "string",
+          "session_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "citation_id": {
+              "description": "Portable cit:v1 citation ID returned by query, search, or recall.",
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Optional session ID for taint tracking.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "citation_id"
+          ],
+          "type": "object"
+        },
+        "scope": "read"
       },
       {
         "description": "The open-loop engine's killer output: who is waiting on you, what you promised, and the context needed to respond. Grouped by counterparty (default, ranked; each group shows at most 5 loops, the rest counted in loops_omitted) or flat. Loops that name no counterparty are never ranked as a person: they come back in no_counterparty (null when none). Loops come from the deterministic Gmail thread-state detector and the LLM commitment extractor. Remote callers get redacted evidence (no verbatim quotes); trusted local callers also get quotes, Gmail deep links, entity-card context, and a pre-rendered text digest. Carries google-source freshness (stale flag) and completeness: when it is \"partial\", some mail in the window is held after repeated import failures (or, with no_google_sources: null, the sources could not be read); present the answer as partial and name the held items and their retry command. The grouped view also returns withheld_noise (null when none): open reply-owed loops from senders whose mail the detector now treats as automated, with a per-sender preview_command for closing them.",

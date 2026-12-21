@@ -1,0 +1,4 @@
+---
+kind: add
+---
+GBrain now supports portable read-only external Reference Libraries (Backblaze B2, S3-compatible buckets, or local directories) managed on the Brain Host with gbrain library inspect, attach, index, list, cite, grant, revoke, disconnect, and cache. Authorized libraries participate automatically in query, search, and recall alongside personal memory while keeping excerpts visibly grouped, wrapped in untrusted quotation fences, cryptographically reopenable by cit:v1 citation IDs, and guarded against accidental remember saves and eval capture (cross-surface session taint and pre-prompt revocation scrubbing for hooks, ContextEngine, dream, and conversation archiving land in follow-up PR 2). Read-only library_list and library_cite tools are available on the core, starter, and full MCP surfaces; brains with no attached libraries behave unchanged.

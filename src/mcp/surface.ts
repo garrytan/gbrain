@@ -86,6 +86,7 @@ export const CORE_OPS: ReadonlySet<string> = new Set([
   'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
   'get_backlinks', 'traverse_graph', 'add_timeline_entry', 'entity_timeline', 'find_conflicts', 'correct',
   'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
+  'library_list', 'library_cite',
 ]);
 
 const FALLBACK_DAILY_OPS: readonly string[] = [
@@ -129,6 +130,7 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   'correct',
   // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
   'find_conflicts', 'entity_timeline',
+  'library_list', 'library_cite',
 ]);
 
 /**
@@ -145,6 +147,7 @@ export const ALWAYS_INCLUDED_STARTER_OPS: ReadonlySet<string> = new Set([
   'request_tools',
   'submit_agent',
   'get_agent_job',
+  'library_list', 'library_cite',
   // [EV8] capture is contract-bearing on the starter lanes (the retired FAQ
   // points agents at it) — usage-driven re-derivation must never propose
   // evicting it as a zero-usage newcomer.
@@ -400,12 +403,16 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
     content_origin: 'gbrain profile import labels each imported fact inferred; a starter caller may pass only inferred or tool_output (STARTER_PARAM_VALUES), which only lower a write\'s trust tier, and an inferred write never supersedes a user_said fact.',
+    promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
   },
   recall: {
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
     source_ids: NARROW,
     max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
+    libraries: 'Narrows recall reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on recall without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
   list_pages: {
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
@@ -415,8 +422,19 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     fields: FULL_ROWS,
     since: 'Only narrows search results to pages dated on or after the bound, matching query\'s starter since filter.',
     until: 'Only narrows search results and ranking metadata to pages dated on or before the cutoff, matching query\'s starter until filter.',
+    libraries: 'Narrows search reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on search without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
-  query: { fields: FULL_ROWS },
+  query: {
+    fields: FULL_ROWS,
+    libraries: 'Narrows query reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on query without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
+  },
+  library_cite: {
+    session_id: 'Optional session identifier for reference-library taint tracking on stdio/local sessions.',
+  },
   submit_agent: {
     max_turns: 'May only lower the job\'s turns below the default a call without it gets (STARTER_PARAM_CEILINGS); gbrain\'s connection check passes max_turns: 1.',
     queue: 'Only routes the job to the worker that claims that queue (a delegating client runs its own); the grant\'s concurrency and budget still apply.',

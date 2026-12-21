@@ -1,0 +1,436 @@
+/**
+ * Reference Library Search Orchestrator (D2 / Clarification #2 & #3).
+ *
+ * - Searches authorized locally-indexed libraries in parallel with zero object-storage egress.
+ * - Supports both fast direct execution and SIGKILL-able child-process preemption under
+ *   a strict wall-clock deadline (`timeoutMs`, default 150ms -> emits `library_deadline_exceeded`).
+ * - Applies deterministic zero-LLM relevance gate on default-ON unscoped queries.
+ * - Preserves stateless `library_pins` (including pinned historical companion revisions
+ *   after a refresh adds a higher-ranked competitor, prohibiting silent substitution!).
+ * - Wraps every returned excerpt in `fenceLibraryExcerpt` (`gbrain-library-quote`).
+ * - Classifies all 4 data coverage states + formal degraded failures.
+ */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { bunSpawn } from '../core/spawn.ts';
+import {
+  buildBoundedFts5Query,
+  classifyLibraryCoverage,
+  evaluateLibraryRelevance,
+} from '../core/libraries/coverage.ts';
+import { fenceLibraryExcerpt } from '../core/libraries/envelope.ts';
+import type {
+  LibraryCoverageDeclarations,
+  LibraryCoverageNotice,
+  LibraryEvidenceBundle,
+  LibraryEvidenceGroup,
+  LibraryEvidenceItem,
+  LibraryOcrStatus,
+  LibraryPinToken,
+  LibraryRecord,
+} from '../core/libraries/types.ts';
+import {
+  lookupPinByCitationId,
+  lookupPinBySnapshotAndRevision,
+  openLibraryCatalog,
+  readCatalogManifest,
+  readCatalogState,
+  snapshotDbPath,
+  type PinRecordRow,
+} from './catalog.ts';
+import { resolveLibraryDir } from './fs-guard.ts';
+import { executeSnapshotFtsQuerySync, type SearchChildResult } from './search-child.ts';
+
+export const DEFAULT_LIBRARY_SEARCH_TIMEOUT_MS = 150;
+
+export interface SearchLibrariesInput {
+  gbrainHome: string;
+  query: string;
+  libraries: readonly LibraryRecord[];
+  since?: string | null;
+  until?: string | null;
+  libraryPins?: readonly LibraryPinToken[];
+  explicitScope: boolean;
+  limitPerLibrary?: number;
+  timeoutMs?: number;
+  /** Spawn SIGKILL-able child helper for hard preemption (used on remote/serve or tight deadlines). */
+  isolateSubprocess?: boolean;
+  /** Pre-delivery live revocation re-check hook (D3 Layer 2). */
+  recheckAuthorizedSlugs?: () => Promise<Set<string>>;
+}
+
+function ocrLimitationNote(status: LibraryOcrStatus, engine: string | null, conf: number | null): string | null {
+  if (status === 'not_applicable') return null;
+  if (status === 'partial') {
+    return `Partial OCR (${engine ?? 'ocr'}, confidence ${conf !== null ? conf.toFixed(2) : 'low'}); original scan not visually inspected.`;
+  }
+  if (status === 'missing_text_layer') {
+    return `Missing OCR text layer (${engine ?? 'ocr'}); original scan must be visually inspected.`;
+  }
+  return `OCR text (${engine ?? 'ocr'}${conf !== null ? `, confidence ${conf.toFixed(2)}` : ''}); minor character recognition errors possible.`;
+}
+
+function scrubbedSearchChildEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of ['PATH', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR']) {
+    const v = process.env[k];
+    if (typeof v === 'string' && v.length > 0) out[k] = v;
+  }
+  return out;
+}
+
+async function runIsolatedSnapshotFts(
+  snapshotPath: string,
+  req: { ftsQuery: string; since?: string | null; until?: string | null; publicationKey?: string | null; limit: number },
+  timeoutMs: number,
+): Promise<SearchChildResult> {
+  const workerScript = join(import.meta.dir, 'search-child.ts');
+  const isCompiledBinary = import.meta.dir.startsWith('/$bunfs') || !existsSync(workerScript);
+  const cmd = isCompiledBinary ? [process.execPath] : [process.execPath, workerScript];
+  const childEnv = isCompiledBinary
+    ? { ...scrubbedSearchChildEnv(), GBRAIN_INTERNAL_LIBRARY_SEARCH: '1' }
+    : scrubbedSearchChildEnv();
+  const proc = bunSpawn(cmd, {
+    env: childEnv,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'ignore',
+  });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { proc.kill('SIGKILL'); } catch {}
+  }, timeoutMs);
+  try {
+    proc.stdin.write(JSON.stringify({ snapshotDbPath: snapshotPath, ...req }) + '\n');
+    proc.stdin.end();
+    const [stdout, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      proc.exited,
+    ]);
+    if (timedOut) {
+      throw Object.assign(new Error(`Library FTS5 search exceeded ${timeoutMs}ms deadline`), { code: 'library_deadline_exceeded' });
+    }
+    if (exitCode !== 0 || !stdout.trim()) {
+      throw Object.assign(new Error('Library FTS5 child search failed'), { code: 'library_index_unavailable' });
+    }
+    const parsed = JSON.parse(stdout.trim()) as { ok?: boolean; error?: string; result?: SearchChildResult };
+    if (!parsed.ok || !parsed.result) {
+      throw Object.assign(new Error(parsed.error ?? 'Library FTS5 child error'), { code: 'library_index_unavailable' });
+    }
+    return parsed.result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function pinRowToEvidenceItem(
+  pin: PinRecordRow,
+  lib: LibraryRecord,
+  activeSnapshotId: string | null,
+  excerptText: string,
+  requestedSnapshotId?: string,
+): LibraryEvidenceItem {
+  const pinnedSnap = requestedSnapshotId ?? pin.snapshot_id;
+  const snapshotStatus = activeSnapshotId === pinnedSnap ? 'active' : 'pinned_historical';
+  return {
+    citation_id: pin.citation_id,
+    library_slug: lib.library_slug,
+    library_title: lib.title,
+    snapshot_id: pin.snapshot_id,
+    snapshot_status: snapshotStatus,
+    title: pin.title,
+    doc_date: pin.doc_date,
+    evidence_group: pin.evidence_group,
+    evidence_group_label: pin.evidence_group_label,
+    evidence_kind: pin.evidence_kind,
+    text_origin: pin.text_origin,
+    excerpt: fenceLibraryExcerpt({
+      librarySlug: lib.library_slug,
+      citationId: pin.citation_id,
+      text: excerptText,
+    }),
+    quoted: 'library',
+    ocr_status: pin.ocr_status,
+    ocr_engine: pin.ocr_engine,
+    ocr_confidence: pin.ocr_confidence,
+    ocr_limitation_note: ocrLimitationNote(pin.ocr_status, pin.ocr_engine, pin.ocr_confidence),
+    scan_ref: pin.scan_ref,
+    revision_id: pin.revision_id,
+    revision_timestamp: pin.revision_timestamp,
+    section_path: pin.section_path,
+    timestamp_start: pin.timestamp_start,
+    timestamp_end: pin.timestamp_end,
+    score: 1.0,
+    pin: {
+      library_slug: lib.library_slug,
+      snapshot_id: pin.snapshot_id,
+      object_sha256: pin.object_sha256,
+      citation_id: pin.citation_id,
+      doc_canonical_key: pin.doc_canonical_key,
+      ...(pin.publication_key ? { publication_key: pin.publication_key } : {}),
+      ...(pin.revision_id ? { revision_id: pin.revision_id } : {}),
+      grant_epoch: lib.access_epoch,
+    },
+  };
+}
+
+export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Promise<LibraryEvidenceBundle> {
+  if (input.libraries.length === 0) {
+    return { groups: [], items: [], coverage: [], pins: [] };
+  }
+
+  const signals = buildBoundedFts5Query(input.query);
+  const limitPerLib = Math.max(1, Math.min(20, input.limitPerLibrary ?? 5));
+  const timeoutMs = input.timeoutMs ?? DEFAULT_LIBRARY_SEARCH_TIMEOUT_MS;
+  const pinsByLib = new Map<string, LibraryPinToken[]>();
+  for (const p of input.libraryPins ?? []) {
+    const arr = pinsByLib.get(p.library_slug) ?? [];
+    arr.push(p);
+    pinsByLib.set(p.library_slug, arr);
+  }
+
+  const allItems: LibraryEvidenceItem[] = [];
+  const allCoverage: LibraryCoverageNotice[] = [];
+  const degraded: Array<{ library_slug: string; reason: string; message: string }> = [];
+
+  await Promise.all(input.libraries.map(async (lib) => {
+    const libDir = resolveLibraryDir(input.gbrainHome, lib.library_slug);
+    let catalogDb;
+    try {
+      catalogDb = openLibraryCatalog(libDir, { readonly: true });
+    } catch {
+      // Multi-machine unindexed library on this host: skip silently on unscoped, degrade only on explicit scope
+      if (input.explicitScope) {
+        degraded.push({
+          library_slug: lib.library_slug,
+          reason: 'library_index_unavailable',
+          message: `Library "${lib.library_slug}" is not indexed on this Brain Host yet; run gbrain library index ${lib.library_slug}.`,
+        });
+      }
+      return;
+    }
+
+    try {
+      const catState = readCatalogState(catalogDb);
+      if (catState.observed_disconnect_epoch !== lib.disconnect_epoch || !catState.active_snapshot_id) {
+        if (input.explicitScope) {
+          degraded.push({
+            library_slug: lib.library_slug,
+            reason: 'library_index_unavailable',
+            message: `Library "${lib.library_slug}" has no current local index snapshot; rebuild with gbrain library index ${lib.library_slug}.`,
+          });
+        }
+        return;
+      }
+
+      const activeSnapPath = snapshotDbPath(libDir, catState.active_snapshot_id);
+      if (!existsSync(activeSnapPath)) {
+        degraded.push({
+          library_slug: lib.library_slug,
+          reason: 'library_index_unavailable',
+          message: `Active snapshot file missing for "${lib.library_slug}"; rebuild with gbrain library index ${lib.library_slug}.`,
+        });
+        return;
+      }
+
+      const libPins = pinsByLib.get(lib.library_slug) ?? [];
+      const libItems: LibraryEvidenceItem[] = [];
+
+      // Clarification #2 (anti-substitution): if a companion pin explicitly locks a revision_id,
+      // resolve strictly from catalog pin_records (NEVER silently substitute a newer refresh competitor!).
+      // Unversioned pins (without revision_id) scope publication_key without suppressing general FTS search.
+      const revisionPins = libPins.filter((p) => Boolean(p.revision_id)).slice(0, Math.min(limitPerLib, 20));
+      const pubScopedPin = libPins.find((p) => Boolean(p.publication_key) && !p.revision_id);
+
+      if (revisionPins.length > 0) {
+        const pinLoopDeadlineAt = Date.now() + timeoutMs;
+        for (const pin of revisionPins) {
+          const remainingMs = pinLoopDeadlineAt - Date.now();
+          if (remainingMs <= 0) {
+            degraded.push({
+              library_slug: lib.library_slug,
+              reason: 'library_deadline_exceeded',
+              message: `Pinned lookup on "${lib.library_slug}" exceeded ${timeoutMs}ms deadline.`,
+            });
+            break;
+          }
+          const exactPinRow = pin.citation_id
+            ? lookupPinByCitationId(catalogDb, pin.citation_id)
+            : lookupPinBySnapshotAndRevision(catalogDb, {
+                snapshotId: pin.snapshot_id,
+                objectSha256: pin.object_sha256,
+                revisionId: pin.revision_id,
+                docCanonicalKey: pin.doc_canonical_key,
+              })[0] ?? null;
+
+          if (exactPinRow) {
+            let excerptBody = `Pinned reference record: ${exactPinRow.title} (revision ${exactPinRow.revision_id ?? 'pinned'})`;
+            const pinnedSnapPath = snapshotDbPath(libDir, exactPinRow.snapshot_id);
+            if (existsSync(pinnedSnapPath)) {
+              try {
+                const pinQueryArgs = {
+                  ftsQuery: signals.sanitizedFtsQuery || `"${exactPinRow.title.split(/\s+/)[0] ?? 'ref'}"`,
+                  limit: 10,
+                };
+                const pinnedRes = input.isolateSubprocess
+                  ? await runIsolatedSnapshotFts(pinnedSnapPath, pinQueryArgs, Math.max(10, remainingMs))
+                  : executeSnapshotFtsQuerySync({ snapshotDbPath: pinnedSnapPath, ...pinQueryArgs });
+                const match = pinnedRes.hits.find((h) => h.citation_id === exactPinRow.citation_id);
+                if (match) excerptBody = match.snippet_text || match.body.slice(0, 400);
+              } catch {
+                // Keep pin metadata summary cleanly
+              }
+            }
+            libItems.push(pinRowToEvidenceItem(exactPinRow, lib, catState.active_snapshot_id, excerptBody, pin.snapshot_id));
+          }
+        }
+        allItems.push(...libItems);
+        return;
+      }
+
+      // General bounded body search on active snapshot (Clarification #3)
+      let childRes: SearchChildResult;
+      try {
+        const queryArgs = {
+          ftsQuery: signals.sanitizedFtsQuery,
+          since: input.since ?? null,
+          until: input.until ?? null,
+          publicationKey: pubScopedPin?.publication_key ?? null,
+          limit: limitPerLib * 3,
+        };
+        childRes = input.isolateSubprocess
+          ? await runIsolatedSnapshotFts(activeSnapPath, queryArgs, timeoutMs)
+          : executeSnapshotFtsQuerySync({ snapshotDbPath: activeSnapPath, ...queryArgs });
+      } catch (err) {
+        const code = (err as { code?: string })?.code === 'library_deadline_exceeded'
+          ? 'library_deadline_exceeded'
+          : 'library_index_unavailable';
+        degraded.push({
+          library_slug: lib.library_slug,
+          reason: code,
+          message: (err as Error).message,
+        });
+        return;
+      }
+
+      const manifest = readCatalogManifest(catalogDb);
+      const declarations: LibraryCoverageDeclarations = childRes.declarationsJson
+        ? (JSON.parse(childRes.declarationsJson) as LibraryCoverageDeclarations)
+        : manifest?.coverage_declarations ?? { inventory_complete: false };
+
+      for (const hit of childRes.hits) {
+        if (libItems.length >= limitPerLib) break;
+        const rel = evaluateLibraryRelevance(
+          signals,
+          { title: hit.title, body: hit.body, bm25Rank: hit.bm25_rank },
+          { explicitScope: input.explicitScope || libPins.length > 0 },
+        );
+        if (!rel.passed) continue;
+
+        const ocrStatus = hit.ocr_status as LibraryOcrStatus;
+        libItems.push({
+          citation_id: hit.citation_id,
+          library_slug: lib.library_slug,
+          library_title: lib.title,
+          snapshot_id: catState.active_snapshot_id,
+          snapshot_status: 'active',
+          title: hit.title,
+          doc_date: hit.doc_date,
+          evidence_group: hit.evidence_group,
+          evidence_group_label: hit.evidence_group_label,
+          evidence_kind: hit.evidence_kind,
+          text_origin: hit.text_origin,
+          excerpt: fenceLibraryExcerpt({
+            librarySlug: lib.library_slug,
+            citationId: hit.citation_id,
+            text: hit.snippet_text || hit.body.slice(0, 400),
+          }),
+          quoted: 'library',
+          ocr_status: ocrStatus,
+          ocr_engine: hit.ocr_engine,
+          ocr_confidence: hit.ocr_confidence,
+          ocr_limitation_note: ocrLimitationNote(ocrStatus, hit.ocr_engine, hit.ocr_confidence),
+          scan_ref: hit.scan_ref,
+          revision_id: hit.revision_id,
+          revision_timestamp: hit.revision_timestamp,
+          section_path: hit.section_path,
+          timestamp_start: hit.timestamp_start,
+          timestamp_end: hit.timestamp_end,
+          score: Number(rel.normalizedScore.toFixed(4)),
+          pin: {
+            library_slug: lib.library_slug,
+            snapshot_id: catState.active_snapshot_id,
+            object_sha256: hit.object_sha256,
+            citation_id: hit.citation_id,
+            doc_canonical_key: hit.doc_canonical_key,
+            ...(hit.publication_key ? { publication_key: hit.publication_key } : {}),
+            ...(hit.revision_id ? { revision_id: hit.revision_id } : {}),
+            grant_epoch: lib.access_epoch,
+          },
+        });
+      }
+
+      const covNotices = classifyLibraryCoverage({
+        librarySlug: lib.library_slug,
+        declarations,
+        since: input.since ?? null,
+        until: input.until ?? null,
+        matchedItems: libItems,
+        inWindowIncompleteOcrDocs: childRes.inWindowIncompleteOcr,
+        explicitScope: input.explicitScope || libPins.length > 0,
+      });
+
+      allItems.push(...libItems);
+      allCoverage.push(...covNotices);
+    } finally {
+      catalogDb.close();
+    }
+  }));
+
+  // D3 Layer 2: Pre-delivery in-flight revocation check BEFORE emitting any item, pin, count, or notice!
+  let finalItems = allItems;
+  let finalCoverage = allCoverage;
+  let finalDegraded = degraded;
+  if (input.recheckAuthorizedSlugs) {
+    const stillAllowed = await input.recheckAuthorizedSlugs();
+    finalItems = allItems.filter((it) => stillAllowed.has(it.library_slug));
+    finalCoverage = allCoverage.filter((c) => stillAllowed.has(c.library_slug));
+    finalDegraded = degraded.filter((d) => stillAllowed.has(d.library_slug));
+  }
+
+  // Group items by adapter-driven evidence_group_label (D2)
+  const groupMap = new Map<string, { label: string; count: number; libs: Set<string>; hasOcr: boolean }>();
+  for (const it of finalItems) {
+    const existing = groupMap.get(it.evidence_group);
+    if (existing) {
+      existing.count++;
+      existing.libs.add(it.library_slug);
+      if (it.ocr_status !== 'not_applicable') existing.hasOcr = true;
+    } else {
+      groupMap.set(it.evidence_group, {
+        label: it.evidence_group_label,
+        count: 1,
+        libs: new Set([it.library_slug]),
+        hasOcr: it.ocr_status !== 'not_applicable',
+      });
+    }
+  }
+
+  const groups: LibraryEvidenceGroup[] = [...groupMap.entries()].map(([key, g]) => ({
+    evidence_group: key,
+    label: g.label,
+    item_count: g.count,
+    libraries: [...g.libs].sort(),
+    ...(g.hasOcr ? { caveat: 'Contemporary OCR source; verify critical details against scan_ref.' } : {}),
+  }));
+
+  const pins = finalItems.map((it) => it.pin);
+  return {
+    groups,
+    items: finalItems,
+    coverage: finalCoverage,
+    pins,
+    ...(finalDegraded.length > 0 ? { degraded: finalDegraded } : {}),
+  };
+}

@@ -37,7 +37,7 @@ export const ROOM_DEADLINE_MS = 3_000;
 export const ROOM_MAX_REFS = 2_000;
 
 /** Why the room could not read an item. */
-export type RoomReason = 'readers' | 'folder_rule' | 'labelled_only' | 'private_label' | 'derived' | 'personal_source';
+export type RoomReason = 'readers' | 'folder_rule' | 'labelled_only' | 'private_label' | 'derived' | 'personal_source' | 'library_grant';
 /** Why an item, or the whole answer, could not be judged. */
 export type RoomUnknownReason = 'invalid' | 'not_permitted' | 'unknown_principal' | 'unbound' | 'mark_failed' | 'deadline' | 'response_cap'
   | 'op_not_covered' | 'not_found' | 'not_identified' | 'over_limit' | 'not_supported';
@@ -117,6 +117,7 @@ const EXTRACTORS: Record<string, (result: unknown, src: string, original: unknow
   remember: r => isObj(r) && Array.isArray(r.items) ? r.items.map(factSlot) : [factSlot(r)],
   household_due: (r, src) => isObj(r) && Array.isArray(r.items) ? r.items.map(i => pageSlot(i, src)) : [],
   at_risk: (r, src) => isObj(r) && Array.isArray(r.items) ? r.items.map(i => pageSlot(i, src)) : [],
+  library_cite: () => [],
 };
 /** Writes mark their own result, but a write's answer is never stamped degraded for its marks: a committed write must not read as one to retry. */
 const ROOM_WRITE_OPS: ReadonlySet<string> = new Set(['put_page', 'remember']);
@@ -308,27 +309,45 @@ async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput)
   const hot = input.hotMemory === undefined ? undefined : structuredClone(input.hotMemory);
   const slots: Slot[] = extractor ? extractor(result, input.sourceId, input.result).filter((s): s is Slot => !!s) : [];
   if (isObj(hot) && isObj(hot.brain_hot_memory)) for (const f of arr(hot.brain_hot_memory.facts)) { const s = factSlot(f); if (s) slots.push(s); }
-  // search and query: the saved facts that ride _meta.retrieval (and the model-visible saved-facts block) are items too.
-  const retrieval = isObj(input.retrieval) && Array.isArray(input.retrieval.saved_facts) ? structuredClone(input.retrieval) as Record<string, unknown> : undefined;
+  // search and query: saved_facts and library_evidence that ride _meta.retrieval (and model-visible blocks) are items too.
+  const retrieval = isObj(input.retrieval) && (Array.isArray(input.retrieval.saved_facts) || isObj(input.retrieval.library_evidence))
+    ? structuredClone(input.retrieval) as Record<string, unknown>
+    : undefined;
   if (retrieval) for (const f of arr(retrieval.saved_facts)) { const s = factSlot(f); if (s) slots.push(s); }
+  const libItems: Array<Record<string, unknown>> = [];
+  if (retrieval && isObj(retrieval.library_evidence)) {
+    for (const it of arr(retrieval.library_evidence.items)) if (isObj(it)) libItems.push(it);
+  }
+  if (isObj(result) && isObj(result.library_evidence)) {
+    for (const it of arr(result.library_evidence.items)) if (isObj(it)) libItems.push(it);
+  }
+  if (input.op === 'library_cite' && isObj(result) && typeof result.library_slug === 'string') {
+    libItems.push(result);
+  }
   let unavailable: RoomUnavailable | null = !extractor ? new RoomUnavailable('op_not_covered')
     : d.invalid ? new RoomUnavailable('invalid', d.invalid)
     : input.unavailable ? new RoomUnavailable(input.unavailable.reason, input.unavailable.detail)
     : !engine ? new RoomUnavailable('not_supported') : null;
   let decisions = new Map<string, RoomAccess>();
+  const roomAllowedLibSlugs = new Set<string>();
   // GST-3058: results whose body holds text the room's own (world-only) read strips; the mark is per page.
   const bodyStrips = new Set<Slot>();
   const refs = new Map<string, Ref>();
   for (const s of slots) for (const r of s.ref ? [s.ref, ...(s.also ?? [])] : []) if (refs.size < ROOM_MAX_REFS) refs.set(refKey(r), r);
-  if (!unavailable && slots.length) {
+  if (!unavailable && (slots.length || libItems.length)) {
     try {
       let late = false;
       decisions = await withDeadline((async () => {
         await deadlineForTests?.delay();
         const access = late ? null : await roomAccessFor(engine!, caller, d.principals);
         if (!access || late) return new Map<string, RoomAccess>();
-        const out = await decide(engine!, access, d.principals, [...refs.values()]);
+        const out = slots.length ? await decide(engine!, access, d.principals, [...refs.values()]) : new Map<string, RoomAccess>();
         if (access.owner !== true) for (const s of slots) if (s.bodyStrips && await s.bodyStrips()) bodyStrips.add(s);
+        if (libItems.length && !late) {
+          const { resolveAuthorizedLibraries, resolveRoomLibraryCaller } = await import('../libraries/grants.ts');
+          const libs = await resolveAuthorizedLibraries(engine!, resolveRoomLibraryCaller(access));
+          for (const l of libs) roomAllowedLibSlugs.add(l.library_slug);
+        }
         return out;
       })(), deadlineForTests?.ms ?? input.deadlineMs ?? ROOM_DEADLINE_MS, () => { late = true; });
     } catch (e) {
@@ -352,6 +371,26 @@ async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput)
     if (s.ref && !listed.has(refKey(s.ref))) {
       listed.add(refKey(s.ref));
       meta.above.push({ ...refOut(s.ref), ...(access.readable === 'unknown' ? { unknown: access.reason } : { reason: access.reason }) });
+    }
+  }
+  for (const it of libItems) {
+    const slug = typeof it.library_slug === 'string' ? it.library_slug : '';
+    const access: RoomAccess = unavailable
+      ? { readable: 'unknown', reason: unavailable.reason }
+      : !slug
+        ? { readable: 'unknown', reason: 'not_identified' }
+        : roomAllowedLibSlugs.has(slug)
+          ? { readable: true }
+          : { readable: false, reason: 'library_grant' };
+    it[ROOM_ACCESS_KEY] = access;
+    meta.counts.items++;
+    if (access.readable === true) { meta.counts.readable++; continue; }
+    if (access.readable === false) { meta.counts.above++; meta.by_reason[access.reason] = (meta.by_reason[access.reason] ?? 0) + 1; }
+    else meta.counts.unknown++;
+    const key = `lib:${slug}`;
+    if (slug && !listed.has(key)) {
+      listed.add(key);
+      meta.above.push({ library_slug: slug, ...(access.readable === 'unknown' ? { unknown: access.reason } : { reason: access.reason }) });
     }
   }
   if (unavailable) { meta.unavailable = unavailable.reason; meta.complete = false; }

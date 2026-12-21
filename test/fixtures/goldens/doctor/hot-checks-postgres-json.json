@@ -1536,7 +1536,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 212/212 public tables",
+            "message": "RLS enabled on 215/215 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1595,7 +1595,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1574 column(s) verified against live schema",
+            "message": "1604 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -1603,7 +1603,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 212 table(s) the applied migrations create exist.",
+            "message": "All 215 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -5108,6 +5108,19 @@
           },
           {
             "category": "brain",
+            "details": {
+              "docs": "docs/guides/libraries.md#doctor"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No external reference libraries attached on this brain.",
+            "name": "libraries",
+            "priority": "hygiene",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "elapsed_ms": "<volatile>",
             "message": "Every fact line on 0 facts page(s) carries a date.",
             "name": "facts_undated_lines",
@@ -7702,7 +7715,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 212/212 public tables",
+            "message": "RLS enabled on 215/215 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7761,7 +7774,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1574 column(s) verified against live schema",
+            "message": "1604 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7769,7 +7782,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 212 table(s) the applied migrations create exist.",
+            "message": "All 215 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -11279,6 +11292,19 @@
             "elapsed_ms": "<volatile>",
             "message": "No storage shelf and no interim storage records on this brain.",
             "name": "storage_manifest",
+            "priority": "hygiene",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "docs": "docs/guides/libraries.md#doctor"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No external reference libraries attached on this brain.",
+            "name": "libraries",
             "priority": "hygiene",
             "readiness_state": "not_applicable",
             "severity": "info",

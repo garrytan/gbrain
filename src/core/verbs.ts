@@ -122,6 +122,7 @@ const remember: Operation = {
     claim_unit: { type: 'string', description: 'Typed claim unit, e.g. USD.', fullSurfaceOnly: true },
     claim_period: { type: 'string', description: 'Typed claim period, e.g. monthly.', fullSurfaceOnly: true },
     facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.', fullSurfaceOnly: true },
+    promote_from_library: { type: 'boolean', description: 'Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).', fullSurfaceOnly: true },
   },
   mutating: true,
   scope: 'write',
@@ -134,6 +135,16 @@ const remember: Operation = {
       return runRememberBatch(ctx, p, remember.handler, (code, message, suggestion) => verbError(code as never, message, suggestion));
     }
     p = await (await import('./profile/remember.ts')).profileRemember(ctx, p);
+    const { checkLibraryFactPromotion } = await import('./libraries/taint.ts');
+    if (typeof p.fact === 'string') {
+      const promoCheck = checkLibraryFactPromotion(p.fact, {
+        explicitPromotion: p.promote_from_library === true,
+        provenance: typeof p.provenance === 'string' ? p.provenance : undefined,
+      });
+      if (promoCheck.blocked) {
+        throw verbError('library_promotion_forbidden', promoCheck.reason!, 'Keep library findings as citations, or pass promote_from_library: true with provenance when the user explicitly asks to save an excerpt.');
+      }
+    }
     const { unquoteFactText } = await import('./search/transcript-quote.ts');
     // #8377: a fact an agent copied out of a quoted read (recall, context_pack, hot memory) is stored without the fence.
     const fact = typeof p.fact === 'string' ? (ctx.remote === false ? p.fact : unquoteFactText(p.fact)).trim() : '';

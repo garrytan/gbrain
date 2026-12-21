@@ -1,0 +1,109 @@
+# Reference Libraries (External Read-Only Corpora)
+
+GBrain Reference Libraries let you attach large read-only external archives—such as historical
+newspaper scans, encyclopedia snapshots, or oral history collections stored in Backblaze B2,
+S3-compatible object storage, or a local directory—and query them alongside your personal brain
+without bloating personal pages, leaking archive text into personal memory, or depending on
+any external server or SSH tunnel.
+
+## Architecture
+
+- **Portable Brain-Host execution:** every Brain Host maintains a private local directory under
+  `~/.gbrain/libraries/<slug>/` (`0700`) containing `catalog.sqlite` (active snapshot pointer,
+  manifest metadata, persistent `pin_records`, and bounded LRU excerpt cache metadata) plus
+  isolated per-snapshot external-content SQLite FTS5 databases (`snapshots/<snapshot_id>.sqlite`).
+- **Strictly read-only storage boundary:** `ReadOnlyLibraryStorage` exposes only `listWithMeta`,
+  `headMeta`, strict HTTP 206 `downloadRange`, `downloadStream`, and `downloadBounded`. Write
+  and delete operations do not exist on this interface, and `gbrain library attach` refuses any
+  bucket/prefix that overlaps GBrain's configured backup destination.
+- **Portable content-addressed citations (`cit:v1`):** every citation ID embeds the library slug,
+  16-hex prefix of the object's content SHA-256 (never an S3 multipart ETag), adapter ID,
+  percent-escaped canonical document key, and exact byte/frame locator. Rebuilding the same archive
+  on another machine or switching from local staging to S3/B2 produces byte-identical citation IDs.
+- **Zero-LLM, zero-embedding default:** indexing uses SQLite FTS5 with BM25 ranking and a
+  deterministic relevance gate—zero embedding API calls and zero LLM calls by default.
+
+## Quick Start
+
+```bash
+# 1. Read-only DBA-free preview (contents, samples, coverage gaps, disk/egress estimates)
+gbrain library inspect b2://my-archive-bucket/newspapers \
+  --endpoint https://s3.us-west-004.backblazeb2.com \
+  --region us-west-004 \
+  --credential-ref ARCHIVE_RO --json
+
+# 2. Attach library metadata on the Brain Host
+gbrain library attach b2://my-archive-bucket/newspapers \
+  --endpoint https://s3.us-west-004.backblazeb2.com \
+  --region us-west-004 \
+  --slug sf-newspapers-1906 \
+  --title "San Francisco 1906 Newspapers" \
+  --adapter newspaper-ocr-v1 \
+  --credential-ref ARCHIVE_RO
+
+# 3. Build the crash-safe local FTS5 snapshot index and verify status
+gbrain library index sf-newspapers-1906 --json
+gbrain library status sf-newspapers-1906 --json
+
+# 4. Query normally — attached libraries participate automatically when relevant
+gbrain query "earthquake relief committees April 1906" --since 1906-04-19 --until 1906-04-20
+
+# 5. Reopen and cryptographically verify an exact citation from storage or cache
+gbrain library cite "cit:v1:sf-newspapers-1906:..."
+```
+
+## MCP & Harness Integration
+
+- `library_list` and `library_cite` are available on `core`, `starter`, and `full` MCP surfaces.
+- `query`, `search`, and `recall` accept optional `libraries`, `include_libraries` (default `true`),
+  and stateless follow-up `library_pins`.
+- Library evidence is returned both in `_meta.retrieval.library_evidence` (preserved by lean meta)
+  and as a model-visible text block in `content[]` so harnesses that strip `_meta` still see
+  grouped excerpts, OCR caveats, 4-state coverage notices, and follow-up pins.
+- Every excerpt is wrapped in an untrusted quotation fence (`gbrain-library-quote`).
+
+## Coverage & Freshness Semantics
+
+Library search distinguishes four honest data states from runtime failures:
+
+1. `missing_issue` — the requested window overlaps a declared `known_missing_issues` gap.
+2. `incomplete_ocr` — issues exist in the window with `partial` or `missing_text_layer` OCR.
+3. `unknown_inventory` — the corpus has `inventory_complete: false` or lies outside declared bounds.
+4. `searched_no_match` — inventory and OCR are verified complete for the queried scope with zero matching passages.
+
+Runtime failures (`library_deadline_exceeded`, `library_index_unavailable`,
+`library_range_not_supported`) surface formal degraded notices or structured errors instead of false "no coverage" claims.
+
+## Security, Revocation & Personal Memory Isolation
+
+- **Live cross-process revocation:** `gbrain library grant <slug> member:<id>` (also `group:<id>`
+  or `client:<id>`), `gbrain library revoke <slug> <principal>`, and
+  `gbrain library disconnect <slug> --yes` update Postgres/PGLite epochs immediately. Every search and
+  `library_cite` re-checks authorization live before returning data, collapsing unknown, revoked,
+  and disconnected libraries into an indistinguishable not-found response.
+- **Eval-capture & explicit promotion guards:** library-bearing queries and cited library excerpts
+  are excluded from personal `eval_candidates` capture, and `remember` refuses fenced or cited
+  library excerpts before unquoting unless the caller explicitly passes `promote_from_library: true`
+  with `provenance`.
+- **Session taint ledger:** local host `library_list`/`library_cite`/search flows record session
+  watermarks in `library_session_taint` (cross-surface session scrubbing across OpenClaw
+  ContextEngine, hooks, Memorable, dream synthesis, and conversation archiving ships in the
+  companion isolation PR).
+
+## Writing Third-Party Adapters
+
+Install custom read-only adapters under `~/.gbrain/library-adapters/<adapter-id>/adapter.json`
+matching the strict descriptor schema (`protocol_version`, `adapter_id`, `version`,
+`description`, `default_evidence_group`, `default_evidence_group_label`, `command`, and
+`entrypoint`), inspect installed adapters with `gbrain library adapters list`, and pin the
+computed `digest_sha256` in `trusted-adapters.json` via `gbrain library adapters trust <adapter-id>`.
+GBrain runs third-party adapters in a scrubbed-environment subprocess over bounded NDJSON
+stdin/stdout IPC (owner-trusted OS subprocess boundary, never exposing `GBRAIN_*`, AWS/B2
+credentials, or API keys in child `env`).
+
+## Doctor
+
+Run `gbrain doctor --only libraries --json` to verify that every attached reference library has a
+readable `catalog.sqlite`, current `disconnect_epoch`, and intact local snapshot database on this
+Brain Host. Missing or epoch-drifted local indexes report a consent-gated (`ask_user`)
+`gbrain library index <slug>` fix so agents confirm with the operator before pulling remote archives.
