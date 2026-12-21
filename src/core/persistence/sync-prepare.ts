@@ -28,7 +28,7 @@ import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
-import { isTombstoneRenameTarget, renamePageKeys, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
+import { isTombstoneRenameTarget, renamePageKeys, tombstoneAccessRuleMessage, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
 import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -1042,7 +1042,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       let applied = ready;
       if (renamed) {
         if (tombstoneTarget) await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
-          onMissing: () => syncPublicationRefusal('page_identity_changed', 'The destination tombstone changed before the rename applied.', row, p, `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`) });
+          onMissing: () => syncPublicationRefusal('page_identity_changed', 'The destination tombstone changed before the rename applied.', row, p, `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`),
+          onAccessRestricted: () => syncPublicationRefusal('page_identity_changed', 'The destination tombstone is protected by an exact page access rule.', row, p, tombstoneAccessRuleMessage(row.source_id, p.path!, row.slug)) });
         // The page moves first, keeping its id, inbound links and history and leaving
         // `old -> new` in slug_aliases; the file content is then prepared against it.
         if (await tx.updateSlug(renamed.slug, row.slug, source) !== 1) throw syncPublicationRefusal('page_identity_changed', 'The renamed page could not move to its new slug.', row, p,

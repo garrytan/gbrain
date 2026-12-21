@@ -417,7 +417,8 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
       let applied = ready;
       if (moved) {
         if (tombstoneTarget) await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
-          onMissing: () => changedSincePreview(row.source_id, p.path, `tombstone ${row.slug} changed before ${moved.slug} could move onto it`, kind) });
+          onMissing: () => changedSincePreview(row.source_id, p.path, `tombstone ${row.slug} changed before ${moved.slug} could move onto it`, kind),
+          onAccessRestricted: () => changedSincePreview(row.source_id, p.path, `deleted page ${row.slug} is protected by an exact page access rule and cannot be vacated until purged`, kind) });
         if (await tx.updateSlug(moved.slug, row.slug, source) !== 1) throw changedSincePreview(row.source_id, p.path, `page ${moved.slug} could not move to ${row.slug}`, kind);
         if (publication.renamedType) await tx.executeRaw('UPDATE pages SET type=$3 WHERE source_id=$1 AND slug=$2', [row.source_id, row.slug, publication.renamedType]);
         let movedImport: PreparedContentImport | undefined;

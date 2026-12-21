@@ -60,8 +60,11 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import { decideOriginTwins, readOriginClaimants, slugPathOccupied, type OriginConflict } from './origin-twins.ts';
 import { originConflictHold } from './sync-screen.ts';
-import { readSyncFile } from './sync-discovery.ts';
-import { frontmatterIdentity } from '../sync-rename-identity.ts';
+import { incomingId, readSyncFile, type SyncDiscovery, type SyncEntry } from './sync-discovery.ts';
+import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity } from '../sync-rename-identity.ts';
+import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
+import type { DowngradedRename, SyncManifest } from '../sync.ts';
+import { isMarkdownTombstoneRenamePath, tombstoneAccessRuleMessage } from './sync-rename-tombstone.ts';
 import { applyHeldDeletions, newHeldDeletionState, type HeldDeletionState } from './sync-held-deletions.ts';
 
 /** Legacy pages the sweep screens per pass after the incarnation's first full round (design §2.7, [estimated]). */
@@ -150,6 +153,123 @@ function levelMeta(level: ShadowLevel, entry: ShadowPath): Partial<GitHoldMeta> 
   return { blob_oid: entry.state.level };
 }
 
+const passGitRenamesCache = new WeakMap<ShadowLevel, Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; downgrades: DowngradedRename[] }>>();
+const CLEAN_TOMBSTONE_DIRTY = new Set(['clean', 'clean_eol', 'clean_lfs', 'deleted']);
+
+/**
+ * #6729 / #13015: confirmed Git renames for a pass level, memoized per `ShadowLevel`
+ * so tombstone-rename promotion (`applyPassRound`) and batch pairing (`batchEntries`)
+ * never invoke `confirmedSyncDelta` or `confirmRenameIdentities` twice on one round.
+ */
+export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; downgrades: DowngradedRename[] }> {
+  const cached = passGitRenamesCache.get(level);
+  if (cached) return cached;
+  const promise = (async () => {
+    const confirm = { sourceId: level.sourceId, sourcePathOf: (path: string) => passEntryPaths(level, path).sourcePath };
+    const manifests: SyncManifest[] = [];
+    if (level.baselineCommit && level.baselineCommit !== level.head) {
+      const delta = await confirmedSyncDelta(engine, level.gitRoot, level.baselineCommit, level.head, confirm);
+      if (delta.status === 'ok') manifests.push(delta.manifest);
+      else if (level.mode === 'committed') return { map: null, downgrades: [] };
+    }
+    if (level.mode === 'working') manifests.push(await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm));
+    if (!manifests.length) return { map: null, downgrades: [] };
+    const downgrades = manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: passEntryPaths(level, pair.from).sourcePath, to: passEntryPaths(level, pair.to).sourcePath }));
+    const map = new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
+    return { map, downgrades };
+  })();
+  passGitRenamesCache.set(level, promise);
+  return promise;
+}
+
+/**
+ * #13015: promotes a user-deleted tombstone (`deleted_edited` / `deleted_same`,
+ * where `syncDeleted !== true`) to `import` when a live Git rename or held rename
+ * lands on its path, BEFORE `applyDeleteValve` and `writePassHolds` run. Ordinary
+ * restores of deleted files have no matching leaving rename and stay held.
+ */
+async function promoteTombstoneRenameTargets(engine: BrainEngine, level: ShadowLevel, input: Pick<PassApplyInput, 'remote' | 'grantPrefixes'>): Promise<Set<string>> {
+  const confirmedOrigins = new Set<string>();
+  const candidates: ShadowPath[] = [];
+  const leavingByPath = new Map<string, ShadowPath>();
+  for (const entry of level.paths) {
+    if (entry.result.inFlight) continue;
+    if (entry.result.action === 'delete' && !entry.result.settled && entry.pageId != null) { leavingByPath.set(entry.path, entry); continue; }
+    if (!entry.state.page || entry.state.page.live || entry.state.level === null || entry.ambiguousOrigin) continue;
+    if (entry.result.cls !== 'deleted_edited' && entry.result.cls !== 'deleted_same') continue;
+    if (input.remote && input.grantPrefixes && !grantSees(level, entry, input.grantPrefixes)) continue;
+    if (level.mode === 'committed' && entry.state.dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(entry.state.dirty)) continue;
+    const { sourcePath } = passEntryPaths(level, entry.path);
+    if (isMarkdownTombstoneRenamePath(sourcePath) && entry.slug === resolveSlugForPath(sourcePath)) candidates.push(entry);
+  }
+  if (!candidates.length || (!leavingByPath.size && !level.heldRenames.length)) return confirmedOrigins;
+  const twinsAt = new Map<string | null | undefined, number>();
+  for (const entry of level.paths) {
+    if (entry.result.action === 'import' && (!entry.state.page || !entry.state.page.live)) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
+  }
+  for (const entry of candidates) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
+  const leavingAt = new Map<string, ShadowPath[]>();
+  for (const gone of leavingByPath.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
+    const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
+  }
+  const discovery = { root: level.root, gitRoot: level.gitRoot, target: level.head, sourceId: level.sourceId } as SyncDiscovery;
+  const named = (entry: ShadowPath): SyncEntry => ({ ...passEntryPaths(level, entry.path), action: 'import', working: level.mode === 'working' && entry.state.level !== entry.state.tree });
+  const hasLiveHeldRename = async (entry: ShadowPath): Promise<boolean> => {
+    if (!level.heldRenames.length) return false;
+    const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
+    const held = heldAt(entry.path) ?? heldAt((await readPassGitRenames(engine, level)).map?.get(entry.path)?.from);
+    if (!held || held.pageId === entry.pageId) return false;
+    const origin = await engine.readPageSnapshot(held.slug, { sourceId: level.sourceId, includeDeleted: true });
+    if (!origin || origin.page.id !== held.pageId || origin.page.deleted_at != null || origin.page.source_path == null) return false;
+    if (syncOriginPath(origin.page.source_path) !== syncOriginPath(held.sourcePath)) return false;
+    const rawId = (origin.page.frontmatter as Record<string, unknown> | null)?.id;
+    const fmId = typeof rawId === 'string' ? rawId : typeof rawId === 'number' || typeof rawId === 'boolean' ? String(rawId) : null;
+    return !explicitIdVeto(incomingId(discovery, named(entry)), fmId);
+  };
+  for (const entry of candidates) {
+    if (await hasLiveHeldRename(entry)) {
+      settleAs(entry, { cls: 'import', settled: false, action: 'import', classAction: 'owner', state: undefined, side: undefined, restored: undefined });
+      continue;
+    }
+    const exact = (leavingAt.get(entry.state.level ?? '') ?? []);
+    if (exact.length === 1 && (twinsAt.get(entry.state.level) ?? 0) === 1) {
+      settleAs(entry, { cls: 'import', settled: false, action: 'import', classAction: 'owner', state: undefined, side: undefined, restored: undefined });
+      confirmedOrigins.add(exact[0]!.path);
+      continue;
+    }
+    const inexact = (await readPassGitRenames(engine, level)).map?.get(entry.path);
+    if (inexact && leavingByPath.has(inexact.from)) {
+      settleAs(entry, { cls: 'import', settled: false, action: 'import', classAction: 'owner', state: undefined, side: undefined, restored: undefined });
+      confirmedOrigins.add(inexact.from);
+    }
+  }
+  return confirmedOrigins;
+}
+
+/**
+ * #13015: leaving live `delete` paths whose rename destination is currently
+ * `inFlight` (for example, an async `delete_page` Git effect still draining on
+ * the destination tombstone). Neither `applyDeleteValve` nor `triageRound` may
+ * delete or withhold those origins until the in-flight destination settles.
+ */
+export async function deferInFlightRenameDeletes(engine: BrainEngine, level: ShadowLevel, deletes: readonly ShadowPath[], inFlight: readonly ShadowPath[]): Promise<Set<string>> {
+  const deferred = new Set<string>();
+  const arriving = inFlight.filter(entry => entry.state.level !== null && (!entry.state.page || (!entry.state.page.live && isMarkdownTombstoneRenamePath(passEntryPaths(level, entry.path).sourcePath))));
+  if (!deletes.length || !arriving.length) return deferred;
+  const leavingByPath = new Map(deletes.map(entry => [entry.path, entry]));
+  const leavingAt = new Map<string, ShadowPath[]>();
+  for (const gone of deletes) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
+    const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
+  }
+  for (const dest of arriving) {
+    const exact = leavingAt.get(dest.state.level ?? '') ?? [];
+    if (exact.length === 1) { deferred.add(exact[0]!.path); continue; }
+    const inexact = (await readPassGitRenames(engine, level)).map?.get(dest.path);
+    if (inexact && leavingByPath.has(inexact.from)) deferred.add(inexact.from);
+  }
+  return deferred;
+}
+
 /** Runs the round's settle-side work (module header) and settles the paths it finished in `level.paths`. */
 export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
   state.recorded.clear();
@@ -161,8 +281,14 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
       if (!grantSees(level, entry, input.grantPrefixes) && !entry.result.settled) settleAs(entry, { settled: true, action: 'none', classAction: 'none' });
     }
   }
+  const confirmedRenameOrigins = await promoteTombstoneRenameTargets(engine, level, input);
+  const inFlightPending = level.paths.filter(entry => entry.result.inFlight && entry.state.level !== null);
+  if (inFlightPending.length) {
+    const leaving = level.paths.filter(entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && entry.pageId != null);
+    for (const path of await deferInFlightRenameDeletes(engine, level, leaving, inFlightPending)) confirmedRenameOrigins.add(path);
+  }
   if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions, input.passId);
-  await applyDeleteValve(engine, level, input, state);
+  await applyDeleteValve(engine, level, input, state, confirmedRenameOrigins);
   if (input.remote) {
     // #6948: a remote pass writes no hold, so a path several live pages claim is left as it is for the owner's pass to hold.
     // GBRA-130: so is a path several tombstones record, and a spelling twin (A-17, B-3).
@@ -235,12 +361,19 @@ async function readStoredMarker(exec: Pick<BrainEngine, 'executeRaw'>, level: Sh
  * GBRA-133 rename storm: a delete whose recorded bytes arrive at a new path in the same round is a rename (batchEntries pairs
  * it), not a deletion, so it is neither counted nor withheld; a whole folder moved with git mv stays a move of each page.
  */
-async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
+async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, confirmedRenameOrigins: ReadonlySet<string> = new Set()): Promise<void> {
   const arriving = new Map<string, number>();
-  for (const entry of await filterYielding(level.paths, entry => entry.result.action === 'import' && (!entry.state.page || (!entry.state.page.live && entry.slug === resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath))) && !!entry.state.level)) {
+  for (const entry of await filterYielding(level.paths, entry => {
+    if (entry.result.action !== 'import' || !entry.state.level) return false;
+    if (!entry.state.page) return true;
+    if (entry.state.page.live) return false;
+    const { sourcePath } = passEntryPaths(level, entry.path);
+    return isMarkdownTombstoneRenamePath(sourcePath) && entry.slug === resolveSlugForPath(sourcePath);
+  })) {
     arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
   }
   const moving = (entry: ShadowPath) => {
+    if (confirmedRenameOrigins.has(entry.path)) return true;
     const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
@@ -385,11 +518,19 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
  * GBRA-130 B-4: holds the imports `batchEntries` found would take over a page at their slug whose frontmatter id differs
  * from the file's (another document), in the same shape as `writePassHolds`; discovery (a dry run, a company plan) still refuses.
  */
+export type PassIdentityHoldItem =
+  | { entry: ShadowPath; slug: string; reason?: 'identity_differs'; ids: { page: string; file: string } }
+  | { entry: ShadowPath; slug: string; reason: 'tombstone_access_rule' };
+
 export async function holdPassIdentities(engine: BrainEngine, level: ShadowLevel, input: Pick<PassApplyInput, 'passId' | 'observedAt'>, state: PassApplyState,
-  items: ReadonlyArray<{ entry: ShadowPath; slug: string; ids: { page: string; file: string } }>): Promise<void> {
-  await writeHolds(engine, level, input, state, items.map(({ entry, slug, ids }) => ({ entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug, pageId: null,
-    meta: { reason: 'identity_differs' as const, identity_slugs: [slug], identity_ids: ids },
-    message: `${passEntryPaths(level, entry.path).path} maps to page ${slug}, whose file is gone, but its frontmatter id '${ids.file}' differs from the page's id '${ids.page}', so it is a different document; sync held it and kept the page instead of giving the file that page's facts, links and history; the rest of the source synced.` })));
+  items: ReadonlyArray<PassIdentityHoldItem>): Promise<void> {
+  await writeHolds(engine, level, input, state, items.map(item => item.reason === 'tombstone_access_rule'
+    ? { entry: item.entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug: item.slug, pageId: null,
+      meta: { reason: 'tombstone_access_rule' as const, identity_slugs: [item.slug] },
+      message: tombstoneAccessRuleMessage(level.sourceId, passEntryPaths(level, item.entry.path).path, item.slug) }
+    : { entry: item.entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug: item.slug, pageId: null,
+      meta: { reason: 'identity_differs' as const, identity_slugs: [item.slug], identity_ids: item.ids },
+      message: `${passEntryPaths(level, item.entry.path).path} maps to page ${item.slug}, whose file is gone, but its frontmatter id '${item.ids.file}' differs from the page's id '${item.ids.page}', so it is a different document; sync held it and kept the page instead of giving the file that page's facts, links and history; the rest of the source synced.` }));
 }
 
 type PendingHold = { entry: ShadowPath; code: GitHoldCode; message: string; slug: string | null; meta: Partial<GitHoldMeta>; kind: keyof PassApplyState['holds']; pageId?: number | null };

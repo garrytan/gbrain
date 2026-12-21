@@ -39,7 +39,7 @@ import { recordSyncImportProvenance, type SyncImportProvenanceBase } from './syn
 import type { WriteRequest } from './model.ts';
 import type { SyncIntent, SyncPreparedMutation } from './sync-prepare.ts';
 import { bindOrigin } from './origin-guard.ts';
-import { isTombstoneRenameTarget, renamePageKeys, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
+import { isTombstoneRenameTarget, renamePageKeys, tombstoneAccessRuleMessage, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
 
@@ -135,7 +135,8 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
     apply: async tx => {
       if (renamed && isTombstoneRenameTarget(renamed, row.slug, snapshot)) {
         await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
-          onMissing: () => refuse('page_identity_changed', 'The destination tombstone changed before the rename applied.', `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`) });
+          onMissing: () => refuse('page_identity_changed', 'The destination tombstone changed before the rename applied.', `Tombstone ${row.slug} was restored or removed before ${renamed.slug} could move onto it.`),
+          onAccessRestricted: () => refuse('page_identity_changed', 'The destination tombstone is protected by an exact page access rule.', tombstoneAccessRuleMessage(row.source_id, p.path, row.slug)) });
       }
       // The page moves first, keeping its id, links and history; the import prepared at the new path then applies to it.
       if (renamed && await tx.updateSlug(renamed.slug, row.slug, source) !== 1) throw refuse('page_identity_changed', 'The renamed page could not move to its new slug.',

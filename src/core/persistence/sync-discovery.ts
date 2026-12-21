@@ -46,6 +46,8 @@ import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from './r
 import { dbOnlyVerdict, storageConfigFromYaml, unresolvedDbOnlyIn } from '../storage-config.ts';
 import { movedDriftHolds, prescreenSyncEntries, type SyncDriftSide } from './sync-prescreen.ts';
 import { sliceEntries, type SyncSliceCursor, type SyncSliceState } from './sync-slices.ts';
+import { purgedSlug } from '../page-state/rename-alias.ts';
+import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath, tombstoneAccessRuleMessage } from './sync-rename-tombstone.ts';
 
 /** The page an import takes over from its previous origin: a Git rename, or a file that replaced a vanished origin at the same slug. */
 export interface SyncRename { sourcePath: string; slug: string; pageId: number; revision: string; }
@@ -757,13 +759,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
   const renameCtx = { discovered, identities, deletions, deleted, renamedFrom, holdByPath, originScope, retired, gitPath };
-  if (!company && (renamedFrom.size || holdByPath.size)) {
-    for (const entry of selected) {
-      if (entry.action === 'import' && entry.pageId != null && deleted.has(entry.pageId) && !isCodeFilePath(entry.sourcePath) && entry.slug === resolveSlugForPath(entry.sourcePath)) {
-        matchDiscoveryLiveRename(entry, renameCtx);
-      }
-    }
-  }
+  if (!company && (renamedFrom.size || holdByPath.size)) await matchDiscoveryTombstoneRenames(engine, sourceId, selected, renameCtx);
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -782,7 +778,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     for (const entry of losers) retired.add(entry);
     if (losers.length) collisions.push({ slug, kept: kept ?? winner!.sourcePath, skipped: losers.map(entry => entry.sourcePath) });
     if (!winner) continue;
-    if (holder && deleted.has(holder.id) && matchDiscoveryLiveRename(winner, renameCtx)) {
+    if (holder && deleted.has(holder.id) && isMarkdownTombstoneRenamePath(winner.sourcePath) && matchDiscoveryLiveRename(winner, renameCtx)) {
+      await assertTombstoneVacateAllowed(engine, sourceId, winner.path, slug, holder.id);
       Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision });
       continue;
     }
@@ -813,6 +810,18 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (uncommitted.added || uncommitted.modified || uncommitted.deleted) discovered.uncommitted = uncommitted;
   }
   return discovered;
+}
+async function assertTombstoneVacateAllowed(engine: BrainEngine, sourceId: string, path: string, slug: string, tombstoneId: number): Promise<void> {
+  if (await hasExactPageAccessRestriction(engine, sourceId, slug, purgedSlug(slug, tombstoneId))) {
+    throw opError('page_identity_changed', 'The destination tombstone is protected by an exact page access rule.', tombstoneAccessRuleMessage(sourceId, path, slug));
+  }
+}
+async function matchDiscoveryTombstoneRenames(engine: BrainEngine, sourceId: string, selected: readonly SyncEntry[], renameCtx: Parameters<typeof matchDiscoveryLiveRename>[1]): Promise<void> {
+  for (const entry of selected) {
+    if (entry.action === 'import' && entry.pageId != null && renameCtx.deleted.has(entry.pageId) && isMarkdownTombstoneRenamePath(entry.sourcePath) && entry.slug === resolveSlugForPath(entry.sourcePath)) {
+      if (matchDiscoveryLiveRename(entry, renameCtx)) await assertTombstoneVacateAllowed(engine, sourceId, entry.path, entry.slug!, entry.pageId);
+    }
+  }
 }
 function matchDiscoveryLiveRename(
   entry: SyncEntry,
