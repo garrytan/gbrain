@@ -12,7 +12,8 @@ export function makeLintHandler(engine: BrainEngine): MinionHandler {
     // issue #1678: reuse the worker's live engine for lint's content-sanity
     // DB lift so it doesn't create + disconnect a competing engine.
     // #6134: honors cycle.lint_exclude like the cycle's lint phase.
-    const result = await runLintCore({ target, fix: !!job.data.fix, dryRun: !!job.data.dryRun, engine, signal: job.signal, exclude: await cycleLintExcludes(engine) });
+    const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
+    const result = await runLintCore({ target, fix: !!job.data.fix, dryRun: !!job.data.dryRun, engine, sourceId, signal: job.signal, exclude: await cycleLintExcludes(engine) });
     return result;
   };
 }
