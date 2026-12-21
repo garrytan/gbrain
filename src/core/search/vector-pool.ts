@@ -9,7 +9,6 @@ import {
   recordVectorPoolUnderfilled,
 } from './outcome-telemetry.ts';
 import {
-  VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS,
   VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS,
   VECTOR_TOTAL_DEADLINE_MS,
   createVectorCascadeState,
@@ -41,7 +40,6 @@ export {
   VECTOR_WALK_BYPASS_COOLDOWN_MS,
   VECTOR_WALK_BYPASS_MAX_COOLDOWN_MS,
   VECTOR_WALK_OVERRUN_THRESHOLD_MS,
-  VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS,
   VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS,
   VECTOR_WALK_TIMEOUT_BURST_WINDOW_MS,
   VECTOR_WALK_TIMEOUT_BURST_COUNT,
@@ -263,14 +261,14 @@ export async function searchVectorPool(
 ): Promise<Record<string, unknown>[]> {
   const isPostgres = engine === 'postgres';
   const postTimeout = isPostgres && cascade?.walkTimedOut === true;
-  const baseDeadline = cascade?.deadline ?? (performance.now() + VECTOR_TOTAL_DEADLINE_MS);
-  const overrunFloorMs = cascade ? Math.min(VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS, cascade.totalBudgetMs) : VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS;
-  let deadline = postTimeout && cascade?.walkOverran
-    ? Math.max(baseDeadline, performance.now() + overrunFloorMs)
-    : baseDeadline;
-  const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
   const walkBypassed = isPostgres && cascade?.walkBypassed === true;
-  const underWalkPressure = postTimeout || walkBypassed;
+  const needsSerializedPool = postTimeout || walkBypassed;
+  // Live check: distinguish genuine walk I/O pressure (cancel overrun, timeout burst arming cooldown, or active bypass)
+  // from an isolated single non-overrun walk timeout on a healthy brain so selective queries keep widening + exact fallback.
+  const isUnderWalkPressure = () =>
+    isPostgres && (walkBypassed || cascade?.walkOverran === true || cascade?.admission.isWalkBypassActive() === true);
+  let deadline = cascade?.deadline ?? (performance.now() + VECTOR_TOTAL_DEADLINE_MS);
+  const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
   let bestBatch: VectorPoolBatch = cascade?.partialRows.length
     ? { rows: cascade.partialRows, candidatePool: cascade.partialCandidatePool }
     : { rows: [], candidatePool: 0 };
@@ -293,16 +291,11 @@ export async function searchVectorPool(
   };
 
   let poolQueueWaitMs = 0;
-  if (underWalkPressure) {
-    const remBeforeQueue = remaining();
-    if (remBeforeQueue === 0) {
-      reason = 'deadline';
-      recordSearchArmStatus('vector', 'timeout');
-      recordVectorPoolUnderfilled();
-      onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit: cascade!.partialInnerLimit ?? innerLimit, candidatePool: bestBatch.candidatePool, exactFallback: false });
-      return bestBatch.rows;
-    }
-    const permit = await cascade!.admission.acquirePostTimeoutPool(remBeforeQueue);
+  if (needsSerializedPool) {
+    // Once the speculative walk fails or is bypassed, serialize fallback concurrency via FIFO admission
+    // and give the acquired pool scan a fresh execution budget (capped by cascade.totalBudgetMs) so
+    // neither walk elapsed/overrun time nor FIFO queue wait starves slow scans into empty cliffs (GBRA-1876).
+    const permit = await cascade!.admission.acquirePostTimeoutPool(remaining(), undefined, { freshExecutionBudget: true });
     if (!permit.acquired) {
       emitVectorCascadeEvent(cascade, {
         kind: 'pool_admission_shed',
@@ -319,12 +312,8 @@ export async function searchVectorPool(
     }
     releasePostTimeoutPool = permit.release;
     poolQueueWaitMs = permit.queueWaitMs;
-    // Once a request that waited in the serialized FIFO queue acquires the sole per-engine slot,
-    // ensure queue wait cannot starve the pool scan itself into a 57014 empty cliff (GBRA-1876 lag cell).
-    if (poolQueueWaitMs > 0) {
-      const serializedFloorMs = Math.min(VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS, cascade!.totalBudgetMs);
-      deadline = Math.max(deadline, performance.now() + serializedFloorMs);
-    }
+    const freshPoolBudgetMs = Math.min(VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS, cascade!.totalBudgetMs);
+    deadline = Math.max(deadline, performance.now() + freshPoolBudgetMs);
   }
 
   try {
@@ -341,12 +330,13 @@ export async function searchVectorPool(
         recordSearchArmSuccess('vector');
         return batch.rows;
       }
+      const pressureNow = isUnderWalkPressure();
       if (batch.candidatePool < innerLimit) {
         if (!indexed) {
           recordSearchArmSuccess('vector');
           return batch.rows;
         }
-        if (underWalkPressure) { reason = 'deadline'; break; }
+        if (pressureNow) { reason = 'deadline'; break; }
         if (remaining() === 0) { reason = 'deadline'; break; }
         if (!(await hasMore(batch.eligiblePool ?? batch.candidatePool, remaining()))) {
           recordSearchArmSuccess('vector');
@@ -354,14 +344,18 @@ export async function searchVectorPool(
         }
         if (hnswOrdered) break;
       }
-      if (postTimeout) { reason = 'deadline'; break; }
+      if (postTimeout && pressureNow) { reason = 'deadline'; break; }
       if (walkBypassed && (escalations >= 1 || remaining() < 2_500)) { reason = 'deadline'; break; }
       if (escalations >= 3 || (indexed && !iterative)) break;
       innerLimit = Math.min(innerLimit * 4, Math.max(initialLimit, 20_000));
       escalations++;
     }
+    if (releasePostTimeoutPool) {
+      releasePostTimeoutPool();
+      releasePostTimeoutPool = null;
+    }
     if (isPostgres && indexed && remaining() > 0) {
-      if (underWalkPressure && cascade!.blockExactAfterWalkTimeout) {
+      if (isUnderWalkPressure() && cascade!.blockExactAfterWalkTimeout) {
         emitVectorCascadeEvent(cascade, { kind: 'exact_blocked_after_walk_timeout', remainingMs: remaining(), partialRows: bestBatch.rows.length });
         reason = 'deadline';
       } else {

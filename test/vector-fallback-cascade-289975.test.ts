@@ -274,7 +274,28 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
     });
   });
 
-  test('shared cumulative vector deadline deducts index-walk elapsed time from searchVectorPool budget', async () => {
+  test('shared deadline bounds speculative walk/scope attempts while post-walk serialized pool receives fresh execution budget even without queueing (GBRA-1876 Path 2)', async () => {
+    const scopeRem: number[] = [];
+    const cascade = createVectorCascadeState({}, { totalBudgetMs: 1_000 });
+    await searchIndexWalk(
+      { indexWalkSql: 'SELECT 1', scopeScanSql: 'SELECT 2', innerLimit: 250, indexWalkOverfetch: 2 },
+      10,
+      async (attempt) => {
+        if (attempt.indexWalk) {
+          await delay(220);
+          throw timeout57014();
+        }
+        scopeRem.push(attempt.remainingMs);
+        throw timeout57014();
+      },
+      cascade,
+    );
+    // Speculative scopeScanSql saw elapsed walk time deducted from the shared 1,000 ms deadline.
+    expect(scopeRem).toHaveLength(1);
+    expect(scopeRem[0]!).toBeLessThanOrEqual(820);
+
+    // Post-walk pool scan (even with poolQueueWaitMs === 0) gets a fresh pool execution budget (~8,000 ms) so
+    // non-queued slow fallback scans do not hit 57014 on leftover walk budget (GBRA-1876 Addendum B Path 2).
     let observedPoolRemainingMs = -1;
     const engine = makeFakePgEngine(async (attempt) => {
       if (attempt.indexWalk) {
@@ -287,8 +308,7 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
 
     const rows = await engine.searchVector(Q, { limit: 10 });
     expect(rows).toHaveLength(10);
-    expect(observedPoolRemainingMs).toBeGreaterThan(0);
-    expect(observedPoolRemainingMs).toBeLessThanOrEqual(7_800);
+    expect(observedPoolRemainingMs).toBeGreaterThanOrEqual(7_500);
   });
 
   test('partial rows gathered before a walk escalation timeout are preserved with explicit degraded coverage when fallback fails', async () => {
@@ -392,31 +412,47 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
     }
   });
 
-  test('shared deadline exhaustion during walk skips pool fallback cleanly with stage attribution and explicit degraded coverage', async () => {
+  test('walk overrun past shared deadline still runs serialized pool with fresh budget (GBRA-1876 Path 3), while aborted caller skips pool immediately', async () => {
     const events: VectorCascadeEvent[] = [];
-    const cascade = createVectorCascadeState({}, { totalBudgetMs: 30, onEvent: e => events.push(e) });
+    const cascade = createVectorCascadeState({}, { totalBudgetMs: 80, onEvent: e => events.push(e) });
     const stmt = { indexWalkSql: 'SELECT 1', scopeScanSql: undefined, innerLimit: 250, indexWalkOverfetch: 2 };
     const walked = await searchIndexWalk(stmt, 10, async () => {
-      await delay(50);
+      await delay(110);
       throw timeout57014();
     }, cascade);
     expect(walked).toBeNull();
     expect(cascade.walkTimedOut).toBe(true);
 
-    let poolRan = false;
-    let meta: VectorPoolMeta | undefined;
+    let seenPoolRemainingMs = 0;
     const rows = await searchVectorPool(
       10, 250, true, true, 'postgres',
-      async () => { poolRan = true; return { rows: [], candidatePool: 0 }; },
+      async (attempt) => {
+        seenPoolRemainingMs = attempt.remainingMs;
+        return { rows: Array.from({ length: 10 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 250 };
+      },
       async () => false,
-      m => { meta = m; },
+      undefined,
       true,
       cascade,
     );
-    expect(poolRan).toBe(false);
-    expect(rows).toEqual([]);
-    expect(meta).toMatchObject({ underfilled: true, incomplete: true, reason: 'deadline', exactFallback: false });
+    expect(rows).toHaveLength(10);
+    expect(seenPoolRemainingMs).toBeGreaterThanOrEqual(50);
     expect(events.map(e => e.kind)).toContain('walk_timeout');
+    expect(events.map(e => e.kind)).toContain('pool_ok');
+
+    // If caller signal already aborted, serialized pool admission throws AbortError without running the scan.
+    const ac = new AbortController();
+    ac.abort(new DOMException('caller timed out', 'AbortError'));
+    let abortedPoolRan = false;
+    await expect(withRequestSignal(ac.signal, () => searchVectorPool(
+      10, 250, true, true, 'postgres',
+      async () => { abortedPoolRan = true; return { rows: [], candidatePool: 0 }; },
+      async () => false,
+      undefined,
+      true,
+      cascade,
+    ))).rejects.toThrow('caller timed out');
+    expect(abortedPoolRan).toBe(false);
   });
 
   describe('hybridSearch degraded disclosure integration', () => {
@@ -670,11 +706,11 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       expect(peakCool).toBe(2);
     });
 
-    test('GBRA-1876 queue-wait execution floor prevents slow serialized pool scans from starving on remaining shared deadline', async () => {
+    test('GBRA-1876 queue-wait admission and fresh pool budget prevent c=4 slow serialized scans from shedding or starving (Paths 1-3)', async () => {
       const admission = new VectorFallbackAdmission({
         maxPostTimeoutPool: 1,
         maxQueueDepth: 8,
-        maxQueueWaitMs: 1_000,
+        maxQueueWaitMs: 1_500,
         minExecutionMs: 20,
         walkBypassCooldownMs: 15_000,
       });
@@ -684,7 +720,10 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       let activePool = 0;
 
       const runOne = async () => {
-        const cascade = createVectorCascadeState({}, { totalBudgetMs: 300, admission });
+        // totalBudgetMs = 200 ms, each scan takes 80 ms: waiter 4 waits ~240 ms (> totalBudgetMs!),
+        // proving freshExecutionBudget queue wait (up to maxQueueWaitMs) does NOT shed waiter 4 at totalBudgetMs - minExecutionMs,
+        // and every request gets a fresh ~200 ms pool execution budget once admitted.
+        const cascade = createVectorCascadeState({}, { totalBudgetMs: 200, admission });
         cascade.walkBypassed = true;
         return searchVectorPool(
           5, 250, true, true, 'postgres',
@@ -693,9 +732,7 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
             activePool++;
             peakPool = Math.max(peakPool, activePool);
             try {
-              // Each slow serialized scan takes 75 ms; without the execution floor, waiter 4 (waiting ~225 ms)
-              // would only get ~75 ms and risk 57014. With the floor, queued waiters receive full ~300 ms budget.
-              await delay(75);
+              await delay(80);
               return { rows: Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 250 };
             } finally {
               activePool--;
@@ -711,10 +748,43 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       const settled = await Promise.all([0, 1, 2, 3].map(runOne));
       expect(peakPool).toBe(1);
       expect(settled.every(r => r.length === 5)).toBe(true);
-      // Every queued waiter (2nd, 3rd, 4th) received the refreshed serialized execution floor (~300 ms), never starved to <150 ms.
-      for (const rem of observedRemainingMs.slice(1)) {
-        expect(rem).toBeGreaterThanOrEqual(240);
+      for (const rem of observedRemainingMs) {
+        expect(rem).toBeGreaterThanOrEqual(160);
       }
+    });
+
+    test('Opus 5.5 Finding 1: isolated non-overrun walk 57014 preserves pool widening and selective exactSql, while real walk pressure blocks exactSql', async () => {
+      // 1. Single isolated non-overrun walk timeout on a healthy engine (no overrun, no burst, cooldown inactive):
+      const callsIsolated: string[] = [];
+      const engHealthy = makeFakePgEngine(async (attempt) => {
+        if (attempt.indexWalk) throw timeout57014();
+        if (attempt.exact) {
+          callsIsolated.push('exact');
+          return Array.from({ length: 10 }, (_, i) => makeRow(100 + i, 1000 + i));
+        }
+        callsIsolated.push(`pool:${attempt.innerLimit}`);
+        return [makeRow(1, 10, 0.9, attempt.innerLimit)];
+      }, true);
+      const isolatedRows = await engHealthy.searchVector(Q, { limit: 10 });
+      expect(isolatedRows).toHaveLength(10);
+      expect(callsIsolated).toContain('exact');
+      expect(callsIsolated.filter(c => c.startsWith('pool:')).length).toBeGreaterThan(1);
+
+      // 2. Once real walk pressure is armed (cancel overrun > budget + 500 ms), exactSql is blocked and widening stops.
+      const callsPressure: string[] = [];
+      const engPressure = makeFakePgEngine(async (attempt) => {
+        if (attempt.indexWalk) throw timeout57014();
+        if (attempt.exact) {
+          callsPressure.push('exact');
+          return Array.from({ length: 10 }, (_, i) => makeRow(100 + i, 1000 + i));
+        }
+        callsPressure.push(`pool:${attempt.innerLimit}`);
+        return [makeRow(1, 10, 0.9, attempt.innerLimit)];
+      }, true);
+      vectorFallbackAdmissionFor(engPressure).recordWalkTimeout(2_800, 2_000);
+      const pressureRows = await engPressure.searchVector(Q, { limit: 10 });
+      expect(pressureRows).toHaveLength(1);
+      expect(callsPressure).not.toContain('exact');
     });
 
     test('Pass 2 regressions: walkOverran floor, walkBypassed skips hasMoreSql, scope_timeout preserves exactSql, tx RYOW + invalidation epoch', async () => {
@@ -737,7 +807,7 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
         overrunCascade,
       );
       expect(overrunRows).toHaveLength(5);
-      expect(seenOverrunBudget).toBeGreaterThanOrEqual(3_000);
+      expect(seenOverrunBudget).toBeGreaterThanOrEqual(7_500);
 
       // 2. walkBypassed with short candidatePool skips hasMoreSql instead of running an unbounded scan while holding the slot.
       const bypassCascade = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission: new VectorFallbackAdmission() });

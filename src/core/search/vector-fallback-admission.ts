@@ -51,13 +51,13 @@ export const VECTOR_TOTAL_DEADLINE_MS = 8_000;
 export const VECTOR_POST_TIMEOUT_POOL_MAX_CONCURRENT = 1;
 export const VECTOR_EXACT_FALLBACK_MAX_CONCURRENT = 1;
 export const VECTOR_FALLBACK_MAX_QUEUE_DEPTH = 8;
-export const VECTOR_FALLBACK_MAX_QUEUE_WAIT_MS = VECTOR_TOTAL_DEADLINE_MS;
+/** Max FIFO wait for a serialized fallback slot: covers up to 3 worst-case 8 s pool scans ahead in a c=4 burst without starving slow scans. */
+export const VECTOR_FALLBACK_MAX_QUEUE_WAIT_MS = VECTOR_TOTAL_DEADLINE_MS * 3;
 export const VECTOR_FALLBACK_MIN_EXECUTION_MS = 500;
 export const VECTOR_WALK_BYPASS_COOLDOWN_MS = 15_000;
 export const VECTOR_WALK_BYPASS_MAX_COOLDOWN_MS = 60_000;
 export const VECTOR_WALK_OVERRUN_THRESHOLD_MS = 500;
-export const VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS = 3_500;
-/** Minimum serialized pool scan budget once a queued pressure request acquires the single per-engine fallback slot. */
+/** Fresh pool execution budget once a post-walk / walk-bypassed request acquires the serialized per-engine fallback slot. */
 export const VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS = VECTOR_TOTAL_DEADLINE_MS;
 export const VECTOR_WALK_TIMEOUT_BURST_WINDOW_MS = 10_000;
 export const VECTOR_WALK_TIMEOUT_BURST_COUNT = 2;
@@ -151,12 +151,13 @@ class BoundedAdmissionLane {
     return this.makeRelease();
   }
 
-  acquire(remainingMs: number, signal?: AbortSignal): Promise<VectorFallbackPermit> {
+  acquire(remainingMs: number, signal?: AbortSignal, opts?: { freshExecutionBudget?: boolean }): Promise<VectorFallbackPermit> {
     if (signal?.aborted) return Promise.reject(abortErrorFor(signal));
     if (this.maxConcurrent <= 0) {
       return Promise.resolve({ acquired: false, queueWaitMs: 0, shedReason: 'concurrency_cap' });
     }
-    if (remainingMs <= 0) {
+    const freshExecutionBudget = opts?.freshExecutionBudget === true;
+    if (!freshExecutionBudget && remainingMs <= 0) {
       return Promise.resolve({ acquired: false, queueWaitMs: 0, shedReason: 'insufficient_budget' });
     }
     const immediate = this.tryAcquireSync();
@@ -169,7 +170,9 @@ class BoundedAdmissionLane {
     if (this.waiters.length >= this.maxQueueDepth) {
       return Promise.resolve({ acquired: false, queueWaitMs: 0, shedReason: 'queue_full' });
     }
-    const waitBudgetMs = Math.min(this.maxQueueWaitMs, remainingMs - this.minExecutionMs);
+    const waitBudgetMs = freshExecutionBudget
+      ? this.maxQueueWaitMs
+      : Math.min(this.maxQueueWaitMs, remainingMs - this.minExecutionMs);
     if (waitBudgetMs <= 0) {
       return Promise.resolve({ acquired: false, queueWaitMs: 0, shedReason: 'insufficient_budget' });
     }
@@ -258,9 +261,6 @@ export class VectorFallbackAdmission {
     this.walkTimeoutBurstCount = Math.max(1, config?.walkTimeoutBurstCount ?? VECTOR_WALK_TIMEOUT_BURST_COUNT);
   }
 
-  get maxPostTimeoutPool(): number { return this.postTimeoutPool.maxConcurrent; }
-  get maxExact(): number { return this.exact.maxConcurrent; }
-
   isWalkBypassActive(now = performance.now()): boolean {
     return this.walkBypassCooldownMs > 0 && now < this.walkBypassUntil;
   }
@@ -322,12 +322,12 @@ export class VectorFallbackAdmission {
     return this.postTimeoutPool.tryAcquireSync();
   }
 
-  acquirePostTimeoutPool(remainingMs: number, signal?: AbortSignal): Promise<VectorFallbackPermit> {
-    return this.postTimeoutPool.acquire(remainingMs, activeAbortSignal(signal));
-  }
-
-  tryAcquireExact(): (() => void) | null {
-    return this.exact.tryAcquireSync();
+  acquirePostTimeoutPool(
+    remainingMs: number,
+    signal?: AbortSignal,
+    opts?: { freshExecutionBudget?: boolean },
+  ): Promise<VectorFallbackPermit> {
+    return this.postTimeoutPool.acquire(remainingMs, activeAbortSignal(signal), opts);
   }
 
   acquireExact(remainingMs: number, signal?: AbortSignal): Promise<VectorFallbackPermit> {
