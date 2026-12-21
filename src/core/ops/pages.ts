@@ -441,14 +441,14 @@ const delete_page: Operation = {
   params: {
     ...PAGE_MUTATION_PARAMS, expected_revision: { type: 'string', description: 'Revision read; required unless force.' },
     slug: { type: 'string', required: true, description: "Slug of the page to soft-delete, e.g. 'people/alice-example'." },
-    source_id: { type: 'string', description: "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access." },
+    source_id: { type: 'string', strictOptional: true, description: "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access." },
     purge: { type: 'boolean', description: 'Hard-delete after coordinated artifact removal (no 72h recovery; status purged). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.' },
   },
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
     const { pageMutationSource, validateMutationSlug } = await pageMutations();
-    const sourceId = pageMutationSource(ctx, p, 'delete_page');
+    const sourceId = pageMutationSource(ctx, p, 'delete_page', { rejectNull: true });
     assertPurgeParams(p, ctx.remote);
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
