@@ -1943,12 +1943,7 @@ export async function importImageFile(
   }
 
   const filename = basename(relativePath);
-  const baseFrontmatter: Record<string, unknown> = {
-    mime_type: decoded.mime,
-    bytes: buf.byteLength,
-    ...exif,
-    ...(ocr.successful ? { ocr_status: 'done' } : {}),
-  };
+  const baseFrontmatter: Record<string, unknown> = { mime_type: decoded.mime, bytes: buf.byteLength, ...exif, ...(ocr.successful ? { ocr_status: 'done' } : {}) };
   const frontmatter = preserveImageAccessLabels(baseFrontmatter, prior?.frontmatter);
 
   // Single chunk per image. chunk_text holds OCR text or filename so
@@ -2015,17 +2010,7 @@ export async function importImageFile(
 
   if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing?.knowledge_revision ?? null, noop: false,
     result: { slug: imageSlug, status: 'imported', chunks: 1 }, validate: async () => {},
-    apply: (tx, preimage) => applyImportTransaction(
-      tx,
-      preimage
-        ? {
-            ...spec,
-            hadExisting: false,
-            basePage: preimage.page,
-            page: { ...spec.page, frontmatter: preserveImageAccessLabels(baseFrontmatter, preimage.page.frontmatter) },
-          }
-        : spec,
-    ) });
+    apply: (tx, preimage) => applyImportTransaction(tx, preimage ? { ...spec, hadExisting: false, basePage: preimage.page, page: { ...spec.page, frontmatter: preserveImageAccessLabels(baseFrontmatter, preimage.page.frontmatter) } } : spec) });
   await withImportTransaction(engine, spec);
 
   return { slug: imageSlug, status: 'imported', chunks: 1 };
