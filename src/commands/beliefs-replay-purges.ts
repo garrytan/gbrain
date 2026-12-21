@@ -33,12 +33,15 @@ const redactAuxiliaryDetail = (err: unknown): string => {
 };
 
 /**
- * Canonical key for pre-connect same-database detection. Preserves username,
- * case-sensitive Unix socket host paths, `PGPORT` fallback, `target_session_attrs`,
- * and last-wins routing startup parameters (`options`, `search_path`, `role`) so
- * multi-tenant poolers (Supabase `postgres.<ref>`, Neon `options=endpoint=...`),
- * primary/standby routers, and schema-separated Postgres deployments never collide.
- * Multi-host URLs return `null` so they fall through to live Postgres identity verification.
+ * Canonical key for pre-connect same-database detection. Accounts for
+ * vendored postgres.js last-wins startup overrides (`?database=`, `?user=`),
+ * `PGDATABASE`/`PGUSER`/`PGPORT` fallbacks, case-sensitive Unix socket host
+ * paths, `target_session_attrs`, and last-wins routing startup parameters
+ * (`options`, `search_path`, `role`) so multi-tenant poolers (Supabase
+ * `postgres.<ref>`, Neon `options=endpoint=...`), startup-override recovery
+ * URLs, primary/standby routers, and schema-separated Postgres deployments
+ * never collide. Multi-host URLs return `null` so they fall through to live
+ * Postgres identity verification.
  */
 function normalizePgUrlForSameDbCheck(raw: string, env: Record<string, string | undefined> = process.env): string | null {
   const trimmed = raw.trim();
@@ -48,12 +51,23 @@ function normalizePgUrlForSameDbCheck(raw: string, env: Record<string, string | 
     const host = /%2f/i.test(u.hostname) ? decodeURIComponent(u.hostname) : u.hostname.toLowerCase();
     if (host.includes(',')) return null;
     const port = u.port || env.PGPORT?.trim() || '5432';
-    const dbPath = (u.pathname || '/').replace(/\/+$/, '') || '/';
+    const hasQueryUser = u.searchParams.has('user');
+    const queryUser = u.searchParams.getAll('user').at(-1) ?? '';
+    if (hasQueryUser && !queryUser) return null;
+    const effectiveUser = hasQueryUser
+      ? queryUser
+      : (decodeURIComponent(u.username) || env.PGUSERNAME?.trim() || env.PGUSER?.trim() || '');
+    const hasQueryDb = u.searchParams.has('database');
+    const queryDb = u.searchParams.getAll('database').at(-1) ?? '';
+    const pathDb = decodeURIComponent((u.pathname || '/').replace(/\/+$/, '')).replace(/^\/+/, '');
+    const effectiveDb = hasQueryDb
+      ? (queryDb || effectiveUser)
+      : (pathDb || env.PGDATABASE?.trim() || effectiveUser);
     const options = u.searchParams.getAll('options').at(-1) ?? '';
     const searchPath = u.searchParams.getAll('search_path').at(-1) ?? '';
     const role = u.searchParams.getAll('role').at(-1) ?? '';
     const targetSessionAttrs = (u.searchParams.get('target_session_attrs') || env.PGTARGETSESSIONATTRS || '').trim();
-    return `${encodeURIComponent(decodeURIComponent(u.username))}@${host}:${port}${decodeURIComponent(dbPath)}?options=${encodeURIComponent(options)}&search_path=${encodeURIComponent(searchPath)}&role=${encodeURIComponent(role)}&target_session_attrs=${encodeURIComponent(targetSessionAttrs)}`;
+    return `${encodeURIComponent(effectiveUser)}@${host}:${port}/${encodeURIComponent(effectiveDb)}?options=${encodeURIComponent(options)}&search_path=${encodeURIComponent(searchPath)}&role=${encodeURIComponent(role)}&target_session_attrs=${encodeURIComponent(targetSessionAttrs)}`;
   } catch { // silent-read-ok: pure synchronous URL/URI parse failure falls through to live Postgres identity check
     return null;
   }

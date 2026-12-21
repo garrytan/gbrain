@@ -629,9 +629,11 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         // Snapshot two restored copies taken BEFORE the page purge (0 page_purges rows, erased page resurrected).
         const restoredCliDb = `gbrain_test_restored_cli_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
         const restoredSubprocDb = `gbrain_test_restored_sub_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const restoredOverrideDb = `gbrain_test_restored_ovr_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
         const emptyErrDb = `gbrain_test_empty_err_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
         await admin.unsafe(`CREATE DATABASE ${restoredCliDb} TEMPLATE ${beforeDb}`);
         await admin.unsafe(`CREATE DATABASE ${restoredSubprocDb} TEMPLATE ${beforeDb}`);
+        await admin.unsafe(`CREATE DATABASE ${restoredOverrideDb} TEMPLATE ${beforeDb}`);
         await admin.unsafe(`CREATE DATABASE ${emptyErrDb}`);
         const archivedAt = new Date().toISOString();
 
@@ -825,6 +827,70 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
             await targetExtEngine.disconnect().catch(() => undefined);
           }
 
+          // Startup query-param `?database=` overrides (postgres.js StartupMessage):
+          // (a) distinct effective databases sharing the same URL path must NOT false-collide
+          //     and must replay purges cleanly with zero credential leaks;
+          // (b) identical effective databases via `/postgres?database=same_db` vs `/same_db`
+          //     and `/a?database=same_db` vs `/b?database=same_db` must fail closed non-zero.
+          const overrideTargetUrlObj = new URL(baseUrl.toString());
+          overrideTargetUrlObj.pathname = '/postgres';
+          overrideTargetUrlObj.searchParams.set('database', restoredOverrideDb);
+          const overrideSourceUrlObj = new URL(baseUrl.toString());
+          overrideSourceUrlObj.pathname = '/postgres';
+          overrideSourceUrlObj.searchParams.set('database', beforeDb);
+          const overrideDistinctEngine = new PostgresEngine();
+          let overrideDistinctApply: [boolean, string, string, number, number] | null = null;
+          let overrideSamePathVsQueryErr: unknown = null;
+          let overrideSameDiffPathsErr: unknown = null;
+          try {
+            await overrideDistinctEngine.connect({ engine: 'postgres', database_url: overrideTargetUrlObj.toString(), poolSize: 1 } as never);
+            const appliedOverride = await withEnv({ [envVar]: overrideSourceUrlObj.toString() }, () =>
+              replayPurgesCli(overrideDistinctEngine, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply']),
+            );
+            const [{ n: overridePurgedLeft }] = await overrideDistinctEngine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM pages WHERE slug = $1', [purgedSlug]);
+            overrideDistinctApply = [appliedOverride.value.applied, appliedOverride.value.from, appliedOverride.value.state, appliedOverride.value.replays.length, Number(overridePurgedLeft)];
+
+            const sameQueryOverrideObj = new URL(baseUrl.toString());
+            sameQueryOverrideObj.password = pwMarker;
+            sameQueryOverrideObj.pathname = '/postgres';
+            sameQueryOverrideObj.searchParams.set('database', restoredCliDb);
+            sameQueryOverrideObj.searchParams.set('token', qMarker);
+            overrideSamePathVsQueryErr = await withEnv({ [envVar]: sameQueryOverrideObj.toString() }, () =>
+              replayPurgesCli(restoredSingleton, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+                .then(() => null, (e: unknown) => e),
+            );
+
+            const sameOtherPathObj = new URL(baseUrl.toString());
+            sameOtherPathObj.password = pwMarker;
+            sameOtherPathObj.pathname = '/other_path';
+            sameOtherPathObj.searchParams.set('database', restoredOverrideDb);
+            sameOtherPathObj.searchParams.set('token', qMarker);
+            overrideSameDiffPathsErr = await withEnv({ [envVar]: sameOtherPathObj.toString() }, () =>
+              replayPurgesCli(overrideDistinctEngine, ['--archived-at', archivedAt, '--from-url-env', envVar, '--apply'])
+                .then(() => null, (e: unknown) => e),
+            );
+          } finally {
+            await overrideDistinctEngine.disconnect().catch(() => undefined);
+          }
+          const subSameDbOverrideObj = new URL(baseUrl.toString());
+          subSameDbOverrideObj.password = pwMarker;
+          subSameDbOverrideObj.pathname = '/postgres';
+          subSameDbOverrideObj.searchParams.set('database', restoredSubprocDb);
+          subSameDbOverrideObj.searchParams.set('token', qMarker);
+          const subSameDbOverride = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: subSameDbOverrideObj.toString(),
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const subSameDbOverrideOut = `${subSameDbOverride.stdout.toString('utf8')}\n${subSameDbOverride.stderr.toString('utf8')}`;
+
           // Legitimate zero-result replay against a distinct pre-restore DB on the same cluster
           // (using a future archivedAt after all purges) must still succeed cleanly with state 'none'.
           const futureArchivedAt = new Date(Date.now() + 60_000).toISOString();
@@ -928,6 +994,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
               targetExtSchema,
               separateBrainSchema,
               separateBrainIsSame,
+              overrideDistinctApply,
+              overrideSamePathVsQueryCode: errCodeOf(overrideSamePathVsQueryErr),
+              overrideSameDiffPathsCode: errCodeOf(overrideSameDiffPathsErr),
+              subSameDbOverrideExit: subSameDbOverride.exitCode,
               legitZero: [legitZeroResult.value.state, legitZeroResult.value.replays.length, afterZeroResultBackends],
               afterHostAliasBackends,
               leakedCredentials: [
@@ -936,9 +1006,12 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
                 errTextOf(hostAliasErr),
                 errTextOf(searchPathSourceErr),
                 errTextOf(searchPathTargetErr),
+                errTextOf(overrideSamePathVsQueryErr),
+                errTextOf(overrideSameDiffPathsErr),
                 subSameExactOut,
                 subSameQueryOut,
                 subSameHostAliasOut,
+                subSameDbOverrideOut,
               ].some(t => t.includes(qMarker) || t.includes(pwMarker) || rawUserInfoRe.test(t)),
               subExactNonZero: subSameExact.exitCode !== 0,
               subQueryNonZero: subSameQuery.exitCode !== 0,
@@ -952,6 +1025,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           rmSync(subprocHome, { recursive: true, force: true });
           await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredCliDb} WITH (FORCE)`);
           await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredSubprocDb} WITH (FORCE)`);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredOverrideDb} WITH (FORCE)`);
           await admin.unsafe(`DROP DATABASE IF EXISTS ${emptyErrDb} WITH (FORCE)`);
           await admin.end();
         }
@@ -971,6 +1045,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           targetExtSchema: 'public',
           separateBrainSchema: 'separate_brain_12953',
           separateBrainIsSame: false,
+          overrideDistinctApply: [true, 'database', 'complete', 1, 0],
+          overrideSamePathVsQueryCode: 'invalid_params',
+          overrideSameDiffPathsCode: 'invalid_params',
+          subSameDbOverrideExit: 2,
           legitZero: ['none', 0, 0],
           afterHostAliasBackends: 0,
           leakedCredentials: false,
@@ -1021,6 +1099,23 @@ describe('beliefs replay-purges same-database identity guard (#12953)', () => {
     expect(sameNormalizedPgUrl(
       `postgres://alice:${pwA}@router.example.com:5432/gbrain?options=a%26search_path%3Db`,
       `postgres://alice:${pwA}@router.example.com:5432/gbrain?options=a&search_path=b`,
+    )).toBe(false);
+    // Startup query-param ?database= and ?user= overrides (postgres.js StartupMessage).
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?database=restored`,
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?database=pre_restore`,
+    )).toBe(false);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/postgres?database=same_db`,
+      `postgres://alice:${pwB}@127.0.0.1:5432/same_db`,
+    )).toBe(true);
+    expect(sameNormalizedPgUrl(
+      `postgres://alice:${pwA}@127.0.0.1:5432/path_a?database=same_db`,
+      `postgres://alice:${pwB}@127.0.0.1:5432/path_b?database=same_db`,
+    )).toBe(true);
+    expect(sameNormalizedPgUrl(
+      `postgres://postgres.projA:${pwA}@pooler.example.com:6543/postgres?user=postgres.projB`,
+      `postgres://postgres.projA:${pwB}@pooler.example.com:6543/postgres`,
     )).toBe(false);
     expect(sameNormalizedPgUrl(
       `postgres://neon:${pwA}@ep.example.com:5432/neondb?options=a&options=endpoint%3Dep-pre`,
