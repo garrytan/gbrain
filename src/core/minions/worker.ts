@@ -26,6 +26,7 @@ import {
   ABORT_REASON_LOCK_LOST,
 } from './types.ts';
 import { MinionQueue } from './queue.ts';
+import { startFactsReconcileTimer } from './facts-reconcile-timer.ts';
 import { runWaitingTtlTick, ttlNoticeGraceMs } from './admission.ts';
 import { withChatPhase } from '../ai/chat-usage.ts';
 import { calculateBackoff } from './backoff.ts';
@@ -803,6 +804,8 @@ export class MinionWorker extends EventEmitter {
       healthTimer = setTimeout(runHealthCheck, this.opts.healthCheckInterval);
     }
 
+    const factsReconcile = startFactsReconcileTimer(this.engine, { queue: this.opts.queue, hasFactsAbsorb: this.handlers.has('facts-absorb'), isRunning: () => this.running && this.configurationError === null && this.gracefulShutdownReason === null, onConfigError: (e) => this.blockForConfiguration(e), onConnError: (e) => this.reconnectAfterConnectionError('factsReconcile', e) });
+
     const runLoop = async () => {
       while (this.running) {
         // Promote delayed jobs
@@ -940,6 +943,7 @@ export class MinionWorker extends EventEmitter {
       clearInterval(stalledTimer);
       if (rssTimer) clearInterval(rssTimer);
       if (healthTimer) clearTimeout(healthTimer); // recursive setTimeout pattern
+      if (factsReconcile) await factsReconcile.stop();
       process.removeListener('SIGTERM', shutdown);
       process.removeListener('SIGINT', shutdown);
 

@@ -37,6 +37,7 @@ import { assertAmbientCaptureAdmissible, captureGateLaneForSource } from '../fac
 import { declareDerivation, type DerivationDeclaration } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
 import { withSpeakerNote } from '../facts/speaker-context.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 
 export interface ManagedFactsResult {
   inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; write_requests: WriteReceipt[];
@@ -300,7 +301,8 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   if (input.pageSlug) {
     await authorizePageVisibility(engine, authority, input.pageSlug);
     const snapshot = await engine.readPageSnapshot(input.pageSlug, { sourceId: ctx.sourceId });
-    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || snapshot.page.compiled_truth !== input.turnText) {
+    const segmentedWindow = Boolean(snapshot && isSegmentedPage(snapshot.page) && ctx.segmentedWindowKey);
+    if (!snapshot || snapshot.sourceIncarnation !== source.incarnation || (!segmentedWindow && snapshot.page.compiled_truth !== input.turnText)) {
       throw opError('revision_conflict', 'The source page changed before fact extraction.',
         `Page ${input.pageSlug} in source ${ctx.sourceId} no longer holds the text being extracted, so nothing was extracted. Read the current page and extract from its current text.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
@@ -316,8 +318,10 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
           .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
         const wp = cov?.write_policy;
         if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
-          authorizedRevisionMatches = wp.authority_extractable_hash != null
-            && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+          authorizedRevisionMatches = isSegmentedPage(snapshot.page)
+            ? (wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration)
+            : (wp.authority_extractable_hash != null
+              && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth));
         }
       }
       if (!authorizedRevisionMatches) throw opError('revision_conflict', 'The original page write has been superseded.',
@@ -356,7 +360,9 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   const inputDigest = digest(ctx.requestIntent ?? { text: textHash, source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
     visibility: ctx.visibility ?? null, validFrom: ctx.validFrom?.toISOString() ?? null, sourceSlug: ctx.sourceSlug ?? null,
     model: ctx.model ?? null, filter: ctx.notabilityFilter ?? 'all' });
-  const seed = ctx.persistenceRequestId ?? (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);
+  const seed = ctx.persistenceRequestId
+    ? (ctx.segmentedWindowKey ? `${ctx.persistenceRequestId}:window:${ctx.segmentedWindowKey}` : ctx.persistenceRequestId)
+    : (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);
   const batchKey = digest(['managed-facts-v1', authority.principal, source.incarnation, seed]);
   // With no caller config, admit under the config this process's consumer prepares with, so the embedding signature
   // checked at admission is the one checked at preparation (a keyless consumer never receives embedded facts).

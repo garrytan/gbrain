@@ -199,6 +199,8 @@ export interface FactsBackstopCtx {
   policyHash?: string | null;
   /** When true, fail closed on extraction watermark/coverage DB write errors instead of swallowing. */
   strictCoverage?: boolean;
+  /** Deterministic per-window identity for managed segmented multi-window extraction. */
+  segmentedWindowKey?: string;
 }
 
 /** Discriminated return shape based on FactsBackstopCtx.mode. */
@@ -788,7 +790,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
-    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, ctx, abortSignal) });
+    extract: (text, meta) => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,

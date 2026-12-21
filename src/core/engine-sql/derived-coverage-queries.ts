@@ -327,7 +327,10 @@ export async function discoverDueDerivedPagesSql(
             OR (
               s.outcome IN ('budget_exhausted', 'ambiguous_held')
               AND (
-                s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
+                (
+                  s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
+                  AND COALESCE(s.write_policy->>'authority_revision', s.write_policy->>'pending_revision') IS DISTINCT FROM p.knowledge_revision::text
+                )
                 OR s.pipeline_version < $2::integer
               )
             )
@@ -583,6 +586,8 @@ export async function resetHeldDerivedCoverageForRetrySql(
     sourceId?: string | null;
     slug?: string | null;
     expectedRevision?: string | null;
+    expectedAuthorityRequestId?: string | null;
+    expectedExtractableHash?: string | null;
     pipeline?: DerivedPipeline;
     mode?: 'all' | 'transient_budget_only';
     jobId?: number | string | null;
@@ -592,6 +597,10 @@ export async function resetHeldDerivedCoverageForRetrySql(
   const mode = params.mode ?? 'all';
   const sameOwner = params.jobId != null ? `job:${params.jobId}` : null;
   const expectedRev = params.expectedRevision ?? null;
+  const expectedAuthId =
+    params.expectedAuthorityRequestId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(params.expectedAuthorityRequestId)
+      ? params.expectedAuthorityRequestId
+      : null;
 
   return engine.transaction(async (tx) => {
     let targetPageId = params.pageId ?? null;
@@ -613,7 +622,8 @@ export async function resetHeldDerivedCoverageForRetrySql(
       liveRev = live.rev;
     }
     if (targetPageId == null) return 0;
-    if (expectedRev !== null && liveRev !== expectedRev) return 0;
+
+    const liveExtractableHash = params.expectedExtractableHash ?? null;
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state
@@ -632,7 +642,28 @@ export async function resetHeldDerivedCoverageForRetrySql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
-          AND ($5::text IS NULL OR COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
+          AND (
+            $5::text IS NULL
+            OR (
+              $6::text = $5::text
+              AND (COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
+            )
+            OR (
+              $6::text IS NOT NULL
+              AND last_attempted_revision = $5::text
+              AND (
+                write_policy->>'authority_revision' = $6::text
+                OR write_policy->>'pending_revision' = $6::text
+                OR ($7::text IS NOT NULL AND write_policy->>'authority_extractable_hash' = $7::text)
+              )
+            )
+            OR (
+              $6::text IS NOT NULL
+              AND $8::uuid IS NOT NULL
+              AND authority_request_id = $8::uuid
+              AND write_policy->>'authority_revision' = $6::text
+            )
+          )
           AND NOT (
             in_flight_attempt_id IS NOT NULL
             AND in_flight_lease_expires_at > now()
@@ -649,7 +680,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
             )
           )
         RETURNING page_id`,
-      [targetPageId, pipeline, mode, sameOwner, expectedRev],
+      [targetPageId, pipeline, mode, sameOwner, expectedRev, liveRev, liveExtractableHash, expectedAuthId],
     );
     return rows.length;
   });
@@ -729,4 +760,157 @@ export async function clearExtractionReceiptLegacySql(
       WHERE page_id = $1 AND pipeline = $2`,
     [pageId, pipeline],
   );
+}
+
+/**
+ * Stranded recovery skip optimization: returns true when durable coverage already
+ * proves the page should not be automatically requeued (live lease, Cut C mark,
+ * held/reconciling, or terminally covered for the job's revision).
+ */
+export async function hasBlockedDerivedCoverageForStrandedRetrySql(
+  engine: BrainEngine,
+  pageId: number,
+  revision?: string | null,
+  pipeline: DerivedPipeline = 'facts_backstop',
+): Promise<boolean> {
+  const rev = revision ?? null;
+  const [row] = await engine.executeRaw<{ blocked: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+         FROM page_extraction_state s
+         JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
+        WHERE s.page_id = $1::integer
+          AND s.pipeline = $2::text
+          AND (
+            (s.in_flight_attempt_id IS NOT NULL AND s.in_flight_lease_expires_at > now())
+            OR (
+              (s.dispatched_at IS NOT NULL OR s.provider_batch_ref IS NOT NULL)
+              AND (
+                $3::text IS NULL
+                OR s.last_attempted_revision = $3::text
+                OR s.write_policy->>'authority_revision' = $3::text
+                OR s.write_policy->>'pending_revision' = $3::text
+                OR s.last_attempted_revision = p.knowledge_revision::text
+              )
+            )
+            OR (
+              s.outcome IN ('ambiguous_held', 'uncertain_reconciling', 'budget_exhausted')
+              AND (
+                $3::text IS NULL
+                OR s.last_attempted_revision = $3::text
+                OR s.write_policy->>'authority_revision' = $3::text
+                OR s.write_policy->>'pending_revision' = $3::text
+                OR s.last_attempted_revision = p.knowledge_revision::text
+              )
+            )
+            OR (
+              s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
+              AND s.covered_revision = COALESCE($3::text, p.knowledge_revision::text)
+            )
+          )
+     ) AS blocked`,
+    [pageId, pipeline, rev],
+  );
+  return Boolean(row?.blocked);
+}
+
+/**
+ * Dead-absorb retry skip predicate: returns true when durable coverage blocks
+ * automated dead-job resubmission (ambiguous_held, uncertain_reconciling, live lease,
+ * active Cut C dispatch/batch mark, terminal covered, or non-transient write_refused/unrecoverable
+ * budget_exhausted). Allows transient budget_exhausted with no Cut C state so recovery can unhold it.
+ */
+export async function isDerivedCoverageBlockedForDeadRetrySql(
+  engine: BrainEngine,
+  target: number | { pageId?: number | null; sourceId?: string | null; slug?: string | null },
+  revision?: string | null,
+  pipeline: DerivedPipeline = 'facts_backstop',
+): Promise<boolean> {
+  const pageId = typeof target === 'number' ? target : (target.pageId ?? null);
+  const sourceId = typeof target === 'number' ? null : (target.sourceId ?? 'default');
+  const slug = typeof target === 'number' ? null : (target.slug ?? null);
+  if (pageId === null && !slug) return false;
+  const rev = revision ?? null;
+  const [row] = await engine.executeRaw<{ blocked: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+         FROM page_extraction_state s
+         JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
+        WHERE (
+                ($1::integer IS NOT NULL AND s.page_id = $1::integer)
+                OR ($1::integer IS NULL AND p.source_id = $4::text AND p.slug = $5::text)
+              )
+          AND s.pipeline = $2::text
+          AND (
+            (s.in_flight_attempt_id IS NOT NULL AND s.in_flight_lease_expires_at > now())
+            OR (
+              (s.dispatched_at IS NOT NULL OR s.provider_batch_ref IS NOT NULL)
+              AND (
+                $3::text IS NULL
+                OR s.last_attempted_revision = $3::text
+                OR s.write_policy->>'authority_revision' = $3::text
+                OR s.write_policy->>'pending_revision' = $3::text
+                OR s.last_attempted_revision = p.knowledge_revision::text
+              )
+            )
+            OR (
+              s.outcome IN ('ambiguous_held', 'uncertain_reconciling')
+              AND (
+                $3::text IS NULL
+                OR s.last_attempted_revision = $3::text
+                OR s.write_policy->>'authority_revision' = $3::text
+                OR s.write_policy->>'pending_revision' = $3::text
+                OR s.last_attempted_revision = p.knowledge_revision::text
+              )
+            )
+            OR (
+              s.outcome = 'budget_exhausted'
+              AND COALESCE(s.last_error_code, '') IN ('write_refused', 'unrecoverable')
+              AND (
+                $3::text IS NULL
+                OR s.last_attempted_revision = $3::text
+                OR s.write_policy->>'authority_revision' = $3::text
+                OR s.write_policy->>'pending_revision' = $3::text
+                OR s.last_attempted_revision = p.knowledge_revision::text
+              )
+            )
+            OR (
+              s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
+              AND s.covered_revision = COALESCE($3::text, p.knowledge_revision::text)
+            )
+          )
+     ) AS blocked`,
+    [pageId, pipeline, rev, sourceId, slug],
+  );
+  return Boolean(row?.blocked);
+}
+
+/**
+ * Detects PostgreSQL RLS hiding rows from SELECT on page_extraction_state (or guest_sources/guest_marks),
+ * where PostgreSQL returns [] instead of SQLSTATE 42501.
+ */
+export async function isDerivedCoverageRlsHiddenSql(
+  engine: BrainEngine,
+): Promise<{ hidden: boolean; tables: string[] }> {
+  const rows = await engine.executeRaw<{ tbl: string }>(
+    `SELECT t.tbl
+       FROM (VALUES ('page_extraction_state'), ('guest_sources'), ('guest_marks')) AS t(tbl)
+      WHERE pg_catalog.to_regclass(t.tbl) IS NOT NULL
+        AND pg_catalog.row_security_active(pg_catalog.to_regclass(t.tbl))
+        AND NOT EXISTS (
+          SELECT 1
+            FROM pg_catalog.pg_policy pol
+           WHERE pol.polrelid = pg_catalog.to_regclass(t.tbl)
+             AND pol.polpermissive
+             AND pol.polcmd::text IN ('*', 'r')
+             AND EXISTS (
+               SELECT 1
+                 FROM pg_catalog.unnest(pol.polroles) AS r(id)
+                WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END
+             )
+        )`,
+    [],
+  );
+  const tables = rows.map(r => String(r.tbl));
+  return { hidden: tables.length > 0, tables };
 }

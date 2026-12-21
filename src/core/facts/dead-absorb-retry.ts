@@ -100,11 +100,11 @@ async function readState(engine: BrainEngine): Promise<RetryState> {
 
 const writeState = (engine: BrainEngine, state: RetryState) => engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, JSON.stringify(state));
 
-const JOB_COLUMNS = "id, idempotency_key, status, error_text, result, data->>'slug' AS slug, COALESCE(data->>'sourceId', 'default') AS source_id, finished_at";
+const JOB_COLUMNS = "id, idempotency_key, status, error_text, result, data->>'slug' AS slug, COALESCE(data->>'sourceId', 'default') AS source_id, CASE WHEN (data->>'page_id') ~ '^[0-9]+$' THEN (data->>'page_id')::int ELSE NULL END AS page_id, data->>'revision' AS revision, finished_at";
 const newEntry = (row: JobRow, cls: DeadAbsorbClass, now: number): RetryEntry => ({ job_id: Number(row.id), slug: row.slug, source_id: row.source_id, class: cls,
   first_dead_at: new Date(row.finished_at ?? now).toISOString(), resubmits: 0, last_resubmit_at: null, cleared_at: null });
 
-interface JobRow { id: number | string; idempotency_key: string; status: string; error_text: string | null; result?: unknown; slug: string | null; source_id: string; finished_at: string | Date | null }
+interface JobRow { id: number | string; idempotency_key: string; status: string; error_text: string | null; result?: unknown; slug: string | null; source_id: string; page_id?: number | string | null; revision?: string | null; finished_at: string | Date | null }
 
 /** Reconcile the set with the dead rows; with apply, re-submit the eligible keys and persist. */
 async function reconcile(engine: BrainEngine, opts: { apply: boolean; record?: boolean; now: number }): Promise<DeadAbsorbRetryResult> {
@@ -154,11 +154,28 @@ async function reconcile(engine: BrainEngine, opts: { apply: boolean; record?: b
     if (!await isFactsExtractionEnabled(engine)) result.waiting_on = 'extraction_disabled';
     else if (!(await resolveExtractionAvailability(engine)).available) result.waiting_on = 'extraction_unavailable';
     else {
-      const { MinionQueue } = await import('../minions/queue.ts');
-      const queue = new MinionQueue(engine);
+      const { retryMinionJobWithGuard } = await import('../minions/queue.ts');
+      const { isDerivedCoverageBlockedForDeadRetrySql, isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
       for (const key of due.slice(0, MAX_RESUBMITS_PER_PASS)) {
         const entry = state.keys[key]!;
-        if (!await queue.retryJob(entry.job_id)) continue;
+        const row = byKey.get(key);
+        const rowPageId = row?.page_id != null ? Number(row.page_id) : null;
+        const rowRevision = typeof row?.revision === 'string' && row.revision.length > 0 ? row.revision : null;
+        const retried = await retryMinionJobWithGuard(
+          engine,
+          entry.job_id,
+          async (tx) => {
+            if (rowPageId === null && !entry.slug) return true;
+            const blocked = await isDerivedCoverageBlockedForDeadRetrySql(
+              tx,
+              { pageId: rowPageId, sourceId: entry.source_id, slug: entry.slug },
+              rowRevision,
+            ).catch(err => (isMissingDerivedCoverageSchemaError(err) ? false : Promise.reject(err)));
+            return !blocked;
+          },
+          { resetHeldCoverage: 'transient_budget_only' },
+        );
+        if (!retried) continue;
         entry.resubmits++;
         entry.last_resubmit_at = new Date(opts.now).toISOString();
         result.resubmitted++;

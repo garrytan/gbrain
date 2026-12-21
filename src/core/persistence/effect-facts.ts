@@ -18,7 +18,7 @@ import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
-import { probeDerivedCoverageSchemaSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
+import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import type { WriteRequest } from './model.ts';
@@ -155,8 +155,23 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
     if (typeof data.persistence_request_id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.persistence_request_id)) return { skipped: 'invalid_write_request' } as const;
     const [row] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [data.persistence_request_id]);
     if (!row || row.state !== 'committed' || row.slug !== slug || row.source_id !== sourceId
-      || row.source_incarnation !== snapshot.sourceIncarnation || snapshot.page.id !== data.page_id
-      || snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
+      || row.source_incarnation !== snapshot.sourceIncarnation || snapshot.page.id !== data.page_id) {
+      return { skipped: 'superseded' } as const;
+    }
+    if (snapshot.revision !== data.revision) {
+      let carriedAuthority = false;
+      const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
+        .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+      const wp = cov?.write_policy;
+      if (cov && cov.authority_request_id === data.persistence_request_id && wp?.authority_revision === snapshot.revision) {
+        if (isSegmentedPage(snapshot.page)) {
+          carriedAuthority = wp.authority_body_generation != null && wp.authority_body_generation === snapshot.bodyGeneration;
+        } else {
+          carriedAuthority = wp.authority_extractable_hash != null;
+        }
+      }
+      if (!carriedAuthority) return { skipped: 'superseded' } as const;
+    }
     try { await authorizeFactsBackstop(engine, row); }
     catch (error) {
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;

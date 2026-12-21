@@ -19,7 +19,11 @@ import {
   DEFAULT_MAX_FAILURE_BUDGET,
   discoverDueDerivedPagesSql,
   FACTS_DURABLE_SINCE_KEY,
+  hasBlockedDerivedCoverageForStrandedRetrySql,
   hasLiveFactsWorkForRevisionSql,
+  isDerivedCoverageBlockedForDeadRetrySql,
+  isDerivedCoverageRlsHiddenSql,
+  isMissingDerivedCoverageSchemaError,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   probeCutCFactsReceiptsSql,
@@ -40,7 +44,12 @@ import {
   type SourceFactsCoverageHealth,
 } from '../engine-sql/derived-coverage.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { isMissingSchemaObject } from '../utils.ts';
+export {
+  hasBlockedDerivedCoverageForStrandedRetrySql,
+  isDerivedCoverageBlockedForDeadRetrySql,
+  isDerivedCoverageRlsHiddenSql,
+  isMissingDerivedCoverageSchemaError,
+};
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
@@ -221,36 +230,6 @@ export function computeFactsPolicyHash(opts: {
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
 }
 
-const DERIVED_COVERAGE_TABLES = ['page_extraction_state', 'guest_sources', 'guest_marks'] as const;
-const DERIVED_COVERAGE_COLUMNS = [
-  'covered_revision',
-  'covered_extractable_hash',
-  'policy_hash',
-  'lineage_hash',
-  'outcome',
-  'last_attempted_revision',
-  'last_attempted_at',
-  'first_pending_at',
-  'next_retry_at',
-  'consecutive_failures',
-  'failure_budget_spent',
-  'last_error_code',
-  'in_flight_owner',
-  'in_flight_lease_expires_at',
-  'in_flight_attempt_id',
-  'in_flight_idempotency_key',
-  'dispatched_at',
-  'provider_batch_ref',
-  'authority_request_id',
-  'write_policy',
-  'watermark_updated_at',
-] as const;
-
-export function isMissingDerivedCoverageSchemaError(err: unknown): boolean {
-  return isMissingSchemaObject(err, 'table', DERIVED_COVERAGE_TABLES)
-    || isMissingSchemaObject(err, 'column', DERIVED_COVERAGE_COLUMNS);
-}
-
 export async function markFactsPending(
   engine: BrainEngine,
   params: {
@@ -262,6 +241,7 @@ export async function markFactsPending(
     policyHash: string | null;
     authorityRequestId?: string | null;
     writePolicy?: DerivedCoverageWritePolicy | null;
+    resurrected?: boolean;
     inTransaction?: boolean;
     lockedPage?: LockedPageSnapshot;
   },
@@ -278,6 +258,7 @@ export async function markFactsPending(
     policyHash: params.policyHash,
     authorityRequestId: params.authorityRequestId ?? null,
     writePolicy: params.writePolicy ?? null,
+    resurrected: params.resurrected,
     inTransaction: params.inTransaction,
     lockedPage: params.lockedPage,
   });
@@ -511,6 +492,7 @@ export async function recordFactsCoverageOutcome(
     providerBatchRef?: string | null;
     clearProviderBatchRef?: boolean;
     keepLeaseOnRevisionChange?: boolean;
+    clearDispatchedOnRevisionConflict?: boolean;
   },
 ): Promise<RecordOutcomeResult> {
   return recordDerivedCoverageOutcomeSql(engine, { ...params, pipeline: 'facts_backstop' });
@@ -762,8 +744,19 @@ export async function resetHeldDerivedCoverageForJobRetry(
   const slug = typeof data.slug === 'string' ? data.slug : null;
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
   const expectedRevision = typeof data.revision === 'string' && data.revision.length > 0 ? data.revision : null;
+  const expectedAuthorityRequestId = typeof data.persistence_request_id === 'string' && data.persistence_request_id.length > 0
+    ? data.persistence_request_id
+    : null;
   const jobId = priorJob.id != null ? String(priorJob.id) : null;
-  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, expectedRevision, mode, jobId }).catch((err) => {
+  return resetHeldDerivedCoverageForRetrySql(tx, {
+    pageId,
+    sourceId,
+    slug,
+    expectedRevision,
+    expectedAuthorityRequestId,
+    mode,
+    jobId,
+  }).catch((err) => {
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return 0;
   });

@@ -51,6 +51,13 @@ export function lineWindows(text: string, cap: number): string[] {
   return out;
 }
 
+export interface SegmentedWindowMeta {
+  windowKey: string;
+  occurrenceId: number;
+  ordinal: number;
+  windowSha256: string;
+}
+
 export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reason?: unknown }> {
   engine: BrainEngine;
   page: { id: number; body_storage: 'segmented'; body_bytes?: number | null };
@@ -59,7 +66,7 @@ export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reas
   observation: string | null;
   signal?: AbortSignal;
   /** One window through the backstop pipeline. A result with \`skipped_reason\` stops the run; that window stays unextracted. */
-  extract(text: string): Promise<R>;
+  extract(text: string, meta: SegmentedWindowMeta): Promise<R>;
 }
 
 /**
@@ -110,8 +117,14 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
         if (done.get(ordinal)?.sha === key) continue;
         if (extracted.has(`${hex(segment.contextHash)}:${key}`) || !text.trim()) { done.set(ordinal, { ordinal, sha: key, facts: 0 }); continue; }
         if (run.signal?.aborted) { stop = 'skipped'; break; }
+        const windowMeta: SegmentedWindowMeta = {
+          windowKey: `${segment.occurrenceId}:${ordinal}:${key.slice(0, 16)}`,
+          occurrenceId: segment.occurrenceId,
+          ordinal,
+          windowSha256: key,
+        };
         const metered = await meterPaidCall(engine, page, `facts:${run.model}`, estimateFactsExtractionUsd(run.model, text.length, maxTokens, pricingOverrides),
-          () => run.extract(text), { pricingOverrides });
+          () => run.extract(text, windowMeta), { pricingOverrides });
         unpricedModel = metered.unpricedModel ?? unpricedModel;
         if ('refused' in metered) { stop = metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'cap_reached'; break; }
         const result = metered.value;

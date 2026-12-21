@@ -4,6 +4,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import type { SqlEngine } from '../persistence/model.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   enrichWritePolicy,
@@ -61,12 +63,23 @@ const REQUIRED_V358_COVERAGE_COLUMNS = [
   'write_policy',
 ] as const;
 
+const DERIVED_COVERAGE_TABLES = ['page_extraction_state', 'guest_sources', 'guest_marks'] as const;
+const DERIVED_COVERAGE_COLUMNS = [
+  ...REQUIRED_V358_COVERAGE_COLUMNS,
+  'watermark_updated_at',
+] as const;
+
+export function isMissingDerivedCoverageSchemaError(err: unknown): boolean {
+  return isMissingSchemaObject(err, 'table', DERIVED_COVERAGE_TABLES)
+    || isMissingSchemaObject(err, 'column', DERIVED_COVERAGE_COLUMNS);
+}
+
 const SCHEMA_FALSE_TTL_MS = 30_000;
 const DERIVED_COVERAGE_SCHEMA_SYM = Symbol('gbrain.derivedCoverageSchema');
 
 type EngineWithSchemaCache = object & { [DERIVED_COVERAGE_SCHEMA_SYM]?: { ok: boolean; at: number } };
 
-function rootEngineOf(engine: BrainEngine): EngineWithSchemaCache {
+function rootEngineOf(engine: Pick<SqlEngine, 'executeRaw'>): EngineWithSchemaCache {
   let cur: object = engine;
   for (let depth = 0; depth < 8; depth++) {
     if (
@@ -80,11 +93,20 @@ function rootEngineOf(engine: BrainEngine): EngineWithSchemaCache {
   return cur as EngineWithSchemaCache;
 }
 
+export function isDerivedCoverageSchemaCachedMissing(engine: Pick<SqlEngine, 'executeRaw'>): boolean {
+  const cached = rootEngineOf(engine)[DERIVED_COVERAGE_SCHEMA_SYM];
+  return cached !== undefined && !cached.ok && Date.now() - cached.at < SCHEMA_FALSE_TTL_MS;
+}
+
+export function markDerivedCoverageSchemaMissing(engine: Pick<SqlEngine, 'executeRaw'>): void {
+  rootEngineOf(engine)[DERIVED_COVERAGE_SCHEMA_SYM] = { ok: false, at: Date.now() };
+}
+
 /**
  * Non-aborting v358 schema probe (pg_catalog only — never raises 42P01/42703 or aborts a transaction with 25P02).
  * Caches true permanently per root engine and false for 30s so rolling upgrades pick up v358 without restart.
  */
-export async function probeDerivedCoverageSchemaSql(engine: BrainEngine): Promise<boolean> {
+export async function probeDerivedCoverageSchemaSql(engine: Pick<SqlEngine, 'executeRaw'>): Promise<boolean> {
   const root = rootEngineOf(engine);
   const cached = root[DERIVED_COVERAGE_SCHEMA_SYM];
   if (cached) {
@@ -292,6 +314,7 @@ export async function markDerivedPendingSql(
     policyHash: string | null;
     authorityRequestId?: string | null;
     writePolicy?: DerivedCoverageWritePolicy | null;
+    resurrected?: boolean;
     inTransaction?: boolean;
     lockedPage?: LockedPageSnapshot;
   },
@@ -500,6 +523,7 @@ export async function recordDerivedCoverageOutcomeSql(
     keepLeaseOnRevisionChange?: boolean;
     clearAuthority?: boolean;
     allowReconcileCutCParking?: boolean;
+    clearDispatchedOnRevisionConflict?: boolean;
   },
 ): Promise<RecordOutcomeResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';

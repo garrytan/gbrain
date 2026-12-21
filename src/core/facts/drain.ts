@@ -368,11 +368,24 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const queue = new MinionQueue(engine);
     await queue.promoteDelayed();
     await queue.handleStalled();
+    const { rethrowCapabilityRefusal } = await import('../engine-capability-refusal.ts');
     const { reconcileDueFactsPages } = await import('./durable-coverage.ts');
-    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch(() => undefined);
+    let reconcileError: string | null = null;
+    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch((e: unknown) => {
+      rethrowCapabilityRefusal(e);
+      reconcileError = e instanceof Error ? e.message : String(e);
+      log(`[gbrain notice facts_drain] Durable facts coverage reconcile error: ${reconcileError}`);
+    });
     const backlog = await factsDrainBacklog(engine);
     result.backlog_before = backlog.waiting;
-    if (backlog.waiting === 0) { result.backlog_after = 0; return finish('idle'); }
+    if (backlog.waiting === 0) {
+      result.backlog_after = 0;
+      if (reconcileError) {
+        state = await readFactsDrainState(engine);
+        return defer('error', 'reconcile_failed', `Durable facts coverage reconcile failed (${reconcileError}); run gbrain doctor --only facts_extraction_health.`);
+      }
+      return finish('idle');
+    }
 
     const { refreshGatewayEnvFromFilePlane, reconfigureGatewayWithEngine, withBudgetTracker } = await import('../ai/gateway.ts');
     refreshGatewayEnvFromFilePlane();

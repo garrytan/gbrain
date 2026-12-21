@@ -194,6 +194,8 @@ async function recordFactsAbsorbCatchCoverage(
     }).catch(() => undefined);
   } else {
     const isPostDispatchAbort = llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'));
+    const isUncommittedRevisionConflict = !isPostDispatchAbort
+      && findErrorInChain(err, e => (e as { code?: unknown } | null)?.code === 'revision_conflict');
     const errCode = (err as { code?: string; reason?: string } | null)?.code
       ?? (err as { reason?: string } | null)?.reason
       ?? (err instanceof Error ? err.name : 'facts_absorb_error');
@@ -203,6 +205,7 @@ async function recordFactsAbsorbCatchCoverage(
       errorCode: isPostDispatchAbort ? 'aborted_post_dispatch' : String(errCode),
       retryDelayMs, budgetDelta: 1,
       preserveDispatchedAt: isPostDispatchAbort,
+      ...(isUncommittedRevisionConflict ? { clearDispatchedOnRevisionConflict: true } : {}),
     }).catch(() => undefined);
   }
 }
