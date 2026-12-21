@@ -26,7 +26,7 @@ import type { LocalGrant } from '../engine-sql/persistence-state.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
-import { formatSoleNonDefaultFlip, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
+import { formatSoleNonDefaultFlip, isAuxiliaryNonKnowledgeSourceConfig, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter } from './identity.ts';
 
@@ -204,7 +204,7 @@ export async function noteSuppressedSourceFlip(ctx: OperationContext, target: st
   try {
     if (await ctx.engine.getConfig('sources.default')) return; // config picked 'default', not the #3070 flip
     const others = (await ctx.engine.listAllSources({ localPathOnly: true }))
-      .filter(s => s.id !== 'default' && parseSourceConfig(s.config).role !== 'storage_manifest');
+      .filter(s => s.id !== 'default' && !isAuxiliaryNonKnowledgeSourceConfig(s.config));
     if (others.length !== 1 || (parseSourceConfig(others[0]!.config) as { federated?: unknown }).federated !== true) return;
     const flip = formatSoleNonDefaultFlip(others[0]!.id);
     if (flip !== null) console.error(flip);
