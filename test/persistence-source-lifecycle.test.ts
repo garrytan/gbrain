@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { isPhysicalRootMetadata } from '../src/core/persistence/physical-root.ts';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -35,11 +35,11 @@ beforeAll(async()=>{
   }
 },120_000);
 afterAll(async()=>{if(!engine)return;await disposePersistenceConsumer(engine);if(closePostgres)await closePostgres();else await engine.disconnect();});
-async function fixture(run:(home:string,source:string,root:string)=>Promise<void>){
+async function fixture(run:(home:string,source:string,root:string)=>Promise<void>, opts?: { cloneRoot?: boolean }){
   const home=mkdtempSync(join(tmpdir(),'gbrain-topology-'));
   try{await withEnv({GBRAIN_HOME:home,DATABASE_URL:undefined,GBRAIN_DATABASE_URL:undefined},async()=>{
     await resetPgliteState(engine as PGLiteEngine);await registerLocalWriter(engine,'cli');
-    const source='lifecycle-source',root=join(home,'canonical');mkdirSync(root);
+    const source='lifecycle-source',root=opts?.cloneRoot?join(home,'.gbrain','clones',source):join(home,'canonical');mkdirSync(root,{recursive:true});
     writeFileSync(join(root,'example.md'),'---\ntitle: Example\ntype: note\n---\n\nCanonical\n');
     await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)',[source,root]);
     await claimWorktree(engine,source,root);
@@ -125,7 +125,7 @@ test('rebind requires exact manifest including deletion and old path remains fen
   expect(()=>assertManagedFilesystemWrite(join(root,'example.md'))).toThrow('managed canonical worktree');
 }),60_000);
 
-test('clone publication rolls forward after the directory rename and retains exact reservations until cleanup',()=>fixture(async(home,source,root)=>{
+test('clone publication rolls forward after the directory rename and retains exact reservations until cleanup',()=>fixture(async(_home,source,root)=>{
   await engine.executeRaw('UPDATE sources SET config=$2::text::jsonb WHERE id=$1',[source,JSON.stringify({managed_clone:true,remote_url:'https://example.invalid/brain.git'})]);
   const principal=await topologyPrincipal(engine),requestId=randomUUID();
   const input={operation:'reclone' as const,sourceId:source,requestId};
@@ -137,9 +137,9 @@ test('clone publication rolls forward after the directory rename and retains exa
   expect(result).toMatchObject({state:'committed',cloned:true});expect(providerCalls).toBe(1);
   expect(await runManagedSourceLifecycle(engine,input)).toEqual(result);
   expect(readFileSync(join(root,'example.md'),'utf8')).toContain('Canonical');
-  expect(readdirSync(home).some(name=>name.includes('gbrain-old')||name.startsWith('.gbrain-clone'))).toBe(false);
+  expect(readdirSync(dirname(root)).some(name=>name.includes('gbrain-old')||name.startsWith('.gbrain-clone'))).toBe(false);
   expect((await engine.executeRaw<{recovery_bytes:string}>("SELECT recovery_bytes::text FROM persistence_counters WHERE key='brain'"))[0].recovery_bytes).toBe('0');
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 test('stale cloned bytes fail before touching the active worktree and preserve a permanent failure receipt',()=>fixture(async(_home,source,root)=>{
   await engine.executeRaw('UPDATE sources SET config=$2::text::jsonb WHERE id=$1',[source,JSON.stringify({managed_clone:true,remote_url:'https://example.invalid/brain.git'})]);
@@ -151,7 +151,7 @@ test('stale cloned bytes fail before touching the active worktree and preserve a
   expect(readFileSync(join(root,'example.md'),'utf8')).toContain('Canonical');
   expect((await getWorktreeBinding(engine,source))!.state).toBe('active');
   expect(await runManagedSourceLifecycle(engine,input)).toEqual(result);
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 test('revocation while cloning prevents publication and releases the root without replacing credentials',()=>fixture(async(_home,source,root)=>{
   await engine.executeRaw('UPDATE sources SET config=$2::text::jsonb WHERE id=$1',[source,JSON.stringify({managed_clone:true,remote_url:'https://example.invalid/brain.git'})]);
@@ -162,7 +162,7 @@ test('revocation while cloning prevents publication and releases the root withou
   expect(result).toMatchObject({state:'failed',write_error:'permission_denied'});
   expect((await getWorktreeBinding(engine,source))!.state).toBe('active');
   await expect(topologyPrincipal(engine)).rejects.toMatchObject({code:'permission_denied'});
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 
 test('a shared Git root advances every membership and terminates all old-topology queues',()=>fixture(async(home)=>{
@@ -209,7 +209,7 @@ test('oversized staging fails before active checkout mutation and releases its e
   expect(result).toMatchObject({state:'failed',write_error:'request_too_large'});
   expect(readFileSync(join(root,'example.md'),'utf8')).toContain('Canonical');
   expect((await engine.executeRaw<{recovery_bytes:string}>("SELECT recovery_bytes::text FROM persistence_counters WHERE key='brain'"))[0].recovery_bytes).toBe('0');
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 test('expiry sweep rechecks restored sources under the topology guard',()=>fixture(async(_home,source)=>{
   const result=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source,confirmDestructive:true,expiredOnly:true});
@@ -271,7 +271,7 @@ test('a missing owned checkout needs a current verified manifest before clone re
   });
   expect(result.state).toBe('committed');expect(readFileSync(join(root,'example.md'),'utf8')).toBe(body);
   await runManagedSourceLifecycle(engine,{operation:'restore',sourceId:source});
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 
 test('changed prepared staging is retained with its recovery reservation',()=>fixture(async(_home,source,root)=>{
@@ -285,7 +285,7 @@ test('changed prepared staging is retained with its recovery reservation',()=>fi
   expect(readFileSync(join(root,'example.md'),'utf8')).toContain('Canonical');
   const [row]=await engine.executeRaw<{state:string;recovery_bytes:string}>('SELECT state,recovery_bytes::text FROM persistence_topology_changes WHERE request_id=$1::uuid',[input.requestId]);
   expect(row.state).toBe('recovering');expect(Number(row.recovery_bytes)).toBeGreaterThan(0);
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 test('a substituted partial staging directory is retained instead of being cleaned up',()=>fixture(async(_home,source,root)=>{
   await engine.executeRaw('UPDATE sources SET config=$2::text::jsonb WHERE id=$1',[source,JSON.stringify({managed_clone:true,remote_url:'https://example.invalid/brain.git'})]);
@@ -296,7 +296,7 @@ test('a substituted partial staging directory is retained instead of being clean
   expect(readFileSync(join(stagePath,'foreign.md'),'utf8')).toBe('Retain me');
   expect(readFileSync(join(root,'example.md'),'utf8')).toContain('Canonical');
   expect((await getWorktreeBinding(engine,source))!.state).toBe('recovering');
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 
 test('trusted source constructors and archive/remove facades use managed topology and replay IDs',()=>fixture(async(home)=>{
@@ -366,7 +366,7 @@ test('remote URL changes during clone preparation refuse publication',()=>fixtur
   expect(readFileSync(join(root,'example.md'),'utf8')).toContain('Canonical');
   const counters=await engine.executeRaw<{key:string;outstanding_count:string;intent_bytes:string;recovery_bytes:string}>('SELECT key,outstanding_count::text,intent_bytes::text,recovery_bytes::text FROM persistence_counters');
   for(const counter of counters){expect(counter.outstanding_count).toBe('0');expect(counter.intent_bytes).toBe('0');expect(counter.recovery_bytes).toBe('0');}
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 
 test('a reclone of a source a remote caller added by URL clones with git-lfs downloads and hooks off',()=>fixture(async(_home,source,root)=>{
@@ -380,7 +380,7 @@ test('a reclone of a source a remote caller added by URL clones with git-lfs dow
     expect(result).toMatchObject({state:'committed'});
   }
   expect(seen.map(options=>options?.skipLfs===true)).toEqual([true,false]);
-}),60_000);
+},{cloneRoot:true}),60_000);
 
 test('a managed add by a remote caller clones with git-lfs downloads and hooks off and records it for later reclones',()=>fixture(async(_home,_source,root)=>{
   const seen:Array<{skipLfs?:boolean}|undefined>=[];
