@@ -542,9 +542,8 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       if (method === 'tools/call') {
         const toolName: string = params?.name ?? 'unknown';
         const args: Record<string, unknown> = params?.arguments ?? {};
-        const op = operationsByName[toolName];
+        const op = operationsByName[toolName], skillsRefusal = skillsReadRefusal(toolName, auth.auth);
         // #5575: cliOnly ops reach the dispatcher's trusted_local_only refusal (the host command), never a grant-widening scope fix.
-        const skillsRefusal = skillsReadRefusal(toolName, auth.auth);
         if (skillsRefusal || (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op))) {
           logRequest(auth.tokenName!, `tools/call:${toolName}`, 'denied_after_list', Date.now() - startedMs);
           const denial = skillsRefusal ?? (toolName === EPISODE_QUERY_OP_NAME

@@ -1154,7 +1154,7 @@ src/core/secret-store/store.ts	execute_raw	23	secret_store and secret_store_occu
 src/core/serve-sync-runner.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
 src/core/shared-skills/adopted-packs.ts	execute_raw	1
-src/core/shared-skills/catalog.ts	execute_raw	4
+src/core/shared-skills/catalog.ts	execute_raw	8	skills_read: file digests for a page, a pinned skill that is gone, its source incarnation, and a dependency's revision, beside the catalog's existing raw reads; converts with the shared-skills area in Track 2
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/content-freshness.ts	execute_raw	1
 src/core/shared-skills/knowledge-guard.ts	execute_raw	6
@@ -1165,7 +1165,7 @@ src/core/shared-skills/migration-members.ts	execute_raw	1
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	4
 src/core/shared-skills/optimizer.ts	execute_raw	1
-src/core/shared-skills/policy.ts	execute_raw	12	GST-4236 G2: owner_only source policy owner_member_id read alongside existing shared_skill_policies raw SQL; converts with the shared-skills area in Track 2
+src/core/shared-skills/policy.ts	execute_raw	13	skills_read: the policy audit history that tells a narrowed policy from a wrong pin; GST-4236 G2: owner_only source policy owner_member_id read alongside existing shared_skill_policies raw SQL; converts with the shared-skills area in Track 2
 src/core/shared-skills/publication.ts	execute_raw	14	GST-4236 G2: remote tombstone metadata reads in shared_skill_heads alongside existing publication.ts raw SQL (owner_only uses canonical sourceIsOwnerOnly); converts with the shared-skills area in Track 2
 src/core/shared-skills/restore.ts	execute_raw	27
 src/core/shared-skills/retention.ts	execute_raw	12
