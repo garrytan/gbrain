@@ -11,8 +11,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
+import { checkSearchMode } from '../../src/commands/doctor/checks/search-eval.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { VECTOR_FALLBACK_LOCK_SQL } from '../../src/core/postgres-engine/vector-fallback-lock.ts';
 import {
   VECTOR_BOUNDED_FALLBACK_KEY,
   resolveVectorBoundedFallbackMode,
@@ -164,67 +164,64 @@ import { hasDatabase } from './helpers.ts';
     }
   }, 60_000);
 
-  test('AUTOPLAN-290144 cross-process pg_advisory_xact_lock serializes pool fallback across engines with zero warm contention or connection leaks', async () => {
+  test('in-tx setConfig RYOW, doctor search_mode exclusion, and per-engine peer isolation with zero leaked connections', async () => {
     const peer = new PostgresEngine();
     await peer.connect({ engine: 'postgres', database_url: dbUrl, poolSize: 2 });
+    const engineAdmission = vectorFallbackAdmissionFor(engine);
     const peerAdmission = vectorFallbackAdmissionFor(peer);
-    let releaseLock!: () => void;
-    const lockReleased = new Promise<void>(resolve => { releaseLock = resolve; });
-    let lockHeld!: () => void;
-    const lockAcquired = new Promise<void>(resolve => { lockHeld = resolve; });
-
-    const holder = engine.transaction(async tx => {
-      await tx.executeRaw(VECTOR_FALLBACK_LOCK_SQL.pool);
-      lockHeld();
-      await lockReleased;
-    });
-
+    const events: VectorCascadeEvent[] = [];
+    engineAdmission.onEvent = e => events.push(e);
     try {
-      await lockAcquired;
+      // 1. Setting search.vector_bounded_fallback=off is NOT flagged by doctor checkSearchMode as search-mode override drift.
+      await engine.setConfig('search.mode', 'balanced');
+      await engine.setConfig(VECTOR_BOUNDED_FALLBACK_KEY, 'off');
+      const modeCheck = await checkSearchMode(engine);
+      expect(modeCheck.status).toBe('ok');
+      expect(modeCheck.message).not.toContain(VECTOR_BOUNDED_FALLBACK_KEY);
 
-      // 1. Warm index-walk query on peer engine takes NO advisory lock and finishes immediately while holder holds the pool lock.
-      const warmStart = performance.now();
-      const warmHits = await peer.searchVector(vec(11), {
-        limit: 10,
-        embeddingColumn: column,
-        excludePrivate: true,
-      });
-      const warmMs = performance.now() - warmStart;
-      expect(warmHits.length).toBeGreaterThan(0);
-      expect(warmMs).toBeLessThan(1_500);
+      // 2. Unset default-ON on engine, then inside a transaction call tx.setConfig('off') under a stale parent snapshot ('on'):
+      // tx.searchVector honors in-transaction RYOW without emitting cascade events and rolls back cleanly.
+      await engine.unsetConfig(VECTOR_BOUNDED_FALLBACK_KEY);
+      engineAdmission.recordWalkTimeout(2_800, 2_000);
+      await withRequestConfigSnapshot(engine, async () => {
+        await expect(engine.transaction(async tx => {
+          await tx.setConfig(VECTOR_BOUNDED_FALLBACK_KEY, 'off');
+          const txHits = await tx.searchVector(vec(11), {
+            limit: 10,
+            embeddingColumn: column,
+            excludePrivate: true,
+          });
+          expect(txHits.length).toBeGreaterThan(0);
+          throw new Error('rollback_sentinel');
+        })).rejects.toThrow('rollback_sentinel');
+      }, { [VECTOR_BOUNDED_FALLBACK_KEY]: 'on' });
+      expect(events).toEqual([]);
 
-      // 2. Under walk pressure on peer engine (separate PostgresEngine = separate process), pool fallback blocks on pg_advisory_xact_lock until holder commits.
-      peerAdmission.recordWalkTimeout(2_800, 2_000);
-      let peerFinished = false;
-      const contendedStart = performance.now();
-      const contendedPromise = peer.searchVector(vec(11), {
-        limit: 10,
-        embeddingColumn: column,
-        excludePrivate: true,
-      }).then(rows => {
-        peerFinished = true;
-        return rows;
-      });
+      // 3. Per-engine isolation (no DB-wide cap of 1): peer engine runs pressure fallback cleanly even if engine holds its local slot.
+      const releaseLocal = engineAdmission.tryAcquirePostTimeoutPool();
+      expect(releaseLocal).not.toBeNull();
+      try {
+        peerAdmission.recordWalkTimeout(2_800, 2_000);
+        const peerHits = await peer.searchVector(vec(11), {
+          limit: 10,
+          embeddingColumn: column,
+          excludePrivate: true,
+        });
+        expect(peerHits.length).toBeGreaterThan(0);
+      } finally {
+        releaseLocal?.();
+      }
 
-      await new Promise(r => setTimeout(r, 250));
-      expect(peerFinished).toBe(false);
-
-      releaseLock();
-      await holder;
-      const contendedHits = await contendedPromise;
-      const contendedMs = performance.now() - contendedStart;
-      expect(contendedHits.length).toBeGreaterThan(0);
-      expect(contendedMs).toBeGreaterThanOrEqual(200);
-      // readTransaction answers before its background COMMIT settles (GBRA-156); verify all lanes drain cleanly to 0.
-      for (let i = 0; i < 50 && (peer.getPoolDiagnostics()?.tracked.tx ?? 0) > 0; i++) {
+      for (let i = 0; i < 50 && ((peer.getPoolDiagnostics()?.tracked.tx ?? 0) > 0 || (engine.getPoolDiagnostics()?.tracked.tx ?? 0) > 0); i++) {
         await new Promise(r => setTimeout(r, 10));
       }
       expect(peer.getPoolDiagnostics()?.tracked).toEqual({ raw: 0, direct: 0, reserved: 0, tx: 0 });
       expect(engine.getPoolDiagnostics()?.tracked).toEqual({ raw: 0, direct: 0, reserved: 0, tx: 0 });
     } finally {
-      releaseLock();
-      await holder.catch(() => {});
+      engineAdmission.onEvent = undefined;
+      engineAdmission.recordWalkSuccess();
       peerAdmission.recordWalkSuccess();
+      await engine.unsetConfig(VECTOR_BOUNDED_FALLBACK_KEY).catch(() => {});
       await peer.disconnect();
     }
   }, 60_000);

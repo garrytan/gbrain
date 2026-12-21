@@ -24,7 +24,7 @@
  *      preserving partial rows, and always disclosing incomplete coverage.
  */
 
-import { peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
+import { hasRequestConfigSnapshot, peekRequestConfigValue, requestConfigValue, withLiveConfigReads, type BulkConfigReader } from '../config-snapshot.ts';
 import { readDeadlineSignal } from '../read-deadline.ts';
 import { requestSignal } from '../request-signal.ts';
 
@@ -57,6 +57,8 @@ export const VECTOR_WALK_BYPASS_COOLDOWN_MS = 15_000;
 export const VECTOR_WALK_BYPASS_MAX_COOLDOWN_MS = 60_000;
 export const VECTOR_WALK_OVERRUN_THRESHOLD_MS = 500;
 export const VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS = 3_500;
+/** Minimum serialized pool scan budget once a queued pressure request acquires the single per-engine fallback slot. */
+export const VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS = VECTOR_TOTAL_DEADLINE_MS;
 export const VECTOR_WALK_TIMEOUT_BURST_WINDOW_MS = 10_000;
 export const VECTOR_WALK_TIMEOUT_BURST_COUNT = 2;
 
@@ -352,6 +354,8 @@ export class VectorFallbackAdmission {
 export interface VectorCascadeState {
   /** Shared monotonic performance.now() deadline across indexWalk, scopeScan, pool, and exact fallback. */
   readonly deadline: number;
+  /** Nominal cascade budget (ms) used to bound execution recovery floors in both production and short-budget tests. */
+  readonly totalBudgetMs: number;
   /** True once a speculative indexWalk or scopeScan hit SQLSTATE 57014 or exhausted the shared deadline. */
   walkTimedOut: boolean;
   /** True when an indexWalk 57014 overran its statement_timeout by > walkOverrunThresholdMs under I/O saturation. */
@@ -372,6 +376,7 @@ export interface VectorCascadeState {
 
 const VECTOR_FALLBACK_ADMISSION = Symbol('gbrain.vectorFallbackAdmission');
 const VECTOR_BOUNDED_FALLBACK_CACHE = Symbol('gbrain.vectorBoundedFallbackCache');
+const VECTOR_BOUNDED_FALLBACK_EPOCH = Symbol('gbrain.vectorBoundedFallbackEpoch');
 
 interface CachedBoundedFallbackMode {
   mode: VectorBoundedFallbackMode;
@@ -382,6 +387,7 @@ interface AdmissionCarrier {
   checkoutGauge?: unknown;
   [VECTOR_FALLBACK_ADMISSION]?: VectorFallbackAdmission;
   [VECTOR_BOUNDED_FALLBACK_CACHE]?: CachedBoundedFallbackMode;
+  [VECTOR_BOUNDED_FALLBACK_EPOCH]?: number;
 }
 
 function admissionKeyFor(engine: object): AdmissionCarrier {
@@ -417,6 +423,23 @@ export function configureVectorFallbackAdmission(
 export function invalidateVectorBoundedFallback(engine: object): void {
   const key = admissionKeyFor(engine);
   delete key[VECTOR_BOUNDED_FALLBACK_CACHE];
+  const nextEpoch = (key[VECTOR_BOUNDED_FALLBACK_EPOCH] ?? 0) + 1;
+  Object.defineProperty(key, VECTOR_BOUNDED_FALLBACK_EPOCH, {
+    value: nextEpoch,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function isPropagatedModeReadError(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === 'AbortError') return true;
+  if (requestSignal()?.aborted || readDeadlineSignal()?.aborted) return true;
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'read_deadline' || code === '57014' || code === '55P03') return true;
+  }
+  return false;
 }
 
 export async function resolveVectorBoundedFallbackMode(
@@ -424,19 +447,30 @@ export async function resolveVectorBoundedFallbackMode(
   now: () => number = () => performance.now(),
 ): Promise<VectorBoundedFallbackMode> {
   const inTransaction = (engine as { _pageTransaction?: boolean })._pageTransaction === true;
+  const reader = engine as Partial<BulkConfigReader> & {
+    transaction?: <T>(fn: (tx: BulkConfigReader) => Promise<T>) => Promise<T>;
+  };
+  if (inTransaction) {
+    if (typeof reader.getConfig !== 'function') return VECTOR_BOUNDED_FALLBACK_DEFAULT;
+    try {
+      // Read live inside a savepoint when backed by a live SQL tx handle so a failing config probe never poisons
+      // the caller's outer transaction (25P02), while honoring uncommitted in-transaction tx.setConfig() RYOW.
+      const hasSavepoint = typeof reader.transaction === 'function'
+        && (Object.prototype.hasOwnProperty.call(engine, 'transaction') || Boolean((engine as { _sql?: unknown })._sql));
+      const raw = await withLiveConfigReads(() => hasSavepoint
+        ? reader.transaction!(sp => sp.getConfig(VECTOR_BOUNDED_FALLBACK_KEY))
+        : reader.getConfig!(VECTOR_BOUNDED_FALLBACK_KEY));
+      return parseVectorBoundedFallback(raw) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
+    } catch (error) {
+      if (isPropagatedModeReadError(error)) throw error;
+      return VECTOR_BOUNDED_FALLBACK_DEFAULT;
+    }
+  }
   const peek = peekRequestConfigValue(engine, VECTOR_BOUNDED_FALLBACK_KEY);
   if (peek !== undefined) {
     return parseVectorBoundedFallback(peek) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
   }
-  const proto = inTransaction ? Object.getPrototypeOf(engine) : null;
-  if (proto && typeof proto === 'object') {
-    const parentPeek = peekRequestConfigValue(proto, VECTOR_BOUNDED_FALLBACK_KEY);
-    if (parentPeek !== undefined) {
-      return parseVectorBoundedFallback(parentPeek) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
-    }
-  }
-  const reader = engine as Partial<BulkConfigReader>;
-  if (!inTransaction && typeof reader.getConfig === 'function') {
+  if (hasRequestConfigSnapshot(engine) && typeof reader.getConfig === 'function') {
     const snap = await requestConfigValue(reader as BulkConfigReader, VECTOR_BOUNDED_FALLBACK_KEY);
     if (snap !== undefined) {
       return parseVectorBoundedFallback(snap) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
@@ -451,10 +485,11 @@ export async function resolveVectorBoundedFallbackMode(
   if (typeof reader.getConfig !== 'function') {
     return VECTOR_BOUNDED_FALLBACK_DEFAULT;
   }
+  const epochBefore = key[VECTOR_BOUNDED_FALLBACK_EPOCH] ?? 0;
   try {
     const raw = await reader.getConfig(VECTOR_BOUNDED_FALLBACK_KEY);
     const mode = parseVectorBoundedFallback(raw) ?? VECTOR_BOUNDED_FALLBACK_DEFAULT;
-    if (!inTransaction) {
+    if ((key[VECTOR_BOUNDED_FALLBACK_EPOCH] ?? 0) === epochBefore) {
       Object.defineProperty(key, VECTOR_BOUNDED_FALLBACK_CACHE, {
         value: { mode, at: ts },
         enumerable: false,
@@ -464,8 +499,7 @@ export async function resolveVectorBoundedFallbackMode(
     }
     return mode;
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    if (requestSignal()?.aborted || readDeadlineSignal()?.aborted) throw error;
+    if (isPropagatedModeReadError(error)) throw error;
     return VECTOR_BOUNDED_FALLBACK_DEFAULT;
   }
 }
@@ -498,8 +532,10 @@ export function createVectorCascadeState(
     onEvent?: (event: VectorCascadeEvent) => void;
   },
 ): VectorCascadeState {
+  const totalBudgetMs = opts?.totalBudgetMs ?? VECTOR_TOTAL_DEADLINE_MS;
   return {
-    deadline: performance.now() + (opts?.totalBudgetMs ?? VECTOR_TOTAL_DEADLINE_MS),
+    deadline: performance.now() + totalBudgetMs,
+    totalBudgetMs,
     walkTimedOut: false,
     walkOverran: false,
     walkBypassed: false,

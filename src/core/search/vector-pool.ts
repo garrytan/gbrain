@@ -10,6 +10,7 @@ import {
 } from './outcome-telemetry.ts';
 import {
   VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS,
+  VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS,
   VECTOR_TOTAL_DEADLINE_MS,
   createVectorCascadeState,
   emitVectorCascadeEvent,
@@ -41,6 +42,7 @@ export {
   VECTOR_WALK_BYPASS_MAX_COOLDOWN_MS,
   VECTOR_WALK_OVERRUN_THRESHOLD_MS,
   VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS,
+  VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS,
   VECTOR_WALK_TIMEOUT_BURST_WINDOW_MS,
   VECTOR_WALK_TIMEOUT_BURST_COUNT,
   createVectorCascadeState,
@@ -71,8 +73,6 @@ export interface VectorPoolAttempt {
   indexWalk?: boolean;
   /** Run the statement's `scopeScanSql` instead of `sql`. */
   scopeScan?: boolean;
-  /** Cross-process transaction advisory lock lane for bounded Postgres fallback admission. */
-  advisoryLock?: 'pool' | 'exact';
 }
 
 /**
@@ -160,12 +160,14 @@ export async function searchIndexWalk(
         recordSpeculativeVectorTimeout(isWalk ? 'index_walk' : 'scope_scan');
         const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
         if (cascade) {
-          cascade.walkTimedOut = true;
-          const recorded = isWalk ? cascade.admission.recordWalkTimeout(elapsedMs, remainingMs) : { bypassArmed: false, overran: false };
-          if (recorded.overran) cascade.walkOverran = true;
-          emitVectorCascadeEvent(cascade, isWalk
-            ? { kind: 'walk_timeout', innerLimit, remainingMs, elapsedMs, bypassArmed: recorded.bypassArmed }
-            : { kind: 'scope_timeout', remainingMs });
+          if (isWalk) {
+            cascade.walkTimedOut = true;
+            const recorded = cascade.admission.recordWalkTimeout(elapsedMs, remainingMs);
+            if (recorded.overran) cascade.walkOverran = true;
+            emitVectorCascadeEvent(cascade, { kind: 'walk_timeout', innerLimit, remainingMs, elapsedMs, bypassArmed: recorded.bypassArmed });
+          } else {
+            emitVectorCascadeEvent(cascade, { kind: 'scope_timeout', remainingMs });
+          }
         }
         return null;
       }
@@ -262,8 +264,9 @@ export async function searchVectorPool(
   const isPostgres = engine === 'postgres';
   const postTimeout = isPostgres && cascade?.walkTimedOut === true;
   const baseDeadline = cascade?.deadline ?? (performance.now() + VECTOR_TOTAL_DEADLINE_MS);
-  const deadline = postTimeout && cascade?.walkOverran
-    ? Math.max(baseDeadline, performance.now() + VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS)
+  const overrunFloorMs = cascade ? Math.min(VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS, cascade.totalBudgetMs) : VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS;
+  let deadline = postTimeout && cascade?.walkOverran
+    ? Math.max(baseDeadline, performance.now() + overrunFloorMs)
     : baseDeadline;
   const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
   const walkBypassed = isPostgres && cascade?.walkBypassed === true;
@@ -282,7 +285,9 @@ export async function searchVectorPool(
   const updateBest = (candidate: VectorPoolBatch) => {
     if (candidate.rows.length > bestBatch.rows.length) {
       bestBatch = candidate;
-    } else if (bestBatch.rows.length === 0 && candidate.candidatePool > bestBatch.candidatePool) {
+    } else if (candidate.rows.length === bestBatch.rows.length && candidate.rows.length > 0) {
+      bestBatch = candidate;
+    } else if (bestBatch.rows.length === 0 && candidate.candidatePool >= bestBatch.candidatePool) {
       bestBatch = candidate;
     }
   };
@@ -314,6 +319,12 @@ export async function searchVectorPool(
     }
     releasePostTimeoutPool = permit.release;
     poolQueueWaitMs = permit.queueWaitMs;
+    // Once a request that waited in the serialized FIFO queue acquires the sole per-engine slot,
+    // ensure queue wait cannot starve the pool scan itself into a 57014 empty cliff (GBRA-1876 lag cell).
+    if (poolQueueWaitMs > 0) {
+      const serializedFloorMs = Math.min(VECTOR_SERIALIZED_POOL_EXECUTION_FLOOR_MS, cascade!.totalBudgetMs);
+      deadline = Math.max(deadline, performance.now() + serializedFloorMs);
+    }
   }
 
   try {
@@ -323,8 +334,7 @@ export async function searchVectorPool(
       recordSearchArmAttempt('vector_pool');
       emitVectorCascadeEvent(cascade, { kind: 'pool_start', innerLimit, remainingMs: rem, postTimeout, walkBypassed, queueWaitMs: poolQueueWaitMs });
       poolQueueWaitMs = 0;
-      const poolAdvisoryLock = underWalkPressure && cascade && cascade.admission.maxPostTimeoutPool === 1 ? 'pool' as const : undefined;
-      batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: false, ...(poolAdvisoryLock ? { advisoryLock: poolAdvisoryLock } : {}) });
+      batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: false });
       updateBest(batch);
       emitVectorCascadeEvent(cascade, { kind: 'pool_ok', rows: batch.rows.length, candidatePool: batch.candidatePool });
       if (batch.rows.length >= limit) {
@@ -336,7 +346,7 @@ export async function searchVectorPool(
           recordSearchArmSuccess('vector');
           return batch.rows;
         }
-        if (postTimeout) { reason = 'deadline'; break; }
+        if (underWalkPressure) { reason = 'deadline'; break; }
         if (remaining() === 0) { reason = 'deadline'; break; }
         if (!(await hasMore(batch.eligiblePool ?? batch.candidatePool, remaining()))) {
           recordSearchArmSuccess('vector');
@@ -366,7 +376,7 @@ export async function searchVectorPool(
             shedReason: exactPermit.shedReason,
             partialRows: bestBatch.rows.length,
           });
-          reason = underWalkPressure ? 'deadline' : 'candidate_budget';
+          reason = 'deadline';
         } else {
           try {
             const rem = remaining();
@@ -376,8 +386,7 @@ export async function searchVectorPool(
               exactFallback = true;
               recordSearchArmAttempt('vector_exact');
               emitVectorCascadeEvent(cascade, { kind: 'exact_start', remainingMs: rem, queueWaitMs: exactPermit.queueWaitMs });
-              const exactAdvisoryLock = cascade && cascade.admission.maxExact === 1 ? 'exact' as const : undefined;
-              batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: true, ...(exactAdvisoryLock ? { advisoryLock: exactAdvisoryLock } : {}) });
+              batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: true });
               updateBest(batch);
               emitVectorCascadeEvent(cascade, { kind: 'exact_ok', rows: batch.rows.length });
               if (batch.rows.length >= limit || batch.exhausted) {

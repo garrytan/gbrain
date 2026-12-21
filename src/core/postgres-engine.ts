@@ -323,7 +323,7 @@ import { insertEvalCandidate } from './feedback/store.ts';
 import * as entityReadsImpl from './engine-sql/entity-reads.ts';
 import type { TrustTier } from './trust/tier.ts';
 import type { InitSchemaOptions, PageTrustLookup, RowTrustLookup } from './engine.ts';
-import { acquireVectorFallbackLock } from './postgres-engine/vector-fallback-lock.ts';
+
 import * as syncReasonReadsImpl from './engine-sql/sync-reason-reads.ts';
 import * as trustWithdrawalsImpl from './engine-sql/trust-withdrawals.ts';
 import * as beliefLedgerImpl from './engine-sql/belief-ledger.ts';
@@ -757,6 +757,7 @@ export class PostgresEngine implements BrainEngine {
   async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager }): Promise<void> {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
+    invalidateVectorBoundedFallback(this);
     this._savedConfig = config;
     const url = config.database_url;
     if (config.poolSize) {
@@ -1971,7 +1972,7 @@ export class PostgresEngine implements BrainEngine {
 
   private runVectorAttempt(
     statementFor: (chunkManifest: boolean) => VectorSearchStatement,
-    { innerLimit, maxScanTuples, remainingMs, exact, indexWalk, scopeScan, advisoryLock }: VectorPoolAttempt,
+    { innerLimit, maxScanTuples, remainingMs, exact, indexWalk, scopeScan }: VectorPoolAttempt,
     iterative: boolean,
     opts: SearchOpts | undefined,
     run: (tx: ReturnType<typeof postgres>, sql: string, bound: Parameters<ReturnType<typeof postgres>['unsafe']>[1]) => Promise<Record<string, unknown>[]>,
@@ -1980,7 +1981,6 @@ export class PostgresEngine implements BrainEngine {
     const shape = statementFor(true);
     const { walk, joined, materialOff } = vectorAttemptFlags(shape, { exact, indexWalk, scopeScan });
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async tx => {
-      if (advisoryLock) await acquireVectorFallbackLock(tx, advisoryLock, deadline);
       const stmt = statementFor(await chunkManifestReads(this, this.engineSqlOn(tx)));
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;

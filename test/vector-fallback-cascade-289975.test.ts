@@ -356,7 +356,7 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
     expect(shed).toHaveLength(3);
     for (const s of shed) {
       expect(s.rows.map(r => r.page_id)).toEqual([1, 2]);
-      expect(s.meta).toMatchObject({ underfilled: true, incomplete: true, reason: 'candidate_budget', exactFallback: false });
+      expect(s.meta).toMatchObject({ underfilled: true, incomplete: true, reason: 'deadline', exactFallback: false });
     }
     expect(admission.snapshot()).toEqual({
       activePostTimeoutPool: 0, queuedPostTimeoutPool: 0, activeExact: 0, queuedExact: 0, walkBypassActive: false,
@@ -627,14 +627,12 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       expect(events.map(e => e.kind)).toContain('scope_ok');
     });
 
-    test('AUTOPLAN-290144 ablation seam cleanly separates admission-only (with advisoryLock) vs cooldown-only (without advisoryLock)', async () => {
-      // Admission-only: walkBypassCooldownMs=0, maxPostTimeoutPool=1 -> pool attempts carry advisoryLock='pool' and peakPool=1.
-      const seenAdmissionOnly: Array<VectorPoolAttempt['advisoryLock']> = [];
+    test('AUTOPLAN-290144 ablation seam cleanly separates admission-only vs cooldown-only', async () => {
+      // Admission-only: walkBypassCooldownMs=0, maxPostTimeoutPool=1 -> peakPool=1, cooldown never arms.
       let peakAdm = 0;
       let activeAdm = 0;
       const engAdm = makeFakePgEngine(async (attempt) => {
         if (attempt.indexWalk) throw timeout57014();
-        seenAdmissionOnly.push(attempt.advisoryLock);
         activeAdm++;
         peakAdm = Math.max(peakAdm, activeAdm);
         try {
@@ -647,20 +645,167 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       configureVectorFallbackAdmission(engAdm, { walkBypassCooldownMs: 0 });
       await Promise.all([engAdm.searchVector(Q, { limit: 5 }), engAdm.searchVector(Q, { limit: 5 })]);
       expect(peakAdm).toBe(1);
-      expect(seenAdmissionOnly).toEqual(['pool', 'pool']);
       expect(vectorFallbackAdmissionFor(engAdm).isWalkBypassActive()).toBe(false);
 
-      // Cooldown-only: maxPostTimeoutPool=64, default cooldown -> walkBypass arms, pool runs without advisoryLock.
-      const seenCooldownOnly: Array<VectorPoolAttempt['advisoryLock']> = [];
+      // Cooldown-only: maxPostTimeoutPool=64, default cooldown -> walkBypass arms, pool concurrency is unbounded.
+      let peakCool = 0;
+      let activeCool = 0;
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
       const engCool = makeFakePgEngine(async (attempt) => {
         if (attempt.indexWalk) throw timeout57014();
-        seenCooldownOnly.push(attempt.advisoryLock);
-        return Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+        activeCool++;
+        peakCool = Math.max(peakCool, activeCool);
+        if (activeCool === 2) releaseBarrier();
+        try {
+          await Promise.race([barrier, delay(200)]);
+          return Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+        } finally {
+          activeCool--;
+        }
       });
       configureVectorFallbackAdmission(engCool, { maxPostTimeoutPool: 64, maxExact: 64 });
       await Promise.all([engCool.searchVector(Q, { limit: 5 }), engCool.searchVector(Q, { limit: 5 })]);
       expect(vectorFallbackAdmissionFor(engCool).isWalkBypassActive()).toBe(true);
-      expect(seenCooldownOnly.every(v => v === undefined)).toBe(true);
+      expect(peakCool).toBe(2);
+    });
+
+    test('GBRA-1876 queue-wait execution floor prevents slow serialized pool scans from starving on remaining shared deadline', async () => {
+      const admission = new VectorFallbackAdmission({
+        maxPostTimeoutPool: 1,
+        maxQueueDepth: 8,
+        maxQueueWaitMs: 1_000,
+        minExecutionMs: 20,
+        walkBypassCooldownMs: 15_000,
+      });
+      admission.recordWalkTimeout(2_800, 2_000);
+      const observedRemainingMs: number[] = [];
+      let peakPool = 0;
+      let activePool = 0;
+
+      const runOne = async () => {
+        const cascade = createVectorCascadeState({}, { totalBudgetMs: 300, admission });
+        cascade.walkBypassed = true;
+        return searchVectorPool(
+          5, 250, true, true, 'postgres',
+          async (attempt) => {
+            observedRemainingMs.push(attempt.remainingMs);
+            activePool++;
+            peakPool = Math.max(peakPool, activePool);
+            try {
+              // Each slow serialized scan takes 75 ms; without the execution floor, waiter 4 (waiting ~225 ms)
+              // would only get ~75 ms and risk 57014. With the floor, queued waiters receive full ~300 ms budget.
+              await delay(75);
+              return { rows: Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 250 };
+            } finally {
+              activePool--;
+            }
+          },
+          async () => false,
+          undefined,
+          true,
+          cascade,
+        );
+      };
+
+      const settled = await Promise.all([0, 1, 2, 3].map(runOne));
+      expect(peakPool).toBe(1);
+      expect(settled.every(r => r.length === 5)).toBe(true);
+      // Every queued waiter (2nd, 3rd, 4th) received the refreshed serialized execution floor (~300 ms), never starved to <150 ms.
+      for (const rem of observedRemainingMs.slice(1)) {
+        expect(rem).toBeGreaterThanOrEqual(240);
+      }
+    });
+
+    test('Pass 2 regressions: walkOverran floor, walkBypassed skips hasMoreSql, scope_timeout preserves exactSql, tx RYOW + invalidation epoch', async () => {
+      // 1. walkOverran grants post-overrun recovery floor even when baseDeadline already expired.
+      const admOverrun = new VectorFallbackAdmission();
+      const overrunCascade = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission: admOverrun });
+      (overrunCascade as { deadline: number }).deadline = performance.now() - 50;
+      overrunCascade.walkTimedOut = true;
+      overrunCascade.walkOverran = true;
+      let seenOverrunBudget = 0;
+      const overrunRows = await searchVectorPool(
+        5, 250, true, true, 'postgres',
+        async (attempt) => {
+          seenOverrunBudget = attempt.remainingMs;
+          return { rows: Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 250 };
+        },
+        async () => false,
+        undefined,
+        true,
+        overrunCascade,
+      );
+      expect(overrunRows).toHaveLength(5);
+      expect(seenOverrunBudget).toBeGreaterThanOrEqual(3_000);
+
+      // 2. walkBypassed with short candidatePool skips hasMoreSql instead of running an unbounded scan while holding the slot.
+      const bypassCascade = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission: new VectorFallbackAdmission() });
+      bypassCascade.walkBypassed = true;
+      let hasMoreCalls = 0;
+      let bypassMeta: VectorPoolMeta | undefined;
+      await searchVectorPool(
+        10, 250, true, true, 'postgres',
+        async () => ({ rows: [makeRow(1, 10, 0.9, 2)], candidatePool: 2 }),
+        async () => { hasMoreCalls++; return true; },
+        m => { bypassMeta = m; },
+        true,
+        bypassCascade,
+      );
+      expect(hasMoreCalls).toBe(0);
+      expect(bypassMeta).toMatchObject({ underfilled: true, incomplete: true, reason: 'deadline', exactFallback: false });
+
+      // 3. scope_timeout does NOT set walkTimedOut, so small-scope selective exactSql remains enabled.
+      const scopeCascade = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission: new VectorFallbackAdmission() });
+      const walkedScope = await searchIndexWalk(
+        { indexWalkSql: undefined, scopeScanSql: 'SELECT 1', innerLimit: 250, indexWalkOverfetch: 2 },
+        5,
+        async () => { throw timeout57014(); },
+        scopeCascade,
+      );
+      expect(walkedScope).toBeNull();
+      expect(scopeCascade.walkTimedOut).toBe(false);
+      let exactRanAfterScopeTimeout = false;
+      const scopeExactRows = await searchVectorPool(
+        5, 250, true, true, 'postgres',
+        async (attempt) => {
+          if (attempt.exact) {
+            exactRanAfterScopeTimeout = true;
+            return { rows: Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 5, exhausted: true };
+          }
+          return { rows: [makeRow(1, 10, 0.9, 1)], candidatePool: 1 };
+        },
+        async () => true,
+        undefined,
+        true,
+        scopeCascade,
+      );
+      expect(exactRanAfterScopeTimeout).toBe(true);
+      expect(scopeExactRows).toHaveLength(5);
+
+      // 4. Invalidation epoch prevents a slow in-flight getConfig from overwriting a newer setConfig('off').
+      let resolveSlow!: (v: string | null) => void;
+      const slowGet = new Promise<string | null>(r => { resolveSlow = r; });
+      let currentVal: string | null = 'on';
+      let calls = 0;
+      const racingEngine = {
+        getConfig: async () => {
+          calls++;
+          return calls === 1 ? slowGet : currentVal;
+        },
+      };
+      const inflight = resolveVectorBoundedFallbackMode(racingEngine);
+      currentVal = 'off';
+      invalidateVectorBoundedFallback(racingEngine);
+      resolveSlow('on');
+      expect(await inflight).toBe('on');
+      expect(await resolveVectorBoundedFallbackMode(racingEngine)).toBe('off');
+
+      // 5. ReadDeadlineError propagates instead of being swallowed into default 'on'.
+      const deadlineEngine = {
+        getConfig: async () => { throw Object.assign(new Error('read deadline'), { code: 'read_deadline' }); },
+      };
+      await expect(resolveVectorBoundedFallbackMode(deadlineEngine)).rejects.toThrow('read deadline');
     });
 
     test('Capy R1 regression: older in-flight walk success never erases a newly armed cooldown, and underfilled widening never clears probe early', async () => {
@@ -720,13 +865,19 @@ describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and
       expect(await resolveVectorBoundedFallbackMode(txEngine)).toBe('off');
       expect(await resolveVectorCascadeState(txEngine)).toBeUndefined();
 
-      // Under parent's withRequestConfigSnapshot, txEngine also sees parent's snapshot synchronously.
-      const snapOff = await withRequestConfigSnapshot(
+      // Under parent's stale withRequestConfigSnapshot ('on'), txEngine still honors live in-tx RYOW ('off') via savepoint.
+      let savepointUsed = false;
+      (txEngine as unknown as Record<string, unknown>).transaction = async (fn: (sp: unknown) => Promise<unknown>) => {
+        savepointUsed = true;
+        return fn(txEngine);
+      };
+      const txRyowOff = await withRequestConfigSnapshot(
         parent,
         () => resolveVectorBoundedFallbackMode(txEngine),
-        { [VECTOR_BOUNDED_FALLBACK_KEY]: 'off' },
+        { [VECTOR_BOUNDED_FALLBACK_KEY]: 'on' },
       );
-      expect(snapOff).toBe('off');
+      expect(savepointUsed).toBe(true);
+      expect(txRyowOff).toBe('off');
     });
   });
 });
