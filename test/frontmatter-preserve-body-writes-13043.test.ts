@@ -807,4 +807,64 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       );
     },
   }), 180_000);
+
+  test('coordinated put_page with EOL-only LF<->CRLF diff completes as clean no-op without crashing verifyPageReadable', () => managedBrain(async ({ engine, ctx, root }) => {
+    await engine.setConfig('persistence.single_write_group', 'true');
+    const lfContent = [
+      '---',
+      'title: Coordinated EOL Page',
+      'type: note',
+      '---',
+      '',
+      'First body line.',
+      'Second body line.',
+      '',
+    ].join('\n');
+    const crlfContent = lfContent.replace(/\n/g, '\r\n');
+
+    const created = await call(ctx, 'put_page', { slug: 'notes/eol-roundtrip', content: lfContent });
+    expect(created).toMatchObject({ state: 'committed' });
+    const afterCreate = (await engine.getPage('notes/eol-roundtrip', { sourceId: 'default' }))!;
+    const diskPath = join(root, 'notes/eol-roundtrip.md');
+    const diskAfterCreate = readFileSync(diskPath, 'utf8');
+
+    // 1. Direct LF -> CRLF EOL-only coordinated put_page must complete as a clean no-op (no crash).
+    const crlfPut = await call(ctx, 'put_page', {
+      slug: 'notes/eol-roundtrip',
+      content: crlfContent,
+      expected_revision: afterCreate.knowledge_revision,
+    });
+    expect(crlfPut).toMatchObject({ state: 'committed', status: 'skipped', noop: true });
+    expect((await engine.getPage('notes/eol-roundtrip', { sourceId: 'default' }))!.knowledge_revision).toBe(afterCreate.knowledge_revision);
+    expect(readFileSync(diskPath, 'utf8')).toBe(diskAfterCreate);
+
+    // 2. LF -> CRLF with a caller-supplied server-owned provenance key that prepareFrontmatter drops:
+    //    bypasses the pre-import no-op check, enters importFromContent -> sameContentAnyKeyOrder -> post-import no-op check.
+    const crlfWithIgnoredProvenance = [
+      '---',
+      'title: Coordinated EOL Page',
+      'type: note',
+      'source_kind: ignored-caller-stamp',
+      '---',
+      '',
+      'First body line.',
+      'Second body line.',
+      '',
+    ].join('\r\n');
+    const provPut = await call(ctx, 'put_page', {
+      slug: 'notes/eol-roundtrip',
+      content: crlfWithIgnoredProvenance,
+      expected_revision: afterCreate.knowledge_revision,
+    });
+    expect(provPut).toMatchObject({ state: 'committed', status: 'skipped', noop: true });
+    expect((await engine.getPage('notes/eol-roundtrip', { sourceId: 'default' }))!.knowledge_revision).toBe(afterCreate.knowledge_revision);
+
+    // 3. Reverse direction: CRLF page on disk, LF-only coordinated put_page must also settle as a clean no-op.
+    const crlfSlug = 'notes/eol-reverse';
+    expect(await call(ctx, 'put_page', { slug: crlfSlug, content: crlfContent })).toMatchObject({ state: 'committed' });
+    const revBefore = (await engine.getPage(crlfSlug, { sourceId: 'default' }))!.knowledge_revision;
+    const lfPut = await call(ctx, 'put_page', { slug: crlfSlug, content: lfContent, expected_revision: revBefore });
+    expect(lfPut).toMatchObject({ state: 'committed', status: 'skipped', noop: true });
+    expect((await engine.getPage(crlfSlug, { sourceId: 'default' }))!.knowledge_revision).toBe(revBefore);
+  }, brainOpts()), 180_000);
 });
