@@ -822,6 +822,21 @@ for (const backend of testBackends()) {
       const mispairedIncoming = `## Docs\n\n\`\`\`markdown\nouter\n\`\`\`ts\ninner\n\`\`\`\n\n\`\`\`markdown\nExample: \`${FACTS_FENCE_BEGIN}\`\n\`\`\``;
       expect(() => preserveProtectedTakes(mispairedIncoming, mispairedStored)).toThrow(/quotes a facts fence marker/i);
 
+      // Specialist P3 #2: retaining takes verbatim before a preserved tail inside a newly introduced mispaired fence MUST refuse.
+      const mispairedRetained = `## Docs\n\n\`\`\`markdown\n${takesFence('Protected take')}\n\`\`\`ts\ninner\n\`\`\`\n\n\`\`\`markdown\nExample: \`${FACTS_FENCE_BEGIN}\`\n\`\`\``;
+      expect(() => preserveProtectedTakes(mispairedRetained, mispairedStored)).toThrow(/scoped takes operations/i);
+
+      // Red-Team P3 #1: single closed code block quoting BOTH takes example and unpaired facts begin marker must keep
+      // full-document read=false (refusing omission instead of promoting example takes, allowing verbatim append/edit),
+      // and a quoted takes example cannot be promoted to live takes by unquoting.
+      const sharedQuotedStored = `## Docs\n\n\`\`\`markdown\n${takesFence('Example quoted take')}\n\n${FACTS_FENCE_BEGIN}\n\`\`\``;
+      const sharedOmitTakes = `## Docs updated\n\n\`\`\`markdown\n${FACTS_FENCE_BEGIN}\n\`\`\``;
+      expect(() => preserveProtectedTakes(sharedOmitTakes, sharedQuotedStored)).toThrow(/quotes a takes fence/i);
+      expect(preserveProtectedTakes(`${sharedQuotedStored}\n\nAppended line.`, sharedQuotedStored, { allowAppend: true })).toContain('Appended line.');
+      expect(preserveProtectedTakes(sharedQuotedStored.replace('## Docs', '## Docs Edited'), sharedQuotedStored)).toContain('## Docs Edited');
+      const quotedOnlyTakes = `## Docs\n\n\`\`\`markdown\n${takesFence('Quoted only take')}\n\`\`\``;
+      expect(() => preserveProtectedTakes(`## Docs\n\n${takesFence('Quoted only take')}`, quotedOnlyTakes)).toThrow(/scoped takes operations/i);
+
       // Red-Team P2 #2: holding page (memory/unattributed) with entity column and legacy second fence holding
       // an inline-quoted facts begin marker must pass { slug } so preserveProtectedTakes does not falsely delegate.
       const holdingSlug = 'memory/unattributed';
@@ -963,6 +978,61 @@ for (const backend of testBackends()) {
       }, false);
       expect(badLocalSection.isError).toBe(true);
       expect(badLocalSection.text).toMatch(/protected_fence_in_section|protected/i);
+
+      // P3 (Specialist #1, Targeted #1, Red-Team #2): local edit_page MUST keep downstream live fences non-editable
+      // both (a) after inline-quoted marker + unclosed ``` fence and (b) when a live facts fence contains an
+      // inline-quoted end marker in row 1 after either a prior mispaired fence or mid-line backticks.
+      const unclosedLiveSlug = 'notes/local-unclosed-live-fences-example';
+      await seedLocal(unclosedLiveSlug, [
+        '## Docs',
+        '',
+        `Example: \`${FACTS_FENCE_BEGIN}\``,
+        '',
+        '```',
+        '',
+        '## Live Tail',
+        '',
+        factsFence([factRow(1, 'Unclosed live private fact', 'private')]),
+        '',
+        takesFence('Unclosed live take'),
+      ].join('\n'));
+      const unclosedRev = (await engine.readPageSnapshot(unclosedLiveSlug, { sourceId: 'default' }))!.revision;
+      const badUnclosedEdit = await call('edit_page', {
+        slug: unclosedLiveSlug,
+        expected_revision: unclosedRev,
+        edits: [{ old_text: 'Unclosed live take', new_text: 'Wiped take' }],
+      }, false);
+      expect(badUnclosedEdit.isError).toBe(true);
+      expect(badUnclosedEdit.text).toMatch(/edit_protected_span|protected/i);
+      const badUnclosedSec = await call('edit_page', {
+        slug: unclosedLiveSlug,
+        expected_revision: unclosedRev,
+        section: { heading: '## Docs', mode: 'replace', content: 'Wiped section.' },
+      }, false);
+      expect(badUnclosedSec.isError).toBe(true);
+      expect(badUnclosedSec.text).toMatch(/protected_fence_in_section|protected/i);
+
+      const quotedEndSlug = 'notes/local-quoted-end-after-offset-example';
+      await seedLocal(quotedEndSlug, [
+        '```markdown',
+        '```ts',
+        '```',
+        '',
+        `Note: \`${FACTS_FENCE_BEGIN}\` \`\`\`markdown`,
+        '',
+        factsFence([
+          factRow(1, `Mentions \`${FACTS_FENCE_END}\` inline`, 'private'),
+          factRow(2, 'Private row two after quoted end', 'private'),
+        ]),
+      ].join('\n'));
+      const quotedEndRev = (await engine.readPageSnapshot(quotedEndSlug, { sourceId: 'default' }))!.revision;
+      const badQuotedEndEdit = await call('edit_page', {
+        slug: quotedEndSlug,
+        expected_revision: quotedEndRev,
+        edits: [{ old_text: 'Private row two after quoted end', new_text: 'Tampered row two' }],
+      }, false);
+      expect(badQuotedEndEdit.isError).toBe(true);
+      expect(badQuotedEndEdit.text).toMatch(/edit_protected_span|protected/i);
     }, 90_000);
   });
 }

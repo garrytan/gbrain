@@ -65,7 +65,12 @@ function unquotedStrings(value: unknown, slug: string): unknown {
 function unquotedFrontmatter(sent: string, content: string, slug: string): string {
   const offset = frontmatterBodyOffset(content);
   if (!offset || !frontmatterBodyOffset(sent) || !content.slice(0, offset).includes('```text')) return content;
-  const { frontmatter } = parseMarkdownHead(content);
+  let frontmatter: Record<string, unknown>;
+  try {
+    ({ frontmatter } = parseMarkdownHead(content));
+  } catch {
+    return content;
+  }
   const data = unquotedStrings(frontmatter, slug) as Record<string, unknown>;
   const fenced = new Set(Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(frontmatter[k])));
   if (!fenced.size) return content;
@@ -151,8 +156,12 @@ export async function unquotedPutContent(
   }
   if (unquoted === content) return unquoted;
   if (!stored) {
-    const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
-    return isQuotedPageType(incomingType) ? unquoted : content;
+    try {
+      const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
+      return isQuotedPageType(incomingType) ? unquoted : content;
+    } catch {
+      return content;
+    }
   }
   const view = storedInlineQuoteView(await cache.body());
   if (await shouldUnquoteStoredPage(engine, sourceId, slug, stored, view)) return unquoted;

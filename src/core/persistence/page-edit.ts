@@ -318,37 +318,32 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
   let offset = 0;
   let codeMap: ReturnType<typeof scanMarkdownCode> | null = null;
   while (offset < body.length) {
-    const slice = offset === 0 ? body : body.slice(offset);
-    const { regions, truncatedAt } = protectedRegions(slice, PROTECTED_PAIRS);
-    let cursor = 0;
+    const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS, { fromIndex: offset, code: codeMap ?? undefined });
+    let cursor = offset;
     for (const region of regions) {
-      if (region.start > cursor) segments.push(text(slice.slice(cursor, region.start)));
-      const chunk = slice.slice(region.start, region.end);
-      const regionRead = offset === 0 ? region.read
-        : (codeEndAt(codeMap!, offset + region.start) === -1 && (codeMap!.unclosedAt === -1 || offset + region.start < codeMap!.unclosedAt));
-      if (!remote && !regionRead) {
+      if (region.start > cursor) segments.push(text(body.slice(cursor, region.start)));
+      const chunk = body.slice(region.start, region.end);
+      if (!remote && !region.read) {
         segments.push(text(chunk));
       } else {
-        segments.push({ canonical: chunk, view: !remote ? chunk : !regionRead ? '' : sanitizeRemoteBody(chunk, viewOpts), editable: false });
+        segments.push({ canonical: chunk, view: !remote ? chunk : !region.read ? '' : sanitizeRemoteBody(chunk, viewOpts), editable: false });
       }
       cursor = region.end;
     }
     if (truncatedAt === -1) {
-      if (cursor < slice.length) segments.push(text(slice.slice(cursor)));
+      if (cursor < body.length) segments.push(text(body.slice(cursor)));
       break;
     }
     codeMap ??= scanMarkdownCode(body);
-    const absTrunc = offset + truncatedAt;
-    const codeEnd = codeEndAt(codeMap, absTrunc);
+    const codeEnd = codeEndAt(codeMap, truncatedAt);
     if (codeEnd === -1) throw unrepairedFence();
     if (remote) {
-      if (truncatedAt > cursor) segments.push(text(slice.slice(cursor, truncatedAt)));
-      segments.push({ canonical: slice.slice(truncatedAt), view: '', editable: false });
+      if (truncatedAt > cursor) segments.push(text(body.slice(cursor, truncatedAt)));
+      segments.push({ canonical: body.slice(truncatedAt), view: '', editable: false });
       break;
     }
-    const resumeAt = Math.max(codeEnd, absTrunc + 1);
-    const relResume = resumeAt - offset;
-    if (relResume > cursor) segments.push(text(slice.slice(cursor, relResume)));
+    const resumeAt = Math.max(codeEnd, truncatedAt + 1);
+    if (resumeAt > cursor) segments.push(text(body.slice(cursor, resumeAt)));
     offset = resumeAt;
   }
   return segments;

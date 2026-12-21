@@ -510,17 +510,19 @@ export interface ProtectedRegion {
 export function protectedRegions(
   body: string,
   pairs: readonly FencePair[],
+  opts?: { fromIndex?: number; code?: MarkdownCodeMap },
 ): { regions: ProtectedRegion[]; truncatedAt: number } {
   const regions: ProtectedRegion[] = [];
   const markers = pairs.flatMap(p => [p.begin, p.end]);
+  const startAt = opts?.fromIndex ?? 0;
   // The code scan runs only once a marker exists at all.
-  let code: MarkdownCodeMap | undefined;
+  let code: MarkdownCodeMap | undefined = opts?.code;
   let open: { pair: number; start: number; read: boolean } | null = null;
   // Each marker occurrence is visited once, in body order (literal search, no
   // regex). `next[i]` caches marker i's next occurrence, so each marker's
   // indexOf only moves forward and the whole scan stays linear in the body.
-  const next = markers.map(m => body.indexOf(m));
-  for (let from = 0; ;) {
+  const next = markers.map(m => body.indexOf(m, startAt));
+  for (let from = startAt; ;) {
     let at = -1;
     let token = '';
     for (let i = 0; i < markers.length; i++) {

@@ -18,9 +18,9 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
+import { createStreamedQuoteScanner, prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
-import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { fenceTranscriptText, transcriptQuoteMarkerLine } from '../src/core/search/transcript-quote.ts';
 import { dumpFrontmatterYaml } from '../src/core/data-frontmatter.ts';
 import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../src/core/takes-fence.ts';
@@ -875,6 +875,75 @@ for (const backend of testBackends()) {
       await expect(prepareStreamedUpload(engine, foldedRow as never, foldedRef))
         .rejects.toThrow(/read-quote fence|quote fence/i);
       await engine.executeRaw(`UPDATE page_body_stagings SET state = 'aborted' WHERE id = $1::uuid`, [foldedUploadId]);
+
+      // P3 (Targeted #2 + Red-Team #4): existing SEGMENTED owner-tier type:note page MUST refuse streamed uploads
+      // carrying quoted YAML frontmatter scalars, post-frontmatter body quotes, or [observed ...] prefixed quotes.
+      const segOwnerSlug = 'notes/segmented-owner-streamed-13054-example';
+      await engine.setConfig('pages.segmented_storage', 'true');
+      await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
+      const ownerFiller = Array.from({ length: 450 }, (_, i) => `Owner paragraph ${i}: quarterly planning notes for Acme Example covering milestone ${i}. `.repeat(30)).join('\n\n');
+      expect((await upload(segOwnerSlug, `---\ntitle: Segmented Owner Note\ntype: note\n---\n\n${ownerFiller}\n`, { mode: 'create', remote: false, partBytes: 256 * 1024 })).isError).toBe(false);
+      const segOwnerSnap = (await engine.readPageSnapshot(segOwnerSlug, { sourceId: 'default' }))!;
+      expect(segOwnerSnap.page.body_storage).toBe('segmented');
+
+      for (const [caseName, payload] of [
+        ['quoted-frontmatter-scalar', `---\n${dumpFrontmatterYaml({ type: 'note', title: fenceTranscriptText('Segmented Owner Note', segOwnerSlug) }).trimEnd()}\n---\n\nClean body prose.\n`],
+        ['post-frontmatter-body-quote', `---\ntitle: Segmented Owner Note\ntype: note\n---\n\n${fenceTranscriptText('Quoted body prose.', segOwnerSlug)}\n`],
+        ['observed-header-body-quote', `---\ntitle: Segmented Owner Note\ntype: note\n---\n\n[observed 2026-12-21]\n${fenceTranscriptText('Observed quoted prose.', segOwnerSlug)}\n`],
+      ] as const) {
+        const bytes = Buffer.byteLength(payload, 'utf8');
+        const hash = sha256Hex(payload);
+        const bg = await call('begin_page_upload', {
+          slug: segOwnerSlug,
+          mode: 'replace',
+          total_bytes: bytes,
+          sha256: hash,
+          expected_revision: segOwnerSnap.revision,
+          request_id: randomUUID(),
+        }, true);
+        expect({ caseName, isError: bg.isError }).toEqual({ caseName, isError: false });
+        const uid = String(bg.json.upload_id);
+        expect((await call('upload_page_part', { upload_id: uid, part: 0, text: payload, part_sha256: hash }, true)).isError).toBe(false);
+        await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [uid]);
+        const ref = { kind: 'staging' as const, staging_id: uid, sha256: hash, bytes };
+        const row = { ...indentedRow, id: randomUUID(), slug: segOwnerSlug, page_id: segOwnerSnap.page.id, intent: { slug: segOwnerSlug, expected_revision: segOwnerSnap.revision, body_ref: ref } };
+        await expect(prepareStreamedUpload(engine, row as never, ref)).rejects.toThrow(/read-quote fence|quote fence/i);
+        await engine.executeRaw(`UPDATE page_body_stagings SET state = 'aborted' WHERE id = $1::uuid`, [uid]);
+      }
+
+      // P3 (Targeted #3): streaming quote scanner catches markers + 300-backtick fences split across arbitrary parts
+      // while distinguishing frontmatter offsets (< bodyOffset) from body offsets (>= bodyOffset).
+      const longMarker = transcriptQuoteMarkerLine('notes/long-fence-example');
+      const longScanner = createStreamedQuoteScanner(longMarker, true);
+      const longDoc = `---\ntitle: Test\ntype: note\n---\n\n${longMarker}\n${'`'.repeat(300)}text\nPayload\n${'`'.repeat(300)}\n`;
+      for (let i = 0; i < longDoc.length; i += 37) longScanner.push(longDoc.slice(i, i + 37));
+      expect(longScanner.sawQuoteAtOrAfter(longDoc.indexOf(longMarker))).toBe(true);
+      expect(longScanner.sawQuoteAtOrAfter(longDoc.indexOf(longMarker) + 1)).toBe(false);
+
+      // P3 (Red-Team #3): unsupported frontmatter language (---javascript) with a target quote fence on create
+      // must NOT throw raw FrontmatterLanguageError or strand sealed upload parts.
+      const badFmSlug = 'notes/bad-frontmatter-lang-example';
+      const badFmBody = `---javascript\ntitle: hi\n---\n${fenceTranscriptText('hello', badFmSlug)}\n`;
+      const badFmBegin = await call('begin_page_upload', {
+        slug: badFmSlug,
+        mode: 'create',
+        total_bytes: Buffer.byteLength(badFmBody, 'utf8'),
+        sha256: sha256Hex(badFmBody),
+        request_id: randomUUID(),
+      }, true);
+      expect(badFmBegin.isError).toBe(false);
+      const badFmUploadId = String(badFmBegin.json.upload_id);
+      expect((await call('upload_page_part', {
+        upload_id: badFmUploadId,
+        part: 0,
+        text: badFmBody,
+        part_sha256: sha256Hex(badFmBody),
+      }, true)).isError).toBe(false);
+      const badFmCommit = await call('commit_page_upload', { upload_id: badFmUploadId, wait_ms: 25_000 }, true);
+      expect(badFmCommit.isError).toBe(true);
+      expect(badFmCommit.text).not.toContain('FrontmatterLanguageError');
+      const badFmParts = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM page_body_staging_parts WHERE staging_id = $1::uuid', [badFmUploadId]);
+      expect(Number(badFmParts[0]?.n ?? 0)).toBe(0);
 
       // R4 (Red-Team #4): secrets.on_write = block catches secrets split across concatenated target-slug quote fences
       // across put_page, staged commit_page_upload, edit_page, direct append_page, and upload mode: 'append'.

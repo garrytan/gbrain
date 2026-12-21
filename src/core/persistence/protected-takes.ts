@@ -106,7 +106,8 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
     incomingCode = after.truncatedAt !== -1 ? scanMarkdownCode(cleanIncoming) : null;
     const incomingTailQuoted = after.truncatedAt !== -1
       && codeEndAt(incomingCode!, after.truncatedAt) !== -1;
-    const exactTail = after.truncatedAt !== -1
+    const exactTail = (!tailIsTakes || storedTailQuoted)
+      && after.truncatedAt !== -1
       && incomingTailQuoted === storedTailQuoted
       && cleanIncoming.slice(after.truncatedAt) === storedTail;
     const appendedTail = !exactTail && opts?.allowAppend === true && !openTakesAtTail
@@ -155,25 +156,35 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
     }
   }
 
-  // 4. Preserve takes on the prefix before any preserved stored tail (using sanitized text so
-  //    control/NUL-split takes markers cannot bypass detection).
-  const storedPrefix = storedTailPreserved ? cleanStored.slice(0, before.truncatedAt) : cleanStored;
-  const incomingPrefix = storedTailPreserved ? cleanIncoming.slice(0, after.truncatedAt) : cleanIncoming;
+  // 4. Preserve takes before any preserved stored tail using full-document code context from
+  //    `before` / `after` so slicing at truncatedAt never flips read state in either direction.
+  const beforeTakesRegions = before.regions.filter(r => r.pair === 1);
+  if (beforeTakesRegions.length > 1) throw takesMustBeRepairedError();
+  const afterTakesRegions = after.regions.filter(r => r.pair === 1);
+  if (afterTakesRegions.length > 1) throw takesMutationDeniedError();
 
-  const beforeTakes = takesFenceOf(storedPrefix);
-  const afterTakes = takesFenceOf(incomingPrefix, true);
+  const beforeTakes = beforeTakesRegions[0]
+    ? { text: cleanStored.slice(beforeTakesRegions[0].start, beforeTakesRegions[0].end), start: beforeTakesRegions[0].start, read: beforeTakesRegions[0].read }
+    : null;
+  const afterTakes = afterTakesRegions[0]
+    ? { text: cleanIncoming.slice(afterTakesRegions[0].start, afterTakesRegions[0].end), start: afterTakesRegions[0].start, read: afterTakesRegions[0].read }
+    : null;
+
   if (afterTakes !== null && afterTakes.text !== beforeTakes?.text) {
     throw takesMutationDeniedError();
   }
   if (beforeTakes === null) return incoming;
   if (afterTakes !== null) {
-    if (storedTailPreserved && beforeTakes.read) {
-      const fullCode = incomingCode ?? scanMarkdownCode(cleanIncoming);
-      const hiddenInFull = !markdownFenceTrusted(cleanIncoming)
-        || codeEndAt(fullCode, afterTakes.start) !== -1
-        || (fullCode.unclosedAt !== -1 && afterTakes.start >= fullCode.unclosedAt);
-      if (hiddenInFull) throw takesMutationDeniedError();
+    if (!beforeTakes.read) {
+      if (afterTakes.read) throw takesMutationDeniedError();
+      return incoming;
     }
+    const fullCode = incomingCode ?? scanMarkdownCode(cleanIncoming);
+    const fenceTrusted = markdownFenceTrusted(cleanIncoming) || (!storedTailPreserved && !markdownFenceTrusted(cleanStored));
+    const hiddenInFull = !afterTakes.read
+      || !fenceTrusted
+      || (fullCode.unclosedAt !== -1 && afterTakes.start >= fullCode.unclosedAt);
+    if (hiddenInFull) throw takesMutationDeniedError();
     return incoming;
   }
   if (!beforeTakes.read) throw quotedTakesProtectedError();

@@ -967,8 +967,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let importContent = keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter);
   if (row.authority.remote) {
     const stored = base ? fenceBody(base.page) : null;
-    const compiled_truth = preserveProtectedTakes(parsedInput.compiled_truth, stored?.compiled_truth ?? '', { slug: row.slug });
-    const timeline = preserveProtectedTakes(parsedInput.timeline ?? '', stored?.timeline ?? '', { slug: row.slug });
+    const targetSlug = renamed?.slug ?? row.slug;
+    const compiled_truth = preserveProtectedTakes(parsedInput.compiled_truth, stored?.compiled_truth ?? '', { slug: targetSlug });
+    const timeline = preserveProtectedTakes(parsedInput.timeline ?? '', stored?.timeline ?? '', { slug: targetSlug });
     const applyProtected = !dbOnly || !!base?.page.deleted_at || hasManagedFenceMarker(parsedInput.compiled_truth, 'takes') || hasManagedFenceMarker(parsedInput.timeline ?? '', 'takes');
     if (applyProtected && (compiled_truth !== parsedInput.compiled_truth || timeline !== (parsedInput.timeline ?? ''))) {
       importContent = keepDbOnlyLabels(root, row.slug, base, serializePageToMarkdown({ ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id,
