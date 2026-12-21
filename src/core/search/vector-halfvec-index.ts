@@ -319,7 +319,7 @@ export async function resolveInitialHalfvecStage1(
   embeddingDims: number,
   opts: Pick<SearchOpts, 'embeddingColumn' | 'vectorHalfvecIndex'> | undefined,
   inTransaction: boolean,
-  runBoundedTx: (fn: (db: Pick<BrainEngine, 'executeRaw'>) => Promise<HalfvecStage1Plan | undefined>) => Promise<HalfvecStage1Plan | undefined>,
+  boundedDb: Pick<BrainEngine, 'executeRaw'>,
 ): Promise<HalfvecStage1Plan | undefined> {
   const decision = resolveStaticHalfvecDecision(engine, opts);
   if (decision === 'disabled') return undefined;
@@ -336,7 +336,7 @@ export async function resolveInitialHalfvecStage1(
     return state.catalog && state.catalog.dims !== null ? { dims: state.catalog.dims } : undefined;
   }
   try {
-    return await runBoundedTx(db => resolvePostgresHalfvecStage1(engine, opts, { db, inTransaction: false }));
+    return await resolvePostgresHalfvecStage1(engine, opts, { db: boundedDb, inTransaction: false });
   } catch (err) { // silent-read-ok: bounded >2000d probe timeout falls through to the main bounded attempt
     rethrowCapabilityRefusal(err);
     return undefined;
