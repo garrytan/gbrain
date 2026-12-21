@@ -35,16 +35,20 @@ import type { SyncResult } from '../sync.ts';
 import { settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
+import { embedRechunkedPages, shouldDeferRechunkEmbedForCost } from './rechunk.ts';
 import { partial, flushCheckpoint } from './sync-run.ts';
 import type { SyncPlan, SyncRun } from './sync-run.ts';
 
 export async function finishWithoutChanges(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'upgradeRechunk'>,
   swept: number,
 ): Promise<SyncResult | undefined> {
-  const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages } = plan;
+  const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages, upgradeRechunk } = plan;
   if (totalChanges === 0) {
+    const rechunkPages = upgradeRechunk ? [...upgradeRechunk.pagesAffected] : [];
+    const rechunkChunks = upgradeRechunk?.chunksCreated ?? 0;
+    const rechunkPendingChars = upgradeRechunk?.pendingChars ?? 0;
     await settleLegacyHolds(engine, plan.holds);
     // #3068: same guard as the git-HEAD-equality gate above — a failed pull
     // plus zero imports must not produce a clean `up_to_date` (and must not
@@ -61,10 +65,10 @@ export async function finishWithoutChanges(
       return buildPartialResult({
         fromCommit: lastCommit,
         toCommit: lastCommit,
-        filesImported: 0,
-        pagesAffected: [],
-        chunksCreated: 0,
-        added: 0, modified: 0, deleted: swept, renamed: 0,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
         reason: 'pull_failed',
       });
     }
@@ -76,11 +80,36 @@ export async function finishWithoutChanges(
       return buildPartialResult({
         fromCommit: lastCommit,
         toCommit: lastCommit,
-        filesImported: 0,
-        pagesAffected: [],
-        chunksCreated: 0,
-        added: 0, modified: 0, deleted: swept, renamed: 0,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
         reason: 'unreadable_paths',
+      });
+    }
+    if (opts.signal?.aborted) {
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+        reason: 'timeout',
+      });
+    }
+    const embedOutcome = rechunkPages.length > 0
+      ? await embedRechunkedPages(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, rechunkPages, rechunkPendingChars, opts)
+      : { embedded: 0 };
+    if (opts.signal?.aborted) {
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: rechunkPages.length,
+        pagesAffected: rechunkPages,
+        chunksCreated: rechunkChunks,
+        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+        reason: 'timeout',
       });
     }
     // Update sync state even with no syncable changes (git advanced). v0.42.x
@@ -106,13 +135,14 @@ export async function finishWithoutChanges(
     // sweep orphaned `<rename:…>` sentinels here too.
     await sweepOrphanedRenameSentinels(engine, opts.sourceId ?? DEFAULT_SOURCE_ID);
     return {
-      status: swept > 0 ? 'synced' : 'up_to_date',
+      status: swept > 0 || rechunkPages.length > 0 ? 'synced' : 'up_to_date',
       fromCommit: lastCommit,
       toCommit: pin,
-      added: 0, modified: 0, deleted: swept, renamed: 0,
-      chunksCreated: 0,
-      embedded: 0,
-      pagesAffected: [],
+      added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+      chunksCreated: rechunkChunks,
+      embedded: embedOutcome.embedded,
+      pagesAffected: rechunkPages,
+      ...(embedOutcome.embedDeferralReason ? { embedDeferralReason: embedOutcome.embedDeferralReason } : {}),
       ...(malformedSkipped.length > 0 ? { malformedSkipped: malformedSkipped.length } : {}),
       ...gitlinkFields(plan),
     };
@@ -232,10 +262,15 @@ export async function finalizeIncrementalSync(
 
   await backstopAffectedPageFacts(run, plan);
 
-  const { embedded, embedSlugs } = await embedAffectedPages(run, plan, noEmbed);
+  const rechunk = plan.upgradeRechunk;
+  const incrementalSet = new Set(pagesAffected);
+  const rechunkOnlySlugs = (rechunk?.pagesAffected ?? []).filter(slug => !incrementalSet.has(slug) && !run.deletedSlugs.has(slug));
+  const combinedPagesAffected = rechunkOnlySlugs.length > 0 ? [...pagesAffected, ...rechunkOnlySlugs] : pagesAffected;
+  const combinedTotalChanges = totalChanges + rechunkOnlySlugs.length;
+  const { embedded, embedSlugs, costDeferred } = await embedAffectedPages(run, plan, noEmbed, rechunkOnlySlugs);
   // #6722: the pages this run left large or embed_skip, read once after the imports.
   const { readPageSizeStates, addSizeState } = await import('../../core/page-embedding-budget.ts');
-  const sizeStates = (await readPageSizeStates(engine, opts.sourceId ?? 'default', pagesAffected.filter(slug => !run.deletedSlugs.has(slug))))
+  const sizeStates = (await readPageSizeStates(engine, opts.sourceId ?? 'default', combinedPagesAffected.filter(slug => !run.deletedSlugs.has(slug))))
     .reduce<import('../../core/page-embedding-budget.ts').SyncSizeStates | undefined>((tally, state) => addSizeState(tally, state), undefined);
 
   if (malformedSkipped.length > 0) {
@@ -252,21 +287,22 @@ export async function finalizeIncrementalSync(
     serr(`  (silence with: gbrain config set schema.type_warnings false)`);
   }
 
-  // A run that only re-screened held files (and imported none) changed nothing.
-  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) && pagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
+  // A run that only re-screened held files (and imported none) changed nothing,
+  // unless a canonical chunker-upgrade re-chunk also rebuilt pages in this run.
+  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) && combinedPagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
   return {
     status: onlyRescreened ? 'up_to_date' : 'synced',
     fromCommit: lastCommit,
     toCommit: pin,
     added: filtered.added.length,
-    modified: filtered.modified.length,
+    modified: filtered.modified.length + rechunkOnlySlugs.length,
     deleted: filtered.deleted.length + run.swept,
     renamed: filtered.renamed.length,
-    chunksCreated: run.chunksCreated,
+    chunksCreated: run.chunksCreated + (rechunk?.chunksCreated ?? 0),
     embedded,
-    pagesAffected,
+    pagesAffected: combinedPagesAffected,
     ...(sizeStates ? { size_states: sizeStates } : {}),
-    ...(totalChanges > 100 && embedSlugs.length > 0 ? { embedDeferralReason: 'large_sync' as const } : {}),
+    ...((combinedTotalChanges > 100 || costDeferred) && embedSlugs.length > 0 ? { embedDeferralReason: 'large_sync' as const } : {}),
     malformedSkipped: malformedSkipped.length,
     ...(typeWarningsEnabled && typeWarnings.length > 0 ? { type_warnings: typeWarnings } : {}),
     ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
@@ -793,11 +829,12 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
 
 async function embedAffectedPages(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'totalChanges'>,
+  plan: Pick<SyncPlan, 'opts' | 'totalChanges' | 'upgradeRechunk'>,
   noEmbed: boolean,
-): Promise<{ embedded: number; embedSlugs: string[] }> {
+  rechunkOnlySlugs: readonly string[] = [],
+): Promise<{ embedded: number; embedSlugs: string[]; costDeferred: boolean }> {
   const { engine, pagesAffected, deletedSlugs } = run;
-  const { opts, totalChanges } = plan;
+  const { opts, totalChanges, upgradeRechunk } = plan;
   // Auto-embed (skip for large syncs — embedding calls OpenAI).
   // Thread sourceId so incremental source syncs embed the page row they just
   // imported instead of falling back to the default source.
@@ -808,30 +845,43 @@ async function embedAffectedPages(
   // sync. Non-mismatch errors stay best-effort (rate limits, transient
   // network) — those shouldn't break sync.
   let embedded = 0;
+  let costDeferred = false;
   // #1284: never hand deleted slugs to the embedder — embedPage throws
   // 'Page not found' per deleted slug and logs one error line each. Filter
   // against this run's confirmed-deleted set (slugs re-imported later in the
   // run were removed from it at their push sites).
-  const embedSlugs = pagesAffected.filter((s) => !deletedSlugs.has(s));
-  if (!noEmbed && embedSlugs.length > 0 && pagesAffected.length <= 100) {
-    try {
-      const { runEmbedCore } = await import('../embed.ts');
-      const embedOpts = opts.sourceId
-        ? { slugs: embedSlugs, sourceId: opts.sourceId }
-        : { slugs: embedSlugs };
-      await runEmbedCore(engine, embedOpts);
-      embedded = embedSlugs.length;
-    } catch (e: unknown) {
-      const { EmbeddingDimMismatchError } = await import('../embed.ts');
-      if (e instanceof EmbeddingDimMismatchError) {
-        serr('\n' + e.recipeMessage + '\n');
-        serr(`Tip: pass --no-embed to sync without embedding, then`);
-        serr(`run 'gbrain embed --stale' after fixing the schema.\n`);
+  const incrementalEmbedSlugs = pagesAffected.filter((s) => !deletedSlugs.has(s));
+  const embedSlugs = rechunkOnlySlugs.length > 0
+    ? [...incrementalEmbedSlugs, ...rechunkOnlySlugs]
+    : incrementalEmbedSlugs;
+  const combinedTotal = totalChanges + rechunkOnlySlugs.length;
+  const hasPendingWork = incrementalEmbedSlugs.length > 0 || (upgradeRechunk?.pendingChars ?? 0) > 0;
+  if (!noEmbed && !opts.signal?.aborted && embedSlugs.length > 0 && hasPendingWork && embedSlugs.length <= 100 && combinedTotal <= 100) {
+    if (!opts.costApproved && upgradeRechunk && upgradeRechunk.pendingChars > 0 && await shouldDeferRechunkEmbedForCost(engine, upgradeRechunk.pendingChars)) {
+      costDeferred = true;
+      slog(`Text imported. Pending re-chunk embeddings exceed sync.cost_gate_min_usd; run 'gbrain embed --stale' to generate embeddings.`);
+    } else {
+      try {
+        const { runEmbedCore } = await import('../embed.ts');
+        const embedOpts = {
+          slugs: embedSlugs,
+          ...(opts.sourceId ? { sourceId: opts.sourceId } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        };
+        await runEmbedCore(engine, embedOpts);
+        if (!opts.signal?.aborted) embedded = embedSlugs.length;
+      } catch (e: unknown) {
+        const { EmbeddingDimMismatchError } = await import('../embed.ts');
+        if (e instanceof EmbeddingDimMismatchError) {
+          serr('\n' + e.recipeMessage + '\n');
+          serr(`Tip: pass --no-embed to sync without embedding, then`);
+          serr(`run 'gbrain embed --stale' after fixing the schema.\n`);
+        }
+        // Other errors stay best-effort — rate limits, transient network.
       }
-      // Other errors stay best-effort — rate limits, transient network.
     }
-  } else if (noEmbed || totalChanges > 100) {
+  } else if (noEmbed || combinedTotal > 100) {
     slog(`Text imported. Run 'gbrain embed --stale' to generate embeddings.`);
   }
-  return { embedded, embedSlugs };
+  return { embedded, embedSlugs, costDeferred };
 }
