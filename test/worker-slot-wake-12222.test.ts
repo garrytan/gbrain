@@ -22,8 +22,8 @@ afterAll(async () => {
 });
 
 describe('worker capacity slot wake (#12222)', () => {
-  test('drains 8 fast jobs on concurrency=1 without fixed 100 ms per-slot sleep', async () => {
-    const total = 8;
+  test('drains 16 fast jobs on concurrency=1 without fixed 100 ms per-slot sleep', async () => {
+    const total = 16;
     for (let i = 0; i < total; i++) await queue.add('slotwake', { i });
     const worker = new MinionWorker(engine, {
       queue: 'default',
@@ -44,7 +44,7 @@ describe('worker capacity slot wake (#12222)', () => {
     worker.stop();
     await run;
     expect(done).toBe(total);
-    // A fixed 100 ms capacity sleep per job takes >= 700-800 ms for 8 sequential jobs.
-    expect(elapsed).toBeLessThan(600);
+    // A fixed 100 ms capacity sleep per job takes >= 1500 ms for 16 sequential jobs.
+    expect(elapsed).toBeLessThan(1200);
   });
 });

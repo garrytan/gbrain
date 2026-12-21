@@ -10,10 +10,10 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { extractTarball, packTarball } from '../src/core/skillpack/tarball.ts';
 
-const SKIP_NO_GNU = (() => {
-  const r = spawnSync('tar', ['--version'], { encoding: 'utf-8' });
-  return r.status !== 0 || !r.stdout.includes('GNU');
-})();
+const SKIP_NO_GNU = !['gtar', '/opt/homebrew/opt/gnu-tar/libexec/gnubin/tar', '/usr/local/opt/gnu-tar/libexec/gnubin/tar', 'tar'].some((bin) => {
+  const r = spawnSync(bin, ['--version'], { encoding: 'utf-8' });
+  return r.status === 0 && (r.stdout || '').includes('GNU');
+});
 
 const root = mkdtempSync(join(tmpdir(), 'tarball-modes-12785-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

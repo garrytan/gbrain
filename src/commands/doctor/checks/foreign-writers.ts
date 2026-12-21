@@ -131,24 +131,21 @@ async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipp
   const roots = new Map<string, string[]>(await sourceRoots(engine));
   const ownHostRoots = new Set<string>();
   const foreignHostRoots = new Set<string>();
-  const hostBoundSources = new Set<string>();
+  const boundSources = new Set<string>();
   try {
     const hostId = existingHostIdFor(engine);
-    if (hostId) {
-      for (const row of await engine.executeRaw<{ is_self: boolean; local_path: string; source_id: string | null }>(
-        `SELECT (h.host_id = $1::uuid) AS is_self, h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id
-          WHERE h.local_path IS NOT NULL ORDER BY h.local_path`, [hostId])) {
-        if (row.is_self) {
-          ownHostRoots.add(row.local_path);
-          const ids = roots.get(row.local_path) ?? [];
-          if (row.source_id) {
-            hostBoundSources.add(row.source_id);
-            if (!ids.includes(row.source_id)) ids.push(row.source_id);
-          }
-          roots.set(row.local_path, ids);
-        } else {
-          foreignHostRoots.add(row.local_path);
-        }
+    const sql = hostId
+      ? `SELECT (h.host_id = $1::uuid) AS is_self, h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY h.local_path`
+      : `SELECT false AS is_self, h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY h.local_path`;
+    for (const row of await engine.executeRaw<{ is_self: boolean; local_path: string; source_id: string | null }>(sql, hostId ? [hostId] : [])) {
+      if (row.source_id) boundSources.add(row.source_id);
+      if (row.is_self) {
+        ownHostRoots.add(row.local_path);
+        const ids = roots.get(row.local_path) ?? [];
+        if (row.source_id && !ids.includes(row.source_id)) ids.push(row.source_id);
+        roots.set(row.local_path, ids);
+      } else {
+        foreignHostRoots.add(row.local_path);
       }
     }
   } catch { /* an embedded engine without a host id, or a brain without the managed tables */ }
@@ -158,7 +155,7 @@ async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipp
   for (const [root, ids] of [...roots].slice(0, MAX_ROOTS)) {
     if (!existsSync(root)) {
       const boundElsewhere = !ownHostRoots.has(root) && (
-        foreignHostRoots.has(root) || (ids.length > 0 && ids.every(id => hostBoundSources.has(id)))
+        foreignHostRoots.has(root) || (ids.length > 0 && ids.every(id => boundSources.has(id)))
       );
       if (!boundElsewhere) skipped.push(`${root} is missing or inaccessible`);
       continue;

@@ -123,6 +123,7 @@ export const HANDLER_DEFAULT_LOCK_DURATION_MS: Readonly<Record<string, number>> 
   'extract-takes-from-pages': FIVE_MIN_MS,
   extract: FIVE_MIN_MS,
   'connector-sync': FIVE_MIN_MS,
+  'extract-ner': FIVE_MIN_MS,
   'autopilot-cycle': FIVE_MIN_MS,
   'autopilot-global-maintenance': FIVE_MIN_MS,
   // A sync job's synchronous git helpers (sync-git.ts, 30s timeout each) can

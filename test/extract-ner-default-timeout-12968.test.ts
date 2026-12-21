@@ -3,11 +3,13 @@
  * instead of inheriting the 300s null-default.
  */
 import { describe, expect, test } from 'bun:test';
-import { defaultTimeoutMsFor } from '../src/core/minions/handler-timeouts.ts';
+import { defaultLockDurationMsFor, defaultTimeoutMsFor } from '../src/core/minions/handler-timeouts.ts';
 
 describe('extract-ner default wall-clock budget (#12968)', () => {
-  test('extract-ner resolves to 30 minutes while unknown short handlers remain null', () => {
+  test('extract-ner resolves to 30 minutes and 5-minute lock lease while unknown short handlers remain null', () => {
     expect(defaultTimeoutMsFor('extract-ner')).toBe(30 * 60 * 1000);
+    expect(defaultLockDurationMsFor('extract-ner')).toBe(5 * 60 * 1000);
     expect(defaultTimeoutMsFor('short-unknown-handler-example')).toBeNull();
+    expect(defaultLockDurationMsFor('short-unknown-handler-example')).toBeNull();
   });
 });

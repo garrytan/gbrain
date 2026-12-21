@@ -26,9 +26,8 @@ export interface CronGbrainHomeFinding { where: string; command: string; reason:
 const expand = (path: string) => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 
 function isBinaryPrefix(file: string): boolean {
-  let fd: number | undefined;
+  const fd = openSync(file, 'r');
   try {
-    fd = openSync(file, 'r');
     const buf = Buffer.alloc(512);
     const n = readSync(fd, buf, 0, buf.length, 0);
     if (n >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
@@ -38,8 +37,9 @@ function isBinaryPrefix(file: string): boolean {
     }
     for (let i = 0; i < n; i++) if (buf[i] === 0) return true;
     return false;
-  } catch { return false; }
-  finally { if (fd !== undefined) { try { closeSync(fd); } catch {} } }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function readScript(path: string): string | null {
