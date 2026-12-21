@@ -4,7 +4,7 @@
  * (DEFAULT-290115 / HALFVEC-289839 / AUTOPLAN-290144).
  *
  * Design invariants:
- * - Size-gated default-ON: small warm brains (fp32 HNSW <= max(256 MiB, shared_buffers)
+ * - Resource-gated default-ON: small warm brains (fp32 HNSW <= 50% of shared_buffers
  *   and dims <= 2,000) stay fp32-only unless explicitly opted in, avoiding any warm
  *   overhead or second-index write amplification. Brains whose fp32 HNSW exceeds the
  *   cache threshold OR whose width is 2,001..4,000 dims (where halfvec is the only
@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { annIndexValidity } from '../embedding-ann-build.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { MERGED_CONFIG_BY_ENGINE } from '../published-config.ts';
 import {
   HALFVEC_CHUNK_INDEX_NAME,
   PGVECTOR_HNSW_VECTOR_MAX_DIMS,
@@ -50,6 +51,7 @@ import {
   checkHalfvecDsmHeadroom,
   evaluateHalfvecAutoEligibility,
   inspectHalfvecChunkIndexState,
+  makeConnBackedEngine,
   parseHalfvecRetryAttempts,
   runReservedConcurrentDdl,
   withHalfvecBuildAdvisoryLock,
@@ -63,8 +65,10 @@ import {
 export interface HalfvecUpgradeOpts extends HalfvecDiskCheckOpts, HalfvecDsmCheckOpts {
   dryRun?: boolean;
   env?: NodeJS.ProcessEnv;
-  /** Override size-gate threshold in bytes (default max(256 MiB, shared_buffers)). */
+  /** Override resource-gate threshold in bytes (default 50% of shared_buffers). */
   autoThresholdBytes?: number;
+  /** Optional abort signal threaded into advisory lock acquisition and DDL execution. */
+  signal?: AbortSignal;
   skipLock?: boolean;
 }
 
@@ -82,14 +86,23 @@ export interface HalfvecUpgradeResult {
 async function readHalfvecSettingForEngine(
   engine: Pick<BrainEngine, 'getConfig'>,
   env?: NodeJS.ProcessEnv,
+  publishedEngineKey?: object,
 ): Promise<VectorHalfvecIndexSetting> {
+  // Respect file-plane opt-out/opt-in published onto the engine (takes precedence over DB plane).
+  const publishedFlag = parseVectorHalfvecFlag(
+    MERGED_CONFIG_BY_ENGINE.get((publishedEngineKey ?? engine) as object)?.search?.vector_halfvec_index,
+  );
+  if (publishedFlag === false) {
+    return readVectorHalfvecIndex({ search: { vector_halfvec_index: false } }, env);
+  }
   let rawCfg: string | null = null;
   try {
     rawCfg = await engine.getConfig(VECTOR_HALFVEC_INDEX_KEY);
-  } catch (err) { // silent-read-ok: fresh or restricted DB without config row uses default
+  } catch (err) { // silent-read-ok: fail safe on DB config read error so an opt-out is never silently overridden
     rethrowCapabilityRefusal(err);
+    return { enabled: false, via: 'config' };
   }
-  const parsedCfg = parseVectorHalfvecFlag(rawCfg);
+  const parsedCfg = parseVectorHalfvecFlag(rawCfg) ?? publishedFlag;
   return readVectorHalfvecIndex(
     parsedCfg === undefined ? undefined : { search: { vector_halfvec_index: parsedCfg } },
     env,
@@ -243,8 +256,12 @@ export async function advancePendingHalfvecIndexBuild(
     return { status: 'skipped', reason: 'incompatible_existing_index', eligibility };
   }
 
+  if (opts.signal?.aborted) {
+    return { status: 'skipped', reason: 'aborted', eligibility };
+  }
+
   const active = await checkActiveBuild(engine, HALFVEC_CHUNK_INDEX_NAME);
-  if (active.active || active.restricted) {
+  if (active.active || (active.restricted && existing && !existing.valid)) {
     return {
       status: 'skipped',
       reason: active.active ? 'build_in_progress' : 'active_build_check_restricted',
@@ -257,7 +274,7 @@ export async function advancePendingHalfvecIndexBuild(
     maxAutoIndexBytes: opts.maxAutoIndexBytes ?? HALFVEC_AUTO_MAX_INDEX_BYTES,
   });
   if (!headroom.ok) {
-    if (!opts.dryRun) {
+    if (!opts.dryRun && priorAttempts === 0) {
       await engine.setConfig(VECTOR_HALFVEC_STATE_KEY, 'deferred_disk');
       invalidateHalfvecCatalogCache(engine);
     }
@@ -271,7 +288,7 @@ export async function advancePendingHalfvecIndexBuild(
 
   const dsm = await checkHalfvecDsmHeadroom(engine, status, opts);
   if (!dsm.ok) {
-    if (!opts.dryRun) {
+    if (!opts.dryRun && priorAttempts === 0) {
       await engine.setConfig(VECTOR_HALFVEC_STATE_KEY, 'deferred_dsm');
       invalidateHalfvecCatalogCache(engine);
     }
@@ -290,13 +307,14 @@ export async function advancePendingHalfvecIndexBuild(
 
   const wasInvalid = Boolean(existing && !existing.valid);
   const runBuild = async (reservedConn?: Parameters<Parameters<typeof withHalfvecBuildAdvisoryLock>[1]>[0]): Promise<HalfvecUpgradeResult> => {
-    const latest = await inspectHalfvecChunkIndexState(engine);
+    const exec = makeConnBackedEngine(engine, reservedConn);
+    const latest = await inspectHalfvecChunkIndexState(exec);
     if (latest.halfvec_ready_for_search) {
-      await engine.setConfig(VECTOR_HALFVEC_STATE_KEY, 'ready');
+      await exec.setConfig(VECTOR_HALFVEC_STATE_KEY, 'ready');
       invalidateHalfvecCatalogCache(engine);
       return { status: 'ready', built: false, eligibility, headroom, dsm };
     }
-    const latestSetting = await readHalfvecSettingForEngine(engine, opts.env);
+    const latestSetting = await readHalfvecSettingForEngine(exec, opts.env, engine);
     if (!latestSetting.enabled) {
       return { status: 'skipped', reason: 'opted_out', eligibility, headroom, dsm };
     }
@@ -304,8 +322,25 @@ export async function advancePendingHalfvecIndexBuild(
     if (latestAttempts >= HALFVEC_BUILD_MAX_ATTEMPTS) {
       return { status: 'skipped', reason: 'retry_exhausted', attempts: latestAttempts, eligibility, headroom, dsm };
     }
+    // Re-check disk & DSM directly on the reserved DDL connection so dual-pool
+    // DDL maintenance_work_mem (e.g. 256MB vs read-pool 32MB) and post-lock state are enforced.
+    const lockedDisk = await checkHalfvecDiskHeadroom(exec, latest, {
+      ...opts,
+      maxAutoIndexBytes: opts.maxAutoIndexBytes ?? HALFVEC_AUTO_MAX_INDEX_BYTES,
+    });
+    if (!lockedDisk.ok) {
+      if (latestAttempts === 0) await exec.setConfig(VECTOR_HALFVEC_STATE_KEY, 'deferred_disk');
+      invalidateHalfvecCatalogCache(engine);
+      return { status: 'deferred_disk', reason: lockedDisk.reason ?? 'insufficient_disk_headroom', eligibility, headroom: lockedDisk, dsm };
+    }
+    const lockedDsm = await checkHalfvecDsmHeadroom(exec, latest, opts);
+    if (!lockedDsm.ok) {
+      if (latestAttempts === 0) await exec.setConfig(VECTOR_HALFVEC_STATE_KEY, 'deferred_dsm');
+      invalidateHalfvecCatalogCache(engine);
+      return { status: 'deferred_dsm', reason: lockedDsm.reason ?? 'maintenance_work_mem_exceeds_shm', eligibility, headroom: lockedDisk, dsm: lockedDsm };
+    }
     const nextAttempt = latestAttempts + 1;
-    await engine.setConfig(
+    await exec.setConfig(
       VECTOR_HALFVEC_STATE_KEY,
       nextAttempt >= HALFVEC_BUILD_MAX_ATTEMPTS ? 'failed_exhausted' : `retry:${nextAttempt}`,
     );
@@ -317,8 +352,9 @@ export async function advancePendingHalfvecIndexBuild(
         skipDsmCheck: true,
         skipAdvisoryLock: true,
         reservedConn,
+        signal: opts.signal,
       });
-      await engine.setConfig(VECTOR_HALFVEC_STATE_KEY, 'ready');
+      await exec.setConfig(VECTOR_HALFVEC_STATE_KEY, 'ready');
       invalidateHalfvecCatalogCache(engine);
       return {
         status: 'ready',
@@ -326,8 +362,8 @@ export async function advancePendingHalfvecIndexBuild(
         rebuilt_invalid: wasInvalid && res.built,
         attempts: nextAttempt,
         eligibility,
-        headroom,
-        dsm,
+        headroom: lockedDisk,
+        dsm: lockedDsm,
       };
     } catch (err) {
       invalidateHalfvecCatalogCache(engine);
@@ -337,9 +373,15 @@ export async function advancePendingHalfvecIndexBuild(
 
   if (opts.skipLock) return runBuild();
 
-  const locked = await withHalfvecBuildAdvisoryLock(engine, conn => runBuild(conn));
+  const locked = await withHalfvecBuildAdvisoryLock(engine, conn => runBuild(conn), { signal: opts.signal });
   if (!locked.acquired) {
-    return { status: 'skipped', reason: 'build_lock_held', eligibility, headroom, dsm };
+    return {
+      status: 'skipped',
+      reason: locked.reason === 'transaction_pooler_unsupported' ? 'transaction_pooler_unsupported' : 'build_lock_held',
+      eligibility,
+      headroom,
+      dsm,
+    };
   }
   return locked.value;
 }

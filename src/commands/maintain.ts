@@ -314,9 +314,9 @@ Not auto-applied:
         } else if (res.status === 'ready') {
           actions.push({ name: 'vector_halfvec', status: res.built ? 'applied' : 'skipped', message: res.built ? 'Built Postgres halfvec expression HNSW index CONCURRENTLY (existing fp32 index preserved).' : 'Postgres halfvec expression HNSW index already ready.', details: res as unknown as Record<string, unknown> });
         } else if (res.status === 'deferred_disk') {
-          actions.push({ name: 'vector_halfvec', status: 'blocked', message: `Deferred Postgres halfvec HNSW build due to disk headroom guard (${res.reason ?? 'insufficient_disk_headroom'}); existing fp32 search unaffected.`, details: res as unknown as Record<string, unknown> });
+          actions.push({ name: 'vector_halfvec', status: 'skipped', message: `Deferred Postgres halfvec HNSW build due to disk headroom guard (${res.reason ?? 'insufficient_disk_headroom'}); existing fp32 search unaffected.`, details: res as unknown as Record<string, unknown> });
         } else if (res.status === 'deferred_dsm') {
-          actions.push({ name: 'vector_halfvec', status: 'blocked', message: `Deferred Postgres halfvec HNSW build due to /dev/shm DSM guard (${res.reason ?? 'maintenance_work_mem_exceeds_shm'}); existing fp32 search unaffected.`, details: res as unknown as Record<string, unknown> });
+          actions.push({ name: 'vector_halfvec', status: 'skipped', message: `Deferred Postgres halfvec HNSW build due to /dev/shm DSM guard (${res.reason ?? 'maintenance_work_mem_exceeds_shm'}); existing fp32 search unaffected.`, details: res as unknown as Record<string, unknown> });
         } else if (res.reason && res.reason !== 'opted_out' && res.reason !== 'extension_unsupported' && res.reason !== 'below_size_threshold' && res.reason !== 'cache_capacity_unknown') {
           actions.push({ name: 'vector_halfvec', status: 'skipped', message: `Postgres halfvec HNSW build skipped (${res.reason}).`, details: res as unknown as Record<string, unknown> });
         }

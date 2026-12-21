@@ -1258,7 +1258,7 @@ src/core/value/card.ts	execute_raw	6	value card (roadmap PR 3): read-only whole-
 src/core/vector-index.ts	execute_raw	15	dropAndRebuild index swap + AUTOPLAN-290144 pg_stat_progress_create_index active-build probe and reserved-connection DROP INDEX CONCURRENTLY with lock_timeout
 src/core/search/vector-halfvec-index.ts	execute_raw	2	HALFVEC-289839: Postgres-only pg_index/pg_get_indexdef halfvec capability probe and opt-out DB knob read
 src/core/vector-halfvec-lifecycle.ts	driver_call	1	HALFVEC-289839: schema-replay halfvec-only guard probes pg_index/pg_attribute on reserved initSchema connection
-src/core/vector-halfvec-lifecycle.ts	execute_raw	11	HALFVEC-289839/AUTOPLAN-290144: Postgres-only session advisory lock, fail-closed disk/DSM catalog probes, and CONCURRENTLY halfvec DDL lifecycle (mirrors vector-prewarm.ts)
+src/core/vector-halfvec-lifecycle.ts	execute_raw	15	HALFVEC-289839/AUTOPLAN-290144: Postgres-only conn-backed advisory lock, split non-superuser disk/DSM catalog probes, and CONCURRENTLY halfvec DDL lifecycle (mirrors vector-prewarm.ts)
 src/core/vector-prewarm.ts	execute_raw	4
 src/core/verbs/entity-card.ts	execute_raw	7
 src/core/verbs/entity-names.ts	execute_raw	1

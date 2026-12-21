@@ -398,6 +398,7 @@ function toPgVec(v: Float32Array): string {
       autoThresholdBytes: FORCE_OVER_CACHE_THRESHOLD,
       availableDiskBytes: VERIFIED_DISK,
       maintenanceWorkMemBytes: 3 * 1024 ** 3,
+      maxParallelMaintenanceWorkers: 2,
       shmAvailableBytes: 2 * 1024 ** 3,
     });
     expect(lowShm.status).toBe('deferred_dsm');

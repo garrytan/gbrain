@@ -292,26 +292,45 @@ export interface ActiveBuildInfo {
  * pg_stat_activity is unreadable or contains hidden active backend queries so
  * destructive/startup sweeps (like dropZombieIndexes) fail closed.
  */
+/** True when a Postgres engine uses a transaction-mode pooler (prepare === false) with no direct DDL route. */
+export function isTransactionModePostgresPool(engine: unknown): boolean {
+  if (!engine || typeof engine !== 'object') return false;
+  const e = engine as {
+    connectionManager?: { isDualPoolActive?: () => boolean; hasDirectDdlRoute?: () => boolean };
+    sql?: { options?: { prepare?: boolean } };
+  };
+  const cm = e.connectionManager;
+  if (cm && (cm.isDualPoolActive?.() || cm.hasDirectDdlRoute?.())) return false;
+  return e.sql?.options?.prepare === false;
+}
+
 export async function checkActiveBuild(
-  engine: BrainEngine,
+  engine: Pick<BrainEngine, 'kind' | 'executeRaw'>,
   indexName: string,
 ): Promise<ActiveBuildInfo> {
-  if (engine.kind !== 'postgres') return { active: false };
+  if (!isPostgresEngineKind(engine.kind)) return { active: false };
   let restricted = false;
   try {
-    const rows = await engine.executeRaw<{ pid: number; query: string | null; application_name: string | null }>(
-      `SELECT pid, query, application_name
+    // On PostgreSQL 16+, hidden pg_stat_activity rows have query = '<insufficient privilege>'
+    // and state IS NULL — do NOT gate hidden-row detection behind state = 'active'.
+    const rows = await engine.executeRaw<{ pid: number; query: string | null; application_name: string | null; state?: string | null }>(
+      `SELECT pid, query, application_name, state
        FROM pg_stat_activity
-       WHERE state = 'active'
-         AND (query ILIKE $1 OR query ILIKE $2 OR query = '<insufficient privilege>')
-         AND pid != pg_backend_pid()
-       ORDER BY (query = '<insufficient privilege>') ASC
+       WHERE pid != pg_backend_pid()
+         AND datname = current_database()
+         AND (
+           (state = 'active' AND (query ILIKE $1 OR query ILIKE $2))
+           OR query = '<insufficient privilege>'
+           OR (state IS NULL AND query IS NULL)
+         )
+       ORDER BY (query = '<insufficient privilege>' OR state IS NULL) ASC
        LIMIT 1`,
       [`%CREATE INDEX%${indexName}%`, `%REINDEX%${indexName}%`],
     );
     const r = rows[0];
     if (r) {
-      if (r.query === '<insufficient privilege>') {
+      const hidden = r.query === '<insufficient privilege>' || (!r.query && r.state === null);
+      if (hidden) {
         restricted = true;
       } else {
         return {
@@ -327,20 +346,25 @@ export async function checkActiveBuild(
     return { active: false, restricted: true };
   }
   try {
-    const prog = await engine.executeRaw<{ pid: number; command?: string | null }>(
-      `SELECT pid, command
+    const prog = await engine.executeRaw<{ pid: number; command?: string | null; index_relid?: number | string | null }>(
+      `SELECT pid, command, index_relid
        FROM pg_stat_progress_create_index
        WHERE pid != pg_backend_pid()
-         AND index_relid = to_regclass($1)
+         AND (index_relid = to_regclass($1) OR index_relid IS NULL)
+       ORDER BY (index_relid IS NULL) ASC
        LIMIT 1`,
       [indexName],
     );
     if (prog.length > 0 && prog[0]) {
-      return {
-        active: true,
-        pid: prog[0].pid,
-        query: prog[0].command ?? `CREATE INDEX ${indexName}`,
-      };
+      if (prog[0].index_relid === null) {
+        restricted = true;
+      } else {
+        return {
+          active: true,
+          pid: prog[0].pid,
+          query: prog[0].command ?? `CREATE INDEX ${indexName}`,
+        };
+      }
     }
   } catch (err) { // silent-read-ok: pg_stat_progress_create_index optional on older servers/mocks; pg_stat_activity already checked
     rethrowCapabilityRefusal(err);
@@ -386,7 +410,8 @@ export async function dropZombieIndexes(
       }
       const dropSql = `DROP INDEX CONCURRENTLY IF EXISTS ${quoted(r.indexname)}`;
       try {
-        if (typeof engine.withReservedConnection === 'function') {
+        const txPooler = isTransactionModePostgresPool(engine);
+        if (!txPooler && typeof engine.withReservedConnection === 'function') {
           await engine.withReservedConnection(async conn => {
             await conn.executeRaw("SET lock_timeout = '5s'");
             try {

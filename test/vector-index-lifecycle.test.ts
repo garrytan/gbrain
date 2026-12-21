@@ -213,6 +213,35 @@ describe('dropZombieIndexes', () => {
     const r3 = await dropZombieIndexes(progEngine);
     expect(r3.dropped).toEqual([]);
     expect(progDrops).toEqual([]);
+
+    // PG16/17 hidden rows return state: null with '<insufficient privilege>', and progress view can return index_relid: null
+    const pg16Hidden = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => sql.includes('pg_stat_activity') ? [{ pid: 777, query: '<insufficient privilege>', application_name: null, state: null }] : [],
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(pg16Hidden).toEqual({ active: false, restricted: true });
+
+    const progNullRelid = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => sql.includes('pg_stat_progress_create_index') ? [{ pid: 778, command: 'CREATE INDEX', index_relid: null }] : [],
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(progNullRelid).toEqual({ active: false, restricted: true });
+
+    // Transaction-mode pooler (prepare === false) skips session SET lock_timeout in dropZombieIndexes
+    const txSqls: string[] = [];
+    const txEngine = {
+      kind: 'postgres' as const,
+      sql: { options: { prepare: false } },
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.startsWith('DROP INDEX')) txSqls.push(sql);
+        return [];
+      },
+      withReservedConnection: async () => { throw new Error('must not send session SET lock_timeout over tx pooler'); },
+    } as never;
+    const r4 = await dropZombieIndexes(txEngine);
+    expect(r4.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(txSqls).toEqual(['DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"']);
   });
 });
 

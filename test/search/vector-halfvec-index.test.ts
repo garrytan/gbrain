@@ -482,14 +482,26 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const reservedOpts = opts.reservedOpts ?? [];
     const configMap = opts.configMap ?? new Map<string, string>();
     const configEventOrder = opts.configEventOrder ?? [];
-    return {
+    const engRef = {
       kind: 'postgres' as const,
       getConfig: async (k: string) => configMap.get(k) ?? null,
       setConfig: async (k: string, v: string) => {
         configMap.set(k, v);
         configEventOrder.push(`setConfig:${k}=${v}`);
       },
-      executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
+      executeRaw: async <T = unknown>(sql: string, params?: unknown[]): Promise<T[]> => {
+        if (sql.trim().startsWith('SELECT value FROM config WHERE key =')) {
+          const k = String(params?.[0] ?? '');
+          const v = configMap.get(k);
+          return v !== undefined ? [{ value: v } as T] : [];
+        }
+        if (sql.includes('INSERT INTO config (key, value)')) {
+          const k = String(params?.[0] ?? '');
+          const v = String(params?.[1] ?? '');
+          configMap.set(k, v);
+          configEventOrder.push(`setConfig:${k}=${v}`);
+          return [];
+        }
         if (sql.includes('has_halfvec_type')) {
           return [{
             extversion: opts.extversion === undefined ? '0.8.7' : opts.extversion,
@@ -517,7 +529,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
           return [{
             mwm: opts.mwmBytes ?? 64 * 1024 * 1024,
             workers: opts.maxParallelWorkers ?? 0,
-            data_directory: null,
+            dsm_type: 'posix',
             server_addr: '172.17.0.2',
           } as T];
         }
@@ -526,18 +538,22 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<T>, ro?: Record<string, unknown>): Promise<T> => {
         reservedOpts.push(ro);
         return fn({
-          executeRaw: async (s: string) => {
+          executeRaw: async (s: string, params?: unknown[]) => {
             if (s.includes('pg_try_advisory_lock')) {
               return [{ locked: opts.advisoryLockAcquired ?? true }];
             }
             if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
-            ddl.push(s);
-            if (s.includes('DROP INDEX')) configEventOrder.push(`ddl:${s}`);
-            return [];
+            if (s.startsWith('SET ') || s.startsWith('RESET ') || s.includes('CREATE INDEX') || s.includes('DROP INDEX')) {
+              ddl.push(s);
+              if (s.includes('DROP INDEX')) configEventOrder.push(`ddl:${s}`);
+              return [];
+            }
+            return engRef.executeRaw(s, params);
           },
         });
       },
     };
+    return engRef;
   }
 
   test('refuses pgvector 0.6.2 (42704 prevention) with vector_halfvec_extension_unsupported and zero DDL', async () => {
@@ -776,5 +792,162 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const checkExhausted = await vectorPlanCheck(makeFakePg(1024, 'failed_exhausted') as never, { column: col1024, env: {} });
     expect(checkExhausted.status).toBe('warn');
     expect((checkExhausted.details as Record<string, unknown>)?.outcome).toBe('halfvec_retry_exhausted');
+  });
+
+  test('Pass 1 hardening: INVALID 0-byte stub never bypasses disk guard or 16 GiB cap; pool=1 never deadlocks; tx-pooler/macOS/42501/DDL-conn/opt-out all guarded', async () => {
+    // 1) INVALID 0-byte halfvec stub must NOT collapse estimated_halfvec_bytes to 0
+    const sixtyGib = 60 * 1024 ** 3;
+    const invalidStubPg = mockPgLifecycle({
+      rowEst: 8_000_000,
+      tableBytes: 40 * 1024 ** 3,
+      indexes: [
+        { name: 'idx_chunks_embedding', valid: true, ready: true, bytes: sixtyGib, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' },
+        { name: HALFVEC_CHUNK_INDEX_NAME, valid: false, ready: true, bytes: 0, def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' },
+      ],
+    });
+    const stubStatus = await inspectHalfvecChunkIndexState(invalidStubPg as never);
+    expect(stubStatus.estimated_halfvec_bytes).toBe(Math.ceil(sixtyGib / 3));
+    expect(stubStatus.estimated_peak_temp_bytes).toBe(sixtyGib + Math.ceil(sixtyGib / 3));
+    const stubCap = await checkHalfvecDiskHeadroom(invalidStubPg as never, stubStatus, { maxAutoIndexBytes: HALFVEC_AUTO_MAX_INDEX_BYTES, availableDiskBytes: 200 * 1024 ** 3 });
+    expect(stubCap.ok).toBe(false);
+    expect(stubCap.reason).toBe('exceeds_auto_size_cap');
+
+    // 2) GBRAIN_POOL_SIZE=1 self-deadlock proof: pool queries THROW while reserved conn is held
+    let reservedHeld = false;
+    let idxBuilt = false;
+    const cfgMap = new Map<string, string>();
+    const singleConnPool = {
+      kind: 'postgres' as const,
+      getConfig: async (k: string) => {
+        if (reservedHeld) throw new Error('DEADLOCK: pool.getConfig called while sole connection reserved');
+        return cfgMap.get(k) ?? null;
+      },
+      setConfig: async (k: string, v: string) => {
+        if (reservedHeld) throw new Error('DEADLOCK: pool.setConfig called while sole connection reserved');
+        cfgMap.set(k, v);
+      },
+      executeRaw: async <T = unknown>(sql: string, params?: unknown[]): Promise<T[]> => {
+        if (reservedHeld) throw new Error(`DEADLOCK: pool.executeRaw called while sole connection reserved: ${sql}`);
+        return runSql(sql, params) as T[];
+      },
+      withReservedConnection: async <T>(fn: (c: { executeRaw: <R = unknown>(s: string, params?: unknown[]) => Promise<R[]> }) => Promise<T>) => {
+        reservedHeld = true;
+        try {
+          return await fn({ executeRaw: async <R = unknown>(s: string, params?: unknown[]) => runSql(s, params) as R[] });
+        } finally {
+          reservedHeld = false;
+        }
+      },
+    };
+    const runSql = (sql: string, params?: unknown[]): unknown[] => {
+      if (sql.includes('pg_try_advisory_lock')) return [{ locked: true }];
+      if (sql.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
+      if (sql.trim().startsWith('SELECT value FROM config')) { const v = cfgMap.get(String(params?.[0] ?? '')); return v !== undefined ? [{ value: v }] : []; }
+      if (sql.includes('INSERT INTO config')) { cfgMap.set(String(params?.[0] ?? ''), String(params?.[1] ?? '')); return []; }
+      if (sql.includes('CREATE INDEX CONCURRENTLY')) { idxBuilt = true; return []; }
+      if (sql.includes('DROP INDEX CONCURRENTLY')) { idxBuilt = false; return []; }
+      if (sql.includes('has_halfvec_type')) {
+        return [{ extversion: '0.8.7', has_halfvec_type: true, col_type: 'vector', col_dims: 1024, row_est: 50_000, has_rows: true, table_bytes: 200_000_000, shared_buffers_bytes: 128 * 1024 * 1024, maintenance_work_mem_bytes: 64 * 1024 * 1024, max_parallel_maintenance_workers: 0, upgrade_state: cfgMap.get(VECTOR_HALFVEC_STATE_KEY) ?? null }];
+      }
+      if (sql.includes('pg_relation_size(')) {
+        return [
+          { name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' },
+          ...(idxBuilt ? [{ name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 70_000_000, def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' }] : []),
+        ];
+      }
+      if (sql.includes('i.indisvalid AS valid')) return idxBuilt ? [{ valid: true }] : [];
+      if (sql.includes('AS mwm')) return [{ mwm: 64 * 1024 * 1024, workers: 0, dsm_type: 'posix', server_addr: '127.0.0.1' }];
+      return [];
+    };
+    const singleUpg = await advancePendingHalfvecIndexBuild(singleConnPool as never, { availableDiskBytes: 2 * 1024 ** 3 });
+    expect(singleUpg.status).toBe('ready');
+    expect(singleUpg.built).toBe(true);
+    const singleDrop = await dropHalfvecChunkIndex(singleConnPool as never);
+    expect(singleDrop.dropped_halfvec_index).toBe(true);
+    expect(singleDrop.persisted_opt_out).toBe(true);
+
+    // 3) Transaction-mode pooler (prepare === false, no direct route) fails closed with zero session lock/SET
+    const txPoolDdl: string[] = [];
+    const txPoolEng = {
+      ...mockPgLifecycle({
+        ddl: txPoolDdl,
+        indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+      }),
+      sql: { options: { prepare: false } },
+    };
+    const txSkipped = await advancePendingHalfvecIndexBuild(txPoolEng as never, { availableDiskBytes: 2 * 1024 ** 3 });
+    expect(txSkipped.status).toBe('skipped');
+    expect(txSkipped.reason).toBe('transaction_pooler_unsupported');
+    expect(txPoolDdl).toEqual([]);
+
+    // 4) checkHalfvecDsmHeadroom: 42501 on data_directory, null workers fails closed, workers=0 short-circuits, macOS local allowed, dual-pool DDL mwm enforced
+    const nonSuperPg = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('data_directory')) throw Object.assign(new Error('permission denied to examine "data_directory"'), { code: '42501' });
+        if (sql.includes('AS mwm')) return [{ mwm: 64 * 1024 * 1024, workers: 2, dsm_type: 'posix', server_addr: '127.0.0.1' }];
+        return [];
+      },
+    };
+    const macOk = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { platform: 'darwin' });
+    expect(macOk.ok).toBe(true);
+    expect(macOk.source).toBe('non_posix_dsm');
+    const serialOk = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { maxParallelMaintenanceWorkers: 0, shmAvailableBytes: 1024 });
+    expect(serialOk.ok).toBe(true);
+    expect(serialOk.source).toBe('serial_build');
+    const nullWorkersFailClosed = await checkHalfvecDsmHeadroom({ kind: 'postgres' as const, executeRaw: async () => [] } as never, { embedded_chunks_estimate: 50_000 });
+    expect(nullWorkersFailClosed.ok).toBe(false);
+    expect(nullWorkersFailClosed.reason).toBe('dsm_shm_unverified');
+
+    // Dual-pool DDL connection has 256MB mwm while read pool has 32MB; /dev/shm = 128MB must defer on DDL conn
+    const dualDdlSql: string[] = [];
+    const dualBase = mockPgLifecycle({
+      mwmBytes: 32 * 1024 * 1024,
+      maxParallelWorkers: 2,
+      ddl: dualDdlSql,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    const dualPg = {
+      ...dualBase,
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<T>) => fn({
+        executeRaw: async (s: string, params?: unknown[]) => {
+          if (s.includes('pg_try_advisory_lock')) return [{ locked: true }];
+          if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
+          if (s.includes('AS mwm')) return [{ mwm: 256 * 1024 * 1024, workers: 2, dsm_type: 'posix', server_addr: '127.0.0.1' }];
+          if (s.includes('CREATE INDEX') || s.includes('DROP INDEX')) { dualDdlSql.push(s); return []; }
+          return dualBase.executeRaw(s, params);
+        },
+      }),
+    };
+    const dualRes = await advancePendingHalfvecIndexBuild(dualPg as never, { availableDiskBytes: 2 * 1024 ** 3, shmAvailableBytes: 128 * 1024 * 1024 });
+    expect(dualRes.status).toBe('deferred_dsm');
+    expect(dualDdlSql).toEqual([]);
+
+    // 5) --disk-limit-mb fails closed when pg_database_size errors or returns null
+    const errDbSizePg = { kind: 'postgres' as const, executeRaw: async () => { throw new Error('restricted'); } };
+    const limFail = await checkHalfvecDiskHeadroom(errDbSizePg as never, { embedded_chunks_estimate: 50_000, estimated_halfvec_bytes: 100_000_000 }, { diskLimitBytes: 10 * 1024 ** 3 });
+    expect(limFail.ok).toBe(false);
+    expect(limFail.reason).toBe('disk_headroom_unverified');
+
+    // 6) buildHalfvecChunkIndex --drop-fp32-index refuses env opt-out and re-enables DB opt-out before dropping fp32
+    const envOptOutDdl: string[] = [];
+    const envOptOutEng = mockPgLifecycle({ ddl: envOptOutDdl });
+    await expect(buildHalfvecChunkIndex(envOptOutEng as never, { dropFp32Index: true, env: { [VECTOR_HALFVEC_INDEX_ENV]: '0' }, availableDiskBytes: 2 * 1024 ** 3 })).rejects.toThrow(/Refusing --drop-fp32-index/);
+    expect(envOptOutDdl).toEqual([]);
+
+    // 7) Retry attempts are NOT reset by deferred_disk, and aborted signal skips cleanly
+    const retryMap = new Map<string, string>([[VECTOR_HALFVEC_STATE_KEY, 'retry:2']]);
+    const retryPg = mockPgLifecycle({
+      configMap: retryMap,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    const defWithRetry = await advancePendingHalfvecIndexBuild(retryPg as never, { availableDiskBytes: 1024 });
+    expect(defWithRetry.status).toBe('deferred_disk');
+    expect(retryMap.get(VECTOR_HALFVEC_STATE_KEY)).toBe('retry:2');
+    const ac = new AbortController();
+    ac.abort();
+    const abortedRes = await advancePendingHalfvecIndexBuild(retryPg as never, { signal: ac.signal, availableDiskBytes: 2 * 1024 ** 3 });
+    expect(abortedRes.status).toBe('skipped');
+    expect(abortedRes.reason).toBe('aborted');
   });
 });

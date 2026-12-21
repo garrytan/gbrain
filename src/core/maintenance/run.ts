@@ -688,12 +688,13 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
         const { VECTOR_HALFVEC_STATE_KEY } = await import('../search/vector-halfvec-index.ts');
         const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
         if (hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
-          const remaining = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 30_000;
-          if (remaining < 1_000) {
-            steps.push({ name: 'vector_halfvec', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
+          // Never launch a non-incremental CREATE INDEX CONCURRENTLY inside short-budgeted
+          // serve idle ticks (e.g. IDLE_UPKEEP_BUDGET_MS = 3s); run in unbudgeted maintenance instead.
+          if (Number.isFinite(deadline)) {
+            steps.push({ name: 'vector_halfvec', scope: 'global', status: 'skipped', reason: 'budget_limited_idle_tick' });
           } else {
             const { advancePendingHalfvecIndexBuild } = await import('../postgres-engine/vector-halfvec-upgrade.ts');
-            const res = await advancePendingHalfvecIndexBuild(engine);
+            const res = await advancePendingHalfvecIndexBuild(engine, { signal: opts.signal });
             if (res.reason !== 'below_size_threshold' && res.reason !== 'opted_out' && res.reason !== 'extension_unsupported' && res.reason !== 'cache_capacity_unknown') {
               steps.push({
                 name: 'vector_halfvec',
