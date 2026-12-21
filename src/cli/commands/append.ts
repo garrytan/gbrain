@@ -449,7 +449,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     const output = opts.format('put_page', result, params);
     if (output) await writeStdoutFinal(output);
   } catch (error) {
-    const json = params.json === true || (params.json === undefined && (jsonRequested(args) || jsonRequested(process.argv.slice(2))));
+    const json = params.json === true || (params.json === undefined && (jsonRequested(['put', ...args]) || jsonRequested(process.argv.slice(2))));
     await reportFailure(error, 'put', json, typeof params.request_id === 'string' ? params.request_id : undefined);
   } finally {
     await caller?.close();
