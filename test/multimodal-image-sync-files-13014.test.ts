@@ -274,30 +274,25 @@ for (const backend of testBackends()) {
         const repoV1 = readFileSync('test/fixtures/images/tiny.avif');
         const { sourceId, root } = await setupManagedSource({
           [`${personSlug}.md`]: '---\ntype: person\ntitle: Bob Example\n---\n# Bob Example\n\nProfile.\n',
-          [imageRel]: repoV1,
         });
         expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
         const bob = (await engine.getPage(personSlug, { sourceId }))!;
 
-        // Remote caller (remote=true) uploads test/fixtures/images/tiny.avif (inside cwd) to Bob's page.
+        // Remote caller (remote=true) uploads test/fixtures/images/tiny.avif (inside cwd) to Bob's page first.
         const uploaded = await callOp('file_upload', sourceId, { path: 'test/fixtures/images/tiny.avif', page_slug: personSlug }, true);
         expect(uploaded).toMatchObject({ status: 'uploaded', storage_path: imageRel });
         const uploadedHash = sha(fixtureBytes);
 
-        // Now modify the repo image (using PNG bytes under another extension? Keep valid AVIF or edit via PNG fixture:
-        // we can test the same flow with PNG under local and AVIF under remote=true!).
-        // To modify the image at imageRel with noEmbed=true, any non-empty PNG/AVIF bytes work if we pass noEmbed.
-        // Here tiny.avif is valid AVIF; let's re-sync with noEmbed: true after appending a comment/bytes to a PNG image,
-        // and verify remote=true file_list reads Bob's attachment intact!
+        // Adding a colliding repo image at Bob's attachment path must not steal Bob's remote-uploaded attachment.
+        writeRepoFile(root, imageRel, repoV1);
         const personPngSlug = `people/carol-example-${randomUUID().slice(0, 6)}`;
         const pngRel = `${personPngSlug}/photo.png`;
         writeRepoFile(root, `${personPngSlug}.md`, '---\ntype: person\ntitle: Carol Example\n---\n# Carol Example\n\nProfile.\n');
-        writeRepoFile(root, pngRel, pngWithTag('repo-v1'));
-        commit(root, 'add carol and repo image v1');
+        commit(root, 'add colliding bob repo image and carol profile');
         expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
         const carol = (await engine.getPage(personPngSlug, { sourceId }))!;
 
-        // Upload Carol's attachment over the same key (simulating pre-existing upload).
+        // Upload Carol's attachment first, then add and later modify a colliding repo image at the same key (Row 3).
         const carolAttachment = pngWithTag('carol-uploaded-photo');
         const uploadPath = join(home, `carol-${randomUUID().slice(0, 6)}`, 'photo.png');
         mkdirSync(join(uploadPath, '..'), { recursive: true });
@@ -305,7 +300,11 @@ for (const backend of testBackends()) {
         await callOp('file_upload', sourceId, { path: uploadPath, page_slug: personPngSlug });
         const carolHash = sha(carolAttachment);
 
-        // Now modify the repo image and sync again (Row 3): must NOT steal Carol's attachment row back!
+        writeRepoFile(root, pngRel, pngWithTag('repo-v1'));
+        commit(root, 'add colliding carol repo image v1');
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+
+        // Now modify the repo image and sync again (Row 3): must NOT steal Carol's attachment row!
         writeRepoFile(root, pngRel, pngWithTag('repo-v2-modified'));
         commit(root, 'modify repo image v2');
         const resynced = await performManagedSync(engine, { sourceId, noPull: true });
