@@ -47,7 +47,7 @@ export async function loadChronicleContext(
   const ontologies: Record<string, OntologyValue[]> = {};
   for (const slug of opts.entities ?? []) {
     let vals = await engine.getOntology(slug, { ...scope, excludePrivate: opts.excludePrivate, visibility: worldOnlyFacts(opts.remote) ? ['world'] : undefined, excludeDiary });
-    if (excludeDiary) vals = vals.filter((v) => !(v.source ?? '').startsWith('life/diary/'));
+    if (excludeDiary) vals = vals.filter((v) => !(v.source ?? '').toLowerCase().startsWith('life/diary/'));
     if (vals.length) ontologies[slug] = vals;
   }
   return { since, recent_timeline, ontologies };

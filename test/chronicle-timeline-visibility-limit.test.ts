@@ -157,4 +157,72 @@ describe('chronicle timeline visibility filtering before LIMIT (PGLite)', () => 
     expect(quotedMissing[0]).toMatchObject({ quoted: 'transcript' });
     expect(quotedMissing[0]!.summary).toContain('quoted');
   });
+
+  test('get_timeline and get_page(include_timeline_entries:true) enforce excludeDiary before LIMIT across mixed-case refs and federated sources', async () => {
+    for (const src of ['src-a', 'src-b'] as const) {
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [src]);
+    }
+    const MIXED_DIARY_PAGE = 'Life/Diary/2026-07-01';
+    const MIXED_DIARY_EVENT = 'LIFE/DIARY/2026-07-01-event';
+    const SHARED_SLUG = 'people/shared-b2';
+    await seedPage(engine, { slug: MIXED_DIARY_PAGE, title: 'Mixed Diary Page', type: 'diary', sourceId: 'src-a' });
+    await seedPage(engine, {
+      slug: MIXED_DIARY_EVENT,
+      title: 'Mixed Diary Event',
+      type: 'event',
+      sourceId: 'src-a',
+      effectiveDate: '2026-07-05T12:00:00Z',
+      frontmatter: { event: { kind: 'note', who: [SHARED_SLUG] } },
+    });
+    await seedPage(engine, { slug: SHARED_SLUG, title: 'Shared B2 A', type: 'person', sourceId: 'src-a' });
+    await seedPage(engine, { slug: SHARED_SLUG, title: 'Shared B2 B', type: 'person', sourceId: 'src-b' });
+
+    // Newer mixed-case diary rows sit ahead of older legitimate rows under DESC ordering.
+    await engine.addTimelineEntry(MIXED_DIARY_PAGE, { date: '2026-07-06', source: 'plain-note', summary: 'mixed-diary-page-row', detail: '' }, { sourceId: 'src-a' });
+    await engine.addTimelineEntry(SHARED_SLUG, { date: '2026-07-06', source: 'LIFE/DIARY/2026-07-06', summary: 'mixed-diary-source-row', detail: '' }, { sourceId: 'src-a' });
+    await engine.upsertEventProjection({ depthSlug: SHARED_SLUG, eventSlug: MIXED_DIARY_EVENT, date: '2026-07-05', summary: 'mixed-diary-event-row', sourceId: 'src-a' });
+    await engine.addTimelineEntry(SHARED_SLUG, { date: '2026-07-02', source: 'meetings/src-a-sync', summary: 'shared-visible-a', detail: '' }, { sourceId: 'src-a' });
+    await engine.addTimelineEntry(SHARED_SLUG, { date: '2026-07-01', source: 'meetings/src-b-sync', summary: 'shared-visible-b', detail: '' }, { sourceId: 'src-b' });
+
+    // (1)+(2)+(4): Direct get_timeline on mixed-case diary page returns [] remotely, retains locally.
+    for (const remote of [true, undefined] as const) {
+      const restrictedA: OperationContext = { ...ctx(remote), sourceId: 'src-a' };
+      const diaryTl = await operationsByName.get_timeline.handler(restrictedA, { slug: MIXED_DIARY_PAGE, limit: 5 }) as Array<{ summary: string }>;
+      expect(diaryTl).toEqual([]);
+
+      // (1)+(2)+(3)+(4): Restricted caller on src-a gets full LIMIT=1 visible row without truncation by newer diary rows.
+      const tlA = await operationsByName.get_timeline.handler(restrictedA, { slug: SHARED_SLUG, limit: 1 }) as Array<{ summary: string }>;
+      expect(tlA).toHaveLength(1);
+      expect(tlA[0]!.summary).toContain('shared-visible-a');
+
+      // (3)+(4): Federated caller across src-a + src-b gets both visible rows at LIMIT=2, zero diary rows.
+      const fedCtx: OperationContext = {
+        ...ctx(remote),
+        sourceId: 'src-a',
+        auth: { allowedSources: ['src-a', 'src-b'] } as unknown as OperationContext['auth'],
+      };
+      const tlFed = await operationsByName.get_timeline.handler(fedCtx, { slug: SHARED_SLUG, limit: 2 }) as Array<{ summary: string }>;
+      expect(tlFed).toHaveLength(2);
+      expect(tlFed[0]!.summary).toContain('shared-visible-a');
+      expect(tlFed[1]!.summary).toContain('shared-visible-b');
+
+      // Embedded get_page(include_timeline_entries:true) filters diary-sourced and diary-event-linked rows.
+      const pageRes = await operationsByName.get_page.handler(restrictedA, { slug: SHARED_SLUG, include_timeline_entries: true }) as { timeline_entries?: Array<{ summary: string }> };
+      expect(pageRes.timeline_entries).toHaveLength(1);
+      expect(pageRes.timeline_entries![0]!.summary).toContain('shared-visible-a');
+
+      // Mixed-case diary references also filtered on chronicle_day.
+      const mixedChronDay = await operationsByName.chronicle_day.handler(restrictedA, { date: '2026-07-06', limit: 5 }) as Array<{ summary: string }>;
+      expect(mixedChronDay).toEqual([]);
+    }
+
+    // (4) Authorized local control retains diary rows on both get_timeline and get_page(include_timeline_entries:true).
+    const localA: OperationContext = { ...ctx(false), sourceId: 'src-a' };
+    const localDiary = await operationsByName.get_timeline.handler(localA, { slug: MIXED_DIARY_PAGE, limit: 5 }) as Array<{ summary: string }>;
+    expect(localDiary.map((r) => r.summary)).toEqual(['mixed-diary-page-row']);
+    const localShared = await operationsByName.get_timeline.handler(localA, { slug: SHARED_SLUG, limit: 5 }) as Array<{ summary: string }>;
+    expect(localShared.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a']);
+    const localPage = await operationsByName.get_page.handler(localA, { slug: SHARED_SLUG, include_timeline_entries: true }) as { timeline_entries?: Array<{ summary: string }> };
+    expect(localPage.timeline_entries?.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a']);
+  });
 });

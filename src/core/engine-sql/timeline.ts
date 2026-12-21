@@ -116,11 +116,16 @@ export async function getTimeline(exec: ScopedRead, slug: string, opts?: Timelin
       : sqlFragment`sources s
       CROSS JOIN LATERAL (SELECT * FROM pages WHERE source_id = s.id AND slug = ${slug} OFFSET 0) p
       JOIN timeline_entries te ON te.page_id = p.id`;
+    const privacy = opts?.excludePrivate
+      ? trustedSql(`AND ${privatePagesFilterForCaller('p')}
+          AND ${privateTimelineEventFilterForCaller('te')}`)
+      : null;
+    const diary = opts?.excludeDiary ? trustedSql(TIMELINE_DIARY_FILTER_SQL) : null;
+    const visibilityCond = privacy && diary ? sqlFragment`${privacy} ${diary}` : diary ?? privacy ?? sqlFragment``;
     const rows = (await exec.run(sqlFragment`
       SELECT te.* FROM ${pagesJoin}
       WHERE p.slug = ${slug} ${sourceCond} ${afterCond} ${beforeCond}
-        ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}
-          AND ${privateTimelineEventFilterForCaller('te')}`) : sqlFragment``}
+        ${visibilityCond}
         AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))}
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
     return rows as unknown as TimelineEntry[];
@@ -133,12 +138,14 @@ export async function getTimeline(exec: ScopedRead, slug: string, opts?: Timelin
   // doctor); order by COALESCE(event effective_date, date) for intra-day
   // sequence. Source scope: federated sourceIds[] > scalar sourceId > unscoped.
   // ep=true: the ep LEFT JOIN carries the same scope so out-of-scope event fields null out (#2200 origin-join shape).
+const TIMELINE_DIARY_FILTER_SQL = `AND p.slug NOT ILIKE 'life/diary/%' AND (te.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND dep.slug NOT ILIKE 'life/diary/%')) AND COALESCE(te.source, '') NOT ILIKE '%life/diary/%'`;
+
 function chronicleSourceCond(opts?: PageReadScope, ep = false) {
     const privacy = opts?.excludePrivate && !ep
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${privateTimelineEventFilterForCaller('te')}`)
       : null;
     const diary = opts?.excludeDiary && !ep
-      ? trustedSql(`AND NOT starts_with(p.slug, 'life/diary/') AND (ep.slug IS NULL OR NOT starts_with(ep.slug, 'life/diary/')) AND (te.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND NOT starts_with(dep.slug, 'life/diary/'))) AND strpos(COALESCE(te.source, ''), 'life/diary/') = 0`)
+      ? trustedSql(`${TIMELINE_DIARY_FILTER_SQL} AND (ep.slug IS NULL OR ep.slug NOT ILIKE 'life/diary/%')`)
       : null;
     const filters = privacy && diary ? sqlFragment`${privacy} ${diary}` : diary ?? privacy ?? sqlFragment``;
     if (opts?.sourceIds && opts.sourceIds.length > 0)

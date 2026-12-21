@@ -14,7 +14,7 @@ import { opTransport } from './op-fix.ts';
 import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
-import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
@@ -151,6 +151,7 @@ const get_timeline: Operation = {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const entries = await ctx.engine.getTimeline(targetSlug, {
       ...scope,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),

@@ -28,14 +28,16 @@ import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../sear
 // event page lives under life/diary/, or its `source` provenance
 // references a life/diary page.
 const DIARY_PREFIX = 'life/diary/';
+const isDiarySlug = (slug: string | null | undefined): boolean => (slug ?? '').toLowerCase().startsWith(DIARY_PREFIX);
+const hasDiaryRef = (value: string | null | undefined): boolean => (value ?? '').toLowerCase().includes(DIARY_PREFIX);
 function redactDiaryTimeline<
   T extends { page_slug?: string | null; event_slug?: string | null; source?: string | null },
 >(ctx: OperationContext, rows: T[]): T[] {
   if (!appliesRemoteReadPolicy(ctx.remote)) return rows;
   return rows.filter((r) =>
-    !(r.page_slug ?? '').startsWith(DIARY_PREFIX) &&
-    !(r.event_slug ?? '').startsWith(DIARY_PREFIX) &&
-    !(r.source ?? '').includes(DIARY_PREFIX));
+    !isDiarySlug(r.page_slug) &&
+    !isDiarySlug(r.event_slug) &&
+    !hasDiaryRef(r.source));
 }
 /**
  * The rows a remote reader gets: diary rows redacted, then each entry below the owner's tier quoted as its own page's (GST-687),
@@ -174,7 +176,7 @@ const chronicle_last_seen: Operation = {
     const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
     const entitySlug = String(p.entity);
     const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
-    if (remotePolicy && entitySlug.startsWith(DIARY_PREFIX)) {
+    if (remotePolicy && isDiarySlug(entitySlug)) {
       return { entity_slug: entitySlug, last_date: null, last_event_slug: null, days_ago: null };
     }
     const res = await ctx.engine.getLastSeen(entitySlug, {
@@ -182,7 +184,7 @@ const chronicle_last_seen: Operation = {
       ...(remotePolicy ? { excludeDiary: true } : {}),
       ...scope,
     });
-    if (remotePolicy && (res.last_event_slug ?? '').startsWith(DIARY_PREFIX)) {
+    if (remotePolicy && isDiarySlug(res.last_event_slug)) {
       return { ...res, last_date: null, last_event_slug: null, days_ago: null };
     }
     return res;

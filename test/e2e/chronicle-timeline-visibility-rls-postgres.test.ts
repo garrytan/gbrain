@@ -195,7 +195,7 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
       }, { sourceId: src });
     }
 
-    // Seed an operator_curated chat page + event projection in src-a via real write-trust context to verify post-query quoting runs under RLS.
+    // Seed operator_curated chat + non-quoted person pages in src-a via real write-trust context to verify post-query quoting under RLS.
     await engine.transaction((tx) => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'sync' } }, async () => {
       await seedPage(tx, { slug: 'chats/rls-quoted', title: 'RLS Quoted Chat', type: 'chat', sourceId: 'src-a' });
       await seedPage(tx, {
@@ -213,7 +213,41 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
         summary: 'chat-operator-curated-row',
         sourceId: 'src-a',
       });
+      await seedPage(tx, { slug: 'people/rls-unquoted', title: 'RLS Unquoted Person', type: 'person', sourceId: 'src-a' });
+      await tx.addTimelineEntry('people/rls-unquoted', {
+        date: '2026-04-12',
+        source: 'notes/owner-log',
+        summary: 'person-operator-curated-row',
+        detail: '',
+      }, { sourceId: 'src-a' });
     }));
+
+    // Seed B2 mixed-case diary + federated same-slug corpus across src-a and src-b.
+    await seedPage(engine, { slug: 'Life/Diary/2026-07-01', title: 'Mixed Diary Page', type: 'diary', sourceId: 'src-a' });
+    await seedPage(engine, {
+      slug: 'LIFE/DIARY/2026-07-01-event',
+      title: 'Mixed Diary Event',
+      type: 'event',
+      sourceId: 'src-a',
+      effectiveDate: '2026-07-05T12:00:00Z',
+      frontmatter: { event: { kind: 'note', who: ['people/shared-b2'] } },
+    });
+    await seedPage(engine, { slug: 'people/shared-b2', title: 'Shared B2 A', type: 'person', sourceId: 'src-a' });
+    await seedPage(engine, { slug: 'people/shared-b2', title: 'Shared B2 B', type: 'person', sourceId: 'src-b' });
+    await engine.addTimelineEntry('Life/Diary/2026-07-01', { date: '2026-07-06', source: 'plain-note', summary: 'mixed-diary-page-row', detail: '' }, { sourceId: 'src-a' });
+    await engine.addTimelineEntry('people/shared-b2', { date: '2026-07-06', source: 'LIFE/DIARY/2026-07-06', summary: 'mixed-diary-source-row', detail: '' }, { sourceId: 'src-a' });
+    await engine.upsertEventProjection({ depthSlug: 'people/shared-b2', eventSlug: 'LIFE/DIARY/2026-07-01-event', date: '2026-07-05', summary: 'mixed-diary-event-row', sourceId: 'src-a' });
+    await engine.addTimelineEntry('people/shared-b2', { date: '2026-07-02', source: 'meetings/src-a-sync', summary: 'shared-visible-a', detail: '' }, { sourceId: 'src-a' });
+    await engine.addTimelineEntry('people/shared-b2', { date: '2026-07-01', source: 'meetings/src-b-sync', summary: 'shared-visible-b', detail: '' }, { sourceId: 'src-b' });
+
+    // Cross-source RLS-hidden diary event_page_id: src-a depth row pointing to src-b diary event with non-diary source.
+    await seedPage(engine, { slug: 'life/diary/2026-04-01-b', title: 'Cross-Source Diary Event', type: 'event', sourceId: 'src-b' });
+    const [depB] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = 'src-b' AND slug = 'life/diary/2026-04-01-b'`);
+    const [depthA] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = 'src-a' AND slug = 'people/shared-b2'`);
+    await engine.executeRaw(
+      `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) VALUES ($1, '2026-04-01'::date, 'plain-cross-source', 'cross-source-diary-event-row', '', $2)`,
+      [depthA!.id, depB!.id],
+    );
 
     const [state] = await engine.executeRaw<{ rowsecurity: boolean }>(
       `SELECT rowsecurity FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'pages'`);
@@ -222,6 +256,7 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     roleCreated = true;
     await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
     await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
+    await engine.executeRaw(`GRANT INSERT, UPDATE ON page_retrievals TO ${role}`);
     await engine.executeRaw(
       `CREATE POLICY ${POLICY} ON pages FOR SELECT TO ${role}
          USING (current_setting('app.scopes', true) = '*'
@@ -286,7 +321,7 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     const checkAllFive = async (tx: BrainEngine, sourceId: 'src-a' | 'src-b') => {
       const tl = await tx.getTimeline('people/rls-subject', { sourceId });
       const day = await tx.getTimelineForDate('2026-05-10', { sourceId });
-      const since = await tx.getSince('2026-05-09', { sourceId });
+      const since = await tx.getSince('2026-05-09', { sourceId, limit: 1 });
       const otd = await tx.getOnThisDay({ date: '2026-05-10', sourceId });
       const lastSeen = await tx.getLastSeen('people/rls-subject', { asof: '2026-05-11', sourceId });
       return {
@@ -314,20 +349,60 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
       lastSeen: '2026-05-10',
     });
 
-    // Remote post-query quoting & trust stamping must also run under RLS so operator_curated chat rows stay fenced.
+    // Remote post-query quoting & trust stamping must run under RLS: operator_curated chat stays fenced, operator_curated person stays unquoted.
     const quotedUnderRls = await asRole(engine, async (tx) => {
       const ctx = makeCtx(tx, { remote: true, sourceId: 'src-a' });
-      const day = await operationsByName.chronicle_day.handler(ctx, { date: '2026-04-12', limit: 5 }) as Array<{ summary: string; kind?: string | null; quoted?: string }>;
+      const day = await operationsByName.chronicle_day.handler(ctx, { date: '2026-04-12', limit: 5 }) as Array<{ page_slug: string; summary: string; kind?: string | null; quoted?: string }>;
       const tl = await operationsByName.get_timeline.handler(ctx, { slug: 'chats/rls-quoted', source_id: 'src-a' }) as Array<{ summary: string; quoted?: string }>;
-      return { day, tl };
+      const personTl = await operationsByName.get_timeline.handler(ctx, { slug: 'people/rls-unquoted', source_id: 'src-a' }) as Array<{ summary: string; quoted?: string }>;
+      const crossSourceDiary = await operationsByName.chronicle_day.handler(ctx, { date: '2026-04-01', limit: 5 }) as Array<{ summary: string }>;
+      return { day, tl, personTl, crossSourceDiary };
     });
-    expect(quotedUnderRls.day).toHaveLength(1);
-    expect(quotedUnderRls.day[0]!.quoted).toBe('transcript');
-    expect(quotedUnderRls.day[0]!.summary).toContain('quoted');
-    expect(quotedUnderRls.day[0]!.kind ?? '').toContain('quoted');
+    const chatDayRow = quotedUnderRls.day.find((r) => r.page_slug === 'chats/rls-quoted');
+    const personDayRow = quotedUnderRls.day.find((r) => r.page_slug === 'people/rls-unquoted');
+    expect(chatDayRow?.quoted).toBe('transcript');
+    expect(chatDayRow?.summary).toContain('quoted');
+    expect(chatDayRow?.kind ?? '').toContain('quoted');
+    expect(personDayRow?.quoted).toBeUndefined();
+    expect(personDayRow?.summary).toBe('person-operator-curated-row');
     expect(quotedUnderRls.tl).toHaveLength(1);
     expect(quotedUnderRls.tl[0]!.quoted).toBe('transcript');
     expect(quotedUnderRls.tl[0]!.summary).toContain('quoted');
+    expect(quotedUnderRls.personTl).toHaveLength(1);
+    expect(quotedUnderRls.personTl[0]!.quoted).toBeUndefined();
+    expect(quotedUnderRls.personTl[0]!.summary).toBe('person-operator-curated-row');
+    expect(quotedUnderRls.crossSourceDiary).toEqual([]);
+
+    // B2 parity on live PG16 under NOBYPASSRLS: direct get_timeline & get_page(include_timeline_entries:true) across mixed-case refs and federated sources.
+    const b2Rls = await asRole(engine, async (tx) => {
+      const restrictedA = makeCtx(tx, { remote: true, sourceId: 'src-a' });
+      const fedCtx: OperationContext = {
+        ...makeCtx(tx, { remote: true, sourceId: 'src-a' }),
+        auth: { allowedSources: ['src-a', 'src-b'] } as unknown as OperationContext['auth'],
+      };
+      const diaryTl = await operationsByName.get_timeline.handler(restrictedA, { slug: 'Life/Diary/2026-07-01', limit: 5 }) as Array<{ summary: string }>;
+      const tlA = await operationsByName.get_timeline.handler(restrictedA, { slug: 'people/shared-b2', limit: 1 }) as Array<{ summary: string }>;
+      const tlFed = await operationsByName.get_timeline.handler(fedCtx, { slug: 'people/shared-b2', limit: 2 }) as Array<{ summary: string }>;
+      const pageA = await operationsByName.get_page.handler(restrictedA, { slug: 'people/shared-b2', include_timeline_entries: true }) as { timeline_entries?: Array<{ summary: string }> };
+      return { diaryTl, tlA, tlFed, pageEntries: pageA.timeline_entries ?? [] };
+    });
+    expect(b2Rls.diaryTl).toEqual([]);
+    expect(b2Rls.tlA).toHaveLength(1);
+    expect(b2Rls.tlA[0]!.summary).toContain('shared-visible-a');
+    expect(b2Rls.tlFed).toHaveLength(2);
+    expect(b2Rls.tlFed[0]!.summary).toContain('shared-visible-a');
+    expect(b2Rls.tlFed[1]!.summary).toContain('shared-visible-b');
+    expect(b2Rls.pageEntries).toHaveLength(1);
+    expect(b2Rls.pageEntries[0]!.summary).toContain('shared-visible-a');
+
+    // Authorized local control retains diary rows on get_timeline and get_page(include_timeline_entries:true).
+    const localA = makeCtx(engine, { remote: false, sourceId: 'src-a' });
+    const localDiary = await operationsByName.get_timeline.handler(localA, { slug: 'Life/Diary/2026-07-01', limit: 5 }) as Array<{ summary: string }>;
+    expect(localDiary.map((r) => r.summary)).toEqual(['mixed-diary-page-row']);
+    const localShared = await operationsByName.get_timeline.handler(localA, { slug: 'people/shared-b2', limit: 5 }) as Array<{ summary: string }>;
+    expect(localShared.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a', 'cross-source-diary-event-row']);
+    const localPage = await operationsByName.get_page.handler(localA, { slug: 'people/shared-b2', include_timeline_entries: true }) as { timeline_entries?: Array<{ summary: string }> };
+    expect(localPage.timeline_entries?.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a', 'cross-source-diary-event-row']);
 
     // Control: with GBRAIN_RLS_SCOPE_BINDING=0 and empty app.scopes, RLS admits zero rows on all five reads.
     process.env.GBRAIN_RLS_SCOPE_BINDING = '0';

@@ -232,7 +232,7 @@ const get_page: Operation = {
     let timelineEntries;
     if (includeTimelineEntries && !quarantined?.body_omitted) {
       const tlScope = await readPolicyOpts(ctx, { sourceId: page.source_id });
-      const entries = await ctx.engine.getTimeline(page.slug, { ...tlScope, eligibility: readable.eligibility });
+      const entries = await ctx.engine.getTimeline(page.slug, { ...tlScope, ...(isUntrustedReader ? { excludeDiary: true } : {}), eligibility: readable.eligibility });
       const rows = await quoteTimelineRows(ctx, page.slug, await withScopedEngineRead(ctx.engine, tlScope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => e.id)), tlScope);
       timelineEntries = redactRetrievalOutput(rows, {}, { uncapped: true }).results;
     }
