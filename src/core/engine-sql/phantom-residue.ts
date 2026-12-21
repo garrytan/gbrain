@@ -155,7 +155,6 @@ WHERE p.deleted_at IS NOT NULL
   AND (
     (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
     OR (jsonb_typeof(p.frontmatter->'tags') = 'string' AND btrim(p.frontmatter->>'tags') <> '')
-    OR btrim(COALESCE(p.timeline, '')) <> ''
     OR (jsonb_typeof(p.frontmatter) = 'object' AND EXISTS (SELECT 1 FROM jsonb_object_keys(p.frontmatter) AS k WHERE k NOT IN ('title', 'type', 'tags')))
     OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
     OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
@@ -216,7 +215,6 @@ WHERE p.id = $1::int
   AND (
     (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
     OR (jsonb_typeof(p.frontmatter->'tags') = 'string' AND btrim(p.frontmatter->>'tags') <> '')
-    OR btrim(COALESCE(p.timeline, '')) <> ''
     OR (jsonb_typeof(p.frontmatter) = 'object' AND EXISTS (SELECT 1 FROM jsonb_object_keys(p.frontmatter) AS k WHERE k NOT IN ('title', 'type', 'tags')))
     OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
     OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
