@@ -827,9 +827,9 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         }
       }
       const preNoiseCount = keys.filter(k => k === 'facts.agent_noise_scrubber' || k === 'facts.extract_cron_jobs').length;
-      fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
+      fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys)); const planeSwept = await (await import('./config/pattern-file-plane.ts')).sweepFilePlanePattern(prefix, { hostBrainSelected, embeddingDisabledKey: EMBEDDING_DISABLED_KEY, fileKeys: FILE_PLANE_DOTTED_KEYS, selfUpgradePrefix: SELF_UPGRADE_KEY_PREFIX, unsetFilePlaneKey }); fileSwept.push(...planeSwept);
       if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
-      const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
+      const deleted = preNoiseCount + planeSwept.filter(k => !keys.includes(k)).length + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
       if (dualPlaneMatches.includes(BRAIN_AUDIENCE_KEY)) await engine.unsetConfig((await import('../core/facts/writeback-audience.ts')).BRAIN_AUDIENCE_ORIGIN_KEY);
       if (deleted > 0) { const cap = await import('../cli/capacity-shared-cache.ts'); if (keys.some(k => cap.isCapacityConfigKey(k))) cap.invalidateSharedCapacityCache(engine); } console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
       for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
