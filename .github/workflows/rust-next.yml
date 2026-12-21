@@ -74,8 +74,14 @@ jobs:
         run: |
           set -euo pipefail
           grep -q 'unsafe_code = "forbid"' Cargo.toml
-          if grep -rn 'unsafe {' crates/ >/dev/null 2>&1; then
-            echo "::error::Found unsafe block inside rust-next/stage1-integrated/crates/"
+          for m in crates/*/Cargo.toml; do
+            grep -q '^\[lints\]' "$m"
+            grep -q 'workspace = true' "$m"
+          done
+          rc=0
+          grep -rnE '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)' crates/ || rc=$?
+          if [ "$rc" -ne 1 ]; then
+            echo "::error::Pure-safe workspace check failed (grep rc=$rc)"
             exit 1
           fi
           echo "Pure-safe workspace check PASS"
@@ -132,7 +138,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Prove APFS F_FULLFSYNC file and directory durability at runtime
         working-directory: rust-next/stage1-integrated
-        run: cargo test --release --locked -p gbrain-wal macos_fullfsync_file_and_dir_durability -- --nocapture
+        run: |
+          set -euo pipefail
+          out="$(cargo test --release --locked -p gbrain-wal --lib fs::macos_fullfsync_tests::macos_fullfsync_file_and_dir_durability -- --exact --nocapture)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'
       - name: Run full release test suite on macos-26
         working-directory: rust-next/stage1-integrated
         run: cargo test --workspace --release --locked

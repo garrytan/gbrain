@@ -1,17 +1,17 @@
 #![forbid(unsafe_code)]
 
 use gbrain_contract::{CrashFailpoint, DurableFs};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-use std::time::Duration;
+static FAILPOINT_TARGET: OnceLock<Option<String>> = OnceLock::new();
 
 /// Deterministic failpoint hook driven by `GBRAIN_CRASH_FAILPOINT=<name>`.
 /// Prints `FAILPOINT_READY:<name>` to stdout, flushes, and pauses so a parent
@@ -19,16 +19,16 @@ use std::time::Duration;
 pub struct CrashFailpointHook;
 
 pub fn trigger_failpoint(fp: CrashFailpoint) {
-    if let Ok(target) = std::env::var("GBRAIN_CRASH_FAILPOINT")
-        && target == fp.as_str() {
-            let mut out = io::stdout().lock();
-            let _ = writeln!(out, "FAILPOINT_READY:{}", fp.as_str());
-            let _ = out.flush();
-            // Sleep until SIGKILL terminates this process
-            loop {
-                std::thread::sleep(Duration::from_secs(60));
-            }
+    let target = FAILPOINT_TARGET.get_or_init(|| std::env::var("GBRAIN_CRASH_FAILPOINT").ok());
+    if target.as_deref() == Some(fp.as_str()) {
+        let mut out = io::stdout().lock();
+        let _ = writeln!(out, "FAILPOINT_READY:{}", fp.as_str());
+        let _ = out.flush();
+        // Sleep until SIGKILL terminates this process
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
         }
+    }
 }
 
 /// Production pure-safe `DurableFs` backed by `FileExt::{read_at, write_all_at}`,
@@ -42,7 +42,11 @@ pub struct OsDurableFs {
 impl OsDurableFs {
     pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref().to_path_buf();
-        std::fs::create_dir_all(&root)?;
+        let existed = root.exists();
+        if !existed {
+            DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+        }
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         Ok(Self {
             root,
             fd_cache: RwLock::new(HashMap::new()),
@@ -53,10 +57,23 @@ impl OsDurableFs {
         if let Some(f) = self.fd_cache.read().unwrap().get(path) {
             return Ok(Arc::clone(f));
         }
-        let f = Arc::new(self.open_rw(path)?);
+        // Hold fd_cache write lock across open_rw so concurrent atomic_rename/remove_file
+        // cannot unlink the inode between open and cache insertion.
         let mut w = self.fd_cache.write().unwrap();
-        if w.len() > 64 {
-            w.clear();
+        if let Some(f) = w.get(path) {
+            return Ok(Arc::clone(f));
+        }
+        let f = Arc::new(self.open_rw(path)?);
+        if w.len() >= 64 {
+            // Evict one non-WAL entry (or an arbitrary older key) instead of clearing active WAL fds.
+            let victim = w
+                .keys()
+                .find(|k| !k.to_string_lossy().contains("/wal/wal-"))
+                .or_else(|| w.keys().next())
+                .cloned();
+            if let Some(v) = victim {
+                w.remove(&v);
+            }
         }
         w.insert(path.to_path_buf(), Arc::clone(&f));
         Ok(f)
@@ -98,8 +115,13 @@ impl OsDurableFs {
             }
         }
         let existing_parent = cur;
-        std::fs::create_dir_all(dir_abs)?;
         for d in missing.iter().rev() {
+            match DirBuilder::new().mode(0o700).create(d) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
             sync_dir_strict(d)?;
         }
         if existing_parent.exists() && existing_parent.starts_with(&self.root) {
@@ -112,12 +134,15 @@ impl OsDurableFs {
         if let Some(parent) = path.parent() {
             self.ensure_dir_durable(parent)?;
         }
-        OpenOptions::new()
+        let f = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)
+            .mode(0o600)
+            .open(path)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(f)
     }
 
     /// Writes a `0600` marker file atomically (used for `poison.marker`).
@@ -140,7 +165,7 @@ impl OsDurableFs {
                 .create_new(true)
                 .mode(0o600)
                 .open(&tmp_path)?;
-            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             f.write_all(data)?;
             sync_file_strict(&f)?;
             Ok(())
@@ -232,11 +257,12 @@ impl DurableFs for OsDurableFs {
         let file = File::open(&path)?;
         let mut done = 0;
         while done < buf.len() {
-            let n = file.read_at(&mut buf[done..], offset + done as u64)?;
-            if n == 0 {
-                break;
+            match file.read_at(&mut buf[done..], offset + done as u64) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             }
-            done += n;
         }
         Ok(done)
     }
@@ -259,7 +285,20 @@ impl DurableFs for OsDurableFs {
 
     fn full_sync_file(&self, rel_path: &Path) -> io::Result<()> {
         let path = self.resolve(rel_path)?;
-        let file = self.get_or_open_rw(&path)?;
+        if let Some(file) = self.fd_cache.read().unwrap().get(&path).cloned() {
+            return sync_file_strict(&file);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .or_else(|e| {
+                if e.kind() == io::ErrorKind::PermissionDenied {
+                    File::open(&path)
+                } else {
+                    Err(e)
+                }
+            })?;
         sync_file_strict(&file)
     }
 
@@ -294,11 +333,13 @@ impl DurableFs for OsDurableFs {
 
     fn list_dir(&self, rel_dir: &Path) -> io::Result<Vec<String>> {
         let path = self.resolve(rel_dir)?;
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
+        let rd = match std::fs::read_dir(&path) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
         let mut names = Vec::new();
-        for entry in std::fs::read_dir(path)? {
+        for entry in rd {
             let entry = entry?;
             if let Some(s) = entry.file_name().to_str() {
                 names.push(s.to_string());
@@ -309,7 +350,15 @@ impl DurableFs for OsDurableFs {
     }
 
     fn exists(&self, rel_path: &Path) -> bool {
-        self.resolve(rel_path).map(|p| p.exists()).unwrap_or(false)
+        match self.resolve(rel_path) {
+            Ok(p) => match std::fs::symlink_metadata(&p) {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                // Fail-closed on EACCES / EIO / ELOOP so callers read and surface the error.
+                Err(_) => true,
+            },
+            Err(_) => false,
+        }
     }
 
     fn write_atomic_0600(&self, rel_path: &Path, data: &[u8]) -> io::Result<()> {
@@ -320,7 +369,11 @@ impl DurableFs for OsDurableFs {
 /// Co-clocked in-memory power-loss simulator (`SimDiskFs`) implementing `DurableFs`.
 #[derive(Debug, Default)]
 struct SimDiskInner {
+    /// Durably linked AND data-synced files that survive sudden power loss.
     durable: BTreeMap<String, Vec<u8>>,
+    /// Files whose data bytes were flushed via `full_sync_file` (even before parent `sync_dir`).
+    synced: BTreeMap<String, Vec<u8>>,
+    /// Live page-cache view of all files visible to the running process.
     pending: BTreeMap<String, Vec<u8>>,
     durable_dirs: BTreeSet<String>,
     pending_dirs: BTreeSet<String>,
@@ -433,6 +486,7 @@ impl SimDiskFs {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         g.durable = surviving.clone();
+        g.synced = surviving.clone();
         g.pending = surviving;
         g.pending_dirs = durable_dirs;
         g.last_write = None;
@@ -454,7 +508,8 @@ impl SimDiskFs {
                 entry[off..off + tear].copy_from_slice(&data[..tear]);
                 entry.clone()
             };
-            g.durable.insert(k, updated);
+            g.durable.insert(k.clone(), updated.clone());
+            g.synced.insert(k, updated);
         }
         g.last_write = None;
     }
@@ -470,7 +525,8 @@ impl SimDiskFs {
             state ^= state << 17;
             if (state & 1) == 0
                 && let Some(v) = g.pending.get(&k).cloned() {
-                    g.durable.insert(k, v);
+                    g.durable.insert(k.clone(), v.clone());
+                    g.synced.insert(k, v);
                 }
         }
         g.pending = g.durable.clone();
@@ -481,11 +537,18 @@ impl SimDiskFs {
 impl DurableFs for SimDiskFs {
     fn preallocate_file(&self, rel_path: &Path, size_bytes: u64) -> io::Result<()> {
         let mut g = self.inner.lock().unwrap();
+        if g.inject_eio {
+            return Err(io::Error::from_raw_os_error(5));
+        }
+        if g.inject_enotsup {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "ENOTSUP"));
+        }
         let k = Self::key(rel_path);
         g.record_parent_dirs(&k);
         let buf = vec![0_u8; size_bytes as usize];
         g.pending.insert(k.clone(), buf.clone());
         if !g.skip_fsync_bug {
+            g.synced.insert(k.clone(), buf.clone());
             g.durable.insert(k, buf);
         }
         Ok(())
@@ -561,7 +624,11 @@ impl DurableFs for SimDiskFs {
         }
         let k = Self::key(rel_path);
         if let Some(v) = g.pending.get(&k).cloned() {
-            g.durable.insert(k, v);
+            g.synced.insert(k.clone(), v.clone());
+            // Update durable bytes only when the directory entry is already durable (or synced via sync_dir).
+            if g.durable.contains_key(&k) {
+                g.durable.insert(k, v);
+            }
         }
         Ok(())
     }
@@ -570,6 +637,9 @@ impl DurableFs for SimDiskFs {
         let mut g = self.inner.lock().unwrap();
         if g.inject_eio {
             return Err(io::Error::from_raw_os_error(5));
+        }
+        if g.inject_enotsup {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "ENOTSUP"));
         }
         if g.skip_fsync_bug {
             return Ok(());
@@ -598,7 +668,8 @@ impl DurableFs for SimDiskFs {
         for cd in child_dirs {
             g.durable_dirs.insert(cd);
         }
-        // Commit direct file creations/renames/removals inside rel_dir
+        // Commit ONLY directory entries (creations/renames/removals) inside rel_dir using
+        // previously data-synced bytes — NEVER flushing unsynced dirty page-cache data!
         let is_direct_entry = |k: &str| -> bool {
             if prefix.is_empty() {
                 !k.contains('/')
@@ -613,14 +684,15 @@ impl DurableFs for SimDiskFs {
                 g.durable.remove(&dk);
             }
         }
-        let pending_entries: Vec<(String, Vec<u8>)> = g
+        let direct_pending_keys: Vec<String> = g
             .pending
-            .iter()
-            .filter(|(k, _)| is_direct_entry(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .keys()
+            .filter(|k| is_direct_entry(k))
+            .cloned()
             .collect();
-        for (k, v) in pending_entries {
-            g.durable.insert(k, v);
+        for k in direct_pending_keys {
+            let synced_bytes = g.synced.get(&k).cloned().unwrap_or_default();
+            g.durable.insert(k, synced_bytes);
         }
         Ok(())
     }
@@ -633,8 +705,13 @@ impl DurableFs for SimDiskFs {
         let data = g
             .pending
             .remove(&from_k)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, from_k))?;
-        g.pending.insert(to_k, data);
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, from_k.clone()))?;
+        g.pending.insert(to_k.clone(), data);
+        if let Some(sdata) = g.synced.remove(&from_k) {
+            g.synced.insert(to_k, sdata);
+        } else {
+            g.synced.remove(&to_k);
+        }
         Ok(())
     }
 
@@ -642,6 +719,7 @@ impl DurableFs for SimDiskFs {
         let mut g = self.inner.lock().unwrap();
         let k = Self::key(rel_path);
         g.pending.remove(&k);
+        g.synced.remove(&k);
         Ok(())
     }
 

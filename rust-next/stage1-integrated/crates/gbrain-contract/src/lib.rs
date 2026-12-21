@@ -976,6 +976,12 @@ pub enum WalOp {
         subject: Option<String>,
         /// SHA-256 v2 normalized fingerprint.
         fingerprint_v2: [u8; 32],
+        /// Optional SHA-256 v1 normalized fingerprint for legacy records.
+        #[cfg_attr(feature = "serde", serde(default))]
+        fingerprint_v1: Option<[u8; 32]>,
+        /// Optional legacy 16-hex truncated struck prefix.
+        #[cfg_attr(feature = "serde", serde(default))]
+        legacy_prefix_16hex: Option<String>,
         /// UTC purge timestamp.
         purged_at_us: i64,
         /// Optional idempotency key.
@@ -1022,6 +1028,19 @@ pub struct WalPolicyOverride {
     pub lsn: Lsn,
 }
 
+/// Uncommitted ACL-rule policy override held in `WalTailMask` for `acl_ref` updates
+/// that affect already-checkpointed pages even when `affected_slots` is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WalAclPolicyOverride {
+    /// Updated canonical ACL rule JSON.
+    pub policy_json: String,
+    /// Updated static public-world flag.
+    pub is_public_world: bool,
+    /// LSN at which the policy change committed in WAL.
+    pub lsn: Lsn,
+}
+
 /// Uncommitted fact withdrawal or purge held in `WalTailMask`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -1032,8 +1051,12 @@ pub struct WalWithdrawalEntry {
     pub subject: Option<String>,
     /// SHA-256 v2 fingerprint.
     pub fingerprint_v2: [u8; 32],
-    /// SHA-256 v1 fingerprint.
-    pub fingerprint_v1: [u8; 32],
+    /// Optional SHA-256 v1 fingerprint (present for legacy v1 records; never zero-filled).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fingerprint_v1: Option<[u8; 32]>,
+    /// Optional legacy 16-hex truncated struck prefix.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub legacy_prefix_16hex: Option<String>,
     /// True for irreversible `PurgeFact`, false for `WithdrawFact`.
     pub is_purge: bool,
     /// LSN at which this withdrawal/purge committed in WAL.
@@ -1054,11 +1077,17 @@ pub struct WalTailMask {
     pub shadowed_slots: BTreeMap<u32, Lsn>,
     /// Slots whose ACL policy changed in `wal_tail`.
     pub policy_overrides: BTreeMap<u32, WalPolicyOverride>,
-    /// Principals whose grants were revoked in `wal_tail` mapped to `caller_grant_epoch`.
+    /// ACL-ref-level policy updates in `wal_tail` (masks already-checkpointed pages bound to `acl_ref`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub acl_policy_overrides: BTreeMap<u32, WalAclPolicyOverride>,
+    /// Principals whose grants were blanket-revoked in `wal_tail` mapped to `caller_grant_epoch`.
     pub revoked_principals: BTreeMap<String, u64>,
     /// Per-rule grants revoked in `wal_tail` mapped to `caller_grant_epoch`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub revoked_rule_grants: BTreeMap<(String, u32), u64>,
+    /// Per-rule grants explicitly re-granted in `wal_tail` after a revocation, mapped to `caller_grant_epoch`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub regranted_rule_grants: BTreeMap<(String, u32), u64>,
     /// Facts withdrawn or purged in `wal_tail`.
     pub fact_tombstones: Vec<WalWithdrawalEntry>,
     /// Packed edge deltas committed in `wal_tail`.
@@ -1066,6 +1095,14 @@ pub struct WalTailMask {
 }
 
 impl WalTailMask {
+    fn principal_alias(principal_id: &str) -> String {
+        if let Some(bare) = principal_id.strip_prefix("member:") {
+            bare.to_string()
+        } else {
+            format!("member:{principal_id}")
+        }
+    }
+
     /// Returns `true` iff `dense_slot` is deleted, purged, or superseded by a newer WAL op.
     #[inline]
     pub fn is_older_view_slot_masked(&self, dense_slot: u32) -> bool {
@@ -1079,12 +1116,95 @@ impl WalTailMask {
         self.deleted_or_purged_slots.contains(&dense_slot)
     }
 
-    /// Returns `true` iff `principal_id` has a revocation at or after `cached_grant_epoch`.
-    #[inline]
+    /// Returns `true` iff `principal_id` (or its `member:` alias) has ANY blanket or per-rule
+    /// revocation at or after `cached_grant_epoch`.
     pub fn is_principal_revoked_since(&self, principal_id: &str, cached_grant_epoch: u64) -> bool {
-        self.revoked_principals
+        let alias = Self::principal_alias(principal_id);
+        let blanket = self
+            .revoked_principals
             .get(principal_id)
-            .is_some_and(|&rev_epoch| rev_epoch > cached_grant_epoch)
+            .is_some_and(|&rev_epoch| rev_epoch >= cached_grant_epoch)
+            || self
+                .revoked_principals
+                .get(&alias)
+                .is_some_and(|&rev_epoch| rev_epoch >= cached_grant_epoch);
+        if blanket {
+            return true;
+        }
+        self.revoked_rule_grants.iter().any(|((p, _), &rev_epoch)| {
+            rev_epoch >= cached_grant_epoch && (p == principal_id || p == &alias)
+        })
+    }
+
+    /// Returns `true` iff `(principal_id, acl_ref)` is revoked at or after `cached_grant_epoch`
+    /// and has not been explicitly re-granted at a strictly higher epoch.
+    pub fn is_rule_grant_revoked_since(
+        &self,
+        principal_id: &str,
+        acl_ref: u32,
+        cached_grant_epoch: u64,
+    ) -> bool {
+        let alias = Self::principal_alias(principal_id);
+        let max_regrant = self
+            .regranted_rule_grants
+            .get(&(principal_id.to_string(), acl_ref))
+            .copied()
+            .into_iter()
+            .chain(self.regranted_rule_grants.get(&(alias.clone(), acl_ref)).copied())
+            .max();
+        let max_blanket_revoke = self
+            .revoked_principals
+            .get(principal_id)
+            .copied()
+            .into_iter()
+            .chain(self.revoked_principals.get(&alias).copied())
+            .max();
+        let max_rule_revoke = self
+            .revoked_rule_grants
+            .get(&(principal_id.to_string(), acl_ref))
+            .copied()
+            .into_iter()
+            .chain(self.revoked_rule_grants.get(&(alias, acl_ref)).copied())
+            .max();
+        let max_revoke = max_blanket_revoke.into_iter().chain(max_rule_revoke).max();
+        match max_revoke {
+            Some(rev_epoch) if rev_epoch >= cached_grant_epoch => {
+                !max_regrant.is_some_and(|rg| rg > rev_epoch)
+            }
+            _ => false,
+        }
+    }
+
+    /// Resolves the effective `(acl_ref, is_public_world, optional_policy_json)` override for a
+    /// page slot whose checkpointed ACL ref is `checkpoint_acl_ref`.
+    pub fn resolve_policy_override(
+        &self,
+        dense_slot: u32,
+        checkpoint_acl_ref: u32,
+    ) -> Option<(u32, bool, Option<&str>)> {
+        let slot_ov = self.policy_overrides.get(&dense_slot);
+        let effective_acl_ref = slot_ov.map_or(checkpoint_acl_ref, |ov| ov.acl_ref);
+        let acl_ov = if effective_acl_ref != 0 {
+            self.acl_policy_overrides.get(&effective_acl_ref)
+        } else {
+            None
+        };
+        match (slot_ov, acl_ov) {
+            (Some(s), Some(a)) => {
+                if a.lsn >= s.lsn {
+                    Some((effective_acl_ref, a.is_public_world, Some(a.policy_json.as_str())))
+                } else {
+                    Some((effective_acl_ref, s.is_public_world, Some(a.policy_json.as_str())))
+                }
+            }
+            (Some(s), None) => Some((s.acl_ref, s.is_public_world, None)),
+            (None, Some(a)) => Some((
+                effective_acl_ref,
+                a.is_public_world,
+                Some(a.policy_json.as_str()),
+            )),
+            (None, None) => None,
+        }
     }
 }
 
@@ -1216,9 +1336,11 @@ pub fn enforce_wal_retention_cap(
     let mut sorted_segs: Vec<WalSegmentInfo> = segments.to_vec();
     sorted_segs.sort_by_key(|s| s.segment_id);
 
+    let mut max_reclaimed_last_lsn: Option<Lsn> = None;
+
     for seg in &sorted_segs {
         if !seg.sealed || seg.last_lsn > checkpoint_lsn {
-            continue;
+            break;
         }
         // Check whether any active non-checkpoint consumer still pins this segment.
         let pinned_by_active = consumers.iter().any(|c| {
@@ -1228,6 +1350,9 @@ pub fn enforce_wal_retention_cap(
 
         if !pinned_by_active {
             reclaimable_segments.push(seg.segment_id);
+            max_reclaimed_last_lsn = Some(
+                max_reclaimed_last_lsn.map_or(seg.last_lsn, |cur| cur.max(seg.last_lsn)),
+            );
             total_bytes = total_bytes.saturating_sub(seg.bytes_on_disk);
         } else if total_bytes > max_wal_retain_bytes {
             // Over retention cap: evict every active non-checkpoint consumer pinning this segment
@@ -1246,7 +1371,28 @@ pub fn enforce_wal_retention_cap(
                 }
             }
             reclaimable_segments.push(seg.segment_id);
+            max_reclaimed_last_lsn = Some(
+                max_reclaimed_last_lsn.map_or(seg.last_lsn, |cur| cur.max(seg.last_lsn)),
+            );
             total_bytes = total_bytes.saturating_sub(seg.bytes_on_disk);
+        } else {
+            // Segment is pinned and total WAL size is within cap; stop so reclamation stays a strict prefix.
+            break;
+        }
+    }
+
+    // Advance new_wal_floor_lsn on all evicted consumers to the exact post-reclamation WAL floor
+    // so no consumer attempts to resume inside an already-reclaimed segment range.
+    if let Some(last_reclaimed) = max_reclaimed_last_lsn {
+        let final_floor = last_reclaimed.checked_add(1).unwrap_or(last_reclaimed);
+        for c in consumers.iter_mut() {
+            if let WalConsumerState::EvictedRequiresSnapshotResync {
+                new_wal_floor_lsn, ..
+            } = &mut c.state
+                && *new_wal_floor_lsn < final_floor
+            {
+                *new_wal_floor_lsn = final_floor;
+            }
         }
     }
 
@@ -1581,7 +1727,7 @@ mod tests {
             consumers[1].state,
             WalConsumerState::EvictedRequiresSnapshotResync {
                 evicted_at_lsn: Lsn(10),
-                new_wal_floor_lsn: Lsn(101),
+                new_wal_floor_lsn: Lsn(201),
                 ..
             }
         ));
@@ -1600,5 +1746,39 @@ mod tests {
             batches_expected: 3,
         };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn wal_tail_mask_rule_revocation_regrant_and_acl_policy_override() {
+        let mut mask = WalTailMask::default();
+        mask.revoked_principals.insert("alice-example".into(), 5);
+        mask.revoked_principals
+            .insert("member:alice-example".into(), 5);
+        mask.regranted_rule_grants
+            .insert(("alice-example".into(), 3), 6);
+        mask.regranted_rule_grants
+            .insert(("member:alice-example".into(), 3), 6);
+        mask.revoked_rule_grants
+            .insert(("bob-example".into(), 7), 8);
+
+        assert!(mask.is_principal_revoked_since("alice-example", 5));
+        assert!(mask.is_principal_revoked_since("member:bob-example", 8));
+        assert!(!mask.is_rule_grant_revoked_since("alice-example", 3, 5));
+        assert!(mask.is_rule_grant_revoked_since("alice-example", 9, 5));
+        assert!(mask.is_rule_grant_revoked_since("member:bob-example", 7, 8));
+        assert!(!mask.is_rule_grant_revoked_since("member:bob-example", 9, 8));
+
+        mask.acl_policy_overrides.insert(
+            42,
+            WalAclPolicyOverride {
+                policy_json: r#"{"scope":"private"}"#.into(),
+                is_public_world: false,
+                lsn: Lsn(12),
+            },
+        );
+        assert_eq!(
+            mask.resolve_policy_override(99, 42),
+            Some((42, false, Some(r#"{"scope":"private"}"#)))
+        );
     }
 }

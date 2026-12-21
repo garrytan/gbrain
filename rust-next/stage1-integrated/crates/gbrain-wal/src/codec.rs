@@ -451,6 +451,8 @@ pub fn encode_op(op: &WalOp, buf: &mut Vec<u8>) {
             source_id,
             subject,
             fingerprint_v2,
+            fingerprint_v1,
+            legacy_prefix_16hex,
             purged_at_us,
             request_id,
         } => {
@@ -458,6 +460,14 @@ pub fn encode_op(op: &WalOp, buf: &mut Vec<u8>) {
             write_str(buf, source_id);
             write_opt_str(buf, subject);
             buf.extend_from_slice(fingerprint_v2);
+            match fingerprint_v1 {
+                None => write_u8(buf, 0),
+                Some(h) => {
+                    write_u8(buf, 1);
+                    buf.extend_from_slice(h);
+                }
+            }
+            write_opt_str(buf, legacy_prefix_16hex);
             write_i64(buf, *purged_at_us);
             write_opt_str(buf, request_id);
         }
@@ -713,13 +723,28 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
                 withdrawn_at_us: c.i64()?,
                 request_id: c.opt_string()?,
             },
-            11 => WalOp::PurgeFact {
-                source_id: c.string()?,
-                subject: c.opt_string()?,
-                fingerprint_v2: c.hash32()?,
-                purged_at_us: c.i64()?,
-                request_id: c.opt_string()?,
-            },
+            11 => {
+                let source_id = c.string()?;
+                let subject = c.opt_string()?;
+                let fingerprint_v2 = c.hash32()?;
+                let fingerprint_v1 = match c.u8()? {
+                    0 => None,
+                    1 => Some(c.hash32()?),
+                    _ => return Err(ContractError::CorruptHeader("invalid opt_hash32 tag")),
+                };
+                let legacy_prefix_16hex = c.opt_string()?;
+                let purged_at_us = c.i64()?;
+                let request_id = c.opt_string()?;
+                WalOp::PurgeFact {
+                    source_id,
+                    subject,
+                    fingerprint_v2,
+                    fingerprint_v1,
+                    legacy_prefix_16hex,
+                    purged_at_us,
+                    request_id,
+                }
+            }
             12 => WalOp::RecordCompletenessCheckpoint {
                 source_id: c.string()?,
                 header: c.completeness()?,
