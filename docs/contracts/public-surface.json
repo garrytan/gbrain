@@ -2850,6 +2850,7 @@
     "search.unified_multimodal",
     "search.unified_multimodal_only",
     "search.use_chunk_fts",
+    "search.vector_bounded_fallback",
     "search.vector_halfvec_index",
     "search.vector_legacy_guard",
     "search_embedding_column",

@@ -745,7 +745,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],
@@ -756,7 +756,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "<inline>"
       ],
       "method": "get",
@@ -766,7 +766,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],
@@ -777,7 +777,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],
@@ -788,7 +788,28 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/continuity/worker_context",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_propose",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],
@@ -799,7 +820,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],
@@ -810,7 +831,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],
@@ -821,7 +842,7 @@
     {
       "handlers": [
         "requireAdmin",
-        "connectionsLimit",
+        "continuityLimit",
         "guardContinuityMutation",
         "<inline>"
       ],

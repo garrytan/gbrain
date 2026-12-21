@@ -276,8 +276,7 @@ export interface GBrainConfig {
     vector_legacy_guard?: boolean;
     /** #6132 pgvector iterative scan mode (search/hnsw-iterative-scan.ts); file > DB, env wins over both. */
     hnsw_iterative_scan?: string;
-    /** HALFVEC-289839 / DEFAULT-290115 / AUTOPLAN-290144 resource-gated default-on Postgres halfvec expression HNSW (false opts out to fp32-only; search/vector-halfvec-index.ts). */
-    vector_halfvec_index?: boolean;
+    vector_halfvec_index?: boolean; // resource-gated default-on Postgres halfvec expression HNSW (false opts out; search/vector-halfvec-index.ts)
     /** #5989 CJK keyword arm deadline in ms (search/cjk-keyword-deadline.ts); file > DB. */
     cjk_keyword_deadline_ms?: number;
     /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
@@ -1423,6 +1422,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.cjk_keyword_deadline_ms',
   'search.keyword_statement_timeout_ms',
   'search.keyword_timeout_negative_cache_seconds', // #6495: the longest skip in seconds, default 600, 0 = off; #7082: a serve's background re-run ends it sooner (postgres-engine/keyword-timeout-cache.ts)
+  'search.vector_bounded_fallback', // FALLBACK-289975 / DEFAULT-290115: default-on Postgres bounded concurrent vector fallback admission + adaptive walk cooldown ('on' default | 'off' opt-out)
   'search.adaptive_return',
   'search.adaptive_return_entity_max',
   'search.adaptive_return_other_max',
