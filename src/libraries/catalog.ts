@@ -279,10 +279,11 @@ export function incrementCatalogInterrupts(db: Database): number {
 }
 
 export function lookupPinByCitationId(db: Database, citationId: string, snapshotId?: string): PinRecordRow | null {
-  if (snapshotId) {
-    return (db.query('SELECT * FROM pin_records WHERE snapshot_id = ? AND citation_id = ?').get(snapshotId, citationId) as PinRecordRow | null) ?? null;
-  }
-  return (db.query('SELECT * FROM pin_records WHERE citation_id = ? ORDER BY retained_at DESC LIMIT 1').get(citationId) as PinRecordRow | null) ?? null;
+  const sql = snapshotId
+    ? 'SELECT * FROM pin_records WHERE snapshot_id = ? AND citation_id = ?'
+    : 'SELECT * FROM pin_records WHERE citation_id = ? ORDER BY retained_at DESC LIMIT 1';
+  const params = snapshotId ? [snapshotId, citationId] : [citationId];
+  return (db.query(sql).get(...params) as PinRecordRow | null) ?? null;
 }
 
 export function lookupPinBySnapshotAndRevision(
