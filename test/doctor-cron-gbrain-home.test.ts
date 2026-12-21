@@ -43,3 +43,34 @@ test('the check: no crontab, or one that never mentions gbrain, emits nothing; a
   expect(check.message).toContain('crontab line 1');
   expect((check.fix as { user_message: string }).user_message).toContain('GBRAIN_HOME=/srv/brain-a');
 });
+
+test('#11974: capped (>20) or unreadable cron scripts report unknown health instead of ok', () => {
+  const twentyOne = Array.from({ length: 21 }, (_, i) => `0 1 * * * /opt/example/job-${i + 1}.sh`);
+  const tab = (rows: string[]) => ['# gbrain cron', ...rows].join('\n');
+  const cleanRead = (path: string) => (path.endsWith('job-21.sh') ? 'gbrain sync' : 'echo ok');
+
+  const capped = cronGbrainHomeCheck(tab(twentyOne), '/srv/brain-a', cleanRead);
+  expect(capped).toMatchObject({
+    name: 'cron_gbrain_home',
+    status: 'warn',
+    details: { skipped: 1, unread: 0, health: 'unknown', reason: 'bound', bound: 'script_limit', exact: false },
+  });
+
+  // Neighboring control: exactly 20 readable clean scripts stay ok.
+  const exactTwenty = cronGbrainHomeCheck(tab(twentyOne.slice(0, 20)), '/srv/brain-a', cleanRead);
+  expect(exactTwenty).toMatchObject({ name: 'cron_gbrain_home', status: 'ok' });
+
+  // Unreadable script reports unknown health with script_read bound.
+  const unreadable = cronGbrainHomeCheck(tab([twentyOne[0]!]), '/srv/brain-a', () => null);
+  expect(unreadable).toMatchObject({
+    name: 'cron_gbrain_home',
+    status: 'warn',
+    details: { skipped: 0, unread: 1, health: 'unknown', reason: 'bound', bound: 'script_read', exact: false },
+  });
+
+  // A real finding still surfaces as a finding warning with crontab fix even when later scripts are skipped.
+  const withFinding = cronGbrainHomeCheck(tab(['0 2 * * * gbrain sync', ...twentyOne]), '/srv/brain-a', cleanRead);
+  expect(withFinding?.status).toBe('warn');
+  expect(withFinding?.fix).toBeDefined();
+  expect((withFinding?.details as { findings?: unknown[] })?.findings?.length).toBeGreaterThan(0);
+});
