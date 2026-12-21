@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { importFromContent, type ParsedPage } from '../import-file.ts';
-import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { alignWithStored } from './align-stored.ts';
+import { explicitMarkdownTitle, parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { alignLegacyFallbackTitle, alignWithStored } from './align-stored.ts';
 import { hasRepeatedFactsFenceMarker, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows, settleRepeatedHiddenRows, type ParsedFact } from '../facts-fence.ts';
 import { isInt4RowRef } from '../facts/supersede-resolve.ts';
 import { opError } from '../ops/contract.ts';
@@ -253,8 +253,11 @@ export async function prepareReconcileMutation(engine: BrainEngine, row: WriteRe
       const final = await materializedSnapshot(tx, await tx.readPageSnapshot(row.slug, { sourceId: row.source_id }));
       const scanStateTransferred = final ? await transferLegacyAtomPageState(tx, state.snapshot, final) : false;
       const reading = reconcileFileReading(readFileSync(state.path, 'utf8'), state.importPath, final?.page ?? state.snapshot.page);
-      const file = parseMarkdown(reading.content, row.slug);
-      if (final) alignWithStored(file, final.page, reading.inferred);
+      const file = parseMarkdown(reading.content, `${row.slug}.md`);
+      if (final) {
+        alignWithStored(file, final.page, reading.inferred);
+        alignLegacyFallbackTitle(file, final.page, row.slug, Boolean(explicitMarkdownTitle(reading.content)));
+      }
       if (!sameCanonicalImport(final, prepared.result) || digest(reconcileCanonical(file, file.tags)) !== artifact.result_digest) {
         throw opError('storage_error', 'Reconciliation canonical readback did not match the reviewed result.',
           `After publishing, ${row.slug} in source ${row.source_id} read back differently from the reviewed result, so the database change rolled back and the owner's recovery restores the file. Inspect request ${row.request_id}'s receipt before anything else and do not apply the preview again until it is terminal.`,

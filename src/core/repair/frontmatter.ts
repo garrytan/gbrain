@@ -48,7 +48,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import { autoFixFrontmatter, createFrontmatterBackup, makeFrontmatterBackupRunId, repairRecoverableFrontmatter } from '../brain-writer.ts';
-import { classifyImportHold, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
+import { classifyImportHold, explicitMarkdownTitle, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
 import { dataFrontmatter as matter } from '../data-frontmatter.ts';
 import { MAX_FILE_SIZE, type ContentRefusal } from '../import-screen.ts';
 import { importFromFile } from '../import-file.ts';
@@ -300,7 +300,8 @@ function pageDamage(page: PageRow | undefined, content: string): string | null {
   if (!page) return null;
   if (EMBEDDED_BLOCK.test(page.head)) return 'its stored body begins with an embedded frontmatter block';
   const titleLine = /^---[^\n]*\n[\s\S]*?^title:[ \t]*\S/m.test(content.replace(/^\uFEFF/, ''));
-  if (titleLine && isSlugFallbackTitle(page.slug, page.title)) return 'its stored title was derived from the slug although the file names a title';
+  const fileTitle = titleLine ? explicitMarkdownTitle(content) : '';
+  if (titleLine && fileTitle !== page.title && isSlugFallbackTitle(page.slug, page.title)) return 'its stored title was derived from the slug although the file names a title';
   return null;
 }
 

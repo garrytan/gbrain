@@ -15,9 +15,9 @@ import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { explicitMarkdownTitle, parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
-import { alignWithStored } from './align-stored.ts';
+import { alignLegacyFallbackTitle, alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
 import { isDeclaredReason, isNeverFiledDerivedPage } from './git-declared.ts';
 import { classifyDrift } from './reconcile-additive.ts';
@@ -153,6 +153,7 @@ function canonicalFile(raw: Buffer, importPath: string, page: ExportSnapshot['pa
   if (parsed.errors?.some(e => !['MISSING_OPEN', 'EMPTY_FRONTMATTER'].includes(e.code))) return { state: 'unparseable', reason: 'frontmatter' };
   if (parsed.slug !== page.slug) return { state: 'differs', paths: ['/slug'] };
   alignWithStored(parsed, page, reading.inferred, retypeStamp);
+  alignLegacyFallbackTitle(parsed, page, page.slug, Boolean(explicitMarkdownTitle(reading.content)));
   return { state: 'parsed', canonical: contentCanonical(parsed, parsed.tags) };
 }
 

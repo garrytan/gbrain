@@ -1,6 +1,7 @@
 /**
- * Regression tests for fallback-title compatibility across page-prepare drift checks
- * and repair/frontmatter pageDamage after Unicode word-boundary + .mdx title inference.
+ * Regression tests for fallback-title compatibility across page-prepare drift checks,
+ * reconcile/git-gap, generation adapters, and repair/frontmatter pageDamage after
+ * Unicode word-boundary + .mdx title inference.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -8,6 +9,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { markdownItem, pageIdentityHash } from '../src/core/generations/adapters/page.ts';
 import {
   fileSnapshotDifference,
   frontmatterDriftWrite,
@@ -15,6 +18,8 @@ import {
   protectedLocalEdit,
   segmentedFileMatches,
 } from '../src/core/persistence/page-prepare.ts';
+import { compareInlineExportFile } from '../src/core/persistence/git-gap.ts';
+import { readCanonicalFileText } from '../src/core/persistence/reconcile-state.ts';
 import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
@@ -23,7 +28,7 @@ import { withEnv } from './helpers/with-env.ts';
 const git = (root: string, ...args: string[]) =>
   execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-describe('fallback title upgrade compatibility — page-prepare & repair/frontmatter', () => {
+describe('fallback title upgrade compatibility — page-prepare, reconcile/git-gap & repair/frontmatter', () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-fallback-title-compat-'));
   const env = {
     GBRAIN_HOME: home,
@@ -58,21 +63,22 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
     return (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))!;
   }
 
-  test('fileSnapshotDifference accepts untouched pre-upgrade non-ASCII, .mdx, accented, and legacy .mdx-suffixed fallback titles', async () => {
+  test('fileSnapshotDifference accepts untouched pre-upgrade non-ASCII and legacy .mdx-suffixed slugs while detecting deleted explicit titles on accented filenames', async () => {
     const bodyText = 'Plain body without frontmatter title or H1.';
     const titleless = `---\ntype: note\n---\n\n${bodyText}\n`;
 
     const cyrillic = await seedPage('notes/привет-мир', 'привет мир', bodyText, { sourcePath: 'notes/привет-мир.md' });
     expect(await fileSnapshotDifference(engine, 'notes/привет-мир', titleless, cyrillic, 'notes/привет-мир.md')).toEqual([]);
 
-    const legacyMdxFile = await seedPage('wiki/foo-bar', 'Foo Bar.Mdx', bodyText, { sourcePath: 'wiki/foo-bar.mdx' });
-    expect(await fileSnapshotDifference(engine, 'wiki/foo-bar', titleless, legacyMdxFile, 'wiki/foo-bar.mdx')).toEqual([]);
-
     const legacyMdxSlug = await seedPage('notes/report.mdx', 'Report.Mdx', bodyText, { sourcePath: 'notes/report.mdx.md' });
     expect(await fileSnapshotDifference(engine, 'notes/report.mdx', titleless, legacyMdxSlug, 'notes/report.mdx.md')).toEqual([]);
 
-    const accented = await seedPage('notes/uber-cool', 'Über Cool', bodyText, { sourcePath: 'notes/über-cool.md' });
-    expect(await fileSnapshotDifference(engine, 'notes/uber-cool', titleless, accented, 'notes/über-cool.md')).toEqual([]);
+    // GST-1601: inline accented filename whose explicit title matches source_path MUST detect title deletion as drift
+    const accented = await seedPage('notes/resume', 'Résumé', bodyText, { sourcePath: 'notes/résumé.md' });
+    expect(await fileSnapshotDifference(engine, 'notes/resume', titleless, accented, 'notes/résumé.md')).toContain('title');
+    expect(await protectedLocalEdit(engine, 'notes/resume', titleless, accented)).toBe(true);
+    const titleDeletedWithBodyEdit = `---\ntype: note\n---\n\n${bodyText} Edited.\n`;
+    expect(await protectedLocalEdit(engine, 'notes/resume', titleDeletedWithBodyEdit, accented)).toBe(true);
 
     // Real title edits MUST still report title drift
     const addedH1 = `---\ntype: note\n---\n\n# Привет Мир\n\n${bodyText}\n`;
@@ -85,7 +91,7 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
     expect(await fileSnapshotDifference(engine, 'notes/custom-nonascii-привет', titleless, custom, 'notes/custom-nonascii-привет.md')).toContain('title');
   });
 
-  test('frontmatterDriftWrite and protectedLocalEdit accept pre-upgrade titleless non-ASCII files and still refuse explicit title edits', async () => {
+  test('frontmatterDriftWrite splices titleless writes safely while protectedLocalEdit refuses any edit whose import mutates pages.title', async () => {
     const slug = 'notes/øresund-drift';
     const snapshot = await seedPage(slug, 'øResund Drift', 'Stored body text.', {
       sourcePath: `${slug}.md`,
@@ -93,14 +99,31 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
     });
 
     const driftedFile = '---\ntype: note\ncustom_key: new\n---\n\nStored body text.\n';
-    const incomingContent = '---\ntype: note\ntitle: øResund Drift\ncustom_key: old\n---\n\nUpdated body text.\n';
-    const spliced = await frontmatterDriftWrite(engine, slug, driftedFile, snapshot, incomingContent);
-    expect(spliced).not.toBeNull();
-    expect(spliced!).toContain('custom_key: new');
-    expect(spliced!).toContain('Updated body text.');
+    const incomingWithTitle = '---\ntype: note\ntitle: øResund Drift\ncustom_key: old\n---\n\nUpdated body text.\n';
+    const splicedExplicit = await frontmatterDriftWrite(engine, slug, driftedFile, snapshot, incomingWithTitle);
+    expect(splicedExplicit).not.toBeNull();
+    expect(splicedExplicit!).toContain('custom_key: new');
+    expect(splicedExplicit!).toContain('Updated body text.');
 
+    // Titleless incoming write over frontmatter-drifted pre-upgrade non-ASCII page must also splice
+    const incomingTitleless = '---\ntype: note\ncustom_key: old\n---\n\nUpdated body text.\n';
+    const splicedTitleless = await frontmatterDriftWrite(engine, slug, driftedFile, snapshot, incomingTitleless);
+    expect(splicedTitleless).not.toBeNull();
+    expect(splicedTitleless!).toContain('custom_key: new');
+    expect(splicedTitleless!).toContain('Updated body text.');
+
+    // If fileText carried an explicit body H1 matching the legacy title, stripping it must NOT splice
+    const h1Snapshot = await seedPage('notes/øresund-h1', 'øResund H1', '# øResund H1\n\nStored body text.', {
+      sourcePath: 'notes/øresund-h1.md',
+      frontmatter: { custom_key: 'old' },
+    });
+    const h1DriftedFile = '---\ntype: note\ncustom_key: new\n---\n\n# øResund H1\n\nStored body text.\n';
+    const strippedH1Incoming = '---\ntype: note\ntitle: øResund H1\ncustom_key: old\n---\n\nUpdated body without heading.\n';
+    expect(await frontmatterDriftWrite(engine, 'notes/øresund-h1', h1DriftedFile, h1Snapshot, strippedH1Incoming)).toBeNull();
+
+    // GST-1601: protectedLocalEdit MUST refuse adoption when importFromContent would change pages.title
     const untouchedFile = '---\ntype: note\ncustom_key: old\n---\n\nStored body text.\n';
-    expect(await protectedLocalEdit(engine, slug, untouchedFile, snapshot)).toBe(false);
+    expect(await protectedLocalEdit(engine, slug, untouchedFile, snapshot)).toBe(true);
 
     const editedTitleFile = '---\ntype: note\ntitle: Øresund Drift\ncustom_key: old\n---\n\nStored body text.\n';
     expect(await protectedLocalEdit(engine, slug, editedTitleFile, snapshot)).toBe(true);
@@ -108,6 +131,29 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
     const labeledExpected = '---\ntype: note\ntitle: øResund Drift\ncustom_key: old\nvisibility: private\n---\n\nStored body text.\n';
     const labeled = labelEditFit(slug, Buffer.from(untouchedFile, 'utf8'), labeledExpected, { set: { visibility: 'private' }, remove: [] }, snapshot);
     expect(typeof labeled).toBe('string');
+  });
+
+  test('reconcile, git-gap, and generation adapter match inline fallback-title contract', async () => {
+    const bodyText = 'Unchanged body text.';
+    const titleless = `---\ntype: note\n---\n\n${bodyText}\n`;
+    const cyrillic = await seedPage('notes/привет-рекон', 'привет рекон', bodyText, { sourcePath: 'notes/привет-рекон.md' });
+
+    expect(compareInlineExportFile(Buffer.from(titleless, 'utf8'), 'notes/привет-рекон.md', { page: cyrillic.page, tags: cyrillic.tags })).toEqual({ state: 'equal' });
+    expect(readCanonicalFileText({ importPath: 'notes/привет-рекон.md', snapshot: cyrillic }, 'notes/привет-рекон', titleless).title).toBe('привет рекон');
+
+    // Bare .mdx-suffixed slug parity with importFromContent (`${slug}.md`)
+    const mdxSlug = 'docs/guide.mdx';
+    const parsedWithExt = parseMarkdown(titleless, `${mdxSlug}.md`);
+    expect(markdownItem(mdxSlug, titleless).identityHash).toBe(
+      pageIdentityHash({
+        type: parsedWithExt.type,
+        title: parsedWithExt.title,
+        compiled_truth: parsedWithExt.compiled_truth,
+        timeline: parsedWithExt.timeline,
+        frontmatter: parsedWithExt.frontmatter,
+        tags: parsedWithExt.tags,
+      }),
+    );
   });
 
   test('segmentedFileMatches accepts untouched pre-upgrade titleless non-ASCII segmented pages and rejects explicit title edits', async () => {
@@ -137,7 +183,7 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
     expect(await segmentedFileMatches(engine, storedSlug, editedBytes, snapshot, async () => relPath)).toBe(false);
   });
 
-  test('repair frontmatter pageDamage detects both Unicode-capitalized and legacy ASCII slug fallback titles', async () => {
+  test('repair frontmatter pageDamage flags mismatched slug fallback titles and skips healthy Unicode-slug pages', async () => {
     await withEnv(env, async () => {
       const root = join(home, 'repair-repo');
       mkdirSync(join(root, 'notes'), { recursive: true });
@@ -146,6 +192,7 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
       git(root, 'config', 'user.email', 'example@example.invalid');
       writeFileSync(join(root, 'notes', 'привет-мир.md'), '---\ntitle: Real Unicode Title\n---\n\nBody text.\n');
       writeFileSync(join(root, 'notes', 'привет-дом.md'), '---\ntitle: Real Legacy Title\n---\n\nBody text.\n');
+      writeFileSync(join(root, 'notes', 'привет-тест.md'), '---\ntitle: Привет Тест\n---\n\nBody text.\n');
       git(root, 'add', '-A');
       git(root, 'commit', '-qm', 'seed');
 
@@ -156,6 +203,7 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
       );
       await seedPage('notes/привет-мир', 'Привет Мир', 'Body text.', { sourceId, sourcePath: 'notes/привет-мир.md' });
       await seedPage('notes/привет-дом', 'привет дом', 'Body text.', { sourceId, sourcePath: 'notes/привет-дом.md' });
+      await seedPage('notes/привет-тест', 'Привет Тест', 'Body text.', { sourceId, sourcePath: 'notes/привет-тест.md' });
 
       const scope = await resolveRepairScope(engine, sourceId);
       const runner = await repairRunner(engine, { apply: false, logger: { info() {}, warn() {}, error() {} } });
@@ -165,6 +213,7 @@ describe('fallback title upgrade compatibility — page-prepare & repair/frontma
       const byItem = new Map((res.listing ?? []).map(l => [l.item, l.detail ?? '']));
       expect(byItem.get(`${sourceId}:notes/привет-мир.md`)).toContain('title was derived from the slug');
       expect(byItem.get(`${sourceId}:notes/привет-дом.md`)).toContain('title was derived from the slug');
+      expect(byItem.has(`${sourceId}:notes/привет-тест.md`)).toBe(false);
     });
   });
 });

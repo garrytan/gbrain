@@ -100,10 +100,11 @@ export function alignLegacyFallbackTitle(
   stored: { title?: string; source_path?: string | null },
   slug: string,
   hasExplicitTitle: boolean,
+  useSourcePath = false,
 ): void {
   if (hasExplicitTitle || typeof stored.title !== 'string' || parsed.title === stored.title) return;
   const storedTrimmed = stored.title.trim();
-  const sourcePath = stored.source_path;
+  const sourcePath = useSourcePath ? stored.source_path : null;
   if (
     storedTrimmed === legacyInferTitle(`${slug}.md`) ||
     (sourcePath ? storedTrimmed === legacyInferTitle(sourcePath) || storedTrimmed === parseMarkdown('', sourcePath).title : false)

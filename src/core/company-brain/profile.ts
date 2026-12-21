@@ -109,7 +109,7 @@ export async function importCompanyBrainFile(engine: BrainEngine, filePath: stri
   }
   const content = (await readCommittedBlob(context.plan.revision, entry, context.plan.limits)).toString('utf8');
   const pack = context.pack;
-  const parsed = parseMarkdown(content, entry.page.slug, { activePack: pack.manifest });
+  const parsed = parseMarkdown(content, `${entry.page.slug}.md`, { activePack: pack.manifest });
   const snapshot = await engine.readPageSnapshot(entry.page.slug, { sourceId });
   const canonical = (page: Pick<typeof parsed, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) => ({ type: page.type, title: page.title, body: page.compiled_truth,
     timeline: page.timeline ?? '', frontmatter: page.frontmatter, tags: [...new Set(tags)].sort() });

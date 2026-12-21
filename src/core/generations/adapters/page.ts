@@ -44,7 +44,7 @@ export function pageIdentityHash(page: PageIdentityInput): string {
 
 /** A proposed page item from the markdown the producer would import. */
 export function markdownItem(slug: string, content: string): ProposedItem {
-  const parsed = parseMarkdown(content, slug);
+  const parsed = parseMarkdown(content, `${slug}.md`);
   return { key: slug, content, identityHash: pageIdentityHash({ type: parsed.type, title: parsed.title, compiled_truth: parsed.compiled_truth,
     timeline: parsed.timeline, frontmatter: parsed.frontmatter, tags: parsed.tags }) };
 }

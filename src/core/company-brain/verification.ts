@@ -34,7 +34,7 @@ export async function verifyCompanyBrain(engine: BrainEngine, sourceId: string, 
     const slug = entry.page!.slug;
     const snapshot = await engine.readPageSnapshot(slug, { sourceId });
     const content = (await readCommittedBlob(plan.revision!, entry, plan.limits)).toString('utf8');
-    const parsed = parseMarkdown(content, slug, { activePack: pack.manifest });
+    const parsed = parseMarkdown(content, `${slug}.md`, { activePack: pack.manifest });
     const page = snapshot?.page;
     if (!page || Object.hasOwn(page.frontmatter, QUARANTINE_KEY) || Object.hasOwn(page.frontmatter, EMBED_SKIP_KEY) ||
       snapshot!.revision !== index.get(slug)?.knowledge_revision || page.source_path !== entry.path ||
