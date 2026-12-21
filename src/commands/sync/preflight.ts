@@ -56,6 +56,7 @@ import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
 import { performFullSync } from './full.ts';
+import { performChunkerUpgradeRechunk } from './rechunk.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
@@ -170,6 +171,14 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } });
   }
   const holdWork = !!holds && holds.rescreen.length + holds.gone.length + holds.retryTaken.length > 0;
+  const touchLastSyncAt = async () => {
+    if (opts.sourceId && !opts.dryRun) {
+      await engine.executeRaw(
+        `UPDATE sources SET last_sync_at = now() WHERE id = $1`,
+        [opts.sourceId],
+      );
+    }
+  };
 
   if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill) {
     // #3068: the pull failed and nothing local advanced — this run imported
@@ -218,12 +227,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     // to the last real commit, so doctor falsely flags the source as stale.
     // #3583 review: NOT under --dry-run — a preview that bumps the freshness
     // heartbeat masks real staleness from doctor.
-    if (opts.sourceId && !opts.dryRun) {
-      await engine.executeRaw(
-        `UPDATE sources SET last_sync_at = now() WHERE id = $1`,
-        [opts.sourceId],
-      );
-    }
+    await touchLastSyncAt();
     // #3479 blocker 2: quiet runs bypass the failure gate below, and an
     // orphaned `<rename:…>` sentinel would otherwise sit open forever.
     // #3583 review: NOT under --dry-run — the sweep rewrites the failure
@@ -247,18 +251,28 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } };
   }
 
+  const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || metafileBackfill;
   if ((versionMismatch || versionNeverSet) && lastCommit === headCommit) {
-    slog(
-      `[sync] chunker_version gate: stored=${storedVersion ?? 'unset'}, current=${currentVersion}. ` +
-      `Forcing full re-chunk pass (git HEAD unchanged but pipeline version advanced).`,
-    );
-    // #3583 gate13: NO unconditional version write here. performFullSync's
-    // own gated advance writes the version exactly when the re-chunk
-    // actually completed — writing it here acknowledged the version on a
-    // BLOCKED run (losing the retry signal: the next run said up_to_date
-    // and the failed re-walk never re-ran) and on a --dry-run PREVIEW
-    // (persistent brain-state write from a preview).
-    return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
+    // #13056: re-chunk eligible pages from canonical DB state instead of calling
+    // performFullSync, so DB-only edits, held pages, and committed pages absent
+    // from the working tree are never overwritten or soft-deleted.
+    // #3583 gate13: chunker_version is written only after every eligible page
+    // completes with zero failures and never during --dry-run.
+    const rechunkResult = await performChunkerUpgradeRechunk(engine, {
+      sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
+      storedVersion,
+      currentVersion,
+      lastCommit,
+      headCommit,
+      opts,
+      uncommittedDrift,
+      pullFailed,
+      importWorkingTree,
+      workingTreeUncheckable,
+      hasIncrementalWork,
+      touchLastSyncAt,
+    });
+    if (rechunkResult) return { done: rechunkResult };
   }
 
   const delta = await computeFilteredDelta(engine, opts, {
