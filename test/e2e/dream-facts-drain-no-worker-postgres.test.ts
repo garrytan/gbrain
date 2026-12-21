@@ -6,11 +6,12 @@
  * phase now warns and names the command that starts a worker, reading the
  * queue itself so a worker on another host counts.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPhaseFactsDrain } from '../../src/core/cycle/facts-drain.ts';
+import { __resetFactsDrainNoticesForTests } from '../../src/core/facts/drain.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { requirePostgresTestDatabase } from '../helpers/test-backends.ts';
@@ -36,6 +37,8 @@ async function queued(db: BrainEngine, name: string, n: number, age: string): Pr
 }
 
 describe('dream facts_drain on Postgres with queued facts-absorb jobs', () => {
+  afterEach(() => { __resetFactsDrainNoticesForTests(); });
+  afterAll(() => { __resetFactsDrainNoticesForTests(); });
   test('jobs nothing has taken for days turn the phase into a warning that names the fix', () => onPostgres(async db => {
     await queued(db, 'facts-absorb', 3, '22 days');
     const pass = await runPhaseFactsDrain(db, { dryRun: false });
