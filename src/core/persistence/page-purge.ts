@@ -191,7 +191,7 @@ export interface PreparedPagePurge {
   needles: string[]; sweep: JournalSweep; slugIndex: RequestIndexState['state'];
   /** Retention removal of an expired tombstone (`gbrain pages purge-deleted`): no content tombstone, no ledger redaction, `page.expired`. */
   retention: boolean;
-  /** GST-2201: a sync-made tombstone purged database-only beside its committed file: the file's return imports it, so no deletion marker. */
+  /** GST-2201 / #13019: a sync-made tombstone purged beside its committed file, or a tombstone purged beside an uncommitted user-restored file, writes no deletion marker so the file's return imports cleanly. */
   keepOrigin?: boolean;
   /**
    * The belief streams locked with the page: those of the rows the derivation walk would hide (their `derived.hidden`

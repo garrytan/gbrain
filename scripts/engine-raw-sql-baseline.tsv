@@ -882,7 +882,7 @@ src/core/persistence/page-advisories.ts	execute_raw	1
 src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
-src/core/persistence/page-prepare.ts	execute_raw	11
+src/core/persistence/page-prepare.ts	execute_raw	9
 src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
@@ -950,7 +950,7 @@ src/core/persistence/sync-holds.ts	execute_raw	30
 src/core/persistence/sync-idle-skips.ts	execute_raw	1
 src/core/persistence/sync-lanes.ts	execute_raw	1
 src/core/persistence/sync-lease.ts	execute_raw	5
-src/core/persistence/sync-markers.ts	execute_raw	9
+src/core/persistence/sync-markers.ts	execute_raw	10	#13019: consolidated the 2 retention-purge reads moved from page-prepare.ts into 1 readTombstoneDeleteState query (net -1 executeRaw)
 src/core/persistence/sync-movement.ts	execute_raw	5
 src/core/persistence/sync-origin.ts	execute_raw	1
 src/core/persistence/sync-page-fault.ts	execute_raw	9
