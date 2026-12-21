@@ -20,7 +20,7 @@
  * 2. Seams: pure unit tests + real in-memory keyless PGLite brain (plus a
  *    deterministic bag-of-words embed stub for hybrid semantic-miss coverage).
  */
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { operationsByName } from '../../src/core/operations.ts';
@@ -33,6 +33,7 @@ import { resetCliSearchTimingsForTests } from '../../src/cli/search-timings.ts';
 import { formatResultsExplain } from '../../src/core/search/explain-formatter.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { __resetProcessNoticeLedgerForTests } from '../../src/core/notice-ledger.ts';
+import { __resetFactsDrainNoticesForTests } from '../../src/core/facts/drain.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
 import {
   MAX_TERM_EVIDENCE_TERMS,
@@ -505,12 +506,16 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     });
   }, 120_000);
 
+  beforeEach(() => {
+    __resetFactsDrainNoticesForTests();
+  });
   afterAll(async () => { await engine?.disconnect(); });
   afterEach(() => {
     setCliOptions({ ...DEFAULT_CLI_OPTIONS });
     resetRetrievalMetaForTests();
     resetCliSearchTimingsForTests();
     __resetProcessNoticeLedgerForTests();
+    __resetFactsDrainNoticesForTests();
   });
 
   const mcpOpts = (includeMeta = false) => ({
@@ -947,9 +952,18 @@ describe('hybrid vector-only semantic miss (PGLite)', () => {
     });
   }, 120_000);
 
+  beforeEach(() => {
+    __resetFactsDrainNoticesForTests();
+  });
+
+  afterEach(() => {
+    __resetFactsDrainNoticesForTests();
+  });
+
   afterAll(async () => {
     __setEmbedTransportForTests(null);
     resetGateway();
+    __resetFactsDrainNoticesForTests();
     await hybridEngine?.disconnect();
   });
 

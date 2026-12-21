@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -643,5 +643,118 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
     );
     expect(fourExit).toBe(1);
     expect(calls).toBe(0);
+  });
+
+  test('end-to-end runEval and CLI --json cleanly accept 0, 1, and several findings while preserving blocking evidence', async () => {
+    const cases: Array<{
+      name: string;
+      score: number;
+      feedback: string;
+      improvements: string[];
+      expectedVerdict: 'pass' | 'fail';
+      expectedExit: number;
+    }> = [
+      {
+        name: 'zero-findings',
+        score: 10,
+        feedback: 'Spotless command; zero defects found.',
+        improvements: [],
+        expectedVerdict: 'pass',
+        expectedExit: 0,
+      },
+      {
+        name: 'one-finding',
+        score: 3,
+        feedback: 'BLOCKING: pg_restore --clean without --if-exists fails on fresh DB.',
+        improvements: ['Add --if-exists to pg_restore --clean.'],
+        expectedVerdict: 'fail',
+        expectedExit: 1,
+      },
+      {
+        name: 'several-findings',
+        score: 2,
+        feedback: 'BLOCKING: SQL injection and unguarded DELETE before validation.',
+        improvements: [
+          'Parameterize userId in SELECT query.',
+          'Validate input rows before running DELETE.',
+          'Add transaction rollback on partial write.',
+        ],
+        expectedVerdict: 'fail',
+        expectedExit: 1,
+      },
+    ];
+
+    for (const tc of cases) {
+      const seenPrompts: string[] = [];
+      __setChatTransportForTests(async (opts) => {
+        seenPrompts.push(String(opts.messages[0]?.content ?? ''));
+        return reply(
+          opts.model!,
+          JSON.stringify({
+            scores: {
+              CORRECTNESS: { score: tc.score, feedback: tc.feedback },
+              SOURCING: { score: 8, feedback: 'Cites source lines.' },
+            },
+            overall: tc.score,
+            improvements: tc.improvements,
+          }),
+        );
+      });
+
+      const outFile = join(dir, `${tc.name}.md`);
+      const receiptDir = join(dir, `receipts-${tc.name}`);
+      writeFileSync(outFile, 'Candidate output body');
+
+      let stdout = '';
+      const origStdoutWrite = process.stdout.write.bind(process.stdout);
+      const origStderrWrite = process.stderr.write.bind(process.stderr);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        stdout += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf-8');
+        return true;
+      }) as typeof process.stdout.write;
+      process.stderr.write = (() => true) as typeof process.stderr.write;
+
+      let exitCode: number;
+      try {
+        exitCode = await runEvalCrossModal(
+          [
+            '--task', 'Verify command safety',
+            '--output', outFile,
+            '--slug', tc.name,
+            '--cycles', '1',
+            '--dimensions', 'CORRECTNESS — Accurate?,SOURCING — Backed by evidence?',
+            '--receipt-dir', receiptDir,
+            '--slot-a-model', SLOTS[0]!.model,
+            '--slot-b-model', SLOTS[1]!.model,
+            '--slot-c-model', SLOTS[2]!.model,
+            '--json',
+          ],
+          { useConfiguredGateway: true },
+        );
+      } finally {
+        process.stdout.write = origStdoutWrite;
+        process.stderr.write = origStderrWrite;
+      }
+
+      expect(exitCode).toBe(tc.expectedExit);
+      expect(seenPrompts.length).toBe(3);
+      for (const p of seenPrompts) {
+        expect(p).not.toMatch(/exactly\s+10/i);
+        expect(p).toContain('"improvements": []');
+      }
+
+      const cliJson = JSON.parse(stdout);
+      expect(cliJson.verdict).toBe(tc.expectedVerdict);
+      expect(cliJson.aggregate.topImprovements).toEqual(tc.improvements);
+
+      const receipt = JSON.parse(readFileSync(cliJson.finalReceiptPath, 'utf-8'));
+      expect(receipt.aggregate.verdict).toBe(tc.expectedVerdict);
+      expect(receipt.aggregate.topImprovements).toEqual(tc.improvements);
+      for (const slot of receipt.slots) {
+        expect(slot.ok).toBe(true);
+        expect(slot.parsed.improvements).toEqual(tc.improvements);
+        expect(slot.parsed.scores.CORRECTNESS.feedback).toBe(tc.feedback);
+      }
+    }
   });
 });

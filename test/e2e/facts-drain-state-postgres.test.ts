@@ -5,13 +5,14 @@
  * strictly bounded while preserving total 24h spend, and Postgres engines
  * remain not_applicable for the PGLite-only automatic drain loop.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import {
   FACTS_DRAIN_STATE_KEY,
+  __resetFactsDrainNoticesForTests,
   dailySpentUsd,
   readFactsDrainState,
   readFactsDrainStatus,
@@ -56,6 +57,8 @@ function makeRun(overrides: Partial<FactsDrainRunRecord>): FactsDrainRunRecord {
 }
 
 describe('facts.drain_state daily-budget persistence on PostgreSQL (#12326)', () => {
+  afterEach(() => { __resetFactsDrainNoticesForTests(); });
+  afterAll(() => { __resetFactsDrainNoticesForTests(); });
   test('20+ zero-spend deferrals round-tripped through Postgres config never evict 24h spend', () => onPostgres(async db => {
     const now = Date.now();
     let state: FactsDrainState = {

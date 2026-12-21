@@ -19,6 +19,7 @@ import type { WriteRequest } from './model.ts';
 import type { TimelineRowsRemoved } from './canonical-projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { prepareFactsBackstop } from './effect-facts.ts';
+import { remoteSimilarPagesFloor } from './page-visibility.ts';
 import { parseLineGrammar } from '../line-grammar.ts';
 import { lineGrammarReport } from '../line-grammar-report.ts';
 import { isAutoLinkEnabled, isGlobalBasenameEnabled, normalizeBasename } from '../link-extraction.ts';
@@ -1379,17 +1380,22 @@ async function similarPagesAdvisory(engine: BrainEngine, row: WriteRequest, page
   // #6276: off by default, so the default path sends no statement; on Postgres the check runs with JIT off (its
   // correlated visibility subplans cross the JIT cost threshold on larger brains and compile on every call).
   if (!/^(true|1|yes|on)$/i.test((await engine.getConfig('put_page.similar_pages').catch(() => null))?.trim() ?? '')) return undefined;
-  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', excludePrivate: row.authority.excludePrivate ?? row.authority.remote };
+  const remote = row.authority.remote !== false;
+  const floor = remote ? await remoteSimilarPagesFloor(engine, row.authority) : null;
+  if (remote && !floor) return undefined;
+  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', pageType: page.type, frontmatter: page.frontmatter,
+    excludePrivate: floor ? floor.excludePrivate : false, writerPolicy: floor?.writerPolicy };
   const found = engine.kind === 'postgres'
     ? await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL jit = off'); return findSimilarPages(tx, input); })
     : await findSimilarPages(engine, input);
-  if (!found?.candidates.length) return undefined;
-  const first = found.candidates[0];
+  const candidates = floor ? (found?.candidates ?? []).filter(c => floor.allowSlug(c.slug)) : (found?.candidates ?? []);
+  if (!candidates.length || !found) return undefined;
+  const first = candidates[0];
   return {
-    candidates: found.candidates,
+    candidates,
     checks_ran: found.checks_ran,
     semantic: 'not_checked',
-    message: `This new page looks like ${found.candidates.length === 1 ? 'an existing page' : 'existing pages'} (${found.candidates.map(c => `${c.slug}: ${c.evidence}`).join(', ')}). If it is the same thing, move this content into that page with edit_page and delete this one; if it is different, keep both.`,
+    message: `This new page looks like ${candidates.length === 1 ? 'an existing page' : 'existing pages'} (${candidates.map(c => `${c.slug}: ${c.evidence}`).join(', ')}). If it is the same thing, move this content into that page with edit_page and delete this one; if it is different, keep both.`,
     fix: readFix(`Shows existing page ${first.slug} in source ${first.source_id} so you can compare it with the new page, read-only.`,
       { argv: ['gbrain', 'get', '--source', first.source_id, '--', first.slug], mcp: { tool: 'get_page', arguments: { slug: first.slug, source_id: first.source_id } } }),
   };
