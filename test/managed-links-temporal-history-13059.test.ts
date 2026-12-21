@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -189,10 +189,7 @@ for (const backend of testBackends()) {
   let pgTemplate: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
   const open = async (): Promise<{ engine: BrainEngine; close(): Promise<void> }> => {
     if (backend === 'postgres') return pgTemplate!.clone();
-    const engine = new PGLiteEngine();
-    await engine.connect({});
-    await engine.initSchema();
-    return { engine, close: () => engine.disconnect() };
+    return isolatedSharedSkillsEngine();
   };
 
   describe(`managed manual-links temporal history #13059 (${backend})`, () => {
