@@ -30,7 +30,7 @@ function legacyHttpList(surface: typeof SURFACES[number], scopes: string[], gate
 /** The pre-A2 stdio list filter (surface, required-scope grant, gates), minus F5's owner-only (`cliOnly`) ops. */
 function legacyStdioList(surface: typeof SURFACES[number], scopes: string[], gates: Record<string, boolean>): string[] {
   return filterOpsForSurface(operations.filter(op => !op.cliOnly), surface)
-    .filter(op => !op.requiredScopes?.length || operationScopesAllowed(scopes, op))
+    .filter(op => (!op.requiredScopes?.length && op.scope !== 'agent') || operationScopesAllowed(scopes, op))
     .filter(op => !(op.publishGateKey && gates[op.publishGateKey] !== true))
     .map(op => op.name);
 }

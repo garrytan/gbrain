@@ -52,7 +52,7 @@ import { applyGeneratedDemotion } from '../../src/core/search/provenance-demotio
 import { brainHasImageVectors, forgetImageVectorPresence } from '../../src/core/search/image-vector-presence.ts';
 import { factEntitySlugs } from '../../src/core/mentions/siblings.ts';
 import { filterHint, searchFilterHint } from '../../src/core/search/filter-hint.ts';
-import { parseSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
+import { resolveSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
@@ -576,11 +576,16 @@ for (const kind of testBackends()) {
         expect(kw2Rows).toHaveLength(1);
         expect([...kw1Rows, ...kw2Rows].map(r => r.slug).sort()).toEqual(['notes/ev-cf-v1', 'notes/ev-cf-v2']);
 
-        // Tampering with cursor (removing or widening until) must fail closed.
-        const tampered = { ...ret1!.next! };
-        delete tampered.until;
-        const badRes = await dispatchToolCall(engine, 'search', tampered, mcpOpts(surface));
-        expect(badRes.isError).toBe(true);
+        // Omitting until on a valid d1. cursor inherits the pinned until without leaking post-cutoff pages;
+        // widening or changing until must still fail closed.
+        const omittedUntil = { ...ret1!.next! };
+        delete omittedUntil.until;
+        const inheritedRes = await dispatchToolCall(engine, 'search', omittedUntil, mcpOpts(surface));
+        expect(inheritedRes.isError).toBeFalsy();
+        const inheritedRows = parseMcpRows(inheritedRes);
+        expect(inheritedRows).toHaveLength(1);
+        expect(inheritedRows[0]!.slug).not.toBe('notes/ev-postcut-v3');
+        expect([...kw1Rows, ...inheritedRows].map(r => r.slug).sort()).toEqual(['notes/ev-cf-v1', 'notes/ev-cf-v2']);
         const widened = { ...ret1!.next!, until: '2026-06-01' };
         const widenedRes = await dispatchToolCall(engine, 'search', widened, mcpOpts(surface));
         expect(widenedRes.isError).toBe(true);
@@ -683,9 +688,14 @@ for (const kind of testBackends()) {
       expect(String(relNext!.until)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       const relPage2 = await dispatchToolCall(engine, 'search', relNext!, mcpOpts('full'));
       expect(parseMcpRows(relPage2)).toHaveLength(1);
-      // Replacing the pinned ISO timestamp with raw relative duration must fail closed with cursor mismatch.
-      const unpinned = { ...relNext!, until: '1d' };
-      expect((await dispatchToolCall(engine, 'search', unpinned, mcpOpts('full'))).isError).toBe(true);
+      // Repeating the unchanged relative duration ('1d') reuses the pinned ISO bound without drift;
+      // changing the relative duration ('2d') must fail closed with cursor mismatch.
+      const repeatedRel = { ...relNext!, until: '1d' };
+      const repeatedRes = await dispatchToolCall(engine, 'search', repeatedRel, mcpOpts('full'));
+      expect(repeatedRes.isError).toBeFalsy();
+      expect(parseMcpRows(repeatedRes)).toHaveLength(1);
+      const changedRel = { ...relNext!, until: '2d' };
+      expect((await dispatchToolCall(engine, 'search', changedRel, mcpOpts('full'))).isError).toBe(true);
     });
 
     async function seedDated(p: { slug: string; title: string; type?: string; body: string; effectiveDate: string; sourceId?: string; frontmatter?: Record<string, unknown> }): Promise<number> {
@@ -1893,7 +1903,7 @@ for (const kind of testBackends()) {
       for (const query of ['--until', '--since', '--']) {
         let caught: { fix?: { argv?: string[] } } | null = null;
         try {
-          parseSearchPagingWithDates(ctx, { query, match: 'keyword', cursor: 'd1.corrupt', since: '2025-01-01', until: '2026-01-01' });
+          resolveSearchPagingWithDates(ctx, { query, match: 'keyword', cursor: 'd1.corrupt', since: '2025-01-01', until: '2026-01-01' });
         } catch (e) {
           caught = e as { fix?: { argv?: string[] } };
         }
