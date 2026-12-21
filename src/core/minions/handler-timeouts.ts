@@ -64,6 +64,9 @@ export const HANDLER_DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'extract-conversation-facts': THIRTY_MIN_MS,
   'extract-takes-from-pages': THIRTY_MIN_MS,
   'connector-sync': THIRTY_MIN_MS,
+  // #12968: a brain-wide NER walk (onboard's extract_ner_links step submits it
+  // with no timeout_ms) outruns the 300s null-default on large brains.
+  'extract-ner': THIRTY_MIN_MS,
   'autopilot-cycle': THIRTY_MIN_MS,
   // #2194 fix #3: brain-wide maintenance (embed-all/orphans/purge/…) can run
   // longer than a single source cycle; give it the same 30-min budget.
