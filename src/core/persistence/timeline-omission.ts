@@ -177,6 +177,11 @@ export async function assertTimelineNotOmitted(engine: BrainEngine, input: { int
   slug: string; sourceId: string; content: string; prior: PageSnapshot | null }): Promise<void> {
   const policy = timelineWritePolicy(input.intent, input.remote, input.writer);
   if (!input.remote || policy?.section !== 'omitted' || policy.drop || !input.prior || input.prior.page.deleted_at) return;
-  const removed = await timelineRowsToRemove(engine, parseMarkdown(input.content, input.slug), input.prior, input.slug, input.writer, policy);
-  if (removed) throw timelineOmissionRefusal(input.slug, input.sourceId, removed, { expectedRevision: input.prior.revision });
+  const parsed = parseMarkdown(input.content, input.slug);
+  const removed = await timelineRowsToRemove(engine, parsed, input.prior, input.slug, input.writer, policy);
+  if (!removed) return;
+  const retryRemoved = input.writer === 'editing'
+    ? removed
+    : (await timelineRowsToRemove(engine, parsed, input.prior, input.slug, 'editing', { ...policy, drop: true })) ?? removed;
+  throw timelineOmissionRefusal(input.slug, input.sourceId, retryRemoved, { expectedRevision: input.prior.revision });
 }

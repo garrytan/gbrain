@@ -195,6 +195,46 @@ describe('#5969 (D3) remote put_page that omits the Timeline section', () => {
     });
   }, 120_000);
 
+  test('preserving remote put_page (force / omitted expected_revision) over unmarked + materialized rows reports the full retry deletion scope in consent prompt', async () => {
+    await fixture(async f => {
+      // Seed 1 unmarked bullet + 2 materialized bullets (materialized via preserving put over DB-only rows).
+      await f.put(f.local, withTimeline('Mixed draft.', '- **2025-01-01** | markdown — Initial milestone'), { force: true });
+      await f.engine.transaction(tx => withCoordinatedWrite(tx, [f.sourceId], async () => {
+        await tx.executeRaw(
+          `INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-03-01','operator','Materialized one','' FROM pages WHERE source_id=$1 AND slug=$2`,
+          [f.sourceId, slug]);
+        await tx.executeRaw(
+          `INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-04-01','operator','Materialized two','' FROM pages WHERE source_id=$1 AND slug=$2`,
+          [f.sourceId, slug]);
+      }, TEST_WRITE_ATTRIBUTION));
+      // A local preserving put (force: true, no expected_revision) materializes both DB-only rows as marked bullets into the page body.
+      await f.put(f.local, withTimeline('Mixed draft materialized.', '- **2025-01-01** | markdown — Initial milestone'), { force: true });
+      expect(await f.body()).toContain('<!-- gbrain:materialized ');
+      expect(await f.rows()).toEqual(['2025-01-01 Initial milestone', '2026-03-01 Materialized one', '2026-04-01 Materialized two']);
+
+      const currentRev = await f.revision();
+      for (const params of [{ force: true }, {}] as const) {
+        const error = await refusal(() => f.put(f.remote, withoutTimeline('Remote preserving rewrite.'), params));
+        expect(error.code).toBe('timeline_rows_would_be_removed');
+        expect(error.message).toContain('3 timeline row(s) dated 2025-01-01 to 2026-04-01');
+        expect(error.message).not.toContain('Materialized one');
+        expect(error.fix?.then?.user_message).toContain('3 timeline row(s) dated 2025-01-01 to 2026-04-01');
+        expect(error.fix?.then?.user_message).not.toContain('Materialized one');
+        expect(JSON.parse(error.detail!)).toEqual({
+          count: 3, earliest: '2025-01-01', latest: '2026-04-01', expected_revision: currentRev,
+        });
+        assertDestructiveRetryFix(error.toJSON().fix as RenderedAction | undefined, {
+          slug, sourceId: f.sourceId, revision: currentRev, rowsText: '3 timeline row(s) dated 2025-01-01 to 2026-04-01',
+        });
+      }
+      // After user confirms deleting all 3 rows, executing fix.then.mcp.arguments deletes the exact same 3 rows reported in user_message.
+      const refused = await refusal(() => f.put(f.remote, withoutTimeline('Remote preserving rewrite.'), { force: true }));
+      const approved = await f.put(f.remote, withoutTimeline('Approved mixed rewrite.'), { ...refused.fix!.then!.mcp!.arguments });
+      expect(approved.timeline_rows_removed).toMatchObject({ count: 3, earliest: '2025-01-01', latest: '2026-04-01' });
+      expect(await f.rows()).toEqual([]);
+    });
+  }, 120_000);
+
   test('drop_timeline: true deletes and reports them (dates only); revert_version restores them', async () => {
     await fixture(async f => {
       const before = await f.revision();
