@@ -74,6 +74,8 @@ export interface BodyScan {
   kind: 'ok';
   /** parseMarkdown(content) without the body regions. */
   parsed: Omit<ParsedMarkdown, 'compiled_truth' | 'timeline'>;
+  /** True when the file supplied an explicit title (frontmatter title:, body H1, or embedded fence title:). */
+  explicitTitle: boolean;
   truth: BodyPiece[];
   timeline: BodyPiece[];
   truthBytes: number;
@@ -1066,12 +1068,14 @@ export class BodyScanner {
     }
     const bodyTitle = this.bodyTitle;
     const embeddedTitle = this.embedded.title;
+    const explicitTitle = Boolean(coerceFrontmatterString(head.frontmatter.title).trim() || bodyTitle || embeddedTitle);
     return {
       kind: 'ok',
       parsed: {
         frontmatter: comparableFrontmatter(head.frontmatter),
         ...parsedMarkdownFields(head, () => bodyTitle || embeddedTitle, this.filePath, this.opts),
       },
+      explicitTitle,
       truth: this.pieces(truth),
       timeline: this.pieces(timeline),
       truthBytes,

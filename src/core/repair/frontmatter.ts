@@ -54,6 +54,7 @@ import { MAX_FILE_SIZE, type ContentRefusal } from '../import-screen.ts';
 import { importFromFile } from '../import-file.ts';
 import { resolveSlugForPath, slugifyPath } from '../sync.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
+import { legacyInferTitle } from '../persistence/align-stored.ts';
 import { digest, sha256 } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { clearGitHold, fileDriftSide, gitHoldFix, readGitSourceHolds, type GitHoldRecord } from '../persistence/sync-holds.ts';
@@ -289,10 +290,9 @@ async function reportSkippedSegmented(engine: BrainEngine, sourceIds: string[], 
 /** #4526: a body that begins with its own frontmatter block. */
 const EMBEDDED_BLOCK = /^\s*---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?[A-Za-z_][\w-]*:[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
-/** The title parseMarkdown falls back to when a file names none: the humanized slug. */
-function slugTitle(slug: string): string {
-  const name = slug.split('/').pop() ?? '';
-  return name.replace(/[-_]/g, ' ').trim().replace(/\b\w/g, c => c.toUpperCase()) || 'Untitled';
+/** Whether `title` matches the fallback title parseMarkdown derives from `slug` (current Unicode or legacy ASCII). */
+function isSlugFallbackTitle(slug: string, title: string): boolean {
+  return title === parseMarkdown('', `${slug}.md`).title || title === legacyInferTitle(`${slug}.md`);
 }
 
 /** Database-side damage worth a re-import from the canonical file. */
@@ -300,7 +300,7 @@ function pageDamage(page: PageRow | undefined, content: string): string | null {
   if (!page) return null;
   if (EMBEDDED_BLOCK.test(page.head)) return 'its stored body begins with an embedded frontmatter block';
   const titleLine = /^---[^\n]*\n[\s\S]*?^title:[ \t]*\S/m.test(content.replace(/^\uFEFF/, ''));
-  if (titleLine && page.title === slugTitle(page.slug)) return 'its stored title was derived from the slug although the file names a title';
+  if (titleLine && isSlugFallbackTitle(page.slug, page.title)) return 'its stored title was derived from the slug although the file names a title';
   return null;
 }
 

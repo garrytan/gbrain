@@ -1,4 +1,4 @@
-import { inferTypeFromPack, resolveParsedSubtype, type ParsedMarkdown } from '../markdown.ts';
+import { inferTypeFromPack, parseMarkdown, resolveParsedSubtype, type ParsedMarkdown } from '../markdown.ts';
 
 /**
  * Aligns a canonical file's parse with what its import over `stored` keeps (#1035, #5521): a file without an explicit
@@ -80,4 +80,34 @@ export function keepPackRenamedType(parsed: ParsedMarkdown, stored?: { type: str
  */
 export function keepGrandfatherStamp(frontmatter: Record<string, unknown>, existing?: { frontmatter?: Record<string, unknown> | null } | null): void {
   if (!Object.hasOwn(frontmatter, 'validate') && existing?.frontmatter?.validate === false) frontmatter.validate = false;
+}
+
+/** Pre-Unicode / pre-.mdx filename fallback title builder (legacy compatibility for upgraded brains). */
+export function legacyInferTitle(filePath?: string): string {
+  if (!filePath) return 'Untitled';
+  const parts = filePath.split('/');
+  const filename = parts[parts.length - 1]?.replace(/\.md$/i, '') || 'Untitled';
+  return filename.replace(/[-_]/g, ' ').trim().replace(/\b\w/g, c => c.toUpperCase()) || 'Untitled';
+}
+
+/**
+ * Aligns a titleless file's fallback title with an untouched stored page whose title came from
+ * either the pre-Unicode/pre-.mdx fallback builder or the file's recorded source_path (e.g. accented
+ * filenames whose slug strips diacritics). Never aligns when the file carries an explicit title.
+ */
+export function alignLegacyFallbackTitle(
+  parsed: { title: string },
+  stored: { title?: string; source_path?: string | null },
+  slug: string,
+  hasExplicitTitle: boolean,
+): void {
+  if (hasExplicitTitle || typeof stored.title !== 'string' || parsed.title === stored.title) return;
+  const storedTrimmed = stored.title.trim();
+  const sourcePath = stored.source_path;
+  if (
+    storedTrimmed === legacyInferTitle(`${slug}.md`) ||
+    (sourcePath ? storedTrimmed === legacyInferTitle(sourcePath) || storedTrimmed === parseMarkdown('', sourcePath).title : false)
+  ) {
+    parsed.title = stored.title;
+  }
 }

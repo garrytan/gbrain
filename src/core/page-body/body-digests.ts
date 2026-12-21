@@ -40,7 +40,7 @@ export type ByteSource = Pick<Uint8Array, 'length' | 'subarray'>;
 export interface FileReading { prefix: Uint8Array; skip: number }
 
 export type FileDigests =
-  | { kind: 'ok'; parsed: BodyScan['parsed']; digests: RegionDigests; factsFence: boolean; regions: Record<BodyRegion, readonly BodyPiece[]> }
+  | { kind: 'ok'; parsed: BodyScan['parsed']; explicitTitle: boolean; digests: RegionDigests; factsFence: boolean; regions: Record<BodyRegion, readonly BodyPiece[]> }
   | { kind: 'unreadable'; reason: 'invalid_utf8' | 'frontmatter_head_unbounded' };
 
 function count(piece: Uint8Array, field: 'fileBytes' | 'segmentBytes'): Uint8Array {
@@ -80,7 +80,7 @@ export function fileBodyDigests(bytes: ByteSource, reading: FileReading, filePat
     }
     return hash.digest('hex');
   };
-  return { kind: 'ok', parsed: scan.parsed, digests: { truth: digest(scan.truth), timeline: digest(scan.timeline) }, factsFence,
+  return { kind: 'ok', parsed: scan.parsed, explicitTitle: scan.explicitTitle, digests: { truth: digest(scan.truth), timeline: digest(scan.timeline) }, factsFence,
     regions: { truth: scan.truth, timeline: scan.timeline } };
 }
 

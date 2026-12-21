@@ -11,8 +11,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
-import { classifyImportHold, comparableFrontmatter, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
-import { alignWithStored } from './align-stored.ts';
+import { classifyImportHold, comparableFrontmatter, explicitMarkdownTitle, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
+import { alignLegacyFallbackTitle, alignWithStored } from './align-stored.ts';
 import { assertLargePageReplacement } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -294,8 +294,8 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
   const expected = storedReadings(stored).map(page => canonical(page, snapshot.tags));
   const difference = async (content: string, inferred: boolean) => {
-    const parsed = parseMarkdown(content, slug, { activePack });
-    const type = importedFileType(parsed, snapshot.page, inferred);
+    const parsed = parseMarkdown(content, `${slug}.md`, { activePack });
+    const type = importedFileType(parsed, snapshot.page, inferred, slug, Boolean(explicitMarkdownTitle(content)));
     // Withdrawal overlays intentionally precede physical mirroring.
     const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
       stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }) }, parsed.tags);
@@ -330,8 +330,8 @@ const SPLICE_REFUSED_KEYS = new Set([...PROTECTED_FRONTMATTER_KEYS, 'trust_tier'
 export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, fileText: string, snapshot: PageSnapshot, content: string | null,
   activePack?: ParseOpts['activePack']): Promise<string | null> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
-  const file = parseMarkdown(fileText, slug, { activePack });
-  const type = importedFileType(file, snapshot.page, false);
+  const file = parseMarkdown(fileText, `${slug}.md`, { activePack });
+  const type = importedFileType(file, snapshot.page, false, slug, Boolean(explicitMarkdownTitle(fileText)));
   const bodies = await overlayCanonicalBodies(engine.executeRaw.bind(engine), file.compiled_truth, file.timeline ?? '', snapshot.withdrawals,
     { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
   const bare = (page: Parameters<typeof canonical>[0], tags: string[]) => digest(canonical({ ...page, frontmatter: {} }, tags));
@@ -343,13 +343,13 @@ export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, f
   const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/;
   const fileHead = head.exec(fileText);
   if (content === null) return fileHead ? '' : null;
-  const incoming = parseMarkdown(content, slug, { activePack });
+  const incoming = parseMarkdown(content, `${slug}.md`, { activePack });
   if (digest(comparableFrontmatter(withoutSafetyAssessments(incoming.frontmatter))) !== digest(stored)
     || bare({ ...incoming, compiled_truth: '', timeline: '' }, incoming.tags) !== bare({ ...snapshot.page, compiled_truth: '', timeline: '' }, snapshot.tags)) return null;
   const contentHead = head.exec(content);
   if (!fileHead || !contentHead) return null;
   const spliced = fileHead[0] + content.slice(contentHead[0].length);
-  const check = parseMarkdown(spliced, slug, { activePack });
+  const check = parseMarkdown(spliced, `${slug}.md`, { activePack }); alignLegacyFallbackTitle(check, snapshot.page, slug, Boolean(explicitMarkdownTitle(spliced)));
   return digest(check.frontmatter) === digest(file.frontmatter) && check.title === file.title && check.type === incoming.type && digest(check.tags) === digest(file.tags)
     && check.compiled_truth === incoming.compiled_truth && (check.timeline ?? '') === (incoming.timeline ?? '') ? spliced : null;
 }
@@ -389,9 +389,9 @@ export function labelEditRefused(page: { source_id: string; slug: string }, keys
  */
 export function labelEditFit(slug: string, before: Buffer | FileBytes, content: string, edit: LabelEdit, snapshot: PageSnapshot, activePack?: ParseOpts['activePack']): string | { keys: string[] } {
   const read = (text: string, file: boolean) => {
-    const parsed = parseMarkdown(text, slug, { activePack });
+    const parsed = parseMarkdown(text, `${slug}.md`, { activePack });
     // The type first: aligning a file's parse with the stored page also adds the stamps only the database holds to its frontmatter.
-    const type = file ? importedFileType(parsed, snapshot.page, false) : parsed.type;
+    const type = file ? importedFileType(parsed, snapshot.page, false, slug, Boolean(explicitMarkdownTitle(text))) : parsed.type;
     return canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags);
   };
   const spliced = before instanceof Buffer ? spliceLabelLines(before.toString('utf8'), edit) : null;
@@ -409,19 +409,19 @@ export function labelEditFit(slug: string, before: Buffer | FileBytes, content: 
  */
 export async function protectedLocalEdit(engine: BrainEngine, slug: string, fileText: string, snapshot: PageSnapshot, activePack?: ParseOpts['activePack']): Promise<boolean> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
-  const file = parseMarkdown(fileText, slug, { activePack });
-  if (file.title !== snapshot.page.title || importedFileType(file, snapshot.page, false) !== snapshot.page.type) return true;
+  const file = parseMarkdown(fileText, `${slug}.md`, { activePack });
+  if (importedFileType(file, snapshot.page, false, slug, Boolean(explicitMarkdownTitle(fileText))) !== snapshot.page.type || file.title !== snapshot.page.title) return true;
   const fileFrontmatter = comparableFrontmatter(withoutSafetyAssessments(file.frontmatter));
   const stored = comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {}));
   return [...new Set([...Object.keys(fileFrontmatter), ...Object.keys(stored)])].some(key => digest(fileFrontmatter[key] ?? null) !== digest(stored[key] ?? null)
     && (POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key) || key === 'slug'));
 }
 /** The type a file's parse compares with (`fileMatchesSnapshot`), after aligning the parse with what its import over `page` stores. */
-function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'frontmatter'>, inferred: boolean): Page['type'] {
+function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'title' | 'source_path' | 'frontmatter'>, inferred: boolean, slug: string, hasExplicitTitle: boolean): Page['type'] {
   // #5521 parity for subtype (#5928): a pack rule is not part of the file's bytes, so a file
   // without an explicit `subtype:` keeps the stored subtype (or none); the import still stamps it.
   delete parsed.inferredSubtype;
-  alignWithStored(parsed, page, inferred);
+  alignWithStored(parsed, page, inferred); alignLegacyFallbackTitle(parsed, page, slug, hasExplicitTitle);
   return parsed.type;
 }
 /** The withdrawal ledger readPageSnapshot overlaid the snapshot's body with, for a segmented body read under it. */
@@ -441,12 +441,12 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
   const needsOverlay = ledgerApplies(ledger) || !!strippedRows?.length;
   let stored: RegionDigests | undefined, storedRaw: RegionDigests | undefined;
   const matches = async (reading: FileReading, inferred: boolean) => {
-    const file = fileBodyDigests(bytes, reading, slug, { activePack });
+    const file = fileBodyDigests(bytes, reading, `${slug}.md`, { activePack });
     await between?.();
     if (file.kind !== 'ok') return file.reason;
     const same = (fileDigests: RegionDigests, storedDigests: RegionDigests) => {
       const parsed = { ...file.parsed, compiled_truth: fileDigests.truth, timeline: fileDigests.timeline };
-      const type = importedFileType(parsed, snapshot.page, inferred);
+      const type = importedFileType(parsed, snapshot.page, inferred, slug, file.explicitTitle);
       return digest(canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags))
         === digest(canonical({ ...withoutBody(snapshot.page), frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}), compiled_truth: storedDigests.truth, timeline: storedDigests.timeline }, snapshot.tags));
     };
@@ -1138,7 +1138,7 @@ function assertPrivateRequestAllowed(row: WriteRequest, content: string, frontma
 function remoteCoreMarkingKept(row: WriteRequest, snapshot: PageSnapshot | null, content: string, activePack: ParseOpts['activePack']): string {
   if (!row.authority.remote || !snapshot || snapshot.page.deleted_at || typeof content !== 'string'
     || (snapshot.page.frontmatter?.always_load === undefined && snapshot.page.frontmatter?.core_priority === undefined)) return content;
-  const parsed = parseMarkdown(content, row.slug, { activePack });
+  const parsed = parseMarkdown(content, `${row.slug}.md`, { activePack });
   const carried = carryCoreMarking(snapshot.page.frontmatter, parsed.frontmatter ?? {});
   if (carried.always_load === parsed.frontmatter?.always_load && carried.core_priority === parsed.frontmatter?.core_priority) return content;
   return serializePageToMarkdown({ ...snapshot.page, ...parsed, frontmatter: carried }, parsed.tags);
@@ -1229,7 +1229,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     content = serializePageToMarkdown(page, tags);
   }
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
-    const parsed=parseMarkdown(content,row.slug,{ activePack });
+    const parsed=parseMarkdown(content,`${row.slug}.md`,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
     const compiled_truth=preserveProtectedTakes(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=preserveProtectedTakes(parsed.timeline??'',snapshot?.page.timeline??'');
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
@@ -1247,7 +1247,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // #5567: database-only timeline rows are written back into the page before
   // the no-op check, digest, rendering and chunking see the body.
   if (projected && snapshot && !replacesTombstone && typeof content === 'string') {
-    const parsed = parseMarkdown(content,row.slug);
+    const parsed = parseMarkdown(content,`${row.slug}.md`);
     enterClaimStep(clock, 'materialize_timeline', undefined, 'db');
     const { timeline, materialized } = await materializeTimeline(engine,parsed,row.slug,snapshot,writer,timelinePolicy);
     if (materialized) content = serializePageToMarkdown({...snapshot.page,...parsed,timeline,type:parsed.typeExplicit ? parsed.type : snapshot.page.type},parsed.tags);
@@ -1256,7 +1256,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // Detect an exact canonical no-op before ingestion can invoke any provider.
   // Revision/identity checks above still apply to stale identical replacements.
   if (snapshot && (snapshot.page.deleted_at != null) === targetDeleted && typeof content === 'string') {
-    const incoming = parseMarkdown(content,row.slug,{ activePack });
+    const incoming = parseMarkdown(content,`${row.slug}.md`,{ activePack });
     resolveParsedSubtype(incoming, snapshot.page);
     const tags = versionTags ?? [...new Set([...snapshot.tags,...incoming.tags])].sort();
     if (digest(canonical(snapshot.page,snapshot.tags)) === digest(canonical(incoming,tags))) {
