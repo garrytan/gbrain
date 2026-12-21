@@ -1056,16 +1056,14 @@ export class MinionWorker extends EventEmitter {
   requestShutdown(): void {
     if (this.running) console.log('Minion worker shutting down...');
     this.running = false;
-    this.idleWaiter.wake('stop');
-    this.slotWaiter.wake('stop');
+    this.idleWaiter.wake('stop'); this.slotWaiter.wake('stop');
     if (!this.shutdownAbort.signal.aborted) this.shutdownAbort.abort(new Error('shutdown'));
   }
 
   /** Stop the worker gracefully. */
   stop(): void {
     this.running = false;
-    this.idleWaiter.wake('stop');
-    this.slotWaiter.wake('stop');
+    this.idleWaiter.wake('stop'); this.slotWaiter.wake('stop');
     this.wakeDrain?.stop(); this.wakeDrain = null;
     try { this.eldHistogram?.disable(); } catch { /* fail-open */ }
   }
