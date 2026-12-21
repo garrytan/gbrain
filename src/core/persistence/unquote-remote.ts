@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
-import { OperationError } from '../ops/contract.ts';
+import { OperationError, type OperationContext } from '../ops/contract.ts';
+import { screenUploadedSecrets, screenWriteSecrets, type SecretsRedacted } from './write-secrets.ts';
 import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
@@ -233,4 +234,76 @@ export async function unquoteRemoteEditTarget(
     }
   }
   return changed ? { ...target, edits } : target;
+}
+
+/** Merge secret-redaction counters when a second pass screens post-unquote text. */
+export function mergeSecretsRedacted(base: SecretsRedacted | null, extra: SecretsRedacted | null): SecretsRedacted | null {
+  if (!extra) return base;
+  if (!base) return extra;
+  return { count: base.count + extra.count, patterns: [...new Set([...base.patterns, ...extra.patterns])].sort() };
+}
+
+/** Screen post-unquote staged upload text against secrets.on_write (throws secret_in_write under block or redact). */
+export async function assertUnquotedUploadSecrets(text: string): Promise<void> {
+  const err = await screenUploadedSecrets({ remote: true }, async function* () { yield Buffer.from(text, 'utf8'); });
+  if (err) throw err;
+}
+
+/** Screen post-unquote text on put_page, edit_page, or append_page against secrets.on_write. */
+export function screenPostUnquoteParams(
+  ctx: Pick<OperationContext, 'remote'>,
+  operation: string,
+  params: Record<string, unknown>,
+  serverComposed?: boolean,
+): { params: Record<string, unknown>; redacted: SecretsRedacted | null } {
+  return serverComposed ? { params, redacted: null } : screenWriteSecrets(ctx, operation, params);
+}
+
+/** Remote put_page admission unquote + post-unquote secret screen. */
+export async function unquoteAdmittedPut(
+  ctx: Pick<OperationContext, 'engine' | 'remote'>,
+  sourceId: string,
+  slug: string,
+  content: string,
+  serverComposed?: boolean,
+): Promise<{ content: string; redacted: SecretsRedacted | null }> {
+  const unquoted = await unquotedPutContent(ctx.engine, sourceId, slug, content);
+  if (unquoted === content) return { content, redacted: null };
+  const post = screenPostUnquoteParams(ctx, 'put_page', { content: unquoted }, serverComposed);
+  return { content: post.params.content as string, redacted: post.redacted };
+}
+
+/** Remote edit_page admission unquote + post-unquote secret screen + full target re-validation. */
+export async function unquoteAdmittedEdit(
+  ctx: Pick<OperationContext, 'engine' | 'remote'>,
+  sourceId: string,
+  slug: string,
+  parsedTarget: ParsedEditTarget,
+  intent: Record<string, unknown>,
+  revalidate: (params: Record<string, unknown>) => ParsedEditTarget,
+  serverComposed?: boolean,
+): Promise<{ target: ParsedEditTarget; redacted: SecretsRedacted | null }> {
+  const unquoted = await unquoteRemoteEditTarget(ctx.engine, sourceId, slug, parsedTarget);
+  if (unquoted === parsedTarget) return { target: parsedTarget, redacted: null };
+  const key = unquoted.kind === 'edits' ? 'edits' : 'section';
+  const post = screenPostUnquoteParams(ctx, 'edit_page', { [key]: unquoted.kind === 'edits' ? unquoted.edits : unquoted.section }, serverComposed);
+  intent[key] = post.params[key];
+  return { target: revalidate(intent), redacted: post.redacted };
+}
+
+/** Remote direct append_page admission unquote + post-unquote secret screen + append validation. */
+export async function unquoteAdmittedAppend(
+  ctx: Pick<OperationContext, 'engine' | 'remote'>,
+  sourceId: string,
+  slug: string,
+  text: string,
+  assertValid: (value: string) => void,
+  serverComposed?: boolean,
+): Promise<{ text: string; redacted: SecretsRedacted | null }> {
+  const unquoted = await unquotedBodyFragment(ctx.engine, sourceId, slug, text, { operation: 'append_page', checkSummarized: true });
+  if (unquoted === text) return { text, redacted: null };
+  const post = screenPostUnquoteParams(ctx, 'append_page', { text: unquoted }, serverComposed);
+  const finalText = post.params.text as string;
+  assertValid(finalText);
+  return { text: finalText, redacted: post.redacted };
 }

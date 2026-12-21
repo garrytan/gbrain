@@ -28,7 +28,7 @@ import { ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL } from './journal.ts';
 import { BRAIN_STAGED_KEY, RELEASE_STAGED_CTE, readUploadLimits, stagedCounterKeys, stagedQuotaExhausted } from './limits.ts';
 import type { Principal, SqlEngine, WriteRequest } from './model.ts';
 import { timelineSectionOf } from './timeline-omission.ts';
-import { unquotedPutContent } from './unquote-remote.ts';
+import { assertUnquotedUploadSecrets, unquotedPutContent } from './unquote-remote.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 
 export type UploadMode = 'create' | 'replace' | 'append';
@@ -349,6 +349,7 @@ export async function prepareStagedUpload<T extends Publishable>(engine: BrainEn
     const content = row.authority.remote
       ? await unquotedPutContent(engine, row.source_id, row.slug, staged, { operation: 'commit_page_upload' })
       : staged;
+    if (content !== staged) await assertUnquotedUploadSecrets(content);
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
     return prepare({ ...row, intent: { ...rest, content,
       ...(rest.kind === undefined && rest.timeline_section === undefined ? { timeline_section: timelineSectionOf(content, row.slug) } : {}) } });

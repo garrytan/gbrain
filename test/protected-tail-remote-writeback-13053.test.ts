@@ -798,5 +798,111 @@ for (const backend of testBackends()) {
 
       expect(parseFactsFence(`Doc \`${FACTS_FENCE_BEGIN}\`.\n`).warnings).toEqual([]);
     }, 90_000);
+
+    test('12. review regressions: takes splice stays outside code fences, legacy Fence #1 with quoted marker/takes:end refuses, and local edit_page protects downstream live fences', async () => {
+      // 12a (Specialist #1): live takes fence before an unpaired quoted facts begin marker inside a fenced code block
+      // and inside an inline code span — exact-tail preservation must re-insert takes OUTSIDE markdown code.
+      const fencedStored = `Intro.\n\n${takesFence('Active take before fenced quote')}\n\n\`\`\`markdown\n${FACTS_FENCE_BEGIN}\n\`\`\`\n\nTail prose.`;
+      const fencedIncoming = `Updated.\n\n\`\`\`markdown\n${FACTS_FENCE_BEGIN}\n\`\`\`\n\nTail prose.`;
+      const fencedOut = preserveProtectedTakes(fencedIncoming, fencedStored);
+      expect(parseTakesFence(fencedOut).takes).toHaveLength(1);
+      expect(fencedOut).toContain(`\`\`\`markdown\n${FACTS_FENCE_BEGIN}\n\`\`\``);
+      expect(fencedOut).toContain('Updated.');
+      expect(fencedOut).toContain('Tail prose.');
+
+      const inlineStored = `Intro.\n\n${takesFence('Active take before inline quote')}\n\nQuote \`${FACTS_FENCE_BEGIN}\` inline.\n\nTail prose.`;
+      const inlineIncoming = `Updated.\n\nQuote \`${FACTS_FENCE_BEGIN}\` inline.\n\nTail prose.`;
+      const inlineOut = preserveProtectedTakes(inlineIncoming, inlineStored);
+      expect(parseTakesFence(inlineOut).takes).toHaveLength(1);
+      expect(inlineOut).toContain(`Quote \`${FACTS_FENCE_BEGIN}\` inline.`);
+
+      // 12b (Red-Team #2): legacy multi-facts-fence page where Fence #1 contains a backtick-quoted facts begin
+      // or a stray takes:end marker — parseAllFactsFencesFor emits warnings: [], so preserveProtectedTakes MUST
+      // NOT delegate away refusal and silently drop hidden prose and Fence #2.
+      for (const [tag, innerNoise] of [
+        ['quoted-begin-in-fence1', `| 1 | See \`${FACTS_FENCE_BEGIN}\` | world | 2026-01-01 | test |`],
+        ['stray-takes-end-in-fence1', `| 1 | Note ${TAKES_FENCE_END} here | world | 2026-01-01 | test |`],
+      ] as const) {
+        const slug = `people/legacy-multi-${tag}-example`;
+        const doc = [
+          '---',
+          'title: Legacy Multi',
+          'type: person',
+          '---',
+          '',
+          '# Legacy Multi',
+          '',
+          FACTS_FENCE_BEGIN,
+          '| # | Claim | Visibility | Recorded | Source |',
+          '|---|---|---|---|---|',
+          innerNoise,
+          FACTS_FENCE_END,
+          '',
+          'Secret tail prose between fences.',
+          '',
+          factsFence([factRow(2, 'Second fence world claim', 'world')]),
+          '',
+        ].join('\n');
+        await engine.setConfig('fences.normalize', 'false');
+        try {
+          await importFromContent(engine, slug, doc, { sourceId: 'default', noEmbed: true });
+        } finally {
+          await engine.setConfig('fences.normalize', 'true');
+        }
+        const before = await readBody(slug);
+        const putRes = await remoteRoundTripPut(slug, c => c.replace('# Legacy Multi', '# Legacy Multi Edited'));
+        expect(putRes.isError).toBe(true);
+        expect((await readBody(slug)).truth).toBe(before.truth);
+      }
+
+      // 12c (Red-Team #3): local (remote=false) edit_page on a page with a quoted facts marker inside markdown code
+      // above live facts and takes fences MUST still refuse mutating/wiping the downstream live fences.
+      const localEditSlug = 'notes/local-edit-past-quoted-example';
+      const localBody = [
+        '## Docs',
+        '',
+        `Example: \`${FACTS_FENCE_BEGIN}\` and \`${FACTS_FENCE_END}\`.`,
+        '',
+        '## Live Section',
+        '',
+        'Editable prose above live fences.',
+        '',
+        factsFence([
+          factRow(1, 'Local world claim', 'world'),
+          factRow(2, 'Local private claim', 'private'),
+        ]),
+        '',
+        takesFence('Local protected take'),
+      ].join('\n');
+      await seedLocal(localEditSlug, localBody);
+      const rev = (await engine.readPageSnapshot(localEditSlug, { sourceId: 'default' }))!.revision;
+
+      const badLocalEdit = await call('edit_page', {
+        slug: localEditSlug,
+        expected_revision: rev,
+        edits: [{ old_text: 'Local protected take', new_text: 'Tampered take' }],
+      }, false);
+      expect(badLocalEdit.isError).toBe(true);
+      expect(badLocalEdit.text).toMatch(/edit_protected_span|protected/i);
+
+      const badLocalSection = await call('edit_page', {
+        slug: localEditSlug,
+        expected_revision: rev,
+        section: { heading: '## Live Section', mode: 'replace', content: 'Wiped section body.' },
+      }, false);
+      expect(badLocalSection.isError).toBe(true);
+      expect(badLocalSection.text).toMatch(/protected_fence_in_section|protected/i);
+
+      const goodLocalEdit = await call('edit_page', {
+        slug: localEditSlug,
+        expected_revision: rev,
+        edits: [{ old_text: 'Editable prose above live fences.', new_text: 'Updated prose above live fences.' }],
+      }, false);
+      expect(goodLocalEdit.isError).toBe(false);
+      const afterLocal = await readBody(localEditSlug);
+      expect(afterLocal.truth).toContain('Updated prose above live fences.');
+      expect(afterLocal.truth).toContain('Local private claim');
+      expect(parseTakesFence(afterLocal.truth).takes).toHaveLength(1);
+    }, 90_000);
   });
 }

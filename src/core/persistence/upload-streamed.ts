@@ -192,7 +192,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
       if (!sawTargetQuote && targetMarker) {
         for (let idx = windowText.indexOf(targetMarker); idx !== -1; idx = windowText.indexOf(targetMarker, idx + 1)) {
           const afterMarker = windowText.slice(idx + targetMarker.length);
-          if (/^\r?\n`{3,}text\r?\n/.test(afterMarker)) { sawTargetQuote = true; break; }
+          if (/^\r?\n[ \t]*`{3,}text\r?\n/.test(afterMarker)) { sawTargetQuote = true; break; }
         }
       }
       if (checkSummarized && !sawSummarized && /, arguments omitted\]/.test(windowText)) {

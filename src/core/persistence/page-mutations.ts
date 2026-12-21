@@ -51,7 +51,7 @@ import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisori
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
-import { unquotedBodyFragment, unquotedPutContent, unquoteRemoteEditTarget } from './unquote-remote.ts';
+import { mergeSecretsRedacted, unquoteAdmittedAppend, unquoteAdmittedEdit, unquoteAdmittedPut } from './unquote-remote.ts';
 export { unquotedPutContent } from './unquote-remote.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
@@ -415,6 +415,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // journaled and every guard below checks the parameters that are. A server-composed resubmit carries stored text the
   // caller never sent, so only what its operation screened is screened.
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
+  let secretsRedacted = screened.redacted;
   input = { ...input, params: screened.params };
   if (input.operation === 'fast_import_head') {
     throw new OperationError('invalid_params', 'fast_import_head is reserved for the trusted canonical owner.',
@@ -513,7 +514,9 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (nulRemoved) ctx.logger?.warn(`[nul_removed] ${input.operation} ${JSON.stringify(String(p.slug))}: removed ${nulRemoved} U+0000 character(s) from the page text; the page is stored without them.`);
   // After the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
   if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string' && typeof p.slug === 'string') {
-    p.content = await unquotedPutContent(ctx.engine, sourceId, normalizeSlug(p.slug), p.content);
+    const res = await unquoteAdmittedPut(ctx, sourceId, normalizeSlug(p.slug), p.content, input.serverComposed);
+    p.content = res.content;
+    secretsRedacted = mergeSecretsRedacted(secretsRedacted, res.redacted);
   }
   let slug = storedKey ?? (typeof p.slug === 'string' ? normalizeSlug(p.slug) : '');
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
@@ -597,13 +600,9 @@ export async function preparePageAdmission(ctx: OperationContext,
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
     assertEditRevision(snapshot.revision, p.expected_revision);
     const parsedTarget = parseEditTarget(p);
-    const target = ctx.remote !== false
-      ? await unquoteRemoteEditTarget(ctx.engine, sourceId, slug, parsedTarget)
-      : parsedTarget;
-    if (target !== parsedTarget) {
-      if (target.kind === 'edits') intent.edits = target.edits;
-      else intent.section = target.section;
-    }
+    const edited = ctx.remote !== false ? await unquoteAdmittedEdit(ctx, sourceId, slug, parsedTarget, intent, parseEditTarget, input.serverComposed) : { target: parsedTarget, redacted: null };
+    const target = edited.target;
+    secretsRedacted = mergeSecretsRedacted(secretsRedacted, edited.redacted);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);
@@ -618,15 +617,10 @@ export async function preparePageAdmission(ctx: OperationContext,
       throw new OperationError('page_not_found', `Page not found: ${slug}`, 'append_page adds to an existing page; create it with put_page.');
     }
     if (ctx.remote !== false && typeof intent.text === 'string') {
-      const unquoted = await unquotedBodyFragment(ctx.engine, sourceId, slug, intent.text, {
-        operation: 'append_page',
-        checkSummarized: true,
-      });
-      if (unquoted !== intent.text) {
-        const { assertAppendText } = await import('./page-append.ts');
-        assertAppendText(unquoted);
-        intent.text = unquoted;
-      }
+      const { assertAppendText } = await import('./page-append.ts');
+      const appended = await unquoteAdmittedAppend(ctx, sourceId, slug, intent.text, assertAppendText, input.serverComposed);
+      intent.text = appended.text;
+      secretsRedacted = mergeSecretsRedacted(secretsRedacted, appended.redacted);
     }
   }
   let binding = boundAtStart;
@@ -677,7 +671,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     && !publishesDatabaseOnly(join(binding.local_path, binding.relative_path), slug, snapshot)) {
     throw colonSlugWindowsRefusal(slug, sourceId);
   }
-  return { typeWarning, slugAdvisory, secretsRedacted: screened.redacted,
+  return { typeWarning, slugAdvisory, secretsRedacted,
     precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,
     admission: { origin: ctx.admissionOrigin, principal, operation: input.operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId: input.batch ? undefined : clientRequestIdOf(params.request_id), callerIntent, intent, authority,

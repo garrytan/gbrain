@@ -1,4 +1,4 @@
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, hasRepeatedFactsFenceMarker } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, hasRepeatedFactsFenceMarker, parseAllFactsFencesFor } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { opError } from '../ops/contract.ts';
 import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
@@ -86,15 +86,18 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
 
   // 1. Stored truncated tail (anything sanitizeRemoteBody cut to EOF under combined PROTECTED_PAIRS).
   let storedTailPreserved = false;
+  let preservedTailQuoted = false;
+  let incomingCode: ReturnType<typeof scanMarkdownCode> | null = null;
   if (before.truncatedAt !== -1) {
     const tailIsTakes = cleanStored.startsWith(TAKES_FENCE_BEGIN, before.truncatedAt);
     const storedTail = cleanStored.slice(before.truncatedAt);
     const storedTailQuoted = codeEndAt(scanMarkdownCode(cleanStored), before.truncatedAt) !== -1;
-    const tailBuriesTakes = storedTail.includes(TAKES_FENCE_BEGIN);
+    const tailBuriesTakes = storedTail.includes(TAKES_FENCE_BEGIN) || storedTail.includes(TAKES_FENCE_END);
     const openTakesAtTail = tailIsTakes || protectedRegions(storedTail, TAKES_PAIR).truncatedAt !== -1;
 
+    incomingCode = after.truncatedAt !== -1 ? scanMarkdownCode(cleanIncoming) : null;
     const incomingTailQuoted = after.truncatedAt !== -1
-      && codeEndAt(scanMarkdownCode(cleanIncoming), after.truncatedAt) !== -1;
+      && codeEndAt(incomingCode!, after.truncatedAt) !== -1;
     const exactTail = after.truncatedAt !== -1
       && incomingTailQuoted === storedTailQuoted
       && cleanIncoming.slice(after.truncatedAt) === storedTail;
@@ -106,9 +109,12 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
 
     if (exactTail || appendedTail) {
       storedTailPreserved = true;
-    } else if (!tailIsTakes && !storedTailQuoted && !tailBuriesTakes && hasRepeatedFactsFenceMarker(cleanStored)) {
-      // Legacy multi-fence page with an unclosed live Fence #2 (no buried takes):
-      // delegate to mergeHiddenFactRows so callers keep typed target_fence_malformed (#11003).
+      preservedTailQuoted = incomingTailQuoted;
+    } else if (!tailIsTakes && !storedTailQuoted && !tailBuriesTakes
+      && hasRepeatedFactsFenceMarker(cleanStored) && parseAllFactsFencesFor(cleanStored).warnings.length > 0) {
+      // Legacy multi-fence page with an unclosed live Fence #2 (no buried takes) that
+      // parseAllFactsFencesFor flags with warnings: delegate to mergeHiddenFactRows so
+      // callers keep typed target_fence_malformed (#11003).
     } else if (tailIsTakes) {
       throw takesMustBeRepairedError();
     } else if (storedTailQuoted) {
@@ -155,7 +161,19 @@ export function preserveProtectedTakes(incoming: string, stored: string, opts?: 
   if (!beforeTakes.read) throw quotedTakesProtectedError();
 
   if (storedTailPreserved) {
-    return `${incomingPrefix.trimEnd()}\n\n${beforeTakes.text}\n\n${cleanIncoming.slice(after.truncatedAt)}`;
+    let insertAt = after.truncatedAt;
+    if (preservedTailQuoted) {
+      const code = incomingCode ?? scanMarkdownCode(cleanIncoming);
+      const enclosingFence = code.fenced.find(([s, e]) => after.truncatedAt >= s && after.truncatedAt < e);
+      insertAt = enclosingFence ? enclosingFence[0] : cleanIncoming.lastIndexOf('\n', after.truncatedAt - 1) + 1;
+      const strictlyInsideFence = code.fenced.some(([s, e]) => insertAt > s && insertAt < e);
+      if (strictlyInsideFence || (code.unclosedAt !== -1 && insertAt >= code.unclosedAt)) {
+        throw quotedFactsProtectedError();
+      }
+    }
+    const beforePart = cleanIncoming.slice(0, insertAt).trimEnd();
+    const afterPart = cleanIncoming.slice(insertAt);
+    return beforePart ? `${beforePart}\n\n${beforeTakes.text}\n\n${afterPart}` : `${beforeTakes.text}\n\n${afterPart}`;
   }
   return `${incoming.trimEnd()}\n\n${beforeTakes.text}`;
 }

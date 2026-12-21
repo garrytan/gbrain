@@ -48,7 +48,7 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { openSegmentedBody, readBodyRange } from '../page-body/read-range.ts';
 import { ledgerApplies } from '../page-body/segment-ledger.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
-import { unquotedBodyFragment } from './unquote-remote.ts';
+import { assertUnquotedUploadSecrets, unquotedBodyFragment } from './unquote-remote.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
@@ -428,13 +428,16 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
   if (expected && expected !== stored.revision) throw revisionRefusal(row, stored.revision);
   const rawText = await appendedText(engine, intent);
   const remote = row.authority.remote;
-  const text = remote
+  const text = remote && Boolean(intent.body_ref)
     ? await unquotedBodyFragment(engine, row.source_id, row.slug, rawText, {
-      operation: intent.body_ref ? 'commit_page_upload' : 'append_page',
+      operation: 'commit_page_upload',
       checkSummarized: true,
     })
     : rawText;
-  if (text !== rawText) assertAppendText(text);
+  if (text !== rawText) {
+    assertAppendText(text);
+    await assertUnquotedUploadSecrets(text);
+  }
   const expectedTail = intent.preconditions?.expected_tail_sha256;
   const checkTail = (tail: RegionTail) => {
     if (expectedTail && ((remote && tail.guarded) || sha256Hex(tail.bytes) !== expectedTail)) throw tailRefusal(row, tail.region);
