@@ -879,8 +879,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -889,7 +889,7 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
+            "rateLimit#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -898,8 +898,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -908,8 +908,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -918,8 +918,27 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/continuity/worker_context"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_propose"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -928,8 +947,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -938,8 +957,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -948,8 +967,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -975,7 +994,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -984,7 +1003,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -993,7 +1012,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -1002,7 +1021,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -1011,7 +1030,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "delete",
@@ -1020,7 +1039,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -1029,7 +1048,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -1038,7 +1057,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -1047,7 +1066,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -1056,7 +1075,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "delete",
@@ -2035,8 +2054,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2045,7 +2064,7 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
+            "rateLimit#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -2054,8 +2073,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2064,8 +2083,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2074,8 +2093,27 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/continuity/worker_context"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_propose"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2084,8 +2122,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2094,8 +2132,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2104,8 +2142,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#7",
-            "guardContinuityMutation#9",
+            "rateLimit#9",
+            "guardContinuityMutation#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2131,7 +2169,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -2140,7 +2178,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -2149,7 +2187,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -2158,7 +2196,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -2167,7 +2205,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "delete",
@@ -2176,7 +2214,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -2185,7 +2223,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -2194,7 +2232,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "get",
@@ -2203,7 +2241,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "post",
@@ -2212,7 +2250,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#10",
+            "requireRelayAdmin#11",
             "<anonymous>"
           ],
           "method": "delete",

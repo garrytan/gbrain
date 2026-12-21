@@ -166,7 +166,7 @@ async function setup(b: Box, extra: string[]) {
 }
 const configPath = (b: Box) => join(b.home, '.gbrain', 'config.json');
 const isResolver = (c: string) => c.includes('GBRAIN_HOOK_LANE=skill-resolver');
-const isRule = (c: string) => c.startsWith('/bin/echo ');
+const isRule = (c: string) => c.startsWith('/bin/echo ') || c.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ');
 
 describe('setup hermes --skill-loading resolve', () => {
   test('on beside the turn rule, nested skill folders indexed; declining the rule keeps the resolver; off restores config.yaml', async () => {

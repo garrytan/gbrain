@@ -165,7 +165,7 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^requireLoopback$/, 'requireLoopback'],
   [/^guardMutation$/, 'guardMutation'],
   [/^guardContinuityMutation$/, 'guardContinuityMutation'],
-  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|oauthCallback)|connectionsLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
+  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|continuityLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
   [/^authRouter$/, 'router'],
   [/^mcpForegroundMiddleware$/, 'mcpForegroundMiddleware'],
   [/^bearerOrScoped$/, 'bearerOrScoped'],
