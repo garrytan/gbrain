@@ -54,7 +54,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, publishMaintenancePages, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { atomMovedOriginPrivateSql, atomOriginSlugSql } from '../persistence/atom-origin.ts';
+import { atomMovedOriginPrivateSql, atomOriginSlugSql, chronicleMovedOriginPrivateSql, chronicleOriginSlugSql } from '../persistence/atom-origin.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement, type RepairCursor } from './core.ts';
 import { openTwins, openTwinsLines, openTwinsWarning, type OpenTwins } from '../access/open-twins.ts';
 import { ownerMemberId } from '../access/owner.ts';
@@ -71,7 +71,7 @@ interface DerivedRow { id: number; source_id: string; slug: string; type: string
 interface AtomRow extends DerivedRow { source_slug: string | null; origin_id: number | null; origin_type: string | null; origin_frontmatter: Record<string, unknown> | null; origin_folder_restricted: boolean; origin_moved_private: boolean }
 interface InputRow { concept_id: number; atom_id: number; linked: boolean }
 
-interface EventRow extends DerivedRow { origin_id: number | null; origin_type: string | null; origin_frontmatter: Record<string, unknown> | null; origin_folder_restricted: boolean }
+interface EventRow extends DerivedRow { origin_id: number | null; origin_type: string | null; origin_frontmatter: Record<string, unknown> | null; origin_folder_restricted: boolean; origin_moved_private: boolean }
 
 export interface VisibilityChange { id: number; source_id: string; slug: string; phase: 0 | 1 | 2 | 3 | 5; from: string | null; to: Visibility }
 
@@ -164,14 +164,19 @@ export async function planEvents(engine: BrainEngine, sourceIds: string[], only?
   requireLegacyPart5Sql(engine, 'listChronicleEventVisibilityRows');
   const events = await engine.executeRaw<EventRow>(`SELECT e.id,e.source_id,e.slug,e.type,e.frontmatter->>'visibility' AS visibility,
       length(e.compiled_truth) AS chars,o.id AS origin_id,o.type AS origin_type,o.frontmatter AS origin_frontmatter,
-      (o.id IS NOT NULL AND ${folderRestrictedSql('o')}) AS origin_folder_restricted
-    FROM pages e LEFT JOIN pages o ON o.source_id=e.source_id AND o.slug=e.frontmatter->'event'->>'depth' AND o.deleted_at IS NULL
+      (o.id IS NOT NULL AND ${folderRestrictedSql('o')}) AS origin_folder_restricted,
+      ${chronicleMovedOriginPrivateSql('e', derivationPrivateSql)} AS origin_moved_private
+    FROM pages e LEFT JOIN pages o ON o.source_id=e.source_id AND o.slug=${chronicleOriginSlugSql('e')} AND o.deleted_at IS NULL
     WHERE e.type='event' AND e.frontmatter->>'captured_via' LIKE 'life-chronicle:%' AND e.deleted_at IS NULL
       AND COALESCE(e.frontmatter->>'visibility','world')<>'private'
       AND e.source_id=ANY($1::text[]) AND ($2::integer[] IS NULL OR e.id=ANY($2::integer[])) ORDER BY e.id`, [sourceIds, only === undefined ? null : [only]], bounded);
   const changes: VisibilityChange[] = [];
   let originGone = 0;
   for (const event of events) {
+    if (event.origin_moved_private) {
+      changes.push({ id: Number(event.id), source_id: event.source_id, slug: event.slug, phase: 2, from: event.visibility, to: 'private' });
+      continue;
+    }
     if (event.origin_id == null) { originGone++; continue; }
     if (effectiveVisibility({ kind: 'page', page: { type: event.origin_type, frontmatter: event.origin_frontmatter, folder_restricted: event.origin_folder_restricted } }) !== 'private') continue;
     changes.push({ id: Number(event.id), source_id: event.source_id, slug: event.slug, phase: 2, from: event.visibility, to: 'private' });

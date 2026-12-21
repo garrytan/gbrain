@@ -36,3 +36,27 @@ export function atomMovedOriginPrivateSql(a: string): string {
     AND moved_to.slug=moved.new_slug WHERE moved.source_id=${a}.source_id AND moved.old_slug=(${a}.frontmatter->>'source_slug')
     AND moved_to.frontmatter->>'visibility'='private')`;
 }
+
+/** SQL: the slug chronicle event `e`'s depth origin holds now: its `event.depth` while any page row holds it, deleted or not, else the slug a rename moved that page to (#13022). */
+export function chronicleOriginSlugSql(e: string): string {
+  const slug = `(${e}.frontmatter->'event'->>'depth')`;
+  return `COALESCE(CASE WHEN NOT EXISTS (SELECT 1 FROM pages live_origin WHERE live_origin.source_id=${e}.source_id
+      AND live_origin.slug=${slug}) THEN ${renamedSlugSql(`${e}.source_id`, slug)} END, ${slug})`;
+}
+
+/** SQL array of every slug that may name chronicle event `e`'s depth origin (its `event.depth` and that slug's rename target), matching `atomOriginSlugsSql` so the hot-path visibility read stays under Postgres `jit_above_cost`. */
+export function chronicleOriginSlugsSql(e: string): string {
+  const slug = `(${e}.frontmatter->'event'->>'depth')`;
+  return `ARRAY[${slug}, ${renamedSlugSql(`${e}.source_id`, slug)}]`;
+}
+
+/**
+ * SQL: true when a page slug_rename_history moved chronicle event `e`'s `event.depth` to satisfies `notVisibleSql`
+ * (#13022, mirroring #8920's atomMovedOriginPrivateSql). A later rename or write onto the old slug drops the rename
+ * alias, so chronicleOriginSlugSql alone would miss a moved private depth page.
+ */
+export function chronicleMovedOriginPrivateSql(e: string, notVisibleSql: (alias: string) => string): string {
+  return `EXISTS (SELECT 1 FROM slug_rename_history moved JOIN pages moved_to ON moved_to.source_id=moved.source_id
+    AND moved_to.slug=moved.new_slug WHERE moved.source_id=${e}.source_id AND moved.old_slug=(${e}.frontmatter->'event'->>'depth')
+    AND (${notVisibleSql('moved_to')}))`;
+}

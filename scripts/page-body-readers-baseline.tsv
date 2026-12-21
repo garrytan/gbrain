@@ -18,7 +18,6 @@ src/core/engine-sql/chronicle-reads.ts	CHRONICLE_BACKFILL_BATCH_SQL	sql	STREAM	t
 src/core/engine-sql/page-purge.ts	listPageVersionBodiesForPurge	sql	STREAM	pure move from the page purge reader; segmented versions return no inline body to the purge claim scan
 src/core/engine-sql/page-purge.ts	countPageCascadeRows	sql	META	pure move; only cascade row counts are read, never a page body
 src/core/engine-sql/page-purge.ts	countPageCascadeRows	field	META	pure move; timeline is the cascade count field, not page body text
-src/core/engine-sql/rename-derived-bindings.ts	LIVE_CHRONICLE_EVENTS_FOR_DEPTH_SQL	sql	INLINE	#13022: selects inline Life Chronicle event pages (with body_storage/body_bytes) during page rename so frontmatter.event.depth and content_hash stay in lockstep; segmented rows skip body hashing via isSegmentedPage
 src/core/engine-sql/repair-plan-scans.ts	listPagesByOriginPath	sql	LEAD	pure move; bounded left(compiled_truth, 400) preview only
 src/core/engine-sql/segmented-purge-writes.ts	PURGE_VERSION_BODY_SQL	sql	INLINE	pure move; SQL explicitly limits full body reads to inline versions
 src/core/engine-sql/sources.ts	PAGE_SIZE_ROWS_SQL	sql	META	pure move; octet_length/body_bytes calculates size without reading page body text
@@ -369,11 +368,11 @@ src/core/fence-repair/tier1.ts	pageHasFenceText	field	STREAM
 src/core/fts-language.ts	pageSearchVectorTriggerFnSql	sql	LEAD	
 src/core/generations/adapters/atoms.ts	atomGenerationAdapter	sql	META	input size only: body_bytes for a segmented page, octet_length of an inline page columns (pages leave body_bytes NULL inline)
 src/core/generations/adapters/chronicle-events.ts	chronicleEventAdapter	field	NONE	restoreItem reads the body field of a ledger preimage JSON copy; segmented and oversize pages have no preimage
+src/core/generations/adapters/chronicle-events.ts	eventHashesAsWritten	call:contentHash	INLINE	recomputes as-written contentHash for inline Life Chronicle event pages (#11370); segmented pages return [] via isSegmentedPage guard before any body read
+src/core/generations/adapters/chronicle-events.ts	eventHashesAsWritten	field	INLINE	reads compiled_truth/timeline of inline Life Chronicle event pages (#11370); segmented pages return [] via isSegmentedPage guard before any body read
 src/core/generations/adapters/chronicle-events.ts	writeEventPage	call:putPage	INLINE	writes a Life Chronicle event page from the extractor's short proposal or a ledger preimage JSON copy; no stored page body is read
 src/core/generations/adapters/page.ts	markdownItem	field	NONE	reads the compiled_truth parseMarkdown returns for the producer's proposed markdown; no stored page body is read
-src/core/generations/adapters/event-identity.ts	eventHashesAsWritten	call:contentHash	INLINE	recomputes as-written contentHash for inline Life Chronicle event pages (#11370, pure move to Node-loadable leaf); segmented pages return [] via isSegmentedPage guard before any body read
-src/core/generations/adapters/event-identity.ts	eventHashesAsWritten	field	INLINE	reads compiled_truth/timeline of inline Life Chronicle event pages (#11370, pure move to Node-loadable leaf); segmented pages return [] via isSegmentedPage guard before any body read
-src/core/generations/adapters/event-identity.ts	pageIdentityHash	field	INLINE	identity hash of a derived page item (pure move to Node-loadable leaf): a segmented row hashes its empty inline body and is held segmented_unsupported before any write, so no segmented page is rewritten or retired
+src/core/generations/adapters/page.ts	pageIdentityHash	field	INLINE	identity hash of a derived page item: a segmented row hashes its empty inline body and is held segmented_unsupported before any write, so no segmented page is rewritten or retired
 src/core/generations/adapters/page.ts	pagePreimage	field	INLINE	bounded preimage copy for the generation ledger; a segmented or oversize page stores no preimage (json null) and a restore refuses it
 src/core/generations/adapters/page.ts	pageVersionEvidence	sql	INLINE	legacy-adoption evidence: hashes retained page_versions copies of derived atom pages and compares identity hashes only; segmented versions (compiled_truth NULL) are skipped
 src/core/generations/adapters/page.ts	preimageIdentity	field	NONE	hashes a ledger preimage JSON copy, never a stored page body

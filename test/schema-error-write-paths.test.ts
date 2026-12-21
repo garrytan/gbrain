@@ -7,7 +7,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { moveSlugBindings, recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
+import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
+import { moveChroniclePageIdReferences } from '../src/core/engine-sql/rename-derived-bindings.ts';
+import { opError } from '../src/core/ops/contract.ts';
 import { resolveSlugWithAliasDetailed } from '../src/core/engine-sql/pages.ts';
 
 const unrelatedColumn = (relation: string) =>
@@ -41,6 +43,27 @@ describe('rename write paths rethrow an unrelated schema error (1.1)', () => {
     await expect(moveSlugBindings(tx(missingTable('page_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
     await expect(moveSlugBindings(tx(missingTable('derived_generations')), 'default', 'old', 'new')).resolves.toBeUndefined();
     await expect(moveSlugBindings(tx(missingTable('chronicle_page_state')), 'default', 'old', 'new')).resolves.toBeUndefined();
+  });
+
+  test('moveChroniclePageIdReferences / movePageIdReferences: skips missing chronicle_page_state, rethrows unrelated columns and capability refusals, and supports non-transactional callers', async () => {
+    await expect(moveChroniclePageIdReferences(tx(missingTable('chronicle_page_state')), 1, 2)).resolves.toBeUndefined();
+    await expect(moveChroniclePageIdReferences(tx(unrelatedColumn('chronicle_page_state')), 1, 2)).rejects.toThrow('zz_unrelated');
+    await expect(moveChroniclePageIdReferences(tx(opError('engine_capability_missing', 'capability missing', 'retry on supported engine')), 1, 2)).rejects.toThrow('capability missing');
+
+    // Non-transactional caller (no tx.transaction) executes statements directly without savepoint wrapper
+    const seen: string[] = [];
+    const bare = { executeRaw: async (sql: string) => { seen.push(sql); return []; } };
+    await expect(moveChroniclePageIdReferences(bare, 1, 2)).resolves.toBeUndefined();
+    expect(seen).toHaveLength(4);
+    expect(seen.every(s => s.includes('chronicle_page_state'))).toBe(true);
+
+    // Through movePageIdReferences: chronicle_page_state missing table is skipped after earlier statements succeed
+    const failingChronicleTx = {
+      executeRaw: async () => [],
+      transaction: (async <T>(fn: (sp: BrainEngine) => Promise<T>) =>
+        fn({ executeRaw: async () => { throw missingTable('chronicle_page_state'); } } as unknown as BrainEngine)) as BrainEngine['transaction'],
+    } as unknown as Pick<BrainEngine, 'executeRaw' | 'transaction'>;
+    await expect(movePageIdReferences(failingChronicleTx, 1, 2)).resolves.toBeUndefined();
   });
 });
 

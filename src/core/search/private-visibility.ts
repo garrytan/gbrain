@@ -33,7 +33,7 @@ import { ACCESS_ID_RE, hasReaders, MEMBER_PAGE_PREFIX, normalizePrincipal, reade
 import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/folder-rules.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
+import { atomMovedOriginPrivateSql, atomOriginSlugsSql, chronicleMovedOriginPrivateSql, chronicleOriginSlugsSql } from '../persistence/atom-origin.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { ACCESS_TABLES_READABLE_SQL, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
@@ -840,10 +840,11 @@ function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
  * written before the rule existed, at read time.
  */
 function chronicleOriginNotVisibleSql(p: string): string {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
+  return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
+      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)})
       AND ${privateSnapshotFilterFragment('chronicle_origin')}
-      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})`;
+      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})
+    OR ${chronicleMovedOriginPrivateSql(p, o => `NOT ${privateSnapshotFilterFragment(o)}`)})`;
 }
 
 export type Visibility = 'private' | 'world';

@@ -5,41 +5,39 @@
  * - `chronicle_page_state.slug` follows the renamed page (and `page_id` follows
  *   fallback rename identity carry, preserving `extracted` rows over `pending`
  *   and merging `event_slugs`/`event_hashes` when both sides are extracted).
- * - Live, extractor-owned Life Chronicle event pages of the moving page have
- *   `frontmatter.event.depth` re-pointed to `newSlug` under `withTrustKeep`,
- *   with `pages.content_hash`, `chronicle_page_state.event_hashes`, and
- *   `derived_generation_items.identity_hash` updated in lockstep so
- *   `ownsEventPage`, `eventHashesAsWritten`, and `pageIdentityHash` remain
- *   consistent across future edits, normalizations, restores, and deletions.
- *   Retired historical events and operator-edited events are never touched.
+ * - Life Chronicle event `pages` rows (`life/events/*`) are intentionally left
+ *   untouched during rename, matching atom lineage (#7462 / #8920): mutating
+ *   unrelated `pages` rows inside `updateSlug` would violate sorted
+ *   `lockPageKeys` ordering, trigger belief-ledger drift outside `withBeliefBatch`,
+ *   clear `text_projection_revision` on classic brains, and break generation
+ *   restore preimages. Chronicle and visibility readers resolve renamed
+ *   `event.depth` through `derived_generations`, `chronicle_page_state`,
+ *   `slug_aliases` (`notes = 'rename'`), and `slug_rename_history`.
  * - `derived_generations` (`chronicle_event` `depth:<slug>`, `fact_fence` /
  *   `take_fence` `page:<slug>` including `held_context.slug`, and
  *   `extracted_facts` `page:<slug>:<writer>`), plus `derived_generation_attempts`
  *   and `derived_generation_activations`, re-key safely across the partial
  *   unique indexes `derived_generations_one_live` and `derived_generations_one_hold`.
+ *   Stale destination `state = 'held'` rows on non-fallback renames are cleared
+ *   unconditionally, and stale `chronicle_event` `state = 'held'` rows are
+ *   dropped because `updateSlug` invalidates `depthInputPin` and their serialized
+ *   proposal / `hold_id` are bound to the old slug.
  *   `atom` generations (`source_slug:<slug>`) stay on their original slug by
  *   design (#7462 / GST-4061).
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import {
-  CHRONICLE_EVENT_KIND,
-  eventHashesAsWritten,
-  ownsEventPage,
-  pageIdentityHash,
-} from '../generations/adapters/event-identity.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
-import type { BodyStorage } from '../page-body/types.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
 export type RenameSavepoint = Pick<BrainEngine, 'executeRaw'>;
 export type RenameSavepointRunner = <T>(fn: (savepoint: RenameSavepoint) => Promise<T>) => Promise<T | undefined>;
 
+const CHRONICLE_EVENT_KIND = 'chronicle_event';
+
 /** Derived-state tables that older schemas (pre-v199 / pre-v265 / pre-v266) may lack during a rename. */
 export const DERIVED_RENAME_MISSING_TABLES: readonly string[] = [
   'chronicle_page_state',
   'derived_generations',
-  'derived_generation_items',
   'derived_generation_attempts',
   'derived_generation_activations',
 ];
@@ -50,6 +48,7 @@ interface GenerationKeyMapping {
   newKey: string;
   preferExistingOnFallbackCarry: boolean;
   updateHeldContextSlug: boolean;
+  dropMovingHeld: boolean;
 }
 
 function generationKeyMappings(oldSlug: string, newSlug: string): GenerationKeyMapping[] {
@@ -60,6 +59,7 @@ function generationKeyMappings(oldSlug: string, newSlug: string): GenerationKeyM
       newKey: `depth:${newSlug}`,
       preferExistingOnFallbackCarry: false,
       updateHeldContextSlug: false,
+      dropMovingHeld: true,
     },
     {
       kind: 'fact_fence',
@@ -67,6 +67,7 @@ function generationKeyMappings(oldSlug: string, newSlug: string): GenerationKeyM
       newKey: `page:${newSlug}`,
       preferExistingOnFallbackCarry: true,
       updateHeldContextSlug: true,
+      dropMovingHeld: false,
     },
     {
       kind: 'take_fence',
@@ -74,6 +75,7 @@ function generationKeyMappings(oldSlug: string, newSlug: string): GenerationKeyM
       newKey: `page:${newSlug}`,
       preferExistingOnFallbackCarry: true,
       updateHeldContextSlug: true,
+      dropMovingHeld: false,
     },
     {
       kind: 'extracted_facts',
@@ -81,6 +83,7 @@ function generationKeyMappings(oldSlug: string, newSlug: string): GenerationKeyM
       newKey: `page:${newSlug}:conversation`,
       preferExistingOnFallbackCarry: false,
       updateHeldContextSlug: false,
+      dropMovingHeld: false,
     },
     {
       kind: 'extracted_facts',
@@ -88,6 +91,7 @@ function generationKeyMappings(oldSlug: string, newSlug: string): GenerationKeyM
       newKey: `page:${newSlug}:backstop`,
       preferExistingOnFallbackCarry: false,
       updateHeldContextSlug: false,
+      dropMovingHeld: false,
     },
   ];
 }
@@ -101,68 +105,18 @@ const REKEY_CHRONICLE_STATE_SLUG_SQL = `UPDATE chronicle_page_state
      OR page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug = $3)
    )`;
 
-const LIVE_CHRONICLE_EVENTS_FOR_DEPTH_SQL = `SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter,
-       p.content_hash, p.body_storage, p.body_bytes,
-       COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::jsonb) AS tags
-  FROM pages p
- WHERE p.source_id = $1
-   AND p.deleted_at IS NULL
-   AND p.type = 'event'
-   AND p.frontmatter->'event'->>'depth' = $2
-   AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%'
- ORDER BY p.id`;
-
-const MOVING_DEPTH_PAGE_IDS_SQL = `SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3)`;
-
-const LIVE_CHRONICLE_GENERATION_ITEMS_SQL = `SELECT g.id AS generation_id, i.item_key, i.identity_hash
-  FROM derived_generations g
-  JOIN derived_generation_items i ON i.generation_id = g.id
- WHERE g.source_id = $1
-   AND g.kind = $2
-   AND g.owner_key = $3
-   AND g.state = 'live'
-   AND i.action <> 'retired'`;
-
-const CHRONICLE_OWNED_LEDGER_SQL = `SELECT event_slugs, event_hashes
-  FROM chronicle_page_state
- WHERE source_id = $1
-   AND page_id = ANY($2::int[])`;
-
-const UPDATE_EVENT_DEPTH_SQL = `UPDATE pages
-   SET frontmatter = jsonb_set(frontmatter, '{event,depth}', to_jsonb($1::text), false),
-       content_hash = COALESCE($2::text, content_hash),
-       updated_at = now()
- WHERE id = $3
-   AND source_id = $4
-   AND deleted_at IS NULL`;
-
-const UPDATE_LIVE_GEN_ITEM_IDENTITY_SQL = `UPDATE derived_generation_items
-   SET identity_hash = $1
- WHERE generation_id = $2
-   AND item_key = $3
-   AND action <> 'retired'`;
-
-const UPDATE_CHRONICLE_EVENT_HASH_SQL = `UPDATE chronicle_page_state
-   SET event_hashes = CASE
-         WHEN $3 = ANY(event_slugs) AND cardinality(event_slugs) = cardinality(event_hashes) THEN (
-           SELECT COALESCE(array_agg(CASE WHEN s.slug = $3 THEN $4 ELSE h.hash END ORDER BY s.ord), '{}'::text[])
-             FROM unnest(event_slugs) WITH ORDINALITY AS s(slug, ord)
-             JOIN unnest(event_hashes) WITH ORDINALITY AS h(hash, ord) ON h.ord = s.ord
-         )
-         WHEN $5::text IS NOT NULL AND $5::text = ANY(event_hashes) THEN array_replace(event_hashes, $5::text, $4)
-         WHEN NOT ($4 = ANY(event_hashes)) THEN array_append(event_hashes, $4)
-         ELSE event_hashes
-       END,
-       updated_at = now()
- WHERE source_id = $1
-   AND page_id = ANY($2::int[])
-   AND ($3 = ANY(event_slugs) OR ($5::text IS NOT NULL AND $5::text = ANY(event_hashes)))`;
-
 const SELECT_MOVING_GENERATIONS_SQL = `SELECT g.id, g.kind, g.owner_key, g.state
   FROM derived_generations g
   JOIN unnest($2::text[], $3::text[]) AS m(kind, old_key)
     ON g.kind = m.kind AND g.owner_key = m.old_key
  WHERE g.source_id = $1`;
+
+const SELECT_DEST_HELD_GENERATIONS_SQL = `SELECT g.kind, g.owner_key
+  FROM derived_generations g
+  JOIN unnest($2::text[], $3::text[]) AS m(kind, new_key)
+    ON g.kind = m.kind AND g.owner_key = m.new_key
+ WHERE g.source_id = $1
+   AND g.state = 'held'`;
 
 const SELECT_FALLBACK_SLUGS_SQL = `SELECT slug FROM pages WHERE source_id = $1 AND slug IN ($2, $3)`;
 
@@ -259,134 +213,6 @@ const MOVE_REMAINING_LEDGER_PAGE_ID_SQL = `UPDATE chronicle_page_state
        updated_at = now()
  WHERE page_id = $1`;
 
-interface CandidateEventRow {
-  id: number | string;
-  source_id: string;
-  slug: string;
-  type: string;
-  title: string;
-  compiled_truth: string | null;
-  timeline: string | null;
-  frontmatter: Record<string, unknown> | null;
-  content_hash: string | null;
-  body_storage: BodyStorage | null;
-  body_bytes: number | string | null;
-  tags: string[] | null;
-}
-
-interface UpdatedOwnedEvent {
-  id: number;
-  slug: string;
-  oldContentHash: string | null;
-  newContentHash: string | null;
-  newIdentityHash: string;
-  segmented: boolean;
-}
-
-async function rekeyOwnedChronicleEvents(
-  runSavepoint: RenameSavepointRunner,
-  sourceId: string,
-  oldSlug: string,
-  newSlug: string,
-): Promise<void> {
-  const candidates = await runSavepoint(sp =>
-    sp.executeRaw<CandidateEventRow>(LIVE_CHRONICLE_EVENTS_FOR_DEPTH_SQL, [sourceId, oldSlug]),
-  );
-  if (!candidates || candidates.length === 0) return;
-
-  const depthPageIds = (await runSavepoint(sp =>
-    sp.executeRaw<{ id: number | string }>(MOVING_DEPTH_PAGE_IDS_SQL, [sourceId, oldSlug, newSlug]),
-  ))?.map(row => Number(row.id)) ?? [];
-
-  const liveGenRows = await runSavepoint(sp =>
-    sp.executeRaw<{ generation_id: number | string; item_key: string; identity_hash: string }>(
-      LIVE_CHRONICLE_GENERATION_ITEMS_SQL,
-      [sourceId, CHRONICLE_EVENT_KIND, `depth:${oldSlug}`],
-    ),
-  ) ?? [];
-  const liveGenId = liveGenRows.length > 0 ? Number(liveGenRows[0]!.generation_id) : null;
-  const liveItems = new Map(liveGenRows.map(row => [row.item_key, row.identity_hash]));
-
-  const ownedHashes = new Set<string>();
-  const ledgerSlugs = new Set<string>();
-  if (depthPageIds.length > 0) {
-    const ledgerRows = await runSavepoint(sp =>
-      sp.executeRaw<{ event_slugs: string[] | null; event_hashes: string[] | null }>(
-        CHRONICLE_OWNED_LEDGER_SQL,
-        [sourceId, depthPageIds],
-      ),
-    ) ?? [];
-    for (const row of ledgerRows) {
-      for (const slug of row.event_slugs ?? []) ledgerSlugs.add(slug);
-      for (const hash of row.event_hashes ?? []) ownedHashes.add(hash);
-    }
-  }
-
-  const updates: UpdatedOwnedEvent[] = [];
-  for (const raw of candidates) {
-    const tags = Array.isArray(raw.tags) ? raw.tags : [];
-    const bodyBytes = raw.body_bytes == null ? null : Number(raw.body_bytes);
-    const segmented = isSegmentedPage({ body_storage: raw.body_storage, body_bytes: bodyBytes });
-    const ev = { ...raw, body_bytes: bodyBytes, segmented, tags };
-    const isOwnedByLedger = ownsEventPage(ev, ownedHashes, tags);
-    const evIdentity = pageIdentityHash(ev);
-    const ownedByLiveGen = liveItems.has(raw.slug) && (isOwnedByLedger || liveItems.get(raw.slug) === evIdentity);
-    const ownedByMovingLedger = ledgerSlugs.has(raw.slug) && isOwnedByLedger;
-    if (!ownedByLiveGen && !ownedByMovingLedger) continue;
-
-    const currentFm = raw.frontmatter && typeof raw.frontmatter === 'object' && !Array.isArray(raw.frontmatter)
-      ? raw.frontmatter : {};
-    const currentEvent = currentFm.event && typeof currentFm.event === 'object' && !Array.isArray(currentFm.event)
-      ? currentFm.event as Record<string, unknown> : {};
-    const updatedFrontmatter: Record<string, unknown> = {
-      ...currentFm,
-      event: { ...currentEvent, depth: newSlug },
-    };
-    const updatedEv = { ...ev, frontmatter: updatedFrontmatter };
-    const newIdentityHash = pageIdentityHash(updatedEv);
-    const newContentHash = segmented ? null : (eventHashesAsWritten(updatedEv, tags)[0] ?? null);
-    updates.push({
-      id: Number(raw.id),
-      slug: raw.slug,
-      oldContentHash: raw.content_hash,
-      newContentHash,
-      newIdentityHash,
-      segmented,
-    });
-  }
-  if (updates.length === 0) return;
-
-  await runSavepoint(async sp => {
-    for (const u of updates) {
-      await sp.executeRaw(UPDATE_EVENT_DEPTH_SQL, [newSlug, u.segmented ? null : u.newContentHash, u.id, sourceId]);
-    }
-  });
-
-  if (liveGenId !== null) {
-    await runSavepoint(async sp => {
-      for (const u of updates) {
-        if (!liveItems.has(u.slug)) continue;
-        await sp.executeRaw(UPDATE_LIVE_GEN_ITEM_IDENTITY_SQL, [u.newIdentityHash, liveGenId, u.slug]);
-      }
-    });
-  }
-
-  if (depthPageIds.length > 0) {
-    await runSavepoint(async sp => {
-      for (const u of updates) {
-        if (u.newContentHash === null) continue;
-        await sp.executeRaw(UPDATE_CHRONICLE_EVENT_HASH_SQL, [
-          sourceId,
-          depthPageIds,
-          u.slug,
-          u.newContentHash,
-          u.oldContentHash,
-        ]);
-      }
-    });
-  }
-}
-
 async function rekeyDerivedGenerations(
   runSavepoint: RenameSavepointRunner,
   sourceId: string,
@@ -403,7 +229,11 @@ async function rekeyDerivedGenerations(
       SELECT_MOVING_GENERATIONS_SQL,
       [sourceId, kinds, oldKeys],
     );
-    if (movingRows.length === 0) return;
+    const destHeldRows = await sp.executeRaw<{ kind: string; owner_key: string }>(
+      SELECT_DEST_HELD_GENERATIONS_SQL,
+      [sourceId, kinds, newKeys],
+    );
+    if (movingRows.length === 0 && destHeldRows.length === 0) return;
 
     let fallbackCarry: boolean | null = null;
     const isFallbackCarry = async (): Promise<boolean> => {
@@ -417,11 +247,19 @@ async function rekeyDerivedGenerations(
 
     for (const mapping of mappings) {
       const matching = movingRows.filter(r => r.kind === mapping.kind && r.owner_key === mapping.oldKey);
-      if (matching.length === 0) continue;
+      const hasDestHeld = destHeldRows.some(r => r.kind === mapping.kind && r.owner_key === mapping.newKey);
+      if (matching.length === 0 && !hasDestHeld) continue;
 
+      const fallback = await isFallbackCarry();
+      const preferExisting = mapping.preferExistingOnFallbackCarry && fallback;
       const hasMovingLive = matching.some(r => r.state === 'live');
       const hasMovingHeld = matching.some(r => r.state === 'held');
-      const preferExisting = mapping.preferExistingOnFallbackCarry && await isFallbackCarry();
+
+      if (hasDestHeld && !preferExisting && (!fallback || hasMovingLive || hasMovingHeld)) {
+        await sp.executeRaw(DELETE_HELD_GENERATION_SQL, [sourceId, mapping.kind, mapping.newKey]);
+      }
+
+      if (matching.length === 0) continue;
 
       if (hasMovingLive) {
         if (preferExisting) {
@@ -434,15 +272,9 @@ async function rekeyDerivedGenerations(
         }
       }
 
-      if (hasMovingHeld) {
-        if (preferExisting) {
-          const existing = await sp.executeRaw(EXISTS_GENERATION_STATE_SQL, [sourceId, mapping.kind, mapping.newKey, 'held']);
-          if (existing.length > 0) {
-            await sp.executeRaw(DELETE_HELD_GENERATION_SQL, [sourceId, mapping.kind, mapping.oldKey]);
-          }
-        } else {
-          await sp.executeRaw(DELETE_HELD_GENERATION_SQL, [sourceId, mapping.kind, mapping.newKey]);
-        }
+      if (hasMovingHeld && (mapping.dropMovingHeld || (preferExisting && hasDestHeld))) {
+        await sp.executeRaw(DELETE_HELD_GENERATION_SQL, [sourceId, mapping.kind, mapping.oldKey]);
+        if (matching.every(r => r.state === 'held')) continue;
       }
 
       if (mapping.updateHeldContextSlug) {
@@ -470,7 +302,6 @@ export async function moveDerivedSlugBindings(
 ): Promise<void> {
   if (oldSlug === newSlug) return;
   await runSavepoint(sp => sp.executeRaw(REKEY_CHRONICLE_STATE_SLUG_SQL, [sourceId, oldSlug, newSlug]));
-  await rekeyOwnedChronicleEvents(runSavepoint, sourceId, oldSlug, newSlug);
   await rekeyDerivedGenerations(runSavepoint, sourceId, oldSlug, newSlug);
 }
 

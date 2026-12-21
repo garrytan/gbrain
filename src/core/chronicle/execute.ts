@@ -209,9 +209,22 @@ async function failedAttemptsOnSameInput(engine: BrainEngine, row: ChronicleLedg
  */
 async function windowCoversLiveEvents(engine: BrainEngine, row: ChronicleLedgerRow, depthSlug: string, window: string): Promise<boolean> {
   const live = (await engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND type='event'
-        AND frontmatter->'event'->>'depth' = $2 AND frontmatter->>'captured_via' LIKE 'life-chronicle:%'`,
-    [row.source_id, depthSlug])).map((r) => r.slug);
+    `SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type='event'
+        AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%'
+        AND (
+          p.frontmatter->'event'->>'depth' = $2
+          OR p.slug IN (
+            SELECT i.item_key FROM derived_generations g
+            JOIN derived_generation_items i ON i.generation_id = g.id
+            WHERE g.source_id = $1 AND g.kind = 'chronicle_event' AND g.owner_key = 'depth:' || $2
+              AND g.state = 'live' AND i.action <> 'retired'
+          )
+          OR p.slug IN (
+            SELECT unnest(c.event_slugs) FROM chronicle_page_state c
+            WHERE c.source_id = $1 AND c.page_id = $3
+          )
+        )`,
+    [row.source_id, depthSlug, Number(row.page_id)])).map((r) => r.slug);
   if (!live.length) return true;
   const producers = await engine.executeRaw<{ event_slugs: string[]; judge_window_chars: number | null; judge_window_hash: string | null }>(
     `SELECT event_slugs, judge_window_chars, judge_window_hash FROM chronicle_page_state

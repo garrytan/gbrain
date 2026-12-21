@@ -13,7 +13,8 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
-import { pageBodyBytes } from '../../page-body/page-shape.ts';
+import { isSegmentedPage, pageBodyBytes } from '../../page-body/page-shape.ts';
+import type { BodyStorage } from '../../page-body/types.ts';
 import { digest } from '../../persistence/digest.ts';
 import { RESERVED_RETIREMENT_KEYS, retireDerivedPagesInTransaction } from '../../persistence/derived-retirement-hold.ts';
 import { withWriteTrust } from '../../persistence/context.ts';
@@ -24,24 +25,80 @@ import { assessTimelineForGate, type WriteGateAssessment } from '../../write-gat
 import { recordWriteGateReceipt } from '../../write-gate-store.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
-import {
-  CHRONICLE_EVENT_KIND,
-  EVENT_FRONTMATTER_KEYS,
-  EVENT_OBJECT_KEYS,
-  eventHashesAsWritten,
-  ownsEventPage,
-  type ChronicleEventHashable,
-} from './event-identity.ts';
+import { contentHash } from '../../utils.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
 
-export {
-  CHRONICLE_EVENT_KIND,
-  EVENT_FRONTMATTER_KEYS,
-  EVENT_OBJECT_KEYS,
-  eventHashesAsWritten,
-  ownsEventPage,
-  type ChronicleEventHashable,
-};
+export const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
+export const EVENT_FRONTMATTER_KEYS = ['event', 'event_date', 'captured_via', 'visibility', 'chronicle_depth_hash'] as const;
+
+function inKeyOrder(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) if (Object.hasOwn(value, key)) out[key] = value[key];
+  for (const key of Object.keys(value)) if (!Object.hasOwn(out, key)) out[key] = value[key];
+  return out;
+}
+
+export interface ChronicleEventHashable {
+  type?: string;
+  title?: string;
+  compiled_truth?: string | null;
+  timeline?: string | null;
+  body_storage?: BodyStorage | null;
+  body_bytes?: number | null;
+  segmented?: boolean;
+  frontmatter?: Record<string, unknown> | null;
+  content_hash?: string | null;
+  tags?: readonly string[];
+}
+
+export function eventHashesAsWritten(
+  page: ChronicleEventHashable,
+  tags?: readonly string[],
+  opts?: { stripRetirementStamps?: boolean },
+): string[] {
+  if (page.segmented || isSegmentedPage(page)) return [];
+  if (page.type === undefined || page.title === undefined) return [];
+  try {
+    const compiledTruth = page.compiled_truth;
+    if (compiledTruth == null) return [];
+    const stored: Record<string, unknown> = { ...(page.frontmatter ?? {}) };
+    delete stored.type;
+    if (opts?.stripRetirementStamps) {
+      for (const key of RESERVED_RETIREMENT_KEYS) delete stored[key];
+    }
+    const ev = stored.event;
+    if (ev && typeof ev === 'object' && !Array.isArray(ev)) {
+      stored.event = inKeyOrder(ev as Record<string, unknown>, EVENT_OBJECT_KEYS);
+    }
+    const ordered = inKeyOrder(stored, EVENT_FRONTMATTER_KEYS);
+    const resolvedTags = tags ?? page.tags ?? [];
+    const base = {
+      type: page.type,
+      title: page.title,
+      compiled_truth: compiledTruth,
+      timeline: page.timeline ?? '',
+      tags: [...resolvedTags],
+    };
+    return [
+      contentHash({ ...base, frontmatter: ordered }),
+      contentHash({ ...base, frontmatter: { type: page.type, ...ordered } }),
+    ];
+  } catch {
+    return [];
+  }
+}
+
+export function ownsEventPage(
+  page: ChronicleEventHashable,
+  owned: ReadonlySet<string>,
+  tags?: readonly string[],
+  opts?: { stripRetirementStamps?: boolean },
+): boolean {
+  if (owned.has(String(page.content_hash ?? ''))) return true;
+  return eventHashesAsWritten(page, tags, opts).some(hash => owned.has(hash));
+}
+
+export const CHRONICLE_EVENT_KIND = 'chronicle_event';
 export const CHRONICLE_RETIRED_BY = 'life-chronicle';
 /** Ineligibility reasons that retire a depth page's events with no model call (chronicle/ledger.ts RETIRE_REASONS). */
 export const CHRONICLE_INELIGIBLE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page'] as const;
@@ -135,6 +192,12 @@ export async function ownedEventHashes(db: BrainEngine, sourceId: string, pageId
   return new Set(rows.map(row => row.hash));
 }
 
+/** Every event slug the chronicle ledger recorded for the depth page `pageId`. */
+async function ownedEventSlugs(db: BrainEngine, sourceId: string, pageId: number): Promise<Set<string>> {
+  const rows = await db.executeRaw<{ slug: string }>('SELECT DISTINCT unnest(event_slugs) AS slug FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2', [sourceId, pageId]);
+  return new Set(rows.map(row => row.slug));
+}
+
 /** Slugs of `sourceId` the chronicle ledger records as retired by a generation (the verified half of a retirement stamp). */
 async function ledgerRetired(db: BrainEngine, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
   if (!slugs.length) return new Set();
@@ -160,7 +223,14 @@ export async function verifiedChronicleRetirement(
   if ((await ledgerRetired(db, sourceId, [page.slug])).has(page.slug)) return true;
   const depth = (page.frontmatter?.event as { depth?: unknown } | undefined)?.depth;
   if (stamp !== CHRONICLE_RETIRED_BY || typeof depth !== 'string' || !page.content_hash) return false;
-  const row = await depthRow(db, sourceId, depth);
+  let row = await depthRow(db, sourceId, depth);
+  if (!row) {
+    const [alias] = await db.executeRaw<{ canonical_slug: string }>(
+      `SELECT canonical_slug FROM slug_aliases WHERE source_id=$1 AND alias_slug=$2 AND notes='rename' LIMIT 1`,
+      [sourceId, depth],
+    );
+    if (alias) row = await depthRow(db, sourceId, alias.canonical_slug);
+  }
   return row !== null && ownsEventPage(page, await ownedEventHashes(db, sourceId, row.id), tags, { stripRetirementStamps: true });
 }
 
@@ -179,25 +249,34 @@ async function projectionRows(db: BrainEngine, pageIds: readonly number[]): Prom
  */
 async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context?: ChronicleGenerationContext): Promise<Map<string, ItemRow>> {
   const depth = depthOf(key);
+  const depthPage = await depthRow(db, key.sourceId, depth);
+  const owned = depthPage ? await ownedEventHashes(db, key.sourceId, depthPage.id) : new Set<string>();
+  const ledgerSlugs = depthPage ? await ownedEventSlugs(db, key.sourceId, depthPage.id) : new Set<string>();
+  const recorded = new Map((await db.executeRaw<{ item_key: string; identity_hash: string }>(
+    `SELECT i.item_key, i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live' AND i.action <> 'retired'`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]))
+    .map(row => [row.item_key, row.identity_hash]));
+  const historySlugs = new Set((await db.executeRaw<{ item_key: string }>(
+    `SELECT DISTINCT i.item_key FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]))
+    .map(row => row.item_key));
+  const lookupKeys = [...new Set([...itemKeys, ...recorded.keys(), ...ledgerSlugs])];
   const rows = await readPageRows(db, key.sourceId, `p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND p.type='event' AND p.frontmatter->'event'->>'depth' = $3
-      AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`, [[...itemKeys], depth]);
+      AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`, [lookupKeys, depth]);
   if (!rows.length) return new Map();
   const hashes = await db.executeRaw<{ slug: string; content_hash: string | null }>('SELECT slug, content_hash FROM pages WHERE source_id=$1 AND id = ANY($2::bigint[])',
     [key.sourceId, rows.map(row => row.page_id)]);
   const hashOf = new Map(hashes.map(row => [row.slug, row.content_hash]));
   const events: EventRow[] = rows.filter(row => row.type === 'event').map(row => ({ ...row, content_hash: hashOf.get(row.slug) ?? null }));
-  const depthPage = await depthRow(db, key.sourceId, depth);
-  const owned = depthPage ? await ownedEventHashes(db, key.sourceId, depthPage.id) : new Set<string>();
-  const recorded = new Map((await db.executeRaw<{ item_key: string; identity_hash: string }>(
-    `SELECT i.item_key, i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live' AND i.action <> 'retired'`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]))
-    .map(row => [row.item_key, row.identity_hash]));
   const retired = await ledgerRetired(db, key.sourceId, events.filter(row => row.deleted).map(row => row.slug));
   const projections = await projectionRows(db, events.map(row => row.page_id));
   const out = new Map<string, ItemRow>();
   for (const row of events) {
     const fm = row.frontmatter ?? {};
-    const origin = String(fm.captured_via ?? '').startsWith('life-chronicle:') && (fm.event as { depth?: unknown } | undefined)?.depth === depth;
+    const eventDepth = (fm.event as { depth?: unknown } | undefined)?.depth;
+    const origin = String(fm.captured_via ?? '').startsWith('life-chronicle:')
+      && (eventDepth === depth
+        || (typeof eventDepth === 'string' && (recorded.has(row.slug) || ledgerSlugs.has(row.slug) || historySlugs.has(row.slug))));
     if (!origin) continue;
     if (row.deleted) {
       const stamp = fm.retired_by;
