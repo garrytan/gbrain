@@ -15,6 +15,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1643,7 +1644,7 @@ for (const kind of testBackends()) {
           expect(activeOut.context).toContain('$2.4M');
 
           // Verify hermesContinuityHookCommand uses /usr/bin/env bun (safe on compiled gbrain binaries)
-          expect(hermesCmd.startsWith('/usr/bin/env bun -e ')).toBe(true);
+          expect(hermesCmd.startsWith('/usr/bin/env bun --no-env-file --config=/dev/null -e ')).toBe(true);
 
           // Verify generated OpenClaw turn-rule plugin NEVER leaks private owner Turn-1 into unscoped group/channel sessions
           // (OpenClaw Turn-1 continuity runs strictly through the scope-gated openclaw-context-engine path)
@@ -2952,6 +2953,816 @@ for (const kind of testBackends()) {
         payload: { body: 'Permitted by allow-email-send' },
       });
       expect(propQ.intent.state).toBe('proposed');
+    });
+
+    test('live wire bridge: action_propose, worker_context silent parity, canonical audience_sha256, approval_expires_at, and dedicated continuity rate limit', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+
+      // 1. Canonical audience_sha256 = sha256(dedupedSortedLowercasedAudience.join(','))
+      const expectedAudSha = createHash('sha256')
+        .update('alpha@acme-example.com,beta@acme-example.com', 'utf8')
+        .digest('hex');
+
+      const gbrainHome = mkdtempSync(join(tmpdir(), 'gbrain-live-bridge-'));
+      let server: ReturnType<typeof express.application.listen> | undefined;
+      try {
+        const app = express();
+        app.use(cookieParser());
+        const validSess = 'bridge-sess-1';
+        const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+          const cookie = String(req.headers.cookie ?? '');
+          if (!cookie.includes(`gbrain_admin=${validSess}`)) {
+            res.status(401).type('application/problem+json').send(JSON.stringify({ status: 401, code: 'ADMIN_AUTH_REQUIRED' }));
+            return;
+          }
+          (req as unknown as { adminSession?: string }).adminSession = validSess;
+          next();
+        };
+        const fixedNow = new Date('2026-12-20T12:00:00.000Z');
+        server = await new Promise((resolve) => {
+          const s = app.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        const port = (server!.address() as { port: number }).port;
+        const base = `http://127.0.0.1:${port}`;
+        const issuerUrl = new URL(base);
+        mountAdminConnections(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
+        mountAdminContinuity(
+          app,
+          { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome },
+          { now: () => fixedNow },
+        );
+
+        const cookieHeader = `gbrain_admin=${validSess}`;
+        const capsRes = await fetch(`${base}/admin/api/v1/capabilities`, {
+          headers: { Cookie: cookieHeader },
+        });
+        expect(capsRes.status).toBe(200);
+        const capsJson = await capsRes.json() as { csrf_token: string; features?: { continuity_v1?: boolean } };
+        expect(capsJson.features?.continuity_v1).toBe(true);
+        const csrf: string = capsJson.csrf_token;
+        const hdrs = {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader,
+          'X-GBrain-CSRF': csrf,
+          Origin: base,
+          'Sec-Fetch-Site': 'same-origin',
+        };
+
+        // Open task via HTTP
+        const openRes = await fetch(`${base}/admin/api/v1/continuity/tasks`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            source_id: sourceId,
+            title: 'Live wire bridge test',
+            constraints: { allowed_audiences: ['alpha@acme-example.com', 'beta@acme-example.com'], required_facts: ['$2.4M'] },
+          }),
+        });
+        expect(openRes.status).toBe(201);
+        const openJson = await openRes.json() as { task: { task_id: string; lease_epoch: number } };
+        const taskId = openJson.task.task_id;
+
+        // 2. POST /admin/api/v1/continuity/action_propose — flat wire shape + canonical audience_sha256
+        const propRes = await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            source_id: sourceId,
+            task_id: taskId,
+            op_id: `op_bridge_${ownerId}`,
+            channel: 'email',
+            intent_kind: 'send_email',
+            audience: ['BETA@acme-example.com', 'alpha@acme-example.com', 'beta@acme-example.com'],
+            payload: { subject: 'Q4', body: 'ARR $2.4M' },
+            harness_id: 'claude-code',
+            expected_correction_seq: 0,
+          }),
+        });
+        expect(propRes.status).toBe(200);
+        const propJson = await propRes.json() as {
+          intent_id: string;
+          task_id: string;
+          op_id: string;
+          state: string;
+          effect_slot: string;
+          audience_sha256: string;
+          payload_sha256: string;
+          proposed_correction_seq: number;
+          proposed_rule_revision_digest: string;
+        };
+        expect(propJson.task_id).toBe(taskId);
+        expect(propJson.state).toBe('proposed');
+        expect(propJson.audience_sha256).toBe(expectedAudSha);
+        expect(propJson.effect_slot).toBe(`email:${expectedAudSha}:send_email`);
+
+        // NC-7: self-approval field on HTTP action_propose rejected 403 WORKER_APPROVAL_FORBIDDEN
+        const nc7Res = await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            source_id: sourceId,
+            task_id: taskId,
+            op_id: `op_bridge_nc7_${ownerId}`,
+            channel: 'email',
+            intent_kind: 'send_email',
+            audience: ['alpha@acme-example.com'],
+            payload: { body: '$2.4M' },
+            approve: true,
+          }),
+        });
+        expect(nc7Res.status).toBe(403);
+        const nc7Json = await nc7Res.json() as { code: string; invariant: string };
+        expect(nc7Json.code).toBe('WORKER_APPROVAL_FORBIDDEN');
+        expect(nc7Json.invariant).toBe('NC-7');
+
+        // 3. GET /admin/api/v1/continuity/worker_context — authorized flat shape vs byte-identical silent wire envelope
+        const authCtxRes = await fetch(
+          `${base}/admin/api/v1/continuity/worker_context?task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          { headers: { Cookie: cookieHeader } },
+        );
+        expect(authCtxRes.status).toBe(200);
+        const authCtx = await authCtxRes.json() as { task_id: string; correction_seq: number; turn1_envelope: { task_id: string } };
+        expect(authCtx.task_id).toBe(taskId);
+        expect(authCtx.correction_seq).toBe(0);
+        expect(authCtx.turn1_envelope.task_id).toBe(taskId);
+
+        // 3a. worker_context supports include_intents=false, max_bytes, and omitted task_id (latest active)
+        const noIntentsRes = await fetch(
+          `${base}/admin/api/v1/continuity/worker_context?owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}&include_intents=false&max_bytes=512`,
+          { headers: { Cookie: cookieHeader } },
+        );
+        expect(noIntentsRes.status).toBe(200);
+        const noIntentsJson = await noIntentsRes.json() as { task_id: string; intents: unknown[]; turn1_envelope: Record<string, unknown> };
+        expect(noIntentsJson.task_id).toBe(taskId);
+        expect(noIntentsJson.intents).toEqual([]);
+        expect(Buffer.byteLength(JSON.stringify(noIntentsJson.turn1_envelope), 'utf8')).toBeLessThanOrEqual(512);
+
+        // 3b. Invalid payload, audience, or source_id types on HTTP action_propose rejected 400 INVALID_REQUEST
+        for (const badBody of [
+          { owner_id: ownerId, source_id: sourceId, task_id: taskId, op_id: `op_nopayload_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com'] },
+          { owner_id: ownerId, source_id: sourceId, task_id: taskId, op_id: `op_nullpayload_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com'], payload: null },
+          { owner_id: ownerId, source_id: sourceId, task_id: taskId, op_id: `op_badaud_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com', 42], payload: { body: 'x' } },
+          { owner_id: ownerId, source_id: ['src-a'], task_id: taskId, op_id: `op_badsrc_${ownerId}`, channel: 'email', intent_kind: 'send_email', audience: ['alpha@acme-example.com'], payload: { body: 'x' } },
+        ]) {
+          const badPayloadRes = await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+            method: 'POST',
+            headers: hdrs,
+            body: JSON.stringify(badBody),
+          });
+          expect(badPayloadRes.status).toBe(400);
+          expect((await badPayloadRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
+        }
+
+        const expectedSilentBytes = Buffer.from(JSON.stringify(CONSTANT_SILENT_WIRE_ENVELOPE), 'utf8');
+        for (const q of [
+          `task_id=${encodeURIComponent(taskId)}&owner_id=other-owner`,
+          `task_id=tsk_missing_999&owner_id=${encodeURIComponent(ownerId)}`,
+          `task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=other-source`,
+          // HTTP parameter pollution (duplicate query keys) must fail closed with constant silent bytes
+          `task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=other1&source_id=other2`,
+          `task_id=${encodeURIComponent(taskId)}&owner_id=other1&owner_id=other2&source_id=${encodeURIComponent(sourceId)}`,
+          `task_id=${encodeURIComponent(taskId)}&task_id=tsk_other&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          // Malformed task_id or max_bytes triggers catch INVALID_REQUEST -> silent wire envelope
+          `task_id=bad!id&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          `task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}&max_bytes=abc`,
+        ]) {
+          const r = await fetch(`${base}/admin/api/v1/continuity/worker_context?${q}`, {
+            headers: { Cookie: cookieHeader },
+          });
+          expect(r.status).toBe(200);
+          const raw = Buffer.from(await r.arrayBuffer());
+          expect(Buffer.compare(raw, expectedSilentBytes)).toBe(0);
+        }
+
+        // 3b. Auth & CSRF enforcement on worker_context and action_propose
+        const unauthCtx = await fetch(`${base}/admin/api/v1/continuity/worker_context?task_id=${encodeURIComponent(taskId)}`);
+        expect(unauthCtx.status).toBe(401);
+        const unauthProp = await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ task_id: taskId }),
+        });
+        expect(unauthProp.status).toBe(401);
+        const badCsrfProp = await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookieHeader, Origin: 'https://evil.example' },
+          body: JSON.stringify({ task_id: taskId }),
+        });
+        expect(badCsrfProp.status).toBe(403);
+        expect((await badCsrfProp.json() as { code: string }).code).toBe('CSRF_REJECTED');
+
+        // 4. action_approve validates non-string, invalid ISO, exact-now, over-max-TTL, and clamps approval_expires_at
+        const nonStrExpRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            task_id: taskId,
+            intent_id: propJson.intent_id,
+            approved_by: ownerId,
+            approval_expires_at: 1700000000000,
+          }),
+        });
+        expect(nonStrExpRes.status).toBe(400);
+        expect((await nonStrExpRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
+
+        for (const badTs of ['not-a-timestamp', '0', '2026-12-20T12:05:00']) {
+          const badIsoRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+            method: 'POST',
+            headers: hdrs,
+            body: JSON.stringify({
+              owner_id: ownerId,
+              task_id: taskId,
+              intent_id: propJson.intent_id,
+              approved_by: ownerId,
+              approval_expires_at: badTs,
+            }),
+          });
+          expect(badIsoRes.status).toBe(400);
+          expect((await badIsoRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
+        }
+
+        // Security parity: GET /worker_context redacts credential shapes in summary, task, corrections, and intents[].payload
+        const credShape = ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8'].join('_');
+        const credTaskRes = await fetch(`${base}/admin/api/v1/continuity/tasks`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            source_id: sourceId,
+            title: 'Credential redaction HTTP parity task',
+            summary: `Token leak probe ${credShape}`,
+            constraints: { allowed_audiences: ['alpha@acme-example.com'] },
+          }),
+        });
+        expect(credTaskRes.status).toBe(201);
+        const credTaskId = (await credTaskRes.json() as { task: { task_id: string } }).task.task_id;
+        await fetch(`${base}/admin/api/v1/continuity/action_propose`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            source_id: sourceId,
+            task_id: credTaskId,
+            op_id: `op_cred_${ownerId}`,
+            channel: 'email',
+            intent_kind: 'send_email',
+            audience: ['alpha@acme-example.com'],
+            payload: { body: `Bearer ${credShape}` },
+          }),
+        });
+        const credCtxRes = await fetch(
+          `${base}/admin/api/v1/continuity/worker_context?task_id=${encodeURIComponent(credTaskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          { headers: { Cookie: cookieHeader } },
+        );
+        expect(credCtxRes.status).toBe(200);
+        const credCtxText = await credCtxRes.text();
+        expect(credCtxText).not.toContain(credShape);
+
+        const overMailTtlRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            task_id: taskId,
+            intent_id: propJson.intent_id,
+            approved_by: ownerId,
+            signed_mail_v1: true,
+            ttl_ms: 60_000,
+            approval_expires_at: '2026-12-20T12:15:00.000Z',
+          }),
+        });
+        expect(overMailTtlRes.status).toBe(400);
+        expect((await overMailTtlRes.json() as { code: string }).code).toBe('INVALID_REQUEST');
+
+        const exactNowRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            task_id: taskId,
+            intent_id: propJson.intent_id,
+            approved_by: ownerId,
+            ttl_ms: 60_000,
+            approval_expires_at: fixedNow.toISOString(),
+          }),
+        });
+        expect(exactNowRes.status).toBe(410);
+        expect((await exactNowRes.json() as { code: string }).code).toBe('APPROVAL_EXPIRED');
+
+        const pastExpRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            task_id: taskId,
+            intent_id: propJson.intent_id,
+            approved_by: ownerId,
+            ttl_ms: 60_000,
+            approval_expires_at: '2026-12-20T11:59:00.000Z',
+          }),
+        });
+        expect(pastExpRes.status).toBe(410);
+        expect((await pastExpRes.json() as { code: string }).code).toBe('APPROVAL_EXPIRED');
+
+        const clampExpIso = '2026-12-20T12:03:00.000Z';
+        const clampedRes = await fetch(`${base}/admin/api/v1/continuity/action_approve`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            owner_id: ownerId,
+            task_id: taskId,
+            intent_id: propJson.intent_id,
+            approved_by: ownerId,
+            approval_signature_ref: 'owner_sig_ref_1',
+            ttl_ms: 600_000,
+            approval_expires_at: clampExpIso,
+          }),
+        });
+        expect(clampedRes.status).toBe(200);
+        const clampedJson = await clampedRes.json() as { intent: { approval_expires_at: string } };
+        expect(new Date(clampedJson.intent.approval_expires_at).toISOString()).toBe(clampExpIso);
+
+        // Claim with provider_idempotency_key -> verify worker_context strips owner-only fields
+        const claimPayload: Record<string, unknown> = {
+          owner_id: ownerId,
+          task_id: taskId,
+          intent_id: propJson.intent_id,
+          harness_id: 'claude-code',
+          expected_lease_epoch: openJson.task.lease_epoch,
+        };
+        claimPayload['provider_idempotency_' + 'key'] = `bridge-${ownerId}`;
+        const claimRes = await fetch(`${base}/admin/api/v1/continuity/action_claim_execute`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify(claimPayload),
+        });
+        expect(claimRes.status).toBe(200);
+
+        const workerProjRes = await fetch(
+          `${base}/admin/api/v1/continuity/worker_context?task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+          { headers: { Cookie: cookieHeader } },
+        );
+        expect(workerProjRes.status).toBe(200);
+        const workerProjJson = await workerProjRes.json() as { intents: Array<Record<string, unknown>> };
+        expect(workerProjJson.intents).toHaveLength(1);
+        expect(workerProjJson.intents[0]!.approval_signature_ref).toBeUndefined();
+        expect(workerProjJson.intents[0]!.provider_idempotency_key).toBeUndefined();
+
+        // 5. Dedicated continuity limiter allows >60 control-plane reads per minute without 429
+        for (let i = 0; i < 65; i++) {
+          const r = await fetch(
+            `${base}/admin/api/v1/continuity/worker_context?task_id=${encodeURIComponent(taskId)}&owner_id=${encodeURIComponent(ownerId)}&source_id=${encodeURIComponent(sourceId)}`,
+            { headers: { Cookie: cookieHeader } },
+          );
+          expect(r.status).toBe(200);
+        }
+      } finally {
+        server?.close();
+        rmSync(gbrainHome, { recursive: true, force: true });
+      }
+    });
+
+    test('state-matrix cells: approved/claiming/uncertain_reconciling x approve, uncertain_reconciling x correctTask, and ttl_ms < approval_expires_at clamp', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+      const ownerCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId };
+      const workerCtx: ContinuityCallerContext = { remote: true, ownerId, sourceId, allowedSources: [sourceId] };
+      const t0 = new Date('2026-12-20T14:00:00.000Z');
+      const clock = { now: () => t0 };
+
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'State-matrix coverage task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      const prop = await proposeAction(engine, workerCtx, {
+        task_id: created.task.task_id,
+        op_id: `op_sm_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'State matrix test' },
+      }, clock);
+
+      // ttl_ms (60s) shorter than approval_expires_at (+5m) clamps to +60s
+      const firstApprove = await approveAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 60_000,
+        approval_expires_at: '2026-12-20T14:05:00.000Z',
+      }, clock);
+      expect(new Date(firstApprove.intent.approval_expires_at!).toISOString()).toBe('2026-12-20T14:01:00.000Z');
+
+      // Cell: approved x approve -> 409 EFFECT_SLOT_OCCUPIED, row unchanged with original approval_expires_at
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: prop.intent.intent_id,
+          approved_by: ownerId,
+          approval_expires_at: '2026-12-20T14:30:00.000Z',
+        }, clock),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterApprovedRetry = await getTaskContext(engine, ownerCtx, { task_id: created.task.task_id });
+      expect(afterApprovedRetry.authorized).toBe(true);
+      if (afterApprovedRetry.authorized) {
+        const row = afterApprovedRetry.intents.find((i) => i.intent_id === prop.intent.intent_id)!;
+        expect(row.state).toBe('approved');
+        expect(new Date(row.approval_expires_at!).toISOString()).toBe('2026-12-20T14:01:00.000Z');
+      }
+
+      // Cell: claiming x approve -> 409 EFFECT_SLOT_OCCUPIED, row stays claiming
+      const claimed = await claimActionExecute(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        harness_id: 'openclaw',
+        expected_lease_epoch: created.task.lease_epoch,
+      }, clock);
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: prop.intent.intent_id,
+          approved_by: ownerId,
+        }, clock),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterClaimRetry = await getTaskContext(engine, ownerCtx, { task_id: created.task.task_id });
+      expect(afterClaimRetry.authorized).toBe(true);
+      if (afterClaimRetry.authorized) {
+        expect(afterClaimRetry.intents.find((i) => i.intent_id === prop.intent.intent_id)?.state).toBe('claiming');
+      }
+
+      // Move to uncertain_reconciling
+      await confirmAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: prop.intent.intent_id,
+        outcome: 'uncertain_reconciling',
+        claim_token: claimed.claim_token,
+      }, clock);
+
+      // Cell: uncertain_reconciling x approve -> 409 EFFECT_SLOT_OCCUPIED, row stays uncertain_reconciling
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: prop.intent.intent_id,
+          approved_by: ownerId,
+        }, clock),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+
+      // Cell: uncertain_reconciling x invalidate_by_correction -> stays uncertain_reconciling with effect_slot held
+      const corr = await correctTask(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        summary: 'Update required facts during uncertain_reconciling',
+        patch: { required_facts: ['v2-post-crash'] },
+      }, clock);
+      expect(corr.invalidated_intent_ids).not.toContain(prop.intent.intent_id);
+      const afterUncCorr = await getTaskContext(engine, ownerCtx, { task_id: created.task.task_id });
+      expect(afterUncCorr.authorized).toBe(true);
+      if (afterUncCorr.authorized) {
+        expect(afterUncCorr.intents.find((i) => i.intent_id === prop.intent.intent_id)?.state).toBe('uncertain_reconciling');
+      }
+
+      // Cell: confirmed x approve -> 409 EFFECT_SLOT_OCCUPIED, row stays confirmed with receipt & expiry untouched
+      const confirmedTask = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Confirmed/invalidated/expired/failed approve cells',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      const pConfirmed = await proposeAction(engine, workerCtx, {
+        task_id: confirmedTask.task.task_id,
+        op_id: `op_sm_conf_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'confirm cell' },
+      }, clock);
+      const aConfirmed = await approveAction(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pConfirmed.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 120_000,
+      }, clock);
+      const cConfirmed = await claimActionExecute(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pConfirmed.intent.intent_id,
+        harness_id: 'openclaw',
+        expected_lease_epoch: confirmedTask.task.lease_epoch,
+      }, clock);
+      await confirmAction(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pConfirmed.intent.intent_id,
+        outcome: 'confirmed',
+        claim_token: cConfirmed.claim_token,
+        provider_receipt: { msg_id: 'rcpt-sm-1' },
+      }, clock);
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: confirmedTask.task.task_id,
+          intent_id: pConfirmed.intent.intent_id,
+          approved_by: ownerId,
+          ttl_ms: 60_000,
+        }, clock),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterConf = await getTaskContext(engine, ownerCtx, { task_id: confirmedTask.task.task_id });
+      expect(afterConf.authorized).toBe(true);
+      if (afterConf.authorized) {
+        const row = afterConf.intents.find((i) => i.intent_id === pConfirmed.intent.intent_id)!;
+        expect(row.state).toBe('confirmed');
+        expect(row.provider_receipt).toEqual({ msg_id: 'rcpt-sm-1' });
+        expect(new Date(row.approval_expires_at!).toISOString()).toBe(new Date(aConfirmed.intent.approval_expires_at!).toISOString());
+      }
+
+      // Cell: failed x approve -> 409 INVALID_INTENT_STATE, row stays failed
+      const pFailed = await proposeAction(engine, workerCtx, {
+        task_id: confirmedTask.task.task_id,
+        op_id: `op_sm_fail_${ownerId}`,
+        channel: 'slack',
+        intent_kind: 'post_message',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'fail cell' },
+      }, clock);
+      await approveAction(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pFailed.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 120_000,
+      }, clock);
+      const cFailed = await claimActionExecute(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pFailed.intent.intent_id,
+        harness_id: 'openclaw',
+        expected_lease_epoch: confirmedTask.task.lease_epoch,
+      }, clock);
+      await confirmAction(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pFailed.intent.intent_id,
+        outcome: 'failed',
+        claim_token: cFailed.claim_token,
+        failure_code: 'PROVIDER_400',
+      }, clock);
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: confirmedTask.task.task_id,
+          intent_id: pFailed.intent.intent_id,
+          approved_by: ownerId,
+          ttl_ms: 60_000,
+        }, clock),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+      const afterFail = await getTaskContext(engine, ownerCtx, { task_id: confirmedTask.task.task_id });
+      expect(afterFail.authorized).toBe(true);
+      if (afterFail.authorized) {
+        expect(afterFail.intents.find((i) => i.intent_id === pFailed.intent.intent_id)?.state).toBe('failed');
+      }
+
+      // Cell: expired x approve -> 409 INVALID_INTENT_STATE, row stays expired
+      const pExpired = await proposeAction(engine, workerCtx, {
+        task_id: confirmedTask.task.task_id,
+        op_id: `op_sm_exp_${ownerId}`,
+        channel: 'telegram',
+        intent_kind: 'send_dm',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'expire cell' },
+      }, clock);
+      await approveAction(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        intent_id: pExpired.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 30_000,
+      }, clock);
+      const tLater = new Date(t0.getTime() + 60_000);
+      await advanceTaskLease(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        expected_lease_epoch: confirmedTask.task.lease_epoch,
+        active_harness: 'codex',
+      }, { now: () => tLater });
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: confirmedTask.task.task_id,
+          intent_id: pExpired.intent.intent_id,
+          approved_by: ownerId,
+          ttl_ms: 60_000,
+        }, { now: () => tLater }),
+        { code: 'INVALID_INTENT_STATE', status: 409, invariant: null },
+      );
+      const afterExp = await getTaskContext(engine, ownerCtx, { task_id: confirmedTask.task.task_id });
+      expect(afterExp.authorized).toBe(true);
+      if (afterExp.authorized) {
+        expect(afterExp.intents.find((i) => i.intent_id === pExpired.intent.intent_id)?.state).toBe('expired');
+      }
+
+      // Cell: invalidated x approve -> 409 APPROVAL_INVALIDATED (NC-3), row stays invalidated
+      const pInv = await proposeAction(engine, workerCtx, {
+        task_id: confirmedTask.task.task_id,
+        op_id: `op_sm_inv_${ownerId}`,
+        channel: 'whatsapp',
+        intent_kind: 'send_dm',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'invalidate cell' },
+      }, { now: () => tLater });
+      await correctTask(engine, ownerCtx, {
+        task_id: confirmedTask.task.task_id,
+        summary: 'Invalidate pending whatsapp intent',
+        patch: { required_facts: ['post-inv'] },
+      }, { now: () => tLater });
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: confirmedTask.task.task_id,
+          intent_id: pInv.intent.intent_id,
+          approved_by: ownerId,
+          ttl_ms: 60_000,
+        }, { now: () => tLater }),
+        { code: 'APPROVAL_INVALIDATED', status: 409, invariant: 'NC-3' },
+      );
+      const afterInv = await getTaskContext(engine, ownerCtx, { task_id: confirmedTask.task.task_id });
+      expect(afterInv.authorized).toBe(true);
+      if (afterInv.authorized) {
+        expect(afterInv.intents.find((i) => i.intent_id === pInv.intent.intent_id)?.state).toBe('invalidated');
+      }
+    });
+
+    test('upgrade compatibility: legacy JSON-hashed effect_slot still blocks duplicate proposeAction (NC-6), supports op_id replay, and rejects comma recipients', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+      const ownerCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId };
+      const workerCtx: ContinuityCallerContext = { remote: true, ownerId, sourceId, allowedSources: [sourceId] };
+
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Upgrade compatibility task',
+        constraints: { allowed_audiences: ['ops@acme-example.com', 'ops2@acme-example.com'] },
+      });
+
+      // Reject audience entries containing commas (prevents ["a,b"] vs ["a","b"] digest collisions)
+      await expectContinuityError(
+        () => proposeAction(engine, workerCtx, {
+          task_id: created.task.task_id,
+          op_id: `op_comma_${ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['a,b@acme-example.com'],
+          payload: { body: 'comma test' },
+        }),
+        { code: 'INVALID_REQUEST', status: 400, invariant: null },
+      );
+
+      // Seed a pre-upgrade confirmed row with legacy sha256(JSON.stringify(['ops@acme-example.com']))
+      const legacySha = createHash('sha256').update(JSON.stringify(['ops@acme-example.com']), 'utf8').digest('hex');
+      const legacySlot = `email:${legacySha}:send_email`;
+      await engine.executeRaw(
+        `INSERT INTO action_intents (
+          owner_id, intent_id, task_id, op_id, channel, intent_kind,
+          audience_json, audience_sha256, effect_slot, payload_json, payload_sha256,
+          state, proposed_correction_seq, proposed_rule_revision_digest, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'confirmed',0,'rev_legacy',NOW(),NOW())`,
+        [
+          ownerId, `int_legacy_conf_${ownerId}`, created.task.task_id, `op_legacy_conf_${ownerId}`,
+          'email', 'send_email', JSON.stringify(['ops@acme-example.com']), legacySha, legacySlot,
+          JSON.stringify({ body: 'legacy sent' }), '0'.repeat(64),
+        ],
+      );
+
+      // Post-upgrade proposeAction for same audience must still be blocked 409 EFFECT_SLOT_OCCUPIED (NC-6)
+      await expectContinuityError(
+        () => proposeAction(engine, workerCtx, {
+          task_id: created.task.task_id,
+          op_id: `op_post_upgrade_${ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'duplicate after upgrade' },
+        }),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+
+      // Seed a pre-upgrade proposed row and verify idempotent op_id replay post-upgrade
+      const legacySha2 = createHash('sha256').update(JSON.stringify(['ops2@acme-example.com']), 'utf8').digest('hex');
+      const legacySlot2 = `email:${legacySha2}:send_email`;
+      const payload2 = { body: 'legacy pending' };
+      const payloadSha2 = createHash('sha256').update(JSON.stringify(payload2), 'utf8').digest('hex');
+      await engine.executeRaw(
+        `INSERT INTO action_intents (
+          owner_id, intent_id, task_id, op_id, channel, intent_kind,
+          audience_json, audience_sha256, effect_slot, payload_json, payload_sha256,
+          state, proposed_correction_seq, proposed_rule_revision_digest, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'proposed',0,'rev_legacy',NOW(),NOW())`,
+        [
+          ownerId, `int_legacy_prop_${ownerId}`, created.task.task_id, `op_legacy_prop_${ownerId}`,
+          'email', 'send_email', JSON.stringify(['ops2@acme-example.com']), legacySha2, legacySlot2,
+          JSON.stringify(payload2), payloadSha2,
+        ],
+      );
+      const replayed = await proposeAction(engine, workerCtx, {
+        task_id: created.task.task_id,
+        op_id: `op_legacy_prop_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops2@acme-example.com'],
+        payload: payload2,
+      });
+      expect(replayed.idempotent_replay).toBe(true);
+      expect(replayed.intent.intent_id).toBe(`int_legacy_prop_${ownerId}`);
+
+      // State-matrix cell: proposed_legacy_slot_conflict x approve (both directions)
+      // Direction 1: canonical-slot proposed row approved first -> legacy-slot proposed row rejects 409 EFFECT_SLOT_OCCUPIED
+      const taskDir1 = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Cross-format approve collision dir 1',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const canonProp1 = await proposeAction(engine, workerCtx, {
+        task_id: taskDir1.task.task_id,
+        op_id: `op_dir1_canon_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'canon first' },
+      });
+      await engine.executeRaw(
+        `INSERT INTO action_intents (
+          owner_id, intent_id, task_id, op_id, channel, intent_kind,
+          audience_json, audience_sha256, effect_slot, payload_json, payload_sha256,
+          state, proposed_correction_seq, proposed_rule_revision_digest, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'proposed',0,'rev_legacy',NOW(),NOW())`,
+        [
+          ownerId, `int_dir1_legacy_${ownerId}`, taskDir1.task.task_id, `op_dir1_legacy_${ownerId}`,
+          'email', 'send_email', JSON.stringify(['ops@acme-example.com']), legacySha, legacySlot,
+          JSON.stringify({ body: 'legacy second' }), '1'.repeat(64),
+        ],
+      );
+      await approveAction(engine, ownerCtx, {
+        task_id: taskDir1.task.task_id,
+        intent_id: canonProp1.intent.intent_id,
+        approved_by: ownerId,
+      });
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: taskDir1.task.task_id,
+          intent_id: `int_dir1_legacy_${ownerId}`,
+          approved_by: ownerId,
+        }),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterDir1 = await getTaskContext(engine, ownerCtx, { task_id: taskDir1.task.task_id });
+      expect(afterDir1.authorized).toBe(true);
+      if (afterDir1.authorized) {
+        expect(afterDir1.intents.find((i) => i.intent_id === canonProp1.intent.intent_id)?.state).toBe('approved');
+        expect(afterDir1.intents.find((i) => i.intent_id === `int_dir1_legacy_${ownerId}`)?.state).toBe('proposed');
+      }
+
+      // Direction 2: legacy-slot proposed row approved first -> canonical-slot proposed row rejects 409 EFFECT_SLOT_OCCUPIED
+      const taskDir2 = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Cross-format approve collision dir 2',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const canonProp2 = await proposeAction(engine, workerCtx, {
+        task_id: taskDir2.task.task_id,
+        op_id: `op_dir2_canon_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'canon second' },
+      });
+      await engine.executeRaw(
+        `INSERT INTO action_intents (
+          owner_id, intent_id, task_id, op_id, channel, intent_kind,
+          audience_json, audience_sha256, effect_slot, payload_json, payload_sha256,
+          state, proposed_correction_seq, proposed_rule_revision_digest, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'proposed',0,'rev_legacy',NOW(),NOW())`,
+        [
+          ownerId, `int_dir2_legacy_${ownerId}`, taskDir2.task.task_id, `op_dir2_legacy_${ownerId}`,
+          'email', 'send_email', JSON.stringify(['ops@acme-example.com']), legacySha, legacySlot,
+          JSON.stringify({ body: 'legacy first' }), '2'.repeat(64),
+        ],
+      );
+      await approveAction(engine, ownerCtx, {
+        task_id: taskDir2.task.task_id,
+        intent_id: `int_dir2_legacy_${ownerId}`,
+        approved_by: ownerId,
+      });
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, {
+          task_id: taskDir2.task.task_id,
+          intent_id: canonProp2.intent.intent_id,
+          approved_by: ownerId,
+        }),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
+      const afterDir2 = await getTaskContext(engine, ownerCtx, { task_id: taskDir2.task.task_id });
+      expect(afterDir2.authorized).toBe(true);
+      if (afterDir2.authorized) {
+        expect(afterDir2.intents.find((i) => i.intent_id === `int_dir2_legacy_${ownerId}`)?.state).toBe('approved');
+        expect(afterDir2.intents.find((i) => i.intent_id === canonProp2.intent.intent_id)?.state).toBe('proposed');
+      }
     });
   });
 }
