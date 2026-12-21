@@ -53,6 +53,32 @@ export function sourceDbOnlyVerdict(root: string, slug: string): boolean | 'unkn
   }
 }
 
+/**
+ * #13034: evaluate `slug` against `root/gbrain.yml` restricted to `db_only` and
+ * `ignored_db_only` declarations strictly deeper than `<prefix>/` (e.g.
+ * `notes/meetings/`, never bare `notes/`). Preserves cross-subsystem parity for
+ * git-root monorepo sources whose source-local `gbrain.yml` uses git-root
+ * prefixes without letting a bare `notes/` entry suppress every deletion under `notes/`.
+ */
+export function sourceDbOnlyVerdictUnderPrefix(root: string, slug: string, prefix: string): boolean | 'unknown' {
+  const scopePrefix = `${prefix.toLowerCase()}/`;
+  const deeper = (dir: string): boolean => {
+    const lower = dir.toLowerCase();
+    return lower.startsWith(scopePrefix) && lower !== scopePrefix;
+  };
+  try {
+    const config = load(root);
+    if (!config) return false;
+    return dbOnlyVerdict(slug, {
+      ...config,
+      db_only: config.db_only.filter(deeper),
+      ...(config.ignored_db_only ? { ignored_db_only: config.ignored_db_only.filter(deeper) } : {}),
+    });
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** #7423: the declared `storage.db_only` dir this page slug falls under at this source root, or null; an invalid gbrain.yml refuses (`storage_error`). */
 export function sourceDbOnlyDir(root: string, slug: string): string | null {
   const config = load(root);

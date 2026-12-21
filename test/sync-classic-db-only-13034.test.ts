@@ -290,6 +290,26 @@ for (const backend of testBackends()) {
       expect(live).toContain('people/bob-example');
       expect(live).not.toContain('people/charlie-example');
       expect(live.length).toBe(14);
+
+      // Denominator parity: when 20 db_only + 10 tracked pages disappear together in the working tree,
+      // excluding db_only from filtered.deleted must also exclude them from pageCount so the 50% valve still trips.
+      {
+        const { sourceId: sid2, repo: repo2, home: home2 } = await makeClassicSource('wt-valve-denom');
+        for (let i = 1; i <= 20; i++) writeMd(repo2, `meetings/m${i}.md`, `Meeting ${i}`);
+        for (let i = 1; i <= 10; i++) writeMd(repo2, `people/p${i}.md`, `Person ${i}`);
+        writeFileSync(join(repo2, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        commitAll(repo2, 'seed 20 db_only + 10 tracked');
+        await runClassicSync(home2, { repoPath: repo2, sourceId: sid2 });
+
+        rmSync(join(repo2, 'meetings'), { recursive: true, force: true });
+        rmSync(join(repo2, 'people'), { recursive: true, force: true });
+        const { result: tripped, stderr: trippedErr } = await captureStderr(() =>
+          runClassicSync(home2, { repoPath: repo2, sourceId: sid2, workingTree: true }),
+        );
+        expect(tripped.deleted).toBe(0);
+        expect(trippedErr).toContain('refusing to delete');
+        expect(await liveSlugs(engine, sid2)).toHaveLength(30);
+      }
     }, 90_000);
 
     test('full sync (reconcileFullSyncDeletes) preserves db_only pages without tripping valve or re-exporting', async () => {
@@ -700,6 +720,37 @@ for (const backend of testBackends()) {
         expect(full.deleted).toBe(0);
         expect(await liveSlugs(engine, sourceId)).toEqual([
           'notes/meetings/m1', 'notes/notes/n1', 'notes/people/alice-example',
+        ]);
+      }
+
+      // 9) git-root mode (--src-subpath notes) with source-local notes/gbrain.yml using git-root slug prefixes
+      //    (notes/meetings/ and deprecated supabase_only: [notes/archive/]) preserves cross-subsystem parity.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('mono-gitroot-localprefixed', 'notes');
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [repo, sourceId]);
+        writeMd(repo, 'notes/people/alice-example.md', 'Alice Example');
+        writeMd(repo, 'notes/people/gone-example.md', 'Gone Example');
+        writeMd(repo, 'notes/meetings/m1.md', 'Meeting 1');
+        writeMd(repo, 'notes/archive/a1.md', 'Archive 1');
+        commitAll(repo, 'seed git-root local prefixed');
+        await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId });
+
+        writeFileSync(join(repo, 'notes/gbrain.yml'), 'storage:\n  db_only: [notes/meetings/]\n  supabase_only:\n    - notes/archive/\n');
+        git(repo, 'rm', '-q', 'notes/meetings/m1.md', 'notes/archive/a1.md', 'notes/people/gone-example.md');
+        commitAll(repo, 'remove under git-root-prefixed local gbrain.yml');
+
+        const inc = await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(inc.storage_invalid_kept).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'notes/archive/a1', 'notes/meetings/m1', 'notes/people/alice-example',
+        ]);
+
+        const full = await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId, full: true });
+        expect(full.deleted).toBe(0);
+        expect(full.storage_invalid_kept).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'notes/archive/a1', 'notes/meetings/m1', 'notes/people/alice-example',
         ]);
       }
     }, 120_000);

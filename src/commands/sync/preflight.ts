@@ -55,7 +55,7 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
-import { filterPreflightDbOnlyDeletes, type ClassicDbOnlyScope } from './db-only.ts';
+import { classicDbOnlyVerdict, filterPreflightDbOnlyDeletes, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
 import { performFullSync } from './full.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -1218,10 +1218,20 @@ async function computeFilteredDelta(
     // #7130: the ratio is of the source's file-backed pages (the pages a missing file can delete). A failed read of the
     // count or the caps withholds every deletion: the brake cannot be checked, so nothing is deleted.
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
+    // #13034: exclude declared storage.db_only rows from the denominator too so
+    // shrinking filtered.deleted never dilutes the working-tree delete ratio valve.
+    const filterDbOnlyDenominator = !company && hasClassicDbOnlyConfig(dbOnlyScope);
+    const pageCountQuery = filterDbOnlyDenominator
+      ? `SELECT slug FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`
+      : `SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`;
     const read = await Promise.all([
-      engine.executeRaw<{ count: number }>(`SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid]),
+      engine.executeRaw<{ count?: number; slug?: string }>(pageCountQuery, [sid]).then(rows =>
+        filterDbOnlyDenominator
+          ? rows.filter(r => typeof r.slug === 'string' && classicDbOnlyVerdict(dbOnlyScope, r.slug) === false).length
+          : Number(rows[0]?.count ?? 0),
+      ),
       readSyncDeleteCaps(engine, sid),
-    ]).then(([rows, caps]) => ({ pageCount: Number(rows[0]?.count ?? 0), caps }), (error: unknown) => ({ error }));
+    ]).then(([pageCount, caps]) => ({ pageCount, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];

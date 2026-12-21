@@ -14,7 +14,7 @@ import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
-import { sourceDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
+import { sourceDbOnlyVerdict, sourceDbOnlyVerdictUnderPrefix } from '../../core/persistence/source-storage.ts';
 import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { gitRelativePath } from '../../core/sync-git.ts';
 import { DEFAULT_SOURCE_ID, resolveSlugForPath } from '../../core/sync.ts';
@@ -63,16 +63,27 @@ export function classicDbOnlyVerdict(scope: ClassicDbOnlyScope, slug: string): D
   const slugifiedRel = probe.endsWith('/x') ? probe.slice(0, -'/x'.length) : '';
 
   // 1. Source-local gbrain.yml (at syncScopeRoot). In git-root mode, strip the
-  // scope's leading prefix first so a source-local rule matching the subpath name
-  // (e.g. notes/gbrain.yml declaring "notes/") does not match every page under notes/;
-  // fall back to the raw slug only when no scope prefix matched (frontmatter override).
+  // scope's leading prefix so a source-local bare rule matching the subpath name
+  // (e.g. notes/gbrain.yml declaring "notes/") only matches notes/notes/*, while
+  // still matching git-root-prefixed entries strictly deeper than "<prefix>/"
+  // (e.g. "notes/meetings/") for parity with managed sync, doctor, and import.
   let verdict: DbOnlyVerdict;
   if (scope.slugRootMode === 'git-root') {
     const matchedPrefix = (slugifiedRel && slug.startsWith(`${slugifiedRel}/`))
       ? slugifiedRel
       : slug.startsWith(`${rawRel}/`) ? rawRel : '';
-    const localSlug = matchedPrefix ? slug.slice(matchedPrefix.length + 1) : slug;
-    verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, localSlug);
+    if (matchedPrefix) {
+      verdict = mergeDbOnlyVerdict(
+        sourceDbOnlyVerdict(scope.syncScopeRoot, slug.slice(matchedPrefix.length + 1)),
+        sourceDbOnlyVerdictUnderPrefix(scope.syncScopeRoot, slug, matchedPrefix),
+      );
+      if (slugifiedRel && slugifiedRel !== rawRel && matchedPrefix === slugifiedRel) {
+        const rawPrefixed = `${rawRel}/${slug.slice(slugifiedRel.length + 1)}`;
+        verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdictUnderPrefix(scope.syncScopeRoot, rawPrefixed, rawRel));
+      }
+    } else {
+      verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
+    }
   } else {
     verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
   }
