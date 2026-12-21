@@ -757,7 +757,6 @@ export class PostgresEngine implements BrainEngine {
   async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager }): Promise<void> {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
-    this._savedConfig = config;
     const url = config.database_url;
     if (config.poolSize) {
       // Instance-level connection for worker isolation. resolvePoolSize lets
@@ -834,6 +833,7 @@ export class PostgresEngine implements BrainEngine {
         this.connectionManager.setReadPool(db.getConnection());
       }
     }
+    this._savedConfig = config;
   }
 
   async disconnect(): Promise<void> {
