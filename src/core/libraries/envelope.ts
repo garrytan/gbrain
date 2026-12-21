@@ -17,14 +17,20 @@ export {
 } from './envelope-markers.ts';
 
 function sanitizeHeaderField(raw: string): string {
-  const pre = raw
-    .replace(/[\r\n\t\x00-\x1f\x7f\]]+/g, ' ')
+  const layer1Pre = raw
+    .replace(/\r\n|\r|[\u2028\u2029]/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\]]+/g, ' ')
     .replace(/`+/g, "'")
     .replace(/~+/g, '-')
-    .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ')
+    .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ');
+  const layer1 = neutralizeToolCalls(layer1Pre, false);
+  const layer2Pre = layer1
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return neutralizeToolCalls(pre, false)
+  return neutralizeToolCalls(layer2Pre, false)
+    .replace(/</g, '(')
+    .replace(/>/g, ')')
     .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
     .replace(/`+/g, "'")
     .replace(/~+/g, '-')

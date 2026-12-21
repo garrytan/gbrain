@@ -15,16 +15,25 @@ import type {
 
 export const DEFAULT_LIBRARY_BLOCK_MAX_CHARS = 8_000;
 
+const TOOL_TAG_COMPLETE_RE = /<\/?\s*(?:tool_call|tool_use|function_calls?|invoke|parameter|antml:[a-z0-9_:-]+)\b[^>]*>/gi;
+const TOOL_TAG_PREFIX_RE = /<\/?\s*(?:tool_call|tool_use|function_calls?|invoke|parameter|antml:[a-z0-9_:-]+)\b/gi;
+
 function sanitizeLibraryMetaField(raw: string | null | undefined, maxLen: number): string {
   if (!raw) return '';
-  const pre = String(raw)
-    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+  const layer1Pre = String(raw)
+    .replace(/\r\n|\r|[\u2028\u2029]/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, ' ')
     .replace(/`+/g, "'")
     .replace(/~+/g, '-')
-    .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ')
+    .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ');
+  const layer1 = neutralizeToolCalls(layer1Pre, false);
+  const layer2Pre = layer1
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const collapsed = neutralizeToolCalls(pre, false)
+  const collapsed = neutralizeToolCalls(layer2Pre, false)
+    .replace(TOOL_TAG_COMPLETE_RE, '(blocked-tool-tag)')
+    .replace(TOOL_TAG_PREFIX_RE, '(blocked-tool-tag)')
     .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
     .replace(/`+/g, "'")
     .replace(/~+/g, '-')
@@ -261,7 +270,8 @@ export function formatLibraryEvidenceBlock(
 
   const isSafePinValue = (val: string, maxLen: number): boolean => {
     if (!val || val.length > maxLen) return false;
-    if (/[\r\n\t\x00-\x1f\x7f]/.test(val)) return false;
+    if (/[\r\n\t\x00-\x1f\x7f<>]/.test(val)) return false;
+    if (/[`~]{3,}/.test(val)) return false;
     if (/\[\s*(?:gbrain|AGENT)\b/i.test(val)) return false;
     if (neutralizeToolCalls(val, false) !== val) return false;
     return true;
