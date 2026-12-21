@@ -17,7 +17,10 @@ const calendarTimestamp = new Type('tag:yaml.org,2002:timestamp', {
     return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
   },
   // An offset-less datetime keeps its wall-clock reading for brain.timezone.
+  // A date-only scalar stays the calendar date the author wrote, so a rewrite
+  // does not turn it into a UTC timestamp.
   construct: (data: string) => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(data)) return data;
     const date = baseTimestamp.construct(data);
     if (/^\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d/.test(data) && !/(?:[Zz]|[+-]\d{1,2}(?::?\d{2})?)\s*$/.test(data)) {
       Object.defineProperty(date, NAIVE_DATETIME, { value: true });
@@ -28,6 +31,14 @@ const calendarTimestamp = new Type('tag:yaml.org,2002:timestamp', {
   represent: baseTimestamp.represent,
 });
 export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp] });
+// Dump side: a date-only string reads back as that same string, so it needs no quotes.
+const DUMP_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [new Type('tag:yaml.org,2002:timestamp', {
+  kind: 'scalar',
+  resolve: (data: string) => !/^\d{4}-\d{2}-\d{2}$/.test(data) && calendarTimestamp.resolve(data),
+  construct: calendarTimestamp.construct,
+  instanceOf: Date,
+  represent: baseTimestamp.represent,
+})] });
 
 /**
  * Most characters a YAML document's aliases may add once expanded. js-yaml
@@ -183,7 +194,7 @@ export function parseDataFrontmatter(input: string): DataFrontmatter {
  * omits the key (conditional spread) or writes null instead.
  */
 export function dumpFrontmatterYaml(data: unknown, opts: { lineWidth?: number } = {}): string {
-  return dump(data, { ...opts, replacer: (key: string, value: unknown) => {
+  return dump(data, { ...opts, schema: DUMP_SCHEMA, replacer: (key: string, value: unknown) => {
     if (value === undefined) {
       throw new TypeError(`Frontmatter field "${key}" is undefined. Why: YAML has no undefined, so the field would be dropped silently. Fix: omit the key at the write site (\`...(v ? { ${key}: v } : {})\`) or pass null.`);
     }
