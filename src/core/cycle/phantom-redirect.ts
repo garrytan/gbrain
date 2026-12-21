@@ -709,24 +709,32 @@ export async function tryRedirectPhantom(
 
   const canonicalPage = await engine.getPage(canonical, { sourceId });
   if (canonicalPage) await mergePhantomLinks(engine, page.id, canonicalPage.id);
-  await recordRenameAlias(engine, sourceId, page.slug, canonical);
 
-  // Round 19/20 + #13009: lock pages(id) FOR UPDATE and re-verify no unmoved
-  // rows arrived concurrently before soft-deleting or unlinking the file.
-  // Statement separation ensures PostgreSQL READ COMMITTED takes a fresh MVCC
-  // snapshot after waiting on any concurrent FOR SHARE / FOR KEY SHARE writer.
+  // Round 19/20 + #13009: lock pages(id) FOR UPDATE in its own statement, then
+  // re-read the live row and re-verify body shape, content_hash, frontmatter,
+  // timeline, and all unmoved child/fact tables before recording the rename
+  // alias or soft-deleting. Statement separation ensures PostgreSQL READ
+  // COMMITTED takes a fresh MVCC snapshot after waiting on concurrent writers.
   const softDeleteOutcome = await maintenanceTransaction(engine, async tx => {
     if (!await lockPhantomPageRow(tx, page.id, sourceId)) return 'gone' as const;
-    if (await phantomHasUnmovedRows(tx, page.id, sourceId, page.slug)) return 'residue' as const;
+    const current = await tx.getPage(page.slug, { sourceId });
+    if (!current || current.id !== page.id || current.content_hash !== page.content_hash) return 'changed' as const;
+    if (stripFenceAndFrontmatterAndLeadingH1(current.compiled_truth).length > 0) return 'residue' as const;
+    if (await phantomHasResidue(tx, current)) return 'residue' as const;
     await tx.softDeletePage(page.slug, { sourceId });
+    await recordRenameAlias(tx, sourceId, page.slug, canonical);
     return 'deleted' as const;
   });
-  if (softDeleteOutcome === 'residue') {
+  if (softDeleteOutcome !== 'deleted') {
     logPhantomEvent({
       phantom_slug: page.slug,
       outcome: 'drift',
       source_id: sourceId,
-      reason: 'phantom gained unmoved data before soft-delete',
+      reason: softDeleteOutcome === 'residue'
+        ? 'phantom gained unmoved data before soft-delete'
+        : softDeleteOutcome === 'changed'
+          ? 'phantom changed before soft-delete'
+          : 'phantom disappeared before soft-delete',
     });
     return { outcome: 'drift', canonical };
   }

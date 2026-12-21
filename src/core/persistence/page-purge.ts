@@ -850,7 +850,7 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
           throw Object.assign(
             opError('revision_conflict', 'This phantom-redirect tombstone holds unmoved data, so the automatic retention purge left it alone.',
               `Phantom-redirect tombstone ${row.slug} in source ${row.source_id} still holds unmoved data.`,
-              { fix: readFix(`Inspect ${row.slug} in source ${row.source_id} (read-only).`, { argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json', '--source', row.source_id] }) }),
+              { fix: readFix(`Inspect ${row.slug} in source ${row.source_id} (read-only).`, { argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json'] }) }),
             { detail: PHANTOM_RESIDUE_HELD_CODE },
           );
         }

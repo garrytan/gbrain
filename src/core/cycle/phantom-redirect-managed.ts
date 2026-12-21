@@ -30,7 +30,7 @@ import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
-import { lockPhantomPageRow, phantomHasUnmovedRows } from '../engine-sql/phantom-residue.ts';
+import { lockPhantomPageRow } from '../engine-sql/phantom-residue.ts';
 import { mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 export async function redirectManagedPhantom(engine: BrainEngine, page: Page, canonical: string, sourceId: string): Promise<RedirectResult> {
@@ -107,7 +107,6 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
       const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap);
       const outcome = await page.apply(tx);
       await mergePhantomLinks(tx, phantomId, Number(row.page_id));
-      await recordRenameAlias(tx, row.source_id, phantomSlug, row.slug);
       // W1 #6783 §3: a merge is not a rename; each assertion that moved to the canonical page is one *.transferred from the phantom's lifetime.
       const movedFacts = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_markdown_slug = $2 AND expired_at IS NULL',
         [phantomFacts.map(f => Number(f.id)), row.slug]);
@@ -138,7 +137,8 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
         `Phantom page ${row.slug} in source ${row.source_id} changed before request ${row.request_id} could delete it, so nothing was deleted. Review the page; the next cycle re-evaluates it.`,
         { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
     }
-    if (await phantomHasUnmovedRows(db, pageId, row.source_id, row.slug)) {
+    const current = await db.readPageSnapshot(row.slug, { sourceId: row.source_id });
+    if (!current || current.page.id !== pageId || await phantomHasResidue(db, current.page)) {
       throw opError('revision_conflict', 'The phantom gained unmoved data after its merge.',
         `Phantom page ${row.slug} in source ${row.source_id} gained unmoved data after its merge, so request ${row.request_id} did not delete it. Review the page; the next cycle re-evaluates it.`,
         { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
@@ -155,6 +155,8 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
           `Canonical page ${canonicalSlug} in source ${row.source_id} was deleted before request ${row.request_id} could redirect phantom ${row.slug} to it, so the transaction rolled back and the phantom stays. No manual step is needed; the next cycle re-evaluates it.`);
       }
       await mergePhantomLinks(tx, Number(row.page_id), canonical.page.id);
-      return page.apply(tx);
+      const outcome = await page.apply(tx);
+      await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);
+      return outcome;
     } };
 }

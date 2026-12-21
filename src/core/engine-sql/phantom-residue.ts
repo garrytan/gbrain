@@ -97,7 +97,7 @@ WHERE (
   EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1::int OR event_page_id = $1::int)
   OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = $1::int OR (f.page_id IS NULL AND f.page_slug = $3::text AND (f.source_id = $2::text OR f.source_id IS NULL)))
   OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.source_id = $2::text AND ei.page_id = $1::int)
   OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = $1::int)
   OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = $1::int)
   OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = $1::int OR lt.to_page_id = $1::int OR lt.origin_page_id = $1::int)
@@ -117,6 +117,9 @@ WHERE (
   OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = $2::text AND tp.page_slug = $3::text)
   OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = $2::text AND pq.slug = $3::text)
   OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = $1::int OR (qe.page_id IS NULL AND qe.source_id = $2::text AND qe.page_slug = $3::text))
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug = $3::text AND f.expired_at IS NULL AND (f.row_num IS NULL OR f.dimension IS NOT NULL))
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text)
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.entity_slug = $3::text AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> $3::text) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text))
 )
 `;
 
@@ -151,10 +154,13 @@ WHERE p.deleted_at IS NOT NULL
   )
   AND (
     (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
+    OR (jsonb_typeof(p.frontmatter->'tags') = 'string' AND btrim(p.frontmatter->>'tags') <> '')
+    OR btrim(COALESCE(p.timeline, '')) <> ''
+    OR (jsonb_typeof(p.frontmatter) = 'object' AND EXISTS (SELECT 1 FROM jsonb_object_keys(p.frontmatter) AS k WHERE k NOT IN ('title', 'type', 'tags')))
     OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
     OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
     OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = p.id)
-    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.source_id = p.source_id AND ei.page_id = p.id)
     OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id)
     OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)
     OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = p.id OR lt.to_page_id = p.id OR lt.origin_page_id = p.id)
@@ -174,6 +180,9 @@ WHERE p.deleted_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = p.source_id AND tp.page_slug = p.slug)
     OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = p.source_id AND pq.slug = p.slug)
     OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.expired_at IS NULL)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> p.slug) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug))
   )
 ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC
 `;
@@ -206,10 +215,13 @@ WHERE p.id = $1::int
   )
   AND (
     (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
+    OR (jsonb_typeof(p.frontmatter->'tags') = 'string' AND btrim(p.frontmatter->>'tags') <> '')
+    OR btrim(COALESCE(p.timeline, '')) <> ''
+    OR (jsonb_typeof(p.frontmatter) = 'object' AND EXISTS (SELECT 1 FROM jsonb_object_keys(p.frontmatter) AS k WHERE k NOT IN ('title', 'type', 'tags')))
     OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
     OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
     OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = p.id)
-    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.source_id = p.source_id AND ei.page_id = p.id)
     OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id)
     OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)
     OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = p.id OR lt.to_page_id = p.id OR lt.origin_page_id = p.id)
@@ -229,6 +241,9 @@ WHERE p.id = $1::int
     OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = p.source_id AND tp.page_slug = p.slug)
     OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = p.source_id AND pq.slug = p.slug)
     OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.expired_at IS NULL)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> p.slug) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug))
   )
 `;
 

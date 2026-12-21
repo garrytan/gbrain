@@ -1039,11 +1039,19 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           FOR UPDATE`,
         [hoursStr, exclude, approved ?? null],
       );
-      // #13009: re-verify under FOR UPDATE in a separate SQL statement (fresh MVCC snapshot) so
-      // concurrent unmoved rows arriving between candidate selection and deletion never cascade away.
-      const latePhantomIds = opts.automatic && doomed.length
-        ? new Set((await readPhantomResidueTombstones(tx, olderThanHours)).map(r => r.id))
-        : null;
+      // #13009: re-verify unprefixed doomed rows under FOR UPDATE in a separate SQL statement (fresh
+      // MVCC snapshot) so concurrent unmoved rows arriving between candidate selection and deletion
+      // never cascade away, with zero extra queries when all doomed rows are prefixed.
+      let latePhantomIds: Set<number> | null = null;
+      if (opts.automatic) {
+        const rootDoomed = doomed.filter(d => !d.slug.includes('/'));
+        if (rootDoomed.length > 0) {
+          latePhantomIds = new Set<number>();
+          for (const d of rootDoomed) {
+            if (await isPhantomResidueTombstone(tx, Number(d.id))) latePhantomIds.add(Number(d.id));
+          }
+        }
+      }
       const doomedBySource = new Map<string, Array<{ id: number; slug: string }>>();
       for (const d of doomed) {
         if (latePhantomIds?.has(Number(d.id))) {
