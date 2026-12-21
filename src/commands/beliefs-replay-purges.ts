@@ -8,6 +8,7 @@
  */
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import type { EngineConfig } from '../core/types.ts';
 import { opError } from '../core/ops/contract.ts';
 import { purgeLinesFromDatabase, readPurgeMirror, replayPurges, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
 
@@ -42,10 +43,10 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
   } else {
     const url = process.env[urlEnv!];
     if (!url) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
-    const { createEngine } = await import('../core/engine-factory.ts');
-    const pre = await createEngine({ engine: 'postgres', database_url: url });
+    const { constructEngine } = await import('../core/engine-construct.ts');
+    const pre = await constructEngine({ engine: 'postgres', database_url: url });
     try {
-      await pre.connect({ engine: 'postgres', database_url: url });
+      await pre.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as EngineConfig & { poolSize: number });
       lines = await purgeLinesFromDatabase(pre);
     } finally { await pre.disconnect().catch(() => undefined); }
   }

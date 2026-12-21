@@ -14,6 +14,7 @@ import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
 import { classifyPgAccessError } from './pg-access-classify.ts';
 import { isMissingSchemaObject } from './utils.ts';
+import { redactPgUrl, redactUrlsInText } from './url-redact.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
@@ -570,9 +571,14 @@ export function getConnection(): ReturnType<typeof postgres> {
  */
 export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}): Promise<boolean> {
   if (sql) {
-    // Warn if a different URL is passed — the old connection is still in use
     if (config.database_url && connectedUrl && config.database_url !== connectedUrl) {
-      console.warn('[gbrain] connect() called with a different database_url but a connection already exists. Using existing connection.');
+      throw new GBrainError(
+        'Database connection URL mismatch',
+        `module singleton is already connected to ${redactUrlsInText(redactPgUrl(connectedUrl))}, refusing to reuse it for ${redactUrlsInText(redactPgUrl(config.database_url))}`,
+        'Pass poolSize to PostgresEngine.connect() for an isolated pool, or call db.disconnect() before connecting to a different database',
+        undefined,
+        'database_url_mismatch',
+      );
     }
     return false; // joined an existing singleton — caller is a borrower
   }
@@ -620,6 +626,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     connectOpts = opts;
     created = postgres(url, traceSqlOptions(withPgTls(url, opts), 'module'));
     sql = created;
+    connectedUrl = url;
 
     // GBRA-156: a one-shot command's startup reads its retired-marker state beside its persistence row, which opened the
     // pool's second connection on the critical path (about three round trips behind a pooler); it opens beside the first.
@@ -629,7 +636,6 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     if (sql !== created) {
       throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
     }
-    connectedUrl = url;
 
     await setSessionDefaults(created);
     return true; // we created the singleton — caller is the owner

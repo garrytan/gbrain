@@ -8,8 +8,9 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { __setBeliefEmitterFaultForTests } from '../src/core/belief/append.ts';
 import { __setPurgeReplayFaultForTests, PURGE_MIRROR_FILE, purgeMirrorPath, readRestorePurgeReplay, replayPurgesFromDatabase, type PurgeReplayFault } from '../src/core/belief/purge-mirror.ts';
@@ -608,6 +609,163 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       }, { databaseUrl: engineCase.databaseUrl }));
       await forced(scenario, (r: any) => expect(r).toEqual({ request: r.request, state: 'complete',
         events: [['fact.purged', null, true, r.request], ['coverage.restored', null, false, 'complete']], left: [] }), replayFault('skip_replay'));
+    }, 300_000);
+
+    test('#12953 (postgres): beliefs replay-purges --from-url-env reads pre-restore DB even when restored DB owns the module singleton, replays page_purges, emits no mismatch warning, and closes auxiliary pool cleanly', async () => {
+      const purgedSlug = 'notes/erased-pitr-example';
+      const purgedSecret = 'Vault pin 9041 must stay erased';
+      const keptSlug = 'notes/kept-pitr-example';
+      const r = await collect<Record<string, unknown>>(report => beliefBrain(async b => {
+        await b.put(purgedSlug, beliefPage({ title: 'Erased PITR Example', prose: 'Sensitive page.', facts: [purgedSecret] }));
+        await b.put(keptSlug, beliefPage({ title: 'Kept PITR Example', prose: 'Retained page.', facts: ['Public office hours are 9 to 5'] }));
+
+        const baseUrl = new URL(engineCase.databaseUrl!);
+        const [{ db: beforeDb }] = await b.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+        const admin = postgres(engineCase.databaseUrl!, { max: 1, prepare: false });
+        await disposePersistenceConsumer(b.engine);
+        await admin.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${beforeDb}' AND pid <> pg_backend_pid()`);
+
+        // Snapshot two restored copies taken BEFORE the page purge (0 page_purges rows, erased page resurrected).
+        const restoredCliDb = `gbrain_test_restored_cli_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const restoredSubprocDb = `gbrain_test_restored_sub_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const emptyErrDb = `gbrain_test_empty_err_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        await admin.unsafe(`CREATE DATABASE ${restoredCliDb} TEMPLATE ${beforeDb}`);
+        await admin.unsafe(`CREATE DATABASE ${restoredSubprocDb} TEMPLATE ${beforeDb}`);
+        await admin.unsafe(`CREATE DATABASE ${emptyErrDb}`);
+        const archivedAt = new Date().toISOString();
+
+        const beforeUrlObj = new URL(baseUrl.toString()); beforeUrlObj.pathname = `/${beforeDb}`;
+        const restoredCliUrlObj = new URL(baseUrl.toString()); restoredCliUrlObj.pathname = `/${restoredCliDb}`;
+        const restoredSubprocUrlObj = new URL(baseUrl.toString()); restoredSubprocUrlObj.pathname = `/${restoredSubprocDb}`;
+        const emptyErrUrlObj = new URL(baseUrl.toString()); emptyErrUrlObj.pathname = `/${emptyErrDb}`;
+        const beforeUrl = beforeUrlObj.toString();
+        const restoredCliUrl = restoredCliUrlObj.toString();
+        const restoredSubprocUrl = restoredSubprocUrlObj.toString();
+        const emptyErrUrl = emptyErrUrlObj.toString();
+
+        const envVar = `GBRAIN_TEST_BEFORE_12953_${randomUUID().slice(0, 8).toUpperCase()}`;
+        const restoredSingleton = new PostgresEngine();
+        const warns: string[] = [];
+        const origWarn = console.warn;
+        const subprocHome = mkdtempSync(join(tmpdir(), 'gbrain-12953-cli-'));
+        try {
+          // Purge the page on before_db AFTER the snapshot (page_purges tombstone for 1 request on before_db, 0 on restored clones).
+          const snap = await b.engine.readPageSnapshot(purgedSlug, { sourceId: b.sourceId, includeDeleted: true });
+          const del = await deleteOp.handler(b.ctx, { slug: purgedSlug, purge: true, expected_revision: snap!.revision, request_id: randomUUID() }) as { status: string };
+          expect(del.status).toBe('purged');
+          const [beforePurgeStats] = await b.engine.executeRaw<{ rows: string; requests: string }>(
+            'SELECT count(*)::text AS rows, count(DISTINCT request_id)::text AS requests FROM page_purges WHERE slug = $1',
+            [purgedSlug],
+          );
+          const expectedPurgeRows = Number(beforePurgeStats?.rows ?? '0');
+          expect(expectedPurgeRows).toBeGreaterThanOrEqual(1);
+          expect(Number(beforePurgeStats?.requests ?? '0')).toBe(1);
+          // Release b.engine so pg_stat_activity on before_db reflects only auxiliary connections opened by replayPurgesCli.
+          await disposePersistenceConsumer(b.engine);
+          await b.engine.disconnect();
+
+          const countBeforeBackends = async () => Number((await admin.unsafe<{ n: string }[]>(
+            `SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+            [beforeDb],
+          ))[0]?.n ?? '0');
+
+          // Connect restoredCliDb WITHOUT poolSize so it owns the module singleton (exact CLI startup posture).
+          await restoredSingleton.connect({ engine: 'postgres', database_url: restoredCliUrl });
+          const restoredBeforeCount = Number((await restoredSingleton.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM page_purges'))[0]?.n ?? '0');
+          expect(restoredBeforeCount).toBe(0);
+          expect((await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length).toBe(1);
+
+          console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(' ')); };
+          const dry = await withEnv({ [envVar]: beforeUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar]));
+          const afterDryBackends = await countBeforeBackends();
+          const afterDryPages = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
+
+          const applied = await withEnv({ [envVar]: beforeUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply']));
+          const afterApplyBackends = await countBeforeBackends();
+          // Error path: an auxiliary read error (e.g. missing tables on target pre-restore DB) must also close its pool cleanly and leave primary singleton healthy.
+          const emptyErr = await withEnv({ [envVar]: emptyErrUrl }, () =>
+            replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar])).then(() => null, (e: unknown) => e);
+          const afterErrBackends = Number((await admin.unsafe<{ n: string }[]>(
+            `SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+            [emptyErrDb],
+          ))[0]?.n ?? '-1');
+          console.warn = origWarn;
+
+          // Primary restored module-singleton connection must still be healthy and now purged.
+          const afterApplyPages = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
+          const keptStillPresent = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [keptSlug])).length;
+          const [restoredAfterStats] = await restoredSingleton.executeRaw<{ rows: string; requests: string }>(
+            'SELECT count(*)::text AS rows, count(DISTINCT request_id)::text AS requests FROM page_purges WHERE slug = $1',
+            [purgedSlug],
+          );
+          const restoredAfterPurges = Number(restoredAfterStats?.rows ?? '0') === expectedPurgeRows && Number(restoredAfterStats?.requests ?? '0') === 1;
+          const carriersLeft = await carriers({ ...b, engine: restoredSingleton }, purgedSecret);
+
+          // Real CLI subprocess proof: GBRAIN_DATABASE_URL points at restoredSubprocDb and BEFORE points at beforeDb.
+          mkdirSync(join(subprocHome, '.gbrain'), { recursive: true, mode: 0o700 });
+          writeFileSync(join(subprocHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: restoredSubprocUrl }), { mode: 0o600 });
+          const proc = Bun.spawnSync({
+            cmd: [process.execPath, resolve('src/cli.ts'), 'beliefs', 'replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply', '--json'],
+            env: {
+              ...process.env,
+              GBRAIN_HOME: subprocHome,
+              GBRAIN_DATABASE_URL: restoredSubprocUrl,
+              DATABASE_URL: undefined,
+              [envVar]: beforeUrl,
+            } as Record<string, string>,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const subStderr = proc.stderr.toString('utf8');
+          const subStdout = proc.stdout.toString('utf8');
+          const subJson = proc.exitCode === 0 ? JSON.parse(subStdout) as { applied: boolean; from: string; state: string; replays: unknown[] } : null;
+
+          const subCheck = postgres(restoredSubprocUrl, { max: 1, prepare: false });
+          let subPurgedPagesLeft = -1;
+          let subPurgeMatched = false;
+          try {
+            subPurgedPagesLeft = (await subCheck.unsafe<{ slug: string }[]>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
+            const [subStats] = await subCheck.unsafe<{ rows: string; requests: string }[]>(
+              'SELECT count(*)::text AS rows, count(DISTINCT request_id)::text AS requests FROM page_purges WHERE slug = $1',
+              [purgedSlug],
+            );
+            subPurgeMatched = Number(subStats?.rows ?? '0') === expectedPurgeRows && Number(subStats?.requests ?? '0') === 1;
+          } finally {
+            await subCheck.end();
+          }
+
+          report({
+            warns: warns.filter(w => w.includes('different database_url') || w.includes('Using existing connection')),
+            dry: [dry.value.applied, dry.value.from, dry.value.replays.length, afterDryPages, afterDryBackends],
+            applied: [applied.value.applied, applied.value.from, applied.value.state, applied.value.replays.length, afterApplyPages, keptStillPresent, restoredAfterPurges, carriersLeft, afterApplyBackends],
+            errCleanup: [emptyErr instanceof Error, afterErrBackends],
+            subproc: [
+              proc.exitCode,
+              subStderr.includes('different database_url') || subStderr.includes('Using existing connection'),
+              subJson ? [subJson.applied, subJson.from, subJson.state, subJson.replays.length] : null,
+              subPurgedPagesLeft,
+              subPurgeMatched,
+            ],
+          });
+        } finally {
+          console.warn = origWarn;
+          await restoredSingleton.disconnect().catch(() => undefined);
+          rmSync(subprocHome, { recursive: true, force: true });
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredCliDb} WITH (FORCE)`);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${restoredSubprocDb} WITH (FORCE)`);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${emptyErrDb} WITH (FORCE)`);
+          await admin.end();
+        }
+      }, { databaseUrl: engineCase.databaseUrl }));
+      expect(r).toEqual({
+        warns: [],
+        dry: [false, 'database', 1, 1, 0],
+        applied: [true, 'database', 'complete', 1, 0, 1, true, [], 0],
+        errCleanup: [true, 0],
+        subproc: [0, false, [true, 'database', 'complete', 1], 0, true],
+      });
     }, 300_000);
   });
 }
