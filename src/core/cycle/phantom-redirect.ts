@@ -64,7 +64,7 @@ import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { isWriteThroughDisabled, recordedPathFromFileUri, resolvePageWriteTarget, sanitizeRecordedSourcePath, scannerSlugRootMode } from '../write-through.ts';
 import { OperationError } from '../ops/contract.ts';
-import { absentCanonicalPath, findLiveFileClaimants, recordedReconcilePath } from '../persistence/file-claims.ts';
+import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-claims.ts';
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
@@ -738,6 +738,8 @@ export async function tryRedirectPhantom(
   let phantomPath: string | null = null;
   let phantomRoot: string | null = null;
   let phantomRecordedUri: string | null = null;
+  let verifiedPhantomClaimRoot: string | null = null;
+  let verifiedCanonicalPhantomPath: string | null = null;
   let canonicalFilePath: string | null = null;
   let phantomFile: { ok: true; expectedFileBytes: string | null } | null = null;
   if (!writeThroughOff) {
@@ -825,14 +827,25 @@ export async function tryRedirectPhantom(
       return { outcome: 'drift', canonical };
     }
     if (phantomPath && phantomRoot && phantomFile && phantomFile.expectedFileBytes !== null) {
-      let claimRoot: string;
-      let nativePhantomPath: string;
-      let canonicalPhantomPath: string;
+      let claimants: Awaited<ReturnType<typeof findLiveFileClaimants>>;
       try {
-        claimRoot = fs.realpathSync(phantomRoot);
+        const claimRoot = fs.realpathSync(phantomRoot);
         const relToRoot = path.relative(path.resolve(phantomRoot), path.resolve(phantomPath));
-        nativePhantomPath = nativeFileTarget(claimRoot, path.join(claimRoot, relToRoot));
-        canonicalPhantomPath = fs.realpathSync(nativePhantomPath);
+        const nativePhantomPath = nativeFileTarget(claimRoot, path.join(claimRoot, relToRoot));
+        const canonicalPhantomPath = fs.realpathSync(nativePhantomPath);
+        const mode = await scannerSlugRootMode(engine, sourceId, claimRoot);
+        claimants = await findLiveFileClaimants(engine, {
+          sourceId,
+          slug: page.slug,
+          pageId: page.id,
+          root: claimRoot,
+          mode,
+          path: nativePhantomPath,
+          canonicalPath: canonicalPhantomPath,
+          recordedUri: phantomRecordedUri,
+        });
+        verifiedPhantomClaimRoot = claimRoot;
+        verifiedCanonicalPhantomPath = canonicalPhantomPath;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
           return driftHold(page.slug, sourceId, canonical, phantomFileDriftToken(page.slug, sourceId, 'before'));
@@ -847,28 +860,6 @@ export async function tryRedirectPhantom(
           return { outcome: 'drift', canonical };
         }
         throw err;
-      }
-      const mode = await scannerSlugRootMode(engine, sourceId, claimRoot);
-      const claimTarget = {
-        sourceId,
-        slug: page.slug,
-        pageId: page.id,
-        root: claimRoot,
-        mode,
-        path: nativePhantomPath,
-        canonicalPath: canonicalPhantomPath,
-        recordedUri: phantomRecordedUri,
-      };
-      let claimants = await findLiveFileClaimants(engine, claimTarget);
-      if (claimants.length === 0 && (process.platform === 'darwin' || process.platform === 'win32')) {
-        const aliasClaimants = await findLiveFileClaimants(engine, { ...claimTarget, matchAliases: true });
-        const verified = [];
-        for (const c of aliasClaimants) {
-          const origin = await engine.readPageFileOrigin(sourceId, c.slug);
-          const candidatePath = origin ? recordedReconcilePath(claimRoot, { slug: c.slug, ...origin }, mode) : null;
-          if (candidatePath && pathsReferToSameFile(candidatePath, nativePhantomPath)) verified.push(c);
-        }
-        claimants = verified;
       }
       if (claimants.length > 0) {
         logPhantomEvent({
@@ -910,17 +901,28 @@ export async function tryRedirectPhantom(
   // the unlink: one that changed since it was compared is kept and reported.
   await maintenanceTransaction(engine, tx => tx.softDeletePage(page.slug, { sourceId }));
   let held: string | undefined;
-  if (phantomFile && phantomPath && phantomRoot && fs.existsSync(phantomPath)) {
+  if (phantomFile && phantomPath && phantomRoot) {
     let stat: fs.Stats | null = null;
     try { stat = fs.lstatSync(phantomPath); } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
     if (stat) {
-      if (
-        !stat.isFile()
-        || !isWriteTargetContained(phantomPath, phantomRoot)
-        || (canonicalFilePath !== null && pathsReferToSameFile(phantomPath, canonicalFilePath))
-      ) {
+      let preUnlinkSafe = stat.isFile()
+        && isWriteTargetContained(phantomPath, phantomRoot)
+        && (canonicalFilePath === null || !pathsReferToSameFile(phantomPath, canonicalFilePath));
+      if (preUnlinkSafe && verifiedPhantomClaimRoot && verifiedCanonicalPhantomPath) {
+        try {
+          const relToRoot = path.relative(path.resolve(phantomRoot), path.resolve(phantomPath));
+          const recheckedNative = nativeFileTarget(verifiedPhantomClaimRoot, path.join(verifiedPhantomClaimRoot, relToRoot));
+          preUnlinkSafe = fs.realpathSync(recheckedNative) === verifiedCanonicalPhantomPath;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') stat = null;
+          else preUnlinkSafe = false;
+        }
+      }
+      if (!stat) {
+        // File vanished between lstatSync and realpathSync; nothing to remove.
+      } else if (!preUnlinkSafe) {
         held = phantomFileDriftToken(page.slug, sourceId, 'during');
       } else {
         let current: string | null = null;

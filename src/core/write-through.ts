@@ -200,11 +200,20 @@ export function recordedPathFromFileUri(sourceUri: string | null | undefined, pa
   }
   if (abs.includes('\0') || !abs.toLowerCase().endsWith('.md')) return null;
   if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(abs)) abs = abs.slice(1);
-  const rel = relative(resolve(pageRoot), resolve(abs));
+  const resolvedAbs = resolve(abs);
+  const rel = relative(resolve(pageRoot), resolvedAbs);
   if (!rel || isAbsolute(rel) || rel.split(/[\\/]/).some((segment) => segment === '..')) {
     try {
-      const canonRel = relative(canonicalFilesystemPath(pageRoot), canonicalFilesystemPath(abs));
-      if (!canonRel || isAbsolute(canonRel) || canonRel.split(/[\\/]/).some((segment) => segment === '..')) return null;
+      // Canonicalize only the parent directory so symlinked roots/ancestors match
+      // while external leaf symlinks targeting files inside pageRoot stay outside.
+      const canonAbs = join(canonicalFilesystemPath(dirname(resolvedAbs)), basename(resolvedAbs));
+      const canonRel = relative(canonicalFilesystemPath(pageRoot), canonAbs);
+      if (
+        !canonRel
+        || isAbsolute(canonRel)
+        || !canonRel.toLowerCase().endsWith('.md')
+        || canonRel.split(/[\\/]/).some((segment) => segment === '..')
+      ) return null;
       return canonRel;
     } catch {
       return null;
