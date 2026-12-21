@@ -987,7 +987,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const protoEng = new ProtoPgEngine();
     const wrapped = makeConnBackedEngine(protoEng as never, {
       executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
-        if (sql.includes('data_directory')) return [{ data_dir: '/tmp', server_addr: '127.0.0.1' } as T];
+        if (sql.includes('data_directory')) return [{ data_directory: '/tmp', server_addr: '127.0.0.1' } as T];
         return [];
       },
     });
@@ -996,6 +996,20 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const wrappedDisk = await checkHalfvecDiskHeadroom(wrapped, { embedded_chunks_estimate: 50_000, estimated_halfvec_bytes: 50_000_000 });
     expect(wrappedDisk.ok).toBe(false);
     expect(wrappedDisk.source).toBe('unverified');
+    // Positive local 127.0.0.1 control: identical mock payload succeeds via local statfs when client target is local
+    const localWrapped = makeConnBackedEngine({
+      kind: 'postgres' as const,
+      sql: { options: { host: '127.0.0.1' } },
+      executeRaw: async <T = unknown>() => [] as T[],
+    } as never, {
+      executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
+        if (sql.includes('data_directory')) return [{ data_directory: '/tmp', server_addr: '127.0.0.1' } as T];
+        return [];
+      },
+    });
+    expect(isClientTargetLocal(localWrapped)).toBe(true);
+    const localDisk = await checkHalfvecDiskHeadroom(localWrapped, { embedded_chunks_estimate: 50_000, estimated_halfvec_bytes: 50_000_000 });
+    expect(localDisk.source).toBe('statfs');
     // Multi-host array and connectionManager.resolveDirectUrl() remote hosts fail closed too
     expect(isClientTargetLocal({ sql: { options: { host: ['127.0.0.1', 'db-replica.example.com'] } } })).toBe(false);
     expect(isClientTargetLocal({
@@ -1124,6 +1138,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       ...restFp32Base,
       executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
         if (s.includes('pg_stat_activity')) return [{ pid: 901, query: '<insufficient privilege>', application_name: null, state: null } as T];
+        if (s.includes('pg_stat_progress_create_index')) return [{ pid: 901, command: 'CREATE INDEX CONCURRENTLY', index_relid: null } as T];
         return restFp32Base.executeRaw<T>(s, params);
       },
       withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<T>) => fn({
@@ -1131,6 +1146,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
           if (s.includes('pg_try_advisory_lock')) return [{ locked: true }];
           if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
           if (s.includes('pg_stat_activity')) return [{ pid: 901, query: '<insufficient privilege>', application_name: null, state: null }];
+          if (s.includes('pg_stat_progress_create_index')) return [{ pid: 901, command: 'CREATE INDEX CONCURRENTLY', index_relid: null }];
           if (s.includes('DROP INDEX') || s.includes('CREATE INDEX')) { restFp32Ddl.push(s); return []; }
           return restFp32Base.executeRaw(s, params);
         },
@@ -1138,6 +1154,17 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     };
     await expect(dropHalfvecChunkIndex(restFp32Eng as never, { restoreFp32Index: true })).rejects.toThrow(/idx_custom_fp32.*restricted/);
     expect(restFp32Ddl).toEqual([]);
+
+    // readDbHalfvecConfig catch fails closed on DB read error so explicit opt-out is never bypassed
+    const errCfgEng = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM config')) throw new Error('temporary config table read failure');
+        if (sql.includes('pg_extension')) return [{ extversion: '0.8.0', has_halfvec_type: true, col_type: 'vector', col_dims: 1024, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' }];
+        return [];
+      },
+    };
+    expect(await resolvePostgresHalfvecStage1(errCfgEng as never, {}, { env: {} })).toBeUndefined();
 
     // Guard #4b: resolvePostgresHalfvecStage1 inside inTransaction respects cached DB opt-out (never bypasses)
     const txOptOutEng = {
@@ -1178,7 +1205,10 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const schemaLockEng = {
       ...schemaLockBase,
       executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
-        if (s.includes('FROM pg_locks')) return [{ pid: 4242 } as T];
+        if (s.includes('FROM pg_locks')) {
+          expect(s).toContain('l.database = (SELECT oid FROM pg_database WHERE datname = current_database())');
+          return [{ pid: 4242 } as T];
+        }
         return schemaLockBase.executeRaw<T>(s, params);
       },
     };
@@ -1195,7 +1225,10 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     const chunkIdxEng = {
       ...chunkIdxBase,
       executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
-        if (s.includes('pg_stat_progress_create_index')) return [{ pid: 5151, relid: 12345 } as T];
+        if (s.includes('pg_stat_progress_create_index')) {
+          expect(s).toContain('datname = current_database()');
+          return [{ pid: 5151, relid: 12345 } as T];
+        }
         return chunkIdxBase.executeRaw<T>(s, params);
       },
     };
@@ -1204,6 +1237,23 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       status: 'skipped',
       reason: 'content_chunks_index_build_in_progress',
     });
+    // Fail-closed when pg_locks or pg_stat_progress_create_index is genuinely inaccessible (e.g. 42501 / query error)
+    const deniedLocksEng = {
+      ...chunkIdxBase,
+      executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
+        if (s.includes('FROM pg_locks')) throw new Error('permission denied for view pg_locks');
+        return chunkIdxBase.executeRaw<T>(s, params);
+      },
+    };
+    expect(await checkIncompatibleHalfvecMigrationInFlight(deniedLocksEng as never)).toBe('schema_migration_in_flight');
+    const deniedProgEng = {
+      ...chunkIdxBase,
+      executeRaw: async <T = unknown>(s: string, params?: unknown[]): Promise<T[]> => {
+        if (s.includes('pg_stat_progress_create_index')) throw new Error('permission denied for view pg_stat_progress_create_index');
+        return chunkIdxBase.executeRaw<T>(s, params);
+      },
+    };
+    expect(await checkIncompatibleHalfvecMigrationInFlight(deniedProgEng as never)).toBe('content_chunks_index_build_in_progress');
     expect(migDdl).toEqual([]);
   });
 });

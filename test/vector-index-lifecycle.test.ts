@@ -184,13 +184,34 @@ describe('dropZombieIndexes', () => {
     expect(reservedSqls.some(s => s.includes("SET lock_timeout = '5s'"))).toBe(true);
     expect(reservedSqls.some(s => s === 'RESET lock_timeout')).toBe(true);
 
-    // Fail-closed when pg_stat_activity hides another backend's query
+    // Idle other-role '<insufficient privilege>' in pg_stat_activity + clean 0-row
+    // pg_stat_progress_create_index clears restricted so non-superuser zombie cleanup works
+    const nonSuperDrops: string[] = [];
+    const nonSuperIdleOtherRole = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.includes('pg_stat_activity')) return [{ pid: 888, query: '<insufficient privilege>', application_name: null, state: null }];
+        if (sql.includes('pg_stat_progress_create_index')) {
+          expect(sql).toContain('datname = current_database()');
+          return [];
+        }
+        if (sql.includes('DROP INDEX')) nonSuperDrops.push(sql);
+        return [];
+      },
+    } as never;
+    const rIdle = await dropZombieIndexes(nonSuperIdleOtherRole);
+    expect(rIdle.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(nonSuperDrops.length).toBe(1);
+
+    // Fail-closed when pg_stat_activity hides another backend's query AND progress view errors
     const restrictedDrops: string[] = [];
     const restrictedEngine = {
       kind: 'postgres' as const,
       executeRaw: async (sql: string) => {
         if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
-        if (sql.includes('pg_stat_activity')) return [{ pid: 888, query: '<insufficient privilege>', application_name: null }];
+        if (sql.includes('pg_stat_activity')) return [{ pid: 888, query: '<insufficient privilege>', application_name: null, state: null }];
+        if (sql.includes('pg_stat_progress_create_index')) throw new Error('permission denied for view pg_stat_progress_create_index');
         if (sql.includes('DROP INDEX')) restrictedDrops.push(sql);
         return [];
       },
@@ -214,18 +235,38 @@ describe('dropZombieIndexes', () => {
     expect(r3.dropped).toEqual([]);
     expect(progDrops).toEqual([]);
 
-    // PG16/17 hidden rows return state: null with '<insufficient privilege>', and progress view can return index_relid: null
-    const pg16Hidden = await checkActiveBuild({
+    // PG16/17 hidden rows clear restricted on clean 0-row progress view, and fail closed on progress error or index_relid: null
+    const pg16IdleCleared = await checkActiveBuild({
       kind: 'postgres' as const,
       executeRaw: async (sql: string) => sql.includes('pg_stat_activity') ? [{ pid: 777, query: '<insufficient privilege>', application_name: null, state: null }] : [],
     } as never, 'idx_chunks_embedding_halfvec');
-    expect(pg16Hidden).toEqual({ active: false, restricted: true });
+    expect(pg16IdleCleared).toEqual({ active: false });
+
+    const pg16ProgError = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_stat_activity')) return [{ pid: 777, query: '<insufficient privilege>', application_name: null, state: null }];
+        if (sql.includes('pg_stat_progress_create_index')) throw new Error('permission denied');
+        return [];
+      },
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(pg16ProgError).toEqual({ active: false, restricted: true });
 
     const progNullRelid = await checkActiveBuild({
       kind: 'postgres' as const,
       executeRaw: async (sql: string) => sql.includes('pg_stat_progress_create_index') ? [{ pid: 778, command: 'CREATE INDEX', index_relid: null }] : [],
     } as never, 'idx_chunks_embedding_halfvec');
     expect(progNullRelid).toEqual({ active: false, restricted: true });
+
+    // Even if pg_stat_activity returned [], an unreadable pg_stat_progress_create_index fails closed
+    const progDeniedEmptyAct = await checkActiveBuild({
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_stat_progress_create_index')) throw new Error('permission denied for view pg_stat_progress_create_index');
+        return [];
+      },
+    } as never, 'idx_chunks_embedding_halfvec');
+    expect(progDeniedEmptyAct).toEqual({ active: false, restricted: true });
 
     // Transaction-mode pooler (prepare === false) skips session SET lock_timeout in dropZombieIndexes
     const txSqls: string[] = [];

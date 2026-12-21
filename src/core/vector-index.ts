@@ -341,6 +341,7 @@ export async function checkActiveBuild(
       `SELECT pid, command, index_relid
        FROM pg_stat_progress_create_index
        WHERE pid != pg_backend_pid()
+         AND datname = current_database()
          AND (index_relid = to_regclass($1) OR index_relid IS NULL)
        ORDER BY (index_relid IS NULL) ASC
        LIMIT 1`,
@@ -356,9 +357,12 @@ export async function checkActiveBuild(
           query: prog[0].command ?? `CREATE INDEX ${indexName}`,
         };
       }
+    } else {
+      restricted = false;
     }
-  } catch (err) { // silent-read-ok: pg_stat_progress_create_index optional on older servers/mocks; pg_stat_activity already checked
+  } catch (err) { // silent-read-ok: fail closed whenever pg_stat_progress_create_index visibility cannot be established
     rethrowCapabilityRefusal(err);
+    return { active: false, restricted: true };
   }
   return restricted ? { active: false, restricted: true } : { active: false };
 }

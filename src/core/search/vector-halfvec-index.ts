@@ -207,9 +207,9 @@ async function readDbHalfvecConfig(
     const enabled = parseVectorHalfvecFlag(rows[0]?.value) ?? VECTOR_HALFVEC_INDEX_DEFAULT;
     state.dbConfig = { at: now, enabled };
     return { enabled };
-  } catch (err) { // silent-read-ok: DB knob read falls back to default when config table is unreadable
+  } catch (err) { // silent-read-ok: fail closed on DB config read error so an explicit opt-out is never bypassed
     rethrowCapabilityRefusal(err);
-    return { enabled: VECTOR_HALFVEC_INDEX_DEFAULT };
+    return { enabled: false };
   }
 }
 

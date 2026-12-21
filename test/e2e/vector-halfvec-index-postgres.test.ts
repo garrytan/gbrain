@@ -20,6 +20,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import {
   HALFVEC_CHUNK_INDEX_NAME,
+  checkActiveBuild,
   dropZombieIndexes,
   parseHalfvecChunkIndexDef,
 } from '../../src/core/vector-index.ts';
@@ -46,6 +47,7 @@ import {
 import {
   advancePendingHalfvecIndexBuild,
   applyHalfvecChunkIndexMigration,
+  checkIncompatibleHalfvecMigrationInFlight,
 } from '../../src/core/postgres-engine/vector-halfvec-upgrade.ts';
 import { INDEX_WALK_SETTINGS, buildVectorSearchStatement } from '../../src/core/search/vector-statement.ts';
 import { MIGRATION_STATE_KEY, runSchemaTransition } from '../../src/core/embedding-migration.ts';
@@ -68,7 +70,7 @@ const VERIFIED_SHM = 512 * 1024 * 1024;
 const FORCE_OVER_CACHE_THRESHOLD = 1024 * 1024;
 const column = { name: 'embedding', type: 'vector' as const, dimensions: DIM, embeddingModel: MODEL };
 
-const adminUrl = process.env.GBRAIN_PGBOUNCER_DIRECT_URL ?? process.env.DATABASE_URL ?? '';
+const adminUrl = (process.env.GBRAIN_TEST_BACKEND === 'pgbouncer' ? process.env.GBRAIN_PGBOUNCER_DIRECT_URL : undefined) ?? process.env.DATABASE_URL ?? '';
 const dbName = `gbrain_test_halfvec_${randomUUID().replaceAll('-', '')}`;
 const rlsRole = `gbrain_hv_rls_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
 
@@ -234,7 +236,8 @@ function toPgVec(v: Float32Array): string {
   }, 180_000);
 
   afterEach(() => {
-    _resetVectorHalfvecIndexForTests();
+    if (seedEngine) _resetVectorHalfvecIndexForTests(seedEngine);
+    if (rlsEngine) _resetVectorHalfvecIndexForTests(rlsEngine);
   });
 
   afterAll(async () => {
@@ -382,8 +385,11 @@ function toPgVec(v: Float32Array): string {
     const preUpgradePlan = await seedEngine.explainVectorSearch(tieQuery, { limit: 10, embeddingColumn: column });
     expect(planText(preUpgradePlan)).toContain('"Index Name":"idx_chunks_embedding"');
 
-    // Fail-closed #1: unknown free disk on container PG16 refuses BEFORE any DDL
-    const unverifiedDisk = await advancePendingHalfvecIndexBuild(seedEngine, { autoThresholdBytes: FORCE_OVER_CACHE_THRESHOLD });
+    // Fail-closed #1: unknown free disk refuses BEFORE any DDL (throwing statfs seam keeps test portable to host-native PG)
+    const unverifiedDisk = await advancePendingHalfvecIndexBuild(seedEngine, {
+      autoThresholdBytes: FORCE_OVER_CACHE_THRESHOLD,
+      statfs: () => { throw new Error('ENOENT'); },
+    });
     expect(unverifiedDisk.status).toBe('deferred_disk');
     expect(unverifiedDisk.reason).toBe('disk_headroom_unverified');
     expect(await annIndexValidity(seedEngine, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
@@ -866,6 +872,158 @@ function toPgVec(v: Float32Array): string {
       await startupEng.disconnect().catch(() => {});
       await eng.disconnect().catch(() => {});
       await admin!.unsafe(`DROP DATABASE IF EXISTS ${db5} WITH (FORCE)`).catch(() => {});
+    }
+  }, 120_000);
+
+  test('6. Non-superuser checkActiveBuild/zombie recovery with idle other-role sessions + active other-role fail-closed + cross-DB isolation', async () => {
+    const dbApp = `${dbName}_nonsup`;
+    const dbSib = `${dbName}_sibling`;
+    const appRole = `${rlsRole}_app`;
+    const appPass = 'hv_app_pass_123';
+    await admin!.unsafe(`CREATE ROLE ${appRole} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS PASSWORD '${appPass}'`);
+    await admin!.unsafe(`CREATE DATABASE ${dbApp}`);
+    await admin!.unsafe(`CREATE DATABASE ${dbSib}`);
+
+    const appUrl = dbUrlFor(dbApp, { user: appRole, password: appPass });
+    const appSuUrl = dbUrlFor(dbApp);
+    const sibUrl = dbUrlFor(dbSib);
+    const appSuEng = new PostgresEngine();
+    const appEng = new PostgresEngine();
+    const sibEng = new PostgresEngine();
+    const suIdle = postgres(appSuUrl, { max: 1, prepare: false });
+    const suBuilder = postgres(appSuUrl, { max: 1, prepare: false });
+    const txBlocker = postgres(appUrl, { max: 1, prepare: false });
+    const sibLockHolder = postgres(sibUrl, { max: 1, prepare: false });
+
+    try {
+      // Superuser initializes schema once, then transfers table ownership to the non-superuser app role
+      await appSuEng.connect({ engine: 'postgres', database_url: appSuUrl, poolSize: 2 });
+      await appSuEng.initSchema();
+      await appSuEng.executeRaw(`GRANT ALL ON SCHEMA public TO ${appRole}`);
+      await appSuEng.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${appRole}`);
+      await appSuEng.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${appRole}`);
+      await appSuEng.executeRaw(`ALTER TABLE content_chunks OWNER TO ${appRole}`);
+      await appSuEng.executeRaw(`ALTER TABLE pages OWNER TO ${appRole}`);
+      await appSuEng.executeRaw(`ALTER TABLE config OWNER TO ${appRole}`);
+      await appSuEng.disconnect();
+
+      await appEng.connect({ engine: 'postgres', database_url: appUrl, poolSize: 2 });
+      await sibEng.connect({ engine: 'postgres', database_url: sibUrl, poolSize: 2 });
+      await sibEng.initSchema();
+
+      // Seed rows so CREATE INDEX CONCURRENTLY runs a real index build
+      await appEng.executeRaw(`
+        INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+        SELECT 'nonsup/p-' || i, 'default', 'note', 'NonSup ' || i, 'body ' || i,
+               '00000000-0000-4000-8000-000000000001'::uuid,
+               '00000000-0000-4000-8000-000000000001'::uuid, 4
+        FROM generate_series(1, 20) i
+      `);
+      await appEng.executeRaw(`
+        INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_text_hash, embedding)
+        SELECT p.id, 0, 'chunk ' || p.id, 'compiled_truth', '${MODEL}', md5('chunk ' || p.id), e.v
+        FROM pages p
+        CROSS JOIN LATERAL (
+          SELECT array_agg(((sin((p.id + g)::double precision) + 1.0) / 2.0)::real)::vector AS v
+          FROM generate_series(1, ${DIM}) g
+        ) e
+      `);
+
+      // Confirm non-superuser really sees '<insufficient privilege>' for the idle superuser backend
+      await suIdle`SELECT 1`;
+      const actRows = await appEng.executeRaw<{ query: string | null }>(
+        `SELECT query FROM pg_stat_activity WHERE pid != pg_backend_pid() AND datname = current_database()`,
+      );
+      expect(actRows.some(r => r.query === '<insufficient privilege>')).toBe(true);
+
+      // 1) Idle other-role session MUST NOT poison restricted=true: checkActiveBuild clears restricted & zombie drop succeeds
+      expect(await checkActiveBuild(appEng, HALFVEC_CHUNK_INDEX_NAME)).toEqual({ active: false });
+      await appEng.executeRaw(`CREATE INDEX ${HALFVEC_CHUNK_INDEX_NAME} ON content_chunks USING hnsw (((embedding)::halfvec(${DIM})) halfvec_cosine_ops)`);
+      await suIdle.unsafe(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = '${HALFVEC_CHUNK_INDEX_NAME}'::regclass`);
+      expect(await annIndexValidity(appEng, HALFVEC_CHUNK_INDEX_NAME)).toBe(false);
+      const sweptNonSup = await dropZombieIndexes(appEng, ['content_chunks']);
+      expect(sweptNonSup.dropped).toContain(HALFVEC_CHUNK_INDEX_NAME);
+      expect(await annIndexValidity(appEng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+
+      // 2) Active other-role CREATE INDEX CONCURRENTLY in SAME DB MUST still fail closed (restricted=true) for non-superuser,
+      //    while a SIBLING DB on the same Postgres cluster sees neither active build nor incompatible migration!
+      let releaseBlocker!: () => void;
+      const blockerHeld = new Promise<void>(resolve => { releaseBlocker = resolve; });
+      let txStarted!: () => void;
+      const txReady = new Promise<void>(resolve => { txStarted = resolve; });
+      const blockerDone = txBlocker.begin(async tx => {
+        // Holding RowExclusiveLock on content_chunks forces CREATE INDEX CONCURRENTLY to enter
+        // pg_stat_progress_create_index and pause deterministically in 'waiting for writers before build'
+        await tx.unsafe('LOCK TABLE content_chunks IN ROW EXCLUSIVE MODE');
+        await tx.unsafe('SELECT pg_current_xact_id()');
+        txStarted();
+        await blockerHeld;
+      });
+      await txReady;
+
+      const suBuildDone = suBuilder.unsafe(
+        `CREATE INDEX CONCURRENTLY ${HALFVEC_CHUNK_INDEX_NAME} ON content_chunks USING hnsw (((embedding)::halfvec(${DIM})) halfvec_cosine_ops)`,
+      ).execute();
+      try {
+        // Wait until PG exposes the live CREATE INDEX CONCURRENTLY row in pg_stat_progress_create_index
+        let sawProg = false;
+        for (let i = 0; i < 150; i++) {
+          const rows = await suIdle`SELECT pid FROM pg_stat_progress_create_index WHERE datname = current_database() AND pid != pg_backend_pid()`;
+          if (rows.length > 0) { sawProg = true; break; }
+          // gstack-timing-ok: bounded poll waiting for PG backend to enter pg_stat_progress_create_index
+          await Bun.sleep(50);
+        }
+        if (!sawProg) throw new Error('timed out waiting for pg_stat_progress_create_index row');
+
+        // Non-superuser in SAME DB fails closed (index_relid IS NULL for other role)
+        expect(await checkActiveBuild(appEng, HALFVEC_CHUNK_INDEX_NAME)).toEqual({ active: false, restricted: true });
+
+        // Sibling DB on the SAME cluster MUST NOT see dbApp's active build
+        expect(await checkActiveBuild(sibEng, HALFVEC_CHUNK_INDEX_NAME)).toEqual({ active: false });
+        expect(await checkIncompatibleHalfvecMigrationInFlight(sibEng)).toBeNull();
+      } finally {
+        releaseBlocker();
+        await blockerDone.catch(() => {});
+        await suBuildDone;
+      }
+      expect(await annIndexValidity(appEng, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+
+      // 3) Cross-DB pg_locks isolation: INIT_SCHEMA_LOCK_KEY held in dbSib MUST NOT defer dbApp,
+      //    while still deferring dbSib itself!
+      const [gotSibLock] = await sibLockHolder`SELECT pg_try_advisory_lock(${INIT_SCHEMA_LOCK_KEY}) AS locked`;
+      expect(gotSibLock?.locked).toBe(true);
+      try {
+        expect(await checkIncompatibleHalfvecMigrationInFlight(appEng)).toBeNull();
+        expect(await checkIncompatibleHalfvecMigrationInFlight(sibEng)).toBe('schema_migration_in_flight');
+      } finally {
+        await sibLockHolder`SELECT pg_advisory_unlock(${INIT_SCHEMA_LOCK_KEY})`;
+      }
+
+      // 4) Genuine view inaccessibility (42501 permission denied in disposable dbApp) MUST fail closed
+      await suIdle.unsafe('REVOKE SELECT ON pg_catalog.pg_stat_progress_create_index FROM PUBLIC');
+      try {
+        expect(await checkActiveBuild(appEng, HALFVEC_CHUNK_INDEX_NAME)).toEqual({ active: false, restricted: true });
+        expect(await checkIncompatibleHalfvecMigrationInFlight(appEng)).toBe('content_chunks_index_build_in_progress');
+      } finally {
+        await suIdle.unsafe('GRANT SELECT ON pg_catalog.pg_stat_progress_create_index TO PUBLIC').catch(() => {});
+      }
+      await suIdle.unsafe('REVOKE SELECT ON pg_catalog.pg_locks FROM PUBLIC');
+      try {
+        expect(await checkIncompatibleHalfvecMigrationInFlight(appEng)).toBe('schema_migration_in_flight');
+      } finally {
+        await suIdle.unsafe('GRANT SELECT ON pg_catalog.pg_locks TO PUBLIC').catch(() => {});
+      }
+    } finally {
+      await sibLockHolder.end({ timeout: 2 }).catch(() => {});
+      await txBlocker.end({ timeout: 2 }).catch(() => {});
+      await suBuilder.end({ timeout: 2 }).catch(() => {});
+      await suIdle.end({ timeout: 2 }).catch(() => {});
+      await sibEng.disconnect().catch(() => {});
+      await appEng.disconnect().catch(() => {});
+      await appSuEng.disconnect().catch(() => {});
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbSib} WITH (FORCE)`).catch(() => {});
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbApp} WITH (FORCE)`).catch(() => {});
+      await admin!.unsafe(`DROP ROLE IF EXISTS ${appRole}`).catch(() => {});
     }
   }, 120_000);
 });

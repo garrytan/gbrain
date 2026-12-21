@@ -128,6 +128,7 @@ export async function checkIncompatibleHalfvecMigrationInFlight(
         `SELECT l.pid
            FROM pg_locks l
           WHERE l.locktype = 'advisory'
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
             AND l.classid = 0
             AND l.objid = $1
             AND l.granted
@@ -138,8 +139,9 @@ export async function checkIncompatibleHalfvecMigrationInFlight(
       if (lockRows.length > 0 && lockRows[0]) {
         return 'schema_migration_in_flight';
       }
-    } catch (err) { // silent-read-ok: pg_locks probe best-effort on minimal unit mocks
+    } catch (err) { // silent-read-ok: fail closed when pg_locks visibility cannot be established
       rethrowCapabilityRefusal(err);
+      return 'schema_migration_in_flight';
     }
   }
   try {
@@ -147,14 +149,16 @@ export async function checkIncompatibleHalfvecMigrationInFlight(
       `SELECT pid, relid
          FROM pg_stat_progress_create_index
         WHERE pid <> pg_backend_pid()
+          AND datname = current_database()
           AND (relid = to_regclass('content_chunks') OR relid IS NULL)
         LIMIT 1`,
     );
     if (progRows.length > 0 && progRows[0]) {
       return 'content_chunks_index_build_in_progress';
     }
-  } catch (err) { // silent-read-ok: pg_stat_progress_create_index optional on minimal unit mocks
+  } catch (err) { // silent-read-ok: fail closed when pg_stat_progress_create_index visibility cannot be established
     rethrowCapabilityRefusal(err);
+    return 'content_chunks_index_build_in_progress';
   }
   return null;
 }
