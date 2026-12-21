@@ -6,8 +6,10 @@
  * the caller's tier comes back quoted as source material (quoteFacts). Showing an item stamps its shown_at.
  */
 
-import type { BrainEngine } from '../engine.ts';
+import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { applySlotEnds } from '../search/slot-ends.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -98,10 +100,11 @@ type Row = Record<string, unknown> & { id: number | string; kind: LearningKind; 
 
 function queries(f: CallerFilters): Array<{ kinds: LearningKind[]; sql: string }> {
   return [
-    { kinds: ['fact_added', 'you_wrote'], sql: `${windowed("'fact_added', 'you_wrote'", 'facts')} SELECT ${ITEM_COLUMNS}, f.id AS fact_id, f.fact, f.source, f.entity_slug, f.source_markdown_slug
+    { kinds: ['fact_added', 'you_wrote'], sql: `${windowed("'fact_added', 'you_wrote'", 'facts')} SELECT ${ITEM_COLUMNS}, f.id AS fact_id, f.fact, f.source, f.entity_slug, f.source_markdown_slug,
+             f.kind AS fact_kind, f.visibility, f.attributed_to, f.dimension, f.valid_from, f.valid_until, f.created_at AS fact_created_at, f.expired_at
         FROM li JOIN LATERAL (SELECT * FROM facts f WHERE f.id = li.target_id OFFSET 0) f ON TRUE
        WHERE ${liveFactSql('f', f)}
-       ORDER BY li.created_at DESC, li.id DESC LIMIT $4` },
+       ORDER BY li.created_at DESC, li.id DESC LIMIT CASE WHEN $5::bigint[] IS NULL THEN GREATEST($4::int * 4, 200) ELSE $4 END` },
     { kinds: ['conflict_found'], sql: `${windowed("'conflict_found'", 'decide_proposals')} SELECT ${ITEM_COLUMNS}, d.id AS proposal_id, n.id AS new_id, n.fact AS new_fact, n.source AS new_source,
              o.id AS old_id, o.fact AS old_fact, o.source AS old_source, n.entity_slug, COALESCE(n.source_markdown_slug, o.source_markdown_slug) AS slug
         FROM li JOIN LATERAL (SELECT * FROM decide_proposals d WHERE d.id = li.target_id OFFSET 0) d ON TRUE
@@ -156,10 +159,59 @@ const read = (slug: unknown) => (typeof slug === 'string' && slug ? ['gbrain', '
 
 /** The pointers in the window whose live target the caller can read, rendered, best first. */
 export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: CallerFilters,
-  window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[] }): Promise<LearnedItem[]> {
+  window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[]; collapsedItemIds?: Map<string, string[]> }): Promise<LearnedItem[]> {
   const params = [window.sourceIds, window.since.toISOString(), window.unseenOnly, window.limit, window.ids ?? null];
   const remoteRead = appliesRemoteReadPolicy(ctx.remote);
-  const rows = await withLiveDuplicates(engine, f, window.sourceIds, remoteRead, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
+  const fetched = await withLiveDuplicates(engine, f, window.sourceIds, remoteRead, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
+  let rows = fetched;
+  if (!window.ids?.length) {
+    const factRows = fetched.filter(r => r.kind === 'fact_added' || r.kind === 'you_wrote');
+    if (factRows.length > 0) {
+      const otherRows = fetched.filter(r => r.kind !== 'fact_added' && r.kind !== 'you_wrote');
+      const survivingFacts: Row[] = [];
+      for (const learningKind of ['fact_added', 'you_wrote'] as const) {
+        const group = factRows.filter(r => r.kind === learningKind);
+        if (!group.length) continue;
+        const adapted = group.map(r => ({
+          row: r,
+          id: Number(r.fact_id),
+          source_id: r.source_id,
+          fact: String(r.fact),
+          kind: (r.fact_kind as FactRow['kind'] | null) ?? null,
+          visibility: String(r.visibility ?? 'private'),
+          entity_slug: (r.entity_slug as string | null) ?? null,
+          attributed_to: (r.attributed_to as FactAttribution | null) ?? null,
+          dimension: (r.dimension as string | null) ?? null,
+          valid_from: (r.valid_from as Date | string | null) ?? null,
+          valid_until: (r.valid_until as Date | string | null) ?? null,
+          created_at: (r.fact_created_at as Date | string) ?? r.created_at,
+          expired_at: (r.expired_at as Date | string | null) ?? null,
+        }));
+        const afterSlots = await applySlotEnds(
+          engine,
+          { sourceIds: window.sourceIds ?? [...new Set(adapted.map(a => a.source_id))], worldOnly: f.worldOnly, excludePrivate: f.excludePrivate },
+          adapted,
+          { activeOnly: true },
+        );
+        const byFactId = new Map<number, string[]>();
+        for (const a of afterSlots) {
+          const list = byFactId.get(a.id) ?? [];
+          list.push(String(a.row.id));
+          byFactId.set(a.id, list);
+        }
+        const collapsed = await collapseFactReads(engine, afterSlots, { excludePrivate: f.excludePrivate });
+        for (const rep of collapsed) {
+          survivingFacts.push(rep.row);
+          if (window.collapsedItemIds) {
+            const groupFactIds = rep.collapsed_ids ?? [rep.id];
+            const itemIds = [...new Set(groupFactIds.flatMap(fid => byFactId.get(fid) ?? []))];
+            window.collapsedItemIds.set(String(rep.row.id), itemIds);
+          }
+        }
+      }
+      rows = [...otherRows, ...survivingFacts];
+    }
+  }
   const facts = rows.filter(r => r.kind === 'fact_added' || r.kind === 'you_wrote').map(r => ({ id: Number(r.fact_id), fact: String(r.fact), source: r.source as string | null }));
   const conflictFacts = rows.filter(r => r.kind === 'conflict_found').flatMap(r => [
     { id: Number(r.new_id), fact: String(r.new_fact), source: r.new_source as string | null },
@@ -241,11 +293,13 @@ export async function readLearned(engine: BrainEngine, ctx: OperationContext,
   const now = opts.now ?? new Date();
   const since = opts.since ?? await defaultWindowStart(engine, now, LEARNED_WINDOW_DAYS);
   const f = await callerFilters(engine, ctx);
-  const items = await liveItems(engine, ctx, f, { sourceIds: opts.sourceIds, since, unseenOnly: opts.since === undefined, limit: opts.limit });
+  const collapsedItemIds = new Map<string, string[]>();
+  const items = await liveItems(engine, ctx, f, { sourceIds: opts.sourceIds, since, unseenOnly: opts.since === undefined, limit: opts.limit, collapsedItemIds });
   const singleUserPipe = ctx.transport === 'stdio' && !ctx.auth && currentCallerAccess().identity.length === 0 && !(await ownerMemberId(engine));
   if (!ctx.dryRun && items.length && (f.full || singleUserPipe) && !ctx.applyRemoteReadPolicy && !ctx.accessIdentity) {
+    const shownIds = [...new Set(items.flatMap(i => collapsedItemIds.get(i.id) ?? [i.id]))];
     await engine.executeRaw(`UPDATE learning_items SET shown_at = now(), member_id = COALESCE(member_id, $2) WHERE id = ANY($1::bigint[]) AND shown_at IS NULL`,
-      [items.map(i => i.id), ctx.auth?.member?.id ?? null]);
+      [shownIds, ctx.auth?.member?.id ?? null]);
   }
   const backlog = f.full ? Number((await engine.executeRaw<{ n: number | string }>(CONFLICT_BACKLOG_SQL, [opts.sourceIds]))[0]?.n ?? 0) : 0;
   return {

@@ -45,6 +45,7 @@ import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
 } from './idf-veto.ts';
+import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
 
 export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] as const;
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
@@ -269,6 +270,8 @@ export async function entityNames(engine: BrainEngine, sourceId: string, slugs: 
 
 export interface CaptureCandidate {
   fact: string;
+  kind?: FactRow['kind'] | null;
+  validFrom?: Date | string | null;
   entitySlug: string | null;
   visibility: 'private' | 'world';
   embedding?: Float32Array | null;
@@ -292,7 +295,7 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const rows = await scope.engine.executeRaw<{ id: number; fact: string; kind: string | null; valid_from: Date | string | null; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
@@ -301,14 +304,17 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
         AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,fact,kind,valid_from,entity_slug,source,source_session,created_at FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
-  const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
+  const timeMatched = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
+  const vetoMode = timeMatched.length ? await readDedupVetoMode(scope.engine) : 'on';
+  const candLike = { fact: candidate.fact, kind: candidate.kind ?? null, valid_from: candidate.validFrom ?? null };
+  const recent = timeMatched.filter(row => isSafeExactDuplicateMatch(candLike, row, { vetoMode }));
   const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
   if (same) return { id: Number(same.id), rule: 'same_entity' };
   const others = recent.filter(row => row.entity_slug);
@@ -344,7 +350,7 @@ export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; near
  * The shared pre-branch check. `resolve` maps an extracted entity reference
  * to the slug the writers will use (null when unresolved).
  */
-export async function applyCaptureDedup<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
+export async function applyCaptureDedup<T extends { fact: string; kind?: FactRow['kind'] | null; valid_from?: Date | string | null; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
   scope: CaptureScope, facts: T[], visibility: 'private' | 'world', resolve: (entity: string | null | undefined) => Promise<string | null>,
 ): Promise<CaptureDedupResult<T>> {
   const started = Date.now();
@@ -352,7 +358,7 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
   const vetoMode = await readDedupVetoMode(scope.engine);
   let failed = false;
   for (const fact of facts) {
-    const candidate: CaptureCandidate = { fact: fact.fact, entitySlug: await resolve(fact.entity_slug), visibility,
+    const candidate: CaptureCandidate = { fact: fact.fact, kind: fact.kind ?? null, validFrom: fact.valid_from ?? null, entitySlug: await resolve(fact.entity_slug), visibility,
       embedding: fact.embedding, embeddingModel: fact.embedding_model, entityInferred: fact.entity_inferred, attributedTo: fact.attributed_to ?? null };
     try {
       const match = await findCaptureDuplicate(scope, candidate);
@@ -383,7 +389,7 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
  * The backstop's entry point: capture lanes only, slugs resolved the way both
  * writers resolve them, anchored on the turn time when the lane knows it.
  */
-export async function dedupCapturedFacts<T extends { fact: string; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
+export async function dedupCapturedFacts<T extends { fact: string; kind?: FactRow['kind'] | null; valid_from?: Date | string | null; entity_slug?: string | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown; attributed_to?: FactAttribution | null }>(
   ctx: { engine: BrainEngine; sourceId: string; source: string; sessionId: string | null; turnAt?: Date },
   facts: T[], visibility: 'private' | 'world',
   resolveEntity: (engine: BrainEngine, sourceId: string, raw: string) => Promise<{ slug: string; source: string } | null>,
@@ -407,7 +413,7 @@ export function withCaptureDrops<R extends { inserted: number; duplicate: number
 
 export type HotFactRow = FactRow & { fact_fingerprint?: string | null };
 /** What the collapse reads of a row. */
-export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null };
+export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null; kind?: string | null; valid_from?: Date | string | null };
 export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: string[] };
 
 /**
@@ -439,7 +445,15 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
       const key = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
       clusters.set(key, [...(clusters.get(key) ?? []), row]);
     }
-    for (const cluster of clusters.values()) for (const row of cluster) clusterOf.set(row, cluster);
+    for (const bucket of clusters.values()) {
+      const subclusters: R[][] = [];
+      for (const row of bucket) {
+        const match = subclusters.find(sc => sc.every(m => isSafeExactDuplicateMatch(row, m)));
+        if (match) match.push(row);
+        else subclusters.push([row]);
+      }
+      for (const cluster of subclusters) for (const row of cluster) clusterOf.set(row, cluster);
+    }
   }
   const out: CollapsedHotFact<R>[] = [];
   const emitted = new Set<R[]>();
@@ -499,7 +513,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   const partitions = new Map<string, CollapsibleFact[]>();
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
-    partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
+    partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, kind: r.kind ?? null, valid_from: r.valid_from ?? null, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
       created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
   }
   const members = new Map<number, number>();

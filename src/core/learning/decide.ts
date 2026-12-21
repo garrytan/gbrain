@@ -19,7 +19,8 @@ import { enforceBoundClientOpAllowList } from '../ops/context.ts';
 import { enforceReadTrustFloor } from '../eligibility/registry.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { CHANGE_KINDS } from './kinds.ts';
-import { callerFilters, liveItems, LEARNED_MAX_LIMIT, LEARNED_WINDOW_DAYS, type LearnedItem } from './read.ts';
+import { callerFilters, liveItems, LEARNED_MAX_LIMIT, LEARNED_WINDOW_DAYS, type CallerFilters, type LearnedItem } from './read.ts';
+import { findActiveWithdrawalSiblings } from '../facts/withdrawal.ts';
 
 export type DecisionStatus = 'kept' | 'undone' | 'answered' | 'already' | 'refused' | 'not_found' | 'owner_command' | 'dry_run' | 'pending';
 export interface Decision {
@@ -112,7 +113,7 @@ async function versionsAfter(engine: BrainEngine, versionId: string): Promise<nu
   return rows.map(r => Number(r.id));
 }
 
-async function undoOne(engine: BrainEngine, ctx: OperationContext, item: LearnedItem, reason: string | null): Promise<Decision> {
+async function undoOne(engine: BrainEngine, ctx: OperationContext, f: CallerFilters, item: LearnedItem, reason: string | null): Promise<Decision> {
   const base = { id: item.id, kind: item.kind };
   const note = reason ? `learned undo: ${reason}` : 'learned undo';
   if (item.kind === 'you_wrote') return { ...base, status: 'refused', reason: 'your own Facts fence row: edit it on the page' };
@@ -132,6 +133,33 @@ async function undoOne(engine: BrainEngine, ctx: OperationContext, item: Learned
   }
   let result: unknown;
   if (item.kind === 'fact_added') {
+    const factId = Number(evidence(item, 'fact_id'));
+    if (Number.isSafeInteger(factId) && factId > 0) {
+      const siblings = await findActiveWithdrawalSiblings(engine, factId, item.source_id, {
+        worldOnly: f.worldOnly,
+        excludePrivate: f.excludePrivate,
+      });
+      if (siblings && (siblings.exactDuplicates.length > 0 || siblings.fingerprintCollisions.length > 0)) {
+        if (siblings.exactDuplicates.length > 0) {
+          const detail = f.full
+            ? `fact #${factId} belongs to an active exact-duplicate cluster (${siblings.exactDuplicates.length + 1} copies; sibling id(s): ${siblings.exactDuplicates.join(', ')}). `
+            : 'this fact belongs to an active exact-duplicate cluster. ';
+          return {
+            ...base,
+            status: 'refused',
+            reason: `${detail}learned_undo refuses to call forget because withdrawing one copy expires every copy and writes a permanent fact_withdrawals tombstone; retire surplus duplicate rows instead of using learned_undo or forget`,
+          };
+        }
+        const detail = f.full
+          ? `fact #${factId} shares a normalized fingerprint with distinct active fact(s) (${siblings.fingerprintCollisions.join(', ')}). `
+          : 'this fact shares a normalized fingerprint with another distinct active fact. ';
+        return {
+          ...base,
+          status: 'refused',
+          reason: `${detail}learned_undo refuses to call forget to avoid collaterally withdrawing a distinct claim`,
+        };
+      }
+    }
     result = await asCaller(ctx.remote === false ? { ...ctx, sourceId: item.source_id } : ctx, async () => (await import('../verbs.ts')).verbOperations, 'forget',
       { id: evidence(item, 'fact_id'), reason: note });
   } else if (item.kind === 'promise_found') {
@@ -158,12 +186,13 @@ async function undoOne(engine: BrainEngine, ctx: OperationContext, item: Learned
 }
 
 export async function undoItems(engine: BrainEngine, ctx: OperationContext, sourceIds: string[] | null, ids: number[], reason: string | null): Promise<Decision[]> {
+  const f = await callerFilters(engine, ctx);
   const items = await readable(engine, ctx, sourceIds, ids);
   const out = await missing(engine, ctx, sourceIds, ids.map(String).filter(id => !items.has(id)));
   for (const item of items.values()) {
     if (item.state === 'undone' || item.state === 'answered') { out.push({ id: item.id, kind: item.kind, status: 'already', reason: item.state }); continue; }
     try {
-      out.push(await undoOne(engine, ctx, item, reason));
+      out.push(await undoOne(engine, ctx, f, item, reason));
     } catch (e) {
       const pending = acceptedPendingReceipt(e);
       if (pending) {

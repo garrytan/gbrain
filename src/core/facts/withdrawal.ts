@@ -14,6 +14,8 @@ import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
+import { evaluateExactDedupGuard } from './exact-dedup-guard.ts';
+import { readDedupVetoMode } from './idf-veto.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -95,6 +97,68 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+}
+
+export interface ActiveWithdrawalSiblings {
+  targetId: number;
+  /** Other active rows that represent the same exact claim and would be expired alongside targetId. */
+  exactDuplicates: number[];
+  /** Other active rows sharing gbrain_fact_fingerprint that are semantically distinct (#11165 / distinct dated event). */
+  fingerprintCollisions: number[];
+}
+
+/**
+ * FF-9: inspect whether withdrawing `id` via `expireFactsByWithdrawal` would also expire
+ * other active rows in `sourceId` (either exact duplicate copies or exact-fingerprint collisions).
+ * Target visibility is checked under the caller's scope; sibling scanning mirrors the exact SQL
+ * scope of `expireFactsByWithdrawal` so callers never suffer silent collateral wipes (`2 -> 0`).
+ */
+export async function findActiveWithdrawalSiblings(
+  engine: BrainEngine,
+  id: number,
+  sourceId: string,
+  opts: { worldOnly?: boolean; excludePrivate?: boolean; memberPage?: string | null } = {},
+): Promise<ActiveWithdrawalSiblings | null> {
+  const worldOnly = opts.worldOnly === true;
+  const visible = await engine.executeRaw<{
+    visibility: 'private' | 'world';
+    fact: string;
+    kind: string;
+    valid_from: Date | string | null;
+    fact_hash: string;
+    subject: string;
+  }>(
+    `SELECT visibility, fact, kind, valid_from, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject
+       FROM facts
+      WHERE id = $1 AND source_id = $2
+        AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+        AND NOT ${outcomeMarkerSql('facts')} ${withdrawalAdmitSql(opts.excludePrivate)}`,
+    [id, sourceId, worldOnly, opts.memberPage ?? null],
+  );
+  if (!visible.length) return null;
+  const target = visible[0]!;
+  const siblings = await engine.executeRaw<{ id: number | string; fact: string; kind: string; valid_from: Date | string | null }>(
+    `SELECT id, fact, kind, valid_from FROM facts
+      WHERE source_id = $1 AND visibility = $2
+        AND gbrain_fact_fingerprint(fact) = $3
+        AND ($4 = '*' OR entity_slug = $4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug = $4))
+        AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+        AND NOT ${outcomeMarkerSql('facts')}
+        AND id <> $5
+      ORDER BY id`,
+    [sourceId, target.visibility, target.fact_hash, target.subject, id],
+  );
+  if (!siblings.length) return { targetId: id, exactDuplicates: [], fingerprintCollisions: [] };
+  const vetoMode = await readDedupVetoMode(engine);
+  const exactDuplicates: number[] = [];
+  const fingerprintCollisions: number[] = [];
+  for (const sib of siblings) {
+    const sid = Number(sib.id);
+    const guard = evaluateExactDedupGuard(target, sib, { vetoMode });
+    if (guard.allowed) exactDuplicates.push(sid);
+    else fingerprintCollisions.push(sid);
+  }
+  return { targetId: id, exactDuplicates, fingerprintCollisions };
 }
 
 export async function recordFactWithdrawal(
