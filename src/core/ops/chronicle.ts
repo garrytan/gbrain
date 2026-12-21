@@ -240,6 +240,17 @@ const ontology_propose: Operation = {
   },
   handler: async (ctx, p) => {
     rejectDryRun(ctx, p, 'ontology_propose', 'Use ontology_get to check the current values for this entity.');
+    const from = typeof p.valid_from === 'string' ? new Date(p.valid_from) : new Date();
+    const to = typeof p.valid_to === 'string' ? new Date(p.valid_to) : null;
+    if (to && !Number.isNaN(to.getTime()) && !Number.isNaN(from.getTime()) && to.getTime() <= from.getTime()) {
+      throw invalidParam(
+        ctx,
+        'ontology_propose',
+        'valid_to',
+        `ontology_propose: valid_to ${p.valid_to} is on or before valid_from ${typeof p.valid_from === 'string' ? p.valid_from : '(now)'}, so the value would never be true and would still end the current ${String(p.dimension)}; nothing was recorded.`,
+        { def: ontology_propose.params.valid_to, example: new Date(from.getTime() + 86_400_000).toISOString().slice(0, 10) },
+      );
+    }
     // [ENG-8] Same unset-vs-explicit ladder as extract_facts: explicit
     // caller visibility wins; unset resolves facts.default_visibility.
     const { resolveVisibilityParam } = await import('../facts/visibility.ts');
