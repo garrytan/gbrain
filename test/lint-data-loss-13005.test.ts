@@ -652,8 +652,8 @@ describe('#13005 classic-brain and managed-brain sync scope parity', () => {
 
       try {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::jsonb)', [srcId, root, JSON.stringify({ strategy: 'markdown' })]);
-        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::jsonb)', [codeSrcId, codeRoot, JSON.stringify({ strategy: 'code' })]);
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::jsonb)', [srcId, root, { strategy: 'markdown' }]);
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::jsonb)', [codeSrcId, codeRoot, { strategy: 'code' }]);
         await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, scope, source_id) VALUES ($1, 'test-only', 'example-a', 'admin', $2)", [clientA, srcId]);
         await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, scope, source_id) VALUES ($1, 'test-only', 'example-b', 'admin', $2)", [clientB, codeSrcId]);
         await engine.setConfig('sync.exclude', 'archive/');

@@ -610,6 +610,7 @@ const DEFAULT_LINT_EXCLUDE_DIRS = new Set(['node_modules']);
 
 function isNestedGitBoundary(dir: string): boolean {
   try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- literal '.git' probe inside the scanned lint directory to skip nested repos and submodules; read-only lstatSync
     const st = lstatSync(join(dir, '.git'));
     return st.isFile() || st.isDirectory();
   } catch {
@@ -623,6 +624,7 @@ function prefixCrossesGitBoundary(root: string, prefix: string): boolean {
   let current = root;
   for (const seg of prefix.split('/')) {
     if (!seg) continue;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- seg comes from normalized relative path segments inside root validated against traversal above; only probes lstatSync('.git')
     current = join(current, seg);
     if (isNestedGitBoundary(current)) return true;
   }
@@ -636,7 +638,9 @@ function createGitBoundaryAncestorGuard(root: string): (relDir: string) => boole
     const cached = memo.get(normalized);
     if (cached !== undefined) return cached;
     const parent = dirname(normalized);
-    const blocked = (parent !== normalized && parent !== '.' && check(parent)) || isNestedGitBoundary(join(root, normalized));
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalized is a relative directory from git ls-files under root after dot/underscore/symlink ancestor filtering; only probes lstatSync('.git')
+    const fullDir = join(root, normalized);
+    const blocked = (parent !== normalized && parent !== '.' && check(parent)) || isNestedGitBoundary(fullDir);
     memo.set(normalized, blocked);
     return blocked;
   };
@@ -675,6 +679,7 @@ function collectPages(dir: string, extraExcludes: string[] = [], opts: { allowIg
       if (extra.has(segments[segments.length - 1]!)) continue;
       const relDir = dirname(rel);
       if (throughSymlink(relDir) || insideSubmodule(relDir)) continue;
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- rel comes from git ls-files -z inside dir after symlink-ancestor and submodule-boundary filtering and is verified regular non-symlink via lstatIfPresent
       const full = join(dir, rel);
       const st = lstatIfPresent(full);
       if (!st || st.isSymbolicLink() || !st.isFile()) continue;
@@ -1178,9 +1183,11 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // #5180 / #13005: derive managed slugs from the matching registered source root
   // so subdir targets and nested single-file targets (including write_through=false
   // where maintenance.binding is null) never truncate their slug or cross sources.
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- local_path/relative_path are the operator's own worktree binding rows (persistence_host_bindings / persistence_source_bindings) that maintenancePreflight just validated with assertPhysicalRoot; the join reproduces the binding root the coordinator itself uses (prepared-maintenance.ts) and only feeds relative() for slug derivation — no filesystem operation
-  const managedRoot = matchingOwner?.root
-    ?? (maintenance?.binding?.local_path ? join(maintenance.binding.local_path, maintenance.binding.relative_path) : isSingleFile ? dirname(opts.target) : opts.target);
+  const bindingRoot = maintenance?.binding?.local_path
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- local_path/relative_path are the operator's own worktree binding rows (persistence_host_bindings / persistence_source_bindings) that maintenancePreflight just validated with assertPhysicalRoot; the join reproduces the binding root the coordinator itself uses (prepared-maintenance.ts) and only feeds relative() for slug derivation — no filesystem operation
+    ? join(maintenance.binding.local_path, maintenance.binding.relative_path)
+    : undefined;
+  const managedRoot = matchingOwner?.root ?? bindingRoot ?? (isSingleFile ? dirname(opts.target) : opts.target);
   if (applyFixes && managed && !resolveManagedPathInsideRoot(managedRoot, opts.target)) {
     throw opError(
       'source_changed',
