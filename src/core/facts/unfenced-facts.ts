@@ -257,6 +257,21 @@ export function adoptableClaim(row: Pick<UnfencedFactRow, 'fact' | 'kind' | 'vis
   return { claim: back.claim };
 }
 
+/**
+ * Why a facts-table row cannot hold `claim` as written, or null: the fence reads a literal `<br>` back as a line break
+ * and a claim wrapped in `~~` as a struck row, so a stored row would disagree with its facts row and the next edit of the
+ * page would index it again as a new fact (the same read-back `adoptableClaim` and `index-existing` require).
+ */
+export const UNREADABLE_CLAIM_SUGGESTION = 'Write the claim as plain text (no HTML tags, no surrounding ~~), e.g. "Open Mon-Fri 9-17, Sat 10-14.", and remember it again.';
+export function unreadableClaimReason(claim: string): string | null {
+  const cell = fenceRowOf({ kind: 'fact', visibility: 'private', context: null, valid_from: null, valid_until: null, source: 'check', claim_metric: null,
+    claim_value: null, claim_unit: null, claim_period: null, attributed_to: null, notability: null, confidence: null } as FenceRowInput, 1, claim);
+  const problem = fenceCellReadBackProblem(parseFactsFence(renderFactsTable([cell])).facts[0], { fact: claim, visibility: 'private' });
+  if (!problem) return null;
+  if (/<br\s*\/?>/i.test(claim)) return 'a literal <br> reads back as a line break';
+  return problem === 'struck' ? 'a claim wrapped in ~~ reads back as a struck row' : `it reads back changed (${problem})`;
+}
+
 /** The `failed_pages` entry for a page with unadoptable rows: `<slug> (fence_unrenderable: N row(s), <class>; duplicate_claim: N row(s))`. */
 export function unadoptableRowsToken(slug: string, records: UnadoptableFactRecord[]): string {
   const parts: string[] = [];

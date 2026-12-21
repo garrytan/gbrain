@@ -146,6 +146,10 @@ const remember: Operation = {
           : `Pass the claim to remember in fact. ${REMEMBER_CALL_SHAPE}`,
       );
     }
+    // A claim the page's facts table cannot hold as written would disagree with its row and be indexed again on the next page edit.
+    const { unreadableClaimReason, UNREADABLE_CLAIM_SUGGESTION } = await import('./facts/unfenced-facts.ts');
+    const unreadable = unreadableClaimReason(fact);
+    if (unreadable) throw Object.assign(verbError('invalid_params', `fact cannot be stored as written: ${unreadable}. Nothing was saved.`, UNREADABLE_CLAIM_SUGGESTION), { reason: 'claim_unrenderable' });
     // v1 contract: an absent provenance is a missing required parameter (invalid_params), an empty one is provenance_required.
     if (p.provenance === undefined) {
       throw verbError(

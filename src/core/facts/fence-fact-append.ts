@@ -63,7 +63,7 @@ import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts
 import { isHoldingSlug } from '../facts-fence.ts';
 import { rememberAcceptsPageCreatedSince } from '../persistence/page-identity.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
-import { fenceRowOf, withHeldFactsFence, type FenceRowInput } from './unfenced-facts.ts';
+import { fenceRowOf, unreadableClaimReason, UNREADABLE_CLAIM_SUGGESTION, withHeldFactsFence, type FenceRowInput } from './unfenced-facts.ts';
 import { rewriteVersionBodies } from './purge.ts';
 import { carriesClaimSql, claimNeedles } from './purge-verify.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
@@ -143,13 +143,23 @@ async function insertFenceFactRow(tx: BrainEngine, row: WriteRequest, rowNum: nu
     { fix: requestReceiptFix(row) });
 }
 
-/** One fact as its fence cell at `rowNum` (`fenceRowOf`, the one renderer); on a holding page a held fact names its entity (GST-2492). */
+/** One fact as its fence cell at `rowNum` (`fenceRowOf`, the one renderer); on a holding page a held fact names its entity (GST-2492).
+ * A claim the cell cannot hold as written refuses here, before anything is written (see refuseUnreadableCell). */
 function fenceCellFor(fact: FenceFactAppendInput['fact'], rowNum: number, slug: string): ReturnType<typeof fenceRowOf> {
   const entity = isHoldingSlug(slug) && fact.entity_slug ? { entity: fact.entity_slug } : {};
-  return { ...entity, ...fenceRowOf({ kind: (fact.kind ?? 'fact') as FenceRowInput['kind'], visibility: fact.visibility ?? 'private', context: fact.context ?? null, valid_from: fact.valid_from,
+  return refuseUnreadableCell(fact, { ...entity, ...fenceRowOf({ kind: (fact.kind ?? 'fact') as FenceRowInput['kind'], visibility: fact.visibility ?? 'private', context: fact.context ?? null, valid_from: fact.valid_from,
     valid_until: fact.valid_until ?? null, source: fact.source, claim_metric: fact.claim_metric ?? null, claim_value: fact.claim_value ?? null,
     claim_unit: fact.claim_unit ?? null, claim_period: fact.claim_period ?? null, attributed_to: fact.attributed_to ?? null,
-    notability: fact.notability ?? null, confidence: fact.confidence ?? null }, rowNum, fact.fact) };
+    notability: fact.notability ?? null, confidence: fact.confidence ?? null }, rowNum, fact.fact) });
+}
+
+/** Backstop for every writer of a new row (remember checks first, with its own message): refuse a claim the cell cannot hold. */
+function refuseUnreadableCell(fact: FenceFactAppendInput['fact'], cell: ReturnType<typeof fenceRowOf>): ReturnType<typeof fenceRowOf> {
+  const why = unreadableClaimReason(fact.fact);
+  if (!why) return cell;
+  const error = verbError('invalid_params', `The facts table cannot hold this claim as written: ${why}. Nothing was saved.`, UNREADABLE_CLAIM_SUGGESTION);
+  error.reason = 'claim_unrenderable';
+  throw error;
 }
 
 /**
