@@ -781,6 +781,15 @@ describe('large-page guard safety floor for default, > 256 KB, and invalid/unset
     expect(commitRes.content[0]!.text).not.toContain('page_shrink_refused');
     expect(commitRes.content[0]!.text).not.toContain('stored_bytes');
     expect(commitRes.content[0]!.text).not.toContain('revision_changed');
+
+    // Also prove submissionAuthority runs before current?.revision !== row.base_revision: mutate the page revision after revocation and commit again -> still page_not_found, never revision_changed.
+    await seedPage(slug, makeMarkdownPage('Revoked upload page', 10_000, 'v2'));
+    const commitAfterMove = await dispatchToolCall(engine, 'commit_page_upload', {
+      upload_id: uploadId,
+    }, { remote: true, transport: 'http', auth: bobAuth, sourceId: 'default', surface: 'full' });
+    expect(commitAfterMove.isError).toBe(true);
+    expect(commitAfterMove.content[0]!.text).toContain('page_not_found');
+    expect(commitAfterMove.content[0]!.text).not.toContain('revision_changed');
   });
 
   test('segmented storage enforces lowered threshold, preserves hidden-fence round-trips, and converts concurrent generation drift to revision_conflict', async () => {

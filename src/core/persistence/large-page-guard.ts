@@ -22,7 +22,7 @@ import { readLargePageRefusalDetail } from './publication-failure.ts';
 import type { GBrainConfig } from '../config.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, type PageSnapshot } from '../page-state/types.ts';
 import type { BrainEngine } from '../engine.ts';
-import type { WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 
 /** A replacement under this fraction of the stored visible body counts as a shrink. */
 export const SHRINK_REFUSE_FRACTION = 0.5;
@@ -129,7 +129,7 @@ async function segmentedProjectionBytes(engine: BrainEngine, snapshot: PageSnaps
     return total;
   } catch (error) {
     if (error instanceof OperationError && (error.canonical ?? error.code) === 'revision_changed') throw segmentedDriftConflict();
-    if (error instanceof OperationError && error.code === 'page_body_rows_unreadable' && snapshot.bodyGeneration !== undefined) {
+    if (error instanceof OperationError && (error.code === 'page_body_rows_unreadable' || error.code === 'page_projection_stale') && snapshot.bodyGeneration !== undefined) {
       const live = await engine.readPageSnapshot(snapshot.page.slug, { sourceId: snapshot.page.source_id, includeDeleted: true });
       if (live && live.page.id === snapshot.page.id && live.bodyGeneration === snapshot.bodyGeneration) throw error;
       throw segmentedDriftConflict();
@@ -139,6 +139,18 @@ async function segmentedProjectionBytes(engine: BrainEngine, snapshot: PageSnaps
   }
 }
 
+async function storedAuthorityView(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+  keepHiddenRows: boolean,
+  segmented: boolean,
+): Promise<{ readsHeld: boolean; owner: { keepTakes: boolean } | undefined; segmentedFull: boolean }> {
+  const readsHeld = !keepHiddenRows && await storedWriterReadsHeld(engine, authority);
+  const widened = readsHeld && authority.ownerWidened === true;
+  const owner = widened ? { keepTakes: authority.ownerTakesKept === true } : undefined;
+  return { readsHeld, owner, segmentedFull: segmented && widened && authority.ownerTakesKept === true };
+}
+
 export async function assertLargePageSnapshotAdmission(
   ctx: OperationContext,
   slug: string,
@@ -146,22 +158,28 @@ export async function assertLargePageSnapshotAdmission(
   intent: Record<string, unknown>,
   snapshot: PageSnapshot | null,
   operation: LargePageGuardOp = 'put_page',
+  authority?: WriteAuthority,
 ): Promise<void> {
   if (!snapshot || snapshot.page.deleted_at) return;
   const ref = intent.body_ref as { bytes?: unknown } | undefined;
   if (typeof intent.content !== 'string' && !Number.isSafeInteger(ref?.bytes)) return;
   const threshold = await effectiveLargePageThreshold(ctx.engine, ctx.config);
-  const holders = readHolders(ctx);
-  const owner = ownerFenceView(holders);
   const segmented = isSegmentedPage(snapshot.page);
-  const segmentedFull = segmented && storedFactsShown(holders, true);
+  const replayView = ctx.replayAuthority && authority
+    ? await storedAuthorityView(ctx.engine, authority, intent.keep_hidden_rows === true, segmented) : null;
+  const holders = replayView ? undefined : readHolders(ctx);
+  const owner = replayView ? replayView.owner : ownerFenceView(holders);
+  const segmentedFull = replayView ? replayView.segmentedFull : (segmented && storedFactsShown(holders, true));
+  const hideHeld = replayView ? !replayView.readsHeld : worldOnlyFacts(ctx.remote);
   let stored: number;
   if (segmented) {
     stored = segmentedFull
       ? pageBodyBytes(snapshot.page)
-      : await segmentedProjectionBytes(ctx.engine, snapshot, worldOnlyFacts(ctx.remote));
+      : await segmentedProjectionBytes(ctx.engine, snapshot, hideHeld);
   } else {
-    const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug, ...fenceBody(snapshot.page) });
+    const omitRows = replayView
+      ? (replayView.readsHeld ? undefined : (await loadFenceChunkOverlay(ctx.engine, { sourceId, slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held)
+      : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug, ...fenceBody(snapshot.page) });
     const sanitize = (text: string) => sanitizeRemoteBody(text, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner });
     stored = pageBodyBytes(snapshot.page, { transform: sanitize });
   }
@@ -185,11 +203,8 @@ export async function assertLargePageReplacement(
   const intent = (row.intent ?? {}) as Record<string, unknown>;
   const operation: LargePageGuardOp = row.operation === 'capture' ? 'capture' : 'put_page';
   const threshold = await effectiveLargePageThreshold(engine, config);
-  const readsHeld = intent.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority);
-  const widened = readsHeld && row.authority.ownerWidened === true;
-  const owner = widened ? { keepTakes: row.authority.ownerTakesKept === true } : undefined;
   const segmented = isSegmentedPage(snapshot.page);
-  const segmentedFull = segmented && widened && row.authority.ownerTakesKept === true;
+  const { readsHeld, owner, segmentedFull } = await storedAuthorityView(engine, row.authority, intent.keep_hidden_rows === true, segmented);
   let stored: number;
   if (segmented) {
     stored = segmentedFull

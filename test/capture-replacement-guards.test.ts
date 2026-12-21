@@ -43,6 +43,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
+import { runTrustBackfill } from '../src/core/trust/backfill.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -748,6 +749,25 @@ describe('#13051 capture large-page, empty-overwrite, visibility, legacy-slug, q
       });
       const afterPriv = (await f.engine.readPageSnapshot(privSlug, { sourceId: f.sourceId }))!;
       expect((afterPriv.page.frontmatter as Record<string, unknown>).visibility).toBe('private');
+
+      // 4. Historical local capture row carrying intent.kind='managed_file_import' still classifies as agent_written during trust backfill.
+      const histSlug = 'projects/capture-historical-backfill-example';
+      const [srcInc] = await f.engine.executeRaw<{ i: string }>('SELECT incarnation::text AS i FROM sources WHERE id = $1', [f.sourceId]);
+      const [histReq] = await f.engine.executeRaw<{ id: string }>(
+        `INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent, intent_bytes, terminal_reservation, state, outcome)
+         VALUES ('local_cli', 'cli:example', gen_random_uuid(), 'capture', $1, $2::uuid, $3, 'hist', '{"version":1,"remote":false}'::jsonb, '{"kind":"managed_file_import"}'::jsonb, 1, 16384, 'committed', '{}'::jsonb)
+         RETURNING id::text AS id`,
+        [f.sourceId, srcInc!.i, histSlug],
+      );
+      const [histPage] = await f.engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages (slug, type, title, compiled_truth, source_id, source_kind, frontmatter, revision_write_request_id)
+         VALUES ($1, 'note', 'Historical Capture', 'Historical body.', $2, NULL, '{}'::jsonb, $3::uuid)
+         RETURNING id`,
+        [histSlug, f.sourceId, histReq!.id],
+      );
+      await runTrustBackfill(f.engine, { sources: [f.sourceId], log: () => {} });
+      const [histAfter] = await f.engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id = $1', [histPage!.id]);
+      expect(histAfter?.trust_tier).toBe('agent_written');
     });
   }, 120_000);
 });
