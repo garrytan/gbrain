@@ -781,6 +781,13 @@ async function runRecallOnce(
     ? (cursorOverride !== undefined ? cursorOverride : readFederatedRecallCursor(sourceId, cursorSources, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
+  // #11792: a day-only date is stored as UTC midnight, which west of UTC falls before local midnight;
+  // widen the read back to UTC midnight and post-filter to facts dated today or timed after local midnight.
+  const day = flags.today && !cursor && !flags.supersessions && resolvedSince
+    ? new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate()))
+    : null;
+  const todayDate = day && day < resolvedSince! ? day : null;
+  const readSince = todayDate ?? resolvedSince;
   // #6945: only the local cursor read can page (oldest first, by keyset);
   // thin-client and --supersessions keep the newest-N window.
   const pageable = cursor !== null && !thinClient && !enforced && !flags.supersessions;
@@ -803,8 +810,8 @@ async function runRecallOnce(
     if (flags.supersessions) params.supersessions = true;
     if (flags.entity) params.entity = flags.entity;
     if (flags.sessionId) params.session_id = flags.sessionId;
-    if (resolvedSince) params.since = resolvedSince.toISOString();
-    if (resolvedSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
+    if (readSince) params.since = readSince.toISOString();
+    if (readSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
     if (flags.grep) params.grep = flags.grep;
     if (flags.pending) params.include_pending = true;
     // #5535: send source_id whenever the selector was explicit — including
@@ -854,13 +861,16 @@ async function runRecallOnce(
     rows = pageable
       // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
       ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
-      : await fetchRowsLocal(engine, flags, sourceIds, resolvedSince, localHelpers);
-    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, resolvedSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, resolvedSince, localHelpers), localHelpers);
+      : await fetchRowsLocal(engine, flags, sourceIds, readSince, localHelpers);
+    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, readSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, readSince, localHelpers), localHelpers);
     if (rows.length === 0 && !ambiguous.candidates && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
     if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
     if (flags.pending) {
       pendingCount = await countUnconsolidatedFederated(engine, sourceIds);
     }
+  }
+  if (todayDate) {
+    rows = rows.filter(r => r.valid_from?.getTime() === todayDate.getTime() || (r.valid_from ?? r.created_at) >= resolvedSince!);
   }
 
   // `--grep` narrows in SQL before LIMIT on every engine path (op params,
