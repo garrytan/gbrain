@@ -201,7 +201,24 @@ export function recordedPathFromFileUri(sourceUri: string | null | undefined, pa
   if (abs.includes('\0') || !abs.toLowerCase().endsWith('.md')) return null;
   if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(abs)) abs = abs.slice(1);
   const rel = relative(resolve(pageRoot), resolve(abs));
-  if (!rel || isAbsolute(rel) || rel.split(/[\\/]/).some((segment) => segment === '..')) return null;
+  if (!rel || isAbsolute(rel) || rel.split(/[\\/]/).some((segment) => segment === '..')) {
+    try {
+      // Canonicalize only the parent directory so symlinked roots/ancestors match
+      // while external leaf symlinks targeting files inside pageRoot stay outside.
+      const resolvedAbs = resolve(abs);
+      const canonAbs = join(canonicalFilesystemPath(dirname(resolvedAbs)), basename(resolvedAbs));
+      const canonRel = relative(canonicalFilesystemPath(pageRoot), canonAbs);
+      if (
+        !canonRel
+        || isAbsolute(canonRel)
+        || !canonRel.toLowerCase().endsWith('.md')
+        || canonRel.split(/[\\/]/).some((segment) => segment === '..')
+      ) return null;
+      return canonRel;
+    } catch {
+      return null;
+    }
+  }
   return rel;
 }
 
@@ -255,6 +272,7 @@ export type PageWriteTarget =
       ok: true;
       filePath: string;
       writeRoot: string;
+      scanRoot: string;
       /**
        * `filePath` expressed in the file scanner's `pages.source_path`
        * convention (#774: git-root-relative when the scan root sits inside a
@@ -435,7 +453,7 @@ export async function resolvePageWriteTarget(
     return { ok: false, skipped: 'path_escapes_source_root' };
   }
 
-  return { ok: true, filePath, writeRoot, sourcePathToBind: scannerSourcePath(scanRoot, filePath, await scannerSlugRootMode(engine, sourceId, scanRoot)) };
+  return { ok: true, filePath, writeRoot, scanRoot, sourcePathToBind: scannerSourcePath(scanRoot, filePath, await scannerSlugRootMode(engine, sourceId, scanRoot)) };
 }
 
 /**
