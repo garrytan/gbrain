@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Action } from '../agent-output.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
-import { isRelativeDateDuration, resolveOpDateBounds, type DateBounds } from './date-bounds.ts';
+import { isRelativeDateDuration, resolveDateBoundary, resolveOpDateBounds, type DateBounds } from './date-bounds.ts';
 import { parseSearchPaging, type KeywordPage, type SearchPaging } from './keyword-paging.ts';
 
 const DATE_CURSOR_PREFIX = 'd1.';
@@ -53,11 +53,17 @@ function wrapDateCursor(inner: string, since: string | null, until: string | nul
   return DATE_CURSOR_PREFIX + Buffer.from(JSON.stringify(payload)).toString('base64url');
 }
 
-function parseOptionalBound(raw: unknown): string | null | undefined {
+function parseOptionalBound(raw: unknown, boundary: 'since' | 'until'): string | null | undefined {
   if (raw === undefined) return null;
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed || isRelativeDateDuration(trimmed)) return undefined;
+  try {
+    if (!resolveDateBoundary(trimmed, boundary)) return undefined;
+  } catch (err) { // silent-read-ok: invalid embedded cursor date fails closed as malformed cursor (returns undefined -> unwrapDateCursor returns null)
+    if (!(err instanceof OperationError)) throw err;
+    return undefined;
+  }
   return trimmed;
 }
 
@@ -75,8 +81,8 @@ function unwrapDateCursor(raw: string): UnwrappedDateCursor | null {
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const obj = parsed as { c?: unknown; d?: unknown; s?: unknown; u?: unknown; rs?: unknown; ru?: unknown };
     if (typeof obj.c !== 'string' || obj.c.length === 0 || typeof obj.d !== 'string' || obj.d.length === 0) return null;
-    const s = parseOptionalBound(obj.s);
-    const u = parseOptionalBound(obj.u);
+    const s = parseOptionalBound(obj.s, 'since');
+    const u = parseOptionalBound(obj.u, 'until');
     if (s === undefined || u === undefined) return null;
     const rs = parseOptionalRelative(obj.rs, s);
     const ru = parseOptionalRelative(obj.ru, u);
@@ -266,14 +272,6 @@ export function resolveSearchPagingWithDates(ctx: OperationContext, p: Record<st
 
   const paging = parseSearchPaging(ctx, p);
   return { paging, params: p, ...initialBounds };
-}
-
-/**
- * Date-aware wrapper around `parseSearchPaging`: binds `since` / `until` into keyword cursors
- * without modifying `keyword-paging.ts`. Date-less cursors pass through unchanged.
- */
-export function parseSearchPagingWithDates(ctx: OperationContext, p: Record<string, unknown>): SearchPaging {
-  return resolveSearchPagingWithDates(ctx, p).paging;
 }
 
 /**

@@ -644,7 +644,7 @@ export function requestLogStatusForResult(result: ToolResult): RequestLogStatus 
 export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyError?: 'unknown_operation', notices: Notice[] = []): ToolResult {
   const allowedOps = opts.allowedOps;
   const candidates = operations
-    .filter(op => !op.localOnly && !op.publishGateKey && (allowedOps ? allowedOps.has(op.name) : true))
+    .filter(op => !op.localOnly && !op.publishGateKey && !(opts.transport === 'stdio' && !opts.auth && op.scope === 'agent') && (allowedOps ? allowedOps.has(op.name) : true))
     .map(op => op.name);
   const nearest = suggestNearest(name, candidates);
   const hint = hiddenToolHint(operations.find(o => o.name === name), { ...opts, readOnly: opts.stdioSurface?.readOnly }, toolConnection(opts).canWiden); // F6: owner's stdio pipe only
@@ -731,7 +731,7 @@ export function toolConnection(opts: DispatchOpts): ToolConnection {
       ? auth?.principal?.kind === 'oauth_client' && auth.surfaceSetBy !== 'operator'
       : opts.stdioSurface?.widenAllowed !== false),
     isCallable: render.isCallable,
-    grantAllows: op => opAllowedForBoundClient(auth, op) && (!http || operationScopesAllowed(auth?.scopes ?? [], op)),
+    grantAllows: op => opAllowedForBoundClient(auth, op) && (http ? operationScopesAllowed(auth?.scopes ?? [], op) : op.scope !== 'agent'),
   };
 }
 

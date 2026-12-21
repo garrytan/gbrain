@@ -69,7 +69,7 @@ export function hiddenToolHint(
   opts: { transport?: string; remote?: boolean; surface?: McpSurface; allowedOps?: ReadonlySet<string>; readOnly?: boolean },
   canWiden = false,
 ): { suggestion: string; fix: Action } | null {
-  if (!op || opts.transport !== 'stdio' || opts.remote === false || !opts.allowedOps || opts.allowedOps.has(op.name)) return null;
+  if (!op || opts.transport !== 'stdio' || opts.remote === false || !opts.allowedOps || opts.allowedOps.has(op.name) || op.scope === 'agent') return null;
   const surface = opts.surface ?? 'full';
   const route = hiddenToolRoute(op, {
     transport: 'stdio', surface, canWiden, ceiling: 'full',

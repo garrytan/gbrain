@@ -20,19 +20,29 @@
  *      edit_page calls succeed with zero revision_conflict
  *    - pageless and duplicate remembers omit page_revision
  *    - QM memory_write contract output remains byte-identical
+ *
+ * Pre-fix red proof on origin/master (fdf7666db9d8):
+ * - 8/9 original tests failed red before edits (starter/full cursor omit-until
+ *   returned invalid_params; relative duration repeat failed invalid_params;
+ *   stdioVisibleTools & isCallable advertised submit_agent/get_agent_job;
+ *   remember single/batch/replay returned undefined page_revision);
+ * - request_tools / hiddenToolHint / non-ISO embedded cursor edge cases added
+ *   after Pass 1 review also failed before the Pass 1 fix commit.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations, operationsByName } from '../src/core/operations.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import { isCallable } from '../src/core/ops/callable.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { allowedOpNames, filterOpsForSurface, STARTER_OPS, type McpSurface } from '../src/mcp/surface.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 function parseMcpJson(res: { content: Array<{ text: string }> }): Record<string, unknown> {
   return JSON.parse(res.content[0]!.text) as Record<string, unknown>;
@@ -217,6 +227,67 @@ describe('GBRA-1902 wave: date cursor ergonomics, stdio agent catalog truth, and
       expect(diffBody.fix?.mcp?.arguments?.until).toBe(CUTOFF);
       expect(diffBody.fix?.mcp?.arguments?.cursor).toBeUndefined();
     });
+
+    test('d1. cursor edge cases: early-error fix keeps embedded until, malformed embedded fields fail closed, partial since+until omission inherits both', async () => {
+      // 1) Page 1 with BOTH since and until -> page 2 passing only since inherits pinned until
+      const p1Both = await dispatchToolCall(engine, 'search', {
+        query: 'datecurtok', match: 'keyword', limit: 1, since: '2025-01-01', until: CUTOFF, fields: 'full',
+      }, mcpOpts('full'));
+      expect(p1Both.isError).toBeFalsy();
+      const nextBoth = (p1Both._meta as { retrieval?: { next?: Record<string, unknown> } } | undefined)?.retrieval?.next!;
+      expect(nextBoth.since).toBe('2025-01-01');
+      expect(nextBoth.until).toBe(CUTOFF);
+
+      const p2Partial = await dispatchToolCall(engine, 'search', {
+        query: 'datecurtok', match: 'keyword', limit: 1, since: '2025-01-01', cursor: nextBoth.cursor, fields: 'full',
+      }, mcpOpts('full'));
+      expect(p2Partial.isError).toBeFalsy();
+      const r2Partial = parseMcpRows(p2Partial);
+      expect(r2Partial).toHaveLength(1);
+      expect(r2Partial[0]!.slug).not.toBe('notes/cur-post-1');
+      const next2Partial = (p2Partial._meta as { retrieval?: { next?: Record<string, unknown> } } | undefined)?.retrieval?.next!;
+      expect(next2Partial.since).toBe('2025-01-01');
+      expect(next2Partial.until).toBe(CUTOFF);
+
+      // 2) Early error (match: 'hybrid' with d1. cursor and omitted dates) preserves embedded bounds in err.fix
+      const hybridErr = await dispatchToolCall(engine, 'search', {
+        query: 'datecurtok', match: 'hybrid', limit: 1, cursor: nextBoth.cursor,
+      }, mcpOpts('full'));
+      expect(hybridErr.isError).toBe(true);
+      const hybridBody = parseMcpJson(hybridErr) as { code?: string; fix?: { mcp?: { arguments?: Record<string, unknown> } } };
+      expect(hybridBody.code).toBe('search_cursor_requires_keyword');
+      expect(hybridBody.fix?.mcp?.arguments?.match).toBe('keyword');
+      expect(hybridBody.fix?.mcp?.arguments?.since).toBe('2025-01-01');
+      expect(hybridBody.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      expect(hybridBody.fix?.mcp?.arguments?.cursor).toBe(nextBoth.cursor);
+
+      // 3) Malformed embedded fields in unwrapDateCursor all fail closed as invalid cursor (even with matching recomputed sha256 d)
+      const decoded = JSON.parse(Buffer.from(String(nextBoth.cursor).slice(3), 'base64url').toString('utf8')) as { c: string; d: string };
+      const fp = (s: string | null, u: string | null) =>
+        createHash('sha256').update(JSON.stringify([1, s, u])).digest('base64url').slice(0, 16);
+      const malformedPayloads: Array<Record<string, unknown>> = [
+        { c: decoded.c, d: fp(null, null), rs: '1d' },
+        { c: decoded.c, d: fp(null, '1d'), u: '1d' },
+        { c: decoded.c, d: fp(null, null), u: null },
+        { c: decoded.c, d: fp(null, 'not-a-date'), u: 'not-a-date' },
+      ];
+      for (const bad of malformedPayloads) {
+        const forged = 'd1.' + Buffer.from(JSON.stringify(bad)).toString('base64url');
+        // Keyword call fails closed as invalid cursor
+        const kwRes = await dispatchToolCall(engine, 'search', {
+          query: 'datecurtok', match: 'keyword', limit: 1, cursor: forged,
+        }, mcpOpts('full'));
+        expect(kwRes.isError).toBe(true);
+        expect(parseMcpJson(kwRes).code).toBe('invalid_params');
+        // Early-error hybrid call must NOT echo unvalidated u ('not-a-date') into err.fix
+        const hybRes = await dispatchToolCall(engine, 'search', {
+          query: 'datecurtok', match: 'hybrid', limit: 1, cursor: forged,
+        }, mcpOpts('full'));
+        expect(hybRes.isError).toBe(true);
+        const hybBody = parseMcpJson(hybRes) as { fix?: { mcp?: { arguments?: Record<string, unknown> } } };
+        expect(hybBody.fix?.mcp?.arguments?.until).toBeUndefined();
+      }
+    });
   });
 
   describe('2. submit_agent / get_agent_job stdio catalog truth', () => {
@@ -245,6 +316,55 @@ describe('GBRA-1902 wave: date cursor ergonomics, stdio agent catalog truth, and
           }
           expect(isCallable(op, { transport: 'http', surface, scopes: ['agent'], publishGates: {} })).toBe(true);
         }
+      }
+    });
+
+    test('stdio request_tools hides submit_agent and get_agent_job from catalog and {tools} lookups, and core/verbs unknown_tool never offers widen hints or agent suggestions', async () => {
+      const catRes = await dispatchToolCall(engine, 'request_tools', {}, mcpOpts('full'));
+      expect(catRes.isError).toBeFalsy();
+      const catNames = (parseMcpJson(catRes).catalog as Array<{ tools: string[] }>).flatMap(g => g.tools);
+      expect(catNames).not.toContain('submit_agent');
+      expect(catNames).not.toContain('get_agent_job');
+
+      const lookupRes = await dispatchToolCall(engine, 'request_tools', { tools: ['submit_agent', 'get_agent_job'] }, mcpOpts('full'));
+      expect(lookupRes.isError).toBeFalsy();
+      expect(parseMcpJson(lookupRes).tools).toEqual([]);
+
+      // On stdio verbs/core, calling submit_agent must NOT emit a request_tools {surface:'full'} widen fix
+      const coreHidden = await dispatchToolCall(engine, 'submit_agent', {}, mcpOpts('core'));
+      expect(coreHidden.isError).toBe(true);
+      const coreBody = parseMcpJson(coreHidden) as { code?: string; fix?: unknown };
+      expect(coreBody.code).toBe('unknown_tool');
+      expect(coreBody.fix).toBeUndefined();
+
+      // Typos on stdio full/starter must not suggest hidden OAuth-only agent ops
+      const typoRes = await dispatchToolCall(engine, 'submit_agen', {}, mcpOpts('full'));
+      expect(typoRes.isError).toBe(true);
+      expect(JSON.stringify(parseMcpJson(typoRes))).not.toContain('submit_agent');
+    });
+
+    test('stdioVisibleTools and request_tools strip agent scope even when a verified local stdio writer grant includes agent', async () => {
+      const writerHome = mkdtempSync(join(tmpdir(), 'gbrain-cat40-writer-'));
+      try {
+        await withEnv({ GBRAIN_HOME: writerHome }, async () => {
+          await registerLocalWriter(engine, 'stdio', {
+            scopes: ['read', 'skills_member_self', 'agent'],
+            operations: ['join_brain', 'submit_agent', 'get_agent_job'],
+            sourceIds: ['default'],
+            slugPrefixes: null,
+          });
+          const visible = await stdioVisibleTools(engine, filterOpsForSurface(OPERATION_MANIFEST, 'full'));
+          const names = new Set(visible.map(o => o.name));
+          expect(names.has('submit_agent')).toBe(false);
+          expect(names.has('get_agent_job')).toBe(false);
+          expect(names.has('join_brain')).toBe(true);
+
+          const lookup = await dispatchToolCall(engine, 'request_tools', { tools: ['submit_agent', 'get_agent_job'] }, mcpOpts('full'));
+          expect(lookup.isError).toBeFalsy();
+          expect(parseMcpJson(lookup).tools).toEqual([]);
+        });
+      } finally {
+        rmSync(writerHome, { recursive: true, force: true });
       }
     });
   });

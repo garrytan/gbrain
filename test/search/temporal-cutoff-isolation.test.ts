@@ -52,7 +52,7 @@ import { applyGeneratedDemotion } from '../../src/core/search/provenance-demotio
 import { brainHasImageVectors, forgetImageVectorPresence } from '../../src/core/search/image-vector-presence.ts';
 import { factEntitySlugs } from '../../src/core/mentions/siblings.ts';
 import { filterHint, searchFilterHint } from '../../src/core/search/filter-hint.ts';
-import { parseSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
+import { resolveSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
@@ -1903,7 +1903,7 @@ for (const kind of testBackends()) {
       for (const query of ['--until', '--since', '--']) {
         let caught: { fix?: { argv?: string[] } } | null = null;
         try {
-          parseSearchPagingWithDates(ctx, { query, match: 'keyword', cursor: 'd1.corrupt', since: '2025-01-01', until: '2026-01-01' });
+          resolveSearchPagingWithDates(ctx, { query, match: 'keyword', cursor: 'd1.corrupt', since: '2025-01-01', until: '2026-01-01' });
         } catch (e) {
           caught = e as { fix?: { argv?: string[] } };
         }
