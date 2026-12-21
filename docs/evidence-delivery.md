@@ -238,12 +238,22 @@ applies to `search`, `query`, `recall`, `think` and `assemble_evidence`.
 
 With `search.evidence_tail_trim` on (default off), an `auto` delivery for
 `search` or `query` drops whole-conversation blocks past the top 3 whose
-search score is under half of rank one's. A block that holds the query's terms
-nearly as fully as rank one (at least 80% of rank one's share of them) is kept:
-a low-scoring session can restate the asked fact with an earlier value, which
-an update question needs. Ranked chunks, saved facts and long pages are never
-dropped, and a delivery without a usable score on every row is unchanged.
-`delivery.tail_trim` reports `{ dropped, kept_by_query_terms }` and
+search score is under half of rank one's, while retaining non-redundant
+contradictory, superseding, or semantically matching evidence. A tail block is
+kept when it holds at least 80% of rank one's share of query terms
+(`kept_by_query_terms`), or when the non-lexical evidence guard fires
+(`kept_by_semantic_guard`, omitted when 0): explicit supersession graph links
+or authoritative structural evidence (`superseded`, `superseded_by`,
+`supersession_*`, `alias_hit`, `relational_pinned`, `high_vector_match`),
+calibrated neural relevance (`rerank_score` or unrejected `cosine`),
+cross-evidence topical grounding against query-matched head anchors with
+factual divergence or distinct dates, or declarative epistemic
+retraction/contradiction/contrastive-transition cues inside the matched span
+(gated by neural rejection when embeddings/reranker ran). Near-duplicate echoes
+without divergence and `injection_suspected` rows are never rescued. Ranked
+chunks, saved facts and long pages are never dropped, and a delivery without a
+usable score on every row is unchanged. `delivery.tail_trim` reports
+`{ dropped, kept_by_query_terms, kept_by_semantic_guard? }` and
 `dropped_reasons.tail_trim` counts the dropped blocks. On LongMemEval-S
 (development evidence), the trim cut delivered tokens by about 36% on the
 questions it touched, with no measurable loss on three reader models
@@ -522,7 +532,7 @@ Response meta (`_meta.retrieval.delivery` over MCP; top-level `delivery` on
   "fallbacks": ["budget_clamped"], // distinct non-fatal problem codes, never silent
   "budget_clamped": { "requested": 50000, "max": 32000 },
   "date_header": true,             // when search.evidence_date_header is on (default)
-  "tail_trim": { "dropped": 1, "kept_by_query_terms": 0 }, // only when search.evidence_tail_trim ran
+  "tail_trim": { "dropped": 1, "kept_by_query_terms": 0 }, // only when search.evidence_tail_trim ran (adds kept_by_semantic_guard when > 0)
   "auto_packing": "cap_only"       // explicit auto budgets only: the packing that ran
 }
 ```
