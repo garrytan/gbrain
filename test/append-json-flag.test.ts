@@ -43,6 +43,8 @@ describe('parseAppendArgs --json flag forms (#12078)', () => {
       expect(thrown, `--json=${value}`).toBeInstanceOf(OperationError);
       const opErr = thrown as OperationError;
       expect(opErr.code, `--json=${value}`).toBe('invalid_params');
+      expect(opErr.message, `--json=${value}`).toContain('--json is a switch and takes no value.');
+      expect(opErr.suggestion ?? '', `--json=${value}`).toContain('Write --json on its own');
       if (value.length > 0 && value !== 'true\n') {
         expect(opErr.message, `--json=${value}`).not.toContain(value);
         expect(opErr.suggestion ?? '', `--json=${value}`).not.toContain(value);
@@ -58,19 +60,23 @@ describe('gbrain append CLI --json=true end-to-end (#12078)', () => {
   let home: string;
   let env: Record<string, string>;
 
-  function cli(args: string[], input = '') {
+  function cli(args: string[], input = '', timeout = 60_000) {
     return spawnSync(process.execPath, ['--no-env-file', 'run', 'src/cli.ts', ...args], {
       cwd: process.cwd(),
       env,
       encoding: 'utf8',
       input,
-      timeout: 30_000,
+      timeout,
     });
+  }
+
+  function diag(res: ReturnType<typeof cli>): string {
+    return [res.stderr, res.error?.message].filter(Boolean).join('\n');
   }
 
   function readPage(slug: string): { compiled_truth: string } {
     const res = cli(['get', slug, '--json']);
-    expect(res.status, res.stderr).toBe(0);
+    expect(res.status, diag(res)).toBe(0);
     return JSON.parse(res.stdout);
   }
 
@@ -83,12 +89,12 @@ describe('gbrain append CLI --json=true end-to-end (#12078)', () => {
     });
     delete env.GBRAIN_SOURCE;
     delete env.GBRAIN_SURFACE;
-    const init = cli(['init', '--pglite', '--no-embedding', '--non-interactive']);
-    expect(init.status, init.stderr).toBe(0);
+    const init = cli(['init', '--pglite', '--no-embedding', '--non-interactive'], '', 90_000);
+    expect(init.status, diag(init)).toBe(0);
     const seedFile = join(home, 'seed.md');
     writeFileSync(seedFile, '# Log\n\n- initial line\n');
     const put = cli(['put', 'notes/log', '--file', seedFile]);
-    expect(put.status, put.stderr).toBe(0);
+    expect(put.status, diag(put)).toBe(0);
   }, 120_000);
 
   afterAll(() => {
@@ -119,7 +125,8 @@ describe('gbrain append CLI --json=true end-to-end (#12078)', () => {
     const before = readPage('notes/log').compiled_truth;
     for (const flag of ['--json=false', '--json=foo', '--json=', '--json=secret-value-example']) {
       const res = cli(['append', 'notes/log', flag], '- must not be written\n');
-      expect(res.status, `${flag}: ${res.stderr}`).toBe(2);
+      expect(res.status, `${flag}: ${diag(res)}`).toBe(2);
+      expect(res.stderr, flag).toContain('--json is a switch and takes no value.');
       expect(res.stderr + res.stdout, flag).not.toContain('secret-value-example');
     }
     expect(readPage('notes/log').compiled_truth).toBe(before);
