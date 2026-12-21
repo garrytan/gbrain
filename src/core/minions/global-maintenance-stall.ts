@@ -103,6 +103,9 @@ export async function recordGlobalMaintenanceStallStatus(engine: BrainEngine): P
   const verdict = await assessGlobalMaintenanceStall(engine);
   const path = autopilotGlobalMaintenanceVerdictPath();
   mkdirSync(dirname(path), { recursive: true });
+  // The assessment awaited reads; a later pass may have published a newer completion meanwhile. Keep it.
+  const saved = readGlobalMaintenanceVerdict();
+  if (saved?.last_global_at && Date.parse(saved.last_global_at) > (verdict.last_global_at ? Date.parse(verdict.last_global_at) : -Infinity)) return saved;
   writeFileSync(`${path}.tmp`, JSON.stringify(verdict) + '\n');
   renameSync(`${path}.tmp`, path);
   return verdict;
