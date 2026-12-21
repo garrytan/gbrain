@@ -15,9 +15,11 @@
 import type { BrainEngine, FactVisibility } from '../engine.ts';
 import { parseSourceWindow, type SourceWindow } from '../page-body/derivations.ts';
 import { evaluateExactDedupGuard } from './exact-dedup-guard.ts';
-import { readSupportEvidence, recordSupportEvidence, type SupportAttachment } from './support-evidence.ts';
+import { readSupportEvidence, type SupportAttachment } from './support-evidence.ts';
+import { recordSupportEvidence } from '../persistence/derived-facts.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 
 export interface RetireDuplicateFactOptions {
@@ -52,6 +54,51 @@ interface DuplicateTargetRow {
 }
 
 /**
+ * Carry over independent page/window provenance (`source_markdown_slug`,
+ * `source_window`, and `write_origin.support_evidence`) from retiring DB-only
+ * duplicate fact rows onto `survivingId` inside the caller's transaction.
+ */
+export async function carryOverDuplicateSupport(
+  tx: BrainEngine,
+  sourceId: string,
+  survivingId: number,
+  retiredIds: readonly number[],
+): Promise<void> {
+  if (!retiredIds.length || typeof tx.executeRaw !== 'function') return;
+  const rows = await tx.executeRaw<{
+    id: number | string;
+    visibility: FactVisibility;
+    source_markdown_slug: string | null;
+    source_window: unknown;
+    write_origin: unknown;
+  }>(
+    `SELECT id, visibility, source_markdown_slug, source_window, write_origin
+       FROM facts
+      WHERE source_id = $1 AND id = ANY($2::bigint[])
+        AND expired_at IS NULL AND superseded_by IS NULL
+      ORDER BY id
+      FOR UPDATE`,
+    [sourceId, [...retiredIds]],
+  );
+  const attachments: SupportAttachment[] = [];
+  for (const dup of rows) {
+    if (dup.source_markdown_slug) {
+      let win: SourceWindow | null = null;
+      if (dup.source_window !== null && dup.source_window !== undefined) {
+        try { win = parseSourceWindow(dup.source_window); } catch { win = null; }
+      }
+      attachments.push({ factId: survivingId, slug: dup.source_markdown_slug, window: win, visibility: dup.visibility });
+    }
+    for (const entry of readSupportEvidence(dup.write_origin)) {
+      attachments.push({ factId: survivingId, slug: entry.slug, window: entry.window ?? null, visibility: entry.visibility ?? dup.visibility });
+    }
+  }
+  if (attachments.length) {
+    await recordSupportEvidence(tx, sourceId, attachments);
+  }
+}
+
+/**
  * Retire a single surplus duplicate fact row onto `survivingId` without writing
  * any `fact_withdrawals` tombstone.
  */
@@ -70,7 +117,7 @@ export async function retireDuplicateFact(
   const worldOnly = opts.worldOnly === true;
   const admitSql = `AND ($3::boolean = false OR visibility = 'world' OR (visibility = 'private' AND source_markdown_slug = $4::text))${opts.excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`;
 
-  return engine.transaction(async tx => {
+  return maintenanceTransaction(engine, async tx => {
     const ids = [duplicateId, survivingId].sort((a, b) => a - b);
     const rows = await tx.executeRaw<DuplicateTargetRow>(
       `SELECT id, fact, gbrain_fact_fingerprint(fact) AS fact_hash, kind, valid_from, visibility,

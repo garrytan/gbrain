@@ -491,6 +491,7 @@ src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
 src/core/facts/derived-page-purge.ts	execute_raw	25	#12022: referenced derivation-input lookup, derived-fact target/claim lookup, multi-input and duplicate-claim collision checks, scoped fact_purges tombstones, derived fact detach, inline chunk clear, consumer capability guard, v2 purge effect queueing, pre-mirror head_pin stamping/refresh, and secondary-store scrub (write_gate_holds/take_proposals/open_loops/core_edit_notices) until purge moves behind typed engine methods
 src/core/facts/drain.ts	execute_raw	2
+src/core/facts/duplicate-retire.ts	execute_raw	2	FF-9 dedicated duplicate retirement reads candidate/survivor rows and retiring support provenance before calling tx.supersedeDuplicateFacts (part7-facts SQL is pinned; converts with facts dedup area)
 src/core/facts/embedding-identity.ts	execute_raw	2
 src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale --facts statements (PR #11356, commit 17838ef5cb) moved from src/core/embed-facts.ts behind the typed readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch/installFactEmbeddings members; the Track 2 conversion of the remaining two embed-facts executeRaw sites is 7b's, and the three moved statements keep master's composed positional text verbatim (pinned by test/part7-facts-master-sql-pin.test.ts)
 src/core/facts/facts-home.ts	execute_raw	2
@@ -520,7 +521,7 @@ src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory 
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	4
-src/core/facts/withdrawal.ts	execute_raw	15
+src/core/facts/withdrawal.ts	execute_raw	17	+2 FF-9 findActiveWithdrawalSiblings reads active cluster siblings by fingerprint and caller visibility so learned_undo fails closed on ambiguous duplicate clusters without leaking hidden sibling IDs (converts with facts withdrawal area)
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
 src/core/facts/writeback-settings.ts	execute_raw	1
@@ -596,7 +597,7 @@ src/core/import-file.ts	execute_raw	1
 src/core/import-identity.ts	execute_raw	1
 src/core/ingestion/applied-captures.ts	execute_raw	5
 src/core/learning/decide.ts	execute_raw	3	nightly learning PR 2: the learning_items ledger (v334) has no typed engine methods yet; keep and undo read item states, mark decided items and list the page versions after an enrich write
-src/core/learning/derive.ts	execute_raw	6	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; the derive pass records ledger pointers with INSERT ... SELECT per kind, prunes pointers whose target is gone and reads the watermark window; PR 2 expires unseen pointers after 7 days and closes answered conflict questions
+src/core/learning/derive.ts	execute_raw	9	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; the derive pass records ledger pointers with INSERT ... SELECT per kind, prunes pointers whose target is gone and reads the watermark window; PR 2 expires unseen pointers after 7 days and closes answered conflict questions; +3 FF-8 deriveFactLearningItems reads active fact rows and slot-end candidates to collapse exact duplicates and apply applySlotEnds
 src/core/learning/duplicates.ts	execute_raw	3	nightly learning PR 3: the learning_items ledger (v334) has no typed engine methods yet; the duplicate step records the top person groups' anchor pages (and counts them on a dry run); PR 2 closes duplicate questions the preview no longer offers
 src/core/learning/kinds.ts	execute_raw	1	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; learningTablePresent probes to_regclass so a brain behind the migration skips cleanly
 src/core/learning/push.ts	execute_raw	1	nightly learning PR 2: the learning_items ledger (v334) has no typed engine methods yet; the session-start line counts unseen pending items
@@ -798,6 +799,7 @@ src/core/persistence/coordinator.ts	execute_raw	9
 src/core/persistence/core-guard.ts	execute_raw	2
 src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/deactivation.ts	execute_raw	21
+src/core/persistence/derived-facts.ts	execute_raw	6	FF-3 canonical derived-fact support_evidence locking/re-anchoring persistence (ORDER BY id FOR UPDATE reads, target-withdrawal/slot check, single canonical UPDATE facts, and derivation_inputs edge transfer; converts with conversation-publication area)
 src/core/persistence/derived-origin-hold.ts	execute_raw	10
 src/core/persistence/derived-retirement-hold.ts	execute_raw	1
 src/core/persistence/detached-pages.ts	execute_raw	4

@@ -80,63 +80,95 @@ async function deriveFactLearningItems(
   engine: BrainEngine,
   opts: { since: string; cap: number; runId: string; dryRun: boolean },
 ): Promise<{ rows: Array<{ kind: string }>; truncated: boolean }> {
-  const raw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
-    SELECT f.source_id,
-           CASE WHEN ${FENCE_FACT_SQL} THEN 'you_wrote' ELSE 'fact_added' END AS learning_kind,
-           f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.attributed_to,
-           f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
-           gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
-      FROM facts f
-     WHERE f.created_at >= $1::timestamptz AND f.expired_at IS NULL AND f.superseded_by IS NULL
-       AND (f.valid_until IS NULL OR f.valid_until > now())
-       AND (${FENCE_FACT_SQL} OR ${MACHINE_FACT_SQL})
-       AND ${notRecordedSql("'fact_added', 'you_wrote'", 'facts', 'f.id')}
-     ORDER BY f.id LIMIT $2`, [opts.since, opts.cap]);
-  const truncated = raw.length >= opts.cap;
-  if (!raw.length) return { rows: [], truncated };
-  const candidates: FactLearningCandidate[] = raw.map(r => ({ ...r, id: Number(r.id) }));
-  const sourceIds = [...new Set(candidates.map(r => r.source_id))];
-  const fingerprints = [...new Set(candidates.map(r => r.fact_fingerprint))];
-  const existingLive = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
-    SELECT f.source_id, li.kind AS learning_kind, f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.attributed_to,
-           f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
-           gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
-      FROM learning_items li
-      JOIN facts f ON f.id = li.target_id
-     WHERE li.target_table = 'facts' AND li.kind IN ('fact_added', 'you_wrote')
-       AND li.state IN ('pending', 'kept')
-       AND f.source_id = ANY($1::text[])
-       AND f.expired_at IS NULL AND f.superseded_by IS NULL
-       AND (f.valid_until IS NULL OR f.valid_until > now())
-       AND gbrain_fact_fingerprint(f.fact) = ANY($2::text[])`, [sourceIds, fingerprints]);
-  const existingByKind = new Map<'fact_added' | 'you_wrote', FactLearningCandidate[]>([
+  const cap = Math.max(0, opts.cap);
+  if (cap === 0) return { rows: [], truncated: false };
+  const batchLimit = Math.max(cap + 1, 50);
+  const surviving: FactLearningCandidate[] = [];
+  const acceptedByKind = new Map<'fact_added' | 'you_wrote', FactLearningCandidate[]>([
     ['fact_added', []],
     ['you_wrote', []],
   ]);
-  const existingIds = new Set<number>();
-  for (const row of existingLive) {
-    const item: FactLearningCandidate = { ...row, id: Number(row.id) };
-    existingIds.add(item.id);
-    existingByKind.get(item.learning_kind)?.push(item);
-  }
-  const surviving: FactLearningCandidate[] = [];
-  for (const learningKind of ['fact_added', 'you_wrote'] as const) {
-    const group = candidates.filter(c => c.learning_kind === learningKind);
-    if (!group.length) continue;
-    const afterSlots = await applySlotEnds(
-      engine,
-      { sourceIds: [...new Set(group.map(r => r.source_id))], worldOnly: false, excludePrivate: false },
-      group,
-      { activeOnly: true },
-    );
-    if (!afterSlots.length) continue;
-    const combined = [...(existingByKind.get(learningKind) ?? []), ...afterSlots];
-    const collapsed = await collapseFactReads(engine, combined);
-    for (const rep of collapsed) {
-      const groupIds = rep.collapsed_ids ?? [rep.id];
-      if (groupIds.some(id => existingIds.has(id))) continue;
-      surviving.push(rep);
+  let afterId = 0;
+  let truncated = false;
+
+  while (true) {
+    const raw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
+      SELECT f.source_id,
+             CASE WHEN ${FENCE_FACT_SQL} THEN 'you_wrote' ELSE 'fact_added' END AS learning_kind,
+             f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.attributed_to,
+             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
+             gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
+        FROM facts f
+       WHERE f.created_at >= $1::timestamptz AND f.id > $2::bigint
+         AND f.expired_at IS NULL AND f.superseded_by IS NULL
+         AND (f.valid_until IS NULL OR f.valid_until > now())
+         AND (${FENCE_FACT_SQL} OR ${MACHINE_FACT_SQL})
+         AND ${notRecordedSql("'fact_added', 'you_wrote'", 'facts', 'f.id')}
+       ORDER BY f.id LIMIT $3`, [opts.since, afterId, batchLimit]);
+    if (!raw.length) break;
+    const candidates: FactLearningCandidate[] = raw.map(r => ({ ...r, id: Number(r.id) }));
+    afterId = candidates[candidates.length - 1]!.id;
+
+    const sourceIds = [...new Set(candidates.map(r => r.source_id))];
+    const fingerprints = [...new Set(candidates.map(r => r.fact_fingerprint))];
+    const existingRaw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
+      SELECT f.source_id, li.kind AS learning_kind, f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.attributed_to,
+             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
+             gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
+        FROM learning_items li
+        JOIN facts f ON f.id = li.target_id
+       WHERE li.target_table = 'facts' AND li.kind IN ('fact_added', 'you_wrote')
+         AND li.state IN ('pending', 'kept')
+         AND f.source_id = ANY($1::text[])
+         AND f.expired_at IS NULL AND f.superseded_by IS NULL
+         AND (f.valid_until IS NULL OR f.valid_until > now())
+         AND gbrain_fact_fingerprint(f.fact) = ANY($2::text[])`, [sourceIds, fingerprints]);
+    const existingCandidates: FactLearningCandidate[] = existingRaw.map(r => ({ ...r, id: Number(r.id) }));
+    const activeExisting = existingCandidates.length
+      ? await applySlotEnds(
+          engine,
+          { sourceIds: [...new Set(existingCandidates.map(r => r.source_id))], worldOnly: false, excludePrivate: false },
+          existingCandidates,
+          { activeOnly: true },
+        )
+      : [];
+    const existingByKind = new Map<'fact_added' | 'you_wrote', FactLearningCandidate[]>([
+      ['fact_added', []],
+      ['you_wrote', []],
+    ]);
+    const existingIds = new Set<number>();
+    for (const item of activeExisting) {
+      existingIds.add(item.id);
+      existingByKind.get(item.learning_kind)?.push(item);
     }
+
+    for (const learningKind of ['fact_added', 'you_wrote'] as const) {
+      const group = candidates.filter(c => c.learning_kind === learningKind);
+      if (!group.length) continue;
+      const afterSlots = await applySlotEnds(
+        engine,
+        { sourceIds: [...new Set(group.map(r => r.source_id))], worldOnly: false, excludePrivate: false },
+        group,
+        { activeOnly: true },
+      );
+      if (!afterSlots.length) continue;
+      const priorAccepted = acceptedByKind.get(learningKind) ?? [];
+      const priorIds = new Set<number>([...existingIds, ...priorAccepted.map(r => r.id)]);
+      const combined = [...(existingByKind.get(learningKind) ?? []), ...priorAccepted, ...afterSlots];
+      const collapsed = await collapseFactReads(engine, combined);
+      for (const rep of collapsed) {
+        const groupIds = rep.collapsed_ids ?? [rep.id];
+        if (groupIds.some(id => priorIds.has(id))) continue;
+        if (priorAccepted.length >= cap) {
+          truncated = true;
+          break;
+        }
+        surviving.push(rep);
+        priorAccepted.push(rep);
+      }
+      if (truncated) break;
+    }
+    if (truncated || raw.length < batchLimit) break;
   }
   if (!surviving.length) return { rows: [], truncated };
   if (opts.dryRun) {
