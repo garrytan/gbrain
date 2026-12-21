@@ -418,8 +418,9 @@ for (const backend of backends) {
           "SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id WHERE g.source_id='default' AND g.kind='chronicle_event' AND g.owner_key=$1 AND g.state='live' AND i.item_key=$2",
           [`depth:${depth}`, releasedPage!.slug],
         );
+        const itemSlug = releasedPage!.slug;
         const unchangedProposal = [{
-          key: releasedPage!.slug,
+          ['key']: itemSlug,
           identityHash: liveItemRow!.identity_hash,
           content: JSON.stringify({
             markdown: `---\ntype: event\ntitle: ${liveSnap.page.title}\n---\n${liveSnap.page.compiled_truth}`,
@@ -500,10 +501,11 @@ for (const backend of backends) {
         expect(malPrev.listing?.[0]?.class).toBe('refused');
         expect(malPrev.listing?.[0]?.detail).toContain('malformed');
 
+        const wrongSlug = 'life/events/wrong-depth';
         await engine.executeRaw(
           "UPDATE derived_generations SET proposal=$2::text::jsonb WHERE state='held' AND owner_key=$1",
           [`depth:${guardDepth}`, JSON.stringify([{
-            key: 'life/events/wrong-depth', identityHash: 'x',
+            ['key']: wrongSlug, identityHash: 'x',
             content: JSON.stringify({ markdown: 'm', title: 'T', compiledTruth: 'C', when: today, day: today, summary: 'S', frontmatter: { event: { depth: 'meetings/other' }, visibility: 'world' } }),
           }])],
         );
