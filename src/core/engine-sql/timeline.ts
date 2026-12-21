@@ -90,6 +90,8 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
   }
 
 
+const TIMELINE_DIARY_FILTER_SQL = `AND p.slug NOT ILIKE 'life/diary/%' AND (te.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND dep.slug NOT ILIKE 'life/diary/%')) AND COALESCE(te.source, '') NOT ILIKE '%life/diary/%'`;
+
 export async function getTimeline(exec: ScopedRead, slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
     const limit = opts?.limit || 100;
     // #2200 (D5A): collapse the former 8-branch (sourceId × after × before)
@@ -138,8 +140,6 @@ export async function getTimeline(exec: ScopedRead, slug: string, opts?: Timelin
   // doctor); order by COALESCE(event effective_date, date) for intra-day
   // sequence. Source scope: federated sourceIds[] > scalar sourceId > unscoped.
   // ep=true: the ep LEFT JOIN carries the same scope so out-of-scope event fields null out (#2200 origin-join shape).
-const TIMELINE_DIARY_FILTER_SQL = `AND p.slug NOT ILIKE 'life/diary/%' AND (te.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages dep WHERE dep.id = te.event_page_id AND dep.slug NOT ILIKE 'life/diary/%')) AND COALESCE(te.source, '') NOT ILIKE '%life/diary/%'`;
-
 function chronicleSourceCond(opts?: PageReadScope, ep = false) {
     const privacy = opts?.excludePrivate && !ep
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${privateTimelineEventFilterForCaller('te')}`)
