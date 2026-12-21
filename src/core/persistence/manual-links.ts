@@ -70,9 +70,10 @@ function reconstructAttributedRows(edge: FencedEdge, own: Statement[]): LinksFen
   const base = { to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' };
   const starts = [...new Set(own.filter(s => s.kind === 'start').map(s => s.on))].sort();
   const ends = [...new Set(own.filter(s => s.kind === 'end').map(s => s.on))].sort();
-  // { start: D, end: D } is indistinguishable in link_transitions between a single same-day row [D, D]
-  // and a two-row same-day rejoin [, D) + [D, ); refuse instead of guessing and corrupting either shape.
-  if (starts.length === 1 && ends.length === 1 && starts[0] === ends[0]) {
+  // Any identical start/end set { start: D_i, end: D_i } (k >= 1) is indistinguishable in link_transitions
+  // between k closed same-day rows [D_1, D_1]...[D_k, D_k] and k+1 contiguous open-bounded rows [, D_1)...[D_k, );
+  // refuse instead of guessing and corrupting either shape.
+  if (starts.length > 0 && starts.length === ends.length && starts.every((d, i) => d === ends[i])) {
     throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', true);
   }
   const semantics = relationSemantics(edge.type);

@@ -504,13 +504,23 @@ for (const backend of testBackends()) {
       // Dropped-fence round-trip guard: ambiguous { start: D, end: D } (lone [D, D] vs [, D)+[D, )),
       // mixed event start + dated range, and hand-edited overlapping rows ALL refuse link_dates_unattributed
       // instead of inventing ranges or deleting stored transitions.
-      // (a) Lone same-day [D, D] refuses rather than mutating into [, D) + [D, ).
+      // (a) Lone same-day [D, D] and multiple disjoint same-day [D1, D1] + [D2, D2] both refuse rather than
+      // mutating into contiguous open-bounded rows [, D1) + [D1, D2) + [D2, ).
       await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
-      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2020-01-01', context: 'same day' });
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2020-01-01', context: 'same day 1' });
       await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence with lone same-day row.'));
       await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises' }))
         .rejects.toMatchObject({ code: 'link_dates_unattributed' });
       expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['end 2020-01-01', 'start 2020-01-01']);
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2020-01-01', valid_until: '2020-01-01', context: 'same day 1' });
+      await op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_from: '2024-01-01', valid_until: '2024-01-01', context: 'same day 2' });
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence with two disjoint same-day rows.'));
+      await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual([
+        'end 2020-01-01', 'start 2020-01-01', 'end 2024-01-01', 'start 2024-01-01',
+      ]);
 
       // (b) Event with mixed open start + dated range (via page body) refuses rather than inventing a span and dropping start 2024-05-01.
       await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
