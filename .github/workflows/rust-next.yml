@@ -1,0 +1,189 @@
+name: Rust Next Engine
+
+# Validates the opt-in pure-safe `rust-next/stage1-integrated/` storage workspace on both
+# Linux (x86_64) and Apple Silicon macOS (`macos-26`, proving native `aarch64-apple-darwin`
+# builds and live APFS `F_FULLFSYNC` file+dir durability). Does not affect PGLite/Postgres.
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'rust-next/stage1-integrated/**'
+      - '.github/workflows/rust-next.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'rust-next/stage1-integrated/**'
+      - '.github/workflows/rust-next.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-next-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 pure-safe build, clippy, tests & strace durability
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - name: Install strace for fsync syscall durability verification
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+          strace --version | head -n 1
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      - name: Name cargo cache
+        id: cachename
+        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-next/stage1-integrated/target
+          key: ${{ steps.cachename.outputs.value }}
+          restore-keys: |
+            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Verify pure-safe workspace invariants
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          grep -q 'unsafe_code = "forbid"' Cargo.toml
+          if grep -rn 'unsafe {' crates/ >/dev/null 2>&1; then
+            echo "::error::Found unsafe block inside rust-next/stage1-integrated/crates/"
+            exit 1
+          fi
+          echo "Pure-safe workspace check PASS"
+      - name: Clippy (-D warnings)
+        working-directory: rust-next/stage1-integrated
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Build release binary
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin gbrain-stage1
+          sha256sum target/release/gbrain-stage1
+      - name: Run full release test suite (including strace fsync proofs)
+        working-directory: rust-next/stage1-integrated
+        run: cargo test --release --locked
+      - name: Verify downgrade --to-v1 and bidirectional format fence
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          ./target/release/gbrain-stage1 put --db "$tmp/v2" --slug "notes/ci-check" --title "CI Check" --type "note" --body "Linux durability and format fence proof."
+          ./target/release/gbrain-stage1 verify --db "$tmp/v2"
+          ./target/release/gbrain-stage1 downgrade --to-v1 --db "$tmp/v2" --out "$tmp/v1"
+          ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v1"
+          if ./target/release/gbrain-stage1 verify --db "$tmp/v1" 2>/dev/null; then
+            echo "::error::v2 engine accepted downgraded v1 store"
+            exit 1
+          fi
+          if ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v2" 2>/dev/null; then
+            echo "::error::verify-v1 accepted v2 store"
+            exit 1
+          fi
+          echo "Linux format-fence check PASS"
+
+  macos-26-arm64-fullfsync:
+    name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - name: Confirm Apple Silicon macOS runner
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          test "$(uname -m)" = "arm64"
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component clippy
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      - name: Name cargo cache
+        id: cachename
+        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-next/stage1-integrated/target
+          key: ${{ steps.cachename.outputs.value }}
+          restore-keys: |
+            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Clippy (-D warnings) on aarch64-apple-darwin
+        working-directory: rust-next/stage1-integrated
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Build aarch64-apple-darwin release binary
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin gbrain-stage1
+          file target/release/gbrain-stage1
+          shasum -a 256 target/release/gbrain-stage1
+      - name: Prove APFS F_FULLFSYNC file and directory durability at runtime
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p gbrain-wal macos_fullfsync_file_and_dir_durability -- --nocapture
+          cargo test --release --locked -p gbrain-stage1 --test gate3_cond_closure macos_fullfsync_file_and_dir_durability_backup_alignment -- --nocapture
+      - name: Run full release test suite on macos-26
+        working-directory: rust-next/stage1-integrated
+        run: cargo test --release --locked
+      - name: Verify APFS downgrade --to-v1 and bidirectional format fence
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          ./target/release/gbrain-stage1 put --db "$tmp/v2" --slug "notes/macos-check" --title "macOS Check" --type "note" --body "APFS F_FULLFSYNC durability and format fence proof."
+          ./target/release/gbrain-stage1 verify --db "$tmp/v2"
+          ./target/release/gbrain-stage1 downgrade --to-v1 --db "$tmp/v2" --out "$tmp/v1"
+          ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v1"
+          if ./target/release/gbrain-stage1 verify --db "$tmp/v1" 2>/dev/null; then
+            echo "::error::v2 engine accepted downgraded v1 store on macOS"
+            exit 1
+          fi
+          if ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v2" 2>/dev/null; then
+            echo "::error::verify-v1 accepted v2 store on macOS"
+            exit 1
+          fi
+          echo "macOS 26 APFS format-fence check PASS"

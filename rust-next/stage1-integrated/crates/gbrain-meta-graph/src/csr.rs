@@ -1,0 +1,723 @@
+#![forbid(unsafe_code)]
+
+use crate::meta::{sync_dir_path, write_atomic_file, write_atomic_file_synced};
+use gbrain_contract::{ConsistentSnapshot, EdgeDeltaOp, LinkKind, PackedEdgeDelta};
+use gbrain_wal::codec::decode_link_kind;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+const CSR_MAGIC: &[u8; 8] = b"GBCSR001";
+pub const MAX_SUPERSESSION_HOPS: usize = 8;
+pub const MAX_VISITED_NODES: usize = 64;
+
+/// 5-byte packed CSR edge (`neighbor: u32` LE + `kind: u8` where `LinkKind::Supersedes = 4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CsrEdge {
+    pub neighbor: u32,
+    pub kind: LinkKind,
+}
+
+impl CsrEdge {
+    pub const ENCODED_BYTES: usize = 5;
+
+    #[inline]
+    pub fn encode(self) -> [u8; 5] {
+        let n = self.neighbor.to_le_bytes();
+        [n[0], n[1], n[2], n[3], self.kind as u8]
+    }
+
+    #[inline]
+    pub fn decode(b: &[u8; 5]) -> Self {
+        let neighbor = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let kind = decode_link_kind(b[4]).unwrap_or(LinkKind::Other);
+        Self { neighbor, kind }
+    }
+}
+
+struct CsrDisk {
+    num_nodes: u32,
+    num_fwd_edges: u64,
+    _num_rev_edges: u64,
+    fwd_off: Arc<File>,
+    fwd_edges: Arc<File>,
+    rev_off: Arc<File>,
+    rev_edges: Arc<File>,
+}
+
+#[derive(Default)]
+struct CsrDeltaState {
+    added_fwd: HashMap<u32, Vec<CsrEdge>>,
+    added_rev: HashMap<u32, Vec<CsrEdge>>,
+    removed: HashSet<(u32, u32, u8)>,
+    purged_slots: HashSet<u32>,
+}
+
+/// Pure-safe `FileExt::read_at` Packed Binary CSR Graph (`5 B/edge`, fwd+rev)
+/// supporting `LinkKind::Supersedes = 4`, live `wal_tail` fusion, deletion set,
+/// write-time `supersedes` DAG acyclicity, and O(N) contraction compaction.
+pub struct PackedCsrGraph {
+    root: PathBuf,
+    disk: RwLock<Option<CsrDisk>>,
+    deltas: RwLock<CsrDeltaState>,
+    deltas_dirty: AtomicBool,
+    dirty_gen: AtomicU64,
+    persisted_gen: AtomicU64,
+    persist_lock: Mutex<()>,
+}
+
+impl PackedCsrGraph {
+    pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let meta_path = root.join("csr_meta.bin");
+        let disk = if meta_path.exists() {
+            let hdr = std::fs::read(&meta_path)?;
+            if hdr.len() >= 28 && &hdr[0..8] == CSR_MAGIC {
+                let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+                let num_fwd_edges = u64::from_le_bytes(hdr[12..20].try_into().unwrap());
+                let num_rev_edges = u64::from_le_bytes(hdr[20..28].try_into().unwrap());
+                Some(CsrDisk {
+                    num_nodes,
+                    num_fwd_edges,
+                    _num_rev_edges: num_rev_edges,
+                    fwd_off: Arc::new(File::open(root.join("csr_fwd_off.bin"))?),
+                    fwd_edges: Arc::new(File::open(root.join("csr_fwd_edges.bin"))?),
+                    rev_off: Arc::new(File::open(root.join("csr_rev_off.bin"))?),
+                    rev_edges: Arc::new(File::open(root.join("csr_rev_edges.bin"))?),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let deltas = Self::load_deltas_file(&root.join("csr_deltas.bin"))?;
+        Ok(Self {
+            root,
+            disk: RwLock::new(disk),
+            deltas: RwLock::new(deltas),
+            deltas_dirty: AtomicBool::new(false),
+            dirty_gen: AtomicU64::new(0),
+            persisted_gen: AtomicU64::new(0),
+            persist_lock: Mutex::new(()),
+        })
+    }
+
+    pub fn build(
+        root: impl AsRef<Path>,
+        num_nodes: u32,
+        edges: &[(u32, u32, LinkKind)],
+    ) -> io::Result<Self> {
+        let root = root.as_ref();
+        std::fs::create_dir_all(root)?;
+        let n = num_nodes as usize;
+
+        let mut fwd_deg = vec![0_u32; n];
+        let mut rev_deg = vec![0_u32; n];
+        for &(s, d, _) in edges {
+            if (s as usize) < n && (d as usize) < n {
+                fwd_deg[s as usize] += 1;
+                rev_deg[d as usize] += 1;
+            }
+        }
+
+        let mut fwd_off = vec![0_u32; n + 1];
+        let mut rev_off = vec![0_u32; n + 1];
+        for i in 0..n {
+            fwd_off[i + 1] = fwd_off[i] + fwd_deg[i];
+            rev_off[i + 1] = rev_off[i] + rev_deg[i];
+        }
+
+        let total_fwd = fwd_off[n] as usize;
+        let total_rev = rev_off[n] as usize;
+        let mut fwd_edges = vec![0_u8; total_fwd * CsrEdge::ENCODED_BYTES];
+        let mut rev_edges = vec![0_u8; total_rev * CsrEdge::ENCODED_BYTES];
+        let mut fwd_cur = fwd_off[..n].to_vec();
+        let mut rev_cur = rev_off[..n].to_vec();
+
+        for &(s, d, kind) in edges {
+            if (s as usize) < n && (d as usize) < n {
+                let fp = (fwd_cur[s as usize] as usize) * CsrEdge::ENCODED_BYTES;
+                fwd_edges[fp..fp + 5].copy_from_slice(&CsrEdge { neighbor: d, kind }.encode());
+                fwd_cur[s as usize] += 1;
+
+                let rp = (rev_cur[d as usize] as usize) * CsrEdge::ENCODED_BYTES;
+                rev_edges[rp..rp + 5].copy_from_slice(&CsrEdge { neighbor: s, kind }.encode());
+                rev_cur[d as usize] += 1;
+            }
+        }
+
+        let mut fwd_off_bytes = Vec::with_capacity((n + 1) * 4);
+        for &o in &fwd_off {
+            fwd_off_bytes.extend_from_slice(&o.to_le_bytes());
+        }
+        let mut rev_off_bytes = Vec::with_capacity((n + 1) * 4);
+        for &o in &rev_off {
+            rev_off_bytes.extend_from_slice(&o.to_le_bytes());
+        }
+
+        let mut meta = Vec::with_capacity(28);
+        meta.extend_from_slice(CSR_MAGIC);
+        meta.extend_from_slice(&num_nodes.to_le_bytes());
+        meta.extend_from_slice(&(total_fwd as u64).to_le_bytes());
+        meta.extend_from_slice(&(total_rev as u64).to_le_bytes());
+
+        write_atomic_file(root, "csr_fwd_off.bin", &fwd_off_bytes)?;
+        write_atomic_file(root, "csr_fwd_edges.bin", &fwd_edges)?;
+        write_atomic_file(root, "csr_rev_off.bin", &rev_off_bytes)?;
+        write_atomic_file(root, "csr_rev_edges.bin", &rev_edges)?;
+        write_atomic_file(root, "csr_meta.bin", &meta)?;
+        sync_dir_path(root)?;
+
+        Self::open_or_empty(root)
+    }
+
+    pub fn disk_bytes(&self) -> u64 {
+        let files = [
+            "csr_meta.bin",
+            "csr_fwd_off.bin",
+            "csr_fwd_edges.bin",
+            "csr_rev_off.bin",
+            "csr_rev_edges.bin",
+        ];
+        files
+            .iter()
+            .map(|f| std::fs::metadata(self.root.join(f)).map(|m| m.len()).unwrap_or(0))
+            .sum()
+    }
+
+    pub fn is_deltas_dirty(&self) -> bool {
+        self.deltas_dirty.load(Ordering::Acquire)
+            || self.dirty_gen.load(Ordering::Acquire) != self.persisted_gen.load(Ordering::Acquire)
+    }
+
+    /// Atomically persists uncompacted CSR overlay edges to `csr_deltas.bin` before WAL checkpoint.
+    /// Releases `self.deltas` read lock BEFORE filesystem I/O & `fsync` so writers/readers never stall,
+    /// and clears `deltas_dirty` ONLY AFTER write + fsync + atomic rename + parent dir fsync succeed!
+    pub fn persist_deltas(&self) -> io::Result<()> {
+        let _pl = self.persist_lock.lock().unwrap();
+        if !self.is_deltas_dirty() {
+            return Ok(());
+        }
+        let (snap_gen, buf_opt): (u64, Option<Vec<u8>>) = {
+            let st = self.deltas.read().unwrap();
+            let cur_gen = self.dirty_gen.load(Ordering::Acquire);
+            let mut adds: Vec<(u32, u32, u8)> = Vec::new();
+            for (&src, list) in &st.added_fwd {
+                for e in list {
+                    adds.push((src, e.neighbor, e.kind as u8));
+                }
+            }
+            let buf = if adds.is_empty() && st.removed.is_empty() && st.purged_slots.is_empty() {
+                None
+            } else {
+                let mut buf = Vec::with_capacity(
+                    12 + adds.len() * 9 + st.removed.len() * 9 + st.purged_slots.len() * 4,
+                );
+                buf.extend_from_slice(&(adds.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&(st.removed.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&(st.purged_slots.len() as u32).to_le_bytes());
+                for (s, d, k) in adds {
+                    buf.extend_from_slice(&s.to_le_bytes());
+                    buf.extend_from_slice(&d.to_le_bytes());
+                    buf.push(k);
+                }
+                for &(s, d, k) in &st.removed {
+                    buf.extend_from_slice(&s.to_le_bytes());
+                    buf.extend_from_slice(&d.to_le_bytes());
+                    buf.push(k);
+                }
+                for &p in &st.purged_slots {
+                    buf.extend_from_slice(&p.to_le_bytes());
+                }
+                Some(buf)
+            };
+            (cur_gen, buf)
+        };
+        let dst = self.root.join("csr_deltas.bin");
+        match buf_opt {
+            None => {
+                if dst.exists() {
+                    std::fs::remove_file(&dst)?;
+                    sync_dir_path(&self.root)?;
+                }
+            }
+            Some(buf) => {
+                write_atomic_file_synced(&self.root, "csr_deltas.bin", &buf)?;
+            }
+        }
+        self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
+        {
+            let _st = self.deltas.read().unwrap();
+            if self.dirty_gen.load(Ordering::Acquire) == snap_gen {
+                self.deltas_dirty.store(false, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+
+    fn load_deltas_file(path: &Path) -> io::Result<CsrDeltaState> {
+        let mut st = CsrDeltaState::default();
+        if !path.exists() {
+            return Ok(st);
+        }
+        let raw = std::fs::read(path)?;
+        if raw.len() < 12 {
+            return Ok(st);
+        }
+        let n_add = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
+        let n_rem = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
+        let n_prg = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
+        let mut pos = 12_usize;
+        for _ in 0..n_add {
+            if pos + 9 > raw.len() { break; }
+            let s = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
+            let d = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
+            let k = match raw[pos + 8] {
+                1 => LinkKind::WikiLink,
+                2 => LinkKind::Mention,
+                3 => LinkKind::RelatesTo,
+                4 => LinkKind::Supersedes,
+                _ => LinkKind::Other,
+            };
+            pos += 9;
+            st.added_fwd.entry(s).or_default().push(CsrEdge { neighbor: d, kind: k });
+            st.added_rev.entry(d).or_default().push(CsrEdge { neighbor: s, kind: k });
+        }
+        for _ in 0..n_rem {
+            if pos + 9 > raw.len() { break; }
+            let s = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
+            let d = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
+            let k = raw[pos + 8];
+            pos += 9;
+            st.removed.insert((s, d, k));
+        }
+        for _ in 0..n_prg {
+            if pos + 4 > raw.len() { break; }
+            let p = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
+            pos += 4;
+            st.purged_slots.insert(p);
+        }
+        Ok(st)
+    }
+
+    pub fn apply_deltas(&self, deltas: &[PackedEdgeDelta]) {
+        if deltas.is_empty() {
+            return;
+        }
+        let mut st = self.deltas.write().unwrap();
+        for d in deltas {
+            match d.op {
+                EdgeDeltaOp::Add => {
+                    st.removed.remove(&(d.src_slot, d.dst_slot, d.kind as u8));
+                    let fwd_e = CsrEdge {
+                        neighbor: d.dst_slot,
+                        kind: d.kind,
+                    };
+                    let fwd_list = st.added_fwd.entry(d.src_slot).or_default();
+                    if !fwd_list.contains(&fwd_e) {
+                        fwd_list.push(fwd_e);
+                    }
+                    let rev_e = CsrEdge {
+                        neighbor: d.src_slot,
+                        kind: d.kind,
+                    };
+                    let rev_list = st.added_rev.entry(d.dst_slot).or_default();
+                    if !rev_list.contains(&rev_e) {
+                        rev_list.push(rev_e);
+                    }
+                }
+                EdgeDeltaOp::Remove => {
+                    st.removed.insert((d.src_slot, d.dst_slot, d.kind as u8));
+                    if let Some(v) = st.added_fwd.get_mut(&d.src_slot) {
+                        v.retain(|e| !(e.neighbor == d.dst_slot && e.kind == d.kind));
+                    }
+                    if let Some(v) = st.added_rev.get_mut(&d.dst_slot) {
+                        v.retain(|e| !(e.neighbor == d.src_slot && e.kind == d.kind));
+                    }
+                }
+            }
+        }
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.deltas_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn mark_slot_purged(&self, slot: u32) {
+        let mut st = self.deltas.write().unwrap();
+        st.purged_slots.insert(slot);
+        st.added_fwd.remove(&slot);
+        st.added_rev.remove(&slot);
+        for v in st.added_fwd.values_mut() {
+            v.retain(|e| e.neighbor != slot);
+        }
+        for v in st.added_rev.values_mut() {
+            v.retain(|e| e.neighbor != slot);
+        }
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.deltas_dirty.store(true, Ordering::Release);
+    }
+
+    fn read_disk_range(off_file: &File, edge_file: &File, node: u32, num_nodes: u32) -> io::Result<Vec<CsrEdge>> {
+        if node >= num_nodes {
+            return Ok(Vec::new());
+        }
+        let mut off_buf = [0_u8; 8];
+        off_file.read_exact_at(&mut off_buf, u64::from(node) * 4)?;
+        let start = u32::from_le_bytes([off_buf[0], off_buf[1], off_buf[2], off_buf[3]]) as usize;
+        let end = u32::from_le_bytes([off_buf[4], off_buf[5], off_buf[6], off_buf[7]]) as usize;
+        if end <= start {
+            return Ok(Vec::new());
+        }
+        let count = end - start;
+        let mut raw = vec![0_u8; count * CsrEdge::ENCODED_BYTES];
+        edge_file.read_exact_at(&mut raw, (start * CsrEdge::ENCODED_BYTES) as u64)?;
+        let mut out = Vec::with_capacity(count);
+        for chunk in raw.as_chunks::<{ CsrEdge::ENCODED_BYTES }>().0 {
+            out.push(CsrEdge::decode(chunk));
+        }
+        Ok(out)
+    }
+
+    pub fn backlinks(
+        &self,
+        dst_slot: u32,
+        kind_filter: Option<LinkKind>,
+        snap: &ConsistentSnapshot,
+    ) -> io::Result<Vec<CsrEdge>> {
+        if snap.wal_tail_mask.is_deleted_or_purged(dst_slot) {
+            return Ok(Vec::new());
+        }
+        let mut out = {
+            let dguard = self.disk.read().unwrap();
+            if let Some(d) = dguard.as_ref() {
+                Self::read_disk_range(&d.rev_off, &d.rev_edges, dst_slot, d.num_nodes)?
+            } else {
+                Vec::new()
+            }
+        };
+
+        let delta = self.deltas.read().unwrap();
+        if delta.purged_slots.contains(&dst_slot) {
+            return Ok(Vec::new());
+        }
+        if let Some(adds) = delta.added_rev.get(&dst_slot) {
+            out.extend_from_slice(adds);
+        }
+
+        let mut tail_removed: HashSet<(u32, u8)> = HashSet::new();
+        for ed in &snap.wal_tail_mask.edge_deltas {
+            if ed.dst_slot == dst_slot {
+                match ed.op {
+                    EdgeDeltaOp::Add => {
+                        tail_removed.remove(&(ed.src_slot, ed.kind as u8));
+                        out.push(CsrEdge {
+                            neighbor: ed.src_slot,
+                            kind: ed.kind,
+                        });
+                    }
+                    EdgeDeltaOp::Remove => {
+                        tail_removed.insert((ed.src_slot, ed.kind as u8));
+                    }
+                }
+            }
+        }
+
+        let has_removed = !delta.removed.is_empty()
+            || !delta.purged_slots.is_empty()
+            || !tail_removed.is_empty()
+            || !snap.wal_tail_mask.deleted_or_purged_slots.is_empty();
+
+        if has_removed || kind_filter.is_some() {
+            out.retain(|e| {
+                if let Some(kf) = kind_filter
+                    && e.kind != kf {
+                        return false;
+                    }
+                if delta.removed.contains(&(e.neighbor, dst_slot, e.kind as u8)) {
+                    return false;
+                }
+                if delta.purged_slots.contains(&e.neighbor) {
+                    return false;
+                }
+                if tail_removed.contains(&(e.neighbor, e.kind as u8)) {
+                    return false;
+                }
+                if snap.wal_tail_mask.is_deleted_or_purged(e.neighbor) {
+                    return false;
+                }
+                true
+            });
+        }
+        if !snap.wal_tail_mask.edge_deltas.is_empty() && !out.is_empty() {
+            let mut seen: HashSet<(u32, u8)> = HashSet::with_capacity(out.len());
+            out.retain(|e| seen.insert((e.neighbor, e.kind as u8)));
+        }
+        Ok(out)
+    }
+
+    pub fn outlinks(
+        &self,
+        src_slot: u32,
+        kind_filter: Option<LinkKind>,
+        snap: &ConsistentSnapshot,
+    ) -> io::Result<Vec<CsrEdge>> {
+        if snap.wal_tail_mask.is_deleted_or_purged(src_slot) {
+            return Ok(Vec::new());
+        }
+        let mut out = {
+            let dguard = self.disk.read().unwrap();
+            if let Some(d) = dguard.as_ref() {
+                Self::read_disk_range(&d.fwd_off, &d.fwd_edges, src_slot, d.num_nodes)?
+            } else {
+                Vec::new()
+            }
+        };
+
+        let delta = self.deltas.read().unwrap();
+        if delta.purged_slots.contains(&src_slot) {
+            return Ok(Vec::new());
+        }
+        if let Some(adds) = delta.added_fwd.get(&src_slot) {
+            out.extend_from_slice(adds);
+        }
+
+        let mut tail_removed: HashSet<(u32, u8)> = HashSet::new();
+        for ed in &snap.wal_tail_mask.edge_deltas {
+            if ed.src_slot == src_slot {
+                match ed.op {
+                    EdgeDeltaOp::Add => {
+                        tail_removed.remove(&(ed.dst_slot, ed.kind as u8));
+                        out.push(CsrEdge {
+                            neighbor: ed.dst_slot,
+                            kind: ed.kind,
+                        });
+                    }
+                    EdgeDeltaOp::Remove => {
+                        tail_removed.insert((ed.dst_slot, ed.kind as u8));
+                    }
+                }
+            }
+        }
+
+        out.retain(|e| {
+            if let Some(kf) = kind_filter
+                && e.kind != kf {
+                    return false;
+                }
+            if delta.removed.contains(&(src_slot, e.neighbor, e.kind as u8)) {
+                return false;
+            }
+            if delta.purged_slots.contains(&e.neighbor) {
+                return false;
+            }
+            if tail_removed.contains(&(e.neighbor, e.kind as u8)) {
+                return false;
+            }
+            if snap.wal_tail_mask.is_deleted_or_purged(e.neighbor) {
+                return false;
+            }
+            true
+        });
+        if !snap.wal_tail_mask.edge_deltas.is_empty() && !out.is_empty() {
+            let mut seen: HashSet<(u32, u8)> = HashSet::with_capacity(out.len());
+            out.retain(|e| seen.insert((e.neighbor, e.kind as u8)));
+        }
+        Ok(out)
+    }
+
+    pub fn check_supersedes_acyclic(
+        &self,
+        src_slot: u32,
+        dst_slot: u32,
+        snap: &ConsistentSnapshot,
+    ) -> io::Result<bool> {
+        if src_slot == dst_slot {
+            return Ok(false);
+        }
+        let mut q = VecDeque::new();
+        let mut visited = HashSet::new();
+        q.push_back((dst_slot, 0_usize));
+        visited.insert(dst_slot);
+        while let Some((cur, depth)) = q.pop_front() {
+            if depth >= MAX_SUPERSESSION_HOPS || visited.len() >= MAX_VISITED_NODES {
+                break;
+            }
+            for e in self.outlinks(cur, Some(LinkKind::Supersedes), snap)? {
+                if e.neighbor == src_slot {
+                    return Ok(false);
+                }
+                if visited.insert(e.neighbor) {
+                    q.push_back((e.neighbor, depth + 1));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn compact_contraction(&self, min_nodes: u32) -> io::Result<u64> {
+        let mut all_edges: Vec<(u32, u32, LinkKind)> = Vec::new();
+        let mut max_node = min_nodes;
+        let (added_fwd, removed, purged) = {
+            let d = self.deltas.read().unwrap();
+            (
+                d.added_fwd.clone(),
+                d.removed.clone(),
+                d.purged_slots.clone(),
+            )
+        };
+
+        {
+            let dguard = self.disk.read().unwrap();
+            if let Some(d) = dguard.as_ref() {
+                max_node = max_node.max(d.num_nodes);
+                let mut off_raw = vec![0_u8; ((d.num_nodes as usize) + 1) * 4];
+                d.fwd_off.read_exact_at(&mut off_raw, 0)?;
+                let mut edges_raw = vec![0_u8; (d.num_fwd_edges as usize) * CsrEdge::ENCODED_BYTES];
+                if !edges_raw.is_empty() {
+                    d.fwd_edges.read_exact_at(&mut edges_raw, 0)?;
+                }
+                all_edges.reserve(d.num_fwd_edges as usize);
+                for src in 0..d.num_nodes {
+                    if purged.contains(&src) {
+                        continue;
+                    }
+                    let o0 = (src as usize) * 4;
+                    let start = u32::from_le_bytes(off_raw[o0..o0 + 4].try_into().unwrap()) as usize;
+                    let end = u32::from_le_bytes(off_raw[o0 + 4..o0 + 8].try_into().unwrap()) as usize;
+                    for idx in start..end {
+                        let eo = idx * 5;
+                        let e = CsrEdge::decode(edges_raw[eo..eo + 5].try_into().unwrap());
+                        if !purged.contains(&e.neighbor)
+                            && !removed.contains(&(src, e.neighbor, e.kind as u8))
+                        {
+                            all_edges.push((src, e.neighbor, e.kind));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (src, vec) in added_fwd {
+            if purged.contains(&src) {
+                continue;
+            }
+            max_node = max_node.max(src + 1);
+            for e in vec {
+                if !purged.contains(&e.neighbor) && !removed.contains(&(src, e.neighbor, e.kind as u8)) {
+                    max_node = max_node.max(e.neighbor + 1);
+                    all_edges.push((src, e.neighbor, e.kind));
+                }
+            }
+        }
+
+        let live_count = all_edges.len() as u64;
+        let rebuilt = Self::build(&self.root, max_node, &all_edges)?;
+        *self.disk.write().unwrap() = rebuilt.disk.into_inner().unwrap();
+        {
+            let mut d = self.deltas.write().unwrap();
+            d.added_fwd.clear();
+            d.added_rev.clear();
+            d.removed.clear();
+            d.purged_slots.clear();
+            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+            self.deltas_dirty.store(true, Ordering::Release);
+        }
+        self.persist_deltas()?;
+        Ok(live_count)
+    }
+
+    /// Rebuilds the disposable reverse CSR index (`csr_rev_off.bin`, `csr_rev_edges.bin`)
+    /// and compacted forward CSR directly from authoritative `csr_fwd_*` + `csr_deltas.bin`,
+    /// excluding all removed edges and purged slots.
+    pub fn rebuild_from_authoritative(
+        root: &Path,
+        min_nodes: u32,
+        extra_purged: &HashSet<u32>,
+    ) -> io::Result<u64> {
+        let mut all_edges: Vec<(u32, u32, LinkKind)> = Vec::new();
+        let deltas = Self::load_deltas_file(&root.join("csr_deltas.bin"))?;
+        let mut purged: HashSet<u32> = deltas.purged_slots.clone();
+        purged.extend(extra_purged.iter().copied());
+        let mut max_node = min_nodes;
+
+        let meta_path = root.join("csr_meta.bin");
+        let fwd_off_path = root.join("csr_fwd_off.bin");
+        let fwd_edges_path = root.join("csr_fwd_edges.bin");
+        if meta_path.exists() && fwd_off_path.exists() && fwd_edges_path.exists() {
+            let hdr = std::fs::read(&meta_path)?;
+            if hdr.len() >= 28 && &hdr[0..8] == CSR_MAGIC {
+                let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+                max_node = max_node.max(num_nodes);
+                let off_raw = std::fs::read(&fwd_off_path)?;
+                let edge_raw = std::fs::read(&fwd_edges_path)?;
+                for u in 0..num_nodes {
+                    if purged.contains(&u) {
+                        continue;
+                    }
+                    let o0 = (u as usize) * 4;
+                    if o0 + 8 > off_raw.len() {
+                        break;
+                    }
+                    let start = u32::from_le_bytes(off_raw[o0..o0 + 4].try_into().unwrap()) as usize;
+                    let end = u32::from_le_bytes(off_raw[o0 + 4..o0 + 8].try_into().unwrap()) as usize;
+                    for ei in start..end {
+                        let ep = ei * CsrEdge::ENCODED_BYTES;
+                        if ep + CsrEdge::ENCODED_BYTES > edge_raw.len() {
+                            break;
+                        }
+                        let e = CsrEdge::decode(
+                            edge_raw[ep..ep + CsrEdge::ENCODED_BYTES].try_into().unwrap(),
+                        );
+                        if !purged.contains(&e.neighbor)
+                            && !deltas.removed.contains(&(u, e.neighbor, e.kind as u8))
+                        {
+                            max_node = max_node.max(e.neighbor + 1);
+                            all_edges.push((u, e.neighbor, e.kind));
+                        }
+                    }
+                }
+            }
+        }
+        for (&src, vec) in &deltas.added_fwd {
+            if purged.contains(&src) {
+                continue;
+            }
+            max_node = max_node.max(src + 1);
+            for e in vec {
+                if !purged.contains(&e.neighbor)
+                    && !deltas.removed.contains(&(src, e.neighbor, e.kind as u8))
+                {
+                    max_node = max_node.max(e.neighbor + 1);
+                    all_edges.push((src, e.neighbor, e.kind));
+                }
+            }
+        }
+        let count = all_edges.len() as u64;
+        if count > 0 || meta_path.exists() {
+            let _rebuilt = Self::build(root, max_node, &all_edges)?;
+        }
+        let dp = root.join("csr_deltas.bin");
+        if dp.exists() {
+            let _ = std::fs::remove_file(&dp);
+        }
+        Ok(count)
+    }
+
+    pub fn live_edge_count_approx(&self) -> u64 {
+        let base = self
+            .disk
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|d| d.num_fwd_edges)
+            .unwrap_or(0);
+        let d = self.deltas.read().unwrap();
+        let added: u64 = d.added_fwd.values().map(|v| v.len() as u64).sum();
+        base.saturating_add(added).saturating_sub(d.removed.len() as u64)
+    }
+}

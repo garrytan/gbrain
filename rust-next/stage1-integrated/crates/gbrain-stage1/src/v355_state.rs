@@ -1,0 +1,1800 @@
+#![forbid(unsafe_code)]
+
+//! Authoritative pure-safe Rust v355 domain state store persisted durably alongside
+//! the single-LSN WAL (`v355_state.json`, atomic temp + strict sync + rename + dir sync).
+//!
+//! Ensures ALL post-switch v355 state accepted on `rust-next` is durably persisted on disk
+//! (surviving `SIGKILL` crashes, cold restarts, checkpoints, and purge WAL scrubs with 0
+//! surviving purged canary bytes) and extractable cold from disk via `gbrain-stage1 export-delta`
+//! without any running daemon or in-memory side accumulator.
+
+use gbrain_meta_graph::fact_fingerprint_v2;
+use gbrain_wal::fs::{sync_dir_strict, sync_file_strict};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+
+const V355_STATE_FILE: &str = "v355_state.json";
+const V355_CHECKPOINTED_SENTINEL: &str = "v355_checkpointed";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct V355CheckpointedSentinel {
+    schema: String,
+    checkpoint_lsn: u64,
+    wal_scrubbed: bool,
+}
+
+fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+pub fn sha256_hex_str(input: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    let out: [u8; 32] = h.finalize().into();
+    encode_hex_32(&out)
+}
+
+pub fn v355_fact_hash(claim: &str) -> String {
+    encode_hex_32(&fact_fingerprint_v2(claim))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355ChunkRecord {
+    pub chunk_index: i32,
+    pub chunk_text: String,
+    pub chunk_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355PageVersion {
+    pub knowledge_revision: String,
+    pub title: String,
+    pub page_type: String,
+    pub compiled_truth: String,
+    pub timeline: String,
+    pub frontmatter: serde_json::Value,
+    pub content_hash: String,
+    pub trust_tier: String,
+    pub write_origin: Option<serde_json::Value>,
+    pub snapshot_at: String,
+    pub change_reason: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355PageRecord {
+    pub source_id: String,
+    pub slug: String,
+    pub page_type: String,
+    pub title: String,
+    pub compiled_truth: String,
+    #[serde(default)]
+    pub timeline: String,
+    pub frontmatter: serde_json::Value,
+    pub content_hash: String,
+    pub knowledge_revision: String,
+    pub trust_tier: String,
+    #[serde(default)]
+    pub write_origin: Option<serde_json::Value>,
+    pub is_public_world: bool,
+    #[serde(default)]
+    pub readable_by: Vec<String>,
+    #[serde(default)]
+    pub acl_ref: u32,
+    #[serde(default)]
+    pub dense_slot: u32,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+    #[serde(default)]
+    pub chunks: Vec<V355ChunkRecord>,
+    #[serde(default)]
+    pub versions: Vec<V355PageVersion>,
+    #[serde(default)]
+    pub created_lsn: u64,
+    #[serde(default)]
+    pub updated_lsn: u64,
+    #[serde(default)]
+    pub deleted_lsn: Option<u64>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355EntityIdentity {
+    pub entity_id: String,
+    pub source_id: String,
+    pub slug: String,
+    #[serde(default = "default_confidence")]
+    pub confidence: f64,
+    #[serde(default = "default_established_by")]
+    pub established_by: String,
+    #[serde(default = "default_true")]
+    pub canonical: bool,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+fn default_confidence() -> f64 {
+    1.0
+}
+
+fn default_established_by() -> String {
+    "manual".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_origin() -> String {
+    "frontmatter".to_string()
+}
+
+fn default_member_kind() -> String {
+    "person".to_string()
+}
+
+fn default_notability() -> String {
+    "medium".to_string()
+}
+
+fn default_fact_source() -> String {
+    "rust-next".to_string()
+}
+
+fn default_fact_conf() -> f32 {
+    1.0
+}
+
+fn default_target_kind() -> String {
+    "page".to_string()
+}
+
+fn default_one_i32() -> i32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355SlugAlias {
+    pub source_id: String,
+    pub alias_slug: String,
+    pub canonical_slug: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355PageAlias {
+    pub source_id: String,
+    pub alias_norm: String,
+    #[serde(default)]
+    pub alias_text: Option<String>,
+    pub slug: String,
+    #[serde(default = "default_origin")]
+    pub origin: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355SlugRename {
+    pub source_id: String,
+    pub old_slug: String,
+    pub new_slug: String,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355LinkRecord {
+    pub source_id: String,
+    pub from_slug: String,
+    pub to_slug: String,
+    pub link_type: String,
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub link_source: Option<String>,
+    #[serde(default)]
+    pub link_kind: Option<String>,
+    #[serde(default)]
+    pub origin_slug: Option<String>,
+    #[serde(default)]
+    pub origin_field: Option<String>,
+    #[serde(default)]
+    pub resolution_type: Option<String>,
+    #[serde(default)]
+    pub assertion_tense: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355AccessMember {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default = "default_member_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub labelled_only: bool,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub disabled_at: Option<String>,
+    #[serde(default)]
+    pub tombstoned_at: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355AccessGroup {
+    pub id: String,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355AccessRule {
+    pub source_id: String,
+    pub rule_id: String,
+    pub prefix: String,
+    pub readable_by: Vec<String>,
+    pub revision: i64,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default = "default_true")]
+    pub covers_derived: bool,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355FactRecord {
+    pub source_id: String,
+    #[serde(default)]
+    pub entity_slug: Option<String>,
+    #[serde(default)]
+    pub source_markdown_slug: Option<String>,
+    pub fact: String,
+    pub kind: String,
+    pub visibility: String,
+    #[serde(default = "default_notability")]
+    pub notability: String,
+    #[serde(default)]
+    pub context: Option<String>,
+    #[serde(default = "default_fact_source")]
+    pub source: String,
+    #[serde(default = "default_fact_conf")]
+    pub confidence: f32,
+    pub trust_tier: String,
+    #[serde(default)]
+    pub write_origin: Option<serde_json::Value>,
+    #[serde(default)]
+    pub write_request_id: Option<String>,
+    #[serde(default)]
+    pub write_principal_kind: Option<String>,
+    #[serde(default)]
+    pub write_principal_id: Option<String>,
+    #[serde(default)]
+    pub attributed_to: Option<String>,
+    #[serde(default)]
+    pub fact_hash: String,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355FactWithdrawal {
+    pub source_id: String,
+    pub visibility: String,
+    pub subject: String,
+    pub fact_hash: String,
+    pub withdrawn_at: String,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355FactPurge {
+    pub source_id: String,
+    pub visibility: String,
+    pub subject: String,
+    pub fact_hash: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub purged_at: String,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355WriteGateReceipt {
+    pub target_table: String,
+    pub target_id: String,
+    #[serde(default)]
+    pub target_slug: Option<String>,
+    #[serde(default)]
+    pub target_fact_write_request_id: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub content_hash: String,
+    pub tier: String,
+    pub detector_version: i32,
+    pub verdict: String,
+    #[serde(default)]
+    pub reason_families: Vec<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub detector_error: bool,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub acknowledged_at: Option<String>,
+    #[serde(default)]
+    pub acknowledged_by: Option<String>,
+    #[serde(default)]
+    pub acknowledged_revision: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355WriteGateHold {
+    pub kind: String,
+    pub source_id: String,
+    pub slug: String,
+    #[serde(default)]
+    pub target_slug: Option<String>,
+    pub fingerprint: String,
+    pub detector_version: i32,
+    pub tier: String,
+    #[serde(default)]
+    pub reason_families: Vec<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub detector_error: bool,
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub write_origin: Option<serde_json::Value>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    pub status: String,
+    #[serde(default = "default_one_i32")]
+    pub seen_count: i32,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355PersistenceRequest {
+    pub id: String,
+    pub principal_kind: String,
+    pub principal_id: String,
+    pub request_id: String,
+    pub operation: String,
+    pub source_id: String,
+    pub source_incarnation: String,
+    pub slug: String,
+    pub digest: String,
+    #[serde(default)]
+    pub intent: Option<serde_json::Value>,
+    pub authority: serde_json::Value,
+    pub state: String,
+    #[serde(default)]
+    pub outcome: Option<serde_json::Value>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default = "default_target_kind")]
+    pub target_kind: String,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355PersistenceEffect {
+    pub request_id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    pub data: serde_json::Value,
+    pub state: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub source_incarnation: Option<String>,
+    #[serde(default)]
+    pub outcome: Option<serde_json::Value>,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355PagePurge {
+    pub source_id: String,
+    pub slug: String,
+    pub content_hash: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    pub purged_at: String,
+    #[serde(default)]
+    pub lsn: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355CommittedRequest {
+    pub request_id: String,
+    pub lsn: u64,
+    pub result_json: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum V355MutationOp {
+    SeedBatch {
+        #[serde(default)]
+        pages: Vec<V355PageRecord>,
+        #[serde(default)]
+        entity_identities: Vec<V355EntityIdentity>,
+        #[serde(default)]
+        access_members: Vec<V355AccessMember>,
+        #[serde(default)]
+        access_groups: Vec<V355AccessGroup>,
+        #[serde(default)]
+        access_rules: Vec<V355AccessRule>,
+        #[serde(default)]
+        facts: Vec<V355FactRecord>,
+    },
+    UpsertPage {
+        page: V355PageRecord,
+        #[serde(default)]
+        expected_revision: Option<String>,
+        #[serde(default)]
+        entity_identity: Option<V355EntityIdentity>,
+        #[serde(default)]
+        aliases: Vec<V355PageAlias>,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    RenameMergePage {
+        source_id: String,
+        old_slug: String,
+        new_slug: String,
+        entity_id: String,
+        title: String,
+        compiled_truth: String,
+        #[serde(default)]
+        timeline: String,
+        frontmatter: serde_json::Value,
+        content_hash: String,
+        knowledge_revision: String,
+        #[serde(default)]
+        expected_revision: Option<String>,
+        trust_tier: String,
+        #[serde(default)]
+        write_origin: Option<serde_json::Value>,
+        is_public_world: bool,
+        #[serde(default)]
+        readable_by: Vec<String>,
+        #[serde(default)]
+        acl_ref: u32,
+        #[serde(default)]
+        new_dense_slot: u32,
+        #[serde(default)]
+        chunks: Vec<V355ChunkRecord>,
+        #[serde(default)]
+        aliases: Vec<V355PageAlias>,
+        #[serde(default)]
+        slug_alias_notes: Option<String>,
+        #[serde(default)]
+        snapshot_at: String,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    AddLink {
+        link: V355LinkRecord,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    UpsertMember {
+        member: V355AccessMember,
+    },
+    UpsertGroup {
+        group: V355AccessGroup,
+    },
+    UpsertAccessRule {
+        rule: V355AccessRule,
+    },
+    SetPageAcl {
+        source_id: String,
+        slug: String,
+        is_public_world: bool,
+        readable_by: Vec<String>,
+        acl_ref: u32,
+        frontmatter: serde_json::Value,
+        knowledge_revision: String,
+        #[serde(default)]
+        expected_revision: Option<String>,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    AssertFact {
+        fact: V355FactRecord,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    WithdrawFact {
+        withdrawal: V355FactWithdrawal,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    PurgeFact {
+        purge: V355FactPurge,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    RecordWriteGate {
+        #[serde(default)]
+        receipts: Vec<V355WriteGateReceipt>,
+        #[serde(default)]
+        holds: Vec<V355WriteGateHold>,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    AcknowledgeWriteGateReceipt {
+        target_table: String,
+        target_id: String,
+        content_hash: String,
+        detector_version: i32,
+        acknowledged_at: String,
+        acknowledged_by: String,
+        acknowledged_revision: String,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    SoftDeletePage {
+        source_id: String,
+        slug: String,
+        deleted_at: String,
+        new_knowledge_revision: String,
+        #[serde(default)]
+        expected_revision: Option<String>,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+    PurgePage {
+        source_id: String,
+        slug: String,
+        content_hash: String,
+        #[serde(default)]
+        request_id: Option<String>,
+        purged_at: String,
+        #[serde(default)]
+        expected_revision: Option<String>,
+        #[serde(default)]
+        persistence_request: Option<V355PersistenceRequest>,
+        #[serde(default)]
+        persistence_effects: Vec<V355PersistenceEffect>,
+    },
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct V355StateSnapshot {
+    pub checkpoint_lsn: u64,
+    pub pages: BTreeMap<String, V355PageRecord>,
+    pub entity_identities: BTreeMap<String, V355EntityIdentity>,
+    pub slug_aliases: BTreeMap<String, V355SlugAlias>,
+    pub page_aliases: BTreeMap<String, V355PageAlias>,
+    pub slug_rename_history: BTreeMap<String, V355SlugRename>,
+    pub links: BTreeMap<String, V355LinkRecord>,
+    pub access_members: BTreeMap<String, V355AccessMember>,
+    pub access_groups: BTreeMap<String, V355AccessGroup>,
+    pub access_rules: BTreeMap<String, V355AccessRule>,
+    pub facts: BTreeMap<String, V355FactRecord>,
+    pub fact_withdrawals: BTreeMap<String, V355FactWithdrawal>,
+    pub fact_purges: BTreeMap<String, V355FactPurge>,
+    pub write_gate_receipts: BTreeMap<String, V355WriteGateReceipt>,
+    pub write_gate_holds: BTreeMap<String, V355WriteGateHold>,
+    pub persistence_requests: BTreeMap<String, V355PersistenceRequest>,
+    pub persistence_effects: BTreeMap<String, V355PersistenceEffect>,
+    pub page_purges: BTreeMap<String, V355PagePurge>,
+    pub committed_requests: BTreeMap<String, V355CommittedRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V355ExportedDelta {
+    pub schema: String,
+    pub exported_from_disk_cold: bool,
+    pub extractor_pid: u32,
+    pub since_lsn: u64,
+    pub durable_lsn: u64,
+    pub checkpoint_lsn: u64,
+    pub created_pages: Vec<V355PageRecord>,
+    pub updated_pages: Vec<V355PageRecord>,
+    pub soft_deleted_pages: Vec<V355PageRecord>,
+    pub entity_identities: Vec<V355EntityIdentity>,
+    pub slug_aliases: Vec<V355SlugAlias>,
+    pub page_aliases: Vec<V355PageAlias>,
+    pub slug_rename_history: Vec<V355SlugRename>,
+    pub links: Vec<V355LinkRecord>,
+    pub access_members: Vec<V355AccessMember>,
+    pub access_groups: Vec<V355AccessGroup>,
+    pub access_rules: Vec<V355AccessRule>,
+    pub facts: Vec<V355FactRecord>,
+    pub fact_withdrawals: Vec<V355FactWithdrawal>,
+    pub fact_purges: Vec<V355FactPurge>,
+    pub write_gate_receipts: Vec<V355WriteGateReceipt>,
+    pub write_gate_holds: Vec<V355WriteGateHold>,
+    pub persistence_requests: Vec<V355PersistenceRequest>,
+    pub persistence_effects: Vec<V355PersistenceEffect>,
+    pub page_purges: Vec<V355PagePurge>,
+    pub counts: BTreeMap<String, usize>,
+    pub delta_sha256: String,
+}
+
+pub struct V355StateStore {
+    root: PathBuf,
+    inner: RwLock<V355StateSnapshot>,
+    persist_lock: Mutex<()>,
+    dirty_gen: AtomicU64,
+    persisted_gen: AtomicU64,
+}
+
+fn page_key(source_id: &str, slug: &str) -> String {
+    format!("{source_id}\u{001f}{slug}")
+}
+
+fn link_key(l: &V355LinkRecord) -> String {
+    format!(
+        "{}\u{001f}{}\u{001f}{}\u{001f}{}\u{001f}{}",
+        l.source_id, l.from_slug, l.to_slug, l.link_type, l.context
+    )
+}
+
+fn withdrawal_key(source_id: &str, visibility: &str, subject: &str, fact_hash: &str) -> String {
+    format!("{source_id}\u{001f}{visibility}\u{001f}{subject}\u{001f}{fact_hash}")
+}
+
+fn receipt_key(target_table: &str, target_id: &str, content_hash: &str, detector_version: i32) -> String {
+    format!("{target_table}\u{001f}{target_id}\u{001f}{content_hash}\u{001f}{detector_version}")
+}
+
+fn write_atomic_synced(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let tmp = root.join(format!("{name}.tmp.{}", std::process::id()));
+    let dst = root.join(name);
+    let write_res: io::Result<()> = (|| {
+        let mut f = File::create(&tmp)?;
+        f.write_all(data)?;
+        sync_file_strict(&f)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &dst)?;
+    sync_dir_strict(root)?;
+    Ok(())
+}
+
+impl V355StateStore {
+    pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let path = root.join(V355_STATE_FILE);
+        let sentinel_path = root.join(V355_CHECKPOINTED_SENTINEL);
+        let sentinel_opt: Option<V355CheckpointedSentinel> = if sentinel_path.exists() {
+            let raw = std::fs::read(&sentinel_path).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unreadable {V355_CHECKPOINTED_SENTINEL} sentinel: {e}"),
+                )
+            })?;
+            let parsed: V355CheckpointedSentinel = serde_json::from_slice(&raw).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("corrupt {V355_CHECKPOINTED_SENTINEL} sentinel: {e}"),
+                )
+            })?;
+            Some(parsed)
+        } else {
+            None
+        };
+
+        if let Some(ref sentinel) = sentinel_opt
+            && !path.is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "fail-closed missing {V355_STATE_FILE} while {V355_CHECKPOINTED_SENTINEL} sentinel exists (checkpoint_lsn={}, wal_scrubbed={})",
+                    sentinel.checkpoint_lsn, sentinel.wal_scrubbed
+                ),
+            ));
+        }
+
+        let snap: V355StateSnapshot = if path.is_file() {
+            let raw = std::fs::read(&path)?;
+            serde_json::from_slice(&raw).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("corrupt {V355_STATE_FILE}: {e}"),
+                )
+            })?
+        } else {
+            V355StateSnapshot::default()
+        };
+
+        if let Some(ref sentinel) = sentinel_opt
+            && sentinel.wal_scrubbed
+            && snap.checkpoint_lsn < sentinel.checkpoint_lsn
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "fail-closed stale {V355_STATE_FILE} (checkpoint_lsn={}) behind scrubbed {V355_CHECKPOINTED_SENTINEL} sentinel (checkpoint_lsn={})",
+                    snap.checkpoint_lsn, sentinel.checkpoint_lsn
+                ),
+            ));
+        }
+
+        Ok(Self {
+            root,
+            inner: RwLock::new(snap),
+            persist_lock: Mutex::new(()),
+            dirty_gen: AtomicU64::new(0),
+            persisted_gen: AtomicU64::new(0),
+        })
+    }
+
+    pub fn has_any_state(&self) -> bool {
+        let g = self.inner.read().unwrap();
+        g.checkpoint_lsn > 0
+            || !g.pages.is_empty()
+            || !g.entity_identities.is_empty()
+            || !g.slug_aliases.is_empty()
+            || !g.page_aliases.is_empty()
+            || !g.slug_rename_history.is_empty()
+            || !g.links.is_empty()
+            || !g.access_members.is_empty()
+            || !g.access_groups.is_empty()
+            || !g.access_rules.is_empty()
+            || !g.facts.is_empty()
+            || !g.fact_withdrawals.is_empty()
+            || !g.fact_purges.is_empty()
+            || !g.write_gate_receipts.is_empty()
+            || !g.write_gate_holds.is_empty()
+            || !g.persistence_requests.is_empty()
+            || !g.persistence_effects.is_empty()
+            || !g.page_purges.is_empty()
+            || !g.committed_requests.is_empty()
+    }
+
+    pub fn checkpoint_lsn(&self) -> u64 {
+        self.inner.read().unwrap().checkpoint_lsn
+    }
+
+    pub fn lookup_committed_request(&self, request_id: &str) -> Option<V355CommittedRequest> {
+        self.inner
+            .read()
+            .unwrap()
+            .committed_requests
+            .get(request_id)
+            .cloned()
+    }
+
+    pub fn get_page(&self, source_id: &str, slug: &str) -> Option<V355PageRecord> {
+        self.inner
+            .read()
+            .unwrap()
+            .pages
+            .get(&page_key(source_id, slug))
+            .cloned()
+    }
+
+    pub fn stats(&self) -> serde_json::Value {
+        let g = self.inner.read().unwrap();
+        let live_pages = g.pages.values().filter(|p| p.deleted_at.is_none()).count();
+        let soft_deleted = g.pages.values().filter(|p| p.deleted_at.is_some()).count();
+        serde_json::json!({
+            "checkpoint_lsn": g.checkpoint_lsn,
+            "live_pages": live_pages,
+            "soft_deleted_pages": soft_deleted,
+            "entity_identities": g.entity_identities.len(),
+            "slug_aliases": g.slug_aliases.len(),
+            "page_aliases": g.page_aliases.len(),
+            "slug_rename_history": g.slug_rename_history.len(),
+            "links": g.links.len(),
+            "access_members": g.access_members.len(),
+            "access_groups": g.access_groups.len(),
+            "access_rules": g.access_rules.len(),
+            "facts": g.facts.len(),
+            "fact_withdrawals": g.fact_withdrawals.len(),
+            "fact_purges": g.fact_purges.len(),
+            "write_gate_receipts": g.write_gate_receipts.len(),
+            "write_gate_holds": g.write_gate_holds.len(),
+            "persistence_requests": g.persistence_requests.len(),
+            "persistence_effects": g.persistence_effects.len(),
+            "page_purges": g.page_purges.len(),
+            "committed_requests": g.committed_requests.len(),
+        })
+    }
+
+    /// Validates CAS (`expected_revision`) and fact non-resurrection preconditions BEFORE WAL commit.
+    pub fn check_preconditions(&self, op: &V355MutationOp) -> Result<(), String> {
+        let g = self.inner.read().unwrap();
+        match op {
+            V355MutationOp::UpsertPage {
+                page,
+                expected_revision,
+                ..
+            } => {
+                if let Some(exp) = expected_revision {
+                    let existing = g.pages.get(&page_key(&page.source_id, &page.slug));
+                    match existing {
+                        None => {
+                            return Err(format!(
+                                "revision_conflict: page {} does not exist (expected {exp})",
+                                page.slug
+                            ));
+                        }
+                        Some(p) if p.knowledge_revision != *exp => {
+                            return Err(format!(
+                                "revision_conflict: page {} has revision {}, expected {exp}",
+                                page.slug, p.knowledge_revision
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if g.page_purges
+                    .contains_key(&format!("{}\u{001f}{}", page.source_id, page.content_hash))
+                {
+                    return Err(format!(
+                        "page_purged: refusing to resurrect purged content_hash {}",
+                        page.content_hash
+                    ));
+                }
+                Ok(())
+            }
+            V355MutationOp::RenameMergePage {
+                source_id,
+                old_slug,
+                expected_revision,
+                ..
+            } => {
+                let existing = g.pages.get(&page_key(source_id, old_slug));
+                if let Some(exp) = expected_revision {
+                    match existing {
+                        None => {
+                            return Err(format!(
+                                "revision_conflict: rename source {old_slug} missing (expected {exp})"
+                            ));
+                        }
+                        Some(p) if p.knowledge_revision != *exp => {
+                            return Err(format!(
+                                "revision_conflict: rename source {old_slug} has {}, expected {exp}",
+                                p.knowledge_revision
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            V355MutationOp::SetPageAcl {
+                source_id,
+                slug,
+                expected_revision,
+                ..
+            }
+            | V355MutationOp::SoftDeletePage {
+                source_id,
+                slug,
+                expected_revision,
+                ..
+            }
+            | V355MutationOp::PurgePage {
+                source_id,
+                slug,
+                expected_revision,
+                ..
+            } => {
+                if let Some(exp) = expected_revision {
+                    match g.pages.get(&page_key(source_id, slug)) {
+                        None => {
+                            return Err(format!(
+                                "revision_conflict: page {slug} missing (expected {exp})"
+                            ));
+                        }
+                        Some(p) if p.knowledge_revision != *exp => {
+                            return Err(format!(
+                                "revision_conflict: page {slug} has {}, expected {exp}",
+                                p.knowledge_revision
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            V355MutationOp::AssertFact { fact, .. } => {
+                let fh = if fact.fact_hash.is_empty() {
+                    v355_fact_hash(&fact.fact)
+                } else {
+                    fact.fact_hash.clone()
+                };
+                let subj = fact.entity_slug.as_deref().unwrap_or("*");
+                for candidate_subj in [subj, "*"] {
+                    let wk = withdrawal_key(&fact.source_id, &fact.visibility, candidate_subj, &fh);
+                    if g.fact_purges.contains_key(&wk) {
+                        return Err(format!(
+                            "fact_purged: refusing to resurrect purged fact_hash {fh}"
+                        ));
+                    }
+                    if g.fact_withdrawals.contains_key(&wk) {
+                        return Err(format!(
+                            "fact_withdrawn: refusing to resurrect withdrawn fact_hash {fh}"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            V355MutationOp::AcknowledgeWriteGateReceipt {
+                target_table,
+                target_id,
+                content_hash,
+                detector_version,
+                ..
+            } => {
+                let k = receipt_key(target_table, target_id, content_hash, *detector_version);
+                match g.write_gate_receipts.get(&k) {
+                    None => Err(format!(
+                        "write_gate_receipt_not_found: no receipt for {target_table}/{target_id}/{content_hash}/v{detector_version}"
+                    )),
+                    Some(r) if r.verdict != "flag" => Err(format!(
+                        "write_gate_receipt_not_flaggable: verdict={} cannot be acknowledged",
+                        r.verdict
+                    )),
+                    Some(_) => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn apply_persistence(
+        g: &mut V355StateSnapshot,
+        req: Option<V355PersistenceRequest>,
+        effects: Vec<V355PersistenceEffect>,
+        lsn: u64,
+    ) {
+        if let Some(mut pr) = req {
+            pr.lsn = lsn;
+            let k = format!(
+                "{}\u{001f}{}\u{001f}{}",
+                pr.principal_kind, pr.principal_id, pr.request_id
+            );
+            g.persistence_requests.entry(k).or_insert(pr);
+        }
+        for mut eff in effects {
+            eff.lsn = lsn;
+            let k = format!("{}\u{001f}{}", eff.request_id, eff.kind);
+            g.persistence_effects.insert(k, eff);
+        }
+    }
+
+    /// Applies an already-WAL-committed `V355MutationOp` at `lsn` cleanly into state.
+    pub fn apply_committed(
+        &self,
+        op: V355MutationOp,
+        lsn: u64,
+        request_id: Option<&str>,
+    ) -> serde_json::Value {
+        let mut g = self.inner.write().unwrap();
+        if let Some(rid) = request_id
+            && let Some(existing) = g.committed_requests.get(rid)
+        {
+            return existing.result_json.clone();
+        }
+
+        let result_json = match op {
+            V355MutationOp::SeedBatch {
+                pages,
+                entity_identities,
+                access_members,
+                access_groups,
+                access_rules,
+                facts,
+            } => {
+                let mut p_cnt = 0_usize;
+                for mut p in pages {
+                    p.created_lsn = lsn;
+                    p.updated_lsn = lsn;
+                    for v in &mut p.versions {
+                        v.lsn = lsn;
+                    }
+                    g.pages.insert(page_key(&p.source_id, &p.slug), p);
+                    p_cnt += 1;
+                }
+                for mut ei in entity_identities {
+                    ei.lsn = lsn;
+                    g.entity_identities
+                        .insert(page_key(&ei.source_id, &ei.slug), ei);
+                }
+                for mut m in access_members {
+                    m.lsn = lsn;
+                    g.access_members.insert(m.id.clone(), m);
+                }
+                for mut grp in access_groups {
+                    grp.lsn = lsn;
+                    g.access_groups.insert(grp.id.clone(), grp);
+                }
+                for mut r in access_rules {
+                    r.lsn = lsn;
+                    g.access_rules
+                        .insert(format!("{}\u{001f}{}", r.source_id, r.rule_id), r);
+                }
+                for mut f in facts {
+                    f.lsn = lsn;
+                    if f.fact_hash.is_empty() {
+                        f.fact_hash = v355_fact_hash(&f.fact);
+                    }
+                    let fk = f.write_request_id.clone().unwrap_or_else(|| {
+                        format!(
+                            "{}\u{001f}{}\u{001f}{}",
+                            f.source_id,
+                            f.entity_slug.as_deref().unwrap_or("*"),
+                            f.fact_hash
+                        )
+                    });
+                    g.facts.insert(fk, f);
+                }
+                serde_json::json!({ "seeded_pages": p_cnt, "lsn": lsn })
+            }
+            V355MutationOp::UpsertPage {
+                mut page,
+                entity_identity,
+                aliases,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                let pk = page_key(&page.source_id, &page.slug);
+                let prev = g.pages.get(&pk).cloned();
+                let created_lsn = prev.as_ref().map(|p| p.created_lsn).unwrap_or(lsn);
+                let mut merged_versions = prev.map(|p| p.versions).unwrap_or_default();
+                for mut v in page.versions {
+                    v.lsn = lsn;
+                    if !merged_versions
+                        .iter()
+                        .any(|ev| ev.knowledge_revision == v.knowledge_revision)
+                    {
+                        merged_versions.push(v);
+                    }
+                }
+                page.versions = merged_versions;
+                page.created_lsn = created_lsn;
+                page.updated_lsn = lsn;
+                let rev = page.knowledge_revision.clone();
+                let slug = page.slug.clone();
+                let slot = page.dense_slot;
+                g.pages.insert(pk, page);
+
+                if let Some(mut ei) = entity_identity {
+                    ei.lsn = lsn;
+                    g.entity_identities
+                        .insert(page_key(&ei.source_id, &ei.slug), ei);
+                }
+                for mut al in aliases {
+                    al.lsn = lsn;
+                    let ak = format!("{}\u{001f}{}\u{001f}{}", al.source_id, al.alias_norm, al.slug);
+                    g.page_aliases.insert(ak, al);
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "slug": slug, "dense_slot": slot, "knowledge_revision": rev, "lsn": lsn })
+            }
+            V355MutationOp::RenameMergePage {
+                source_id,
+                old_slug,
+                new_slug,
+                entity_id,
+                title,
+                compiled_truth,
+                timeline,
+                frontmatter,
+                content_hash,
+                knowledge_revision,
+                trust_tier,
+                write_origin,
+                is_public_world,
+                readable_by,
+                acl_ref,
+                new_dense_slot,
+                chunks,
+                aliases,
+                slug_alias_notes,
+                snapshot_at,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                let old_k = page_key(&source_id, &old_slug);
+                let prev = g.pages.remove(&old_k);
+                g.entity_identities.remove(&old_k);
+
+                let created_lsn = prev.as_ref().map(|p| p.created_lsn).unwrap_or(lsn);
+                let mut versions = prev.as_ref().map(|p| p.versions.clone()).unwrap_or_default();
+                let page_type = prev
+                    .as_ref()
+                    .map(|p| p.page_type.clone())
+                    .unwrap_or_else(|| "concept".to_string());
+                versions.push(V355PageVersion {
+                    knowledge_revision: knowledge_revision.clone(),
+                    title: title.clone(),
+                    page_type: page_type.clone(),
+                    compiled_truth: compiled_truth.clone(),
+                    timeline: timeline.clone(),
+                    frontmatter: frontmatter.clone(),
+                    content_hash: content_hash.clone(),
+                    trust_tier: trust_tier.clone(),
+                    write_origin: write_origin.clone(),
+                    snapshot_at: if snapshot_at.is_empty() {
+                        "2026-12-19T12:00:00Z".to_string()
+                    } else {
+                        snapshot_at
+                    },
+                    change_reason: Some(format!("rename:{old_slug}->{new_slug}")),
+                    lsn,
+                });
+
+                let new_rec = V355PageRecord {
+                    source_id: source_id.clone(),
+                    slug: new_slug.clone(),
+                    page_type,
+                    title,
+                    compiled_truth,
+                    timeline,
+                    frontmatter,
+                    content_hash,
+                    knowledge_revision: knowledge_revision.clone(),
+                    trust_tier,
+                    write_origin,
+                    is_public_world,
+                    readable_by,
+                    acl_ref,
+                    dense_slot: new_dense_slot,
+                    deleted_at: None,
+                    chunks,
+                    versions,
+                    created_lsn,
+                    updated_lsn: lsn,
+                    deleted_lsn: None,
+                    request_id: request_id.map(|s| s.to_string()),
+                };
+                g.pages.insert(page_key(&source_id, &new_slug), new_rec);
+
+                g.entity_identities.insert(
+                    page_key(&source_id, &new_slug),
+                    V355EntityIdentity {
+                        entity_id: entity_id.clone(),
+                        source_id: source_id.clone(),
+                        slug: new_slug.clone(),
+                        confidence: 1.0,
+                        established_by: "rename_merge".to_string(),
+                        canonical: true,
+                        lsn,
+                    },
+                );
+                g.slug_aliases.insert(
+                    format!("{source_id}\u{001f}{old_slug}"),
+                    V355SlugAlias {
+                        source_id: source_id.clone(),
+                        alias_slug: old_slug.clone(),
+                        canonical_slug: new_slug.clone(),
+                        notes: slug_alias_notes,
+                        lsn,
+                    },
+                );
+                g.slug_rename_history.insert(
+                    format!("{source_id}\u{001f}{old_slug}\u{001f}{new_slug}"),
+                    V355SlugRename {
+                        source_id: source_id.clone(),
+                        old_slug: old_slug.clone(),
+                        new_slug: new_slug.clone(),
+                        entity_id: Some(entity_id.clone()),
+                        lsn,
+                    },
+                );
+                for mut al in aliases {
+                    al.lsn = lsn;
+                    let ak = format!("{}\u{001f}{}\u{001f}{}", al.source_id, al.alias_norm, al.slug);
+                    g.page_aliases.insert(ak, al);
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({
+                    "old_slug": old_slug,
+                    "new_slug": new_slug,
+                    "entity_id": entity_id,
+                    "knowledge_revision": knowledge_revision,
+                    "lsn": lsn
+                })
+            }
+            V355MutationOp::AddLink {
+                mut link,
+                persistence_request,
+                persistence_effects,
+            } => {
+                link.lsn = lsn;
+                let k = link_key(&link);
+                g.links.insert(k, link);
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "lsn": lsn })
+            }
+            V355MutationOp::UpsertMember { mut member } => {
+                member.lsn = lsn;
+                let id = member.id.clone();
+                g.access_members.insert(id.clone(), member);
+                serde_json::json!({ "member_id": id, "lsn": lsn })
+            }
+            V355MutationOp::UpsertGroup { mut group } => {
+                group.lsn = lsn;
+                let id = group.id.clone();
+                g.access_groups.insert(id.clone(), group);
+                serde_json::json!({ "group_id": id, "lsn": lsn })
+            }
+            V355MutationOp::UpsertAccessRule { mut rule } => {
+                rule.lsn = lsn;
+                let k = format!("{}\u{001f}{}", rule.source_id, rule.rule_id);
+                let rid = rule.rule_id.clone();
+                g.access_rules.insert(k, rule);
+                serde_json::json!({ "rule_id": rid, "lsn": lsn })
+            }
+            V355MutationOp::SetPageAcl {
+                source_id,
+                slug,
+                is_public_world,
+                readable_by,
+                acl_ref,
+                frontmatter,
+                knowledge_revision,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                let pk = page_key(&source_id, &slug);
+                if let Some(p) = g.pages.get_mut(&pk) {
+                    p.is_public_world = is_public_world;
+                    p.readable_by = readable_by;
+                    p.acl_ref = acl_ref;
+                    p.frontmatter = frontmatter;
+                    p.knowledge_revision = knowledge_revision.clone();
+                    p.updated_lsn = lsn;
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "slug": slug, "knowledge_revision": knowledge_revision, "lsn": lsn })
+            }
+            V355MutationOp::AssertFact {
+                mut fact,
+                persistence_request,
+                persistence_effects,
+            } => {
+                fact.lsn = lsn;
+                if fact.fact_hash.is_empty() {
+                    fact.fact_hash = v355_fact_hash(&fact.fact);
+                }
+                let fh = fact.fact_hash.clone();
+                let fk = fact.write_request_id.clone().unwrap_or_else(|| {
+                    format!(
+                        "{}\u{001f}{}\u{001f}{}",
+                        fact.source_id,
+                        fact.entity_slug.as_deref().unwrap_or("*"),
+                        fh
+                    )
+                });
+                g.facts.insert(fk, fact);
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "fact_hash": fh, "lsn": lsn })
+            }
+            V355MutationOp::WithdrawFact {
+                mut withdrawal,
+                persistence_request,
+                persistence_effects,
+            } => {
+                withdrawal.lsn = lsn;
+                let wk = withdrawal_key(
+                    &withdrawal.source_id,
+                    &withdrawal.visibility,
+                    &withdrawal.subject,
+                    &withdrawal.fact_hash,
+                );
+                let src = withdrawal.source_id.clone();
+                let fh = withdrawal.fact_hash.clone();
+                let subj = withdrawal.subject.clone();
+                g.fact_withdrawals.insert(wk, withdrawal);
+                g.facts.retain(|_, f| {
+                    !(f.source_id == src
+                        && f.fact_hash == fh
+                        && (subj == "*" || f.entity_slug.as_deref() == Some(subj.as_str())))
+                });
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "fact_hash": fh, "withdrawn": true, "lsn": lsn })
+            }
+            V355MutationOp::PurgeFact {
+                mut purge,
+                persistence_request,
+                persistence_effects,
+            } => {
+                purge.lsn = lsn;
+                let pk = withdrawal_key(
+                    &purge.source_id,
+                    &purge.visibility,
+                    &purge.subject,
+                    &purge.fact_hash,
+                );
+                let src = purge.source_id.clone();
+                let fh = purge.fact_hash.clone();
+                let subj = purge.subject.clone();
+                g.fact_purges.insert(pk, purge);
+                // Hard-erase matching fact payload & strip intent text so ZERO canary bytes survive!
+                g.facts.retain(|_, f| {
+                    !(f.source_id == src
+                        && f.fact_hash == fh
+                        && (subj == "*" || f.entity_slug.as_deref() == Some(subj.as_str())))
+                });
+                for pr in g.persistence_requests.values_mut() {
+                    if pr.digest == fh {
+                        pr.intent = None;
+                    }
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "fact_hash": fh, "purged": true, "lsn": lsn })
+            }
+            V355MutationOp::RecordWriteGate {
+                receipts,
+                holds,
+                persistence_request,
+                persistence_effects,
+            } => {
+                let mut rc = 0_usize;
+                let mut hc = 0_usize;
+                for mut r in receipts {
+                    r.lsn = lsn;
+                    let k = receipt_key(&r.target_table, &r.target_id, &r.content_hash, r.detector_version);
+                    if let Some(prev) = g.write_gate_receipts.get(&k)
+                        && r.acknowledged_at.is_none()
+                        && r.acknowledged_by.is_none()
+                        && r.acknowledged_revision.is_none()
+                    {
+                        r.acknowledged_at = prev.acknowledged_at.clone();
+                        r.acknowledged_by = prev.acknowledged_by.clone();
+                        r.acknowledged_revision = prev.acknowledged_revision.clone();
+                    }
+                    g.write_gate_receipts.insert(k, r);
+                    rc += 1;
+                }
+                for mut h in holds {
+                    h.lsn = lsn;
+                    let k = format!(
+                        "{}\u{001f}{}\u{001f}{}\u{001f}{}",
+                        h.source_id, h.slug, h.fingerprint, h.detector_version
+                    );
+                    g.write_gate_holds.insert(k, h);
+                    hc += 1;
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "receipts": rc, "holds": hc, "lsn": lsn })
+            }
+            V355MutationOp::AcknowledgeWriteGateReceipt {
+                target_table,
+                target_id,
+                content_hash,
+                detector_version,
+                acknowledged_at,
+                acknowledged_by,
+                acknowledged_revision,
+                persistence_request,
+                persistence_effects,
+            } => {
+                // Non-promoting v356 security invariant: updates ONLY write_gate_receipts ack columns;
+                // NEVER mutates pages.trust_tier or facts.trust_tier.
+                let k = receipt_key(&target_table, &target_id, &content_hash, detector_version);
+                let mut updated = false;
+                if let Some(r) = g.write_gate_receipts.get_mut(&k) {
+                    r.acknowledged_at = Some(acknowledged_at.clone());
+                    r.acknowledged_by = Some(acknowledged_by.clone());
+                    r.acknowledged_revision = Some(acknowledged_revision.clone());
+                    r.lsn = lsn;
+                    updated = true;
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({
+                    "acknowledged": updated,
+                    "trust_promoted": false,
+                    "acknowledged_revision": acknowledged_revision,
+                    "lsn": lsn
+                })
+            }
+            V355MutationOp::SoftDeletePage {
+                source_id,
+                slug,
+                deleted_at,
+                new_knowledge_revision,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                let pk = page_key(&source_id, &slug);
+                if let Some(p) = g.pages.get_mut(&pk) {
+                    p.deleted_at = Some(deleted_at);
+                    p.knowledge_revision = new_knowledge_revision.clone();
+                    p.updated_lsn = lsn;
+                    p.deleted_lsn = Some(lsn);
+                }
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "slug": slug, "soft_deleted": true, "knowledge_revision": new_knowledge_revision, "lsn": lsn })
+            }
+            V355MutationOp::PurgePage {
+                source_id,
+                slug,
+                content_hash,
+                request_id: purge_req_id,
+                purged_at,
+                persistence_request,
+                persistence_effects,
+                ..
+            } => {
+                let pk = page_key(&source_id, &slug);
+                // Hard-erase ALL page content, chunks, versions, aliases, identities, links, facts & request intents!
+                g.pages.remove(&pk);
+                g.entity_identities.remove(&pk);
+                g.page_aliases
+                    .retain(|_, a| !(a.source_id == source_id && a.slug == slug));
+                g.links.retain(|_, l| {
+                    !(l.source_id == source_id && (l.from_slug == slug || l.to_slug == slug))
+                });
+                g.facts.retain(|_, f| {
+                    !(f.source_id == source_id
+                        && (f.entity_slug.as_deref() == Some(slug.as_str())
+                            || f.source_markdown_slug.as_deref() == Some(slug.as_str())))
+                });
+                for pr in g.persistence_requests.values_mut() {
+                    if pr.source_id == source_id && pr.slug == slug {
+                        pr.intent = None;
+                    }
+                }
+                g.page_purges.insert(
+                    format!("{source_id}\u{001f}{content_hash}"),
+                    V355PagePurge {
+                        source_id,
+                        slug: slug.clone(),
+                        content_hash: content_hash.clone(),
+                        request_id: purge_req_id,
+                        purged_at,
+                        lsn,
+                    },
+                );
+                Self::apply_persistence(&mut g, persistence_request, persistence_effects, lsn);
+                serde_json::json!({ "slug": slug, "purged": true, "content_hash": content_hash, "lsn": lsn })
+            }
+        };
+
+        if let Some(rid) = request_id {
+            g.committed_requests.insert(
+                rid.to_string(),
+                V355CommittedRequest {
+                    request_id: rid.to_string(),
+                    lsn,
+                    result_json: result_json.clone(),
+                },
+            );
+        }
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        result_json
+    }
+
+    /// H1-safe atomic persistence (`dirty_gen`/`persisted_gen` + `persist_lock` + atomic sync+rename+dir-sync)
+    /// plus synced `v355_checkpointed` sentinel so missing post-checkpoint state fails closed (G4-H1).
+    pub fn persist(&self, checkpoint_lsn: u64) -> io::Result<()> {
+        let _guard = self.persist_lock.lock().unwrap();
+        let snap_gen = self.dirty_gen.load(Ordering::Acquire);
+        if snap_gen == self.persisted_gen.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let (bytes, eff_cp_lsn) = {
+            let mut g = self.inner.write().unwrap();
+            if checkpoint_lsn > g.checkpoint_lsn {
+                g.checkpoint_lsn = checkpoint_lsn;
+            }
+            let b = serde_json::to_vec(&*g).map_err(|e| io::Error::other(e.to_string()))?;
+            (b, g.checkpoint_lsn)
+        };
+        write_atomic_synced(&self.root, V355_STATE_FILE, &bytes)?;
+        let prev_scrubbed = self
+            .root
+            .join(V355_CHECKPOINTED_SENTINEL)
+            .is_file()
+            && std::fs::read(self.root.join(V355_CHECKPOINTED_SENTINEL))
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<V355CheckpointedSentinel>(&raw).ok())
+                .is_some_and(|s| s.wal_scrubbed);
+        let sentinel = V355CheckpointedSentinel {
+            schema: "gbrain-stage1/v356-checkpointed-sentinel/v1".to_string(),
+            checkpoint_lsn: eff_cp_lsn,
+            wal_scrubbed: prev_scrubbed,
+        };
+        let sentinel_bytes =
+            serde_json::to_vec(&sentinel).map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_synced(&self.root, V355_CHECKPOINTED_SENTINEL, &sentinel_bytes)?;
+        self.persisted_gen.store(snap_gen, Ordering::Release);
+        Ok(())
+    }
+
+    /// Marks the synced `v355_checkpointed` sentinel with `wal_scrubbed: true` strictly BEFORE
+    /// `physical_scrub_wal()` reclaims prior WAL segments (G4-H1 fail-closed durability fence).
+    pub fn mark_wal_scrubbed(&self, checkpoint_lsn: u64) -> io::Result<()> {
+        let _guard = self.persist_lock.lock().unwrap();
+        let state_path = self.root.join(V355_STATE_FILE);
+        let has_state = state_path.is_file() || self.has_any_state();
+        if !has_state {
+            return Ok(());
+        }
+        let snap_gen = self.dirty_gen.load(Ordering::Acquire);
+        let (bytes, eff_cp_lsn) = {
+            let mut g = self.inner.write().unwrap();
+            if checkpoint_lsn > g.checkpoint_lsn {
+                g.checkpoint_lsn = checkpoint_lsn;
+            }
+            let b = serde_json::to_vec(&*g).map_err(|e| io::Error::other(e.to_string()))?;
+            (b, g.checkpoint_lsn)
+        };
+        write_atomic_synced(&self.root, V355_STATE_FILE, &bytes)?;
+        let sentinel = V355CheckpointedSentinel {
+            schema: "gbrain-stage1/v356-checkpointed-sentinel/v1".to_string(),
+            checkpoint_lsn: eff_cp_lsn,
+            wal_scrubbed: true,
+        };
+        let sentinel_bytes =
+            serde_json::to_vec(&sentinel).map_err(|e| io::Error::other(e.to_string()))?;
+        write_atomic_synced(&self.root, V355_CHECKPOINTED_SENTINEL, &sentinel_bytes)?;
+        self.persisted_gen.store(snap_gen, Ordering::Release);
+        Ok(())
+    }
+
+    /// Cold-disk export of ALL persisted v355 state changed strictly after `since_lsn`.
+    pub fn export_delta(
+        &self,
+        since_lsn: u64,
+        durable_lsn: u64,
+        checkpoint_lsn: u64,
+    ) -> V355ExportedDelta {
+        let g = self.inner.read().unwrap();
+
+        let mut created_pages = Vec::new();
+        let mut updated_pages = Vec::new();
+        let mut soft_deleted_pages = Vec::new();
+
+        for p in g.pages.values() {
+            if p.updated_lsn <= since_lsn {
+                continue;
+            }
+            let mut exported_page = p.clone();
+            exported_page.versions.retain(|v| v.lsn > since_lsn);
+            if p.deleted_at.is_some() {
+                soft_deleted_pages.push(exported_page);
+            } else if p.created_lsn > since_lsn {
+                created_pages.push(exported_page);
+            } else {
+                updated_pages.push(exported_page);
+            }
+        }
+
+        let entity_identities: Vec<V355EntityIdentity> = g
+            .entity_identities
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let slug_aliases: Vec<V355SlugAlias> = g
+            .slug_aliases
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let page_aliases: Vec<V355PageAlias> = g
+            .page_aliases
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let slug_rename_history: Vec<V355SlugRename> = g
+            .slug_rename_history
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let links: Vec<V355LinkRecord> = g
+            .links
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let access_members: Vec<V355AccessMember> = g
+            .access_members
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let access_groups: Vec<V355AccessGroup> = g
+            .access_groups
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let access_rules: Vec<V355AccessRule> = g
+            .access_rules
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let facts: Vec<V355FactRecord> = g
+            .facts
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let fact_withdrawals: Vec<V355FactWithdrawal> = g
+            .fact_withdrawals
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let fact_purges: Vec<V355FactPurge> = g
+            .fact_purges
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let write_gate_receipts: Vec<V355WriteGateReceipt> = g
+            .write_gate_receipts
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let write_gate_holds: Vec<V355WriteGateHold> = g
+            .write_gate_holds
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let persistence_requests: Vec<V355PersistenceRequest> = g
+            .persistence_requests
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let persistence_effects: Vec<V355PersistenceEffect> = g
+            .persistence_effects
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+        let page_purges: Vec<V355PagePurge> = g
+            .page_purges
+            .values()
+            .filter(|x| x.lsn > since_lsn)
+            .cloned()
+            .collect();
+
+        let mut counts = BTreeMap::new();
+        counts.insert("created_pages".into(), created_pages.len());
+        counts.insert("updated_pages".into(), updated_pages.len());
+        counts.insert("soft_deleted_pages".into(), soft_deleted_pages.len());
+        counts.insert("entity_identities".into(), entity_identities.len());
+        counts.insert("slug_aliases".into(), slug_aliases.len());
+        counts.insert("page_aliases".into(), page_aliases.len());
+        counts.insert("slug_rename_history".into(), slug_rename_history.len());
+        counts.insert("links".into(), links.len());
+        counts.insert("access_members".into(), access_members.len());
+        counts.insert("access_groups".into(), access_groups.len());
+        counts.insert("access_rules".into(), access_rules.len());
+        counts.insert("facts".into(), facts.len());
+        counts.insert("fact_withdrawals".into(), fact_withdrawals.len());
+        counts.insert("fact_purges".into(), fact_purges.len());
+        let acked_receipts = write_gate_receipts
+            .iter()
+            .filter(|r| r.acknowledged_at.is_some())
+            .count();
+        let unacked_receipts = write_gate_receipts.len() - acked_receipts;
+        counts.insert("write_gate_receipts".into(), write_gate_receipts.len());
+        counts.insert("acknowledged_write_gate_receipts".into(), acked_receipts);
+        counts.insert("unacknowledged_write_gate_receipts".into(), unacked_receipts);
+        counts.insert("write_gate_holds".into(), write_gate_holds.len());
+        counts.insert("persistence_requests".into(), persistence_requests.len());
+        counts.insert("persistence_effects".into(), persistence_effects.len());
+        counts.insert("page_purges".into(), page_purges.len());
+
+        let mut delta = V355ExportedDelta {
+            schema: "gbrain-stage1/v356-exported-delta/v1".to_string(),
+            exported_from_disk_cold: true,
+            extractor_pid: std::process::id(),
+            since_lsn,
+            durable_lsn,
+            checkpoint_lsn,
+            created_pages,
+            updated_pages,
+            soft_deleted_pages,
+            entity_identities,
+            slug_aliases,
+            page_aliases,
+            slug_rename_history,
+            links,
+            access_members,
+            access_groups,
+            access_rules,
+            facts,
+            fact_withdrawals,
+            fact_purges,
+            write_gate_receipts,
+            write_gate_holds,
+            persistence_requests,
+            persistence_effects,
+            page_purges,
+            counts,
+            delta_sha256: String::new(),
+        };
+        let canonical = serde_json::to_string(&delta).unwrap_or_default();
+        delta.delta_sha256 = sha256_hex_str(&canonical);
+        delta
+    }
+}

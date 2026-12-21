@@ -1,0 +1,1040 @@
+#![forbid(unsafe_code)]
+
+use crate::meta::{sync_dir_path, write_atomic_file, write_atomic_file_synced};
+use gbrain_contract::{ConsistentSnapshot, WalOp};
+use roaring::RoaringBitmap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::File;
+use std::io::{self, Cursor};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+pub const EMB_READY: u8 = 0;
+pub const EMB_EMPTY: u8 = 1;
+pub const EMB_NULL: u8 = 2;
+pub const EMB_QUARANTINED: u8 = 3;
+pub const EMB_PENDING: u8 = 4;
+
+const ROARING_MAGIC: &[u8; 8] = b"GBROAR01";
+const ROARING_DELTAS_MAGIC: &[u8; 8] = b"GBRDEL01";
+
+const KIND_LIVE_PAGES: u8 = 1;
+const KIND_DELETED_PAGES: u8 = 2;
+const KIND_PUBLIC_PAGES: u8 = 3;
+const KIND_QUARANTINED_PAGES: u8 = 4;
+const KIND_BY_TYPE: u8 = 10;
+const KIND_BY_SOURCE: u8 = 11;
+const KIND_BY_TAG: u8 = 12;
+const KIND_BY_ACL: u8 = 13;
+const KIND_EMB_STATE: u8 = 20;
+
+/// Fixed 8-byte demand-paged page -> chunk range record (`page_chunks.bin`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageChunkRange {
+    pub first_chunk_id: u32,
+    pub chunk_count: u16,
+    pub flags: u16,
+}
+
+impl PageChunkRange {
+    pub const ENCODED_BYTES: usize = 8;
+
+    pub fn encode(self) -> [u8; 8] {
+        let mut b = [0_u8; 8];
+        b[0..4].copy_from_slice(&self.first_chunk_id.to_le_bytes());
+        b[4..6].copy_from_slice(&self.chunk_count.to_le_bytes());
+        b[6..8].copy_from_slice(&self.flags.to_le_bytes());
+        b
+    }
+
+    pub fn decode(b: &[u8; 8]) -> Self {
+        Self {
+            first_chunk_id: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            chunk_count: u16::from_le_bytes([b[4], b[5]]),
+            flags: u16::from_le_bytes([b[6], b[7]]),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct RoaringBuildInput {
+    pub live_pages: RoaringBitmap,
+    pub deleted_pages: RoaringBitmap,
+    pub public_pages: RoaringBitmap,
+    pub quarantined_pages: RoaringBitmap,
+    pub by_type: BTreeMap<u32, RoaringBitmap>,
+    pub by_source: BTreeMap<u32, RoaringBitmap>,
+    pub by_tag: BTreeMap<u32, RoaringBitmap>,
+    pub by_acl: BTreeMap<u32, RoaringBitmap>,
+    pub emb_states: [RoaringBitmap; 5],
+    pub page_chunk_ranges: Vec<PageChunkRange>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TocEntry {
+    offset: u64,
+    len: u32,
+}
+
+#[derive(Debug, Default)]
+struct LiveDeltaBitmaps {
+    added_live: RoaringBitmap,
+    removed_live: RoaringBitmap,
+    added_public: RoaringBitmap,
+    removed_public: RoaringBitmap,
+    by_type_add: HashMap<u32, RoaringBitmap>,
+    by_source_add: HashMap<u32, RoaringBitmap>,
+    by_acl_add: HashMap<u32, RoaringBitmap>,
+    by_acl_rem: HashMap<u32, RoaringBitmap>,
+    slot_acl_override: HashMap<u32, u32>,
+    page_chunks_overlay: HashMap<u32, PageChunkRange>,
+}
+
+/// Demand-paged Roaring bitmap index: `open()` reads ONLY the compact TOC (~8-16 KiB -> <2 ms),
+/// loading compressed Roaring bitmaps lazily via `FileExt::read_at`.
+pub struct DemandRoaringIndex {
+    root: PathBuf,
+    file: RwLock<Option<Arc<File>>>,
+    page_chunks_file: RwLock<Option<Arc<File>>>,
+    toc: RwLock<HashMap<(u8, u32), TocEntry>>,
+    cache: RwLock<HashMap<(u8, u32), Arc<RoaringBitmap>>>,
+    deltas: RwLock<LiveDeltaBitmaps>,
+    deltas_dirty: AtomicBool,
+    dirty_gen: AtomicU64,
+    persisted_gen: AtomicU64,
+    persist_lock: Mutex<()>,
+}
+
+impl DemandRoaringIndex {
+    pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let path = root.join("roaring_idx.bin");
+        let mut toc = HashMap::new();
+        let file = if path.exists() {
+            let f = File::open(&path)?;
+            let mut hdr = [0_u8; 12];
+            if f.read_exact_at(&mut hdr, 0).is_ok() && &hdr[0..8] == ROARING_MAGIC {
+                let count = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+                let mut toc_buf = vec![0_u8; count * 17];
+                f.read_exact_at(&mut toc_buf, 12)?;
+                for i in 0..count {
+                    let o = i * 17;
+                    let kind = toc_buf[o];
+                    let key = u32::from_le_bytes(toc_buf[o + 1..o + 5].try_into().unwrap());
+                    let offset = u64::from_le_bytes(toc_buf[o + 5..o + 13].try_into().unwrap());
+                    let len = u32::from_le_bytes(toc_buf[o + 13..o + 17].try_into().unwrap());
+                    toc.insert((kind, key), TocEntry { offset, len });
+                }
+            }
+            Some(Arc::new(f))
+        } else {
+            None
+        };
+
+        let pc_path = root.join("page_chunks.bin");
+        let page_chunks_file = if pc_path.exists() {
+            Some(Arc::new(File::open(&pc_path)?))
+        } else {
+            None
+        };
+
+        let deltas = Self::load_deltas_file(&root.join("roaring_deltas.bin"))?;
+        Ok(Self {
+            root,
+            file: RwLock::new(file),
+            page_chunks_file: RwLock::new(page_chunks_file),
+            toc: RwLock::new(toc),
+            cache: RwLock::new(HashMap::new()),
+            deltas: RwLock::new(deltas),
+            deltas_dirty: AtomicBool::new(false),
+            dirty_gen: AtomicU64::new(0),
+            persisted_gen: AtomicU64::new(0),
+            persist_lock: Mutex::new(()),
+        })
+    }
+
+    pub fn build(root: impl AsRef<Path>, input: &RoaringBuildInput) -> io::Result<Self> {
+        let root = root.as_ref();
+        std::fs::create_dir_all(root)?;
+
+        let mut items: Vec<(u8, u32, Vec<u8>)> = Vec::new();
+        let mut push_bm = |kind: u8, key: u32, bm: &RoaringBitmap| -> io::Result<()> {
+            if bm.is_empty() && kind >= 10 {
+                return Ok(());
+            }
+            let mut buf = Vec::with_capacity(bm.serialized_size());
+            bm.serialize_into(&mut buf)?;
+            items.push((kind, key, buf));
+            Ok(())
+        };
+
+        push_bm(KIND_LIVE_PAGES, 0, &input.live_pages)?;
+        push_bm(KIND_DELETED_PAGES, 0, &input.deleted_pages)?;
+        push_bm(KIND_PUBLIC_PAGES, 0, &input.public_pages)?;
+        push_bm(KIND_QUARANTINED_PAGES, 0, &input.quarantined_pages)?;
+        for (&k, bm) in &input.by_type {
+            push_bm(KIND_BY_TYPE, k, bm)?;
+        }
+        for (&k, bm) in &input.by_source {
+            push_bm(KIND_BY_SOURCE, k, bm)?;
+        }
+        for (&k, bm) in &input.by_tag {
+            push_bm(KIND_BY_TAG, k, bm)?;
+        }
+        for (&k, bm) in &input.by_acl {
+            push_bm(KIND_BY_ACL, k, bm)?;
+        }
+        for (st, bm) in input.emb_states.iter().enumerate() {
+            push_bm(KIND_EMB_STATE, st as u32, bm)?;
+        }
+
+        let header_and_toc = 12 + items.len() * 17;
+        let mut out = Vec::with_capacity(header_and_toc + 65536);
+        out.extend_from_slice(ROARING_MAGIC);
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+
+        let mut cur_off = header_and_toc as u64;
+        for (kind, key, blob) in &items {
+            out.push(*kind);
+            out.extend_from_slice(&key.to_le_bytes());
+            out.extend_from_slice(&cur_off.to_le_bytes());
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            cur_off += blob.len() as u64;
+        }
+        for (_, _, blob) in &items {
+            out.extend_from_slice(blob);
+        }
+
+        write_atomic_file(root, "roaring_idx.bin", &out)?;
+
+        let mut pc_buf = Vec::with_capacity(input.page_chunk_ranges.len() * PageChunkRange::ENCODED_BYTES);
+        for r in &input.page_chunk_ranges {
+            pc_buf.extend_from_slice(&r.encode());
+        }
+        write_atomic_file(root, "page_chunks.bin", &pc_buf)?;
+        sync_dir_path(root)?;
+
+        Self::open_or_empty(root)
+    }
+
+    pub fn disk_bytes(&self) -> u64 {
+        let p = self.root.join("roaring_idx.bin");
+        std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn load_disk_bitmap(&self, kind: u8, key: u32) -> io::Result<Arc<RoaringBitmap>> {
+        if let Some(bm) = self.cache.read().unwrap().get(&(kind, key)) {
+            return Ok(Arc::clone(bm));
+        }
+        let entry = self.toc.read().unwrap().get(&(kind, key)).copied();
+        let bm = if let Some(e) = entry {
+            let fguard = self.file.read().unwrap();
+            if let Some(f) = fguard.as_ref() {
+                let mut buf = vec![0_u8; e.len as usize];
+                f.read_exact_at(&mut buf, e.offset)?;
+                RoaringBitmap::deserialize_from(Cursor::new(&buf))?
+            } else {
+                RoaringBitmap::new()
+            }
+        } else {
+            RoaringBitmap::new()
+        };
+        let arc = Arc::new(bm);
+        self.cache.write().unwrap().insert((kind, key), Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    pub fn apply_wal_op(&self, op: &WalOp, type_id: Option<u16>, source_id: Option<u16>) {
+        let disk_acl_bm = if let WalOp::UpdatePolicy { acl_ref, .. } = op {
+            self.load_disk_bitmap(KIND_BY_ACL, *acl_ref).ok()
+        } else {
+            None
+        };
+        let mut d = self.deltas.write().unwrap();
+        let mut mutated = true;
+        match op {
+            WalOp::PutPage {
+                dense_slot,
+                acl_ref,
+                is_public_world,
+                chunks,
+                ..
+            } => {
+                d.removed_live.remove(*dense_slot);
+                d.added_live.insert(*dense_slot);
+                if *is_public_world {
+                    d.removed_public.remove(*dense_slot);
+                    d.added_public.insert(*dense_slot);
+                } else {
+                    d.added_public.remove(*dense_slot);
+                    d.removed_public.insert(*dense_slot);
+                }
+                if let Some(tid) = type_id {
+                    d.by_type_add.entry(u32::from(tid)).or_default().insert(*dense_slot);
+                }
+                if let Some(sid) = source_id {
+                    d.by_source_add.entry(u32::from(sid)).or_default().insert(*dense_slot);
+                }
+                if let Some(old_acl) = d.slot_acl_override.insert(*dense_slot, *acl_ref)
+                    && old_acl != *acl_ref {
+                        if let Some(a) = d.by_acl_add.get_mut(&old_acl) {
+                            a.remove(*dense_slot);
+                        }
+                        d.by_acl_rem.entry(old_acl).or_default().insert(*dense_slot);
+                    }
+                if let Some(r) = d.by_acl_rem.get_mut(acl_ref) {
+                    r.remove(*dense_slot);
+                }
+                d.by_acl_add.entry(*acl_ref).or_default().insert(*dense_slot);
+                if let Some(first) = chunks.first() {
+                    d.page_chunks_overlay.insert(
+                        *dense_slot,
+                        PageChunkRange {
+                            first_chunk_id: first.chunk_id as u32,
+                            chunk_count: chunks.len() as u16,
+                            flags: 0,
+                        },
+                    );
+                }
+            }
+            WalOp::DeletePage { dense_slot, .. } | WalOp::PurgePage { dense_slot, .. } => {
+                d.added_live.remove(*dense_slot);
+                d.removed_live.insert(*dense_slot);
+                d.added_public.remove(*dense_slot);
+                d.removed_public.insert(*dense_slot);
+                for bm in d.by_type_add.values_mut() {
+                    bm.remove(*dense_slot);
+                }
+                for bm in d.by_source_add.values_mut() {
+                    bm.remove(*dense_slot);
+                }
+                for bm in d.by_acl_add.values_mut() {
+                    bm.remove(*dense_slot);
+                }
+                d.slot_acl_override.remove(dense_slot);
+                d.page_chunks_overlay.remove(dense_slot);
+            }
+            WalOp::UpdatePolicy {
+                acl_ref,
+                is_public_world,
+                affected_slots,
+                ..
+            } => {
+                let mut target_slots = disk_acl_bm
+                    .as_ref()
+                    .map(|a| (**a).clone())
+                    .unwrap_or_default();
+                if let Some(add) = d.by_acl_add.get(acl_ref) {
+                    target_slots |= add;
+                }
+                if let Some(rem) = d.by_acl_rem.get(acl_ref) {
+                    target_slots -= rem;
+                }
+                for (&slot, &cur_acl) in &d.slot_acl_override {
+                    if cur_acl != *acl_ref {
+                        target_slots.remove(slot);
+                    }
+                }
+                for &slot in affected_slots {
+                    if let Some(old_acl) = d.slot_acl_override.insert(slot, *acl_ref)
+                        && old_acl != *acl_ref
+                    {
+                        if let Some(a) = d.by_acl_add.get_mut(&old_acl) {
+                            a.remove(slot);
+                        }
+                        d.by_acl_rem.entry(old_acl).or_default().insert(slot);
+                    }
+                    if let Some(r) = d.by_acl_rem.get_mut(acl_ref) {
+                        r.remove(slot);
+                    }
+                    d.by_acl_add.entry(*acl_ref).or_default().insert(slot);
+                    target_slots.insert(slot);
+                }
+                if target_slots.is_empty() {
+                    mutated = false;
+                } else if *is_public_world {
+                    d.removed_public -= &target_slots;
+                    d.added_public |= &target_slots;
+                } else {
+                    d.added_public -= &target_slots;
+                    d.removed_public |= &target_slots;
+                }
+            }
+            _ => {
+                mutated = false;
+            }
+        }
+        if mutated {
+            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+            self.deltas_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn public_delta_bitmaps(&self) -> (RoaringBitmap, RoaringBitmap) {
+        let d = self.deltas.read().unwrap();
+        (d.added_public.clone(), d.removed_public.clone())
+    }
+
+    pub fn live_pages(&self, snap: &ConsistentSnapshot) -> io::Result<RoaringBitmap> {
+        let mut bm = (*self.load_disk_bitmap(KIND_LIVE_PAGES, 0)?).clone();
+        let d = self.deltas.read().unwrap();
+        bm |= &d.added_live;
+        bm -= &d.removed_live;
+        for &slot in &snap.wal_tail_mask.deleted_or_purged_slots {
+            bm.remove(slot);
+        }
+        let q = self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0)?;
+        bm -= q.as_ref();
+        Ok(bm)
+    }
+
+    pub fn by_type(&self, type_id: u32) -> io::Result<RoaringBitmap> {
+        let mut bm = (*self.load_disk_bitmap(KIND_BY_TYPE, type_id)?).clone();
+        if let Some(add) = self.deltas.read().unwrap().by_type_add.get(&type_id) {
+            bm |= add;
+        }
+        Ok(bm)
+    }
+
+    pub fn by_source(&self, source_id: u32) -> io::Result<RoaringBitmap> {
+        let mut bm = (*self.load_disk_bitmap(KIND_BY_SOURCE, source_id)?).clone();
+        if let Some(add) = self.deltas.read().unwrap().by_source_add.get(&source_id) {
+            bm |= add;
+        }
+        Ok(bm)
+    }
+
+    pub fn by_tag(&self, tag_id: u32) -> io::Result<RoaringBitmap> {
+        Ok((*self.load_disk_bitmap(KIND_BY_TAG, tag_id)?).clone())
+    }
+
+    pub fn by_acl(&self, acl_ref: u32) -> io::Result<RoaringBitmap> {
+        let mut bm = (*self.load_disk_bitmap(KIND_BY_ACL, acl_ref)?).clone();
+        let d = self.deltas.read().unwrap();
+        if let Some(add) = d.by_acl_add.get(&acl_ref) {
+            bm |= add;
+        }
+        if let Some(rem) = d.by_acl_rem.get(&acl_ref) {
+            bm -= rem;
+        }
+        for (&slot, &cur_acl) in &d.slot_acl_override {
+            if cur_acl != acl_ref {
+                bm.remove(slot);
+            }
+        }
+        Ok(bm)
+    }
+
+    pub fn emb_state_chunks(&self, state: u8) -> io::Result<Arc<RoaringBitmap>> {
+        self.load_disk_bitmap(KIND_EMB_STATE, u32::from(state))
+    }
+
+    pub fn page_chunk_range(&self, dense_slot: u32) -> io::Result<Option<PageChunkRange>> {
+        if let Some(&r) = self.deltas.read().unwrap().page_chunks_overlay.get(&dense_slot) {
+            return Ok(Some(r));
+        }
+        let fguard = self.page_chunks_file.read().unwrap();
+        let Some(f) = fguard.as_ref() else {
+            return Ok(None);
+        };
+        let off = u64::from(dense_slot) * PageChunkRange::ENCODED_BYTES as u64;
+        let mut buf = [0_u8; PageChunkRange::ENCODED_BYTES];
+        match f.read_exact_at(&mut buf, off) {
+            Ok(()) => Ok(Some(PageChunkRange::decode(&buf))),
+            Err(_) => Ok(None),
+        }
+    }
+
+    pub fn expand_pages_to_chunks(&self, pages: &RoaringBitmap) -> io::Result<RoaringBitmap> {
+        let mut chunks = RoaringBitmap::new();
+        let fguard = self.page_chunks_file.read().unwrap();
+        let deltas = self.deltas.read().unwrap();
+        if let Some(f) = fguard.as_ref() {
+            let file_len = f.metadata()?.len();
+            let max_slots = (file_len / 8) as u32;
+            let mut buf = [0_u8; 8];
+            for slot in pages.iter() {
+                let r = if let Some(&ov) = deltas.page_chunks_overlay.get(&slot) {
+                    ov
+                } else if slot < max_slots {
+                    f.read_exact_at(&mut buf, u64::from(slot) * 8)?;
+                    PageChunkRange::decode(&buf)
+                } else {
+                    continue;
+                };
+                if r.chunk_count > 0 {
+                    chunks.insert_range(r.first_chunk_id..r.first_chunk_id + u32::from(r.chunk_count));
+                }
+            }
+        } else {
+            for slot in pages.iter() {
+                if let Some(&r) = deltas.page_chunks_overlay.get(&slot)
+                    && r.chunk_count > 0 {
+                        chunks.insert_range(r.first_chunk_id..r.first_chunk_id + u32::from(r.chunk_count));
+                    }
+            }
+        }
+        Ok(chunks)
+    }
+
+    fn write_bm(buf: &mut Vec<u8>, bm: &RoaringBitmap) -> io::Result<()> {
+        let sz = bm.serialized_size();
+        buf.extend_from_slice(&(sz as u32).to_le_bytes());
+        bm.serialize_into(buf)?;
+        Ok(())
+    }
+
+    fn write_bm_map(buf: &mut Vec<u8>, map: &HashMap<u32, RoaringBitmap>) -> io::Result<()> {
+        let mut entries: Vec<(u32, &RoaringBitmap)> = map
+            .iter()
+            .filter(|(_, bm)| !bm.is_empty())
+            .map(|(&k, bm)| (k, bm))
+            .collect();
+        entries.sort_unstable_by_key(|(k, _)| *k);
+        buf.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (k, bm) in entries {
+            buf.extend_from_slice(&k.to_le_bytes());
+            Self::write_bm(buf, bm)?;
+        }
+        Ok(())
+    }
+
+    fn read_bm(raw: &[u8], pos: &mut usize) -> io::Result<RoaringBitmap> {
+        if *pos + 4 > raw.len() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated roaring bitmap len"));
+        }
+        let sz = u32::from_le_bytes(raw[*pos..*pos + 4].try_into().unwrap()) as usize;
+        *pos += 4;
+        if *pos + sz > raw.len() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated roaring bitmap body"));
+        }
+        let bm = RoaringBitmap::deserialize_from(Cursor::new(&raw[*pos..*pos + sz]))?;
+        *pos += sz;
+        Ok(bm)
+    }
+
+    fn read_bm_map(raw: &[u8], pos: &mut usize) -> io::Result<HashMap<u32, RoaringBitmap>> {
+        if *pos + 4 > raw.len() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated roaring map len"));
+        }
+        let count = u32::from_le_bytes(raw[*pos..*pos + 4].try_into().unwrap()) as usize;
+        *pos += 4;
+        let mut map = HashMap::with_capacity(count);
+        for _ in 0..count {
+            if *pos + 4 > raw.len() {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated roaring map key"));
+            }
+            let k = u32::from_le_bytes(raw[*pos..*pos + 4].try_into().unwrap());
+            *pos += 4;
+            let bm = Self::read_bm(raw, pos)?;
+            map.insert(k, bm);
+        }
+        Ok(map)
+    }
+
+    fn load_deltas_file(path: &Path) -> io::Result<LiveDeltaBitmaps> {
+        let mut d = LiveDeltaBitmaps::default();
+        if !path.exists() {
+            return Ok(d);
+        }
+        let raw = std::fs::read(path)?;
+        if raw.len() < 8 || &raw[0..8] != ROARING_DELTAS_MAGIC {
+            return Ok(d);
+        }
+        let mut pos = 8_usize;
+        d.added_live = Self::read_bm(&raw, &mut pos)?;
+        d.removed_live = Self::read_bm(&raw, &mut pos)?;
+        d.added_public = Self::read_bm(&raw, &mut pos)?;
+        d.removed_public = Self::read_bm(&raw, &mut pos)?;
+        d.by_type_add = Self::read_bm_map(&raw, &mut pos)?;
+        d.by_source_add = Self::read_bm_map(&raw, &mut pos)?;
+        d.by_acl_add = Self::read_bm_map(&raw, &mut pos)?;
+        d.by_acl_rem = Self::read_bm_map(&raw, &mut pos)?;
+        if pos + 4 <= raw.len() {
+            let n_ov = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            for _ in 0..n_ov {
+                if pos + 8 > raw.len() {
+                    break;
+                }
+                let slot = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
+                let acl_ref = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
+                pos += 8;
+                d.slot_acl_override.insert(slot, acl_ref);
+            }
+        }
+        if pos + 4 <= raw.len() {
+            let n_pc = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            for _ in 0..n_pc {
+                if pos + 12 > raw.len() {
+                    break;
+                }
+                let slot = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap());
+                let range = PageChunkRange::decode(raw[pos + 4..pos + 12].try_into().unwrap());
+                pos += 12;
+                d.page_chunks_overlay.insert(slot, range);
+            }
+        }
+        Ok(d)
+    }
+
+    pub fn is_deltas_dirty(&self) -> bool {
+        self.deltas_dirty.load(Ordering::Acquire)
+            || self.dirty_gen.load(Ordering::Acquire) != self.persisted_gen.load(Ordering::Acquire)
+    }
+
+    pub fn persist_acl_and_live_updates(&self) -> io::Result<()> {
+        let _pl = self.persist_lock.lock().unwrap();
+        if !self.is_deltas_dirty() {
+            return Ok(());
+        }
+        let (snap_gen, buf) = {
+            let d = self.deltas.read().unwrap();
+            let cur_gen = self.dirty_gen.load(Ordering::Acquire);
+            let mut out = Vec::with_capacity(512);
+            out.extend_from_slice(ROARING_DELTAS_MAGIC);
+            Self::write_bm(&mut out, &d.added_live)?;
+            Self::write_bm(&mut out, &d.removed_live)?;
+            Self::write_bm(&mut out, &d.added_public)?;
+            Self::write_bm(&mut out, &d.removed_public)?;
+            Self::write_bm_map(&mut out, &d.by_type_add)?;
+            Self::write_bm_map(&mut out, &d.by_source_add)?;
+            Self::write_bm_map(&mut out, &d.by_acl_add)?;
+            Self::write_bm_map(&mut out, &d.by_acl_rem)?;
+
+            let mut ovs: Vec<(u32, u32)> = d.slot_acl_override.iter().map(|(&k, &v)| (k, v)).collect();
+            ovs.sort_unstable_by_key(|(k, _)| *k);
+            out.extend_from_slice(&(ovs.len() as u32).to_le_bytes());
+            for (slot, acl_ref) in ovs {
+                out.extend_from_slice(&slot.to_le_bytes());
+                out.extend_from_slice(&acl_ref.to_le_bytes());
+            }
+
+            let mut pcs: Vec<(u32, PageChunkRange)> =
+                d.page_chunks_overlay.iter().map(|(&k, &v)| (k, v)).collect();
+            pcs.sort_unstable_by_key(|(k, _)| *k);
+            out.extend_from_slice(&(pcs.len() as u32).to_le_bytes());
+            for (slot, range) in pcs {
+                out.extend_from_slice(&slot.to_le_bytes());
+                out.extend_from_slice(&range.encode());
+            }
+            (cur_gen, out)
+        };
+        write_atomic_file_synced(&self.root, "roaring_deltas.bin", &buf)?;
+        self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
+        {
+            let _d = self.deltas.read().unwrap();
+            if self.dirty_gen.load(Ordering::Acquire) == snap_gen {
+                self.deltas_dirty.store(false, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Policy-5 ACL rule for one `acl_ref`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AclPolicyRule {
+    pub acl_ref: u32,
+    pub is_public_world: bool,
+    pub allowed_principals: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AclStateDisk {
+    version: u32,
+    policy_epoch: u64,
+    caller_grant_epoch: u64,
+    policies: BTreeMap<u32, AclPolicyRule>,
+    caller_grants: BTreeMap<String, BTreeSet<u32>>,
+}
+
+#[derive(Debug, Default)]
+struct AclState {
+    policies: BTreeMap<u32, AclPolicyRule>,
+    caller_grants: BTreeMap<String, BTreeSet<u32>>,
+    cache: HashMap<(String, u64, u64, u64), Arc<RoaringBitmap>>,
+}
+
+/// Policy-5 ACL cache strictly keyed by `(caller_id, policy_epoch, caller_grant_epoch, slot_epoch)`
+/// with atomic on-disk persistence (`acl_state.bin`) and `ConsistentSnapshot.wal_tail_mask`
+/// enforcement BEFORE scoring/ranking.
+pub struct Policy5AclCache {
+    root: Option<PathBuf>,
+    state: RwLock<AclState>,
+    policy_epoch: AtomicU64,
+    caller_grant_epoch: AtomicU64,
+    slot_epoch: AtomicU64,
+    dirty: AtomicBool,
+    dirty_gen: AtomicU64,
+    persisted_gen: AtomicU64,
+    persist_lock: Mutex<()>,
+    bug_ignore_caller_grant_epoch: AtomicBool,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
+}
+
+impl Default for Policy5AclCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Policy5AclCache {
+    pub fn new() -> Self {
+        let mut policies = BTreeMap::new();
+        policies.insert(
+            0,
+            AclPolicyRule {
+                acl_ref: 0,
+                is_public_world: true,
+                allowed_principals: BTreeSet::new(),
+            },
+        );
+        Self {
+            root: None,
+            state: RwLock::new(AclState {
+                policies,
+                caller_grants: BTreeMap::new(),
+                cache: HashMap::new(),
+            }),
+            policy_epoch: AtomicU64::new(0),
+            caller_grant_epoch: AtomicU64::new(0),
+            slot_epoch: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            dirty_gen: AtomicU64::new(0),
+            persisted_gen: AtomicU64::new(0),
+            persist_lock: Mutex::new(()),
+            bug_ignore_caller_grant_epoch: AtomicBool::new(false),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
+        }
+    }
+
+    pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let path = root.join("acl_state.bin");
+        let (mut policies, caller_grants, policy_epoch, caller_grant_epoch) = if path.exists() {
+            let raw = std::fs::read(&path)?;
+            let disk: AclStateDisk = serde_json::from_slice(&raw)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            (
+                disk.policies,
+                disk.caller_grants,
+                disk.policy_epoch,
+                disk.caller_grant_epoch,
+            )
+        } else {
+            (BTreeMap::new(), BTreeMap::new(), 0, 0)
+        };
+        policies.entry(0).or_insert_with(|| AclPolicyRule {
+            acl_ref: 0,
+            is_public_world: true,
+            allowed_principals: BTreeSet::new(),
+        });
+        Ok(Self {
+            root: Some(root),
+            state: RwLock::new(AclState {
+                policies,
+                caller_grants,
+                cache: HashMap::new(),
+            }),
+            policy_epoch: AtomicU64::new(policy_epoch),
+            caller_grant_epoch: AtomicU64::new(caller_grant_epoch),
+            slot_epoch: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            dirty_gen: AtomicU64::new(0),
+            persisted_gen: AtomicU64::new(0),
+            persist_lock: Mutex::new(()),
+            bug_ignore_caller_grant_epoch: AtomicBool::new(false),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
+        })
+    }
+
+    pub fn epochs(&self) -> (u64, u64) {
+        (
+            self.policy_epoch.load(Ordering::Acquire),
+            self.caller_grant_epoch.load(Ordering::Acquire),
+        )
+    }
+
+    pub fn persist(&self, policy_epoch: u64, caller_grant_epoch: u64) -> io::Result<()> {
+        let Some(ref root) = self.root else {
+            return Ok(());
+        };
+        let _pl = self.persist_lock.lock().unwrap();
+        let pe = self.policy_epoch.fetch_max(policy_epoch, Ordering::AcqRel).max(policy_epoch);
+        let ge = self
+            .caller_grant_epoch
+            .fetch_max(caller_grant_epoch, Ordering::AcqRel)
+            .max(caller_grant_epoch);
+        let dst = root.join("acl_state.bin");
+        let (snap_gen, payload) = {
+            let st = self.state.read().unwrap();
+            let cur_gen = self.dirty_gen.load(Ordering::Acquire);
+            let is_dirty = self.dirty.load(Ordering::Acquire)
+                || cur_gen != self.persisted_gen.load(Ordering::Acquire);
+            let has_non_default =
+                st.policies.len() > 1 || !st.caller_grants.is_empty() || pe > 0 || ge > 0;
+            if !is_dirty && (!has_non_default || dst.exists()) {
+                return Ok(());
+            }
+            let disk = AclStateDisk {
+                version: 1,
+                policy_epoch: pe,
+                caller_grant_epoch: ge,
+                policies: st.policies.clone(),
+                caller_grants: st.caller_grants.clone(),
+            };
+            let bytes = serde_json::to_vec(&disk).map_err(|e| io::Error::other(e.to_string()))?;
+            (cur_gen, bytes)
+        };
+        write_atomic_file_synced(root, "acl_state.bin", &payload)?;
+        self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
+        {
+            let _st = self.state.read().unwrap();
+            if self.dirty_gen.load(Ordering::Acquire) == snap_gen {
+                self.dirty.store(false, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_bug_ignore_caller_grant_epoch(&self, v: bool) {
+        self.bug_ignore_caller_grant_epoch.store(v, Ordering::SeqCst);
+        self.state.write().unwrap().cache.clear();
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.slot_epoch.fetch_add(1, Ordering::AcqRel);
+        self.state.write().unwrap().cache.clear();
+    }
+
+    pub fn policy_is_public(&self, acl_ref: u32) -> Option<bool> {
+        self.state
+            .read()
+            .unwrap()
+            .policies
+            .get(&acl_ref)
+            .map(|r| r.is_public_world)
+    }
+
+    pub fn upsert_policy(&self, rule: AclPolicyRule) {
+        let mut st = self.state.write().unwrap();
+        st.policies.insert(rule.acl_ref, rule);
+        st.cache.clear();
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    pub fn grant_principal(&self, principal_id: &str, acl_ref: u32) {
+        let mut st = self.state.write().unwrap();
+        st.caller_grants
+            .entry(principal_id.to_string())
+            .or_default()
+            .insert(acl_ref);
+        st.cache.clear();
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    pub fn revoke_principal(&self, principal_id: &str, acl_ref: Option<u32>) {
+        let mut st = self.state.write().unwrap();
+        match acl_ref {
+            None => {
+                st.caller_grants.remove(principal_id);
+                for rule in st.policies.values_mut() {
+                    rule.allowed_principals.remove(principal_id);
+                }
+            }
+            Some(r) => {
+                if let Some(s) = st.caller_grants.get_mut(principal_id) {
+                    s.remove(&r);
+                }
+                if let Some(rule) = st.policies.get_mut(&r) {
+                    rule.allowed_principals.remove(principal_id);
+                }
+            }
+        }
+        if !self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst) {
+            st.cache.retain(|(p, _, _, _), _| p != principal_id);
+        }
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    pub fn apply_wal_op(&self, op: &WalOp) {
+        match op {
+            WalOp::UpdatePolicy {
+                acl_ref,
+                policy_json,
+                is_public_world,
+                new_policy_epoch,
+                ..
+            } => {
+                let allowed_principals = serde_json::from_str::<AclPolicyRule>(policy_json)
+                    .map(|r| r.allowed_principals)
+                    .unwrap_or_default();
+                self.upsert_policy(AclPolicyRule {
+                    acl_ref: *acl_ref,
+                    is_public_world: *is_public_world,
+                    allowed_principals,
+                });
+                self.slot_epoch.fetch_add(1, Ordering::AcqRel);
+                self.policy_epoch.fetch_max(*new_policy_epoch, Ordering::AcqRel);
+            }
+            WalOp::RevokeGrant {
+                principal_id,
+                revoked_rule_id,
+                new_caller_grant_epoch,
+                ..
+            } => {
+                let parsed_ref = revoked_rule_id.as_deref().and_then(|s| s.parse::<u32>().ok());
+                self.revoke_principal(principal_id, parsed_ref);
+                self.caller_grant_epoch
+                    .fetch_max(*new_caller_grant_epoch, Ordering::AcqRel);
+            }
+            WalOp::GrantPrincipal {
+                principal_id,
+                acl_ref,
+                new_caller_grant_epoch,
+                ..
+            } => {
+                self.grant_principal(principal_id, *acl_ref);
+                self.caller_grant_epoch
+                    .fetch_max(*new_caller_grant_epoch, Ordering::AcqRel);
+            }
+            WalOp::PutPage { .. } | WalOp::DeletePage { .. } | WalOp::PurgePage { .. } => {
+                self.slot_epoch.fetch_add(1, Ordering::AcqRel);
+                self.state.write().unwrap().cache.clear();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn allowed_pages(
+        &self,
+        caller_id: Option<&str>,
+        roaring: &DemandRoaringIndex,
+        snap: &ConsistentSnapshot,
+    ) -> io::Result<RoaringBitmap> {
+        let Some(principal) = caller_id else {
+            return roaring.live_pages(snap);
+        };
+
+        let ignore_grant = self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst);
+        let slot_ep = self.slot_epoch.load(Ordering::Acquire);
+        let cache_key = if ignore_grant {
+            (principal.to_string(), snap.policy_epoch, 0_u64, slot_ep)
+        } else {
+            (
+                principal.to_string(),
+                snap.policy_epoch,
+                snap.caller_grant_epoch,
+                slot_ep,
+            )
+        };
+
+        if let Some(cached) = self.state.read().unwrap().cache.get(&cache_key) {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+            let mut bm = (**cached).clone();
+            for &slot in &snap.wal_tail_mask.deleted_or_purged_slots {
+                bm.remove(slot);
+            }
+            return Ok(bm);
+        }
+
+        self.cache_misses.fetch_add(1, Ordering::Relaxed);
+        let (allowed_refs, policy_map) = {
+            let st = self.state.read().unwrap();
+            let mut refs = BTreeSet::new();
+            let grants = st.caller_grants.get(principal);
+            let revoked_in_tail = !ignore_grant
+                && snap
+                    .wal_tail_mask
+                    .revoked_principals
+                    .contains_key(principal);
+
+            for (&acl_ref, rule) in &st.policies {
+                if rule.is_public_world {
+                    refs.insert(acl_ref);
+                } else if !revoked_in_tail {
+                    let has_policy = rule.allowed_principals.contains(principal);
+                    let has_grant = grants.is_some_and(|g| g.contains(&acl_ref));
+                    if has_policy || has_grant {
+                        refs.insert(acl_ref);
+                    }
+                }
+            }
+            (refs, st.policies.clone())
+        };
+
+        let live = roaring.live_pages(snap)?;
+        let mut allowed = RoaringBitmap::new();
+        for &r in &allowed_refs {
+            allowed |= roaring.by_acl(r)?;
+        }
+        for (&slot, ov) in &snap.wal_tail_mask.policy_overrides {
+            let can_see = if let Some(rule) = policy_map.get(&ov.acl_ref) {
+                if !rule.is_public_world {
+                    allowed_refs.contains(&ov.acl_ref)
+                } else if ov.acl_ref == 0 {
+                    ov.is_public_world
+                } else {
+                    true
+                }
+            } else {
+                ov.is_public_world
+            };
+            if can_see {
+                allowed.insert(slot);
+            } else {
+                allowed.remove(slot);
+            }
+        }
+        allowed &= &live;
+
+        let arc = Arc::new(allowed.clone());
+        if self.slot_epoch.load(Ordering::Acquire) == slot_ep {
+            let mut st = self.state.write().unwrap();
+            if st.cache.len() > 4096 {
+                st.cache.clear();
+            }
+            st.cache.insert(cache_key, arc);
+        }
+        Ok(allowed)
+    }
+
+    pub fn counts(&self) -> (usize, usize) {
+        let st = self.state.read().unwrap();
+        let grants: usize = st.caller_grants.values().map(|s| s.len()).sum();
+        (st.policies.len(), grants)
+    }
+
+    pub fn load_policy_public_map(root: &Path) -> io::Result<HashMap<u32, bool>> {
+        let path = root.join("acl_state.bin");
+        let mut out = HashMap::new();
+        out.insert(0, true);
+        if path.exists() {
+            let raw = std::fs::read(&path)?;
+            let disk: AclStateDisk = serde_json::from_slice(&raw)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            for (k, v) in disk.policies {
+                out.insert(k, v.is_public_world);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn cache_stats(&self) -> (u64, u64) {
+        (
+            self.cache_hits.load(Ordering::Relaxed),
+            self.cache_misses.load(Ordering::Relaxed),
+        )
+    }
+}

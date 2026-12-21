@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gbrain-contract",
+    "crates/gbrain-wal",
+    "crates/gbrain-meta-graph",
+    "crates/gbrain-bm25",
+    "crates/gbrain-vector",
+    "crates/gbrain-stage1",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+gbrain-contract = { path = "crates/gbrain-contract" }
+gbrain-wal = { path = "crates/gbrain-wal" }
+gbrain-meta-graph = { path = "crates/gbrain-meta-graph" }
+gbrain-bm25 = { path = "crates/gbrain-bm25" }
+gbrain-vector = { path = "crates/gbrain-vector" }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+roaring = "0.11"
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

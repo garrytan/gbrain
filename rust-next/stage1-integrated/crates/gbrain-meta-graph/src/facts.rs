@@ -1,0 +1,567 @@
+#![forbid(unsafe_code)]
+
+use crate::meta::write_atomic_file_synced;
+use gbrain_contract::{ConsistentSnapshot, WalOp};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+
+/// Exact PG `FINGERPRINT_PUNCTUATION` from `src/core/facts/withdrawal-schema.ts:12`.
+/// `+` and `#` are intentionally preserved ("C++", "C#", "F#").
+pub const FINGERPRINT_PUNCTUATION: &str =
+    "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~\u{2018}\u{2019}\u{201a}\u{201c}\u{201d}\u{201e}\u{00ab}\u{00bb}\u{2039}\u{203a}\u{2013}\u{2014}\u{2015}\u{2026}\u{00b7}\u{2022}\u{00a1}\u{00bf}";
+
+/// Byte-identical Rust twin of `gbrain_fact_normalize` / `normalizeLoweredClaim` in
+/// `src/core/facts/withdrawal-schema.ts:15-19`.
+pub fn normalize_lowered_claim(claim: &str) -> String {
+    let lowered = claim.to_lowercase();
+    let mut step1 = String::with_capacity(lowered.len());
+    for ch in lowered.chars() {
+        if FINGERPRINT_PUNCTUATION.contains(ch) || ch.is_whitespace() {
+            step1.push(' ');
+        } else {
+            step1.push(ch);
+        }
+    }
+    let mut step2 = String::with_capacity(step1.len());
+    let mut prev_space = false;
+    for ch in step1.chars() {
+        if ch == ' ' {
+            if !prev_space {
+                step2.push(' ');
+                prev_space = true;
+            }
+        } else {
+            step2.push(ch);
+            prev_space = false;
+        }
+    }
+    let chars: Vec<char> = step2.chars().collect();
+    let mut step3 = String::with_capacity(step2.len());
+    for i in 0..chars.len() {
+        if chars[i] == '.' {
+            let next = chars.get(i + 1).copied();
+            if matches!(next, None | Some('.') | Some(' ')) {
+                step3.push(' ');
+            } else {
+                step3.push('.');
+            }
+        } else {
+            step3.push(chars[i]);
+        }
+    }
+    let mut out = String::with_capacity(step3.len());
+    let mut in_space = true;
+    for ch in step3.chars() {
+        if ch == ' ' {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+pub fn fact_fingerprint_v2(claim: &str) -> [u8; 32] {
+    let norm = normalize_lowered_claim(claim);
+    let mut h = Sha256::new();
+    h.update(norm.as_bytes());
+    h.finalize().into()
+}
+
+pub fn fact_fingerprint_v1(claim: &str) -> [u8; 32] {
+    let trimmed = claim.trim().to_lowercase();
+    let mut norm = String::with_capacity(trimmed.len());
+    let mut prev_ws = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                norm.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            norm.push(ch);
+            prev_ws = false;
+        }
+    }
+    let mut h = Sha256::new();
+    h.update(norm.as_bytes());
+    h.finalize().into()
+}
+
+pub fn hex_prefix_16(hash: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(16);
+    for b in &hash[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FactVectorState {
+    Valid1024,
+    Missing,
+    MismatchedModel { dim: u16 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FactRecord {
+    pub fact_id: u64,
+    pub source_id: String,
+    pub entity_slug: Option<String>,
+    pub source_markdown_slug: Option<String>,
+    pub origin_dense_slot: Option<u32>,
+    pub claim_text: String,
+    pub fingerprint_v2: [u8; 32],
+    pub fingerprint_v1: [u8; 32],
+    pub vector_state: FactVectorState,
+    pub vector_space_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WithdrawalKey {
+    pub source_id: String,
+    pub subject: String,
+    pub fingerprint: [u8; 32],
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct FactStoreDisk {
+    facts: Vec<FactRecord>,
+    withdrawals_v2: HashSet<WithdrawalKey>,
+    withdrawals_v1: HashSet<WithdrawalKey>,
+    legacy_prefixes: HashSet<(String, String, String)>,
+    purges: HashSet<WithdrawalKey>,
+}
+
+pub struct FactStore {
+    root: PathBuf,
+    inner: RwLock<FactStoreDisk>,
+    dirty: AtomicBool,
+    dirty_gen: AtomicU64,
+    persisted_gen: AtomicU64,
+    persist_lock: Mutex<()>,
+}
+
+impl FactStore {
+    pub fn open_or_empty(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        let path = root.join("facts_store.json");
+        let inner = if path.exists() {
+            let raw = std::fs::read(&path)?;
+            serde_json::from_slice(&raw).unwrap_or_default()
+        } else {
+            FactStoreDisk::default()
+        };
+        Ok(Self {
+            root,
+            inner: RwLock::new(inner),
+            dirty: AtomicBool::new(false),
+            dirty_gen: AtomicU64::new(0),
+            persisted_gen: AtomicU64::new(0),
+            persist_lock: Mutex::new(()),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_fact(
+        &self,
+        fact_id: u64,
+        source_id: &str,
+        entity_slug: Option<String>,
+        source_markdown_slug: Option<String>,
+        origin_dense_slot: Option<u32>,
+        claim_text: &str,
+        vector_dim: u16,
+        vector_space_id: u32,
+    ) -> FactVectorState {
+        let vector_state = match vector_dim {
+            0 => FactVectorState::Missing,
+            1024 => FactVectorState::Valid1024,
+            d => FactVectorState::MismatchedModel { dim: d },
+        };
+        let rec = FactRecord {
+            fact_id,
+            source_id: source_id.to_string(),
+            entity_slug,
+            source_markdown_slug,
+            origin_dense_slot,
+            claim_text: claim_text.to_string(),
+            fingerprint_v2: fact_fingerprint_v2(claim_text),
+            fingerprint_v1: fact_fingerprint_v1(claim_text),
+            vector_state,
+            vector_space_id,
+        };
+        self.inner.write().unwrap().facts.push(rec);
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+        vector_state
+    }
+
+    pub fn apply_wal_op(&self, op: &WalOp) {
+        let mut st = self.inner.write().unwrap();
+        let mut mutated = true;
+        match op {
+            WalOp::AssertStructuredFact { record, .. } => {
+                if !st.facts.iter().any(|f| f.fact_id == record.assertion_id) {
+                    st.facts.push(FactRecord {
+                    fact_id: record.assertion_id,
+                    source_id: record.source_id.clone(),
+                    entity_slug: record.entity_slug.clone(),
+                    source_markdown_slug: record.source_markdown_slug.clone(),
+                    origin_dense_slot: None,
+                    claim_text: record.claim_text.clone(),
+                    fingerprint_v2: record.fingerprint_v2,
+                    fingerprint_v1: record.fingerprint_v1,
+                    vector_state: FactVectorState::Missing,
+                    vector_space_id: 0,
+                });
+                }
+            }
+            WalOp::WithdrawFact {
+                source_id,
+                subject,
+                fingerprint_v2,
+                fingerprint_v1,
+                legacy_prefix_16hex,
+                ..
+            } => {
+                let subj = subject.clone().unwrap_or_else(|| "*".to_string());
+                st.withdrawals_v2.insert(WithdrawalKey {
+                    source_id: source_id.clone(),
+                    subject: subj.clone(),
+                    fingerprint: *fingerprint_v2,
+                });
+                st.withdrawals_v1.insert(WithdrawalKey {
+                    source_id: source_id.clone(),
+                    subject: subj.clone(),
+                    fingerprint: *fingerprint_v1,
+                });
+                if let Some(p16) = legacy_prefix_16hex {
+                    st.legacy_prefixes
+                        .insert((source_id.clone(), subj, p16.clone()));
+                }
+            }
+            WalOp::PurgeFact {
+                source_id,
+                subject,
+                fingerprint_v2,
+                ..
+            } => {
+                let subj = subject.clone().unwrap_or_else(|| "*".to_string());
+                let key = WithdrawalKey {
+                    source_id: source_id.clone(),
+                    subject: subj.clone(),
+                    fingerprint: *fingerprint_v2,
+                };
+                st.purges.insert(key);
+                st.facts.retain(|f| {
+                    !(f.source_id == *source_id
+                        && f.fingerprint_v2 == *fingerprint_v2
+                        && Self::subject_covers_fact(&subj, f))
+                });
+            }
+            WalOp::PurgePage { dense_slot, .. } => {
+                st.facts.retain(|f| f.origin_dense_slot != Some(*dense_slot));
+            }
+            _ => {
+                mutated = false;
+            }
+        }
+        if mutated {
+            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn subject_covers_fact(w_subject: &str, f: &FactRecord) -> bool {
+        let src_slug = f.source_markdown_slug.as_deref().unwrap_or("");
+        if src_slug.starts_with("memory/members/") {
+            return w_subject == src_slug;
+        }
+        if w_subject == "*" {
+            return true;
+        }
+        if f.entity_slug.as_deref() == Some(w_subject) {
+            return true;
+        }
+        if (src_slug.starts_with("memory/members/") || src_slug == "memory/scope")
+            && w_subject == src_slug
+        {
+            return true;
+        }
+        let unbacked = f
+            .entity_slug
+            .as_deref()
+            .is_some_and(|e| !e.contains('/'));
+        let owned_subj = w_subject.starts_with("memory/members/") || w_subject == "memory/scope";
+        unbacked && !owned_subj
+    }
+
+    fn is_fact_suppressed(
+        st: &FactStoreDisk,
+        f: &FactRecord,
+        snap: &ConsistentSnapshot,
+        allowed_slots: Option<&roaring::RoaringBitmap>,
+    ) -> bool {
+        if let Some(slot) = f.origin_dense_slot {
+            if snap.wal_tail_mask.is_deleted_or_purged(slot) {
+                return true;
+            }
+            if let Some(allow) = allowed_slots
+                && !allow.contains(slot) {
+                    return true;
+                }
+        }
+        for wt in &snap.wal_tail_mask.fact_tombstones {
+            if wt.source_id == f.source_id {
+                let subj = wt.subject.as_deref().unwrap_or("*");
+                if Self::subject_covers_fact(subj, f)
+                    && (wt.fingerprint_v2 == f.fingerprint_v2
+                        || (!wt.is_purge && wt.fingerprint_v1 == f.fingerprint_v1))
+                {
+                    return true;
+                }
+            }
+        }
+        let p16_v2 = hex_prefix_16(&f.fingerprint_v2);
+        let p16_v1 = hex_prefix_16(&f.fingerprint_v1);
+        for w in &st.purges {
+            if w.source_id == f.source_id
+                && w.fingerprint == f.fingerprint_v2
+                && Self::subject_covers_fact(&w.subject, f)
+            {
+                return true;
+            }
+        }
+        for w in &st.withdrawals_v2 {
+            if w.source_id == f.source_id
+                && w.fingerprint == f.fingerprint_v2
+                && Self::subject_covers_fact(&w.subject, f)
+            {
+                return true;
+            }
+        }
+        for w in &st.withdrawals_v1 {
+            if w.source_id == f.source_id
+                && w.fingerprint == f.fingerprint_v1
+                && Self::subject_covers_fact(&w.subject, f)
+            {
+                return true;
+            }
+        }
+        for (src, subj, p16) in &st.legacy_prefixes {
+            if src == &f.source_id
+                && (p16 == &p16_v2 || p16 == &p16_v1)
+                && Self::subject_covers_fact(subj, f)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn lexical_search(
+        &self,
+        query: &str,
+        snap: &ConsistentSnapshot,
+        allowed_slots: Option<&roaring::RoaringBitmap>,
+    ) -> Vec<FactRecord> {
+        let q_terms: Vec<String> = query
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '+' && c != '#')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        let st = self.inner.read().unwrap();
+        let mut out = Vec::new();
+        for f in &st.facts {
+            if Self::is_fact_suppressed(&st, f, snap, allowed_slots) {
+                continue;
+            }
+            if q_terms.is_empty() {
+                out.push(f.clone());
+                continue;
+            }
+            let lc = f.claim_text.to_lowercase();
+            if q_terms.iter().all(|t| lc.contains(t.as_str())) {
+                out.push(f.clone());
+            }
+        }
+        out
+    }
+
+    pub fn vector_state_counts(&self) -> HashMap<&'static str, usize> {
+        let st = self.inner.read().unwrap();
+        let mut valid = 0;
+        let mut missing = 0;
+        let mut mismatched = 0;
+        for f in &st.facts {
+            match f.vector_state {
+                FactVectorState::Valid1024 => valid += 1,
+                FactVectorState::Missing => missing += 1,
+                FactVectorState::MismatchedModel { .. } => mismatched += 1,
+            }
+        }
+        let mut m = HashMap::new();
+        m.insert("valid_1024d", valid);
+        m.insert("missing_vector", missing);
+        m.insert("mismatched_model_rejected", mismatched);
+        m
+    }
+
+    pub fn is_claim_withdrawn(
+        &self,
+        source_id: &str,
+        subject: Option<&str>,
+        claim_text: &str,
+        snap: &ConsistentSnapshot,
+    ) -> bool {
+        let probe = FactRecord {
+            fact_id: 0,
+            source_id: source_id.to_string(),
+            entity_slug: subject.map(|s| s.to_string()),
+            source_markdown_slug: subject.map(|s| s.to_string()),
+            origin_dense_slot: None,
+            claim_text: claim_text.to_string(),
+            fingerprint_v2: fact_fingerprint_v2(claim_text),
+            fingerprint_v1: fact_fingerprint_v1(claim_text),
+            vector_state: FactVectorState::Missing,
+            vector_space_id: 0,
+        };
+        let st = self.inner.read().unwrap();
+        Self::is_fact_suppressed(&st, &probe, snap, None)
+    }
+
+    pub fn counts(&self) -> (u64, u64, u64) {
+        let st = self.inner.read().unwrap();
+        (
+            st.facts.len() as u64,
+            st.withdrawals_v2.len() as u64,
+            st.purges.len() as u64,
+        )
+    }
+
+    pub fn persist(&self) -> io::Result<()> {
+        let _pl = self.persist_lock.lock().unwrap();
+        let is_dirty = self.dirty.load(Ordering::Acquire)
+            || self.dirty_gen.load(Ordering::Acquire) != self.persisted_gen.load(Ordering::Acquire);
+        if !is_dirty {
+            return Ok(());
+        }
+        let (snap_gen, raw) = {
+            let st = self.inner.read().unwrap();
+            let cur_gen = self.dirty_gen.load(Ordering::Acquire);
+            let bytes = serde_json::to_vec(&*st).map_err(|e| io::Error::other(e.to_string()))?;
+            (cur_gen, bytes)
+        };
+        write_atomic_file_synced(&self.root, "facts_store.json", &raw)?;
+        self.persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
+        {
+            let _st = self.inner.read().unwrap();
+            if self.dirty_gen.load(Ordering::Acquire) == snap_gen {
+                self.dirty.store(false, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gbrain_contract::{Lsn, WalTailMask};
+
+    #[test]
+    fn pg_parity_fingerprint_punctuation_and_dots() {
+        assert_eq!(normalize_lowered_claim("Uses C++ and Node.js 3.5."), "uses c++ and node.js 3.5");
+        assert_eq!(normalize_lowered_claim("Prefers .NET & C#, F#!"), "prefers .net c# f#");
+        assert_eq!(
+            fact_fingerprint_v2("Alice prefers C++."),
+            fact_fingerprint_v2("  alice   prefers C++! ")
+        );
+        assert_ne!(fact_fingerprint_v2("Uses C++"), fact_fingerprint_v2("Uses C"));
+    }
+
+    #[test]
+    fn gst_2346_member_isolation_and_physical_purge() {
+        let tmp = std::env::temp_dir().join(format!("gbrain-facts-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = FactStore::open_or_empty(&tmp).unwrap();
+
+        store.insert_fact(
+            1,
+            "s1",
+            Some("alice-example".into()),
+            Some("people/alice-example".into()),
+            None,
+            "Alice works at Acme Corp.",
+            1024,
+            1,
+        );
+        store.insert_fact(
+            2,
+            "s1",
+            Some("alice-example".into()),
+            Some("memory/members/member-1".into()),
+            None,
+            "Alice works at Acme Corp.",
+            1024,
+            1,
+        );
+        store.apply_wal_op(&WalOp::WithdrawFact {
+            source_id: "s1".into(),
+            subject: None,
+            fingerprint_v2: fact_fingerprint_v2("Alice works at Acme Corp"),
+            fingerprint_v1: fact_fingerprint_v1("Alice works at Acme Corp"),
+            legacy_prefix_16hex: None,
+            withdrawn_at_us: 100,
+            request_id: None,
+        });
+        let snap = ConsistentSnapshot {
+            checkpoint_lsn: Lsn::ZERO,
+            durable_lsn: Lsn(1),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        let hits = store.lexical_search("acme", &snap, None);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source_markdown_slug.as_deref(), Some("memory/members/member-1"));
+
+        // Physically purge both the normal page fact (via "*") and the member page fact
+        store.apply_wal_op(&WalOp::PurgeFact {
+            source_id: "s1".into(),
+            subject: None,
+            fingerprint_v2: fact_fingerprint_v2("Alice works at Acme Corp."),
+            purged_at_us: 199,
+            request_id: None,
+        });
+        // GST-2346: wildcard PurgeFact("*") MUST NOT delete the member page fact!
+        assert_eq!(store.lexical_search("acme", &snap, None).len(), 1);
+        store.apply_wal_op(&WalOp::PurgeFact {
+            source_id: "s1".into(),
+            subject: Some("memory/members/member-1".into()),
+            fingerprint_v2: fact_fingerprint_v2("Alice works at Acme Corp."),
+            purged_at_us: 200,
+            request_id: None,
+        });
+        store.persist().unwrap();
+        let raw = std::fs::read_to_string(tmp.join("facts_store.json")).unwrap();
+        assert!(!raw.contains("Acme Corp"), "purged claim bytes must NOT survive on disk!");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

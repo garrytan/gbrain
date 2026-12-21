@@ -1,0 +1,17 @@
+[package]
+name = "gbrain-bm25"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gbrain-contract = { workspace = true }
+gbrain-meta-graph = { workspace = true }
+gbrain-wal = { workspace = true }
+roaring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

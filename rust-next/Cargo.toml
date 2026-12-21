@@ -8,6 +8,7 @@ members = [
     "crates/gbrain-next",
     "crates/gbrain-next-standalone",
 ]
+exclude = ["stage1-integrated"]
 
 [workspace.package]
 version = "0.1.0"

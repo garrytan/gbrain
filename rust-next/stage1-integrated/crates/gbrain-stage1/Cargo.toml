@@ -1,0 +1,28 @@
+[package]
+name = "gbrain-stage1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "gbrain-stage1"
+path = "src/main.rs"
+
+[dependencies]
+gbrain-bm25 = { workspace = true }
+gbrain-contract = { workspace = true }
+gbrain-meta-graph = { workspace = true }
+gbrain-vector = { workspace = true }
+gbrain-wal = { workspace = true }
+roaring = { workspace = true }
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chacha20poly1305 = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }
+zeroize = { workspace = true }
