@@ -90,6 +90,7 @@ export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'va
 export interface ManagedFactIntent extends Record<string, unknown> {
   kind: 'managed_facts_entity' | 'managed_facts_complete';
   batchKey: string; inputDigest: string; origin: ManagedFactOrigin | null; originalRequestId: string | null;
+  segmentedWindowKey?: string;
   expected_revision?: string; facts?: FrozenExtractedFact[]; children?: string[];
   /** Direct single-fact writes keep writeSingleFact's supersession rule. */
   supersede?: true;
@@ -122,6 +123,7 @@ export interface ManagedFactsPart { index: number; of: number; deferred_facts: n
 export interface ManagedFactsSession {
   authority: WriteAuthority; binding: WorktreeBinding | null; config: GBrainConfig;
   batchKey: string; inputDigest: string; origin: ManagedFactOrigin | null; originalRequestId: string | null;
+  segmentedWindowKey?: string;
   completionRequestId: string;
   embedding?: FactEmbeddingSignature | null;
   /** #6048: the batch is keyed by its input alone and the caller asked to re-admit facts the canonical file check refused. */
@@ -369,6 +371,7 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   const config = ctx.operationContext?.config ?? ctx.config ?? persistenceConsumerConfig(engine) ?? { engine: engine.kind } as GBrainConfig;
   const session: ManagedFactsSession = { authority, binding: writeThrough ? binding : null, config,
     batchKey, inputDigest, origin, originalRequestId: ctx.persistenceRequestId ?? null,
+    ...(ctx.segmentedWindowKey ? { segmentedWindowKey: ctx.segmentedWindowKey } : {}),
     completionRequestId: ctx.requestId ? requireUuid(ctx.requestId) : managedFactRequestId(batchKey, '__managed_facts_complete__'),
     // #7439: a page-triggered job keeps its write's batch identity on retry, so its retained file refusal is
     // rechecked once the hold clears instead of replayed forever. #7402: a caller's explicit request_id keeps
@@ -667,19 +670,12 @@ function applyBatchToUnresolved(
   }
 }
 
-export async function inspectManagedFactsBatchRefusals(
+async function inspectManagedFactsBatchChain(
   engine: BrainEngine,
-  originalRequestId: string,
+  scope: FactsJournalScope,
+  original: WriteRequest,
+  rootBatchKey: string,
 ): Promise<{ resolved: boolean; destinations: ManagedFactsDestinationRefusal[] } | null> {
-  const original = await getWriteRequestById(engine, originalRequestId);
-  if (!original) return null;
-  const principal = original.authority?.principal ?? { kind: original.principal_kind, id: original.principal_id };
-  const scope: FactsJournalScope = {
-    sourceId: original.source_id,
-    sourceIncarnation: original.source_incarnation,
-    principal,
-  };
-  const rootBatchKey = digest(['managed-facts-v1', principal, original.source_incarnation, original.id]);
   const rootCompletionId = managedFactRequestId(rootBatchKey, '__managed_facts_complete__');
   const candidates: Array<{ label: BatchLabel; batchKey: string; completionRequestId: string }> = [
     { label: 'root', batchKey: rootBatchKey, completionRequestId: rootCompletionId },
@@ -749,6 +745,64 @@ export async function inspectManagedFactsBatchRefusals(
   if (destinations.length === 0 && (hasUninspectableUncommitted || (!sawAnyEntity && rootCompletion.state !== 'committed'))) {
     return null;
   }
+  return { resolved: destinations.length === 0, destinations };
+}
+
+export async function inspectManagedFactsBatchRefusals(
+  engine: BrainEngine,
+  originalRequestId: string,
+): Promise<{ resolved: boolean; destinations: ManagedFactsDestinationRefusal[] } | null> {
+  const original = await getWriteRequestById(engine, originalRequestId);
+  if (!original) return null;
+  const principal = original.authority?.principal ?? { kind: original.principal_kind, id: original.principal_id };
+  const scope: FactsJournalScope = {
+    sourceId: original.source_id,
+    sourceIncarnation: original.source_incarnation,
+    principal,
+  };
+  const rootBatchKey = digest(['managed-facts-v1', principal, original.source_incarnation, original.id]);
+  const single = await inspectManagedFactsBatchChain(engine, scope, original, rootBatchKey);
+  if (single) return single;
+
+  const windowCompletions = await queryFactsJournal(
+    engine,
+    scope,
+    `slug='__managed_facts_complete__' AND intent IS NOT NULL AND NOT compacted AND intent->>'originalRequestId'=$5 ORDER BY sequence ASC`,
+    [original.id],
+  );
+  if (windowCompletions.length === 0) return null;
+
+  const windowRootKeys: string[] = [];
+  const knownKeys = new Set<string>();
+  const registerRootKey = (key: string) => {
+    if (knownKeys.has(key)) return;
+    windowRootKeys.push(key);
+    knownKeys.add(key);
+    for (const label of FOLLOW_UP_RETRY_LABELS) {
+      for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
+        knownKeys.add(digest([key, label, retry]));
+      }
+    }
+  };
+  for (const row of windowCompletions) {
+    const intent = row.intent as ManagedFactIntent | null;
+    if (typeof intent?.segmentedWindowKey === 'string' && intent.segmentedWindowKey.length > 0) {
+      registerRootKey(digest(['managed-facts-v1', principal, original.source_incarnation, `${original.id}:window:${intent.segmentedWindowKey}`]));
+    } else if (typeof intent?.batchKey === 'string' && intent.batchKey.length > 0) {
+      registerRootKey(intent.batchKey);
+    }
+  }
+  if (windowRootKeys.length === 0) return null;
+
+  const byDestination = new Map<string, ManagedFactsDestinationRefusal>();
+  for (const windowKey of windowRootKeys) {
+    const chain = await inspectManagedFactsBatchChain(engine, scope, original, windowKey);
+    if (!chain) return null;
+    for (const dest of chain.destinations) {
+      byDestination.set(dest.target_slug, dest);
+    }
+  }
+  const destinations = [...byDestination.values()];
   return { resolved: destinations.length === 0, destinations };
 }
 
@@ -1045,6 +1099,7 @@ async function admitManagedFactsBatch(engine: BrainEngine, session: ManagedFacts
     for (const input of [...inputs, { slug: '__managed_facts_complete__', pageId: null, intent: {
       kind: 'managed_facts_complete', batchKey: session.batchKey, inputDigest: session.inputDigest,
       origin: session.origin, originalRequestId: session.originalRequestId, children,
+      ...(session.segmentedWindowKey ? { segmentedWindowKey: session.segmentedWindowKey } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}) } as ManagedFactIntent }]) {
       if (signal?.aborted) throw new DOMException('Fact extraction was aborted before admission.', 'AbortError');
       await authorizePageVisibility(tx, session.authority, input.slug);

@@ -685,6 +685,7 @@ export interface ClaimLeaseInput {
   attemptId: string;
   leaseMs?: number;
   idempotencyKey: string;
+  allowSameOwnerTakeover?: boolean;
 }
 
 export function transitionClaimLease(
@@ -711,7 +712,11 @@ export function transitionClaimLease(
       return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
     }
     if (isLiveLease(existing, clock.nowMs)) {
-      return { write: null, result: { claimed: false, reason: 'lease_active', row: existing } };
+      const sameOwnerTakeover = input.allowSameOwnerTakeover === true
+        && existing.in_flight_owner === input.owner;
+      if (!sameOwnerTakeover) {
+        return { write: null, result: { claimed: false, reason: 'lease_active', row: existing } };
+      }
     }
 
     const sameVer = existing.pipeline_version === targetVer;

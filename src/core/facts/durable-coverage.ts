@@ -321,7 +321,7 @@ export type FactsClaimAction =
   | { action: 'skip_already_covered' }
   | { action: 'held_budget_exhausted' }
   | { action: 'held_ambiguous' }
-  | { action: 'wait_remote_batch' }
+  | { action: 'wait_remote_batch'; retryDelayMs?: number }
   | { action: 'settled_from_receipt'; matchedCount: number };
 
 export async function claimAndReconcileFactsAttempt(
@@ -340,6 +340,8 @@ export async function claimAndReconcileFactsAttempt(
     owner: string;
     leaseMs?: number;
     maxFailureBudget?: number;
+    allowSameOwnerTakeover?: boolean;
+    authorityRequestId?: string | null;
   },
 ): Promise<FactsClaimAction> {
   const maxFailureBudget = params.maxFailureBudget ?? DEFAULT_MAX_FAILURE_BUDGET;
@@ -352,6 +354,7 @@ export async function claimAndReconcileFactsAttempt(
     policyHash: params.policyHash,
     owner: params.owner,
     leaseMs: params.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS,
+    allowSameOwnerTakeover: params.allowSameOwnerTakeover,
   });
 
   if (!claim.claimed) {
@@ -373,6 +376,8 @@ export async function claimAndReconcileFactsAttempt(
       bodySha256: params.segmented ? null : params.bodySha256,
       bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
       providerBatchRef: claim.expiredAfterDispatch.previousProviderBatchRef,
+      authorityRequestId: claim.row.authority_request_id ?? params.authorityRequestId ?? null,
+      segmented: params.segmented,
     });
 
     if (probe.landed) {
@@ -398,13 +403,16 @@ export async function claimAndReconcileFactsAttempt(
         attemptId: claim.attemptId,
         outcome: 'deferred',
         policyHash: params.policyHash,
-        errorCode: 'remote_batch_in_progress',
-        retryDelayMs: 60_000,
+        errorCode: probe.source === 'managed_facts_completion' ? 'managed_facts_in_progress' : 'remote_batch_in_progress',
+        retryDelayMs: probe.source === 'managed_facts_completion' ? 5_000 : 60_000,
         budgetDelta: 0,
         preserveDispatchedAt: true,
       });
       if (!deferred.applied) return { action: 'skip_revision_changed' };
-      return { action: 'wait_remote_batch' };
+      return {
+        action: 'wait_remote_batch',
+        retryDelayMs: probe.source === 'managed_facts_completion' ? 5_000 : 60_000,
+      };
     }
 
     const held = await recordDerivedCoverageOutcomeSql(engine, {
@@ -837,6 +845,8 @@ async function handleTerminalSkipInReconcile(
     dispatchedAt: row.dispatched_at ?? new Date(0).toISOString(),
     providerBatchRef: row.provider_batch_ref,
     bodySha256: null,
+    authorityRequestId: row.authority_request_id,
+    segmented: row.write_policy?.authority_body_generation != null,
   });
   if (probe.landed) {
     await recordDerivedCoverageOutcomeSql(engine, {

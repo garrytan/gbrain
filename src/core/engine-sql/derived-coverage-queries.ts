@@ -59,7 +59,7 @@ export interface CutCFactsReceiptProbe {
   inProgress: boolean;
   terminalFailure: boolean;
   matchedCount: number;
-  source: 'completed_job' | 'remote_batch_item' | 'watermark' | 'none';
+  source: 'completed_job' | 'managed_facts_completion' | 'remote_batch_item' | 'watermark' | 'none';
   batchState: string | null;
   itemState: string | null;
 }
@@ -438,6 +438,8 @@ export async function probeCutCFactsReceiptsSql(
     bodySha256?: string | null;
     bodySha256Candidates?: readonly string[] | null;
     providerBatchRef?: string | null;
+    authorityRequestId?: string | null;
+    segmented?: boolean;
   },
 ): Promise<CutCFactsReceiptProbe> {
   const [completedJob] = await engine.executeRaw<{ cnt: string | number }>(
@@ -545,6 +547,59 @@ export async function probeCutCFactsReceiptsSql(
         matchedCount: 0, source: 'remote_batch_item',
         batchState: batchRow.state, itemState: null,
       };
+    }
+  }
+
+  if (!params.segmented) {
+    const [managedComplete] = await engine.executeRaw<{ state: string; entity_requests: number }>(`
+      SELECT state,
+             COALESCE((outcome->>'entity_requests')::int, 0) AS entity_requests
+        FROM persistence_requests
+       WHERE source_id = $1::text
+         AND slug = '__managed_facts_complete__'
+         AND operation = 'extract_facts'
+         AND created_at >= $2::timestamptz
+         AND intent IS NOT NULL
+         AND intent->>'segmentedWindowKey' IS NULL
+         AND (
+           ($5::text IS NOT NULL AND intent->>'originalRequestId' = $5::text)
+           OR (
+             ($5::text IS NULL OR intent->>'originalRequestId' IS NULL)
+             AND intent->'origin'->>'pageId' = $3::text
+             AND intent->'origin'->>'slug' = $4::text
+           )
+         )
+       ORDER BY
+         CASE
+           WHEN state = 'committed' THEN 0
+           WHEN state IN ('queued', 'deferred', 'running', 'recovering') THEN 1
+           ELSE 2
+         END,
+         sequence DESC
+       LIMIT 1
+    `, [params.sourceId, params.dispatchedAt, String(params.pageId), params.slug, params.authorityRequestId ?? null]);
+    if (managedComplete) {
+      if (managedComplete.state === 'committed') {
+        return {
+          landed: true, inProgress: false, terminalFailure: false,
+          matchedCount: Math.max(1, Number(managedComplete.entity_requests ?? 0)),
+          source: 'managed_facts_completion',
+          batchState: null, itemState: null,
+        };
+      }
+      if (
+        managedComplete.state === 'queued'
+        || managedComplete.state === 'deferred'
+        || managedComplete.state === 'running'
+        || managedComplete.state === 'recovering'
+      ) {
+        return {
+          landed: false, inProgress: true, terminalFailure: false,
+          matchedCount: 0,
+          source: 'managed_facts_completion',
+          batchState: managedComplete.state, itemState: null,
+        };
+      }
     }
   }
 

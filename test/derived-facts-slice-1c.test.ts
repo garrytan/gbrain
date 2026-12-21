@@ -17,7 +17,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -36,11 +35,13 @@ import {
   isDerivedCoverageRlsHiddenSql,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
+  probeCutCFactsReceiptsSql,
   readDerivedCoverageRowSql,
   recordDerivedCoverageOutcomeSql,
   resetHeldDerivedCoverageForRetrySql,
 } from '../src/core/engine-sql/derived-coverage.ts';
 import {
+  claimAndReconcileFactsAttempt,
   computeExtractableContentHash,
   computeFactsPolicyHash,
   markFactsPending,
@@ -69,7 +70,8 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { initialEntryState } from '../src/core/page-body/entry-state.ts';
 import { segmentString, SEGMENTER_VERSION } from '../src/core/page-body/segmenter.ts';
 import { ResumableSha256 } from '../src/core/page-body/sha256-resumable.ts';
-import { prepareManagedFactsSession } from '../src/core/persistence/facts-maintenance.ts';
+import { inspectManagedFactsBatchRefusals, prepareManagedFactsSession } from '../src/core/persistence/facts-maintenance.ts';
+import { digest } from '../src/core/persistence/digest.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { hostIdFor } from '../src/core/persistence/identity.ts';
@@ -259,14 +261,11 @@ for (const backend of testBackends()) {
     let legacyPglite: PGLiteEngine | null = null;
     let cleanupPg: (() => Promise<void>) | null = null;
     let adminDatabaseUrl: string | null = null;
-    let isolatedDbUrl: string | null = null;
-
     beforeAll(async () => {
       if (backend === 'postgres') {
         adminDatabaseUrl = requirePostgresTestDatabase();
         const iso = await isolatedPersistencePostgres(adminDatabaseUrl);
         engine = iso.engine;
-        isolatedDbUrl = iso.databaseUrl;
         cleanupPg = iso.close;
       } else {
         const pg = new PGLiteEngine();
@@ -1017,39 +1016,38 @@ for (const backend of testBackends()) {
         const roleName = `gbrain_rls_probe_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         const [schemaRow] = await engine.executeRaw<{ s: string }>(`SELECT current_schema() AS s`);
         const schemaName = schemaRow!.s;
-        await engine.executeRaw(`CREATE ROLE ${roleName} LOGIN PASSWORD 'rls_probe_pw' NOBYPASSRLS`);
-        await engine.executeRaw(`ALTER ROLE ${roleName} SET search_path TO ${schemaName}, public`);
+        await engine.executeRaw(`CREATE ROLE ${roleName} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
         await engine.executeRaw(`GRANT USAGE ON SCHEMA ${schemaName} TO ${roleName}`);
         await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA ${schemaName} TO ${roleName}`);
         await engine.executeRaw(`ALTER TABLE page_extraction_state ENABLE ROW LEVEL SECURITY`);
-        const rlsUrl = new URL(isolatedDbUrl!);
-        rlsUrl.username = roleName;
-        rlsUrl.password = 'rls_probe_pw';
-        const rlsEngine = new PostgresEngine();
         try {
-          await rlsEngine.connect({ database_url: rlsUrl.toString() });
-          const rlsCheck = await isDerivedCoverageRlsHiddenSql(rlsEngine);
-          expect(rlsCheck.hidden).toBe(true);
-          expect(rlsCheck.tables).toContain('page_extraction_state');
+          await engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL ROLE ${roleName}`);
+            const rlsCheck = await isDerivedCoverageRlsHiddenSql(tx);
+            expect(rlsCheck.hidden).toBe(true);
+            expect(rlsCheck.tables).toContain('page_extraction_state');
 
-          const checks = await factsExtractionEntry.run({
-            engine: rlsEngine,
-            progress: { heartbeat: () => {} },
-            remote: false,
-            config: { engine: 'postgres' },
-          } as unknown as DoctorContext);
-          expect(Array.isArray(checks)).toBe(true);
-          const factsCheck = (checks as Check[]).find(c => c.name === 'facts_extraction_health');
-          expect(factsCheck?.status).toBe('warn');
-          expect(factsCheck?.message).toContain('RLS hides SELECT rows on');
-          expect(factsCheck?.message).toContain('page_extraction_state');
+            const checks = await factsExtractionEntry.run({
+              engine: tx,
+              progress: { heartbeat: () => {} },
+              remote: false,
+              config: { engine: 'postgres' },
+            } as unknown as DoctorContext);
+            expect(Array.isArray(checks)).toBe(true);
+            const factsCheck = (checks as Check[]).find(c => c.name === 'facts_extraction_health');
+            expect(factsCheck?.status).toBe('warn');
+            expect(factsCheck?.message).toContain('RLS hides SELECT rows on');
+            expect(factsCheck?.message).toContain('page_extraction_state');
+          });
 
           // Negative control: once a permissive SELECT policy covers this role, page_extraction_state clears.
           await engine.executeRaw(`CREATE POLICY rls_probe_select ON page_extraction_state FOR SELECT TO ${roleName} USING (true)`);
-          const rlsAfterPolicy = await isDerivedCoverageRlsHiddenSql(rlsEngine);
-          expect(rlsAfterPolicy.tables).not.toContain('page_extraction_state');
+          await engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL ROLE ${roleName}`);
+            const rlsAfterPolicy = await isDerivedCoverageRlsHiddenSql(tx);
+            expect(rlsAfterPolicy.tables).not.toContain('page_extraction_state');
+          });
         } finally {
-          await rlsEngine.disconnect().catch(() => undefined);
           await engine.executeRaw(`DROP POLICY IF EXISTS rls_probe_select ON page_extraction_state`).catch(() => undefined);
           await engine.executeRaw(`ALTER TABLE page_extraction_state DISABLE ROW LEVEL SECURITY`).catch(() => undefined);
           await engine.executeRaw(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA ${schemaName} FROM ${roleName}`).catch(() => undefined);
@@ -1057,6 +1055,246 @@ for (const backend of testBackends()) {
           await engine.executeRaw(`DROP ROLE IF EXISTS ${roleName}`).catch(() => undefined);
         }
       }
+    });
+
+    test('13. same-owner retry lease takeover + Cut C managed_facts_completion receipts (queued, committed, failed, segmented exclusion)', async () => {
+      const p = await insertInlinePage(engine, { slug: 'notes/cutc-managed' });
+      const req = await seedCommittedRequest(engine, { slug: p.slug, pageId: p.id, revision: p.revision });
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });
+      await markFactsPending(engine, {
+        pageId: p.id,
+        revision: p.revision,
+        compiledTruth: p.body,
+        policyHash,
+        authorityRequestId: req.id,
+      });
+
+      const first = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug,
+        readRevision: p.revision, extractableHash: p.hash, policyHash,
+        segmented: false, bodySha256: null, owner: 'job:42', leaseMs: 300_000,
+        authorityRequestId: req.id,
+      });
+      expect(first.action).toBe('proceed');
+      const attempt1 = first.action === 'proceed' ? first.attemptId : '';
+
+      // Different owner or non-retry (allowSameOwnerTakeover=false) stays blocked by live lease.
+      const foreign = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug,
+        readRevision: p.revision, extractableHash: p.hash, policyHash,
+        segmented: false, bodySha256: null, owner: 'job:99', leaseMs: 300_000,
+        allowSameOwnerTakeover: true, authorityRequestId: req.id,
+      });
+      expect(foreign.action).toBe('skip_lease_active');
+
+      const nonRetry = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug,
+        readRevision: p.revision, extractableHash: p.hash, policyHash,
+        segmented: false, bodySha256: null, owner: 'job:42', leaseMs: 300_000,
+        allowSameOwnerTakeover: false, authorityRequestId: req.id,
+      });
+      expect(nonRetry.action).toBe('skip_lease_active');
+
+      // Mark attempt1 dispatched, then simulate crash after admitting __managed_facts_complete__ (still queued).
+      expect(await markDerivedDispatchedSql(engine, p.id, attempt1)).toBe(true);
+      const stamp = writerStamp({ engine });
+      const compId = randomUUID();
+      const compReqId = randomUUID();
+      const authJson = JSON.stringify({
+        version: 1, sourceId: p.sourceId, sourceIncarnation: req.sourceIncarnation,
+        principal: { kind: 'local_cli', id: req.principalId }, remote: false, scopes: ['write'], slugPrefixes: null,
+      });
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state,
+           admitter_version, admitter_host_id, admitter_segment_reader
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'queued',
+           $8, $9::uuid, true
+         )`,
+        [
+          compId, compReqId, req.principalId, p.sourceId, req.sourceIncarnation,
+          JSON.stringify({
+            kind: 'managed_facts_complete',
+            batchKey: 'bk-cutc-1',
+            inputDigest: 'id-cutc-1',
+            origin: { slug: p.slug, pageId: p.id, revision: p.revision },
+            originalRequestId: req.id,
+            children: [],
+          }),
+          authJson, stamp.version, stamp.hostId ?? req.principalId,
+        ],
+      );
+
+      // Same-owner retry takes over the live lease, sees queued completion -> defers (0 budget spent, 5s delay).
+      const whileQueued = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug,
+        readRevision: p.revision, extractableHash: p.hash, policyHash,
+        segmented: false, bodySha256: null, owner: 'job:42', leaseMs: 300_000,
+        allowSameOwnerTakeover: true, authorityRequestId: req.id,
+      });
+      expect(whileQueued.action).toBe('wait_remote_batch');
+      if (whileQueued.action === 'wait_remote_batch') expect(whileQueued.retryDelayMs).toBe(5_000);
+      // Stale attempt1 is fenced out.
+      expect(await markDerivedDispatchedSql(engine, p.id, attempt1)).toBe(false);
+
+      // Consumer drains and commits __managed_facts_complete__.
+      await engine.executeRaw(
+        `UPDATE persistence_requests SET state = 'committed', outcome = '{"status":"completed","entity_requests":2}'::jsonb, completed_at = now() WHERE id = $1::uuid`,
+        [compId],
+      );
+      const afterCommit = await claimAndReconcileFactsAttempt(engine, {
+        pageId: p.id, sourceId: p.sourceId, slug: p.slug,
+        readRevision: p.revision, extractableHash: p.hash, policyHash,
+        segmented: false, bodySha256: null, owner: 'job:42', leaseMs: 300_000,
+        allowSameOwnerTakeover: true, authorityRequestId: req.id,
+      });
+      expect(afterCommit).toEqual({ action: 'settled_from_receipt', matchedCount: 2 });
+      const cov = await readDerivedCoverageRowSql(engine, p.id, 'facts_backstop');
+      expect(cov?.outcome).toBe('covered_populated');
+      expect(cov?.covered_revision).toBe(p.revision);
+
+      // Failed completion row or segmented window completion MUST NOT falsely report landed.
+      const pFail = await insertInlinePage(engine, { slug: 'notes/cutc-failed' });
+      const reqFail = await seedCommittedRequest(engine, { slug: pFail.slug, pageId: pFail.id, revision: pFail.revision });
+      const failDispatchedAt = new Date(Date.now() - 5_000).toISOString();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'failed', 'revision_conflict',
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          randomUUID(), randomUUID(), reqFail.principalId, pFail.sourceId, reqFail.sourceIncarnation,
+          JSON.stringify({
+            kind: 'managed_facts_complete', batchKey: 'bk-fail', inputDigest: 'id-fail',
+            origin: { slug: pFail.slug, pageId: pFail.id, revision: pFail.revision },
+            originalRequestId: reqFail.id, children: [],
+          }),
+          authJson, stamp.version, stamp.hostId ?? reqFail.principalId,
+        ],
+      );
+      const failProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: pFail.id, sourceId: pFail.sourceId, slug: pFail.slug,
+        readRevision: pFail.revision, dispatchedAt: failDispatchedAt,
+        authorityRequestId: reqFail.id, segmented: false,
+      });
+      expect(failProbe.landed).toBe(false);
+      expect(failProbe.inProgress).toBe(false);
+
+      const segWinId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (
+           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+           slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, outcome,
+           admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+         ) VALUES (
+           $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+           '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, 'committed', '{"status":"completed","entity_requests":1}'::jsonb,
+           $8, $9::uuid, true, now()
+         )`,
+        [
+          segWinId, randomUUID(), reqFail.principalId, pFail.sourceId, reqFail.sourceIncarnation,
+          JSON.stringify({
+            kind: 'managed_facts_complete', batchKey: 'bk-seg-win1', inputDigest: 'id-seg-win1',
+            origin: { slug: pFail.slug, pageId: pFail.id, revision: pFail.revision },
+            originalRequestId: reqFail.id, segmentedWindowKey: 'win-1', children: [],
+          }),
+          authJson, stamp.version, stamp.hostId ?? reqFail.principalId,
+        ],
+      );
+      const segProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: pFail.id, sourceId: pFail.sourceId, slug: pFail.slug,
+        readRevision: pFail.revision, dispatchedAt: failDispatchedAt,
+        authorityRequestId: reqFail.id, segmented: false,
+      });
+      expect(segProbe.landed).toBe(false);
+    });
+
+    test('14. inspectManagedFactsBatchRefusals discovers segmented per-window batches and follow-up retry resolution', async () => {
+      const seg = await insertSegmentedPage(engine, { slug: 'notes/seg-doctor-refusal', doc: '## Body\n\nAlice Example and Bob Example collaborated on segmented extraction.\n' });
+      const orig = await seedCommittedRequest(engine, { slug: seg.slug, pageId: seg.id, revision: seg.revision });
+      const principal = { kind: 'local_cli' as const, id: orig.principalId };
+      const stamp = writerStamp({ engine });
+      const authJson = JSON.stringify({
+        version: 1, sourceId: seg.sourceId, sourceIncarnation: orig.sourceIncarnation,
+        principal, remote: false, scopes: ['write'], slugPrefixes: null,
+      });
+      const reqIdFor = (batchKey: string, slug: string): string => {
+        const hex = digest([batchKey, slug]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+      const insertBatch = async (opts: {
+        windowKey: string;
+        batchKey: string;
+        entitySlug: string;
+        entityState: 'committed' | 'failed';
+        errorCode?: string | null;
+      }) => {
+        const entityId = randomUUID();
+        const compId = randomUUID();
+        const entityReqId = reqIdFor(opts.batchKey, opts.entitySlug);
+        const compReqId = reqIdFor(opts.batchKey, '__managed_facts_complete__');
+        await engine.executeRaw(
+          `INSERT INTO persistence_requests (
+             id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+             slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code, error_message,
+             admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+           ) VALUES (
+             $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+             $6, NULL, $1, $7::text::jsonb, $8::text::jsonb, 0, 4096, $9, $10, $11,
+             $12, $13::uuid, true, now()
+           )`,
+          [
+            entityId, entityReqId, orig.principalId, seg.sourceId, orig.sourceIncarnation,
+            opts.entitySlug,
+            JSON.stringify({ kind: 'managed_facts_entity', batchKey: opts.batchKey, inputDigest: `in-${opts.windowKey}`, origin: { slug: seg.slug, pageId: seg.id, revision: seg.revision }, originalRequestId: orig.id, facts: [] }),
+            authJson, opts.entityState, opts.errorCode ?? null,
+            opts.entityState === 'failed' ? 'The canonical file contains an uncoordinated local edit.' : null,
+            stamp.version, stamp.hostId ?? orig.principalId,
+          ],
+        );
+        await engine.executeRaw(
+          `INSERT INTO persistence_requests (
+             id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation,
+             slug, page_id, digest, intent, authority, intent_bytes, terminal_reservation, state, error_code,
+             admitter_version, admitter_host_id, admitter_segment_reader, completed_at
+           ) VALUES (
+             $1::uuid, $2::uuid, 'local_cli', $3, 'extract_facts', $4, $5::uuid,
+             '__managed_facts_complete__', NULL, $1, $6::text::jsonb, $7::text::jsonb, 0, 4096, $8, $9,
+             $10, $11::uuid, true, now()
+           )`,
+          [
+            compId, compReqId, orig.principalId, seg.sourceId, orig.sourceIncarnation,
+            JSON.stringify({ kind: 'managed_facts_complete', batchKey: opts.batchKey, inputDigest: `in-${opts.windowKey}`, origin: { slug: seg.slug, pageId: seg.id, revision: seg.revision }, originalRequestId: orig.id, segmentedWindowKey: opts.windowKey, children: [entityId] }),
+            authJson, opts.entityState === 'committed' ? 'committed' : 'failed',
+            opts.entityState === 'committed' ? null : 'revision_conflict',
+            stamp.version, stamp.hostId ?? orig.principalId,
+          ],
+        );
+      };
+
+      const win1Root = digest(['managed-facts-v1', principal, orig.sourceIncarnation, `${orig.id}:window:win-1`]);
+      const win2Root = digest(['managed-facts-v1', principal, orig.sourceIncarnation, `${orig.id}:window:win-2`]);
+      await insertBatch({ windowKey: 'win-1', batchKey: win1Root, entitySlug: 'people/alice-example', entityState: 'failed', errorCode: 'source_changed' });
+      await insertBatch({ windowKey: 'win-2', batchKey: win2Root, entitySlug: 'people/bob-example', entityState: 'committed' });
+
+      const beforeRetry = await inspectManagedFactsBatchRefusals(engine, orig.id);
+      expect(beforeRetry).not.toBeNull();
+      expect(beforeRetry!.resolved).toBe(false);
+      expect(beforeRetry!.destinations.map(d => d.target_slug)).toEqual(['people/alice-example']);
+
+      // Follow-up file-refusal-retry on window 1 commits -> doctor sees the entire segmented write resolved.
+      const win1FollowUp = digest([win1Root, 'file-refusal-retry', 1]);
+      await insertBatch({ windowKey: 'win-1', batchKey: win1FollowUp, entitySlug: 'people/alice-example', entityState: 'committed' });
+      const afterRetry = await inspectManagedFactsBatchRefusals(engine, orig.id);
+      expect(afterRetry).toEqual({ resolved: true, destinations: [] });
     });
   });
 }

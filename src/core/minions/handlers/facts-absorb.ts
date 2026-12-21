@@ -274,6 +274,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
+        allowSameOwnerTakeover: job.attempts_made > 0,
+        authorityRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : null,
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
         if (claim.action === 'skip_lease_active') {
@@ -289,7 +291,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           return { skipped: 'settled_from_receipt', matched: claim.matchedCount, slug, sourceId };
         }
         if (claim.action === 'wait_remote_batch') {
-          throw new JobDeferredError('remote_batch_in_progress', `remote batch still running for ${slug}`, 60_000);
+          const delayMs = claim.retryDelayMs ?? 60_000;
+          throw new JobDeferredError('remote_batch_in_progress', `fact batch still finishing for ${slug}`, delayMs);
         }
         if (claim.action === 'skip_already_covered') {
           return { skipped: 'already_covered', slug, sourceId };

@@ -432,6 +432,7 @@ export async function claimDerivedCoverageLeaseSql(
     attemptId?: string;
     leaseMs?: number;
     idempotencyKey?: string;
+    allowSameOwnerTakeover?: boolean;
   },
 ): Promise<ClaimLeaseResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';

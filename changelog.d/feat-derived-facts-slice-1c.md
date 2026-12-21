@@ -12,3 +12,4 @@
 - Preserve `last_attempted_revision` across non-body writes on held pages so drift discovery skips them while operator retry unholds cleanly and accepts carried non-body revisions.
 - Clear uncommitted dispatch markers on `revision_conflict` when no provider batch was submitted, stamp extractable-hash continuity across unmanaged non-body scope changes, and skip held, reconciling, covered, or live-leased pages in automated stranded recovery and dead-absorb retry.
 - Guard write-receipt compaction and housekeeping against pre-migration schemas without aborting transactions or adding SQL statements on migrated brains, and surface durable-reconcile errors from facts drain and cycle drain.
+- Reconcile Cut C post-crash retries against committed or in-progress managed facts completion receipts with same-owner retry takeover, and discover segmented per-window batches in doctor refusal inspection.
