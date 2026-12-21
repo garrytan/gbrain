@@ -1601,6 +1601,27 @@ export interface FrontmatterFieldMapping {
   dirHint: string | string[];
 }
 
+/** Fields whose bare value names a page or nothing: no title-similarity or keyword guess (#11576). */
+const EXACT_ONLY_FIELDS = new Set(['source']);
+type ExactResolveOptions = ResolveOptions & { exactOnly?: boolean };
+
+function resolveOptsFor(
+  mapping: FrontmatterFieldMapping,
+  field: string,
+  lookupValue: string,
+  allowBasename: boolean,
+  selfSlug: string,
+  historical: boolean,
+): ExactResolveOptions | undefined {
+  const exactOnly = mapping.fields.includes(field) && EXACT_ONLY_FIELDS.has(field) && !lookupValue.trim().startsWith('[[');
+  if (!allowBasename && !historical && !exactOnly) return undefined;
+  return {
+    ...(allowBasename ? { globalBasename: true, selfSlug } : {}),
+    ...(historical ? { historical: true } : {}),
+    ...(exactOnly ? { exactOnly: true } : {}),
+  };
+}
+
 /**
  * Canonical field → (type, direction, dir-hint) map. Consulted by
  * extractFrontmatterLinks for every YAML field on every written page.
@@ -1872,14 +1893,15 @@ export function makeResolver(
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
 
-    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
+    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ExactResolveOptions): Promise<string | null> {
       if (!name || typeof name !== 'string') return null;
       const trimmed = name.trim();
       if (!trimmed) return null;
 
       const historical = resolveOpts?.historical === true;
       const basenameKey = (resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '')
-        + (historical ? '\u0000historical' : '');
+        + (historical ? '\u0000historical' : '')
+        + (resolveOpts?.exactOnly ? '\u0000exact' : '');
       const cacheKey = `${trimmed}\u0000${Array.isArray(dirHint) ? dirHint.join(',') : (dirHint || '')}${basenameKey}`;
       if (cache.has(cacheKey)) return cache.get(cacheKey)!;
 
@@ -1928,6 +1950,8 @@ export function makeResolver(
         const matches = (await liveBasenameMatches(trimmed, undefined, historical)).filter(s => s !== resolveOpts.selfSlug);
         if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
       }
+
+      if (resolveOpts?.exactOnly) { cache.set(cacheKey, null); return null; }
 
       // Step 3: pg_trgm fuzzy title match — both modes. Tries each hint in
       // order; first hint with a ≥0.55 similarity match wins. If no hints,
@@ -2094,9 +2118,7 @@ export async function extractFrontmatterLinks(
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
         : await resolver.resolve(linkTarget, mapping.dirHint, historical ? { historical: true } : undefined);
     } else {
-      const resolveOpts: ResolveOptions | undefined = allowBasename || historical
-        ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}) }
-        : undefined;
+      const resolveOpts = resolveOptsFor(mapping, field, lookupValue, allowBasename, slug, historical);
       resolved = await (resolveExact
         ? resolveExact(linkTarget)
         : canonicalAttendance && resolver.resolveAttendance
