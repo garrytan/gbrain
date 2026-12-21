@@ -107,6 +107,7 @@ import { POLICY_KEYS } from './reconcile-additive.ts';
 import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
+import { reanchorSurvivingSupports } from './derived-facts.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
@@ -919,7 +920,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (preparedPurge && sharedRetention) return purgePageInTransaction(tx, row, { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page }, preparedPurge);
       if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
-      if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); }
+      if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); await reanchorSurvivingSupports(tx, row.source_id, row.slug, { mode: 'full' }); }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));
       await clearOrphanedHolds(tx);
       // #9653: a page already deleted keeps its tombstone's date, so its window runs from that date (a released hold included).

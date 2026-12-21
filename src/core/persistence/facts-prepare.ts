@@ -13,6 +13,7 @@ import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { utcCalendarDay } from '../facts/exact-dedup-guard.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
@@ -291,7 +292,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   for (const { fact, originalSubject } of facts) {
     if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
-    const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
+    const key = JSON.stringify([fact.fact, fact.kind ?? null, fact.kind === 'event' ? utcCalendarDay(fact.valid_from ?? null) : null, fact.visibility, fact.entity_slug]);
     const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
       && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
     if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }

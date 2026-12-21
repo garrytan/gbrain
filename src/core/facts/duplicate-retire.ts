@@ -65,6 +65,8 @@ export async function carryOverDuplicateSupport(
   retiredIds: readonly number[],
 ): Promise<void> {
   if (!retiredIds.length || typeof tx.executeRaw !== 'function') return;
+  const retiredSet = new Set(retiredIds);
+  const lockIds = [...new Set([...retiredIds, survivingId])].sort((a, b) => a - b);
   const rows = await tx.executeRaw<{
     id: number | string;
     visibility: FactVisibility;
@@ -78,10 +80,11 @@ export async function carryOverDuplicateSupport(
         AND expired_at IS NULL AND superseded_by IS NULL
       ORDER BY id
       FOR UPDATE`,
-    [sourceId, [...retiredIds]],
+    [sourceId, lockIds],
   );
   const attachments: SupportAttachment[] = [];
   for (const dup of rows) {
+    if (!retiredSet.has(Number(dup.id))) continue;
     if (dup.source_markdown_slug) {
       let win: SourceWindow | null = null;
       if (dup.source_window !== null && dup.source_window !== undefined) {

@@ -6,7 +6,7 @@ import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } fr
 import { assertFactNotPurged } from './withdrawal.ts';
 import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
 import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
-import { isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
+import { areDistinctDatedEvents, isSafeExactDuplicateMatch } from './exact-dedup-guard.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -176,11 +176,16 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
   ORDER BY id LIMIT 50`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
+  const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
+  const exactVetoedIds = new Set<number>();
   if (exactRows.length > 0) {
     const vetoMode = opts.dedupVetoMode ?? await readDedupVetoMode(engine);
-    const candLike = { fact: input.fact, kind: input.kind, valid_from: input.valid_from ?? input.slot?.valid_from ?? null };
-    const exact = exactRows.find(row => isSafeExactDuplicateMatch(candLike, row, { vetoMode, onVeto: opts.onVeto }));
-    if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
+    for (const row of exactRows) {
+      if (isSafeExactDuplicateMatch(candLike, row, { vetoMode, onVeto: opts.onVeto })) {
+        return { status: 'duplicate', candidate: { ...row, id: Number(row.id) } };
+      }
+      exactVetoedIds.add(Number(row.id));
+    }
   }
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
@@ -196,8 +201,12 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       const c: FactCandidate = { ...found, ...fence, id: found.id };
       // A private candidate must never affect a world's response or expire as a
       // side effect. Cross-page supersession requires a separate multi-page op.
+      // Any row rejected by the exact-dedup #11165 / dated-event guard must never
+      // re-enter via cosine fallback, and distinct-day events never supersede each other.
       if (!c.embedding || c.visibility !== input.visibility || c.expired_at ||
         c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
+        exactVetoedIds.has(c.id) ||
+        areDistinctDatedEvents(candLike, c) ||
         (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
         input.slot && c.claim_metric && !sameClaimSlot(input.slot, c)) continue;
       scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });

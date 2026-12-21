@@ -134,7 +134,7 @@ export interface OriginalDuplicateOptions {
 export async function findUnrestrictedOriginalDuplicate(
   engine: BrainEngine,
   sourceId: string,
-  fact: { entity_slug: string | null; fact: string; kind: FactRow['kind']; visibility: FactVisibility; attributed_to?: FactAttribution | null },
+  fact: { entity_slug: string | null; fact: string; kind: FactRow['kind']; visibility: FactVisibility; valid_from?: Date | string | null; attributed_to?: FactAttribution | null },
   originalSubject: string | null | undefined,
   opts: OriginalDuplicateOptions = {},
 ): Promise<number | null> {
@@ -160,6 +160,7 @@ export async function findUnrestrictedOriginalDuplicate(
       fact: fact.fact,
       kind: fact.kind,
       visibility: fact.visibility,
+      valid_from: fact.valid_from ?? null,
       attributed_to: fact.attributed_to ?? null,
     },
     opts.embedding ?? null,

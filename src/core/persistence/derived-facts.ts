@@ -1,6 +1,7 @@
 import type { BrainEngine, FactVisibility, NewFact } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { maintenanceTransaction } from './attribution.ts';
+import { withTrustKeep } from './context.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, type GateTally } from '../trust/derived-gate.ts';
@@ -8,6 +9,7 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { inheritRelinkedEntities } from '../facts/conversation-relink-carry.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from '../facts/withdrawal-schema.ts';
 import { withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import type { SourceWindow } from '../page-body/derivations.ts';
 import {
@@ -174,20 +176,27 @@ interface LockedSupportRow {
 async function lockAndMutateSupportOriginRows(
   tx: BrainEngine,
   sourceId: string,
-  ids: readonly number[] | null,
+  selector: { ids: readonly number[] } | { slug: string },
   transform: (row: LockedSupportRow, current: FactSupportEntry[]) => FactSupportEntry[] | null,
 ): Promise<void> {
+  const sortedIds = 'ids' in selector ? [...new Set(selector.ids)].sort((a, b) => a - b) : null;
+  const filterSlug = 'slug' in selector ? selector.slug : null;
   const rows = await tx.executeRaw<LockedSupportRow>(
     `SELECT id, source_markdown_slug, source_window, write_origin FROM facts
       WHERE source_id = $1
         AND (($2::bigint[] IS NOT NULL AND id = ANY($2::bigint[]))
-          OR ($2::bigint[] IS NULL AND write_origin ? '${SUPPORT_EVIDENCE_KEY}'))
+          OR ($2::bigint[] IS NULL AND write_origin ? '${SUPPORT_EVIDENCE_KEY}'
+              AND EXISTS (
+                SELECT 1
+                  FROM jsonb_array_elements(COALESCE(write_origin->'${SUPPORT_EVIDENCE_KEY}', '[]'::jsonb)) AS se
+                 WHERE se->>'slug' = $3
+              )))
         AND expired_at IS NULL AND superseded_by IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND ${withdrawnFactHiddenSql('facts')}
       ORDER BY id
       FOR UPDATE`,
-    [sourceId, ids !== null ? [...ids].sort((a, b) => a - b) : null],
+    [sourceId, sortedIds, filterSlug],
   );
   for (const row of rows) {
     const current = readSupportEvidence(row.write_origin);
@@ -216,7 +225,7 @@ export async function recordSupportEvidence(
     list.push({ slug: a.slug, ...(a.window ? { window: a.window } : {}), visibility: a.visibility });
     grouped.set(a.factId, list);
   }
-  await lockAndMutateSupportOriginRows(tx, sourceId, [...grouped.keys()], (row, current) =>
+  await lockAndMutateSupportOriginRows(tx, sourceId, { ids: [...grouped.keys()] }, (row, current) =>
     mergeSupportEntries(current, grouped.get(Number(row.id)) ?? [], { slug: row.source_markdown_slug, window: row.source_window }));
 }
 
@@ -229,7 +238,7 @@ export async function moveSupportEvidenceWindows(
 ): Promise<void> {
   if (!moves.length) return;
   const moveMap = new Map(moves.map(m => [m.from, m.to]));
-  await lockAndMutateSupportOriginRows(tx, sourceId, null, (row, current) =>
+  await lockAndMutateSupportOriginRows(tx, sourceId, { slug }, (row, current) =>
     remapMovedSupportEntries(current, slug, moveMap, { slug: row.source_markdown_slug, window: row.source_window }));
 }
 
@@ -244,7 +253,7 @@ export async function pruneSupportEvidenceForPage(
   retirement: SupportRetirement,
   retainedByFactId: ReadonlyMap<number, ReadonlySet<string>>,
 ): Promise<void> {
-  await lockAndMutateSupportOriginRows(tx, sourceId, null, (row, current) =>
+  await lockAndMutateSupportOriginRows(tx, sourceId, { slug }, (row, current) =>
     pruneRetiredSupportEntries(current, slug, retirement, retainedByFactId.get(Number(row.id))));
 }
 
@@ -294,10 +303,25 @@ export async function reanchorSurvivingSupports(
   const crossPageSlugs = [...new Set(retiringRows.flatMap(row =>
     readSupportEvidence(row.write_origin).filter(e => e.slug !== slug).map(e => e.slug)))];
   const livePages = new Map<string, { id: number; trustTier: string | null }>();
+  const isFenceKeyUniqueViolation = (err: unknown): boolean => {
+    if (!err || typeof err !== 'object') return false;
+    const rec = err as { code?: unknown; constraint?: unknown; constraint_name?: unknown; message?: unknown; cause?: unknown };
+    if (rec.code === '23505') {
+      const text = String(rec.constraint ?? rec.constraint_name ?? rec.message ?? '');
+      return text.includes('idx_facts_fence_key') || text.includes('facts_fence_key');
+    }
+    return rec.cause ? isFenceKeyUniqueViolation(rec.cause) : false;
+  };
+
   let retiringPageId: number | null = null;
   if (crossPageSlugs.length) {
+    // Lock candidate pages in ascending id order FOR SHARE so a concurrent softDeletePage/DELETE
+    // cannot delete a chosen target page mid-reanchor (eliminating deleted-target TOCTOU).
     const pages = await tx.executeRaw<{ id: number | string; slug: string; trust_tier: string | null; deleted_at: unknown }>(
-      `SELECT id, slug, trust_tier, deleted_at FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])`,
+      `SELECT id, slug, trust_tier, deleted_at FROM pages
+        WHERE source_id = $1 AND slug = ANY($2::text[])
+        ORDER BY id
+        FOR SHARE`,
       [sourceId, [...crossPageSlugs, slug]],
     );
     for (const p of pages) {
@@ -317,73 +341,107 @@ export async function reanchorSurvivingSupports(
       const chosen = ordered[chosenIdx]!;
       const remaining = ordered.filter((_, i) => i !== chosenIdx);
       const nextOrigin = writeOriginWithSupport(row.write_origin, remaining);
+      const isSamePage = chosen.slug === slug && Boolean(chosen.window);
+      const chosenPage = isSamePage ? null : livePages.get(chosen.slug);
+      if (!isSamePage && !chosenPage) continue;
 
-      if (chosen.slug === slug && chosen.window) {
-        const applied = await applyDerivedFactSupportRowUpdate(tx, sourceId, {
-          id,
-          writeOrigin: nextOrigin,
-          updateSourceWindow: true,
-          sourceWindow: JSON.stringify(chosen.window),
-        });
-        if (applied) reanchored.push(id);
-        break;
+      const nextVisibility: FactVisibility = row.visibility === 'private' || chosen.visibility === 'private' ? 'private' : 'world';
+      let outcome: 'applied' | 'skip_candidate' | 'row_gone' = 'row_gone';
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          outcome = await tx.transaction(async sp => {
+            const [meta] = await sp.executeRaw<{
+              next_row_num: number | string;
+              slot_collision: boolean;
+              target_withdrawn: boolean;
+              target_purged: boolean;
+            }>(
+              `WITH cand AS (
+                  SELECT $1::text AS source_id,
+                         $2::text AS source_markdown_slug,
+                         $3::text AS entity_slug,
+                         $8::text AS visibility,
+                         $9::text AS fact
+                )
+                SELECT
+                  COALESCE((SELECT max(row_num) + 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2), 0) AS next_row_num,
+                  ($10::boolean = false AND $3::text IS NOT NULL AND $4::text IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM facts
+                     WHERE source_id = $1 AND source_markdown_slug = $2 AND entity_slug = $3
+                       AND dimension = $4 AND value_hash IS NOT DISTINCT FROM $5
+                       AND valid_from IS NOT DISTINCT FROM $6::timestamptz AND id <> $7
+                  )) AS slot_collision,
+                  EXISTS (
+                    SELECT 1 FROM fact_withdrawals fw, cand
+                     WHERE fw.source_id = cand.source_id
+                       AND fw.visibility = cand.visibility
+                       AND (${withdrawalCoversRowSql('fw', 'cand')} OR fw.subject = cand.source_markdown_slug)
+                       AND fw.fact_hash IN (gbrain_fact_fingerprint(cand.fact), gbrain_fact_fingerprint_v1(cand.fact))
+                  ) AS target_withdrawn,
+                  EXISTS (
+                    SELECT 1 FROM fact_purges fp, cand
+                     WHERE fp.source_id = cand.source_id
+                       AND fp.visibility = cand.visibility
+                       AND (fp.subject = '*' OR fp.subject = cand.entity_slug OR fp.subject = cand.source_markdown_slug OR ${unbackedEntitySql('cand')})
+                       AND fp.fact_hash = gbrain_fact_fingerprint(cand.fact)
+                  ) AS target_purged`,
+              [
+                sourceId,
+                chosen.slug,
+                row.entity_slug,
+                row.dimension,
+                row.value_hash,
+                row.valid_from ? new Date(row.valid_from).toISOString() : null,
+                id,
+                nextVisibility,
+                row.fact,
+                isSamePage,
+              ],
+            );
+            if (meta?.target_withdrawn || meta?.target_purged) return 'skip_candidate';
+
+            const applied = await withTrustKeep(sp, ['facts'], () => applyDerivedFactSupportRowUpdate(sp, sourceId, isSamePage
+              ? {
+                  id,
+                  writeOrigin: nextOrigin,
+                  updateSourceWindow: true,
+                  sourceWindow: JSON.stringify(chosen.window),
+                  visibility: nextVisibility,
+                }
+              : {
+                  id,
+                  writeOrigin: nextOrigin,
+                  sourceMarkdownSlug: chosen.slug,
+                  rowNum: Number(meta?.next_row_num ?? 0),
+                  updateSourceWindow: true,
+                  sourceWindow: chosen.window ? JSON.stringify(chosen.window) : null,
+                  visibility: nextVisibility,
+                  trustTier: lowerTrustTier(row.trust_tier, chosenPage!.trustTier) ?? row.trust_tier ?? 'unknown',
+                  clearSlot: Boolean(meta?.slot_collision),
+                }));
+            return applied ? 'applied' : 'row_gone';
+          });
+          break;
+        } catch (err) { // capability-refusal-ok: only retries PostgreSQL 23505 idx_facts_fence_key; all other errors rethrow immediately
+          if (!isSamePage && isFenceKeyUniqueViolation(err) && attempt < 4) continue;
+          throw err;
+        }
       }
 
-      const chosenPage = livePages.get(chosen.slug);
-      if (!chosenPage) continue;
-      const nextVisibility: FactVisibility = row.visibility === 'private' || chosen.visibility === 'private' ? 'private' : 'world';
-      const [meta] = await tx.executeRaw<{ next_row_num: number | string; slot_collision: boolean; target_withdrawn: boolean }>(
-        `SELECT
-            COALESCE((SELECT max(row_num) + 1 FROM facts WHERE source_id = $1 AND source_markdown_slug = $2), 0) AS next_row_num,
-            ($3::text IS NOT NULL AND $4::text IS NOT NULL AND EXISTS (
-              SELECT 1 FROM facts
-               WHERE source_id = $1 AND source_markdown_slug = $2 AND entity_slug = $3
-                 AND dimension = $4 AND value_hash IS NOT DISTINCT FROM $5
-                 AND valid_from IS NOT DISTINCT FROM $6::timestamptz AND id <> $7
-            )) AS slot_collision,
-            EXISTS (
-              SELECT 1 FROM fact_withdrawals fw
-               WHERE fw.source_id = $1
-                 AND fw.visibility = $8
-                 AND fw.fact_hash IN (gbrain_fact_fingerprint($9), gbrain_fact_fingerprint_v1($9))
-                 AND (fw.subject = '*' OR fw.subject = $2 OR ($3::text IS NOT NULL AND fw.subject = $3))
-            ) AS target_withdrawn`,
-        [
-          sourceId,
-          chosen.slug,
-          row.entity_slug,
-          row.dimension,
-          row.value_hash,
-          row.valid_from ? new Date(row.valid_from).toISOString() : null,
-          id,
-          nextVisibility,
-          row.fact,
-        ],
-      );
-      if (meta?.target_withdrawn) continue;
+      if (outcome === 'skip_candidate') continue;
+      if (outcome === 'row_gone') break;
 
-      const nextTrust = lowerTrustTier(row.trust_tier, chosenPage.trustTier) ?? row.trust_tier ?? 'unknown';
-      const applied = await applyDerivedFactSupportRowUpdate(tx, sourceId, {
-        id,
-        writeOrigin: nextOrigin,
-        sourceMarkdownSlug: chosen.slug,
-        rowNum: Number(meta?.next_row_num ?? 0),
-        updateSourceWindow: true,
-        sourceWindow: chosen.window ? JSON.stringify(chosen.window) : null,
-        visibility: nextVisibility,
-        trustTier: nextTrust,
-        clearSlot: Boolean(meta?.slot_collision),
-      });
-      if (!applied) break;
-
-      const retiredInputIds = [`${sourceId}:${slug}`, ...(retiringPageId !== null ? [String(retiringPageId)] : [])];
-      await tx.executeRaw(
-        `DELETE FROM derivation_inputs
-          WHERE derived_table = 'facts' AND derived_id = $1
-            AND input_table = 'pages' AND input_id = ANY($2::text[])`,
-        [String(id), retiredInputIds],
-      );
-      await recordDerivationInputs(tx, { table: 'facts', id, sourceId }, [{ table: 'pages', id: chosenPage.id }]);
+      if (!isSamePage && chosenPage) {
+        const retiredInputIds = [`${sourceId}:${slug}`, ...(retiringPageId !== null ? [String(retiringPageId)] : [])];
+        await tx.executeRaw(
+          `DELETE FROM derivation_inputs
+            WHERE derived_table = 'facts' AND derived_id = $1
+              AND input_table = 'pages' AND input_id = ANY($2::text[])`,
+          [String(id), retiredInputIds],
+        );
+        await recordDerivationInputs(tx, { table: 'facts', id, sourceId }, [{ table: 'pages', id: chosenPage.id }]);
+      }
       reanchored.push(id);
       break;
     }

@@ -38,7 +38,11 @@ import {
   findCaptureDuplicate,
 } from '../src/core/facts/capture-dedup.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
-import { retireDuplicateFact } from '../src/core/facts/duplicate-retire.ts';
+import { checkFactAgainstSaved } from '../src/core/facts/backstop.ts';
+import { carryOverDuplicateSupport, retireDuplicateFact } from '../src/core/facts/duplicate-retire.ts';
+import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { reanchorSurvivingSupports } from '../src/core/persistence/derived-facts.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import { readLearned } from '../src/core/learning/read.ts';
 import { undoItems } from '../src/core/learning/decide.ts';
@@ -105,8 +109,8 @@ for (const backend of testBackends()) {
     }
 
     async function activeFactsFor(entitySlug: string, sourceId = SRC) {
-      return engine.executeRaw<{ id: number; fact: string; visibility: string; attributed_to: string | null; source_markdown_slug: string | null; source_window: unknown; valid_from: string | null; expired_at: string | null; superseded_by: number | null }>(
-        `SELECT id::int AS id, fact, visibility, attributed_to, source_markdown_slug, source_window, valid_from::text AS valid_from, expired_at::text AS expired_at, superseded_by::int AS superseded_by
+      return engine.executeRaw<{ id: number; fact: string; visibility: string; attributed_to: string | null; source_markdown_slug: string | null; row_num: number | null; source_window: unknown; write_origin: unknown; valid_from: string | null; expired_at: string | null; superseded_by: number | null }>(
+        `SELECT id::int AS id, fact, visibility, attributed_to, source_markdown_slug, row_num::int AS row_num, source_window, write_origin, valid_from::text AS valid_from, expired_at::text AS expired_at, superseded_by::int AS superseded_by
          FROM facts WHERE source_id=$1 AND entity_slug=$2 AND expired_at IS NULL AND source NOT LIKE '%:audit%' ORDER BY id`,
         [sourceId, entitySlug],
       );
@@ -730,6 +734,440 @@ for (const backend of testBackends()) {
         [acme2],
       );
       expect(acme2Ledger).toHaveLength(1);
+    });
+
+    test('RT-1 (incremental segment move ordering & displaced-window support): moving w2->w3 while retiring w1 and displacing destination window both preserve corroborated facts', async () => {
+      const slug = 'conversations/rt1-seg-moves';
+      await seedConversationPage(slug, 'Segment move ordering test.');
+      const w1: SourceWindow = { occurrence_id: 1, window_ordinal: 0, window_text_sha: '1'.repeat(64) };
+      const w2: SourceWindow = { occurrence_id: 1, window_ordinal: 1, window_text_sha: '2'.repeat(64) };
+      const w3: SourceWindow = { occurrence_id: 1, window_ordinal: 2, window_text_sha: '3'.repeat(64) };
+
+      // Case A: Fact anchored at w1, corroborated at w2. Publication moves w2 -> w3 AND replaces w1.
+      const claimA = 'Alice Example uses Rust for build scripts.';
+      await publishConv(SRC, slug, [
+        { entity_slug: ALICE, fact: claimA, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'window', segments: { replace: [], live: null, moves: [], windows: [w1], dedup_same_page: true } });
+      await publishConv(SRC, slug, [
+        { entity_slug: ALICE, fact: claimA, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'window', segments: { replace: [], live: null, moves: [], windows: [w2], dedup_same_page: true } });
+
+      await publishConv(SRC, slug, [
+        { entity_slug: ALICE, fact: 'Alice updated w1 text.', kind: 'event', visibility: 'world', source: CONV_SOURCE },
+      ], {
+        scope: 'window',
+        segments: {
+          replace: [sourceWindowKey(w1)],
+          live: [sourceWindowKey(w1), sourceWindowKey(w3)],
+          moves: [{ from: sourceWindowKey(w2), to: w3 }],
+          windows: [w1],
+          dedup_same_page: true,
+        },
+      });
+      const survivingA = (await activeFactsFor(ALICE)).filter(f => f.fact === claimA);
+      expect(survivingA).toHaveLength(1);
+      expect(survivingA[0]!.source_window).toEqual(w3);
+
+      // Case B: Fact anchored at w2 (displaced destination!), corroborated at w1. Publication moves w1 -> w2.
+      const slugB = 'conversations/rt1-displaced';
+      await seedConversationPage(slugB, 'Displaced window test.');
+      const claimB = 'Bob Example runs nightly backups.';
+      await publishConv(SRC, slugB, [
+        { entity_slug: BOB, fact: claimB, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'window', segments: { replace: [], live: null, moves: [], windows: [w2], dedup_same_page: true } });
+      await publishConv(SRC, slugB, [
+        { entity_slug: BOB, fact: claimB, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'window', segments: { replace: [], live: null, moves: [], windows: [w1], dedup_same_page: true } });
+
+      // Move w1 -> w2 (w2 is overwritten/displaced by moveSourceWindows): claimB transfers to w1 then moves to w2!
+      await publishConv(SRC, slugB, [], {
+        scope: 'window',
+        segments: {
+          replace: [],
+          live: [sourceWindowKey(w2)],
+          moves: [{ from: sourceWindowKey(w1), to: w2 }],
+          windows: [],
+          dedup_same_page: true,
+        },
+      });
+      const survivingB = (await activeFactsFor(BOB)).filter(f => f.fact === claimB);
+      expect(survivingB).toHaveLength(1);
+      expect(survivingB[0]!.source_window).toEqual(w2);
+    });
+
+    test('RT-2 (remote write_origin redaction): get_write_attribution strips support_evidence on remote reads while preserving it locally', async () => {
+      await seedConversationPage('conversations/rt2-world', 'Alice uses Vim.');
+      await seedConversationPage('conversations/rt2-secret-private', 'Alice uses Vim.');
+      const claim = 'Alice Example edits code in Vim.';
+      await publishConv(SRC, 'conversations/rt2-world', [
+        { entity_slug: ALICE, fact: claim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt2-secret-private', [
+        { entity_slug: ALICE, fact: claim, kind: 'fact', visibility: 'private', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      const [fact] = await activeFactsFor(ALICE);
+      expect(fact).toBeDefined();
+
+      // Local admin sees support_evidence.
+      const localRes = await dispatchToolCall(engine, 'get_write_attribution', { slug: ALICE, fact: fact!.id }, { remote: false, sourceId: SRC });
+      expect(localRes.isError).toBeFalsy();
+      const localJson = JSON.parse(localRes.content[0]!.text) as { write_origin?: Record<string, unknown> | null };
+      expect(Array.isArray(localJson.write_origin?.support_evidence)).toBe(true);
+
+      // Remote admin MUST NOT see support_evidence or any private page slug inside write_origin.
+      const provider = new GBrainOAuthProvider({
+        sql: sqlQueryForEngine(engine),
+        transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+      });
+      const minted = await mintLegacyToken(engine, { name: 'remote-admin-rt2', scopes: ['read', 'write', 'admin'], takesHolders: ['world'], sourceGrant: [SRC] });
+      await readsUnscopedOnPurpose(engine, minted.id);
+      __resetPrivateVisibilityCacheForTests();
+      const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+      const remoteRes = await dispatchToolCall(engine, 'get_write_attribution', { slug: ALICE, fact: fact!.id }, { remote: true, sourceId: SRC, auth });
+      expect(remoteRes.isError).toBeFalsy();
+      expect(remoteRes.content[0]!.text).not.toContain('rt2-secret-private');
+      const remoteJson = JSON.parse(remoteRes.content[0]!.text) as { write_origin?: Record<string, unknown> | null };
+      expect(remoteJson.write_origin?.support_evidence).toBeUndefined();
+    });
+
+    test('RT-3 & RT-4 (same-page visibility narrowing + fact_purges & unbackedEntitySql pre-checks): re-anchoring narrows same-page visibility, skips purged private targets without aborting, and honors unbacked-entity withdrawals', async () => {
+      // RT-3: Same-page window re-anchor from world w1 onto private w2 narrows visibility to private.
+      const slug = 'conversations/rt3-same-vis';
+      await seedConversationPage(slug, 'Same page visibility test.');
+      const w1: SourceWindow = { occurrence_id: 2, window_ordinal: 0, window_text_sha: '4'.repeat(64) };
+      const w2: SourceWindow = { occurrence_id: 2, window_ordinal: 1, window_text_sha: '5'.repeat(64) };
+      const claimV = 'Alice Example keeps keys in a hardware vault.';
+      await publishConv(SRC, slug, [
+        { entity_slug: ALICE, fact: claimV, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'window', segments: { replace: [], live: null, moves: [], windows: [w1], dedup_same_page: true } });
+      await publishConv(SRC, slug, [
+        { entity_slug: ALICE, fact: claimV, kind: 'fact', visibility: 'private', source: CONV_SOURCE },
+      ], { scope: 'window', segments: { replace: [], live: null, moves: [], windows: [w2], dedup_same_page: true } });
+      // Retire w1 -> must move to w2 AND narrow visibility from world to private!
+      await publishConv(SRC, slug, [], {
+        scope: 'window',
+        segments: { replace: [sourceWindowKey(w1)], live: [sourceWindowKey(w2)], moves: [], windows: [], dedup_same_page: true },
+      });
+      const movedV = (await activeFactsFor(ALICE)).filter(f => f.fact === claimV);
+      expect(movedV).toHaveLength(1);
+      expect(movedV[0]!.visibility).toBe('private');
+      expect(movedV[0]!.source_window).toEqual(w2);
+
+      // RT-4A: fact_purges on private visibility skips purged private P2 and falls through to clean world P3 without throwing P0001.
+      await seedConversationPage('conversations/rt4-p1', 'Bob loves climbing.');
+      await seedConversationPage('conversations/rt4-p2', 'Bob loves climbing.');
+      await seedConversationPage('conversations/rt4-p3', 'Bob loves climbing.');
+      const claimP = 'Bob Example goes rock climbing on weekends.';
+      await publishConv(SRC, 'conversations/rt4-p1', [
+        { entity_slug: BOB, fact: claimP, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt4-p2', [
+        { entity_slug: BOB, fact: claimP, kind: 'fact', visibility: 'private', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt4-p3', [
+        { entity_slug: BOB, fact: claimP, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await engine.executeRaw(
+        `INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, actor, reason)
+         VALUES ($1, 'private', $2, gbrain_fact_fingerprint($3), 'local:test', 'test purge')`,
+        [SRC, BOB, claimP],
+      );
+      await publishConv(SRC, 'conversations/rt4-p1', [
+        { entity_slug: BOB, fact: 'Bob updated rt4-p1.', kind: 'event', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      const survivingP = (await activeFactsFor(BOB)).filter(f => f.fact === claimP);
+      expect(survivingP).toHaveLength(1);
+      expect(survivingP[0]!.source_markdown_slug).toBe('conversations/rt4-p3');
+      expect(survivingP[0]!.visibility).toBe('world');
+
+      // RT-4B: unbacked entity withdrawal under another subject blocks re-anchor cleanly.
+      const unbackedEntity = 'ghost-unbacked-example';
+      await seedConversationPage('conversations/rt4-u1', 'Ghost likes espresso.');
+      await seedConversationPage('conversations/rt4-u2', 'Ghost likes espresso.');
+      const claimU = 'Ghost Example drinks espresso daily.';
+      await publishConv(SRC, 'conversations/rt4-u1', [
+        { entity_slug: unbackedEntity, fact: claimU, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt4-u2', [
+        { entity_slug: unbackedEntity, fact: claimU, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+         VALUES ($1, 'world', 'companies/other-subject-example', gbrain_fact_fingerprint($2))`,
+        [SRC, claimU],
+      );
+      await publishConv(SRC, 'conversations/rt4-u1', [
+        { entity_slug: ALICE, fact: 'Alice updated rt4-u1.', kind: 'event', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      const survivingU = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL AND superseded_by IS NULL`,
+        [SRC, claimU],
+      );
+      expect(survivingU).toHaveLength(0);
+    });
+
+    test('RT-6 (page soft-delete, explicit page purge, and retention purge preserve corroborated multi-page facts)', async () => {
+      // Sub-case A: delete_page soft-delete transfers corroborated fact to P2 immediately.
+      await seedConversationPage('conversations/rt6-sd-1', 'Alice owns a sailboat.');
+      await seedConversationPage('conversations/rt6-sd-2', 'Alice owns a sailboat.');
+      const claimSD = 'Alice Example sails a sloop on weekends.';
+      await publishConv(SRC, 'conversations/rt6-sd-1', [
+        { entity_slug: ALICE, fact: claimSD, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt6-sd-2', [
+        { entity_slug: ALICE, fact: claimSD, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      const sdRes = await dispatchToolCall(engine, 'delete_page', { slug: 'conversations/rt6-sd-1', force: true }, { remote: false, sourceId: SRC });
+      expect(sdRes.isError).toBeFalsy();
+      const afterSD = (await activeFactsFor(ALICE)).filter(f => f.fact === claimSD);
+      expect(afterSD).toHaveLength(1);
+      expect(afterSD[0]!.source_markdown_slug).toBe('conversations/rt6-sd-2');
+      expect((await recallActive(ALICE)).facts.map(f => f.fact)).toContain(claimSD);
+
+      // Sub-case B: explicit delete_page --purge transfers corroborated fact to P2 without false fact_purges tombstone,
+      // while deleting and tombstoning uncorroborated P1-only facts and scrubbing P1 from other rows' support_evidence.
+      await seedConversationPage('conversations/rt6-pg-1', 'Bob plays cello and chess.');
+      await seedConversationPage('conversations/rt6-pg-2', 'Bob plays cello.');
+      const sharedClaim = 'Bob Example plays cello in a quartet.';
+      const soloClaim = 'Bob Example won a local chess tournament.';
+      const p2OwnedClaim = 'Bob Example teaches music theory.';
+      await publishConv(SRC, 'conversations/rt6-pg-1', [
+        { entity_slug: BOB, fact: sharedClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: BOB, fact: soloClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt6-pg-2', [
+        { entity_slug: BOB, fact: sharedClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: BOB, fact: p2OwnedClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      // Also attach rt6-pg-1 as secondary support on p2OwnedClaim to verify purge scrubs stale support slugs.
+      const p2Owned = (await activeFactsFor(BOB)).find(f => f.fact === p2OwnedClaim)!;
+      await maintenanceTransaction(engine, tx =>
+        recordSupportEvidence(tx, SRC, [{ factId: p2Owned.id, slug: 'conversations/rt6-pg-1', visibility: 'world' }]));
+
+      const purgeRes = await dispatchToolCall(engine, 'delete_page', { slug: 'conversations/rt6-pg-1', purge: true, force: true }, { remote: false, sourceId: SRC });
+      expect(purgeRes.isError).toBeFalsy();
+      const bobActive = await activeFactsFor(BOB);
+      expect(bobActive.filter(f => f.fact === sharedClaim).map(f => f.source_markdown_slug)).toEqual(['conversations/rt6-pg-2']);
+      expect(bobActive.filter(f => f.fact === soloClaim)).toHaveLength(0);
+      const purgesForShared = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [SRC, sharedClaim],
+      );
+      expect(purgesForShared).toHaveLength(0);
+      const purgesForSolo = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [SRC, soloClaim],
+      );
+      expect(purgesForSolo.length).toBeGreaterThanOrEqual(1);
+      const p2OwnedAfter = (await activeFactsFor(BOB)).find(f => f.id === p2Owned.id)!;
+      expect(readSupportEvidence(p2OwnedAfter.write_origin).map(s => s.slug)).not.toContain('conversations/rt6-pg-1');
+
+      // Sub-case C: retention purge (purgeDeletedPagesCoordinated) rescues corroborated facts on pre-existing soft-deleted pages.
+      await seedConversationPage('conversations/rt6-ret-1', 'Northwind operates in Denver.');
+      await seedConversationPage('conversations/rt6-ret-2', 'Northwind operates in Denver.');
+      const retClaim = 'Northwind Example operates a hub in Denver.';
+      await publishConv(SRC, 'conversations/rt6-ret-1', [
+        { entity_slug: NORTHWIND, fact: retClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt6-ret-2', [
+        { entity_slug: NORTHWIND, fact: retClaim, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      // Simulate legacy raw soft-delete aged > 72h so rt6-ret-1 still holds the fact until retention purge runs.
+      await engine.softDeletePage('conversations/rt6-ret-1', { sourceId: SRC });
+      await engine.executeRaw(
+        `UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = $1 AND slug = $2`,
+        [SRC, 'conversations/rt6-ret-1'],
+      );
+      await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+      const retActive = (await activeFactsFor(NORTHWIND)).filter(f => f.fact === retClaim);
+      expect(retActive).toHaveLength(1);
+      expect(retActive[0]!.source_markdown_slug).toBe('conversations/rt6-ret-2');
+      expect((await recallActive(NORTHWIND)).facts.map(f => f.fact)).toContain(retClaim);
+    });
+
+    test('RT-7 & repair integration: cosine fallback blocks #11165 exact-vetoed & distinct-day events, backstop/remember pass valid_from, and repair duplicate-facts skips unsafe collisions while carrying support', async () => {
+      const model = 'openai:text-embedding-3-large';
+      const dims = 1536;
+      await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${model}@${dims}`]: 0.90 }));
+      const nearSameVec = (cos: number) => {
+        const v = new Float32Array(dims);
+        v[0] = cos;
+        v[1] = Math.sqrt(Math.max(0, 1 - cos * cos));
+        return v;
+      };
+
+      // 1. Exact-vetoed #11165 pair MUST NOT fall through to cosine supersession in decideSingleFact.
+      await engine.insertFact({
+        fact: 'Temp dropped to -5 C',
+        kind: 'fact',
+        entity_slug: ALICE,
+        visibility: 'world',
+        source: 'user-manual',
+        embedding: nearSameVec(1),
+        embedding_model: model,
+      }, { source_id: SRC });
+      const signDec = await decideSingleFact(
+        engine,
+        SRC,
+        { fact: 'Temp dropped to 5 C', kind: 'fact', visibility: 'world', entity_slug: ALICE },
+        nearSameVec(0.99),
+        model,
+        'user-manual',
+      );
+      expect(signDec.status).toBe('inserted');
+
+      // 2. Distinct-day kind='event' MUST NOT supersede by cosine in decideSingleFact OR checkFactAgainstSaved.
+      await engine.insertFact({
+        fact: 'Alice Example hosted quarterly demo',
+        kind: 'event',
+        entity_slug: ALICE,
+        visibility: 'world',
+        source: 'sync:import',
+        valid_from: new Date('2025-03-15T10:00:00Z'),
+        embedding: nearSameVec(1),
+        embedding_model: model,
+      }, { source_id: SRC });
+      const evCosine = await decideSingleFact(
+        engine,
+        SRC,
+        { fact: 'Alice Example hosted quarterly demo', kind: 'event', visibility: 'world', entity_slug: ALICE, valid_from: '2026-03-15T10:00:00Z' },
+        nearSameVec(0.99),
+        model,
+        'sync:import',
+      );
+      expect(evCosine.status).toBe('inserted');
+      const bsCheck = await checkFactAgainstSaved(
+        engine,
+        SRC,
+        {
+          fact: 'Alice Example hosted quarterly demo',
+          kind: 'event',
+          visibility: 'world',
+          entity_slug: ALICE,
+          valid_from: new Date('2026-03-15T10:00:00Z'),
+          embedding: nearSameVec(0.99),
+          embedding_model: model,
+        },
+        { source: 'sync:import' },
+      );
+      expect(bsCheck.verdict).toBe('new');
+
+      // 3. Managed remember passes valid_from through memory-prepare/memory-mutations so distinct-day events stay distinct.
+      const r1 = await dispatchToolCall(engine, 'remember', {
+        fact: 'Bob Example attended summit',
+        kind: 'event',
+        entity: BOB,
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        valid_from: '2025-04-01T12:00:00Z',
+      }, { remote: false, sourceId: SRC });
+      const r2 = await dispatchToolCall(engine, 'remember', {
+        fact: 'Bob Example attended summit',
+        kind: 'event',
+        entity: BOB,
+        visibility: 'world',
+        provenance: 'user-manual',
+        content_origin: 'user_said',
+        valid_from: '2026-04-01T12:00:00Z',
+      }, { remote: false, sourceId: SRC });
+      expect(r1.isError).toBeFalsy();
+      expect(r2.isError).toBeFalsy();
+      const summitRows = (await activeFactsFor(BOB)).filter(f => f.fact === 'Bob Example attended summit');
+      expect(summitRows).toHaveLength(2);
+
+      // 4. repair/duplicate-facts (findDuplicateFacts + apply) ignores #11165 & distinct-day event pairs,
+      // while collapsing genuine duplicate rows AND carrying over retiring provenance onto the survivor!
+      await seedConversationPage('conversations/rep-1', 'Northwind uses Go.');
+      await seedConversationPage('conversations/rep-2', 'Northwind uses Go.');
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug)
+         VALUES
+           ($1, $2, 'Latency changed by -5 ms', 'fact', 'world', $3, 'conversations/rep-1'),
+           ($1, $2, 'Latency changed by 5 ms', 'fact', 'world', $3, 'conversations/rep-2'),
+           ($1, $2, 'Northwind Example uses Go.', 'fact', 'world', $3, 'conversations/rep-1'),
+           ($1, $2, 'Northwind Example uses Go.', 'fact', 'world', $3, 'conversations/rep-2')`,
+        [SRC, NORTHWIND, CONV_SOURCE],
+      );
+      const groups = await findDuplicateFacts(engine, [SRC]);
+      const claimsInGroups = groups.map(g => g.claim);
+      expect(claimsInGroups).not.toContain('Latency changed by 5 ms');
+      expect(claimsInGroups).not.toContain('Latency changed by -5 ms');
+      expect(claimsInGroups).not.toContain('Bob Example attended summit');
+      const goGroup = groups.find(g => g.claim === 'Northwind Example uses Go.');
+      expect(goGroup).toBeDefined();
+      expect(goGroup!.retire).toHaveLength(1);
+
+      const scope = { brain_id: 'test-brain', source_ids: [SRC] };
+      const preview = await duplicateFactsRepair.plan(engine, scope, null, { apply: false });
+      expect(preview.preview_hash).toBeTruthy();
+      const applyPlan = await duplicateFactsRepair.plan(engine, scope, null, { apply: true, expect: preview.preview_hash });
+      expect(applyPlan.items.length).toBeGreaterThanOrEqual(1);
+      const repairCtx = {
+        engine,
+        dryRun: false,
+        sourceId: SRC,
+        sourceIds: [SRC],
+        remote: false,
+        config: {},
+      } as unknown as Parameters<typeof duplicateFactsRepair.apply>[0];
+      for (const entry of applyPlan.items) {
+        const outcome = await duplicateFactsRepair.apply(repairCtx, entry);
+        expect(typeof outcome === 'object' && outcome !== null && outcome.applied).toBe(true);
+        expect(typeof outcome === 'object' && outcome !== null && outcome.outcome).toBe('superseded');
+      }
+      const goSurvivors = (await activeFactsFor(NORTHWIND)).filter(f => f.fact === 'Northwind Example uses Go.');
+      expect(goSurvivors).toHaveLength(1);
+      const carriedSlugs = [
+        goSurvivors[0]!.source_markdown_slug,
+        ...readSupportEvidence(goSurvivors[0]!.write_origin).map(s => s.slug),
+      ];
+      expect(carriedSlugs).toContain('conversations/rep-1');
+      expect(carriedSlugs).toContain('conversations/rep-2');
+    });
+
+    test('RT-5 (concurrency & deadlock freedom): parallel cross-page reanchors onto same target page avoid 23505 collisions and reversed-ID carryOver/recordSupport never deadlocks', async () => {
+      await seedConversationPage('conversations/rt5-src-1', 'Alice ships weekly.');
+      await seedConversationPage('conversations/rt5-src-2', 'Bob ships daily.');
+      await seedConversationPage('conversations/rt5-target', 'Shared target.');
+
+      const c1 = 'Alice Example ships weekly releases.';
+      const c2 = 'Bob Example ships daily builds.';
+      await publishConv(SRC, 'conversations/rt5-src-1', [
+        { entity_slug: ALICE, fact: c1, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt5-src-2', [
+        { entity_slug: BOB, fact: c2, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+      await publishConv(SRC, 'conversations/rt5-target', [
+        { entity_slug: ALICE, fact: c1, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+        { entity_slug: BOB, fact: c2, kind: 'fact', visibility: 'world', source: CONV_SOURCE },
+      ], { scope: 'full' });
+
+      // Concurrently re-anchor both c1 (from rt5-src-1) and c2 (from rt5-src-2) onto the SAME rt5-target page!
+      await Promise.all([
+        maintenanceTransaction(engine, tx => reanchorSurvivingSupports(tx, SRC, 'conversations/rt5-src-1', { mode: 'full' })),
+        maintenanceTransaction(engine, tx => reanchorSurvivingSupports(tx, SRC, 'conversations/rt5-src-2', { mode: 'full' })),
+      ]);
+
+      const aRow = (await activeFactsFor(ALICE)).find(f => f.fact === c1);
+      const bRow = (await activeFactsFor(BOB)).find(f => f.fact === c2);
+      expect(aRow?.source_markdown_slug).toBe('conversations/rt5-target');
+      expect(bRow?.source_markdown_slug).toBe('conversations/rt5-target');
+      expect(aRow?.row_num).not.toBe(bRow?.row_num);
+
+      // Reversed-ID concurrent carryOverDuplicateSupport + recordSupportEvidence stays deadlock-free.
+      const [fLow, fHigh] = [aRow!.id, bRow!.id].sort((a, b) => a - b) as [number, number];
+      await Promise.all([
+        maintenanceTransaction(engine, tx => carryOverDuplicateSupport(tx, SRC, fLow, [fHigh])),
+        maintenanceTransaction(engine, tx => recordSupportEvidence(tx, SRC, [
+          { factId: fHigh, slug: 'conversations/rt5-extra-1', visibility: 'world' },
+          { factId: fLow, slug: 'conversations/rt5-extra-2', visibility: 'world' },
+        ])),
+      ]);
+      const lowAfter = (await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM facts WHERE id = $1', [fLow]))[0];
+      expect(readSupportEvidence(lowAfter?.write_origin).map(s => s.slug)).toContain('conversations/rt5-extra-2');
     });
   });
 }

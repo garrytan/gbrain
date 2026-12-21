@@ -28,7 +28,27 @@ export interface SupportAttachment {
 
 export type SupportRetirement =
   | { mode: 'full' }
-  | { mode: 'segments'; replace: readonly string[]; live: readonly string[] | null; moves?: ReadonlyArray<{ from: string; to: SourceWindow }> };
+  | { mode: 'segments'; replace: readonly string[]; live: readonly string[] | null };
+
+/**
+ * Window keys that `moveSourceWindows` overwrites and deletes before moving
+ * source windows into them: destinations that are not themselves a move source.
+ */
+export function displacedMoveDestinations(
+  moves: ReadonlyArray<{ from: string; to: SourceWindow }>,
+): string[] {
+  if (!moves.length) return [];
+  const sources = new Set(moves.map(m => m.from));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of moves) {
+    const dest = sourceWindowKey(m.to);
+    if (sources.has(dest) || seen.has(dest)) continue;
+    seen.add(dest);
+    out.push(dest);
+  }
+  return out;
+}
 
 function asJsonObject(value: unknown): Record<string, unknown> {
   if (typeof value === 'string') {
@@ -136,9 +156,7 @@ export function isWindowRetired(rawWindow: unknown, retirement: Extract<SupportR
     try { win = parseSourceWindow(rawWindow); } catch { win = null; }
   }
   if (!win) return retirement.live !== null;
-  const rawKey = sourceWindowKey(win);
-  const movedTo = retirement.moves?.find(m => m.from === rawKey)?.to;
-  const key = movedTo ? sourceWindowKey(movedTo) : rawKey;
+  const key = sourceWindowKey(win);
   if (retirement.replace.includes(key)) return true;
   if (retirement.live !== null && !retirement.live.includes(key)) return true;
   return false;

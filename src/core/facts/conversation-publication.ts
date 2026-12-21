@@ -97,7 +97,7 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
-import { supportEntryKey, type SupportAttachment, type SupportRetirement } from './support-evidence.ts';
+import { displacedMoveDestinations, supportEntryKey, type SupportAttachment, type SupportRetirement } from './support-evidence.ts';
 import { normalizeSlot } from './slots.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
@@ -779,12 +779,22 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const priorBlockedFull = !segments && opts.priorGateBlocked === true;
   const retire = !segments && !priorBlockedFull && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
   const replacingPage = retire || (!!segments && !segments.dedup_same_page && !blockSegmentRetire);
+  let movedRetiredWindows = 0;
+  if (!retire && segments?.moves.length) {
+    const displaced = displacedMoveDestinations(segments.moves);
+    await withWriteTrust(tx, derivation.trust, async () => {
+      if (displaced.length) {
+        await reanchorSurvivingSupports(tx, sourceId, slug, { mode: 'segments', replace: displaced, live: null });
+      }
+      movedRetiredWindows = await moveSourceWindows(tx, sourceId, slug, segments.moves);
+      await moveSupportEvidenceWindows(tx, sourceId, slug, segments.moves);
+    });
+  }
   const retirement: SupportRetirement | null = retire
     ? { mode: 'full' }
     : segments && !blockSegmentRetire && (segments.replace.length > 0 || segments.live !== null)
-      ? { mode: 'segments', replace: segments.replace, live: segments.live, moves: segments.moves }
+      ? { mode: 'segments', replace: segments.replace, live: segments.live }
       : null;
-  if (segments?.moves.length) await moveSupportEvidenceWindows(tx, sourceId, slug, segments.moves);
   if (retirement) {
     await withWriteTrust(tx, derivation.trust, () => reanchorSurvivingSupports(tx, sourceId, slug, retirement));
   }
@@ -828,9 +838,8 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     if (retire) {
       writeResult = await replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     } else {
-      let retiredWindows = 0;
+      let retiredWindows = movedRetiredWindows;
       if (segments) {
-        if (segments.moves.length) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
         if (segments.replace.length && !blockSegmentRetire) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
         if (segments.live && !blockSegmentRetire) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
       }

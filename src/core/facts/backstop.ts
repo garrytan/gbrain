@@ -53,6 +53,7 @@ import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
+import { areDistinctDatedEvents } from './exact-dedup-guard.ts';
 import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
 import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
@@ -917,12 +918,12 @@ export type SavedFactCheck =
  * caller cannot read from deciding the outcome.
  */
 export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: string,
-  f: { fact: string; kind: string; visibility: string; entity_slug: string | null; attributed_to?: NewFact['attributed_to'];
+  f: { fact: string; kind: string; visibility: string; entity_slug: string | null; valid_from?: NewFact['valid_from']; attributed_to?: NewFact['attributed_to'];
     embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown },
   opts: { source?: FactsBackstopCtx['source']; sessionId?: string | null; excludePrivate?: boolean; originalSubject?: string | null } = {}): Promise<SavedFactCheck> {
   const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
   if (await isBoundFactWithdrawn(engine, sourceId, f.visibility, f.fact, f.entity_slug, opts.originalSubject)) return { verdict: 'withdrawn' };
-  const exact = await decideSingleFact(engine, sourceId, { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, attributed_to: f.attributed_to ?? null }, null,
+  const exact = await decideSingleFact(engine, sourceId, { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, valid_from: f.valid_from ?? null, attributed_to: f.attributed_to ?? null }, null,
     undefined, undefined, opts.excludePrivate ? { excludePrivate: true } : {});
   if (exact?.candidate?.id != null) return { verdict: 'duplicate', id: exact.candidate.id };
   if (opts.originalSubject && opts.originalSubject !== f.entity_slug) {
@@ -930,7 +931,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
     const origDup = await findUnrestrictedOriginalDuplicate(
       engine,
       sourceId,
-      { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, attributed_to: f.attributed_to ?? null },
+      { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, valid_from: f.valid_from ?? null, attributed_to: f.attributed_to ?? null },
       opts.originalSubject,
       { embedding: f.entity_inferred ? null : f.embedding ?? null, embeddingModel: f.embedding_model ?? null, lane: opts.source ?? null, remote: opts.excludePrivate === true, excludePrivate: opts.excludePrivate === true },
     );
@@ -944,14 +945,16 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
     f.fact,
     { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
   );
+  const vetoMode = await readDedupVetoMode(engine);
+  const candLike = { fact: f.fact, kind: f.kind, valid_from: f.valid_from ?? null };
   let top: { row: typeof candidates[number]; score: number } | null = null;
   for (const c of candidates) {
-    if (!c.embedding) continue;
+    if (!c.embedding || areDistinctDatedEvents(candLike, c)) continue;
     const s = cosineSimilarity(f.embedding, c.embedding);
     if (!top || s > top.score) top = { row: c, score: s };
   }
   if (!top) return { verdict: 'new' };
-  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold) === 'duplicate') {
+  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: vetoMode } }) === 'duplicate') {
     return { verdict: 'duplicate', id: top.row.id };
   }
   return wouldDedupSamePage({ source: opts.source as never, sessionId: opts.sessionId ?? undefined, visibility: f.visibility as never }, top.row, top.score, f.fact)
@@ -959,19 +962,20 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
 }
 
 /** The actual pipeline body — always runs inside a BudgetTracker scope (#4210). */
-function matchBackstopCosineCandidate<T extends { id: number; fact: string; source: string; source_session: string | null; visibility: import('../engine.ts').FactVisibility; embedding?: Float32Array | null; expired_at?: Date | string | null; valid_until?: Date | string | null }>(
+function matchBackstopCosineCandidate<T extends { id: number; fact: string; kind?: string | null; valid_from?: Date | string | null; source: string; source_session: string | null; visibility: import('../engine.ts').FactVisibility; embedding?: Float32Array | null; expired_at?: Date | string | null; valid_until?: Date | string | null }>(
   candidates: readonly T[],
   embedding: Float32Array,
   claim: string,
   threshold: number | null,
-  ctx: { source: FactsBackstopSource; sessionId: string | null; visibility: import('../engine.ts').FactVisibility; dedupVetoMode: DedupVetoMode },
+  ctx: { source: FactsBackstopSource; sessionId: string | null; visibility: import('../engine.ts').FactVisibility; dedupVetoMode: DedupVetoMode; kind?: string | null; validFrom?: Date | string | null },
   cosineSimilarity: (a: Float32Array, b: Float32Array) => number,
 ): { matchedId: number | null; vetoed: boolean; samePage: { id: number; score: number } | null } {
   if (isCaptureLane(ctx.source)) return { matchedId: null, vetoed: false, samePage: null };
   const now = Date.now();
+  const candLike = { fact: claim, kind: ctx.kind ?? null, valid_from: ctx.validFrom ?? null };
   const scored: Array<{ row: T; score: number }> = [];
   for (const c of candidates) {
-    if (!c.embedding || c.expired_at || c.visibility !== ctx.visibility || (c.valid_until && new Date(c.valid_until).getTime() <= now)) continue;
+    if (!c.embedding || c.expired_at || c.visibility !== ctx.visibility || (c.valid_until && new Date(c.valid_until).getTime() <= now) || areDistinctDatedEvents(candLike, c)) continue;
     scored.push({ row: c, score: cosineSimilarity(embedding, c.embedding) });
   }
   scored.sort((a, b) => b.score - a.score);
@@ -1015,7 +1019,7 @@ async function resolveBackstopOriginalDedup(ctx: FactsBackstopCtx, dedupVetoMode
 async function findBackstopOriginalDuplicate(
   engine: BrainEngine,
   sourceId: string,
-  f: { fact: string; kind?: NewFact['kind']; attributed_to?: FactAttribution | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown },
+  f: { fact: string; kind?: NewFact['kind']; valid_from?: NewFact['valid_from']; attributed_to?: FactAttribution | null; embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown },
   resolvedSlug: string | null,
   originalSubject: string | null,
   visibility: 'private' | 'world',
@@ -1028,7 +1032,7 @@ async function findBackstopOriginalDuplicate(
   return findUnrestrictedOriginalDuplicate(
     engine,
     sourceId,
-    { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null },
+    { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, valid_from: f.valid_from ?? null, attributed_to: f.attributed_to ?? null },
     originalSubject,
     { embedding: f.entity_inferred ? null : f.embedding ?? null, embeddingModel: f.embedding_model ?? null, lane, ...dedup, onVeto },
   );
@@ -1234,7 +1238,7 @@ async function runPipelineBodyInner(
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null);
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, valid_from: f.valid_from ?? null, attributed_to: f.attributed_to ?? null }, null);
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1244,7 +1248,7 @@ async function runPipelineBodyInner(
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
-      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode }, cosineSimilarity);
+      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode, kind: f.kind ?? 'fact', validFrom: f.valid_from ?? null }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }

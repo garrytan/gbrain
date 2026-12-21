@@ -363,7 +363,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     }
     // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
     heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
-    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
+    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, valid_from: p.valid_from == null ? null : String(p.valid_from), ...(memberPage ? { page_slug: memberPage } : {}) };
     let replacedCandidate: FactCandidate | null = null;
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
