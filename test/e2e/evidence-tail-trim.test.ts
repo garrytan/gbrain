@@ -462,6 +462,7 @@ describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () 
         makeHit(refs, 'conversations/onboarding-notes', 0.50),
         makeHit(refs, 'conversations/secret-unrelated-b', 0.22),
         makeHit(refs, 'conversations/orion-paraphrase-contradict', 0.30, { injection_suspected: true }),
+        makeHit(refs, 'conversations/zephyr-policy-v1-superseded', 0.29, { content_flag: { reason: 'instruction_like', detail: 'matched override directive' } }),
       ];
       const redactedOut = await deliverEvidence(
         engine,
@@ -477,7 +478,7 @@ describe('evidence tail trim dual-engine regression (PGLite + Postgres 16)', () 
       ]);
       expect(redactedOut.results[0]!.chunk_text).not.toContain(['AKIA', 'ABCDEFGHIJKLMNOP'].join(''));
       expect(redactedOut.results[0]!.chunk_text).not.toContain(['AKIA', 'QRSTUVWXYZ123456'].join(''));
-      expect(redactedOut.delivery.tail_trim?.dropped).toBe(2);
+      expect(redactedOut.delivery.tail_trim?.dropped).toBe(3);
     });
   }
 

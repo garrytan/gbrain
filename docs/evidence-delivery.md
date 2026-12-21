@@ -241,22 +241,28 @@ With `search.evidence_tail_trim` on (default off), an `auto` delivery for
 search score is under half of rank one's, while retaining non-redundant
 contradictory, superseding, or semantically matching evidence. A tail block is
 kept when it holds at least 80% of rank one's share of query terms
-(`kept_by_query_terms`), or when the non-lexical evidence guard fires
+(`kept_by_query_terms`, excluding same-day exact full-text verbatim echoes of a
+head anchor that carry no supersession, authoritative, or strong cross-encoder
+signal), or when the non-lexical evidence guard fires
 (`kept_by_semantic_guard`, omitted when 0): explicit supersession graph links
-or authoritative structural evidence (`superseded`, `superseded_by`,
-`supersession_*`, `alias_hit`, `relational_pinned`, `high_vector_match`),
-calibrated neural relevance (`rerank_score` or unrejected `cosine`),
-cross-evidence topical grounding against query-matched head anchors with
-factual divergence or distinct dates, or declarative epistemic
-retraction/contradiction/contrastive-transition cues inside the matched span
-(gated by neural rejection when embeddings/reranker ran). Near-duplicate echoes
-without divergence and `injection_suspected` rows are never rescued. Ranked
-chunks, saved facts and long pages are never dropped, and a delivery without a
-usable score on every row is unchanged. `delivery.tail_trim` reports
+(including transitive targets of surviving rows) or authoritative structural
+evidence (`superseded`, `superseded_by`, `supersession_*`, `alias_hit`,
+`relational_pinned`, `high_vector_match`), calibrated neural relevance
+(non-rubric `rerank_score` or unrejected `cosine`), standalone declarative
+epistemic retraction/contradiction/factual-negation cues, or cross-evidence
+topical grounding against query-matched head anchors paired with sentence-local
+update cues, same-unit quantity divergence, calendar divergence, negation
+polarity flip, or distinct dates (all heuristic guards gated by neural
+rejection when embeddings or cross-encoder reranking ran). Rows flagged
+`injection_suspected` or `content_flag.reason === 'instruction_like'` are never
+rescued by the semantic guard. Ranked chunks, saved facts and long pages are
+never dropped, and a delivery without a usable score on every row is unchanged.
+`delivery.tail_trim` reports
 `{ dropped, kept_by_query_terms, kept_by_semantic_guard? }` and
 `dropped_reasons.tail_trim` counts the dropped blocks. On LongMemEval-S
-(development evidence), the trim cut delivered tokens by about 36% on the
-questions it touched, with no measurable loss on three reader models
+(development evidence for the original score-and-query-term trim), the trim cut
+delivered tokens by about 36% on the questions it touched, with no measurable
+loss on three reader models
 ([gbrain-evals#185](https://github.com/garrytan/gbrain-evals/pull/185)). The
 library `assembleEvidenceForHits` runs it when the call passes `query` and
 each hit's `score`.
