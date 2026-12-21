@@ -170,5 +170,29 @@ export async function movePageIdReferences(
     [`UPDATE files SET page_id = $2, page_slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1`, [fromPageId, toPageId]],
   ];
   for (const [sql, params] of statements) await tx.executeRaw(sql, params);
+  await moveDerivationInputs(tx, fromPageId, toPageId);
   await carryHoldsToPage(tx, fromPageId, toPageId);
+}
+
+/**
+ * Point the derivation edges (`derivation_inputs`) that name page `fromPageId` as an input at `toPageId`: a fold (the
+ * rename fallback above, the phantom redirect) makes the surviving page the home of the rows read from the retired
+ * page, so their edges follow them; otherwise the retired page's purge treats them as derived from it (#12022).
+ * With `factIds`, only the edges of those fact rows move. An edge the derived row already has on `toPageId` is dropped.
+ */
+export async function moveDerivationInputs(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  fromPageId: number,
+  toPageId: number,
+  factIds?: readonly number[],
+): Promise<void> {
+  if (fromPageId === toPageId) return;
+  if (factIds && factIds.length === 0) return;
+  const scope = factIds ? ` AND s.derived_table = 'facts' AND s.derived_id = ANY($3::text[])` : '';
+  const params: unknown[] = [String(fromPageId), String(toPageId)];
+  if (factIds) params.push(factIds.map(String));
+  await tx.executeRaw(`DELETE FROM derivation_inputs s WHERE s.input_table = 'pages' AND s.input_id = $1${scope}
+    AND EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table = s.derived_table AND o.derived_id = s.derived_id
+      AND o.input_table = 'pages' AND o.input_id = $2)`, params);
+  await tx.executeRaw(`UPDATE derivation_inputs s SET input_id = $2 WHERE s.input_table = 'pages' AND s.input_id = $1${scope}`, params);
 }

@@ -63,7 +63,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
-import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { moveDerivationInputs, recordRenameAlias } from '../page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
@@ -438,6 +438,11 @@ export async function movePhantomFacts(
       [row.id, sourceId, canonicalSlug, target ?? null],
     );
   }
+  // The moved rows are read from the canonical page now: their derivation edges follow them.
+  const [pair] = await tx.executeRaw<{ from_id: number | null; to_id: number | null }>(
+    `SELECT (SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL) AS from_id,
+            (SELECT id FROM pages WHERE source_id = $1 AND slug = $3 AND deleted_at IS NULL) AS to_id`, [sourceId, phantomSlug, canonicalSlug]);
+  if (pair?.from_id != null && pair.to_id != null) await moveDerivationInputs(tx, Number(pair.from_id), Number(pair.to_id), rows.map(r => Number(r.id)));
   return moved;
 }
 
