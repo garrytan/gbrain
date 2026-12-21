@@ -63,14 +63,14 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   if (dryRun) {
     // Read-only: the same predicate and DB now() clock as the real purge; only the verb differs.
     if (json) {
-      console.log(JSON.stringify({ dry_run: true, older_than_hours: olderThanHours, count: selection.count, slugs: selection.slugs, sync_unreviewed: selection.sync_unreviewed, ...(selection.phantom_residue_unreviewed ? { phantom_residue_unreviewed: selection.phantom_residue_unreviewed } : {}), ...notes }, null, 2));
+      console.log(JSON.stringify({ dry_run: true, older_than_hours: olderThanHours, count: selection.count, slugs: selection.slugs, sync_unreviewed: selection.sync_unreviewed, ...(selection.phantom_residue_unreviewed ? { phantom_residue_unreviewed: selection.phantom_residue_unreviewed, phantom_residue_pages: selection.phantom_residue_pages ?? [] } : {}), ...notes }, null, 2));
       return;
     }
     console.log(`(dry-run) Would purge ${selection.count} page(s) soft-deleted more than ${olderThanHours}h ago.`);
     // #7130: the automatic purge keeps these; a purged page can only come back from a backup.
     if (selection.sync_unreviewed) console.log(`  ${selection.sync_unreviewed} of them were deleted by a managed sync, not a person, and no live page has their content; restore any you need first (gbrain restore <slug> --source-id <id> --force). A purged page can only come back from a backup.`);
     if (selection.phantom_residue_unreviewed) console.log(`  ${selection.phantom_residue_unreviewed} of them were soft-deleted by a phantom redirect while still holding unmoved data (attachments, raw data, takes, tags, entity identities, or related records); restore any you need first (gbrain restore <slug> --source-id <id> --force; see docs/guides/troubleshooting.md#phantom-redirect-residue). A purged page can only come back from a backup.`);
-    for (const p of selection.pages ?? []) console.log(`  ${p.slug}  deleted_at=${p.deleted_at.toISOString()}`);
+    for (const p of selection.pages ?? []) console.log(`  ${p.source_id}/${p.slug}  deleted_at=${p.deleted_at.toISOString()}${p.phantom_residue_unreviewed ? ' (phantom-redirect tombstone with unmoved data)' : ''}`);
     for (const c of selection.candidates) console.log(`  ${c.source_id}/${c.slug}${c.park ? ' (parked; retried once more)' : ''}${c.sync_unreviewed ? ' (deleted by a managed sync; no live twin)' : ''}${c.phantom_residue_unreviewed ? ' (phantom-redirect tombstone with unmoved data)' : ''}`);
     for (const p of selection.parked.filter(park => !park.retried)) console.log(`  parked: ${p.source_id}/${p.slug} after ${p.failures} failures (${p.code ?? 'error'}); skipped unless --retry-parked`);
     for (const b of selection.blocked.filter(entry => entry.code === 'writer_not_active')) console.log(`  waiting: ${b.source_id}/${b.slug}: ${b.reason}`);
@@ -90,7 +90,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     }
     return;
   }
-  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed, approvalId ? ['--approval-id', approvalId] : []), { json });
+  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed, approvalId ? ['--approval-id', approvalId] : [], selection.phantom_residue_unreviewed ?? 0), { json });
   if (!authorized) return;
   // GST-4183: this command skips the op wrapper, so it asks the enforced policy itself, with the exact page set.
   const approved = await guardPurgeSet({ engine, remote: false } as never,

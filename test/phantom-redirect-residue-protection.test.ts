@@ -20,7 +20,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -37,14 +37,16 @@ import {
   PHANTOM_UNMOVED_ROWS_SQL,
 } from '../src/core/engine-sql/phantom-residue.ts';
 import { phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
-import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import {
+  purgeConsentRequest,
   purgeDeletedPagesCoordinated,
   purgePhaseNote,
   purgePhaseStatus,
   selectPurgeCandidates,
 } from '../src/core/persistence/purge-deleted.ts';
+import { deferDreamWrite } from '../src/core/cycle/dream-write-deferral.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
@@ -417,11 +419,27 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(await engine.getPage(stub, { sourceId: 'default' })).not.toBeNull();
       expect(existsSync(join(brainDir, `${stub}.md`))).toBe(true);
       expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [page.id])).length).toBe(1);
-      // #13009 red-team#2 + adversarial-native#1: aborted soft-delete leaves ZERO moved withdrawals, facts, or aliases!
+      // #13009 p1/red-team#2 + p2/adversarial-native#2 + p3/red-team#1: aborted redirect leaves ZERO canonical DB/disk writes, ZERO .tmp leftovers, and ZERO moved withdrawals, facts, or aliases!
+      expect((await engine.getPage(canonical, { sourceId: 'default' }))?.compiled_truth).not.toContain('Founded Wren Labs');
+      expect(readFileSync(join(brainDir, `${canonical}.md`), 'utf-8')).not.toContain('Founded Wren Labs');
+      expect(existsSync(join(brainDir, `${canonical}.md.tmp`))).toBe(false);
       expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', ['default', stub])).length).toBe(0);
       expect((await engine.executeRaw('SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug = $2', ['default', stub])).length).toBe(0);
       expect((await engine.executeRaw("SELECT 1 FROM fact_withdrawals WHERE source_id = 'default' AND subject = $1 AND fact_hash = 'hash_wren_secret'", [stub])).length).toBe(1);
       expect((await engine.executeRaw("SELECT 1 FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [stub])).length).toBe(1);
+
+      // p3/red-team#1 defense-in-depth: even on a clean redirect, an unstruck fence row backed by fact_withdrawals is overlaid as withdrawn before merging onto canonical
+      const wStub = `viva${label[0]}`;
+      const wCanon = `people/${wStub}-example`;
+      await engine.putPage(wCanon, { title: wCanon, type: 'person' as never, compiled_truth: `# ${wCanon}\n`, frontmatter: {}, timeline: '' });
+      writeFileSync(join(brainDir, `${wCanon}.md`), `---\ntype: person\ntitle: ${wCanon}\n---\n\n# ${wCanon}\n`);
+      const wFenceBody = ['# ' + wStub, '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Withdrawn secret claim | fact | 1.0 | private | high | 2025-01-01 |  | note |  |', '<!--- gbrain:facts:end -->', ''].join('\n');
+      await engine.putPage(wStub, { title: wStub, type: 'person' as never, compiled_truth: wFenceBody, frontmatter: {}, timeline: '' });
+      writeFileSync(join(brainDir, `${wStub}.md`), wFenceBody);
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint('Withdrawn secret claim'))", [wStub]);
+      const wPage = (await engine.getPage(wStub, { sourceId: 'default' }))!;
+      expect((await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, wPage, 'default', brainDir, false))).outcome).toBe('redirected');
+      expect((await engine.getPage(wCanon, { sourceId: 'default' }))?.compiled_truth).toContain('withdrawn');
 
       // red-team#1: concurrent body prose edit arriving right before FOR UPDATE aborts soft-delete + preserves file + leaves no alias
       const proseStub = `milo${label[0]}`;
@@ -567,7 +585,8 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(injected).toBe(true);
       expect(res.failed).toBe(0);
       expect(res.count).toBe(0);
-      expect(res.phantom_residue_held).toBe(1);
+      expect(res.phantom_residue_held).toBeGreaterThanOrEqual(1);
+      expect(res.blocked.filter(b => b.source_id === sourceId && b.code === 'phantom_redirect_residue_unreviewed')).toHaveLength(1);
       expect(res.blocked).toContainEqual(expect.objectContaining({ source_id: sourceId, slug: 'brecph', code: 'phantom_redirect_residue_unreviewed' }));
       expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NOT NULL', [p.id])).length).toBe(1);
       expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [p.id])).length).toBe(1);
@@ -630,7 +649,8 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
 
       expect(injectedPurgeRace).toBe(true);
       expect(autoRes.failed).toBe(0);
-      expect(autoRes.phantom_residue_held).toBe(2);
+      expect(autoRes.phantom_residue_held).toBeGreaterThanOrEqual(2);
+      expect(autoRes.blocked.filter(b => b.source_id === sourceId && b.code === 'phantom_redirect_residue_unreviewed')).toHaveLength(2);
       expect(purgePhaseStatus(autoRes)).toBe('warn');
       expect(purgePhaseNote(autoRes)).toContain('phantom-redirect tombstone(s) with unmoved data held for review');
       expect(autoRes.blocked).toContainEqual(expect.objectContaining({ source_id: sourceId, slug: 'stranded', code: 'phantom_redirect_residue_unreviewed' }));
@@ -645,17 +665,37 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NOT NULL', [raced.id])).length).toBe(1);
       expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [raced.id])).length).toBe(1);
 
-      // Read-only detection output distinguishes recoverable tombstones from already-purged records!
+      // p3/red-team#3: unmanaged automatic purge with opts.only still reports held phantom tombstones in blocked and phantom_residue_held!
+      const filteredAuto = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: () => false,
+      });
+      expect(filteredAuto.phantom_residue_held).toBeGreaterThanOrEqual(2);
+      expect(filteredAuto.blocked).toContainEqual(expect.objectContaining({ source_id: sourceId, slug: 'stranded', code: 'phantom_redirect_residue_unreviewed' }));
+
+      // Read-only detection output distinguishes recoverable tombstones from already-purged records and lists phantom_residue_pages!
       const jsonOut = JSON.parse(await runPagesCli(engine, ['purge-deleted', '--older-than', '72h', '--dry-run', '--json']));
       expect(jsonOut.dry_run).toBe(true);
       expect(jsonOut.phantom_residue_unreviewed).toBeGreaterThanOrEqual(2);
+      expect(jsonOut.phantom_residue_pages).toContainEqual({ source_id: sourceId, slug: 'stranded' });
+      expect(jsonOut.phantom_residue_pages).toContainEqual({ source_id: sourceId, slug: 'racedph' });
       expect(jsonOut.slugs).toContain('stranded');
       expect(jsonOut.slugs).toContain('racedph');
       expect(jsonOut.slugs).not.toContain('bareph');
       expect(jsonOut.slugs).not.toContain('userdel');
 
+      // p3/red-team#2: D6 manual purgeConsentRequest discloses held phantom tombstones in both what and user_message
+      const consentWithPhantom = purgeConsentRequest(2, 72, true, [], false, 0, 0, [], 2);
+      expect(consentWithPhantom.what).toContain('2 of them were soft-deleted by a phantom redirect while still holding unmoved data');
+      expect(consentWithPhantom.user_message).toContain('2 of them were soft-deleted by a phantom redirect while still holding unmoved data');
+      const consentClean = purgeConsentRequest(2, 72, true, [], false, 0, 0, [], 0);
+      expect(consentClean.what).not.toContain('phantom redirect');
+
       const textOut = await runPagesCli(engine, ['purge-deleted', '--older-than', '72h', '--dry-run']);
       expect(textOut).toContain('soft-deleted by a phantom redirect while still holding unmoved data');
+      expect(textOut).toContain(`${sourceId}/stranded`);
+      expect(textOut).toContain('(phantom-redirect tombstone with unmoved data)');
       expect(textOut).toContain('gbrain restore <slug> --source-id <id> --force');
       expect(textOut).toContain('only come back from a backup');
 
@@ -680,7 +720,7 @@ for (const backend of backends) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
   describe(`managed phantom redirect, destructive boundary races & retention purge hold (${backend})`, () => {
-    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno'] as const;
+    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'kora', 'liam'] as const;
     const setup = ({ root: repoDir }: { root: string }) => {
       mkdirSync(join(repoDir, 'people'), { recursive: true });
       git(repoDir, 'init', '-q');
@@ -808,11 +848,12 @@ for (const backend of backends) {
         await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'late:hana', '{}'::jsonb)", [hanaRow.id]);
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         const hanaSnap = (await engine.readPageSnapshot('hana', { sourceId, includeDeleted: true }))!;
+        const hanaReqId = randomUUID();
         let hanaErr: unknown;
         try {
           await submitPageMutation(makeCtx(engine, sourceId) as never, {
             operation: 'delete_page',
-            params: { slug: 'hana', source_id: sourceId, purge: true, retention: true, automatic_retention: true, expected_revision: hanaSnap.revision, request_id: randomUUID() },
+            params: { slug: 'hana', source_id: sourceId, purge: true, retention: true, automatic_retention: true, expected_revision: hanaSnap.revision, request_id: hanaReqId },
           });
         } catch (err) {
           hanaErr = err;
@@ -877,9 +918,64 @@ for (const backend of backends) {
         expect((await engine.executeRaw('SELECT 1 FROM files WHERE page_id=$1', [farahRow.id])).length).toBe(1);
         expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id=$1', [farahRow.id])).length).toBe(1);
 
-        // Read-only dry-run preview distinguishes recoverable tombstones (farah, hana) from already-purged (gavin, alba)
+        // p3/specialist-batched#1: preparePhantomMerge.validate(tx) rejects with revision_conflict when residue arrives before merge commits,
+        // and redirectManagedPhantom returns drift without submitting managed_maintenance_phantom_delete when residue arrives right after merge!
+        const koraTarget = (await engine.readPageSnapshot('people/kora-example', { sourceId }))!;
+        const koraStub = (await engine.readPageSnapshot('kora', { sourceId }))!;
+        await engine.putRawData('kora', 'race:pre-merge', { score: 7 }, { sourceId });
+        await expect(submitMaintenanceIntent(engine, authority, 'people/kora-example', {
+          kind: 'managed_maintenance_phantom_merge',
+          expected_revision: koraTarget.revision,
+          content: '---\ntype: person\ntitle: kora-example\n---\n\n# kora-example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Should never merge | fact | 1.0 | private | high | 2025-01-01 |  | note |  |\n<!--- gbrain:facts:end -->\n',
+          phantom_slug: 'kora',
+          phantom_page_id: koraStub.page.id,
+          phantom_revision: koraStub.revision,
+          row_map: [],
+        })).rejects.toThrow(/revision_conflict|phantom page changed/i);
+        expect((await engine.getPage('people/kora-example', { sourceId }))?.compiled_truth).not.toContain('Should never merge');
+        expect(await engine.getPage('kora', { sourceId })).not.toBeNull();
+
+        const liamPage = (await engine.getPage('liam', { sourceId }))!;
+        const origSnapForLiam = engine.readPageSnapshot;
+        let liamReads = 0;
+        let injectedAfterMerge = false;
+        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+          if (this === engine && slug === 'liam' && !opts?.includeDeleted) {
+            liamReads++;
+            // Call 1: initial read in redirectManagedPhantom; Call 2: preparePhantomMerge precheck (validate(tx) uses tx !== engine);
+            // Call 3 is redirectManagedPhantom's post-merge read right before line 69's phantomHasResidue check!
+            if (liamReads === 3 && !injectedAfterMerge) {
+              injectedAfterMerge = true;
+              await engine.putRawData('liam', 'race:post-merge', { keep: true }, { sourceId });
+            }
+          }
+          return origSnapForLiam.call(this, slug, opts);
+        }) as BrainEngine['readPageSnapshot'];
+        let liamRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
+        try {
+          liamRes = await tryRedirectPhantom(engine, liamPage, sourceId, repoDir, false);
+        } finally {
+          engine.readPageSnapshot = origSnapForLiam;
+        }
+        expect(injectedAfterMerge).toBe(true);
+        expect(liamRes.outcome).toBe('drift');
+        expect(await engine.getPage('liam', { sourceId })).not.toBeNull();
+        expect(existsSync(join(repoDir, 'liam.md'))).toBe(true);
+
+        // p3/red-team#4: deferred automatic purge whose real coordinator receipt ended in revision_conflict for phantom residue reconciles as a hold (failed=0), not managed_purge_failed!
+        const hanaPrincipal = await requestPrincipalForContext(makeCtx(engine, sourceId) as never);
+        await deferDreamWrite(engine, { phase: 'purge', sourceId, subject: `${sourceId}/hana`, requestId: hanaReqId, principal: hanaPrincipal });
+        const deferredAutoPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+        expect(deferredAutoPurge.failed).toBe(0);
+        expect(deferredAutoPurge.error).toBeUndefined();
+        expect(deferredAutoPurge.phantom_residue_held).toBe(3);
+
+        // Read-only dry-run preview distinguishes recoverable tombstones (farah, hana, juno) from already-purged (gavin, alba) and includes phantom_residue_pages!
         const managedPreview = JSON.parse(await runPagesCli(engine, ['purge-deleted', '--older-than', '72h', '--dry-run', '--json']));
         expect(managedPreview.phantom_residue_unreviewed).toBe(3);
+        expect(managedPreview.phantom_residue_pages).toContainEqual({ source_id: sourceId, slug: 'farah' });
+        expect(managedPreview.phantom_residue_pages).toContainEqual({ source_id: sourceId, slug: 'hana' });
+        expect(managedPreview.phantom_residue_pages).toContainEqual({ source_id: sourceId, slug: 'juno' });
         expect(managedPreview.slugs.sort()).toEqual(['farah', 'hana', 'juno']);
 
         // Restoring farah recovers page + rows and prevents re-deletion!
