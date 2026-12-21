@@ -1949,7 +1949,6 @@ src/core/trust/backfill.ts#runTrustBackfill	promise_catch_empty	1
 src/core/trust/marker-repair.ts#fixedReleaseRun	catch_empty	1
 src/core/trust/privacy-hold-reply.ts#hiddenHoldRefs	capability_refusal_swallowed	1
 src/core/url-source-origin.ts#recordSourceOrigin	capability_refusal_swallowed	1
-src/core/vector-index.ts#checkActiveBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#dropZombieIndexes	capability_refusal_swallowed	2
 src/core/vector-index.ts#monitorBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#monitorBuild	catch_empty	1

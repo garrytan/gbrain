@@ -17,6 +17,7 @@
 import type { BrainEngine } from './engine.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
 import { opError } from './ops/contract.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 
 export const PGVECTOR_HNSW_VECTOR_MAX_DIMS = 2000;
 export const PGVECTOR_HNSW_HALFVEC_MAX_DIMS = 4000;
@@ -198,14 +199,23 @@ export interface ParsedHalfvecChunkIndexDef {
   whereClause?: string;
 }
 
+const HALFVEC_SAFE_WHERE_ATOM =
+  `(?:\\(?[a-z_][a-z0-9_]*\\s+IS\\s+(?:NOT\\s+)?NULL\\)?|\\(?[a-z_][a-z0-9_]*\\s*(?:=|<>|!=)\\s*(?:'[A-Za-z0-9_.:/-]*'|true|false|[0-9]+)(?:::[a-z_][a-z0-9_]*)?\\)?)`;
+
+/** Closed allowlist grammar for partial index WHERE clauses: column IS [NOT] NULL / simple comparisons joined by AND; zero function calls. */
+export const HALFVEC_SAFE_WHERE_CLAUSE = new RegExp(
+  `^WHERE\\s+\\(?${HALFVEC_SAFE_WHERE_ATOM}(?:\\s+AND\\s+${HALFVEC_SAFE_WHERE_ATOM})*\\)?$`,
+  'i',
+);
+
 const HALFVEC_CHUNK_INDEX_DEF =
-  /^CREATE INDEX (?:IF NOT EXISTS )?([a-z_][a-z0-9_]{0,62}) ON (?:ONLY )?(?:public\.)?content_chunks USING hnsw \(\s*\(\s*(?:\(embedding\)|embedding)::(?:(?:public|extensions)\.)?halfvec\((\d+)\)\s*\)\s+(?:(?:public|extensions)\.)?halfvec_cosine_ops\s*\)( WITH \([a-z_]+ ?= ?'?[0-9]+'?(?:, ?[a-z_]+ ?= ?'?[0-9]+'?)*\))?( WHERE [A-Za-z0-9_ ().,:<>=!'-]+)?$/i;
+  /^CREATE INDEX (?:IF NOT EXISTS )?([a-z_][a-z0-9_]{0,62}) ON (?:ONLY )?(?:public\.)?content_chunks USING hnsw \(\s*\(\s*(?:\(embedding\)|embedding)::(?:(?:public|extensions)\.)?halfvec\((\d+)\)\s*\)\s+(?:(?:public|extensions)\.)?halfvec_cosine_ops\s*\)( WITH \([a-z_]+ ?= ?'?[0-9]+'?(?:, ?[a-z_]+ ?= ?'?[0-9]+'?)*\))?( WHERE .+)?$/i;
 
 /**
  * Strictly parses an HNSW expression index definition on `content_chunks.embedding`
  * cast to `halfvec(D)` with `halfvec_cosine_ops`, handling both hand-written SQL
  * and PostgreSQL's `pg_get_indexdef` parenthesization (`(((embedding)::halfvec(D)) halfvec_cosine_ops)`).
- * Rejects any arbitrary expression, other table/column, or unsafe syntax.
+ * Rejects any arbitrary expression, function call in WHERE, other table/column, or unsafe syntax.
  */
 export function parseHalfvecChunkIndexDef(rawDef: string): ParsedHalfvecChunkIndexDef | null {
   if (typeof rawDef !== 'string' || rawDef.includes(';') || rawDef.includes('--') || rawDef.includes('/*')) return null;
@@ -218,6 +228,7 @@ export function parseHalfvecChunkIndexDef(rawDef: string): ParsedHalfvecChunkInd
   if (!Number.isInteger(dims) || dims < 1 || dims > PGVECTOR_HNSW_HALFVEC_MAX_DIMS) return null;
   const withClause = match[3]?.trim() || undefined;
   const whereClause = match[4]?.trim() || undefined;
+  if (whereClause && !HALFVEC_SAFE_WHERE_CLAUSE.test(whereClause)) return null;
   return { name, table: 'content_chunks', column: 'embedding', dims, opclass: 'halfvec_cosine_ops', withClause, whereClause };
 }
 
@@ -240,11 +251,12 @@ export function halfvecChunkIndexSql(
   const conc = opts.concurrently ? 'CONCURRENTLY ' : '';
   const ine = opts.ifNotExists ? 'IF NOT EXISTS ' : '';
   const withPart = opts.withClause ? ` ${opts.withClause.trim()}` : '';
-  const wherePart = opts.whereClause ? ` ${opts.whereClause.trim()}` : '';
+  const normalizedWhere = opts.whereClause ? opts.whereClause.replace(/\s+/g, ' ').trim() : '';
+  const wherePart = normalizedWhere ? ` ${normalizedWhere}` : '';
   if (withPart && !/^ WITH \([a-z_]+ ?= ?'?[0-9]+'?(?:, ?[a-z_]+ ?= ?'?[0-9]+'?)*\)$/i.test(withPart)) {
     throw new Error(`halfvecChunkIndexSql: invalid WITH clause '${opts.withClause}'`);
   }
-  if (wherePart && (wherePart.includes(';') || wherePart.includes('--') || wherePart.includes('/*') || !/^ WHERE [A-Za-z0-9_ ().,:<>=!'-]+$/i.test(wherePart))) {
+  if (normalizedWhere && (normalizedWhere.includes(';') || normalizedWhere.includes('--') || normalizedWhere.includes('/*') || !HALFVEC_SAFE_WHERE_CLAUSE.test(normalizedWhere))) {
     throw new Error(`halfvecChunkIndexSql: invalid WHERE clause '${opts.whereClause}'`);
   }
   return `CREATE INDEX ${conc}${ine}${name} ON content_chunks USING ${using}${withPart}${wherePart}`;
@@ -267,48 +279,80 @@ export interface IndexSpec {
 
 export interface ActiveBuildInfo {
   active: boolean;
+  /** True when pg_stat_activity was unreadable or hid other backends' queries ('<insufficient privilege>'). */
+  restricted?: boolean;
   pid?: number;
   query?: string;
   application_name?: string;
 }
 
 /**
- * Probe pg_stat_activity for an active CREATE INDEX on this index name.
- * Used as a pre-op guard so dropAndRebuild doesn't compete with a build
- * already in flight (Supabase auto-maintenance + parallel gbrain procs).
+ * Probe pg_stat_activity and pg_stat_progress_create_index for an active
+ * CREATE INDEX / REINDEX on this index name. Sets `restricted: true` when
+ * pg_stat_activity is unreadable or contains hidden active backend queries so
+ * destructive/startup sweeps (like dropZombieIndexes) fail closed.
  */
 export async function checkActiveBuild(
   engine: BrainEngine,
   indexName: string,
 ): Promise<ActiveBuildInfo> {
   if (engine.kind !== 'postgres') return { active: false };
+  let restricted = false;
   try {
-    const rows = await engine.executeRaw<{ pid: number; query: string; application_name: string | null }>(
+    const rows = await engine.executeRaw<{ pid: number; query: string | null; application_name: string | null }>(
       `SELECT pid, query, application_name
        FROM pg_stat_activity
        WHERE state = 'active'
-         AND (query ILIKE $1 OR query ILIKE $2)
+         AND (query ILIKE $1 OR query ILIKE $2 OR query = '<insufficient privilege>')
          AND pid != pg_backend_pid()
+       ORDER BY (query = '<insufficient privilege>') ASC
        LIMIT 1`,
       [`%CREATE INDEX%${indexName}%`, `%REINDEX%${indexName}%`],
     );
-    if (rows.length === 0) return { active: false };
     const r = rows[0];
-    return {
-      active: true,
-      pid: r.pid,
-      query: r.query,
-      application_name: r.application_name ?? undefined,
-    };
-  } catch {
-    return { active: false };
+    if (r) {
+      if (r.query === '<insufficient privilege>') {
+        restricted = true;
+      } else {
+        return {
+          active: true,
+          pid: r.pid,
+          query: r.query ?? undefined,
+          application_name: r.application_name ?? undefined,
+        };
+      }
+    }
+  } catch (err) { // silent-read-ok: restricted pg_stat_activity returns fail-closed restricted=true marker
+    rethrowCapabilityRefusal(err);
+    return { active: false, restricted: true };
   }
+  try {
+    const prog = await engine.executeRaw<{ pid: number; command?: string | null }>(
+      `SELECT pid, command
+       FROM pg_stat_progress_create_index
+       WHERE pid != pg_backend_pid()
+         AND index_relid = to_regclass($1)
+       LIMIT 1`,
+      [indexName],
+    );
+    if (prog.length > 0 && prog[0]) {
+      return {
+        active: true,
+        pid: prog[0].pid,
+        query: prog[0].command ?? `CREATE INDEX ${indexName}`,
+      };
+    }
+  } catch (err) { // silent-read-ok: pg_stat_progress_create_index optional on older servers/mocks; pg_stat_activity already checked
+    rethrowCapabilityRefusal(err);
+  }
+  return restricted ? { active: false, restricted: true } : { active: false };
 }
 
 /**
  * Sweep invalid HNSW indexes on startup. Drops any pg_index row with
- * indisvalid=false on tables we care about, AS LONG AS no active build
- * is running for that index (codex Fix-5 zombie-cleanup guard).
+ * indisvalid=false on tables we care about using DROP INDEX CONCURRENTLY on a
+ * reserved connection (never taking an ACCESS EXCLUSIVE lock on content_chunks),
+ * failing closed whenever an active build is detected OR pg_stat_activity is restricted.
  *
  * Postgres-only. PGLite returns { dropped: [] }.
  */
@@ -330,14 +374,32 @@ export async function dropZombieIndexes(
       [tableNames],
     );
     for (const r of rows) {
-      // Guard: skip if there's an active build for this index.
+      // Fail-closed guard: skip if an active build is visible OR pg_stat_activity is restricted.
       const active = await checkActiveBuild(engine, r.indexname);
-      if (active.active) {
-        process.stderr.write(`[hnsw] skipping zombie cleanup of ${r.indexname} — active build (pid ${active.pid})\n`);
+      if (active.active || active.restricted) {
+        process.stderr.write(
+          active.active
+            ? `[hnsw] skipping zombie cleanup of ${r.indexname} — active build (pid ${active.pid})\n`
+            : `[hnsw] skipping zombie cleanup of ${r.indexname} — pg_stat_activity restricted (fail-closed)\n`,
+        );
         continue;
       }
+      const dropSql = `DROP INDEX CONCURRENTLY IF EXISTS ${quoted(r.indexname)}`;
       try {
-        await engine.executeRaw(`DROP INDEX IF EXISTS ${r.indexname}`);
+        if (typeof engine.withReservedConnection === 'function') {
+          await engine.withReservedConnection(async conn => {
+            await conn.executeRaw("SET lock_timeout = '5s'");
+            try {
+              await conn.executeRaw(dropSql);
+            } finally {
+              try { await conn.executeRaw('RESET lock_timeout'); } catch (err) { // silent-read-ok: best-effort session lock_timeout reset during reserved connection cleanup
+                rethrowCapabilityRefusal(err);
+              }
+            }
+          }, { selfContained: true });
+        } else {
+          await engine.executeRaw(dropSql);
+        }
         dropped.push(r.indexname);
         process.stderr.write(`[hnsw] dropped zombie index ${r.indexname} on ${r.tablename}\n`);
       } catch (err) {

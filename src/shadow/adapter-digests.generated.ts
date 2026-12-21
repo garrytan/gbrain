@@ -187,7 +187,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "645b9eb782f5b0fb6cfce8f86ffe2d6df70e7f738b7eebb100c286740598628e"],
+  ["store-members/keyword.ts", "407c89196456aad4fe8788c264cad569c63dba39dac24f6d8bafc8268e6e9d46"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -275,7 +275,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "834444d6fdcc9af578bd9401169ee9d514c40348f475914749db80552b1218c8"],
+  ["store-members/private-provenance.ts", "441afa5eea4db02146d57769637609fae01d7462b943b50b5e9f1a0cf03ef128"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
@@ -319,7 +319,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes-reads.ts", "33c9b173712883099834cfc94c1537efa191cb3a6a4a0d7333408a1227ea10b7"],
 
-  ["store-members/takes.ts", "ce88708b863dd3364c42616adb984699112b64d8e71d7d15ad6d97d981183a6b"],
+  ["store-members/takes.ts", "0de180f7b6d0e13e03cbf606777fdd2053170a169151989ed4bc3da2ce4aadbe"],
 
   ["store-members/telemetry.ts", "dd65c8a64cb2c5a00bf380dfb9a8998eaa3fdd23da701d9fcfd08e6cc31fbb29"],
 
@@ -347,7 +347,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "f2d02c159e5bd9262af86bdc7e0394c8c7caba5dab264928effb7b3274c3b211"],
 
-  ["store-members/vectors.ts", "889b0b62940e8900b28d7d97bdf4630c1f209917a54115f1469621cecf66d171"],
+  ["store-members/vectors.ts", "88040440ceef30c935c895ee0a9418efc6de54f596d42412ce899733666bbe7e"],
 
   ["store-members/versions.ts", "d82caa8b72d175a155aecdec3553246d0b77ce9ef96c1440cd19b8bbece81eeb"],
 

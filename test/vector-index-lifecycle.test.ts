@@ -163,6 +163,57 @@ describe('dropZombieIndexes', () => {
     const r = await dropZombieIndexes(fakeEngine);
     expect(r.dropped).toEqual([]);
   });
+
+  test('Postgres: uses DROP INDEX CONCURRENTLY on reserved connection with lock_timeout and fails closed when pg_stat_activity is restricted', async () => {
+    const reservedSqls: string[] = [];
+    const okEngine = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        return [];
+      },
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string) => Promise<unknown[]> }) => Promise<T>) => {
+        return fn({
+          executeRaw: async (s: string) => { reservedSqls.push(s); return []; },
+        });
+      },
+    } as never;
+    const r1 = await dropZombieIndexes(okEngine);
+    expect(r1.dropped).toEqual(['idx_chunks_embedding_halfvec']);
+    expect(reservedSqls.some(s => s.includes('DROP INDEX CONCURRENTLY IF EXISTS "idx_chunks_embedding_halfvec"'))).toBe(true);
+    expect(reservedSqls.some(s => s.includes("SET lock_timeout = '5s'"))).toBe(true);
+    expect(reservedSqls.some(s => s === 'RESET lock_timeout')).toBe(true);
+
+    // Fail-closed when pg_stat_activity hides another backend's query
+    const restrictedDrops: string[] = [];
+    const restrictedEngine = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.includes('pg_stat_activity')) return [{ pid: 888, query: '<insufficient privilege>', application_name: null }];
+        if (sql.includes('DROP INDEX')) restrictedDrops.push(sql);
+        return [];
+      },
+    } as never;
+    const r2 = await dropZombieIndexes(restrictedEngine);
+    expect(r2.dropped).toEqual([]);
+    expect(restrictedDrops).toEqual([]);
+
+    // Detects active build via pg_stat_progress_create_index even if pg_stat_activity did not match query text
+    const progDrops: string[] = [];
+    const progEngine = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_index')) return [{ indexname: 'idx_chunks_embedding_halfvec', tablename: 'content_chunks' }];
+        if (sql.includes('pg_stat_progress_create_index')) return [{ pid: 999, command: 'CREATE INDEX CONCURRENTLY' }];
+        if (sql.includes('DROP INDEX')) progDrops.push(sql);
+        return [];
+      },
+    } as never;
+    const r3 = await dropZombieIndexes(progEngine);
+    expect(r3.dropped).toEqual([]);
+    expect(progDrops).toEqual([]);
+  });
 });
 
 describe('dropAndRebuild — A3 atomic-swap', () => {

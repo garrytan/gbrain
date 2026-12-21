@@ -174,7 +174,7 @@ import { applyChunkEmbeddingIndexPolicy, dropZombieIndexes, supportsHnswIterativ
 import { searchIndexWalk, searchVectorPool, readVectorPool, remainingVectorBudget, indexWalkMaxScanTuples, type VectorPoolAttempt, POOL_MAX_SCAN_TUPLES } from './search/vector-pool.ts';
 import { BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, vectorStatementForms, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
 import { VECTOR_SETTING_DEFAULTS, vectorAttemptFlags, vectorScanSettings } from './search/vector-settings.ts';
-import { resolvePostgresHalfvecStage1 } from './search/vector-halfvec-index.ts';
+import { invalidateHalfvecCatalogCache, resolvePostgresHalfvecStage1 } from './search/vector-halfvec-index.ts';
 import { stripCanonicalChunkEmbeddingIndexIfHalfvecOnly } from './vector-halfvec-lifecycle.ts';
 import { guardSearchStatistics } from './search/projection-statistics.ts';
 import {
@@ -964,7 +964,7 @@ export class PostgresEngine implements BrainEngine {
         }
 
         // Run any pending migrations automatically, then drop any pre-migration startup pool seed.
-        const { applied } = await runMigrations(this); invalidateChunkFtsReadiness(this);
+        const { applied } = await runMigrations(this); invalidateChunkFtsReadiness(this); invalidateHalfvecCatalogCache(this);
         if (applied > 0) {
           process.stderr.write(`  ${applied} migration(s) applied\n`);
         }
@@ -3406,7 +3406,7 @@ export class PostgresEngine implements BrainEngine {
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
       `;
       noteRequestConfigWrite(this, key, value);
-      if (key.startsWith('search.')) invalidateChunkFtsReadiness(this);
+      if (key.startsWith('search.')) { invalidateChunkFtsReadiness(this); invalidateHalfvecCatalogCache(this); }
     });
   }
 
@@ -3415,7 +3415,7 @@ export class PostgresEngine implements BrainEngine {
     return this.connRetry(async () => {
       const result = await this.sql`DELETE FROM config WHERE key = ${key}` as unknown as { count: number };
       noteRequestConfigWrite(this, key, null);
-      if (key.startsWith('search.')) invalidateChunkFtsReadiness(this);
+      if (key.startsWith('search.')) { invalidateChunkFtsReadiness(this); invalidateHalfvecCatalogCache(this); }
       return result.count ?? 0;
     });
   }

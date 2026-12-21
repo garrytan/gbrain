@@ -26,7 +26,7 @@ import { resolveBoostMap, resolveHardExcludes } from '../source-boost.ts';
 import { resolveEmbeddingColumn } from '../embedding-column.ts';
 import { resolveVectorLegacyGuard } from '../vector-legacy-guard.ts';
 import { resolveHnswIterativeScan } from '../hnsw-iterative-scan.ts';
-import { resolveVectorHalfvecIndex, resolveVectorHalfvecRerankLimit } from '../vector-halfvec-index.ts';
+import { resolveVectorHalfvecIndex } from '../vector-halfvec-index.ts';
 import { resolveCjkKeywordDeadlineMs } from '../cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from '../date-bounds.ts';
 import { type DecideSearchContext, decideMetaFor, resolveAndLaunchDecide } from '../decide-stage.ts';
@@ -325,9 +325,7 @@ export async function resolveHybridRequest(
     // #5824 rollback switch, latched once per process from env/config.
     vectorLegacyGuard: resolveVectorLegacyGuard(engine, cfgForColumn),
     hnswIterativeScan: resolveHnswIterativeScan(engine, cfgForColumn),
-    ...(resolveVectorHalfvecIndex(engine, cfgForColumn)
-      ? { vectorHalfvecIndex: true, vectorHalfvecRerankLimit: resolveVectorHalfvecRerankLimit(engine, cfgForColumn) }
-      : {}),
+    vectorHalfvecIndex: resolveVectorHalfvecIndex(engine, cfgForColumn),
     // #5989: bound the CJK keyword arm by one deadline; its outcome and wall time ride the meta.
     cjkKeyword: {
       deadlineMs: resolveCjkKeywordDeadlineMs(cfgForColumn),

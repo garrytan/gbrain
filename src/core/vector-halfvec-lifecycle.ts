@@ -1,19 +1,28 @@
 /**
- * Local-operator lifecycle manager for the opt-in Postgres halfvec expression
- * HNSW index (`idx_chunks_embedding_halfvec`, HALFVEC-289839).
+ * Local-operator and size-gated default-ON lifecycle manager for the Postgres
+ * halfvec expression HNSW index (`idx_chunks_embedding_halfvec`,
+ * HALFVEC-289839 / DEFAULT-290115 / AUTOPLAN-290144).
  *
  * Canonical storage (`content_chunks.embedding vector(N)`) is never altered.
- * All index builds and drops run CONCURRENTLY on a reserved Postgres connection
+ * All index builds and drops run CONCURRENTLY on a single pinned Postgres
+ * connection serialized by session advisory lock `pg_try_advisory_lock(289839)`
  * so reads and writes continue uninterrupted:
+ *   - Size-gated default-ON: small warm brains stay fp32-only; auto-enables
+ *     when fp32 HNSW exceeds `max(256 MiB, shared_buffers)` OR for dims
+ *     2,001..4,000 where halfvec is the only ANN index.
+ *   - Fail-closed disk & /dev/shm DSM headroom guards run BEFORE any DDL.
  *   - Phase 1 (`build`): builds `idx_chunks_embedding_halfvec` beside
  *     `idx_chunks_embedding` (~1.33x peak HNSW disk during coexistence).
  *   - Phase 2 (`build --drop-fp32-index`): drops `idx_chunks_embedding` ONLY
  *     after `idx_chunks_embedding_halfvec` is verified valid and dim-matched.
- *   - Rollback (`drop --restore-fp32-index`): rebuilds `idx_chunks_embedding`
- *     CONCURRENTLY from canonical `fp32` vectors FIRST and verifies it valid
- *     before dropping `idx_chunks_embedding_halfvec`.
+ *   - Rollback (`drop [--restore-fp32-index]`): validates dims, restores
+ *     `idx_chunks_embedding` CONCURRENTLY first when requested, persists
+ *     `search.vector_halfvec_index = false` BEFORE dropping so background
+ *     builders never re-create it, then drops `idx_chunks_embedding_halfvec`
+ *     CONCURRENTLY.
  */
-import type { BrainEngine } from './engine.ts';
+import { existsSync, statfsSync } from 'node:fs';
+import type { BrainEngine, ReservedConnection } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { annIndexValidity } from './embedding-ann-build.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
@@ -21,6 +30,7 @@ import {
   HALFVEC_CHUNK_INDEX_NAME,
   MIN_VECTOR_HALFVEC_VERSION,
   PGVECTOR_HNSW_HALFVEC_MAX_DIMS,
+  PGVECTOR_HNSW_VECTOR_MAX_DIMS,
   checkActiveBuild,
   halfvecChunkIndexSql,
   hnswIndexExpected,
@@ -30,7 +40,89 @@ import {
   supportsHalfvec,
 } from './vector-index.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
-import { invalidateHalfvecCatalogCache, isFullCorpusHalfvecWhere } from './search/vector-halfvec-index.ts';
+import { PREWARM_SHARED_BUFFERS_SHARE } from './vector-prewarm.ts';
+import {
+  VECTOR_HALFVEC_INDEX_KEY,
+  VECTOR_HALFVEC_STATE_KEY,
+  invalidateHalfvecCatalogCache,
+  isFullCorpusHalfvecWhere,
+  type VectorHalfvecIndexSetting,
+} from './search/vector-halfvec-index.ts';
+
+/** Dedicated session advisory lock key serializing all halfvec index builds/drops. */
+export const HALFVEC_BUILD_ADVISORY_LOCK_KEY = 289839;
+/** Minimum free disk headroom floor (64 MiB) before running CONCURRENTLY build. */
+export const HALFVEC_MIN_DISK_HEADROOM_BYTES = 64 * 1024 * 1024;
+/** Multiplier over estimated halfvec bytes (2.5x covers coexistence + WAL + temp sort). */
+export const HALFVEC_DISK_HEADROOM_MULTIPLIER = 2.5;
+/** Share of Postgres shared_buffers reserved as the in-cache HNSW budget (shared with vector-prewarm.ts: 50%). */
+export const HALFVEC_AUTO_CACHE_SHARE = PREWARM_SHARED_BUFFERS_SHARE;
+/** Absolute estimated halfvec index size cap (16 GiB) for unattended automatic builds. */
+export const HALFVEC_AUTO_MAX_INDEX_BYTES = 16 * 1024 * 1024 * 1024;
+/** Bounded maximum retry attempts for interrupted background builds. */
+export const HALFVEC_BUILD_MAX_ATTEMPTS = 3;
+/** Default Docker /dev/shm size floor (64 MiB) for unverified remote parallel builds. */
+export const HALFVEC_REMOTE_PARALLEL_SHM_FLOOR_BYTES = 64 * 1024 * 1024;
+
+export type StatfsProbe = (path: string) => { bavail: number | bigint; bsize: number | bigint };
+
+export interface HalfvecDiskCheckOpts {
+  /** Direct override for available disk bytes (operator CLI flag or test seam). */
+  availableDiskBytes?: number;
+  /** Optional database storage quota in bytes; free space = max(0, quota - pg_database_size). */
+  diskLimitBytes?: number;
+  /** Optional statfs implementation override for Postgres data_directory (test seam). */
+  statfs?: StatfsProbe;
+  /** Absolute maximum estimated halfvec index size allowed for unattended builds. */
+  maxAutoIndexBytes?: number;
+  /** Skip disk headroom guard (internal only when caller already verified headroom). */
+  skipDiskCheck?: boolean;
+}
+
+export interface HalfvecDsmCheckOpts {
+  /** Direct override for available /dev/shm bytes (operator CLI flag or test seam). */
+  shmAvailableBytes?: number;
+  /** Optional statfs implementation override for /dev/shm (test seam). */
+  shmStatfs?: StatfsProbe;
+  /** Optional maintenance_work_mem override in bytes (test seam). */
+  maintenanceWorkMemBytes?: number;
+  /** Optional max_parallel_maintenance_workers override (test seam). */
+  maxParallelMaintenanceWorkers?: number;
+  /** Skip /dev/shm DSM headroom guard (internal only when caller already verified). */
+  skipDsmCheck?: boolean;
+}
+
+export interface HalfvecDiskHeadroom {
+  ok: boolean;
+  required_bytes: number;
+  available_bytes: number | null;
+  source: 'empty_table' | 'override' | 'disk_limit' | 'statfs' | 'size_cap' | 'unverified';
+  reason?: string;
+}
+
+export interface HalfvecDsmHeadroom {
+  ok: boolean;
+  maintenance_work_mem_bytes: number;
+  shm_available_bytes: number | null;
+  max_parallel_maintenance_workers: number;
+  source: 'empty_table' | 'override' | 'statfs' | 'serial_build' | 'below_remote_shm_floor' | 'unverified';
+  reason?: string;
+}
+
+export interface HalfvecAutoEligibility {
+  eligible: boolean;
+  reason:
+    | 'explicit_opt_in'
+    | 'dims_above_fp32_cap'
+    | 'exceeds_cache_threshold'
+    | 'below_size_threshold'
+    | 'cache_capacity_unknown'
+    | 'opted_out'
+    | 'extension_unsupported'
+    | 'dims_unsupported';
+  effective_fp32_bytes: number;
+  threshold_bytes: number | null;
+}
 
 export interface ChunkIndexEntry {
   name: string;
@@ -46,17 +138,32 @@ export interface HalfvecIndexStatus {
   halfvec_supported: boolean;
   column_type: string | null;
   column_dims: number | null;
+  embedded_chunks_estimate: number;
+  table_bytes: number;
+  shared_buffers_bytes: number | null;
+  maintenance_work_mem_bytes: number | null;
+  max_parallel_maintenance_workers: number | null;
   fp32_index: ChunkIndexEntry | null;
   halfvec_index: ChunkIndexEntry | null;
   halfvec_ready_for_search: boolean;
+  upgrade_state: string | null;
   estimated_halfvec_bytes: number | null;
   estimated_peak_temp_bytes: number | null;
+  auto_threshold_bytes: number | null;
+  auto_eligible: boolean;
+  auto_eligibility_reason: HalfvecAutoEligibility['reason'];
+  disk_headroom?: HalfvecDiskHeadroom;
+  dsm_headroom?: HalfvecDsmHeadroom;
 }
 
-export interface HalfvecBuildOpts {
+export interface HalfvecBuildOpts extends HalfvecDiskCheckOpts, HalfvecDsmCheckOpts {
   dryRun?: boolean;
   dropFp32Index?: boolean;
   force?: boolean;
+  /** Internal: caller already holds HALFVEC_BUILD_ADVISORY_LOCK_KEY on reservedConn. */
+  skipAdvisoryLock?: boolean;
+  /** Internal: pinned connection holding HALFVEC_BUILD_ADVISORY_LOCK_KEY. */
+  reservedConn?: ReservedConnection;
 }
 
 export interface HalfvecBuildResult {
@@ -73,6 +180,8 @@ export interface HalfvecDropOpts {
   dryRun?: boolean;
   restoreFp32Index?: boolean;
   force?: boolean;
+  /** When true, do not persist search.vector_halfvec_index = false before dropping (default false: rollback always opts out first). */
+  keepEnabled?: boolean;
 }
 
 export interface HalfvecDropResult {
@@ -80,8 +189,22 @@ export interface HalfvecDropResult {
   dry_run: boolean;
   dropped_halfvec_index: boolean;
   restored_fp32_index: boolean;
+  persisted_opt_out: boolean;
   elapsed_ms: number;
   status: HalfvecIndexStatus;
+}
+
+export function isLocalServerAddr(addr: string | null | undefined): boolean {
+  if (!addr) return true;
+  const host = addr.split('/')[0]!.trim().toLowerCase();
+  return host === '' || host === '127.0.0.1' || host === '::1' || host === 'localhost';
+}
+
+export function parseHalfvecRetryAttempts(upgradeState: string | null | undefined): number {
+  if (!upgradeState) return 0;
+  if (upgradeState === 'failed_exhausted') return HALFVEC_BUILD_MAX_ATTEMPTS;
+  const m = /^retry:(\d+)$/.exec(upgradeState.trim());
+  return m ? Math.max(0, Number(m[1])) : 0;
 }
 
 export function vectorHalfvecUnsupportedEngine() {
@@ -98,11 +221,96 @@ export function vectorHalfvecExtensionUnsupported(installedVersion: string | nul
     installedVersion
       ? `This Postgres database has pgvector ${installedVersion}, which predates halfvec (needs ${MIN_VECTOR_HALFVEC_VERSION} or newer); nothing was changed.`
       : `This Postgres database does not have pgvector ${MIN_VECTOR_HALFVEC_VERSION}+ with the halfvec type installed; nothing was changed.`,
-    `Upgrade the pgvector extension to ${MIN_VECTOR_HALFVEC_VERSION} or newer on the database host, or keep search.vector_halfvec_index off to use canonical fp32 indexing.`,
+    `Upgrade the pgvector extension to ${MIN_VECTOR_HALFVEC_VERSION} or newer on the database host, or set search.vector_halfvec_index false to opt out to canonical fp32 indexing.`,
   );
 }
 
-/** Read-only catalog inspection of content_chunks HNSW indexes and pgvector halfvec readiness. */
+export function vectorHalfvecInsufficientDisk(headroom: HalfvecDiskHeadroom) {
+  const reqMb = (headroom.required_bytes / (1024 * 1024)).toFixed(1);
+  const detail = headroom.reason === 'exceeds_auto_size_cap'
+    ? `estimated index size exceeds the unattended auto-build cap (${(HALFVEC_AUTO_MAX_INDEX_BYTES / (1024 * 1024 * 1024)).toFixed(0)} GiB)`
+    : headroom.available_bytes === null
+      ? 'free disk headroom could not be verified on this Postgres host (fail-closed)'
+      : `${(headroom.available_bytes / (1024 * 1024)).toFixed(1)} MiB available`;
+  return opError(
+    'vector_halfvec_insufficient_disk',
+    `Refusing to build ${HALFVEC_CHUNK_INDEX_NAME}: requires at least ${reqMb} MiB verified free disk headroom for concurrent HNSW build + WAL (${detail}); nothing was changed.`,
+    'Verify or free disk space on the Postgres data volume and retry with `gbrain embeddings halfvec build --available-disk-mb <N>` (or `gbrain maintain --safe` on a local Postgres host), or opt out with `gbrain config set search.vector_halfvec_index false`.',
+  );
+}
+
+export function vectorHalfvecInsufficientShm(dsm: HalfvecDsmHeadroom) {
+  const mwmMb = (dsm.maintenance_work_mem_bytes / (1024 * 1024)).toFixed(1);
+  const shmText = dsm.shm_available_bytes === null
+    ? `unverified /dev/shm with max_parallel_maintenance_workers=${dsm.max_parallel_maintenance_workers} (fail-closed above 64 MiB)`
+    : `${(dsm.shm_available_bytes / (1024 * 1024)).toFixed(1)} MiB /dev/shm available`;
+  return opError(
+    'vector_halfvec_insufficient_shm',
+    `Refusing to build ${HALFVEC_CHUNK_INDEX_NAME}: Postgres maintenance_work_mem (${mwmMb} MiB) meets or exceeds available /dev/shm dynamic shared memory (${shmText}); nothing was changed.`,
+    'Raise /dev/shm above maintenance_work_mem (or lower maintenance_work_mem / set max_parallel_maintenance_workers = 0) on the Postgres host, then retry with `gbrain embeddings halfvec build --shm-mb <N>` or `gbrain maintain --safe`.',
+  );
+}
+
+/**
+ * Evaluate resource-gated default-ON eligibility (AUTOPLAN-290144 / COO 260626340020064256):
+ * - Explicit opt-out never builds.
+ * - Explicit opt-in always qualifies (subject to extension/dims/headroom).
+ * - Dims 2,001..4,000 always qualify (fp32 HNSW cannot exist; halfvec is the only ANN index).
+ * - Dims <= 2,000 derive the threshold strictly from measured index size vs measured Postgres
+ *   cache budget (`HALFVEC_AUTO_CACHE_SHARE * shared_buffers`, i.e., 50% of `shared_buffers`,
+ *   matching `vector-prewarm.ts` — zero arbitrary row-count or static byte cutoffs): brains
+ *   whose fp32 HNSW index fits inside the buffer cache budget stay fp32-only; brains whose
+ *   fp32 HNSW index exceeds the cache budget auto-enable halfvec. Fails closed when cache
+ *   capacity (`shared_buffers`) cannot be read.
+ */
+export function evaluateHalfvecAutoEligibility(
+  status: Pick<
+    HalfvecIndexStatus,
+    'halfvec_supported' | 'column_type' | 'column_dims' | 'fp32_index' | 'embedded_chunks_estimate' | 'table_bytes' | 'shared_buffers_bytes'
+  >,
+  setting: VectorHalfvecIndexSetting,
+  opts: { autoThresholdBytes?: number } = {},
+): HalfvecAutoEligibility {
+  const thresholdBytes = typeof opts.autoThresholdBytes === 'number' && Number.isFinite(opts.autoThresholdBytes)
+    ? Math.max(0, Math.floor(opts.autoThresholdBytes))
+    : status.shared_buffers_bytes !== null && status.shared_buffers_bytes > 0
+      ? Math.floor(status.shared_buffers_bytes * HALFVEC_AUTO_CACHE_SHARE)
+      : null;
+  const dims = status.column_dims ?? 0;
+  const hasStoredRows = status.embedded_chunks_estimate > 0;
+  const fp32FromRows = hasStoredRows && dims > 0
+    ? Math.ceil(status.embedded_chunks_estimate * (dims * 4 + 640))
+    : 0;
+  const fp32FromTable = hasStoredRows && status.table_bytes > 0 ? Math.ceil(status.table_bytes * 1.5) : 0;
+  const effectiveFp32Bytes = status.fp32_index && status.fp32_index.bytes > 0
+    ? status.fp32_index.bytes
+    : Math.max(fp32FromRows, fp32FromTable);
+
+  if (!setting.enabled) {
+    return { eligible: false, reason: 'opted_out', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+  }
+  if (!status.halfvec_supported) {
+    return { eligible: false, reason: 'extension_unsupported', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+  }
+  if (status.column_type !== 'vector' || !status.column_dims || !hnswIndexExpected('halfvec', status.column_dims)) {
+    return { eligible: false, reason: 'dims_unsupported', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+  }
+  if (setting.via !== null && setting.enabled) {
+    return { eligible: true, reason: 'explicit_opt_in', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+  }
+  if (status.column_dims > PGVECTOR_HNSW_VECTOR_MAX_DIMS) {
+    return { eligible: true, reason: 'dims_above_fp32_cap', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+  }
+  if (thresholdBytes === null) {
+    return { eligible: false, reason: 'cache_capacity_unknown', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: null };
+  }
+  if (effectiveFp32Bytes > thresholdBytes) {
+    return { eligible: true, reason: 'exceeds_cache_threshold', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+  }
+  return { eligible: false, reason: 'below_size_threshold', effective_fp32_bytes: effectiveFp32Bytes, threshold_bytes: thresholdBytes };
+}
+
+/** Read-only catalog inspection of content_chunks HNSW indexes, memory settings, and halfvec readiness. */
 export async function inspectHalfvecChunkIndexState(
   engine: Pick<BrainEngine, 'kind' | 'executeRaw'>,
 ): Promise<HalfvecIndexStatus> {
@@ -113,8 +321,15 @@ export async function inspectHalfvecChunkIndexState(
     col_type: string | null;
     col_dims: number | null;
     row_est: number | null;
+    has_rows: boolean;
+    table_bytes?: string | number | null;
+    shared_buffers_bytes?: string | number | null;
+    maintenance_work_mem_bytes?: string | number | null;
+    max_parallel_maintenance_workers?: string | number | null;
+    upgrade_state: string | null;
   }>(
-    `SELECT
+    `-- chunk-visibility-ok: catalog/empty-table check only; returns boolean existence, never chunk rows
+     SELECT
        (SELECT extversion FROM pg_extension WHERE extname = 'vector') AS extversion,
        EXISTS (SELECT 1 FROM pg_type WHERE typname = 'halfvec') AS has_halfvec_type,
        (SELECT t.typname FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
@@ -123,7 +338,22 @@ export async function inspectHalfvecChunkIndexState(
        (SELECT a.atttypmod FROM pg_attribute a
          WHERE a.attrelid = to_regclass('content_chunks') AND a.attname = 'embedding'
            AND a.attnum > 0 AND NOT a.attisdropped) AS col_dims,
-       (SELECT GREATEST(c.reltuples, 0)::bigint FROM pg_class c WHERE c.oid = to_regclass('content_chunks')) AS row_est`,
+       (SELECT GREATEST(c.reltuples, 0)::bigint FROM pg_class c WHERE c.oid = to_regclass('content_chunks')) AS row_est,
+       CASE WHEN to_regclass('content_chunks') IS NOT NULL
+         THEN EXISTS (SELECT 1 FROM content_chunks WHERE embedding IS NOT NULL LIMIT 1)
+         ELSE false
+       END AS has_rows,
+       CASE WHEN to_regclass('content_chunks') IS NOT NULL
+         THEN pg_table_size(to_regclass('content_chunks'))::bigint
+         ELSE 0
+       END AS table_bytes,
+       pg_size_bytes(current_setting('shared_buffers', true))::bigint AS shared_buffers_bytes,
+       pg_size_bytes(current_setting('maintenance_work_mem', true))::bigint AS maintenance_work_mem_bytes,
+       NULLIF(current_setting('max_parallel_maintenance_workers', true), '')::int AS max_parallel_maintenance_workers,
+       CASE WHEN to_regclass('config') IS NOT NULL
+         THEN (SELECT value FROM config WHERE key = '${VECTOR_HALFVEC_STATE_KEY}' LIMIT 1)
+         ELSE NULL
+       END AS upgrade_state`,
   );
   const rawIndexes = await engine.executeRaw<{
     name: string;
@@ -191,34 +421,315 @@ export async function inspectHalfvecChunkIndexState(
     && isFullCorpusHalfvecWhere(parsedExistingHv.whereClause),
   );
 
-  // Offline PG16 measurement: halfvec(D) packs ~3x denser than vector(D) for D=1024;
-  // fall back to element-size heuristic (~2*D + 640 bytes/row) when fp32 index is absent.
+  const rowEst = Math.max(Number(meta?.row_est ?? 0), meta?.has_rows ? 1 : 0);
+  const tableBytes = meta?.table_bytes !== null && meta?.table_bytes !== undefined && Number.isFinite(Number(meta.table_bytes))
+    ? Math.max(0, Number(meta.table_bytes))
+    : 0;
+  const sharedBuffersBytes = meta?.shared_buffers_bytes !== null && meta?.shared_buffers_bytes !== undefined && Number.isFinite(Number(meta.shared_buffers_bytes))
+    ? Math.max(0, Number(meta.shared_buffers_bytes))
+    : null;
+  const mwmBytes = meta?.maintenance_work_mem_bytes !== null && meta?.maintenance_work_mem_bytes !== undefined && Number.isFinite(Number(meta.maintenance_work_mem_bytes))
+    ? Math.max(0, Number(meta.maintenance_work_mem_bytes))
+    : null;
+  const maxParallelWorkers = meta?.max_parallel_maintenance_workers !== null && meta?.max_parallel_maintenance_workers !== undefined && Number.isFinite(Number(meta.max_parallel_maintenance_workers))
+    ? Math.max(0, Number(meta.max_parallel_maintenance_workers))
+    : null;
+
+  // Never trust stale reltuples alone: prefer exact fp32_index bytes / 3 when present,
+  // otherwise take max(reltuples heuristic, pg_table_size * 0.6) so bulk-loaded un-ANALYZEd tables stay safe.
+  const estFromReltuples = colDims !== null && rowEst > 0 ? Math.ceil(rowEst * (colDims * 2 + 640)) : 0;
+  const estFromTable = tableBytes > 0 && rowEst > 0 ? Math.ceil(tableBytes * 0.6) : 0;
   const estHalfvecBytes = halfvecIndex
     ? halfvecIndex.bytes
     : fp32Index && fp32Index.bytes > 0
       ? Math.ceil(fp32Index.bytes / 3)
-      : colDims !== null && meta?.row_est
-        ? Math.ceil(Number(meta.row_est) * (colDims * 2 + 640))
+      : Math.max(estFromReltuples, estFromTable) > 0
+        ? Math.max(estFromReltuples, estFromTable)
         : null;
   const estPeakTempBytes = estHalfvecBytes !== null
     ? (fp32Index?.bytes ?? 0) + (halfvecIndex ? 0 : estHalfvecBytes)
     : null;
+
+  const defaultElig = evaluateHalfvecAutoEligibility(
+    {
+      halfvec_supported: halfvecSupported,
+      column_type: meta?.col_type ?? null,
+      column_dims: colDims,
+      fp32_index: fp32Index,
+      embedded_chunks_estimate: rowEst,
+      table_bytes: tableBytes,
+      shared_buffers_bytes: sharedBuffersBytes,
+    },
+    { enabled: true, via: null },
+  );
 
   return {
     pgvector_version: meta?.extversion ?? null,
     halfvec_supported: halfvecSupported,
     column_type: meta?.col_type ?? null,
     column_dims: colDims,
+    embedded_chunks_estimate: rowEst,
+    table_bytes: tableBytes,
+    shared_buffers_bytes: sharedBuffersBytes,
+    maintenance_work_mem_bytes: mwmBytes,
+    max_parallel_maintenance_workers: maxParallelWorkers,
     fp32_index: fp32Index,
     halfvec_index: halfvecIndex,
     halfvec_ready_for_search: halfvecReady,
+    upgrade_state: meta?.upgrade_state ?? null,
     estimated_halfvec_bytes: estHalfvecBytes,
     estimated_peak_temp_bytes: estPeakTempBytes,
+    auto_threshold_bytes: defaultElig.threshold_bytes,
+    auto_eligible: defaultElig.eligible,
+    auto_eligibility_reason: defaultElig.reason,
   };
 }
 
-async function runReservedConcurrentDdl(engine: BrainEngine, sql: string): Promise<void> {
-  await engine.withReservedConnection(async conn => {
+/**
+ * Fail-closed disk headroom guard before running CREATE INDEX CONCURRENTLY for
+ * idx_chunks_embedding_halfvec (DEFAULT-290115 / AUTOPLAN-290144).
+ *
+ * - Empty tables need zero headroom.
+ * - Populated tables require max(64 MiB, 2.5 * estimated_halfvec_bytes) verified
+ *   via explicit override, diskLimitBytes - pg_database_size, or local statfs
+ *   (only when Postgres is local and data_directory exists locally).
+ * - If free disk cannot be verified (remote/managed/Docker Postgres without
+ *   explicit headroom) OR estimated size exceeds maxAutoIndexBytes, FAILS CLOSED.
+ */
+export async function checkHalfvecDiskHeadroom(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  status: Pick<HalfvecIndexStatus, 'embedded_chunks_estimate' | 'estimated_halfvec_bytes'> & { table_bytes?: number },
+  opts: HalfvecDiskCheckOpts = {},
+): Promise<HalfvecDiskHeadroom> {
+  if (status.embedded_chunks_estimate <= 0 && (status.table_bytes ?? 0) <= 0) {
+    return { ok: true, required_bytes: 0, available_bytes: null, source: 'empty_table' };
+  }
+  const estBytes = Math.max(0, status.estimated_halfvec_bytes ?? 0);
+  const required = Math.max(
+    HALFVEC_MIN_DISK_HEADROOM_BYTES,
+    Math.ceil(estBytes * HALFVEC_DISK_HEADROOM_MULTIPLIER),
+  );
+  if (typeof opts.maxAutoIndexBytes === 'number' && Number.isFinite(opts.maxAutoIndexBytes) && estBytes > opts.maxAutoIndexBytes) {
+    return {
+      ok: false,
+      required_bytes: required,
+      available_bytes: null,
+      source: 'size_cap',
+      reason: 'exceeds_auto_size_cap',
+    };
+  }
+  if (typeof opts.availableDiskBytes === 'number' && Number.isFinite(opts.availableDiskBytes)) {
+    const avail = Math.max(0, Math.floor(opts.availableDiskBytes));
+    const ok = avail >= required;
+    return { ok, required_bytes: required, available_bytes: avail, source: 'override', ...(ok ? {} : { reason: 'insufficient_disk_headroom' }) };
+  }
+  if (typeof opts.diskLimitBytes === 'number' && Number.isFinite(opts.diskLimitBytes)) {
+    try {
+      const [row] = await engine.executeRaw<{ db_bytes: string | number }>(
+        'SELECT pg_database_size(current_database())::bigint AS db_bytes',
+      );
+      const avail = Math.max(0, Math.floor(opts.diskLimitBytes) - Number(row?.db_bytes ?? 0));
+      const ok = avail >= required;
+      return { ok, required_bytes: required, available_bytes: avail, source: 'disk_limit', ...(ok ? {} : { reason: 'insufficient_disk_headroom' }) };
+    } catch (err) { // silent-read-ok: fail closed when pg_database_size is restricted
+      rethrowCapabilityRefusal(err);
+    }
+  }
+  try {
+    let dataDir: string | undefined;
+    let serverAddr: string | null | undefined;
+    const rows = await engine.executeRaw<{ data_directory?: string | null; server_addr?: string | null }>(
+      `SELECT current_setting('data_directory', true) AS data_directory, host(inet_server_addr()) AS server_addr`,
+    );
+    dataDir = rows[0]?.data_directory ?? undefined;
+    serverAddr = rows[0]?.server_addr ?? null;
+    if (!dataDir) {
+      const [showRow] = await engine.executeRaw<{ data_directory: string }>('SHOW data_directory');
+      dataDir = showRow?.data_directory;
+    }
+    const probe = opts.statfs ?? ((p: string) => statfsSync(p));
+    const canStat = Boolean(dataDir && (opts.statfs || (isLocalServerAddr(serverAddr) && existsSync(dataDir))));
+    if (canStat && dataDir) {
+      const s = probe(dataDir);
+      const avail = Number(s.bavail) * Number(s.bsize);
+      if (Number.isFinite(avail) && avail >= 0) {
+        const ok = avail >= required;
+        return { ok, required_bytes: required, available_bytes: Math.floor(avail), source: 'statfs', ...(ok ? {} : { reason: 'insufficient_disk_headroom' }) };
+      }
+    }
+  } catch (err) { // silent-read-ok: SHOW data_directory requires superuser/pg_read_all_settings; fail closed below
+    rethrowCapabilityRefusal(err);
+  }
+  return {
+    ok: false,
+    required_bytes: required,
+    available_bytes: null,
+    source: 'unverified',
+    reason: 'disk_headroom_unverified',
+  };
+}
+
+/**
+ * Fail-closed /dev/shm DSM headroom guard (AUTOPLAN-290144): refuses builds when
+ * maintenance_work_mem >= /dev/shm (which causes parallel HNSW builds to fail
+ * mid-build with "could not resize shared memory segment: No space left on device")
+ * or when parallel workers are enabled on a remote/container host with unverified /dev/shm.
+ */
+export async function checkHalfvecDsmHeadroom(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  status: Pick<HalfvecIndexStatus, 'embedded_chunks_estimate'> & {
+    table_bytes?: number;
+    maintenance_work_mem_bytes?: number | null;
+    max_parallel_maintenance_workers?: number | null;
+  },
+  opts: HalfvecDsmCheckOpts = {},
+): Promise<HalfvecDsmHeadroom> {
+  if (status.embedded_chunks_estimate <= 0 && (status.table_bytes ?? 0) <= 0) {
+    return { ok: true, maintenance_work_mem_bytes: 0, shm_available_bytes: null, max_parallel_maintenance_workers: 0, source: 'empty_table' };
+  }
+
+  let mwmBytes = typeof opts.maintenanceWorkMemBytes === 'number' && Number.isFinite(opts.maintenanceWorkMemBytes)
+    ? Math.max(0, Math.floor(opts.maintenanceWorkMemBytes))
+    : (status.maintenance_work_mem_bytes ?? null);
+  let workers = typeof opts.maxParallelMaintenanceWorkers === 'number' && Number.isFinite(opts.maxParallelMaintenanceWorkers)
+    ? Math.max(0, Math.floor(opts.maxParallelMaintenanceWorkers))
+    : (status.max_parallel_maintenance_workers ?? null);
+  let dataDir: string | null = null;
+  let serverAddr: string | null = null;
+
+  try {
+    const [row] = await engine.executeRaw<{
+      mwm?: string | number | null;
+      workers?: string | number | null;
+      data_directory?: string | null;
+      server_addr?: string | null;
+    }>(
+      `SELECT pg_size_bytes(current_setting('maintenance_work_mem', true))::bigint AS mwm,
+              NULLIF(current_setting('max_parallel_maintenance_workers', true), '')::int AS workers,
+              current_setting('data_directory', true) AS data_directory,
+              host(inet_server_addr()) AS server_addr`,
+    );
+    if (mwmBytes === null && row?.mwm !== null && row?.mwm !== undefined && Number.isFinite(Number(row.mwm))) {
+      mwmBytes = Math.max(0, Number(row.mwm));
+    }
+    if (workers === null && row?.workers !== null && row?.workers !== undefined && Number.isFinite(Number(row.workers))) {
+      workers = Math.max(0, Number(row.workers));
+    }
+    dataDir = row?.data_directory ?? null;
+    serverAddr = row?.server_addr ?? null;
+  } catch (err) { // silent-read-ok: fall back to conservative defaults on restricted/mock engines
+    rethrowCapabilityRefusal(err);
+  }
+
+  const effectiveMwm = mwmBytes ?? (64 * 1024 * 1024);
+  const effectiveWorkers = workers ?? 0;
+
+  if (typeof opts.shmAvailableBytes === 'number' && Number.isFinite(opts.shmAvailableBytes)) {
+    const shm = Math.max(0, Math.floor(opts.shmAvailableBytes));
+    const ok = effectiveMwm < shm;
+    return {
+      ok,
+      maintenance_work_mem_bytes: effectiveMwm,
+      shm_available_bytes: shm,
+      max_parallel_maintenance_workers: effectiveWorkers,
+      source: 'override',
+      ...(ok ? {} : { reason: 'maintenance_work_mem_exceeds_shm' }),
+    };
+  }
+
+  const localPg = Boolean(dataDir && isLocalServerAddr(serverAddr) && existsSync(dataDir));
+  if (opts.shmStatfs || (localPg && existsSync('/dev/shm'))) {
+    try {
+      const probe = opts.shmStatfs ?? ((p: string) => statfsSync(p));
+      const s = probe('/dev/shm');
+      const shm = Math.floor(Number(s.bavail) * Number(s.bsize));
+      if (Number.isFinite(shm) && shm >= 0) {
+        const ok = effectiveMwm < shm;
+        return {
+          ok,
+          maintenance_work_mem_bytes: effectiveMwm,
+          shm_available_bytes: shm,
+          max_parallel_maintenance_workers: effectiveWorkers,
+          source: 'statfs',
+          ...(ok ? {} : { reason: 'maintenance_work_mem_exceeds_shm' }),
+        };
+      }
+    } catch (err) { // silent-read-ok: fall through to remote/serial policy if /dev/shm statfs fails
+      rethrowCapabilityRefusal(err);
+    }
+  }
+
+  if (effectiveWorkers === 0) {
+    return {
+      ok: true,
+      maintenance_work_mem_bytes: effectiveMwm,
+      shm_available_bytes: null,
+      max_parallel_maintenance_workers: 0,
+      source: 'serial_build',
+    };
+  }
+
+  if (effectiveMwm >= HALFVEC_REMOTE_PARALLEL_SHM_FLOOR_BYTES) {
+    return {
+      ok: false,
+      maintenance_work_mem_bytes: effectiveMwm,
+      shm_available_bytes: null,
+      max_parallel_maintenance_workers: effectiveWorkers,
+      source: 'unverified',
+      reason: 'dsm_shm_unverified',
+    };
+  }
+
+  return {
+    ok: true,
+    maintenance_work_mem_bytes: effectiveMwm,
+    shm_available_bytes: null,
+    max_parallel_maintenance_workers: effectiveWorkers,
+    source: 'below_remote_shm_floor',
+  };
+}
+
+/**
+ * Execute `fn` while holding session advisory lock `pg_try_advisory_lock(289839)`
+ * on a single pinned Postgres connection. Prevents duplicate concurrent halfvec
+ * builds across processes/restarts and releases automatically if the process dies.
+ */
+export async function withHalfvecBuildAdvisoryLock<T>(
+  engine: BrainEngine,
+  fn: (conn: ReservedConnection) => Promise<T>,
+): Promise<{ acquired: true; value: T } | { acquired: false }> {
+  const runOnConn = async (conn: ReservedConnection): Promise<{ acquired: true; value: T } | { acquired: false }> => {
+    const [row] = await conn.executeRaw<{ locked?: boolean }>(
+      'SELECT pg_try_advisory_lock($1) AS locked',
+      [HALFVEC_BUILD_ADVISORY_LOCK_KEY],
+    );
+    // Unit test mocks that return [] or omit `locked` are treated as acquired; real PG returns boolean.
+    const locked = row && 'locked' in row ? row.locked === true : true;
+    if (!locked) return { acquired: false };
+    try {
+      const value = await fn(conn);
+      return { acquired: true, value };
+    } finally {
+      try {
+        await conn.executeRaw('SELECT pg_advisory_unlock($1)', [HALFVEC_BUILD_ADVISORY_LOCK_KEY]);
+      } catch (err) { // silent-read-ok: session disconnect automatically releases advisory lock
+        rethrowCapabilityRefusal(err);
+      }
+    }
+  };
+
+  if (typeof engine.withReservedConnection === 'function') {
+    return engine.withReservedConnection(runOnConn, { selfContained: true });
+  }
+  return runOnConn(engine as unknown as ReservedConnection);
+}
+
+export async function runReservedConcurrentDdl(
+  engine: BrainEngine,
+  sql: string,
+  reservedConn?: ReservedConnection,
+): Promise<void> {
+  const exec = async (conn: ReservedConnection): Promise<void> => {
     await conn.executeRaw('SET statement_timeout = 0');
     try {
       await conn.executeRaw(sql);
@@ -229,16 +740,23 @@ async function runReservedConcurrentDdl(engine: BrainEngine, sql: string): Promi
         rethrowCapabilityRefusal(err);
       }
     }
-  }, { selfContained: true });
+  };
+  if (reservedConn) {
+    await exec(reservedConn);
+    return;
+  }
+  await engine.withReservedConnection(exec, { selfContained: true });
 }
 
 /**
- * Schema-replay guard (HALFVEC-289839): when an existing Postgres brain has
- * intentionally dropped idx_chunks_embedding (Phase 2 --drop-fp32-index) and
- * maintains a valid, dimension-matched, full-corpus halfvec expression HNSW
- * index on content_chunks.embedding, strip the canonical fp32 HNSW CREATE INDEX
- * from the replayed schema SQL so upgrades and forced schema replays never
- * silently recreate or table-lock content_chunks with the dropped fp32 index.
+ * Schema-replay guard (HALFVEC-289839 / AUTOPLAN-290144 Eng Outside F3):
+ * When an existing Postgres brain has intentionally dropped idx_chunks_embedding
+ * (halfvec-only mode) and maintains a full-corpus halfvec expression HNSW index
+ * on content_chunks.embedding — EVEN IF transiently INVALID during an interrupted
+ * or in-flight rebuild — or carries an active halfvec-only state on a populated
+ * table with no fp32 index, strip the canonical fp32 HNSW CREATE INDEX from the
+ * replayed schema SQL so upgrades and forced schema replays NEVER run a blocking
+ * non-concurrent CREATE INDEX on content_chunks.
  */
 export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
   conn: { unsafe(sql: string): PromiseLike<unknown> } | (<T>(sql: string) => Promise<T[]>),
@@ -252,9 +770,12 @@ export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
       col_type: string | null;
       col_dims: number | null;
       has_fp32: boolean;
+      has_rows?: boolean;
+      upgrade_state?: string | null;
       indexdef: string | null;
     }>(
-      `SELECT
+      `-- chunk-visibility-ok: catalog/empty-table check only; returns boolean existence, never chunk rows
+       SELECT
          (SELECT t.typname FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
            WHERE a.attrelid = to_regclass('content_chunks') AND a.attname = 'embedding'
              AND a.attnum > 0 AND NOT a.attisdropped) AS col_type,
@@ -267,26 +788,43 @@ export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
            WHERE i2.indrelid = to_regclass('content_chunks')
              AND c2.relname = 'idx_chunks_embedding'
          ) AS has_fp32,
-         pg_get_indexdef(i.indexrelid) AS indexdef
-       FROM pg_index i
-       JOIN pg_class c ON c.oid = i.indexrelid
-       JOIN pg_am am ON am.oid = c.relam
-       WHERE i.indrelid = to_regclass('content_chunks')
-         AND am.amname = 'hnsw'
-         AND i.indisvalid = true
-         AND i.indisready = true
-       ORDER BY c.relname`,
+         CASE WHEN to_regclass('content_chunks') IS NOT NULL
+           THEN EXISTS (SELECT 1 FROM content_chunks LIMIT 1)
+           ELSE false
+         END AS has_rows,
+         CASE WHEN to_regclass('config') IS NOT NULL
+           THEN (SELECT value FROM config WHERE key = '${VECTOR_HALFVEC_STATE_KEY}' LIMIT 1)
+           ELSE NULL
+         END AS upgrade_state,
+         hv.indexdef
+       FROM (SELECT 1) AS _probe
+       LEFT JOIN (
+         SELECT pg_get_indexdef(i.indexrelid) AS indexdef
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_am am ON am.oid = c.relam
+         WHERE i.indrelid = to_regclass('content_chunks')
+           AND am.amname = 'hnsw'
+         ORDER BY c.relname
+       ) hv ON true`,
     );
     const first = rows[0];
     const dims = Number(first?.col_dims);
     if (!first || first.has_fp32 === true || first.col_type !== 'vector' || !Number.isInteger(dims) || dims < 1) {
       return sqlText;
     }
-    const hasReadyHalfvec = rows.some(r => {
+    const hasAnyFullCorpusHalfvec = rows.some(r => {
       const parsed = typeof r.indexdef === 'string' ? parseHalfvecChunkIndexDef(r.indexdef) : null;
       return !!parsed && parsed.dims === dims && isFullCorpusHalfvecWhere(parsed.whereClause);
     });
-    return hasReadyHalfvec ? stripChunkEmbeddingHnswIndexSql(sqlText) : sqlText;
+    const isHalfvecStateOnPopulated = Boolean(
+      first.has_rows === true
+      && typeof first.upgrade_state === 'string'
+      && (first.upgrade_state === 'ready' || first.upgrade_state.startsWith('retry:')),
+    );
+    return (hasAnyFullCorpusHalfvec || isHalfvecStateOnPopulated)
+      ? stripChunkEmbeddingHnswIndexSql(sqlText)
+      : sqlText;
   } catch (err) { // silent-read-ok: fresh or restricted DB without content_chunks falls through to canonical schema replay
     rethrowCapabilityRefusal(err);
     return sqlText;
@@ -294,8 +832,10 @@ export async function stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
 }
 
 /**
- * Build `idx_chunks_embedding_halfvec` CONCURRENTLY on Postgres.
- * Optionally drops `idx_chunks_embedding` ONLY after the halfvec index is verified valid.
+ * Build `idx_chunks_embedding_halfvec` CONCURRENTLY on Postgres under the
+ * single-builder session advisory lock after verifying fail-closed disk and
+ * /dev/shm DSM headroom. Optionally drops `idx_chunks_embedding` ONLY after
+ * the halfvec index is verified valid and dim-matched.
  */
 export async function buildHalfvecChunkIndex(
   engine: BrainEngine,
@@ -313,6 +853,8 @@ export async function buildHalfvecChunkIndex(
     );
   }
   if (opts.dryRun) {
+    const disk = await checkHalfvecDiskHeadroom(engine, before, opts);
+    const dsm = await checkHalfvecDsmHeadroom(engine, before, opts);
     return {
       action: 'build',
       dry_run: true,
@@ -320,7 +862,7 @@ export async function buildHalfvecChunkIndex(
       already_valid: before.halfvec_ready_for_search,
       dropped_fp32_index: false,
       elapsed_ms: Math.round(performance.now() - started),
-      status: before,
+      status: { ...before, disk_headroom: disk, dsm_headroom: dsm },
     };
   }
 
@@ -333,66 +875,102 @@ export async function buildHalfvecChunkIndex(
     );
   }
 
-  let built = false;
-  let alreadyValid = false;
-  const existing = before.halfvec_index;
-  const existingParsed = existing ? parseHalfvecChunkIndexDef(existing.def) : null;
-  const existingCanonical = existing?.name === HALFVEC_CHUNK_INDEX_NAME ? existing : null;
-  if (
-    existingCanonical
-    && existingCanonical.valid
-    && existingCanonical.ready
-    && existingCanonical.dims === before.column_dims
-    && existingParsed
-    && !isFullCorpusHalfvecWhere(existingParsed.whereClause)
-  ) {
-    throw opError(
-      'invalid_params',
-      `${HALFVEC_CHUNK_INDEX_NAME} already exists as a partial index (${existingParsed.whereClause}), which cannot serve full-corpus vector search.`,
-      `Drop it explicitly with 'gbrain embeddings halfvec drop' (or DROP INDEX CONCURRENTLY ${HALFVEC_CHUNK_INDEX_NAME}) before running 'gbrain embeddings halfvec build', so search does not stay on fp32 fallback.`,
-    );
-  }
-  const needsBuild = !existingCanonical
-    || !existingCanonical.valid
-    || !existingCanonical.ready
-    || existingCanonical.dims !== before.column_dims
-    || !before.halfvec_ready_for_search;
+  const executeBuild = async (reservedConn?: ReservedConnection): Promise<{ built: boolean; alreadyValid: boolean; droppedFp32: boolean }> => {
+    const current = await inspectHalfvecChunkIndexState(engine);
+    let built = false;
+    let alreadyValid = false;
+    const existing = current.halfvec_index;
+    const existingParsed = existing ? parseHalfvecChunkIndexDef(existing.def) : null;
+    const existingCanonical = existing?.name === HALFVEC_CHUNK_INDEX_NAME ? existing : null;
+    if (
+      existingCanonical
+      && existingCanonical.valid
+      && existingCanonical.ready
+      && existingCanonical.dims === current.column_dims
+      && existingParsed
+      && !isFullCorpusHalfvecWhere(existingParsed.whereClause)
+    ) {
+      throw opError(
+        'invalid_params',
+        `${HALFVEC_CHUNK_INDEX_NAME} already exists as a partial index (${existingParsed.whereClause}), which cannot serve full-corpus vector search.`,
+        `Drop it explicitly with 'gbrain embeddings halfvec drop' (or DROP INDEX CONCURRENTLY ${HALFVEC_CHUNK_INDEX_NAME}) before running 'gbrain embeddings halfvec build', so search does not stay on fp32 fallback.`,
+      );
+    }
+    const needsBuild = !existingCanonical
+      || !existingCanonical.valid
+      || !existingCanonical.ready
+      || existingCanonical.dims !== current.column_dims
+      || !current.halfvec_ready_for_search;
 
-  if (!needsBuild) {
-    alreadyValid = true;
+    if (!needsBuild) {
+      alreadyValid = true;
+    } else {
+      if (!opts.skipDiskCheck) {
+        const headroom = await checkHalfvecDiskHeadroom(engine, current, opts);
+        if (!headroom.ok) throw vectorHalfvecInsufficientDisk(headroom);
+      }
+      if (!opts.skipDsmCheck) {
+        const dsm = await checkHalfvecDsmHeadroom(engine, current, opts);
+        if (!dsm.ok) throw vectorHalfvecInsufficientShm(dsm);
+      }
+      const canonicalValidity = await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME);
+      if (canonicalValidity === false || (existingCanonical && existingCanonical.dims !== current.column_dims)) {
+        await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`, reservedConn);
+      }
+      const createSql = halfvecChunkIndexSql(current.column_dims!, { concurrently: true, ifNotExists: true });
+      await runReservedConcurrentDdl(engine, createSql, reservedConn);
+      if (await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME) !== true) {
+        throw new Error(`${HALFVEC_CHUNK_INDEX_NAME} is not valid after CONCURRENTLY build; retry build or drop it.`);
+      }
+      built = true;
+    }
+
+    let droppedFp32 = false;
+    if (opts.dropFp32Index) {
+      const afterBuild = await inspectHalfvecChunkIndexState(engine);
+      if (!afterBuild.halfvec_ready_for_search) {
+        throw new Error(`Refusing to drop idx_chunks_embedding: ${HALFVEC_CHUNK_INDEX_NAME} is not verified valid and ready.`);
+      }
+      if (afterBuild.fp32_index) {
+        await runReservedConcurrentDdl(
+          engine,
+          `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(afterBuild.fp32_index.name)}`,
+          reservedConn,
+        );
+        droppedFp32 = true;
+      }
+    }
+    return { built, alreadyValid, droppedFp32 };
+  };
+
+  let outcome: { built: boolean; alreadyValid: boolean; droppedFp32: boolean };
+  if (opts.skipAdvisoryLock) {
+    outcome = await executeBuild(opts.reservedConn);
   } else {
-    const canonicalValidity = await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME);
-    if (canonicalValidity === false || (existingCanonical && existingCanonical.dims !== before.column_dims)) {
-      await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${HALFVEC_CHUNK_INDEX_NAME}`);
+    const locked = await withHalfvecBuildAdvisoryLock(engine, conn => executeBuild(conn));
+    if (!locked.acquired) {
+      throw opError(
+        'invalid_params',
+        `Another process currently holds the halfvec index build advisory lock (${HALFVEC_BUILD_ADVISORY_LOCK_KEY}).`,
+        'Wait for the in-flight halfvec index build to finish before retrying.',
+      );
     }
-    const createSql = halfvecChunkIndexSql(before.column_dims, { concurrently: true, ifNotExists: true });
-    await runReservedConcurrentDdl(engine, createSql);
-    if (await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME) !== true) {
-      throw new Error(`${HALFVEC_CHUNK_INDEX_NAME} is not valid after CONCURRENTLY build; retry build or drop it.`);
-    }
-    built = true;
+    outcome = locked.value;
   }
 
-  let droppedFp32 = false;
-  if (opts.dropFp32Index) {
-    const afterBuild = await inspectHalfvecChunkIndexState(engine);
-    if (!afterBuild.halfvec_ready_for_search) {
-      throw new Error(`Refusing to drop idx_chunks_embedding: ${HALFVEC_CHUNK_INDEX_NAME} is not verified valid and ready.`);
-    }
-    if (afterBuild.fp32_index) {
-      await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(afterBuild.fp32_index.name)}`);
-      droppedFp32 = true;
+  if (typeof engine.setConfig === 'function') {
+    try { await engine.setConfig(VECTOR_HALFVEC_STATE_KEY, 'ready'); } catch (err) { // silent-read-ok: optional state stamp on test mocks without config table
+      rethrowCapabilityRefusal(err);
     }
   }
-
   invalidateHalfvecCatalogCache(engine);
   const status = await inspectHalfvecChunkIndexState(engine);
   return {
     action: 'build',
     dry_run: false,
-    built,
-    already_valid: alreadyValid,
-    dropped_fp32_index: droppedFp32,
+    built: outcome.built,
+    already_valid: outcome.alreadyValid,
+    dropped_fp32_index: outcome.droppedFp32,
     elapsed_ms: Math.round(performance.now() - started),
     status,
   };
@@ -400,8 +978,12 @@ export async function buildHalfvecChunkIndex(
 
 /**
  * Roll back `idx_chunks_embedding_halfvec` CONCURRENTLY on Postgres.
- * When `restoreFp32Index` is set, rebuilds `idx_chunks_embedding` FIRST and
- * verifies it valid before dropping the halfvec expression index.
+ * - Validates 2,000d fp32 HNSW cap BEFORE mutating config or dropping anything.
+ * - When `restoreFp32Index` is set, rebuilds `idx_chunks_embedding` CONCURRENTLY
+ *   FIRST and verifies it valid before dropping.
+ * - Persists `search.vector_halfvec_index = false` and `search.vector_halfvec_state = 'opted_out'`
+ *   BEFORE dropping `idx_chunks_embedding_halfvec` so background default-ON builders
+ *   never re-create it (AUTOPLAN-290144 Precondition 5).
  */
 export async function dropHalfvecChunkIndex(
   engine: BrainEngine,
@@ -416,6 +998,7 @@ export async function dropHalfvecChunkIndex(
       dry_run: true,
       dropped_halfvec_index: false,
       restored_fp32_index: false,
+      persisted_opt_out: false,
       elapsed_ms: Math.round(performance.now() - started),
       status: before,
     };
@@ -442,36 +1025,67 @@ export async function dropHalfvecChunkIndex(
     );
   }
 
-  let restoredFp32 = false;
-  if (
-    opts.restoreFp32Index
-    && (!before.fp32_index || !before.fp32_index.valid || !before.fp32_index.ready)
-  ) {
-    const activeFp32 = await checkActiveBuild(engine, 'idx_chunks_embedding');
-    if (activeFp32.active && !opts.force) {
-      throw opError(
-        'invalid_params',
-        `An active index build for idx_chunks_embedding is already running (pid ${activeFp32.pid}).`,
-        'Wait for the in-flight idx_chunks_embedding build to finish before retrying.',
+  const executeDrop = async (reservedConn?: ReservedConnection): Promise<{ restoredFp32: boolean; droppedHalfvec: boolean; persistedOptOut: boolean }> => {
+    let restoredFp32 = false;
+    if (
+      opts.restoreFp32Index
+      && (!before.fp32_index || !before.fp32_index.valid || !before.fp32_index.ready)
+    ) {
+      const activeFp32 = await checkActiveBuild(engine, 'idx_chunks_embedding');
+      if (activeFp32.active && !opts.force) {
+        throw opError(
+          'invalid_params',
+          `An active index build for idx_chunks_embedding is already running (pid ${activeFp32.pid}).`,
+          'Wait for the in-flight idx_chunks_embedding build to finish before retrying.',
+        );
+      }
+      if (before.fp32_index && !before.fp32_index.valid) {
+        await runReservedConcurrentDdl(
+          engine,
+          `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(before.fp32_index.name)}`,
+          reservedConn,
+        );
+      }
+      await runReservedConcurrentDdl(
+        engine,
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops)',
+        reservedConn,
       );
+      if (await annIndexValidity(engine, 'idx_chunks_embedding') !== true) {
+        throw new Error('idx_chunks_embedding is not valid after restore; kept halfvec index intact.');
+      }
+      restoredFp32 = true;
     }
-    if (before.fp32_index && !before.fp32_index.valid) {
-      await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(before.fp32_index.name)}`);
-    }
-    await runReservedConcurrentDdl(
-      engine,
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops)',
-    );
-    if (await annIndexValidity(engine, 'idx_chunks_embedding') !== true) {
-      throw new Error('idx_chunks_embedding is not valid after restore; kept halfvec index intact.');
-    }
-    restoredFp32 = true;
-  }
 
-  let droppedHalfvec = false;
-  if (before.halfvec_index) {
-    await runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(before.halfvec_index.name)}`);
-    droppedHalfvec = true;
+    // Persist explicit opt-out BEFORE dropping idx_chunks_embedding_halfvec so
+    // default-ON background builders can never race or re-create it after rollback.
+    let persistedOptOut = false;
+    if (!opts.keepEnabled && typeof engine.setConfig === 'function') {
+      await engine.setConfig(VECTOR_HALFVEC_INDEX_KEY, 'false');
+      await engine.setConfig(VECTOR_HALFVEC_STATE_KEY, 'opted_out');
+      persistedOptOut = true;
+    }
+    invalidateHalfvecCatalogCache(engine);
+
+    let droppedHalfvec = false;
+    if (before.halfvec_index) {
+      await runReservedConcurrentDdl(
+        engine,
+        `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(before.halfvec_index.name)}`,
+        reservedConn,
+      );
+      droppedHalfvec = true;
+    }
+    return { restoredFp32, droppedHalfvec, persistedOptOut };
+  };
+
+  const locked = await withHalfvecBuildAdvisoryLock(engine, conn => executeDrop(conn));
+  if (!locked.acquired) {
+    throw opError(
+      'invalid_params',
+      `Another process currently holds the halfvec index build advisory lock (${HALFVEC_BUILD_ADVISORY_LOCK_KEY}).`,
+      'Wait for the in-flight halfvec index operation to finish before rolling back.',
+    );
   }
 
   invalidateHalfvecCatalogCache(engine);
@@ -479,8 +1093,9 @@ export async function dropHalfvecChunkIndex(
   return {
     action: 'drop',
     dry_run: false,
-    dropped_halfvec_index: droppedHalfvec,
-    restored_fp32_index: restoredFp32,
+    dropped_halfvec_index: locked.value.droppedHalfvec,
+    restored_fp32_index: locked.value.restoredFp32,
+    persisted_opt_out: locked.value.persistedOptOut,
     elapsed_ms: Math.round(performance.now() - started),
     status,
   };

@@ -1,19 +1,21 @@
 /**
- * Opt-in Postgres halfvec expression HNSW Stage-1 candidate selection
- * (HALFVEC-289839). Default OFF: zero behavior, SQL, plan, or catalog overhead
- * unless explicitly enabled via `GBRAIN_VECTOR_HALFVEC_INDEX` (wins when set)
- * or `search.vector_halfvec_index`.
+ * Postgres halfvec expression HNSW Stage-1 vector search
+ * (HALFVEC-289839 / DEFAULT-290115 / AUTOPLAN-290144).
+ *
+ * Default ON for resource-eligible Postgres brains (pgvector >= 0.7.0,
+ * dims 2,001..4,000 or measured fp32 HNSW size > 50% of `shared_buffers`);
+ * explicitly opt out to fp32-only via `GBRAIN_VECTOR_HALFVEC_INDEX=0` (wins
+ * when set) or `search.vector_halfvec_index = false`.
  *
  * Canonical storage (`content_chunks.embedding vector(N)`) is untouched. When
  * enabled AND the live Postgres catalog confirms pgvector >= 0.7 with the
- * `halfvec` type and a valid, ready expression HNSW index matching the column
- * width, Stage 1 walks `(embedding::halfvec(D)) <=> $1::halfvec(D)` and Stage 2
- * computes exact `fp32` cosine (`embedding <=> $1::vector`) for at most
- * `search.vector_halfvec_rerank_limit` (default 100, range 20..500) surviving
- * candidates to keep cold TOAST decompression bounded.
+ * `halfvec` type and a valid, ready full-corpus expression HNSW index matching
+ * the column width, ANN search walks `(embedding::halfvec(D)) <=> $1::halfvec(D)`
+ * directly and serves Stage-1 halfvec cosine scores (approximate to ~1e-3 vs
+ * exact fp32). `exactSql` and `scopeScanSql` stay on canonical fp32.
  *
- * Any unsupported environment (PGLite, pgvector < 0.7, missing/INVALID/
- * dimension-mismatched index) falls back silently to canonical `fp32` search.
+ * Any unsupported environment (PGLite, Rust, pgvector < 0.7, missing/INVALID/
+ * dimension-mismatched/partial index) falls back silently to canonical fp32 search.
  */
 import type { GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -31,11 +33,9 @@ import {
 
 export const VECTOR_HALFVEC_INDEX_ENV = 'GBRAIN_VECTOR_HALFVEC_INDEX';
 export const VECTOR_HALFVEC_INDEX_KEY = 'search.vector_halfvec_index';
-export const VECTOR_HALFVEC_RERANK_LIMIT_ENV = 'GBRAIN_VECTOR_HALFVEC_RERANK_LIMIT';
-export const VECTOR_HALFVEC_RERANK_LIMIT_KEY = 'search.vector_halfvec_rerank_limit';
-export const VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT = 100;
-export const VECTOR_HALFVEC_RERANK_LIMIT_MIN = 20;
-export const VECTOR_HALFVEC_RERANK_LIMIT_MAX = 500;
+export const VECTOR_HALFVEC_INDEX_DEFAULT = true;
+/** Internal Postgres upgrade state ('pending' | 'ready' | 'deferred_disk' | 'deferred_dsm' | 'retry:N' | 'failed_exhausted' | 'opted_out'). */
+export const VECTOR_HALFVEC_STATE_KEY = 'search.vector_halfvec_state';
 
 const CATALOG_CACHE_TTL_MS = 60_000;
 
@@ -44,14 +44,8 @@ export interface VectorHalfvecIndexSetting {
   via: 'env' | 'config' | null;
 }
 
-export interface VectorHalfvecRerankLimitSetting {
-  limit: number;
-  via: 'env' | 'config' | null;
-}
-
 export interface HalfvecStage1Plan {
   dims: number;
-  rerankLimit: number;
 }
 
 export function parseVectorHalfvecFlag(value: unknown): boolean | undefined {
@@ -64,103 +58,71 @@ export function parseVectorHalfvecFlag(value: unknown): boolean | undefined {
   return undefined;
 }
 
-export function parseVectorHalfvecRerankLimit(value: unknown): number | undefined {
-  let n: number;
-  if (typeof value === 'number') {
-    n = value;
-  } else if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!/^\d+$/.test(trimmed)) return undefined;
-    n = Number(trimmed);
-  } else {
-    return undefined;
-  }
-  if (!Number.isInteger(n) || n < VECTOR_HALFVEC_RERANK_LIMIT_MIN || n > VECTOR_HALFVEC_RERANK_LIMIT_MAX) {
-    return undefined;
-  }
-  return n;
-}
-
+/** Env overrides config; default is ON for eligible Postgres installs (explicit opt-out via false/0). */
 export function readVectorHalfvecIndex(
-  cfg: Pick<GBrainConfig, 'search'> | null | undefined,
+  cfg?: Pick<GBrainConfig, 'search'> | null,
   env: NodeJS.ProcessEnv = process.env,
 ): VectorHalfvecIndexSetting {
   const fromEnv = parseVectorHalfvecFlag(env[VECTOR_HALFVEC_INDEX_ENV]);
   if (fromEnv !== undefined) return { enabled: fromEnv, via: 'env' };
   const fromConfig = parseVectorHalfvecFlag(cfg?.search?.vector_halfvec_index);
   if (fromConfig !== undefined) return { enabled: fromConfig, via: 'config' };
-  return { enabled: false, via: null };
+  return { enabled: VECTOR_HALFVEC_INDEX_DEFAULT, via: null };
 }
 
-export function readVectorHalfvecRerankLimit(
-  cfg: Pick<GBrainConfig, 'search'> | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-): VectorHalfvecRerankLimitSetting {
-  const fromEnv = parseVectorHalfvecRerankLimit(env[VECTOR_HALFVEC_RERANK_LIMIT_ENV]);
-  if (fromEnv !== undefined) return { limit: fromEnv, via: 'env' };
-  const fromConfig = parseVectorHalfvecRerankLimit(cfg?.search?.vector_halfvec_rerank_limit);
-  if (fromConfig !== undefined) return { limit: fromConfig, via: 'config' };
-  return { limit: VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT, via: null };
-}
-
+/** Set-time validation for `gbrain config set search.vector_halfvec_index <value>`. */
 export function vectorHalfvecIndexValueProblem(value: string): string | null {
   return value === 'true' || value === 'false'
     ? null
     : `${VECTOR_HALFVEC_INDEX_KEY} must be true or false (got '${value}'). Nothing was written.`;
 }
 
-export function vectorHalfvecRerankLimitValueProblem(value: string): string | null {
-  return parseVectorHalfvecRerankLimit(value) === undefined
-    ? `${VECTOR_HALFVEC_RERANK_LIMIT_KEY} must be an integer between ${VECTOR_HALFVEC_RERANK_LIMIT_MIN} and ${VECTOR_HALFVEC_RERANK_LIMIT_MAX} (got '${value}'). Nothing was written.`
-    : null;
-}
-
-interface EngineHalfvecState {
-  resolvedIndex?: boolean;
-  resolvedRerank?: number;
+interface HalfvecEngineState {
+  latched?: boolean;
   catalog?: { at: number; dims: number | null };
-  dbConfig?: { at: number; enabled: boolean; rerankLimit: number };
+  dbConfig?: { at: number; enabled: boolean };
 }
 
-let engineState = new WeakMap<object, EngineHalfvecState>();
-let loggedEnabled = false;
+const stateByEngine = new WeakMap<object, HalfvecEngineState>();
 
-function stateFor(engine: object): EngineHalfvecState {
+function stateFor(engine: object): HalfvecEngineState {
   const key = engineKey(engine);
-  let state = engineState.get(key);
-  if (!state) {
-    state = {};
-    engineState.set(key, state);
-  }
+  let state = stateByEngine.get(key);
+  if (!state) stateByEngine.set(key, state = {});
   return state;
 }
 
+/**
+ * Latch `search.vector_halfvec_index` once per engine/process, matching
+ * `resolveVectorLegacyGuard` semantics so runtime behavior is predictable.
+ */
 export function resolveVectorHalfvecIndex(
   engine: object,
-  cfg: Pick<GBrainConfig, 'search'> | null | undefined,
+  cfg?: Pick<GBrainConfig, 'search'> | null,
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const state = stateFor(engine);
-  if (state.resolvedIndex !== undefined) return state.resolvedIndex;
-  const setting = readVectorHalfvecIndex(cfg);
-  state.resolvedIndex = setting.enabled;
-  if (setting.enabled && !loggedEnabled) {
-    loggedEnabled = true;
-    console.error(
-      `[gbrain] vector search halfvec expression HNSW opt-in enabled (${setting.via === 'env' ? VECTOR_HALFVEC_INDEX_ENV : VECTOR_HALFVEC_INDEX_KEY}); uses valid halfvec index when present with bounded fp32 reranking.`,
-    );
-  }
-  return setting.enabled;
+  if (state.latched !== undefined) return state.latched;
+  const setting = readVectorHalfvecIndex(cfg, env);
+  state.latched = setting.enabled;
+  return state.latched;
 }
 
-export function resolveVectorHalfvecRerankLimit(
-  engine: object,
-  cfg: Pick<GBrainConfig, 'search'> | null | undefined,
-): number {
-  const state = stateFor(engine);
-  if (state.resolvedRerank !== undefined) return state.resolvedRerank;
-  const setting = readVectorHalfvecRerankLimit(cfg);
-  state.resolvedRerank = setting.limit;
-  return setting.limit;
+/** Invalidate cached catalog readiness and DB config after DDL or config changes. */
+export function invalidateHalfvecCatalogCache(engine: object): void {
+  const key = engineKey(engine);
+  const state = stateByEngine.get(key);
+  if (state) {
+    delete state.catalog;
+    delete state.dbConfig;
+    delete state.latched;
+  }
+}
+
+export function _resetVectorHalfvecIndexForTests(engine?: object): void {
+  if (engine) {
+    stateByEngine.delete(engineKey(engine));
+  }
 }
 
 const HALFVEC_CAPABILITY_SQL = `
@@ -231,86 +193,82 @@ async function probeHalfvecDims(engine: Pick<BrainEngine, 'executeRaw'> & object
 
 async function readDbHalfvecConfig(
   engine: Pick<BrainEngine, 'executeRaw'> & object,
-): Promise<{ enabled: boolean; rerankLimit: number }> {
+): Promise<{ enabled: boolean }> {
   const state = stateFor(engine);
   const now = performance.now();
   if (state.dbConfig && now - state.dbConfig.at < CATALOG_CACHE_TTL_MS) {
-    return { enabled: state.dbConfig.enabled, rerankLimit: state.dbConfig.rerankLimit };
+    return { enabled: state.dbConfig.enabled };
   }
   try {
     const rows = await engine.executeRaw<{ key: string; value: string }>(
-      `SELECT key, value FROM config WHERE key = ANY($1::text[])`,
-      [[VECTOR_HALFVEC_INDEX_KEY, VECTOR_HALFVEC_RERANK_LIMIT_KEY]],
+      `SELECT key, value FROM config WHERE key = $1`,
+      [VECTOR_HALFVEC_INDEX_KEY],
     );
-    const map = new Map(rows.map(r => [r.key, r.value]));
-    const enabled = parseVectorHalfvecFlag(map.get(VECTOR_HALFVEC_INDEX_KEY)) ?? false;
-    const rerankLimit = parseVectorHalfvecRerankLimit(map.get(VECTOR_HALFVEC_RERANK_LIMIT_KEY)) ?? VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT;
-    state.dbConfig = { at: now, enabled, rerankLimit };
-    return { enabled, rerankLimit };
-  } catch (err) { // silent-read-ok: opt-in DB knob read falls back to default OFF when config table is unreadable
+    const enabled = parseVectorHalfvecFlag(rows[0]?.value) ?? VECTOR_HALFVEC_INDEX_DEFAULT;
+    state.dbConfig = { at: now, enabled };
+    return { enabled };
+  } catch (err) { // silent-read-ok: DB knob read falls back to default when config table is unreadable
     rethrowCapabilityRefusal(err);
-    return { enabled: false, rerankLimit: VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT };
+    return { enabled: VECTOR_HALFVEC_INDEX_DEFAULT };
   }
 }
 
 /**
- * Resolves whether a Postgres `searchVector` / `explainVectorSearch` call should
- * use the opt-in Stage-1 halfvec expression HNSW path + bounded fp32 rerank.
- * Fast-exits with zero DB queries whenever opt-in is OFF or a non-`embedding` column is queried.
+ * Resolve whether this Postgres `searchVector` / `explainVectorSearch` call
+ * should use Stage-1 halfvec expression HNSW.
+ *
+ * Precedence:
+ *   1. Explicit opt-out (`opts.vectorHalfvecIndex === false`, env `0/false`,
+ *      or published/DB config `false`) → ZERO catalog probes, canonical fp32.
+ *   2. Engine must be Postgres and target column `content_chunks.embedding vector`.
+ *   3. Catalog must confirm pgvector >= 0.7 + `halfvec` type + valid, ready,
+ *      dim-matched, full-corpus expression HNSW index; otherwise falls back to fp32.
  */
 export async function resolvePostgresHalfvecStage1(
   engine: Pick<BrainEngine, 'kind' | 'executeRaw'> & object,
-  opts: SearchOpts | undefined,
-  options: { inTransaction?: boolean } = {},
+  opts?: Pick<SearchOpts, 'embeddingColumn' | 'vectorHalfvecIndex'>,
+  extra?: { env?: NodeJS.ProcessEnv; inTransaction?: boolean },
 ): Promise<HalfvecStage1Plan | undefined> {
-  const resolvedCol = normalizeEngineColumn(opts?.embeddingColumn);
-  if (!isPostgresEngineKind(engine.kind) || resolvedCol.name !== 'embedding' || resolvedCol.type !== 'vector') {
-    return undefined;
-  }
-  const mergedCfg = MERGED_CONFIG_BY_ENGINE.get(engineKey(engine));
+  if (!isPostgresEngineKind(engine.kind)) return undefined;
+  const col = normalizeEngineColumn(opts?.embeddingColumn);
+  if (col.name !== 'embedding' || col.type !== 'vector') return undefined;
+
+  const published = MERGED_CONFIG_BY_ENGINE.get(engineKey(engine));
+  const envSetting = readVectorHalfvecIndex(null, extra?.env);
+  const envFlag = envSetting.via === 'env' ? envSetting.enabled : undefined;
+  const pubFlag = parseVectorHalfvecFlag(published?.search?.vector_halfvec_index);
+
   let enabled: boolean;
-  let dbCfg: { enabled: boolean; rerankLimit: number } | undefined;
-  if (opts?.vectorHalfvecIndex !== undefined) {
-    enabled = opts.vectorHalfvecIndex === true;
+  if (opts?.vectorHalfvecIndex === false) {
+    return undefined;
+  } else if (opts?.vectorHalfvecIndex === true) {
+    enabled = true;
+  } else if (envFlag !== undefined) {
+    enabled = envFlag;
+  } else if (pubFlag !== undefined) {
+    enabled = pubFlag;
+  } else if (published !== undefined) {
+    // MERGED_CONFIG_BY_ENGINE already merged DB config; unset means default ON without a redundant DB query.
+    enabled = VECTOR_HALFVEC_INDEX_DEFAULT;
+  } else if (extra?.inTransaction) {
+    // Inside an active page transaction, never risk aborting the tx with a catalog/config probe.
+    const cached = stateFor(engine).catalog;
+    if (!cached || cached.dims === null) return undefined;
+    return { dims: cached.dims };
   } else {
-    const fromEnvOrMerged = readVectorHalfvecIndex(mergedCfg);
-    if (fromEnvOrMerged.via !== null) {
-      enabled = fromEnvOrMerged.enabled;
-    } else if (mergedCfg !== undefined || options.inTransaction) {
-      // connectEngine already merged DB config into MERGED_CONFIG_BY_ENGINE;
-      // absence there means the knob is unset (default OFF), zero DB round-trip.
-      enabled = false;
-    } else {
-      dbCfg = await readDbHalfvecConfig(engine);
-      enabled = dbCfg.enabled;
-    }
+    const dbCfg = await readDbHalfvecConfig(engine);
+    enabled = dbCfg.enabled;
   }
+
   if (!enabled) return undefined;
 
-  const cachedCatalog = engineState.get(engineKey(engine))?.catalog;
-  const dims = options.inTransaction
-    ? (cachedCatalog && performance.now() - cachedCatalog.at < CATALOG_CACHE_TTL_MS ? cachedCatalog.dims : null)
-    : await probeHalfvecDims(engine);
-  if (dims === null) return undefined;
-
-  const explicitRerank = parseVectorHalfvecRerankLimit(opts?.vectorHalfvecRerankLimit);
-  if (explicitRerank !== undefined) return { dims, rerankLimit: explicitRerank };
-  const fromEnvOrMergedLimit = readVectorHalfvecRerankLimit(mergedCfg);
-  if (fromEnvOrMergedLimit.via !== null) return { dims, rerankLimit: fromEnvOrMergedLimit.limit };
-  if (mergedCfg !== undefined || options.inTransaction) {
-    return { dims, rerankLimit: VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT };
+  if (extra?.inTransaction) {
+    const cached = stateFor(engine).catalog;
+    if (!cached || cached.dims === null) return undefined;
+    return { dims: cached.dims };
   }
-  dbCfg ??= await readDbHalfvecConfig(engine);
-  return { dims, rerankLimit: dbCfg.rerankLimit };
-}
 
-/** Invalidate cached catalog/config probes for an engine after halfvec DDL or config writes. */
-export function invalidateHalfvecCatalogCache(engine: object): void {
-  engineState.delete(engineKey(engine));
-}
-
-/** @internal test seam */
-export function _resetVectorHalfvecIndexForTests(): void {
-  engineState = new WeakMap();
-  loggedEnabled = false;
+  const dims = await probeHalfvecDims(engine);
+  if (dims === null) return undefined;
+  return { dims };
 }

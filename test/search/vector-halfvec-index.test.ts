@@ -1,10 +1,13 @@
 /**
- * HALFVEC-289839 unit & PGLite tests:
- * - Default-OFF zero-impact invariance (config, env, SQL, catalog probe)
- * - Strict config validation & precedence
- * - Strict PG pg_get_indexdef parser & typed deferred-ANN recipe (rejection of arbitrary SQL)
- * - Stage-1 halfvec ANN + bounded Stage-2 fp32 rerank SQL shape & exact/scopeScan fp32 preservation
- * - Old-install (pgvector < 0.7), missing/INVALID/dim-mismatched index, and PGLite fallback/refusal
+ * HALFVEC-289839 / DEFAULT-290115 / AUTOPLAN-290144 unit & PGLite tests:
+ * - Strict PG pg_get_indexdef parser & closed WHERE predicate allowlist (zero function calls)
+ * - Typed deferred-ANN recipe (parseDeferredAnnIndexes & deferredAnnHnswTarget)
+ * - Config & env precedence, validation, and Stage-1-only SQL (zero Stage-2 rerank SQL)
+ * - Resource-gated default-ON eligibility derived strictly from shared_buffers (zero arbitrary row-count cutoff)
+ * - Fail-closed disk headroom (with 16 GiB auto cap) and /dev/shm DSM headroom guards
+ * - Single-builder pg_try_advisory_lock(289839) serialization & bounded 3-attempt retry
+ * - Opt-out persisted BEFORE drop on rollback + transiently-INVALID schema-replay guard
+ * - Old-install (pgvector < 0.7), 3072d rollback refusal, and PGLite fallback/refusal
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import {
@@ -29,28 +32,36 @@ import { vectorPlanCheck } from '../../src/commands/doctor/checks/vector-plan.ts
 import {
   VECTOR_HALFVEC_INDEX_ENV,
   VECTOR_HALFVEC_INDEX_KEY,
-  VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT,
-  VECTOR_HALFVEC_RERANK_LIMIT_ENV,
-  VECTOR_HALFVEC_RERANK_LIMIT_KEY,
+  VECTOR_HALFVEC_STATE_KEY,
   _resetVectorHalfvecIndexForTests,
   invalidateHalfvecCatalogCache,
   isFullCorpusHalfvecWhere,
   readVectorHalfvecIndex,
-  readVectorHalfvecRerankLimit,
   resolvePostgresHalfvecStage1,
   resolveVectorHalfvecIndex,
-  resolveVectorHalfvecRerankLimit,
 } from '../../src/core/search/vector-halfvec-index.ts';
 import { searchConfigValueRefusal } from '../../src/core/search/config-values.ts';
 import { buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
 import { MERGED_CONFIG_BY_ENGINE } from '../../src/core/published-config.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import {
+  HALFVEC_AUTO_CACHE_SHARE,
+  HALFVEC_AUTO_MAX_INDEX_BYTES,
+  HALFVEC_BUILD_ADVISORY_LOCK_KEY,
+  HALFVEC_BUILD_MAX_ATTEMPTS,
   buildHalfvecChunkIndex,
+  checkHalfvecDiskHeadroom,
+  checkHalfvecDsmHeadroom,
   dropHalfvecChunkIndex,
+  evaluateHalfvecAutoEligibility,
   inspectHalfvecChunkIndexState,
+  parseHalfvecRetryAttempts,
   stripCanonicalChunkEmbeddingIndexIfHalfvecOnly,
 } from '../../src/core/vector-halfvec-lifecycle.ts';
+import {
+  advancePendingHalfvecIndexBuild,
+  applyHalfvecChunkIndexMigration,
+} from '../../src/core/postgres-engine/vector-halfvec-upgrade.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { OperationError } from '../../src/core/ops/contract.ts';
 
@@ -79,7 +90,7 @@ afterEach(() => {
   _resetVectorHalfvecIndexForTests();
 });
 
-describe('HALFVEC-289839 version & strict DDL parser', () => {
+describe('HALFVEC-289839 version, strict DDL parser & closed WHERE allowlist', () => {
   test('supportsHalfvec enforces pgvector >= 0.7.0', () => {
     expect(supportsHalfvec(undefined)).toBe(false);
     expect(supportsHalfvec('')).toBe(false);
@@ -121,7 +132,7 @@ describe('HALFVEC-289839 version & strict DDL parser', () => {
     expect(parseHalfvecChunkIndexDef(handWritten)?.dims).toBe(1024);
   });
 
-  test('parseHalfvecChunkIndexDef rejects arbitrary expressions, wrong tables/columns, and injections', () => {
+  test('parseHalfvecChunkIndexDef & halfvecChunkIndexSql reject arbitrary expressions, WHERE function calls, wrong tables/columns, and injections', () => {
     const bad = [
       'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)',
       'CREATE INDEX idx_facts_hv ON public.facts USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)',
@@ -133,10 +144,17 @@ describe('HALFVEC-289839 version & strict DDL parser', () => {
       'CREATE INDEX idx_comment ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops) WHERE embedding IS NOT NULL -- pwn',
       'CREATE INDEX idx_fn ON public.content_chunks USING hnsw ((my_fn(embedding)::halfvec(1024)) halfvec_cosine_ops)',
       'CREATE INDEX BadCaps ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)',
+      // Eng Outside F7: arbitrary function calls inside WHERE executed under statement_timeout = 0
+      'CREATE INDEX idx_sleep ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops) WHERE (pg_sleep(10) IS NULL)',
+      'CREATE INDEX idx_evil_fn ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops) WHERE (evil_fn() = 1)',
+      'CREATE INDEX idx_or ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops) WHERE (embedding IS NOT NULL OR true)',
     ];
     for (const def of bad) {
       expect(parseHalfvecChunkIndexDef(def)).toBeNull();
     }
+    expect(() => halfvecChunkIndexSql(1024, { whereClause: 'WHERE (pg_sleep(10) IS NULL)' })).toThrow();
+    expect(() => halfvecChunkIndexSql(1024, { whereClause: 'WHERE true; DROP TABLE pages' })).toThrow();
+    expect(halfvecChunkIndexSql(1024, { whereClause: 'WHERE (embedding IS NOT NULL)' })).toContain('WHERE (embedding IS NOT NULL)');
   });
 
   test('halfvecChunkIndexSql enforces bounds and sink guards', () => {
@@ -151,7 +169,6 @@ describe('HALFVEC-289839 version & strict DDL parser', () => {
     expect(() => halfvecChunkIndexSql(0)).toThrow();
     expect(() => halfvecChunkIndexSql(PGVECTOR_HNSW_HALFVEC_MAX_DIMS + 1)).toThrow();
     expect(() => halfvecChunkIndexSql(1024, { name: 'bad;drop' })).toThrow();
-    expect(() => halfvecChunkIndexSql(1024, { whereClause: 'WHERE true; DROP TABLE pages' })).toThrow();
   });
 
   test('isFullCorpusHalfvecWhere only admits unconditional or embedding IS NOT NULL predicates', () => {
@@ -184,9 +201,7 @@ describe('HALFVEC-289839 typed deferred-ANN recipe (parseDeferredAnnIndexes & de
 
     const hvEntry = halfvecChunkAnnIndex(1024);
     expect(parseDeferredAnnIndexes([hvEntry])).toEqual([hvEntry]);
-    // Rejected when table allowlist excludes content_chunks
     expect(parseDeferredAnnIndexes([hvEntry], ['facts'])).toEqual([]);
-    // Rejected when recipe or dims mismatch
     expect(parseDeferredAnnIndexes([{ ...hvEntry, recipe: 'column' }])).toEqual([]);
     expect(parseDeferredAnnIndexes([{ ...hvEntry, dims: 512 }])).toEqual([]);
     expect(parseDeferredAnnIndexes([{ name: 'wrong_name', def: hvEntry.def }])).toEqual([]);
@@ -194,27 +209,18 @@ describe('HALFVEC-289839 typed deferred-ANN recipe (parseDeferredAnnIndexes & de
   });
 });
 
-describe('HALFVEC-289839 config, env precedence & validation', () => {
-  test('defaults strictly OFF with rerank limit 100', () => {
-    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: undefined, [VECTOR_HALFVEC_RERANK_LIMIT_ENV]: undefined }, () => {
-      expect(readVectorHalfvecIndex(null)).toEqual({ enabled: false, via: null });
-      expect(readVectorHalfvecRerankLimit(null)).toEqual({ limit: VECTOR_HALFVEC_RERANK_LIMIT_DEFAULT, via: null });
-    });
-  });
-
-  test('env overrides config and config overrides default', () => {
-    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: undefined, [VECTOR_HALFVEC_RERANK_LIMIT_ENV]: undefined }, () => {
+describe('HALFVEC-289839 / AUTOPLAN-290144 config, env precedence & resource-gated eligibility', () => {
+  test('defaults ON for resource-eligible Postgres installs and supports explicit opt-out and opt-in', () => {
+    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: undefined }, () => {
+      expect(readVectorHalfvecIndex(null)).toEqual({ enabled: true, via: null });
+      expect(readVectorHalfvecIndex({ search: { vector_halfvec_index: false } })).toEqual({ enabled: false, via: 'config' });
       expect(readVectorHalfvecIndex({ search: { vector_halfvec_index: true } })).toEqual({ enabled: true, via: 'config' });
-      expect(readVectorHalfvecRerankLimit({ search: { vector_halfvec_rerank_limit: 150 } })).toEqual({ limit: 150, via: 'config' });
     });
-    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: 'false', [VECTOR_HALFVEC_RERANK_LIMIT_ENV]: '60' }, () => {
+    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: 'false' }, () => {
       expect(readVectorHalfvecIndex({ search: { vector_halfvec_index: true } })).toEqual({ enabled: false, via: 'env' });
-      expect(readVectorHalfvecRerankLimit({ search: { vector_halfvec_rerank_limit: 150 } })).toEqual({ limit: 60, via: 'env' });
     });
-    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: '1', [VECTOR_HALFVEC_RERANK_LIMIT_ENV]: '200' }, () => {
-      const eng = {};
-      expect(resolveVectorHalfvecIndex(eng, null)).toBe(true);
-      expect(resolveVectorHalfvecRerankLimit(eng, null)).toBe(200);
+    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: '0' }, () => {
+      expect(resolveVectorHalfvecIndex({}, null)).toBe(false);
     });
   });
 
@@ -225,25 +231,56 @@ describe('HALFVEC-289839 config, env precedence & validation', () => {
       expect(searchConfigValueRefusal(VECTOR_HALFVEC_INDEX_KEY, bad)).not.toBeNull();
     }
     const merged = await loadConfigWithEngine(
-      { getConfig: async (k: string) => (k === VECTOR_HALFVEC_INDEX_KEY ? 'true' : k === VECTOR_HALFVEC_RERANK_LIMIT_KEY ? '140' : null) },
+      { getConfig: async (k: string) => (k === VECTOR_HALFVEC_INDEX_KEY ? 'false' : null) },
       { engine: 'postgres' } as GBrainConfig,
     );
-    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: undefined, [VECTOR_HALFVEC_RERANK_LIMIT_ENV]: undefined }, () => {
-      expect(readVectorHalfvecIndex(merged)).toEqual({ enabled: true, via: 'config' });
-      expect(readVectorHalfvecRerankLimit(merged)).toEqual({ limit: 140, via: 'config' });
+    withEnv({ [VECTOR_HALFVEC_INDEX_ENV]: undefined }, () => {
+      expect(readVectorHalfvecIndex(merged)).toEqual({ enabled: false, via: 'config' });
     });
+  });
 
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, '20')).toBeNull();
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, '100')).toBeNull();
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, '500')).toBeNull();
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, '19')).not.toBeNull();
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, '501')).not.toBeNull();
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, 'abc')).not.toBeNull();
-    expect(searchConfigValueRefusal(VECTOR_HALFVEC_RERANK_LIMIT_KEY, '100.5')).not.toBeNull();
+  test('evaluateHalfvecAutoEligibility derives strictly from measured fp32 index size vs shared_buffers cache budget (zero arbitrary row cutoff)', () => {
+    const base = {
+      halfvec_supported: true,
+      column_type: 'vector',
+      column_dims: 1024,
+      embedded_chunks_estimate: 1000,
+      table_bytes: 10_000_000,
+      shared_buffers_bytes: 128 * 1024 * 1024, // 50% budget = 64 MiB
+      fp32_index: { name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 40 * 1024 * 1024, def: '' },
+    };
+    expect(HALFVEC_AUTO_CACHE_SHARE).toBe(0.5);
+
+    // Small warm brain fitting inside 50% of shared_buffers stays fp32-only
+    const small = evaluateHalfvecAutoEligibility(base, { enabled: true, via: null });
+    expect(small.eligible).toBe(false);
+    expect(small.reason).toBe('below_size_threshold');
+    expect(small.threshold_bytes).toBe(64 * 1024 * 1024);
+
+    // Same 40 MiB index on a constrained 64 MiB shared_buffers server (32 MiB budget) auto-enables
+    const constrained = evaluateHalfvecAutoEligibility({ ...base, shared_buffers_bytes: 64 * 1024 * 1024 }, { enabled: true, via: null });
+    expect(constrained.eligible).toBe(true);
+    expect(constrained.reason).toBe('exceeds_cache_threshold');
+    expect(constrained.threshold_bytes).toBe(32 * 1024 * 1024);
+
+    // Unknown shared_buffers fails closed instead of falling back to an arbitrary cutoff
+    const unknownCache = evaluateHalfvecAutoEligibility({ ...base, shared_buffers_bytes: null }, { enabled: true, via: null });
+    expect(unknownCache.eligible).toBe(false);
+    expect(unknownCache.reason).toBe('cache_capacity_unknown');
+    expect(unknownCache.threshold_bytes).toBeNull();
+
+    // 2,001..4,000 dims auto-enables unconditionally (fp32 HNSW cannot exist)
+    const wide = evaluateHalfvecAutoEligibility({ ...base, column_dims: 3072, fp32_index: null, embedded_chunks_estimate: 0, table_bytes: 0 }, { enabled: true, via: null });
+    expect(wide.eligible).toBe(true);
+    expect(wide.reason).toBe('dims_above_fp32_cap');
+
+    // Explicit opt-in overrides size gate; explicit opt-out overrides everything
+    expect(evaluateHalfvecAutoEligibility(base, { enabled: true, via: 'config' }).reason).toBe('explicit_opt_in');
+    expect(evaluateHalfvecAutoEligibility({ ...base, column_dims: 3072 }, { enabled: false, via: 'env' }).reason).toBe('opted_out');
   });
 });
 
-describe('HALFVEC-289839 SQL statement shape', () => {
+describe('HALFVEC-289839 / AUTOPLAN-290144 Stage-1-only SQL statement shape (zero Stage-2 rerank)', () => {
   test('default OFF is byte-identical to baseline and never references halfvec', () => {
     const base = buildStmt();
     expect(base.halfvecActive).toBeUndefined();
@@ -252,31 +289,31 @@ describe('HALFVEC-289839 SQL statement shape', () => {
     expect(base.exactSql).not.toContain('halfvec');
   });
 
-  test('opt-in ON emits TOAST-bounded Stage-1 halfvec ANN + bounded Stage-2 fp32 rerank while keeping exactSql/scopeScanSql fp32', () => {
+  test('active halfvec emits TOAST-bounded Stage-1 halfvec ANN with zero Stage-2 fp32 rerank SQL and keeps exactSql/scopeScanSql fp32', () => {
     const off = buildStmt({ excludePrivate: true, sourceIds: ['a', 'b'], language: 'ts', detail: 'low' }, { scope: { share: 0.2, chunks: 50_000 }, embeddingLength: 1024 });
     const on = buildStmt(
       { excludePrivate: true, sourceIds: ['a', 'b'], language: 'ts', detail: 'low' },
-      { scope: { share: 0.2, chunks: 50_000 }, halfvecStage1: { dims: 1024, rerankLimit: 100 } },
+      { scope: { share: 0.2, chunks: 50_000 }, halfvecStage1: { dims: 1024 } },
     );
 
     expect(on.halfvecActive).toBe(true);
     expect(on.params).toEqual(off.params);
     expect(on.innerLimitIdx).toBe(off.innerLimitIdx);
 
-    // Stage 1 orders by halfvec expression WITHOUT projecting cc.embedding in SELECT (zero TOAST detoast on overfetched rows)
+    // Stage-1 index walk orders by halfvec expression WITHOUT projecting cc.embedding in ann SELECT
     expect(on.indexWalkSql).toContain('SELECT cc.id, cc.page_id, cc.body_generation');
     expect(on.indexWalkSql).toContain('ORDER BY (cc."embedding"::halfvec(1024)) <=> $1::text::halfvec(1024)');
-    expect(on.indexWalkSql).not.toContain('AS distance');
-    expect(on.indexWalkSql).toContain('CASE WHEN p.walk_rank <= 100');
-    expect(on.indexWalkSql).toContain('THEN 1 - (c."embedding" <=> $1::text::vector)');
-    expect(on.indexWalkSql).toContain('walk_ranked AS MATERIALIZED');
+    expect(on.indexWalkSql).toContain('1 - ((c."embedding"::halfvec(1024)) <=> $1::text::halfvec(1024)) AS hv_score');
+    // Stage-2 fp32 rerank CTEs, row_number(), and placeholder scores are completely deleted (COO 260626340020064256)
+    for (const removed of ['halfvec_ranked', 'walk_ranked', 'row_number()', '1000000.0', 'rerank_score', 'fp32_score']) {
+      expect(on.indexWalkSql).not.toContain(removed);
+      expect(on.sql).not.toContain(removed);
+    }
 
-    // Joined path uses halfvec Stage-1 without projecting distance + bounded lateral fp32 rerank
-    expect(on.sql).toContain('WITH halfvec_joined AS');
+    // Joined path uses direct Stage-1 halfvec cosine without second CTE or lateral fp32 rerank
+    expect(on.sql).toContain('WITH hnsw_candidates AS');
+    expect(on.sql).toContain('1 - ((cc."embedding"::halfvec(1024)) <=> $1::text::halfvec(1024)) AS raw_score');
     expect(on.sql).toContain('ORDER BY (cc."embedding"::halfvec(1024)) <=> $1::text::halfvec(1024)');
-    expect(on.sql).not.toContain('AS ann_distance');
-    expect(on.sql).toContain('WHERE ce.id = hj.chunk_id AND hj.ann_rank <= 100');
-    expect(on.sql).toContain('1 - (ce."embedding" <=> $1::text::vector) AS fp32_score');
 
     // Exact fallback, scopeScanSql, and hasMoreSql remain canonical fp32
     expect(on.exactSql).toBe(off.exactSql);
@@ -284,39 +321,26 @@ describe('HALFVEC-289839 SQL statement shape', () => {
     expect(on.hasMoreSql).toBe(off.hasMoreSql);
   });
 
-  test('rerank cap expands to offset+limit and falls back on embedding/dims mismatch or non-finite rerankLimit', () => {
-    const stmt = buildStmt({}, { limit: 150, offset: 25, halfvecStage1: { dims: 1024, rerankLimit: 100 } });
-    expect(stmt.indexWalkSql).toContain('p.walk_rank <= 175');
-    expect(stmt.sql).toContain('hj.ann_rank <= 175');
-
-    const mismatch = buildStmt({}, { embeddingLength: 512, halfvecStage1: { dims: 1024, rerankLimit: 100 } });
+  test('falls back on embedding/dims mismatch, enables 3072d indexing, and ignores PGLite / embedding_image', () => {
+    const mismatch = buildStmt({}, { embeddingLength: 512, halfvecStage1: { dims: 1024 } });
     expect(mismatch.halfvecActive).toBeUndefined();
     expect(mismatch.sql).not.toContain('halfvec');
 
-    const nanCap = buildStmt({}, { halfvecStage1: { dims: 1024, rerankLimit: Number.NaN } });
-    expect(nanCap.halfvecActive).toBeUndefined();
-  });
+    const off3072 = buildStmt({ embeddingColumn: col3072 });
+    const on3072 = buildStmt({ embeddingColumn: col3072 }, { halfvecStage1: { dims: 3072 } });
+    expect(off3072.indexed).toBe(false);
+    expect(on3072.indexed).toBe(true);
+    expect(on3072.halfvecActive).toBe(true);
+    expect(on3072.indexWalkSql).toContain('(cc."embedding"::halfvec(3072)) <=> $1::text::halfvec(3072)');
 
-  test('3072d vector column becomes indexed when halfvecStage1 is active (<= 4000d cap)', () => {
-    const off = buildStmt({ embeddingColumn: col3072 });
-    const on = buildStmt({ embeddingColumn: col3072 }, { halfvecStage1: { dims: 3072, rerankLimit: 100 } });
-    expect(off.indexed).toBe(false);
-    expect(on.indexed).toBe(true);
-    expect(on.halfvecActive).toBe(true);
-    expect(on.indexWalkSql).toContain('(cc."embedding"::halfvec(3072)) <=> $1::text::halfvec(3072)');
-  });
-
-  test('ignored on PGLite and on non-embedding columns (embedding_image)', () => {
-    const pglite = buildStmt({}, { dialect: 'pglite', halfvecStage1: { dims: 1024, rerankLimit: 100 } });
+    const pglite = buildStmt({}, { dialect: 'pglite', halfvecStage1: { dims: 1024 } });
     expect(pglite.halfvecActive).toBeUndefined();
-    expect(pglite.sql).not.toContain('halfvec');
 
     const img = buildStmt(
       { embeddingColumn: { name: 'embedding_image', type: 'vector', dimensions: 1024, embeddingModel: 'voyage:voyage-multimodal-3' } },
-      { halfvecStage1: { dims: 1024, rerankLimit: 100 } },
+      { halfvecStage1: { dims: 1024 } },
     );
     expect(img.halfvecActive).toBeUndefined();
-    expect(img.sql).not.toContain('halfvec');
   });
 });
 
@@ -335,13 +359,25 @@ describe('HALFVEC-289839 runtime Postgres capability probe & fallback', () => {
     };
   }
 
-  test('default OFF performs ZERO catalog queries', async () => {
+  test('explicit opt-out performs ZERO catalog queries; default ON activates with zero config flags when valid index exists', async () => {
     const queries: string[] = [];
     const eng = mockPgEngine({}, queries);
-    MERGED_CONFIG_BY_ENGINE.set(eng, { engine: 'postgres' } as never);
+    MERGED_CONFIG_BY_ENGINE.set(eng, { engine: 'postgres', search: { vector_halfvec_index: false } } as never);
     expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: false })).toBeUndefined();
     expect(await resolvePostgresHalfvecStage1(eng, undefined)).toBeUndefined();
     expect(queries.length).toBe(0);
+
+    const defaultQueries: string[] = [];
+    const defaultEng = mockPgEngine({
+      extversion: '0.8.7',
+      has_halfvec_type: true,
+      col_type: 'vector',
+      col_dims: 1024,
+      valid_hnsw_defs: ['CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)'],
+    }, defaultQueries);
+    MERGED_CONFIG_BY_ENGINE.set(defaultEng, { engine: 'postgres' } as never);
+    expect(await resolvePostgresHalfvecStage1(defaultEng, undefined)).toEqual({ dims: 1024 });
+    expect(defaultQueries.length).toBe(1);
   });
 
   test('falls back cleanly on pgvector < 0.7, missing index, dim mismatch, or narrow partial WHERE', async () => {
@@ -372,12 +408,12 @@ describe('HALFVEC-289839 runtime Postgres capability probe & fallback', () => {
       ],
     };
     const eng = mockPgEngine(row, queries);
-    expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: true, vectorHalfvecRerankLimit: 80 })).toEqual({ dims: 1024, rerankLimit: 80 });
-    expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: true, vectorHalfvecRerankLimit: 80 })).toEqual({ dims: 1024, rerankLimit: 80 });
+    expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: true })).toEqual({ dims: 1024 });
+    expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: true })).toEqual({ dims: 1024 });
     expect(queries.length).toBe(1);
 
     invalidateHalfvecCatalogCache(eng);
-    expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: true })).toEqual({ dims: 1024, rerankLimit: 100 });
+    expect(await resolvePostgresHalfvecStage1(eng, { vectorHalfvecIndex: true })).toEqual({ dims: 1024 });
     expect(queries.filter(q => q.includes('AS indexdef')).length).toBe(2);
   });
 });
@@ -405,7 +441,6 @@ describe('HALFVEC-289839 PGLite compatibility & refusals', () => {
       expect((e as OperationError).canonicalCode).toBe('vector_halfvec_unsupported_engine');
     }
 
-    // Deferred halfvec ANN entry is cleanly skipped on PGLite
     let pending = [halfvecChunkAnnIndex(64)];
     const res = await buildDeferredAnnIndexes(engine, {
       targetDims: 64,
@@ -417,27 +452,43 @@ describe('HALFVEC-289839 PGLite compatibility & refusals', () => {
     expect(res.skipped_unsupported).toEqual([HALFVEC_CHUNK_INDEX_NAME]);
     expect(pending).toEqual([]);
 
-    // searchVector on PGLite ignores vectorHalfvecIndex: true cleanly
     const hits = await engine.searchVector(new Float32Array(64).fill(0.1), { limit: 5, vectorHalfvecIndex: true });
     expect(Array.isArray(hits)).toBe(true);
   }, 60_000);
 });
 
-describe('HALFVEC-289839 lifecycle negative paths, schema-replay guard, migration & 3072d doctor', () => {
+describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, advisory lock, bounded retry, rollback opt-out & schema-replay guard', () => {
   function mockPgLifecycle(opts: {
     extversion?: string | null;
     hasHalfvecType?: boolean;
     colType?: string;
     colDims?: number;
+    rowEst?: number;
+    hasRows?: boolean;
+    tableBytes?: number;
+    sharedBuffersBytes?: number | null;
+    mwmBytes?: number;
+    maxParallelWorkers?: number;
+    upgradeState?: string | null;
     indexes?: Array<{ name: string; valid: boolean; ready: boolean; bytes: number; def: string }>;
     activeBuildPid?: number;
+    advisoryLockAcquired?: boolean;
     reservedOpts?: Array<Record<string, unknown> | undefined>;
     ddl?: string[];
+    configMap?: Map<string, string>;
+    configEventOrder?: string[];
   }) {
     const ddl = opts.ddl ?? [];
     const reservedOpts = opts.reservedOpts ?? [];
+    const configMap = opts.configMap ?? new Map<string, string>();
+    const configEventOrder = opts.configEventOrder ?? [];
     return {
       kind: 'postgres' as const,
+      getConfig: async (k: string) => configMap.get(k) ?? null,
+      setConfig: async (k: string, v: string) => {
+        configMap.set(k, v);
+        configEventOrder.push(`setConfig:${k}=${v}`);
+      },
       executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
         if (sql.includes('has_halfvec_type')) {
           return [{
@@ -445,7 +496,13 @@ describe('HALFVEC-289839 lifecycle negative paths, schema-replay guard, migratio
             has_halfvec_type: opts.hasHalfvecType ?? true,
             col_type: opts.colType ?? 'vector',
             col_dims: opts.colDims ?? 1024,
-            row_est: 1000,
+            row_est: opts.rowEst ?? 50_000,
+            has_rows: opts.hasRows ?? true,
+            table_bytes: opts.tableBytes ?? 200_000_000,
+            shared_buffers_bytes: opts.sharedBuffersBytes === undefined ? 128 * 1024 * 1024 : opts.sharedBuffersBytes,
+            maintenance_work_mem_bytes: opts.mwmBytes ?? 64 * 1024 * 1024,
+            max_parallel_maintenance_workers: opts.maxParallelWorkers ?? 0,
+            upgrade_state: configMap.get(VECTOR_HALFVEC_STATE_KEY) ?? opts.upgradeState ?? null,
           } as T];
         }
         if (sql.includes('pg_relation_size(')) return (opts.indexes ?? []) as T[];
@@ -456,11 +513,29 @@ describe('HALFVEC-289839 lifecycle negative paths, schema-replay guard, migratio
           const hit = (opts.indexes ?? []).find(i => i.name === HALFVEC_CHUNK_INDEX_NAME || i.name === 'idx_chunks_embedding');
           return hit ? [{ valid: hit.valid } as T] : [];
         }
+        if (sql.includes('AS mwm')) {
+          return [{
+            mwm: opts.mwmBytes ?? 64 * 1024 * 1024,
+            workers: opts.maxParallelWorkers ?? 0,
+            data_directory: null,
+            server_addr: '172.17.0.2',
+          } as T];
+        }
         return [];
       },
-      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string) => Promise<unknown[]> }) => Promise<T>, ro?: Record<string, unknown>): Promise<T> => {
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<T>, ro?: Record<string, unknown>): Promise<T> => {
         reservedOpts.push(ro);
-        return fn({ executeRaw: async (s: string) => { ddl.push(s); return []; } });
+        return fn({
+          executeRaw: async (s: string) => {
+            if (s.includes('pg_try_advisory_lock')) {
+              return [{ locked: opts.advisoryLockAcquired ?? true }];
+            }
+            if (s.includes('pg_advisory_unlock')) return [{ pg_advisory_unlock: true }];
+            ddl.push(s);
+            if (s.includes('DROP INDEX')) configEventOrder.push(`ddl:${s}`);
+            return [];
+          },
+        });
       },
     };
   }
@@ -476,11 +551,25 @@ describe('HALFVEC-289839 lifecycle negative paths, schema-replay guard, migratio
     expect(ddl).toEqual([]);
   });
 
-  test('refuses active build locks, narrow partial canonical index, and 3072d --restore-fp32-index without dropping', async () => {
+  test('refuses active build locks, advisory lock contention, narrow partial index, and 3072d --restore-fp32-index without dropping or mutating config', async () => {
     const ddlLock: string[] = [];
     const locked = mockPgLifecycle({ activeBuildPid: 999, ddl: ddlLock });
-    await expect(buildHalfvecChunkIndex(locked as never)).rejects.toThrow(/pid 999/);
+    await expect(buildHalfvecChunkIndex(locked as never, { availableDiskBytes: 2 * 1024 ** 3 })).rejects.toThrow(/pid 999/);
     expect(ddlLock).toEqual([]);
+
+    // Advisory lock held by another builder skips background upgrade cleanly and refuses manual build
+    const ddlAdv: string[] = [];
+    const advBusy = mockPgLifecycle({
+      advisoryLockAcquired: false,
+      ddl: ddlAdv,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 200_000_000, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+    const skippedAdv = await advancePendingHalfvecIndexBuild(advBusy as never, { availableDiskBytes: 2 * 1024 ** 3 });
+    expect(skippedAdv.status).toBe('skipped');
+    expect(skippedAdv.reason).toBe('build_lock_held');
+    expect(ddlAdv).toEqual([]);
+    await expect(buildHalfvecChunkIndex(advBusy as never, { availableDiskBytes: 2 * 1024 ** 3 })).rejects.toThrow(new RegExp(String(HALFVEC_BUILD_ADVISORY_LOCK_KEY)));
+    expect(ddlAdv).toEqual([]);
 
     const ddlPartial: string[] = [];
     const partial = mockPgLifecycle({
@@ -490,13 +579,15 @@ describe('HALFVEC-289839 lifecycle negative paths, schema-replay guard, migratio
         def: "CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops) WHERE (chunk_source = 'compiled_truth')",
       }],
     });
-    await expect(buildHalfvecChunkIndex(partial as never)).rejects.toThrow(/partial index/);
+    await expect(buildHalfvecChunkIndex(partial as never, { availableDiskBytes: 2 * 1024 ** 3 })).rejects.toThrow(/partial index/);
     expect(ddlPartial).toEqual([]);
 
     const ddl3072: string[] = [];
+    const cfg3072 = new Map<string, string>();
     const pg3072 = mockPgLifecycle({
       colDims: 3072,
       ddl: ddl3072,
+      configMap: cfg3072,
       indexes: [{
         name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 1000,
         def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(3072)) halfvec_cosine_ops)',
@@ -504,89 +595,186 @@ describe('HALFVEC-289839 lifecycle negative paths, schema-replay guard, migratio
     });
     await expect(dropHalfvecChunkIndex(pg3072 as never, { restoreFp32Index: true })).rejects.toThrow(/2000-dimension/);
     expect(ddl3072).toEqual([]);
+    expect(cfg3072.size).toBe(0);
+  });
 
-    const ddlDropLock: string[] = [];
-    const dropLocked = mockPgLifecycle({
-      activeBuildPid: 777,
-      ddl: ddlDropLock,
-      indexes: [{
-        name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 1000,
-        def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)',
-      }],
-    });
-    await expect(dropHalfvecChunkIndex(dropLocked as never)).rejects.toThrow(/pid 777/);
-    expect(ddlDropLock).toEqual([]);
-
+  test('rollback persists explicit opt-out BEFORE running DROP INDEX CONCURRENTLY so background builder never re-creates it', async () => {
+    const order: string[] = [];
+    const cfgMap = new Map<string, string>();
     const reservedOpts: Array<Record<string, unknown> | undefined> = [];
-    const okDrop = mockPgLifecycle({
+    const eng = mockPgLifecycle({
+      configMap: cfgMap,
+      configEventOrder: order,
       reservedOpts,
       indexes: [{
         name: HALFVEC_CHUNK_INDEX_NAME, valid: true, ready: true, bytes: 1000,
         def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)',
       }],
     });
-    await dropHalfvecChunkIndex(okDrop as never);
+    const res = await dropHalfvecChunkIndex(eng as never);
+    expect(res.dropped_halfvec_index).toBe(true);
+    expect(res.persisted_opt_out).toBe(true);
     expect(reservedOpts).toEqual([{ selfContained: true }]);
+    expect(cfgMap.get(VECTOR_HALFVEC_INDEX_KEY)).toBe('false');
+    expect(cfgMap.get(VECTOR_HALFVEC_STATE_KEY)).toBe('opted_out');
+    const optOutIdx = order.findIndex(e => e === `setConfig:${VECTOR_HALFVEC_INDEX_KEY}=false`);
+    const dropIdx = order.findIndex(e => e.startsWith('ddl:DROP INDEX CONCURRENTLY'));
+    expect(optOutIdx).toBeGreaterThanOrEqual(0);
+    expect(dropIdx).toBeGreaterThan(optOutIdx);
+
+    // Subsequent background builder sees persisted opt-out and does nothing
+    const afterDrop = await advancePendingHalfvecIndexBuild(eng as never, { availableDiskBytes: 10 * 1024 ** 3 });
+    expect(afterDrop).toEqual({ status: 'skipped', reason: 'opted_out' });
   });
 
-  test('stripCanonicalChunkEmbeddingIndexIfHalfvecOnly strips fp32 index only on halfvec-only Postgres brains', async () => {
+  test('stripCanonicalChunkEmbeddingIndexIfHalfvecOnly strips fp32 index on halfvec-only brains even when halfvec is transiently INVALID', async () => {
     const schema = 'CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops);';
-    const hvOnly = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
-      async <T>() => [{ col_type: 'vector', col_dims: 1024, has_fp32: false, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' } as T],
+    const hvValid = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
+      async <T>() => [{ col_type: 'vector', col_dims: 1024, has_fp32: false, has_rows: true, upgrade_state: 'ready', indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' } as T],
       schema,
     );
-    expect(hvOnly).not.toContain('CREATE INDEX');
-    // postgres.Sql is a callable tagged-template function with an .unsafe() method;
-    // verify .unsafe() is preferred over invoking conn directly.
+    expect(hvValid).not.toContain('CREATE INDEX');
+
+    // Eng Outside F3: transiently INVALID halfvec index (interrupted rebuild) or post-zombie-sweep retry state STILL strips blocking fp32 CREATE INDEX
+    const hvRetryAfterSweep = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
+      async <T>() => [{ col_type: 'vector', col_dims: 1024, has_fp32: false, has_rows: true, upgrade_state: 'retry:1', indexdef: null } as T],
+      schema,
+    );
+    expect(hvRetryAfterSweep).not.toContain('CREATE INDEX');
+
     const callableConn = Object.assign(
       () => { throw new Error('must call .unsafe(), not tagged-template function'); },
       {
-        unsafe: async () => [{ col_type: 'vector', col_dims: 1024, has_fp32: false, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' }],
+        unsafe: async () => [{ col_type: 'vector', col_dims: 1024, has_fp32: false, has_rows: true, upgrade_state: 'ready', indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' }],
       },
     );
-    const hvCallable = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(callableConn, schema);
-    expect(hvCallable).not.toContain('CREATE INDEX');
+    expect(await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(callableConn, schema)).not.toContain('CREATE INDEX');
+
     const dual = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(
-      async <T>() => [{ col_type: 'vector', col_dims: 1024, has_fp32: true, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' } as T],
+      async <T>() => [{ col_type: 'vector', col_dims: 1024, has_fp32: true, has_rows: true, upgrade_state: 'ready', indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' } as T],
       schema,
     );
     expect(dual).toBe(schema);
+  });
+
+  test('fail-closed disk headroom (unknown, insufficient, auto size cap) and /dev/shm DSM headroom guards prevent DDL', async () => {
+    const ddl: string[] = [];
+    const cfgMap = new Map<string, string>();
+    const eng = mockPgLifecycle({
+      ddl,
+      configMap: cfgMap,
+      mwmBytes: 3 * 1024 ** 3, // 3 GiB maintenance_work_mem (GBRA-1876 incident)
+      maxParallelWorkers: 2,
+      indexes: [{ name: 'idx_chunks_embedding', valid: true, ready: true, bytes: 300 * 1024 * 1024, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }],
+    });
+
+    // 1) Unknown free disk on remote/container host FAILS CLOSED (zero DDL)
+    const unknownDisk = await checkHalfvecDiskHeadroom(eng as never, { embedded_chunks_estimate: 50_000, estimated_halfvec_bytes: 100 * 1024 * 1024 });
+    expect(unknownDisk.ok).toBe(false);
+    expect(unknownDisk.reason).toBe('disk_headroom_unverified');
+    const upgUnknown = await advancePendingHalfvecIndexBuild(eng as never);
+    expect(upgUnknown.status).toBe('deferred_disk');
+    expect(upgUnknown.reason).toBe('disk_headroom_unverified');
+    expect(ddl).toEqual([]);
+
+    // 2) Absolute auto-build size cap (16 GiB) FAILS CLOSED
+    const overCap = await checkHalfvecDiskHeadroom(
+      eng as never,
+      { embedded_chunks_estimate: 5_000_000, estimated_halfvec_bytes: HALFVEC_AUTO_MAX_INDEX_BYTES + 1024 },
+      { availableDiskBytes: 100 * 1024 ** 3, maxAutoIndexBytes: HALFVEC_AUTO_MAX_INDEX_BYTES },
+    );
+    expect(overCap.ok).toBe(false);
+    expect(overCap.reason).toBe('exceeds_auto_size_cap');
+
+    // 3) Insufficient disk headroom refuses both manual and background build
+    let diskErr: unknown;
+    try { await buildHalfvecChunkIndex(eng as never, { availableDiskBytes: 10 * 1024 * 1024 }); } catch (e) { diskErr = e; }
+    expect(diskErr).toBeInstanceOf(OperationError);
+    expect((diskErr as OperationError).canonicalCode).toBe('vector_halfvec_insufficient_disk');
+    expect(ddl).toEqual([]);
+
+    // 4) maintenance_work_mem (3 GiB) >= /dev/shm (2 GiB) FAILS CLOSED with vector_halfvec_insufficient_shm
+    const dsmCheck = await checkHalfvecDsmHeadroom(
+      eng as never,
+      { embedded_chunks_estimate: 50_000, maintenance_work_mem_bytes: 3 * 1024 ** 3, max_parallel_maintenance_workers: 2 },
+      { shmAvailableBytes: 2 * 1024 ** 3 },
+    );
+    expect(dsmCheck.ok).toBe(false);
+    expect(dsmCheck.reason).toBe('maintenance_work_mem_exceeds_shm');
+
+    let shmErr: unknown;
+    try {
+      await buildHalfvecChunkIndex(eng as never, { availableDiskBytes: 10 * 1024 ** 3, shmAvailableBytes: 2 * 1024 ** 3 });
+    } catch (e) { shmErr = e; }
+    expect(shmErr).toBeInstanceOf(OperationError);
+    expect((shmErr as OperationError).canonicalCode).toBe('vector_halfvec_insufficient_shm');
+    expect(ddl).toEqual([]);
+
+    const upgDsm = await advancePendingHalfvecIndexBuild(eng as never, { availableDiskBytes: 10 * 1024 ** 3, shmAvailableBytes: 2 * 1024 ** 3 });
+    expect(upgDsm.status).toBe('deferred_dsm');
+    expect(cfgMap.get(VECTOR_HALFVEC_STATE_KEY)).toBe('deferred_dsm');
+    expect(ddl).toEqual([]);
+
+    // 5) Remote parallel build with unverified /dev/shm and maintenance_work_mem >= 64 MiB fails closed
+    const remoteDsm = await checkHalfvecDsmHeadroom(eng as never, { embedded_chunks_estimate: 50_000, maintenance_work_mem_bytes: 128 * 1024 * 1024, max_parallel_maintenance_workers: 2 });
+    expect(remoteDsm.ok).toBe(false);
+    expect(remoteDsm.reason).toBe('dsm_shm_unverified');
+
+    // 6) Bounded retry stops cleanly at HALFVEC_BUILD_MAX_ATTEMPTS (3)
+    expect(parseHalfvecRetryAttempts('retry:2')).toBe(2);
+    expect(parseHalfvecRetryAttempts('failed_exhausted')).toBe(HALFVEC_BUILD_MAX_ATTEMPTS);
+    cfgMap.set(VECTOR_HALFVEC_STATE_KEY, 'failed_exhausted');
+    const exhausted = await advancePendingHalfvecIndexBuild(eng as never, { availableDiskBytes: 10 * 1024 ** 3, shmAvailableBytes: 8 * 1024 ** 3 });
+    expect(exhausted.status).toBe('skipped');
+    expect(exhausted.reason).toBe('retry_exhausted');
+    expect(ddl).toEqual([]);
+
+    // 7) Opt-out and pgvector 0.6.2 skip background upgrade & v359 cleanly with zero DDL
+    cfgMap.clear();
+    expect(await advancePendingHalfvecIndexBuild(eng as never, { env: { [VECTOR_HALFVEC_INDEX_ENV]: '0' } })).toEqual({ status: 'skipped', reason: 'opted_out' });
+    await applyHalfvecChunkIndexMigration(eng as never, { env: { [VECTOR_HALFVEC_INDEX_ENV]: '0' } });
+    const pg062 = mockPgLifecycle({ extversion: '0.6.2', hasHalfvecType: false, ddl });
+    expect((await advancePendingHalfvecIndexBuild(pg062 as never)).reason).toBe('extension_unsupported');
+    await applyHalfvecChunkIndexMigration(pg062 as never);
+    expect(ddl).toEqual([]);
   });
 
   test('partitionDependentChunkAnnIndexes preserves halfvec-only, 3072d, and PGLite semantics', () => {
     const hv = { name: HALFVEC_CHUNK_INDEX_NAME, def: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' };
     const fp = { name: 'idx_chunks_embedding', def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' };
 
-    const halfvecOnly = partitionDependentChunkAnnIndexes('postgres', 1024, [hv], ['content_chunks']);
-    expect(halfvecOnly.deferred.map(d => d.name)).toEqual([HALFVEC_CHUNK_INDEX_NAME]);
-
-    const dual = partitionDependentChunkAnnIndexes('postgres', 1024, [fp, hv], ['content_chunks']);
-    expect(dual.deferred.map(d => d.name)).toEqual(['idx_chunks_embedding', HALFVEC_CHUNK_INDEX_NAME]);
-
-    const to3072 = partitionDependentChunkAnnIndexes('postgres', 3072, [fp, hv], ['content_chunks']);
-    expect(to3072.deferred).toMatchObject([{ name: HALFVEC_CHUNK_INDEX_NAME, dims: 3072, recipe: 'chunks_embedding_halfvec' }]);
-
-    const pglite = partitionDependentChunkAnnIndexes('pglite', 1024, [hv], ['content_chunks']);
-    expect(pglite.deferred.map(d => d.name)).toEqual(['idx_chunks_embedding']);
+    expect(partitionDependentChunkAnnIndexes('postgres', 1024, [hv], ['content_chunks']).deferred.map(d => d.name)).toEqual([HALFVEC_CHUNK_INDEX_NAME]);
+    expect(partitionDependentChunkAnnIndexes('postgres', 1024, [fp, hv], ['content_chunks']).deferred.map(d => d.name)).toEqual(['idx_chunks_embedding', HALFVEC_CHUNK_INDEX_NAME]);
+    expect(partitionDependentChunkAnnIndexes('postgres', 3072, [fp, hv], ['content_chunks']).deferred).toMatchObject([{ name: HALFVEC_CHUNK_INDEX_NAME, dims: 3072, recipe: 'chunks_embedding_halfvec' }]);
+    expect(partitionDependentChunkAnnIndexes('pglite', 1024, [hv], ['content_chunks']).deferred.map(d => d.name)).toEqual(['idx_chunks_embedding']);
   });
 
-  test('doctor vectorPlanCheck on 3072d column with halfvec enabled recommends halfvec build, not vector_cosine_ops', async () => {
-    const fakePg = {
+  test('doctor vectorPlanCheck on 3072d column recommends halfvec build, and reports deferred_dsm / retry_exhausted cleanly', async () => {
+    const makeFakePg = (dims: number, hvState: string | null) => ({
       kind: 'postgres' as const,
-      getConfig: async () => null,
-      readChunkVectorColumn: async () => ({ type: 'vector', dims: 3072 }),
+      getConfig: async (k: string) => (k === VECTOR_HALFVEC_STATE_KEY ? hvState : null),
+      readChunkVectorColumn: async () => ({ type: 'vector', dims }),
       executeRaw: async <T = unknown>(sql: string): Promise<T[]> => {
-        if (sql.includes('atttypmod')) return [{ dims: 3072 } as T];
+        if (sql.includes('atttypmod')) return [{ dims } as T];
         if (sql.includes('pg_stats')) return [{ reltuples: 25000, null_frac: 0 } as T];
         if (sql.includes('indisvalid')) return [] as T[];
         if (sql.includes('embedded_text_hash')) return [{ sampled: 100, stale: 0 } as T];
         return [];
       },
       explainVectorSearch: async () => ({ Plan: { 'Node Type': 'Seq Scan', 'Relation Name': 'content_chunks' } }),
-    };
-    const check = await vectorPlanCheck(fakePg as never, { column: col3072, env: { [VECTOR_HALFVEC_INDEX_ENV]: 'true' } });
-    expect(check.status).toBe('warn');
-    expect(check.message).toContain('gbrain embeddings halfvec build');
-    expect(check.message).not.toContain('vector_cosine_ops');
+    });
+
+    const check3072 = await vectorPlanCheck(makeFakePg(3072, null) as never, { column: col3072, env: {} });
+    expect(check3072.status).toBe('warn');
+    expect(check3072.message).toContain('gbrain embeddings halfvec build');
+    expect(check3072.message).not.toContain('vector_cosine_ops');
+
+    const checkDsm = await vectorPlanCheck(makeFakePg(1024, 'deferred_dsm') as never, { column: col1024, env: {} });
+    expect(checkDsm.status).toBe('warn');
+    expect((checkDsm.details as Record<string, unknown>)?.outcome).toBe('halfvec_deferred_dsm');
+
+    const checkExhausted = await vectorPlanCheck(makeFakePg(1024, 'failed_exhausted') as never, { column: col1024, env: {} });
+    expect(checkExhausted.status).toBe('warn');
+    expect((checkExhausted.details as Record<string, unknown>)?.outcome).toBe('halfvec_retry_exhausted');
   });
 });

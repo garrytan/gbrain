@@ -21,7 +21,8 @@ import { loadConfigWithEngine, type GBrainConfig } from '../../../core/config.ts
 import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { resolveEmbeddingColumn } from '../../../core/search/embedding-column.ts';
 import { readVectorLegacyGuard, VECTOR_LEGACY_GUARD_ENV, VECTOR_LEGACY_GUARD_KEY } from '../../../core/search/vector-legacy-guard.ts';
-import { isFullCorpusHalfvecWhere, readVectorHalfvecIndex, readVectorHalfvecRerankLimit, VECTOR_HALFVEC_INDEX_ENV, VECTOR_HALFVEC_INDEX_KEY } from '../../../core/search/vector-halfvec-index.ts';
+import { isFullCorpusHalfvecWhere, readVectorHalfvecIndex, VECTOR_HALFVEC_INDEX_ENV, VECTOR_HALFVEC_INDEX_KEY, VECTOR_HALFVEC_STATE_KEY } from '../../../core/search/vector-halfvec-index.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
 const NAME = 'vector_plan';
 const DOCS = 'docs/guides/troubleshooting.md#hybrid-search-returns-only-keyword-hits';
@@ -59,7 +60,6 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     const cfg = await loadConfigWithEngine(engine, tryLoadConfig()).catch(() => tryLoadConfig());
     const guard = readVectorLegacyGuard(cfg, opts.env);
     const halfvec = readVectorHalfvecIndex(cfg, opts.env);
-    const halfvecRerank = readVectorHalfvecRerankLimit(cfg, opts.env);
     const resolved = opts.column ?? resolveEmbeddingColumn(undefined, cfg ?? { engine: 'postgres' } as GBrainConfig);
     const actual = await readContentChunksColumnDim(engine, resolved.name);
     const column: ResolvedColumn = { ...resolved, dimensions: actual.dims ?? resolved.dimensions };
@@ -107,7 +107,6 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
       embeddingColumn: column,
       vectorLegacyGuard: guard.enabled,
       vectorHalfvecIndex: halfvec.enabled,
-      vectorHalfvecRerankLimit: halfvecRerank.limit,
     });
     const scans = describeChunkScans(planNodes(plan.Plan as PlanNode));
     const usesColumnHnsw = columnIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
@@ -117,7 +116,7 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     const staleNote = stale && stale.fraction > STALE_WARN
       ? ` About ${(stale.fraction * 100).toFixed(1)}% of sampled embedded chunks have stale text; run \`gbrain embed --stale\` to re-embed them.` : '';
     const details = { ...base, embedded_chunks_estimate: embedded, plan_scans: scans, hnsw_indexes: indexes, legacy_guard: guard,
-      ...(halfvec.enabled ? { halfvec_index: halfvec, halfvec_rerank_limit: halfvecRerank.limit, halfvec_indexes: halfvecIndexes } : {}),
+      ...(halfvec.enabled ? { halfvec_index: halfvec, halfvec_indexes: halfvecIndexes } : {}),
       stale_fraction: stale?.fraction ?? null, stale_sampled_chunks: stale?.sampled ?? null };
 
     if (guard.enabled) {
@@ -127,23 +126,43 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
           + `It restores the pre-#5824 statement, which large brains plan as ${scans.join(', ') || 'a sequential scan'}. `
           + `Legacy guard active; remove after upgrade unless it rolled back a regression, then restart the service. See ${DOCS}.${staleNote}` };
     }
+    let halfvecState: string | null = null;
     if (halfvec.enabled && column.name === 'embedding') {
-      if (usesHalfvecHnsw) {
-        return { name: NAME, status: 'ok', details: { ...details, outcome: 'ok' },
-          message: `Vector search uses its opt-in halfvec HNSW index (${scans.join(', ')}) on ${column.name} with bounded fp32 rerank (limit ${halfvecRerank.limit}).${staleNote}` };
+      try { halfvecState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY); } catch (err) { // silent-read-ok: older/restricted DB without config key
+        rethrowCapabilityRefusal(err);
       }
-      if (usesColumnHnsw || !hnswIndexExpected(column.type, column.dimensions)) {
+      if (usesHalfvecHnsw) {
+        return { name: NAME, status: 'ok', details: { ...details, outcome: 'ok', halfvec_state: halfvecState },
+          message: `Vector search uses its halfvec HNSW index (${scans.join(', ')}) on ${column.name} (Stage-1 halfvec cosine scores ~1e-3; canonical fp32 column preserved).${staleNote}` };
+      }
+      if (halfvecState === 'deferred_disk') {
+        return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_deferred_disk', halfvec_state: halfvecState },
+          message: `Automatic halfvec HNSW upgrade was deferred because free disk headroom is unknown, above the auto cap, or below the required safety margin; search stays on canonical fp32 (${scans.join(', ') || 'exact scan'}). `
+            + `Fix: verify or free disk space on the Postgres data volume and run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build --available-disk-mb <N>\`, or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
+      }
+      if (halfvecState === 'deferred_dsm') {
+        return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_deferred_dsm', halfvec_state: halfvecState },
+          message: `Automatic halfvec HNSW upgrade was deferred because Postgres maintenance_work_mem meets or exceeds available /dev/shm dynamic shared memory; search stays on canonical fp32 (${scans.join(', ') || 'exact scan'}). `
+            + `Fix: raise /dev/shm above maintenance_work_mem (or lower maintenance_work_mem / set max_parallel_maintenance_workers = 0) and run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build --shm-mb <N>\`. See ${DOCS}.${staleNote}` };
+      }
+      if (halfvecState === 'failed_exhausted') {
+        return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_retry_exhausted', halfvec_state: halfvecState },
+          message: `Automatic halfvec HNSW upgrade stopped after exhausting bounded retries; search stays on canonical fp32 (${scans.join(', ') || 'exact scan'}). `
+            + `Fix: inspect Postgres logs, run \`gbrain embeddings halfvec status\`, and retry manually with \`gbrain embeddings halfvec build\` or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
+      }
+      const hasInvalidHalfvec = halfvecIndexes.some(idx => !idx.valid);
+      if (hasInvalidHalfvec || !hnswIndexExpected(column.type, column.dimensions) || (usesColumnHnsw && halfvec.via !== null)) {
         const via = halfvec.via === 'env' ? VECTOR_HALFVEC_INDEX_ENV : VECTOR_HALFVEC_INDEX_KEY;
         const hvReason = halfvecIndexes.length === 0
           ? `no valid ${HALFVEC_CHUNK_INDEX_NAME} expression index exists`
-          : halfvecIndexes.every(idx => !idx.valid)
-            ? `${halfvecIndexes.map(idx => idx.name).join(', ')} is INVALID (an interrupted build)`
+          : hasInvalidHalfvec
+            ? `${halfvecIndexes.filter(idx => !idx.valid).map(idx => idx.name).join(', ')} is INVALID (an interrupted build)`
             : halfvecIndexes.every(idx => idx.dims !== column.dimensions)
               ? `halfvec index dimension (${halfvecIndexes.map(idx => idx.dims).join(', ')}) does not match content_chunks.embedding (${column.dimensions})`
               : 'pgvector < 0.7 or the planner preferred the fp32 index';
-        return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_fallback' },
-          message: `Opt-in halfvec vector search is enabled via ${via}, but search fell back to canonical fp32 (${scans.join(', ')}): ${hvReason}. `
-            + `Fix: run \`gbrain embeddings halfvec build\` on the brain host, or turn it off with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
+        return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_fallback', halfvec_state: halfvecState },
+          message: `Halfvec vector search is enabled (${via}), but search fell back to canonical fp32 (${scans.join(', ')}): ${hvReason}. `
+            + `Fix: run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build\` on the brain host, or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
       }
     }
     if (usesHnsw) {

@@ -1002,6 +1002,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
 
+        const { advancePendingHalfvecOnUpgrade } = await import('../core/postgres-engine/vector-halfvec-upgrade.ts');
+        await advancePendingHalfvecOnUpgrade(engine, json);
+
         // v0.32.3 search-lite mode banner (one-shot, `search.mode_upgrade_notice_shown`).
         await printSearchModeUpgradeBanner(engine, { json });
 
