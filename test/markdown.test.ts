@@ -402,6 +402,74 @@ describe('issue #1939 — non-string frontmatter coercion', () => {
   });
 });
 
+describe('filename fallback title — Unicode word boundaries and .mdx stripping', () => {
+  const fallbackTitle = (filePath?: string) => parseMarkdown('body text\n', filePath).title;
+
+  test('capitalizes leading and mid-word accented Latin letters without splitting words', () => {
+    expect(fallbackTitle('notes/über-cool.md')).toBe('Über Cool');
+    expect(fallbackTitle('notes/café-menu.md')).toBe('Café Menu');
+    expect(fallbackTitle('notes/cafés-list.md')).toBe('Cafés List');
+    expect(fallbackTitle('notes/résumé-draft.md')).toBe('Résumé Draft');
+    expect(fallbackTitle('notes/naïve-bayes.md')).toBe('Naïve Bayes');
+    expect(fallbackTitle('people/élodie-example.md')).toBe('Élodie Example');
+    expect(fallbackTitle('ça-marche.md')).toBe('Ça Marche');
+    expect(fallbackTitle('notes/façade-notes.md')).toBe('Façade Notes');
+    expect(fallbackTitle('notes/łódź-żółć.md')).toBe('Łódź Żółć');
+    expect(fallbackTitle('notes/øresund-åland.md')).toBe('Øresund Åland');
+  });
+
+  test('does not capitalize letters immediately after NFD combining marks', () => {
+    expect(fallbackTitle('notes/u\u0308ber-cool.md')).toBe('U\u0308ber Cool');
+    expect(fallbackTitle('notes/u\u0308ber-cool.mdx')).toBe('U\u0308ber Cool');
+    expect(fallbackTitle('notes/cafe\u0301-notes.mdx')).toBe('Cafe\u0301 Notes');
+    expect(fallbackTitle('notes/re\u0301sume\u0301-draft.md')).toBe('Re\u0301sume\u0301 Draft');
+    expect(fallbackTitle('notes/nai\u0308ve-idea.md')).toBe('Nai\u0308ve Idea');
+    expect(fallbackTitle('notes/cafe\u0301s-list.md')).toBe('Cafe\u0301s List');
+    expect(fallbackTitle('notes/tie\u0302\u0301ng-vie\u0323\u0302t.md')).toBe('Tie\u0302\u0301ng Vie\u0323\u0302t');
+  });
+
+  test('capitalizes non-Latin cased scripts and preserves uncased scripts', () => {
+    expect(fallbackTitle('notes/привет-мир.md')).toBe('Привет Мир');
+    expect(fallbackTitle('notes/ελλάδα-αθήνα.md')).toBe('Ελλάδα Αθήνα');
+    expect(fallbackTitle('notes/日本語-メモ.md')).toBe('日本語 メモ');
+    expect(fallbackTitle('notes/한국어-노트.mdx')).toBe('한국어 노트');
+    expect(fallbackTitle('notes/مرحبا-بالعالم.md')).toBe('مرحبا بالعالم');
+  });
+
+  test('strips .mdx and .md extensions case-insensitively without stripping other suffixes', () => {
+    expect(fallbackTitle('wiki/foo-bar.mdx')).toBe('Foo Bar');
+    expect(fallbackTitle('wiki/foo-bar.MDX')).toBe('Foo Bar');
+    expect(fallbackTitle('wiki/foo-bar.Mdx')).toBe('Foo Bar');
+    expect(fallbackTitle('wiki/foo-bar.MD')).toBe('Foo Bar');
+    expect(fallbackTitle('wiki/café-résumé.mdx')).toBe('Café Résumé');
+    expect(fallbackTitle('notes/.mdx')).toBe('Untitled');
+    expect(fallbackTitle('notes/---.mdx')).toBe('Untitled');
+    expect(fallbackTitle('notes/foo-bar.mdxx')).toBe('Foo Bar.Mdxx');
+    expect(fallbackTitle('notes/foo.mdx.txt')).toBe('Foo.Mdx.Txt');
+    expect(fallbackTitle('notes/acme-example.txt')).toBe('Acme Example.Txt');
+  });
+
+  test('preserves ASCII baseline behavior for apostrophes, digits, dots, and internal capitals', () => {
+    expect(fallbackTitle('people/alice-example.md')).toBe('Alice Example');
+    expect(fallbackTitle("o'brien-example.md")).toBe("O'Brien Example");
+    expect(fallbackTitle("l'école-d'été.md")).toBe("L'École D'Été");
+    expect(fallbackTitle('l\u2019école-d\u2019été.md')).toBe('L\u2019École D\u2019Été');
+    expect(fallbackTitle('notes/café–résumé.md')).toBe('Café–Résumé');
+    expect(fallbackTitle('foo.bar.md')).toBe('Foo.Bar');
+    expect(fallbackTitle('2024-notes_draft.md')).toBe('2024 Notes Draft');
+    expect(fallbackTitle('2024q1-roadmap.md')).toBe('2024q1 Roadmap');
+    expect(fallbackTitle('camelCase-example.md')).toBe('CamelCase Example');
+    expect(fallbackTitle('API-guide.mdx')).toBe('API Guide');
+    expect(fallbackTitle(undefined)).toBe('Untitled');
+    expect(fallbackTitle('')).toBe('Untitled');
+  });
+
+  test('frontmatter title and body H1 still take precedence over .mdx and accented filenames', () => {
+    expect(parseMarkdown('---\ntitle: explicit title\n---\nbody\n', 'über-cool.mdx').title).toBe('explicit title');
+    expect(parseMarkdown('# heading title\n', 'café-résumé.mdx').title).toBe('heading title');
+  });
+});
+
 // issue #2446 — when frontmatter has no `title:`, prefer the body's first H1
 // over the slug/filename-humanized fallback. Slug-based imports (contacts,
 // calendar) carry a correct `# Heading` but no frontmatter title; humanizing
