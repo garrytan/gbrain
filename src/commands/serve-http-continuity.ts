@@ -13,6 +13,7 @@ import type { Express, NextFunction, Request, RequestHandler, Response } from 'e
 import {
   CONTINUITY_API_VERSION,
   PROBLEM_CONTENT_TYPE,
+  WORKER_FORBIDDEN_PROPOSE_KEYS,
   advanceTaskLease,
   approveAction,
   buildContinuityProblemDetails,
@@ -21,7 +22,10 @@ import {
   confirmAction,
   correctTask,
   createTask,
+  formatUnauthorizedSilentWireResponse,
   getTaskContext,
+  projectWorkerIntent,
+  proposeAction,
   ContinuityError,
   isContinuityError,
   type ContinuityCallerContext,
@@ -31,6 +35,7 @@ import {
 } from '../core/continuity/index.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
 import { buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { createTurn1SnapshotSyncer } from './continuity-turn1-snapshot.ts';
@@ -57,6 +62,15 @@ function optBool(body: Record<string, unknown>, field: string): boolean | undefi
   if (val === undefined) return undefined;
   if (typeof val !== 'boolean') {
     throw new ContinuityError('INVALID_REQUEST', `${field} must be a boolean.`);
+  }
+  return val;
+}
+
+function optIsoString(body: Record<string, unknown>, field: string): string | undefined {
+  const val = body[field];
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== 'string' || !val.trim()) {
+    throw new ContinuityError('INVALID_REQUEST', `${field} must be an ISO-8601 string.`);
   }
   return val;
 }
@@ -134,6 +148,162 @@ function paramTaskId(req: Request): string {
   return Array.isArray(raw) ? raw[0] ?? '' : String(raw ?? '');
 }
 
+function readSingleQueryString(raw: unknown, field: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new ContinuityError('INVALID_REQUEST', `Query parameter "${field}" must be a single string.`);
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+async function handleWorkerContext(
+  engine: BrainEngine,
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const correlationId = randomUUID();
+  try {
+    const ownerQuery = readSingleQueryString(req.query.owner_id, 'owner_id');
+    const ownerId = await resolveDefaultOwnerId(engine, ownerQuery);
+    const taskId = readSingleQueryString(req.query.task_id, 'task_id');
+    const sourceId = readSingleQueryString(req.query.source_id, 'source_id');
+    const includeIntentsStr = readSingleQueryString(req.query.include_intents, 'include_intents');
+    const includeIntents = includeIntentsStr?.toLowerCase() === 'false' ? false : true;
+    const maxBytesStr = readSingleQueryString(req.query.max_bytes, 'max_bytes');
+    let maxBytes: number | undefined;
+    if (maxBytesStr !== undefined) {
+      const parsedMax = Number(maxBytesStr);
+      if (!Number.isInteger(parsedMax) || parsedMax <= 0) {
+        throw new ContinuityError('INVALID_REQUEST', 'max_bytes must be a positive integer.');
+      }
+      maxBytes = parsedMax;
+    }
+    const out = await getTaskContext(
+      engine,
+      {
+        remote: true,
+        ownerId,
+        sourceId,
+        ...(sourceId ? { allowedSources: [sourceId] } : {}),
+      },
+      {
+        task_id: taskId,
+        source_id: sourceId,
+        include_intents: includeIntents,
+        max_bytes: maxBytes,
+      },
+    );
+    if (!out.authorized) {
+      sendContinuityJson(res, 200, out.silent, correlationId);
+      return;
+    }
+    const rawBody = {
+      api_version: CONTINUITY_API_VERSION,
+      task_id: out.task.task_id,
+      status: out.task.status,
+      correction_seq: out.task.correction_seq,
+      lease_epoch: out.task.lease_epoch,
+      rule_revision_digest: out.task.rule_revision_digest,
+      summary: out.task.summary,
+      constraints: out.task.constraints,
+      task: out.task,
+      corrections: out.corrections,
+      intents: out.intents.map(projectWorkerIntent),
+      turn1_envelope: out.turn1_envelope,
+    };
+    const redactedBody = redactRetrievalOutput([rawBody], {}, { uncapped: true, verbatim: [] }).results[0];
+    sendContinuityJson(res, 200, redactedBody, correlationId);
+  } catch (err) {
+    if (isContinuityError(err) && (err.code === 'TASK_NOT_FOUND' || err.code === 'INVALID_REQUEST')) {
+      sendContinuityJson(res, 200, formatUnauthorizedSilentWireResponse(), correlationId);
+      return;
+    }
+    handleContinuityError(res, err, correlationId);
+  }
+}
+
+async function handleActionPropose(
+  engine: BrainEngine,
+  usageGbrainHome: string | undefined,
+  opts: StoreClockOpts,
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const correlationId = String(res.locals.correlationId ?? randomUUID());
+  const parsed = await readAdminBoundedJsonBody(req, correlationId);
+  if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
+  try {
+    const b = parsed.body;
+    const forbiddenCarry: Record<string, unknown> = {};
+    for (const key of WORKER_FORBIDDEN_PROPOSE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(b, key) && b[key] !== undefined) {
+        forbiddenCarry[key] = b[key];
+      }
+    }
+    if (!Array.isArray(b.audience) || b.audience.some((x) => typeof x !== 'string')) {
+      throw new ContinuityError('INVALID_REQUEST', 'audience must be an array of strings.');
+    }
+    const audience = b.audience as string[];
+    const payload = optPlainObject(b, 'payload');
+    if (!payload) {
+      throw new ContinuityError('INVALID_REQUEST', 'payload must be a JSON object.');
+    }
+    if (b.owner_id !== undefined && b.owner_id !== null && typeof b.owner_id !== 'string') {
+      throw new ContinuityError('INVALID_REQUEST', 'owner_id must be a string.');
+    }
+    if (b.source_id !== undefined && b.source_id !== null && typeof b.source_id !== 'string') {
+      throw new ContinuityError('INVALID_REQUEST', 'source_id must be a string.');
+    }
+    const ownerId = await resolveDefaultOwnerId(engine, b.owner_id);
+    const explicitSource = typeof b.source_id === 'string' && b.source_id.trim() ? b.source_id.trim() : undefined;
+    const workerBridgeCtx: ContinuityCallerContext = {
+      remote: true,
+      ownerId,
+      sourceId: explicitSource ?? 'default',
+      ...(explicitSource ? { allowedSources: [explicitSource] } : {}),
+      onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)),
+    };
+    const out = await proposeAction(
+      engine,
+      workerBridgeCtx,
+      {
+        ...forbiddenCarry,
+        task_id: typeof b.task_id === 'string' ? b.task_id : '',
+        op_id: typeof b.op_id === 'string' ? b.op_id : '',
+        channel: typeof b.channel === 'string' ? b.channel : '',
+        intent_kind: typeof b.intent_kind === 'string' ? b.intent_kind : '',
+        audience,
+        payload,
+        harness_id: typeof b.harness_id === 'string' ? b.harness_id : null,
+        expected_correction_seq: optInt(b, 'expected_correction_seq'),
+      },
+      opts,
+    );
+    sendContinuityJson(
+      res,
+      200,
+      {
+        api_version: CONTINUITY_API_VERSION,
+        intent_id: out.intent.intent_id,
+        task_id: out.intent.task_id,
+        op_id: out.intent.op_id,
+        state: out.intent.state,
+        effect_slot: out.intent.effect_slot,
+        audience_sha256: out.intent.audience_sha256,
+        payload_sha256: out.intent.payload_sha256,
+        proposed_correction_seq: out.intent.proposed_correction_seq,
+        proposed_rule_revision_digest: out.intent.proposed_rule_revision_digest,
+        idempotent_replay: out.idempotent_replay,
+        intent: out.intent,
+      },
+      correlationId,
+    );
+  } catch (err) {
+    handleContinuityError(res, err, correlationId);
+  }
+}
+
 export function mountAdminContinuity(
   app: Express,
   ctx: Pick<ServeHttpContext, 'engine' | 'issuerUrl' | 'requireAdmin' | 'usageGbrainHome'> & {
@@ -143,7 +313,7 @@ export function mountAdminContinuity(
 ): void {
   const { requireAdmin, adminLimits, issuerUrl, engine, usageGbrainHome } = ctx;
   const csrfForSession = getOrCreateAdminCsrfForSession(app);
-  const connectionsLimit: RequestHandler = adminLimits?.connections ?? createAdminLimiters().connections;
+  const continuityLimit: RequestHandler = adminLimits?.continuity ?? createAdminLimiters().continuity;
 
   const guardContinuityMutation = (req: Request, res: Response, next: NextFunction): void => {
     const correlationId = randomUUID();
@@ -156,7 +326,7 @@ export function mountAdminContinuity(
     next();
   };
 
-  app.post('/admin/api/v1/continuity/tasks', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.post('/admin/api/v1/continuity/tasks', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
@@ -182,11 +352,12 @@ export function mountAdminContinuity(
     }
   });
 
-  app.get('/admin/api/v1/continuity/tasks/:task_id', requireAdmin, connectionsLimit, async (req: Request, res: Response) => {
+  app.get('/admin/api/v1/continuity/tasks/:task_id', requireAdmin, continuityLimit, async (req: Request, res: Response) => {
     const correlationId = randomUUID();
     try {
-      const ownerId = await resolveDefaultOwnerId(engine, req.query.owner_id);
-      const sourceId = typeof req.query.source_id === 'string' && req.query.source_id.trim() ? req.query.source_id.trim() : undefined;
+      const ownerQuery = readSingleQueryString(req.query.owner_id, 'owner_id');
+      const ownerId = await resolveDefaultOwnerId(engine, ownerQuery);
+      const sourceId = readSingleQueryString(req.query.source_id, 'source_id');
       const out = await getTaskContext(
         engine,
         { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)) },
@@ -202,7 +373,7 @@ export function mountAdminContinuity(
     }
   });
 
-  app.post('/admin/api/v1/continuity/tasks/:task_id/lease', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.post('/admin/api/v1/continuity/tasks/:task_id/lease', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
@@ -232,7 +403,7 @@ export function mountAdminContinuity(
     }
   });
 
-  app.post('/admin/api/v1/continuity/task_correct', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.post('/admin/api/v1/continuity/task_correct', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
@@ -257,7 +428,15 @@ export function mountAdminContinuity(
     }
   });
 
-  app.post('/admin/api/v1/continuity/action_approve', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.get('/admin/api/v1/continuity/worker_context', requireAdmin, continuityLimit, async (req: Request, res: Response) => {
+    await handleWorkerContext(engine, req, res);
+  });
+
+  app.post('/admin/api/v1/continuity/action_propose', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+    await handleActionPropose(engine, usageGbrainHome, opts, req, res);
+  });
+
+  app.post('/admin/api/v1/continuity/action_approve', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
@@ -273,6 +452,7 @@ export function mountAdminContinuity(
           approved_by: typeof b.approved_by === 'string' ? b.approved_by : '',
           approval_signature_ref: typeof b.approval_signature_ref === 'string' ? b.approval_signature_ref : null,
           ttl_ms: optInt(b, 'ttl_ms', { min: 1 }),
+          approval_expires_at: optIsoString(b, 'approval_expires_at'),
           signed_mail_v1: optBool(b, 'signed_mail_v1'),
           expected_correction_seq: optInt(b, 'expected_correction_seq'),
           expected_lease_epoch: optInt(b, 'expected_lease_epoch'),
@@ -285,7 +465,7 @@ export function mountAdminContinuity(
     }
   });
 
-  app.post('/admin/api/v1/continuity/action_claim_execute', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.post('/admin/api/v1/continuity/action_claim_execute', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
@@ -311,7 +491,7 @@ export function mountAdminContinuity(
     }
   });
 
-  app.post('/admin/api/v1/continuity/action_confirm', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.post('/admin/api/v1/continuity/action_confirm', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
@@ -342,7 +522,7 @@ export function mountAdminContinuity(
     }
   });
 
-  app.post('/admin/api/v1/continuity/task_complete', requireAdmin, connectionsLimit, guardContinuityMutation, async (req: Request, res: Response) => {
+  app.post('/admin/api/v1/continuity/task_complete', requireAdmin, continuityLimit, guardContinuityMutation, async (req: Request, res: Response) => {
     const correlationId = String(res.locals.correlationId ?? randomUUID());
     const parsed = await readAdminBoundedJsonBody(req, correlationId);
     if (!parsed.ok) { sendAdminProblem(res, parsed.problem); return; }
