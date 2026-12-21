@@ -46,8 +46,8 @@ async function guarded<T>(op: string, effects: string, fn: () => Promise<T>): Pr
 }
 
 const sourceIdsOf = async (ctx: OperationContext) => {
-  const { federatedSearchScope } = await import('./context.ts');
-  const scope = federatedSearchScope(ctx);
+  const { grantedSearchScope } = await import('./context.ts');
+  const scope = grantedSearchScope(ctx);
   return scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null);
 };
 

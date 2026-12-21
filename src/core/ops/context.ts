@@ -1051,6 +1051,24 @@ export function federatedSearchScope(
   ctx: OperationContext,
   sourceIdParam?: string,
 ): { sourceId?: string; sourceIds?: string[] } {
+  const scope = grantedSearchScope(ctx, sourceIdParam);
+  // A token may keep reads that name no source in its write source. This only picks among sources the scope already
+  // holds, so it cannot widen; `__all__` is a named read of the whole grant.
+  const defaultRead = ctx.auth?.defaultReadSourceId;
+  return sourceIdParam === undefined && defaultRead !== undefined && scope.sourceIds?.includes(defaultRead)
+    ? { sourceId: defaultRead } : scope;
+}
+
+/**
+ * `federatedSearchScope` without the token's default read source: everything
+ * the connection may read. For notices, diagnostics and the ops whose callers
+ * cannot name a source, where the default would hide granted sources with no
+ * way to ask for them.
+ */
+export function grantedSearchScope(
+  ctx: OperationContext,
+  sourceIdParam?: string,
+): { sourceId?: string; sourceIds?: string[] } {
   const scope = resolveRequestedScope(ctx, sourceIdParam, false, explicitReadAdmission(ctx));
   if (
     (sourceIdParam === undefined || sourceIdParam === ALL_SOURCES) &&
@@ -1167,7 +1185,7 @@ export async function requireWritablePage(
     return;
   }
 
-  const visibleScope = federatedSearchScope(ctx);
+  const visibleScope = grantedSearchScope(ctx);
   // GBRA-218: the diagnostic reads only the other sources, under the caller's read policy, so a page the caller cannot
   // read there (or a hidden row in the write source) answers exactly as a missing slug.
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);

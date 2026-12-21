@@ -192,7 +192,7 @@ describe('shadow seed of the identity, link, purge and token relations from PGLi
     // Every stored column rides along as text, so the importer sees the whole row.
     const tokens = target.sent.access_tokens!;
     expect(Object.keys(tokens[0]!).sort()).toEqual([
-      'allowed_operations', 'attest_actor', 'attest_ops', 'attest_read', 'attest_sources', 'created_at', 'federated_read', 'grant_revision', 'id',
+      'allowed_operations', 'attest_actor', 'attest_ops', 'attest_read', 'attest_sources', 'created_at', 'default_read', 'federated_read', 'grant_revision', 'id',
       'last_used_at', 'may_act_for', 'member_id', 'min_trust', 'name', 'permissions', 'private_facts', 'private_pages', 'read_shared_revision',
       'reads_unscoped', 'revoked_at', 'scopes', 'source_grant', 'source_id', 'takes_holders', 'token_hash',
     ]);

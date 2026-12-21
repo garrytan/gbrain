@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 358;
+export const PGLITE_FRESH_SCHEMA_VERSION = 359;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2278,7 +2278,8 @@ CREATE TABLE public."access_tokens" (
   attest_read text,
   reads_unscoped timestamp with time zone,
   private_facts text DEFAULT 'none'::text NOT NULL,
-  read_shared_revision integer
+  read_shared_revision integer,
+  default_read text DEFAULT 'granted_sources'::text NOT NULL
 );
 
 CREATE TABLE public."action_intents" (
@@ -5517,7 +5518,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '358');
+INSERT INTO public.config (key, value) VALUES ('version', '359');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5574,6 +5575,8 @@ ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_pkey PRIMARY KEY (so
 ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_prefix_check CHECK (((length(prefix) <= 512) AND (prefix ~ '^(([a-z0-9][a-z0-9._-]*/)+|([a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*)\$'::text) AND (POSITION(('..'::text) IN (prefix)) = 0)));
 
 ALTER TABLE public.access_rules ADD CONSTRAINT access_rules_rule_id_check CHECK ((rule_id ~ '^[a-z0-9][a-z0-9._-]{0,63}\$'::text));
+
+ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_default_read_check CHECK ((default_read = ANY (ARRAY['granted_sources'::text, 'write_source'::text])));
 
 ALTER TABLE public.access_tokens ADD CONSTRAINT access_tokens_min_trust_check CHECK (((min_trust IS NULL) OR (min_trust = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text]))));
 

@@ -49,7 +49,7 @@ const ROWS: readonly Row[] = [
   ['access_policy_state', 'out_of_scope', 'no_memory_text', 'source_id'],
   ['access_read_log', 'out_of_scope', 'no_memory_text', 'member audience operation transport result_code'],
   ['access_rules', 'out_of_scope', 'no_memory_text', 'source_id rule_id prefix readable_by created_by'],
-  ['access_tokens', 'out_of_scope', 'secret_material', 'name token_hash scopes permissions source_grant source_id federated_read allowed_operations takes_holders min_trust private_pages private_facts member_id may_act_for attest_actor attest_ops attest_read attest_sources'],
+  ['access_tokens', 'out_of_scope', 'secret_material', 'name token_hash scopes permissions source_grant source_id federated_read allowed_operations takes_holders min_trust private_pages private_facts default_read member_id may_act_for attest_actor attest_ops attest_read attest_sources'],
   ['action_intents', 'out_of_scope', 'probed_reported', 'intent_id task_id owner_id intent_kind channel audience_json audience_sha256 payload_json payload_sha256 effect_slot state proposed_by_harness proposed_rule_revision_digest approved_by approval_signature_ref approved_rule_revision_digest claimed_by_harness provider_idempotency_key provider_receipt_json op_id failure_code failure_detail', 'payload_json audience_json failure_detail'],
   ['belief_events', 'swept', 'belief_ledger', 'event_key source_id slug subject_kind subject_key event_type origin trust_tier writer_tier tier_basis visibility value value_hash prior_hash state_hash cause claim_fp redacted_fields'],
   ['belief_page_lifetimes', 'out_of_scope', 'text_free_ledger', 'source_id slug'],

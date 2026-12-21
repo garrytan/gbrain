@@ -1,4 +1,4 @@
-import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
+import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type InactiveGrantSources, type DefaultReadGrant, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
 import { parseScopeString, assertAllowedScopes } from '../scope.ts';
 import { isValidHolder } from '../takes-fence.ts';
 
@@ -100,6 +100,13 @@ export function parsePrivatePagesFlag(value: string): PrivatePagesGrant {
   if (value === 'granted-sources') return 'granted_sources';
   if (value === 'none') return 'none';
   throw new GrantError('invalid_grant', '--private-pages must be granted-sources or none', ['private_pages_invalid']);
+}
+
+/** `--default-read write-source|granted-sources`: what a token's read covers when the call names no source. */
+export function parseDefaultReadFlag(value: string): DefaultReadGrant {
+  if (value === 'write-source') return 'write_source';
+  if (value === 'granted-sources') return 'granted_sources';
+  throw new GrantError('invalid_grant', '--default-read must be write-source or granted-sources', ['default_read_invalid']);
 }
 
 /** `--private-facts granted-sources|none` (GBRA-575): local CLI only; no MCP operation or admin HTTP edit parses it. */

@@ -62,7 +62,7 @@ import { degradedLastError, isEngineDegraded } from '../core/degraded-marker.ts'
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
 import { redactUrlsInText } from '../core/url-redact.ts';
-import { authSourcesFromGrant, privatePagesAuth } from '../core/grants/model.ts';
+import { authSourcesFromGrant, defaultReadAuth, privatePagesAuth } from '../core/grants/model.ts';
 import { tokenReadSources } from '../core/grants/read-shared.ts';
 import { resolveTokenGrant, touchTokenLastUsed } from '../core/grants/legacy-token.ts';
 import { storedMinTrust } from '../core/trust/tier.ts';
@@ -324,7 +324,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         scopes: grant.scopes,
         sourceId,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
-        ...(allowedSources ? { allowedSources } : {}), ...privatePagesAuth(grant), ...readShared,
+        ...(allowedSources ? { allowedSources } : {}), ...privatePagesAuth(grant), ...defaultReadAuth(grant), ...readShared,
         ...(storedMinTrust(row.min_trust) ? { minTrust: storedMinTrust(row.min_trust) } : {}),
       };
       return {

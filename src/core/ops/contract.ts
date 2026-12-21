@@ -391,6 +391,13 @@ export interface AuthInfo {
    */
   allowedSources?: string[];
   /**
+   * The one granted source a read covers when the call names none
+   * (`access_tokens.default_read = 'write_source'`). Only ever narrows:
+   * applied by `federatedSearchScope` when `allowedSources` lists it, and
+   * dropped by any explicit `source_id`, `source_ids` or `__all__`.
+   */
+  defaultReadSourceId?: string;
+  /**
    * Per-token allow-list for the holder field on `takes`, populated at
    * token-verification time from `access_tokens.permissions.takes_holders`
    * for legacy bearer tokens (via `parseTakesHoldersAllowList` in

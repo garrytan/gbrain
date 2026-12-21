@@ -23,6 +23,13 @@ export const PRIVATE_PAGES_GRANTS: readonly PrivatePagesGrant[] = ['none', 'gran
  * `gbrain auth rescope`; no fact is rewritten.
  */
 export type PrivateFactsGrant = PrivatePagesGrant;
+/**
+ * What a token's read covers when the call names no source: every source the
+ * grant lists (`granted_sources`, the default) or the write source alone
+ * (`write_source`). Narrows only: a call that names a granted source, or
+ * `__all__`, still reads it. Stored in `default_read` on access_tokens.
+ */
+export type DefaultReadGrant = 'granted_sources' | 'write_source';
 
 /** Access-token lifetime bounds for every per-client override and the server default: 1 minute to 90 days. */
 export const TOKEN_TTL_MIN_SECONDS = 60;
@@ -144,6 +151,11 @@ export function privatePagesFromColumn(value: unknown): PrivatePagesGrant {
   return value === 'granted_sources' ? 'granted_sources' : 'none';
 }
 
+/** A `default_read` column value; anything but `write_source`, a missing column included, reads as `granted_sources`. */
+export function defaultReadFromColumn(value: unknown): DefaultReadGrant {
+  return value === 'write_source' ? 'write_source' : 'granted_sources';
+}
+
 export function validGrantPrefixes(prefixes: readonly string[] | null): boolean {
   return prefixes !== null && prefixes.length > 0 && prefixes.every(p =>
     typeof p === 'string' && p.trim() === p && !/\s/.test(p) && p === p.toLowerCase()
@@ -219,6 +231,8 @@ export interface PrincipalGrant {
   takesHolders: string[] | null;
   privatePages: PrivatePagesGrant;
   privateFacts: PrivateFactsGrant;
+  /** Legacy tokens only; absent (every OAuth client) reads as `granted_sources`. */
+  defaultRead?: DefaultReadGrant;
   /**
    * GST-2898: also read every shared source, now and later. Stored apart from `sources` and the `permissions`
    * mirror (read_shared_revision), so the drift check never sees it and older binaries read less.
@@ -324,6 +338,7 @@ export function grantFromTokenRow(row: TokenGrantRow): PrincipalGrant {
     scopes: normalizeTokenScopes(row.scopes) ?? ['read', 'write', 'admin'],
     privatePages: privatePagesFromColumn(row.private_pages),
     privateFacts: privatePagesFromColumn(row.private_facts),
+    defaultRead: defaultReadFromColumn(row.default_read),
     revision: Number(row.grant_revision ?? 0),
     readShared: row.source_grant != null && readSharedFromColumns(row.read_shared_revision, row.grant_revision),
   };
@@ -394,6 +409,14 @@ export function privatePagesAuth(g: Pick<PrincipalGrant, 'sources' | 'privatePag
 }
 
 /**
+ * The AuthInfo `defaultReadSourceId` field: the write source, when the token
+ * stores `write_source` and lists its sources. Both verifiers spread it.
+ */
+export function defaultReadAuth(g: Pick<PrincipalGrant, 'sources' | 'defaultRead'>): { defaultReadSourceId?: string } {
+  return g.defaultRead === 'write_source' && g.sources.kind === 'federated' ? { defaultReadSourceId: g.sources.writeSource } : {};
+}
+
+/**
  * Shape rules for a grant about to be written. Whether named sources are
  * active is the caller's database check. Tokens and OAuth clients may both
  * hold the explicit deny-all `none`.
@@ -448,7 +471,7 @@ export const TOKEN_GRANT_COLUMNS = ['source_grant', 'source_id', 'federated_read
  * transaction selects these by name: a prepared SELECT * whose plan was cached before a migration added a column
  * fails there with 0A000 ("cached plan must not change result type") until the connection re-prepares it.
  */
-export const TOKEN_GRANT_ROW_COLUMNS = ['id', 'scopes', 'permissions', 'private_pages', 'private_facts', 'grant_revision', 'read_shared_revision', ...TOKEN_GRANT_COLUMNS] as const;
+export const TOKEN_GRANT_ROW_COLUMNS = ['id', 'scopes', 'permissions', 'private_pages', 'private_facts', 'default_read', 'grant_revision', 'read_shared_revision', ...TOKEN_GRANT_COLUMNS] as const;
 /**
  * The select list of `TOKEN_GRANT_ROW_COLUMNS` that this brain's access_tokens has. Admission authorizes before it
  * replays an accepted request or refuses a schema behind this build, and membership has no schema admission, so a
