@@ -304,6 +304,10 @@ export async function importFromContent(
     remote?: boolean;
     /** GST-2891: with `remote`, the writer read the page without its held fence rows (worldOnlyFacts), so the merge restores them as stored. */
     restoreHeldRows?: boolean;
+    /** With `remote`: true when the caller is the brain owner who already reads all private/held rows and raw facts fences. */
+    ownerRemoteWriter?: boolean;
+    /** With `remote`: true for server-constructed mutations (takes_*, edit_page, restore_page, revert_version, etc.) that carry the stored facts fence verbatim. */
+    preserveStoredFactsVerbatim?: boolean;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;
     /**
@@ -464,8 +468,8 @@ export async function importFromContent(
       ? preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: existing.compiled_truth, tail: existing.timeline ?? '' }) : null;
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
-    const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
-      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
+    const kept = opts.remote === true && existing && !opts.preserveStoredFactsVerbatim && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     parsed.compiled_truth = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.compiled_truth, slug)).trim();

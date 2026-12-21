@@ -80,6 +80,8 @@ function replaceTakesBlockRowsWithReservations(blockText: string, dropRowNums: R
   const inner = blockText.slice(TAKES_FENCE_BEGIN.length, blockText.length - TAKES_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
+  let widenedHeader = false;
+  let widenedSeparator = false;
   let headerWidth = 7;
   const kept: string[] = [];
   for (const line of lines) {
@@ -91,11 +93,28 @@ function replaceTakesBlockRowsWithReservations(blockText: string, dropRowNums: R
       if (lower.includes('claim') && lower.includes('kind')) {
         sawHeader = true;
         headerWidth = cells.length;
+        if (dropRowNums.size > 0 && headerWidth === 6) {
+          const cr = line.endsWith('\r') ? '\r' : '';
+          headerWidth = 7;
+          widenedHeader = true;
+          kept.push(`| ${[...cells, 'source'].join(' | ')} |${cr}`);
+          continue;
+        }
       }
       kept.push(line);
       continue;
     }
-    if (isSeparatorRow(cells) || cells.length < 6) { kept.push(line); continue; }
+    if (isSeparatorRow(cells)) {
+      if (widenedHeader && !widenedSeparator) {
+        widenedSeparator = true;
+        const cr = line.endsWith('\r') ? '\r' : '';
+        kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
+      } else {
+        kept.push(line);
+      }
+      continue;
+    }
+    if (cells.length < 6) { kept.push(line); continue; }
     const rowNum = parseInt(cells[0] ?? '', 10);
     if (Number.isFinite(rowNum) && dropRowNums.has(rowNum)) {
       const cr = line.endsWith('\r') ? '\r' : '';

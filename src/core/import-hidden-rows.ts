@@ -34,6 +34,8 @@ function mergeHiddenFactRowsIntoBody(
   rowCounter?: { max: number },
   legacyPage = false,
   extraReferenced?: ReadonlySet<number>,
+  ownerRemoteWriter = false,
+  existingDeleted = false,
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
@@ -61,12 +63,28 @@ function mergeHiddenFactRowsIntoBody(
         throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
       }
     }
-  } else if (incomingFacts.warnings.length === 0 && (incomingFacts.rewriteWarnings?.length ?? 0) > 0) {
-    throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
-  } else if (existingFacts.warnings.length === 0 && (existingFacts.rewriteWarnings?.length ?? 0) > 0) {
-    throw targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId);
+  } else if (existingFacts.warnings.length === 0 && incomingFacts.warnings.length === 0) {
+    const incomingLossy = (incomingFacts.rewriteWarnings?.length ?? 0) > 0;
+    const existingLossy = (existingFacts.rewriteWarnings?.length ?? 0) > 0;
+    if (!ownerRemoteWriter) {
+      if (incomingLossy) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
+      if (existingLossy && !existingDeleted) throw targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId);
+    } else if (incomingLossy) {
+      const incomingByRowNum = new Map(incomingFacts.facts.map((f) => [f.rowNum, f]));
+      const needsRestore = existingFacts.facts.some((h) => {
+        if (h.visibility === 'world' && !held?.has(h.rowNum)) return false;
+        const inc = incomingByRowNum.get(h.rowNum);
+        return !inc || inc.claim !== h.claim || h.visibility === 'world';
+      });
+      if (needsRestore) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
+      return incomingBody;
+    }
   }
-  const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
+  const existingForRestore = (ownerRemoteWriter || existingDeleted) && existingFacts.warnings.length === 0
+    && (existingFacts.rewriteWarnings?.length ?? 0) > 0 && (incomingFacts.rewriteWarnings?.length ?? 0) === 0
+    ? { facts: existingFacts.facts, warnings: existingFacts.warnings }
+    : existingFacts;
+  const merge = restoreHiddenFactRows(incomingFacts, existingForRestore, held, rowCounter?.max ?? 0);
   if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {
     throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
   }
@@ -102,8 +120,9 @@ function mergeHiddenFactRowsIntoBody(
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
-  restoreHeld?: boolean): Promise<{ count: number; renumbered: number }> {
+  restoreHeld?: boolean, ownerRemoteWriter = false): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
+  const existingDeleted = existing.deleted_at != null;
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
   const columns = ['compiled_truth', 'timeline'] as const;
@@ -126,7 +145,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced);
+      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, ownerRemoteWriter, existingDeleted);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

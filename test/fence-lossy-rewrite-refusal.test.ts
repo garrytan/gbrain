@@ -80,6 +80,7 @@ import { scanRemovedTakes } from '../src/core/repair/accepted-takes.ts';
 import { takeSupersessionRepair } from '../src/core/repair/take-supersession.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { mergeSplitFacts } from '../src/core/repair/split-facts.ts';
+import { findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { emptyFenceBlock } from '../src/core/generations/fence.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
@@ -785,6 +786,35 @@ for (const backend of testBackends()) {
       const overlaidSparse = overlayWithdrawalBody(lossySparseBeforeCtx, lossySparseBeforeCtx, [
         { visibility: 'world', fact_hash: sparseHash, withdrawn_at: '2026-04-01T00:00:00Z', purged: false },
       ]);
+      // 6-column takes fence with non-table line: surgical purge widens header to 7 columns so reservation row re-parses without TAKES_TABLE_EXTRA_CELLS.
+      const sixColTakesSlug = "companies/six-col-takes-purge-example";
+      const sixColTakesDoc = pageDoc(
+        "Six Col Takes Purge",
+        takesFence(
+          `> 6-col note ${CANARY}`,
+          "| # | claim | kind | who | weight | since |",
+          "|---|-------|------|-----|--------|-------|",
+          "| 1 | Purge this 6-col take | bet | world | 0.8 | 2026-01 |",
+          "| 2 | Keep this 6-col take | take | world | 0.7 | 2026-02 |",
+        ),
+      );
+      await engine.transaction((tx) => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(
+          `INSERT INTO take_purges (source_id, subject, claim_hash) VALUES ('default', '*', gbrain_fact_fingerprint($1))`,
+          ['Purge this 6-col take'],
+        );
+      }, TEST_WRITE_ATTRIBUTION));
+      const sixColPurged = await dropPurgedFenceRows(engine, 'default', sixColTakesDoc, sixColTakesSlug);
+      expect(sixColPurged).toContain(`> 6-col note ${CANARY}`);
+      expect(sixColPurged).not.toContain("Purge this 6-col take");
+      expect(sixColPurged).toContain("Keep this 6-col take");
+      const sixColReparsed = parseTakesFence(sixColPurged);
+      expect(sixColReparsed.rewriteWarnings?.some((w) => w.includes("TAKES_TABLE_EXTRA_CELLS")) ?? false).toBe(false);
+      // Removing the non-table line leaves a completely clean, rewritable takes fence.
+      const sixColCleaned = parseTakesFence(sixColPurged.replace(`> 6-col note ${CANARY}\n`, ""));
+      expect(sixColCleaned.warnings).toEqual([]);
+      expect(sixColCleaned.rewriteWarnings).toBeUndefined();
+
       expect(overlaidSparse).toContain(`> Sparse note ${CANARY}`);
       const parsedSparse = parseFactsFence(overlaidSparse);
       expect(parsedSparse.warnings).toEqual([]);
@@ -1111,6 +1141,82 @@ for (const backend of testBackends()) {
         expect((await engine.getPage(cSlug, { sourceId: 'default' }))!.compiled_truth).toContain(cBody.trim());
         expect((await engine.getPage(pSlug, { sourceId: 'default' }))!.compiled_truth).toBe(pBody);
       }
+
+      // Remote takes_add and edit_page on unrelated prose succeed on a page with a lossy facts fence and preserve the note verbatim.
+      const mixedSlug = 'companies/mixed-lossy-facts-clean-takes-example';
+      const mixedDoc = pageDoc(
+        'Mixed Lossy Facts Clean Takes',
+        `Opening paragraph before edit.\n\n${factsFence(
+          `> Keep facts note ${CANARY}`,
+          FH10,
+          FS10,
+          '| 1 | World mixed fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Private mixed fact | fact | 1.0 | private | high | 2026-01-02 |  | manual |  |',
+        )}\n\n${takesFence(TH7, TS7, '| 1 | Clean existing bet | bet | world | 0.7 | 2026-01 | memo |')}`,
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: mixedSlug, content: mixedDoc, request_id: randomUUID() });
+      const mixedSnap1 = (await engine.readPageSnapshot(mixedSlug, { sourceId: 'default' }))!;
+      await operationsByName.takes_add!.handler(remoteCtx, {
+        slug: mixedSlug,
+        claim: 'Added remote bet',
+        kind: 'bet',
+        holder: 'world',
+        weight: 0.8,
+        source: 'memo',
+        request_id: randomUUID(),
+      });
+      const mixedAfterTake = (await engine.readPageSnapshot(mixedSlug, { sourceId: 'default' }))!;
+      expect(mixedAfterTake.page.compiled_truth).toContain(`> Keep facts note ${CANARY}`);
+      expect(mixedAfterTake.page.compiled_truth).toContain('Private mixed fact');
+      expect(mixedAfterTake.page.compiled_truth).toContain('Added remote bet');
+
+      await operationsByName.edit_page!.handler(remoteCtx, {
+        slug: mixedSlug,
+        expected_revision: mixedAfterTake.revision,
+        edits: [{ old_text: 'Opening paragraph before edit.', new_text: 'Opening paragraph after remote edit.' }],
+        request_id: randomUUID(),
+      });
+      const mixedAfterEdit = (await engine.readPageSnapshot(mixedSlug, { sourceId: 'default' }))!;
+      expect(mixedAfterEdit.page.compiled_truth).toContain('Opening paragraph after remote edit.');
+      expect(mixedAfterEdit.page.compiled_truth).toContain(`> Keep facts note ${CANARY}`);
+      expect(mixedAfterEdit.page.compiled_truth).toContain('Private mixed fact');
+
+      // Hosted brain owner (ownerRemoteWriter=true) can repair their own lossy facts fence via clean put_page and restore private rows;
+      // deleted tombstones with old lossy fences also do not block recreation.
+      const ownerCleanBody = `# Mixed Lossy Facts Clean Takes\n\n${factsFence(FH10, FS10, '| 1 | World mixed fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}`;
+      const ownerParsed = { compiled_truth: ownerCleanBody, timeline: "" };
+      await mergeHiddenFactRows(engine, mixedSlug, ownerParsed, mixedSnap1.page, false, true);
+      expect(ownerParsed.compiled_truth).toContain('Private mixed fact');
+      expect(ownerParsed.compiled_truth).not.toContain(`> Keep facts note ${CANARY}`);
+
+      const ownerProseEdit = { compiled_truth: mixedSnap1.page.compiled_truth.replace("Opening paragraph before edit.", "Owner prose update."), timeline: "" };
+      await mergeHiddenFactRows(engine, mixedSlug, ownerProseEdit, mixedSnap1.page, false, true);
+      expect(ownerProseEdit.compiled_truth).toContain(`> Keep facts note ${CANARY}`);
+      expect(ownerProseEdit.compiled_truth).toContain('Owner prose update.');
+
+      const deletedExisting = { ...mixedSnap1.page, deleted_at: new Date() };
+      const recreateParsed = { compiled_truth: ownerCleanBody, timeline: "" };
+      await mergeHiddenFactRows(engine, mixedSlug, recreateParsed, deletedExisting, true, false);
+      expect(recreateParsed.compiled_truth).toContain('World mixed fact');
+
+      // duplicate-facts repair classifies duplicate fenced rows on a lossy facts fence as fence_unreadable instead of crashing.
+      const dupLossySlug = 'companies/dup-lossy-facts-example';
+      const dupLossyDoc = pageDoc(
+        'Dup Lossy Facts',
+        factsFence(
+          `> Dup note ${CANARY}`,
+          FH10,
+          FS10,
+          '| 1 | Duplicate lossy claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
+          '| 2 | Duplicate lossy claim | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+        ),
+      );
+      await operationsByName.put_page!.handler(ctx, { slug: dupLossySlug, content: dupLossyDoc, request_id: randomUUID() });
+      const dupGroups = await findDuplicateFacts(engine, ['default']);
+      const dupGroup = dupGroups.find((g) => g.claim === 'Duplicate lossy claim');
+      expect(dupGroup).toBeDefined();
+      expect(dupGroup!.retire).toEqual([]);
+      expect(dupGroup!.fence_unreadable.length).toBe(1);
     }, { databaseUrl }), 180_000);
   });
 }
