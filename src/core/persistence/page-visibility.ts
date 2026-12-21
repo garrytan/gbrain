@@ -1,4 +1,5 @@
 import { OperationError, opError } from '../ops/contract.ts';
+import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
@@ -119,6 +120,39 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
   const owner = (ownerOnlyPresent ?? await ownerOnlySourcesPresent(engine)) && await storedOwnerSpeaksForItself(engine, authority);
   const labelledOnly = restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
   return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly };
+}
+
+/**
+ * World-floor read policy and slug-fence filter for persisted remote
+ * `similar_pages` advisories. Returns null for remote writers lacking
+ * `read`/`get_page` authority, delegated/restricted-namespace writers, or
+ * `labelled_only` members. Otherwise returns an empty-identity non-owner
+ * `WriterReadPolicy` so `readable_by`-restricted, folder-ruled, and
+ * `owner_only` slugs are never widened into durable
+ * `persistence_requests.outcome.similar_pages`, while live privacy policy,
+ * `visibility.honor_aliases`, `folderCoverage`, and stored + live prefix
+ * fences remain enforced.
+ */
+export async function remoteSimilarPagesFloor(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+): Promise<{ excludePrivate: boolean; writerPolicy: WriterReadPolicy; allowSlug: (slug: string) => boolean } | null> {
+  if (!hasScope(authority.scopes, 'read') || (authority.operations != null && !authority.operations.includes('get_page'))
+    || authority.delegated || authority.restrictedNamespace) return null;
+  const policy = await writerReadPolicy(engine, authority);
+  if (policy.labelledOnly) return null;
+  const excludePrivate = (authority.excludePrivate ?? true) || await excludesPrivateWrites(engine, true);
+  if (excludePrivate) await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
+  const liveFence = await engine.readWriterSlugFence(authority.principal, { delegated: false });
+  const livePrefixes = liveFence == null ? null : Array.isArray(liveFence) && liveFence.every(v => typeof v === 'string') ? liveFence : [];
+  const allowSlug = (slug: string): boolean =>
+    (authority.slugPrefixes == null || slugUnderBoundPrefixes(authority.slugPrefixes, slug))
+    && (livePrefixes == null || slugUnderBoundPrefixes(livePrefixes, slug));
+  return {
+    excludePrivate,
+    writerPolicy: { identities: [[]], satisfiedRuleIds: [], folderCoverage: policy.folderCoverage, owner: false, labelledOnly: false },
+    allowSlug,
+  };
 }
 
 /**

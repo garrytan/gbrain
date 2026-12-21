@@ -18,9 +18,10 @@
  * time.
  */
 import type { BrainEngine } from './engine.ts';
+import { edgeTrimSql } from './edge-whitespace.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from './engine-sql/remote-links.ts';
 import { normalizeAlias } from './search/alias-normalize.ts';
-import { callerAccessRecord, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
+import { callerAccessRecord, privatePagesFilterForCaller, remoteReadFloorSql, withCallerAccess } from './search/private-visibility.ts';
 
 export type SimilarPageEvidence = 'exact_title' | 'alias' | 'same_name_other_directory' | 'similar_title';
 
@@ -100,26 +101,33 @@ export async function findSimilarPages(engine: Pick<BrainEngine, 'executeRaw'>, 
   const basename = input.slug.slice(input.slug.lastIndexOf('/') + 1);
   const dir = input.slug.includes('/') ? input.slug.slice(0, input.slug.indexOf('/')) : '';
   const excludePrivate = input.excludePrivate !== false;
-  const privacy = input.writerPolicy
-    ? ` AND ${withoutCallerAccess(() => renderWriterReadPolicy(input.writerPolicy!, 'p', excludePrivate))}`
+  const writerPrivacySql = input.writerPolicy
+    ? withCallerAccess({ owner: input.writerPolicy.owner, restricted: true, liveFolderCoverage: true },
+        () => renderWriterReadPolicy(input.writerPolicy!, 'p', excludePrivate))
+    : null;
+  const privacy = writerPrivacySql !== null
+    ? ` AND ${writerPrivacySql}`
     : excludePrivate
       ? ` AND ${callerAccessRecord() !== null ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}`
       : '';
   const suppressSimilarTitle = isRecurringSimilarTitlePage({ type: input.pageType, frontmatter: input.frontmatter });
   const checksRan = suppressSimilarTitle ? STRUCTURAL_CHECKS : CHECKS;
+  const normPageType = `lower(${edgeTrimSql("COALESCE(p.type, '')")})`;
+  const trimmedReportType = edgeTrimSql("p.frontmatter->>'report_type'");
+  const normLegacyType = `lower(${edgeTrimSql("p.frontmatter->>'legacy_type'")})`;
   const similarTitleArm = suppressSimilarTitle
     ? ''
     : `
       UNION ALL
       SELECT p.slug, 'similar_title', 4, similarity(p.title, $3) FROM pages p
         WHERE p.source_id = $1 AND $3 <> '' AND p.title % $3 AND similarity(p.title, $3) >= ${TITLE_SIMILARITY_FLOOR}
-          AND ($7 = '' OR p.slug LIKE $7 || '/%') AND p.slug <> $2 AND p.deleted_at IS NULL
-          AND lower(trim(COALESCE(p.type, ''))) <> ALL($8::text[])
+          AND ($7 = '' OR starts_with(p.slug, $7 || '/')) AND p.slug <> $2 AND p.deleted_at IS NULL
+          AND ${normPageType} <> ALL($8::text[])
           AND NOT (
-            lower(trim(COALESCE(p.type, ''))) IN ('', 'note')
+            ${normPageType} IN ('', 'note')
             AND (
-              (COALESCE(jsonb_typeof(p.frontmatter->'report_type') = 'string', false) AND NULLIF(trim(p.frontmatter->>'report_type'), '') IS NOT NULL)
-              OR (COALESCE(jsonb_typeof(p.frontmatter->'legacy_type') = 'string', false) AND COALESCE(lower(trim(p.frontmatter->>'legacy_type')) = ANY($8::text[]), false))
+              (COALESCE(jsonb_typeof(p.frontmatter->'report_type') = 'string', false) AND NULLIF(${trimmedReportType}, '') IS NOT NULL)
+              OR (COALESCE(jsonb_typeof(p.frontmatter->'legacy_type') = 'string', false) AND COALESCE(${normLegacyType} = ANY($8::text[]), false))
             )
           )${privacy}`;
   // ILIKE without wildcards is an exact case-insensitive match the title

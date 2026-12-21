@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { addMember } from '../../src/core/access/members.ts';
 import { setMemberLabelledOnly } from '../../src/core/access/labelled-only.ts';
+import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { initializeLocalPersistence, submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { managedBrain } from './managed-brain.ts';
@@ -302,19 +303,38 @@ export async function similarPagesVisibilityAndFailClosed(databaseUrl?: string) 
       await engine.setConfig('search.remote_private_pages', 'false');
     }
 
-    // labelled_only remote writer creating a page labelled for itself never sees unlabelled shared pages
+    // Member-restricted slugs are never widened or persisted into remote outcome.similar_pages,
+    // and labelled_only remote writers receive no similar_pages advisory at all
+    await addMember(engine, 'alice-example', { remote: false });
+    const aliceCtx: OperationContext = { ...remoteCtx, stdioMember: 'alice-example' };
+    const aliceRestrProbe = await put(aliceCtx, 'people/restricted-canary-alice', 'Restricted Canary Profile', '', undefined, 'person');
+    expect(aliceRestrProbe.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/restricted-canary');
+
     await addMember(engine, 'bot-example', { remote: false });
     await setMemberLabelledOnly(engine, 'bot-example', true, { remote: false });
     await put(ctx, 'people/bot-own-canary', 'Bot Own Canary', 'readable_by: [member:bot-example]\n', undefined, 'person');
     const botCtx: OperationContext = { ...remoteCtx, stdioMember: 'bot-example' };
     const botSharedProbe = await put(botCtx, 'people/public-canary-bot', 'Public Canary Profile', 'readable_by: [member:bot-example]\n', undefined, 'person');
-    expect(botSharedProbe.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/public-canary');
+    expect(botSharedProbe.similar_pages).toBeUndefined();
     const botOwnProbe = await put(botCtx, 'people/bot-own-canary-2', 'Bot Own Canary', 'readable_by: [member:bot-example]\n', undefined, 'person');
-    expect(botOwnProbe.similar_pages?.candidates).toContainEqual({
-      slug: 'people/bot-own-canary',
+    expect(botOwnProbe.similar_pages).toBeUndefined();
+
+    // Prefix-fenced remote writer only receives candidates inside its bound slugPrefixes
+    await put(ctx, 'projects/fenced-target', 'Fenced Project Canary', '', undefined, 'project');
+    await registerLocalWriter(engine, 'stdio', { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: ['projects/'] }, true);
+    const fencedOutside = await put(remoteCtx, 'projects/public-canary-fenced', 'Public Canary Profile', '', undefined, 'project');
+    expect(fencedOutside.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/public-canary');
+    const fencedInside = await put(remoteCtx, 'projects/fenced-target-2', 'Fenced Project Canary', '', undefined, 'project');
+    expect(fencedInside.similar_pages?.candidates).toContainEqual({
+      slug: 'projects/fenced-target',
       source_id: 'default',
       evidence: 'exact_title',
     });
+
+    // Write-only remote writer (no read scope / get_page omitted) receives no similar_pages advisory
+    await registerLocalWriter(engine, 'stdio', { sourceIds: ['*'], operations: ['put_page'], scopes: ['write'], slugPrefixes: null }, true);
+    const writeOnlyProbe = await put(remoteCtx, 'people/public-canary-write-only', 'Public Canary Profile', '', undefined, 'person');
+    expect(writeOnlyProbe.similar_pages).toBeUndefined();
   }, {
     databaseUrl,
     setup: async ({ engine }) => {
