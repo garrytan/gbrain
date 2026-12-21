@@ -245,6 +245,12 @@ function evidenceHash(a: readonly AssertionRow[], t: readonly TransitionRow[]): 
 }
 
 /** Relationship keys with any evidence touching these pages (as endpoint or origin). */
+/** Refresh link_relationships for every temporal edge touching any of `pageIds`. */
+export async function refreshRelationshipsForPages(exec: RawExec, pageIds: readonly number[]): Promise<void> {
+  const keys = await relationshipKeysForPages(exec, pageIds);
+  if (keys.length) await refreshRelationships(exec, keys);
+}
+
 export async function relationshipKeysForPages(exec: RawExec, pageIds: readonly number[]): Promise<RelationshipKey[]> {
   const ids = [...new Set(pageIds.map(Number).filter(Number.isSafeInteger))];
   if (!ids.length) return [];

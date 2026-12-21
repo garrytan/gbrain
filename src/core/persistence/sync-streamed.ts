@@ -41,7 +41,7 @@ import type { SyncIntent, SyncPreparedMutation } from './sync-prepare.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
-import { refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
+import { refreshRelationshipsForPages } from '../link-relationships.ts';
 
 /** A frozen Markdown file over the single-string ceiling: the bytes the owner streams and verifies. */
 export interface SyncBodyRef { kind: 'git_blob' | 'input_file'; sha256: string; bytes: number; blob_oid: string }
@@ -144,7 +144,7 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
       const final = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
       await pipelined(tx, [
         () => ctx.releaseHold(tx),
-        async () => { if (snapshot?.page.deleted_at != null && final && final.page.deleted_at == null) { const keys = await relationshipKeysForPages(tx, [Number(final.page.id)]); if (keys.length) await refreshRelationships(tx, keys); } },
+        async () => { if (snapshot?.page.deleted_at != null && final && final.page.deleted_at == null) await refreshRelationshipsForPages(tx, [Number(final.page.id)]); },
         async () => { if (final) await recordSyncImportProvenance(tx, { ...ctx.importProvenance, page_id: Number(final.page.id), revision: final.revision,
           disk_sha256: ref.sha256, disk_blob_oid: ref.blob_oid }); },
       ]);

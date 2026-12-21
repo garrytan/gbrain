@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, type AuthInfo, type OperationContext } from '../src/core/operations.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -35,7 +35,7 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -134,15 +134,7 @@ async function withManagedGitBrain(
   const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   try {
     configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
-    if (backend === 'postgres') {
-      ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase()));
-    } else {
-      const pg = new PGLiteEngine();
-      await pg.connect({ database_path: join(dir, 'pglite') });
-      await pg.initSchema();
-      engine = pg;
-      close = () => pg.disconnect();
-    }
+    ({ engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined));
     __resetPrivateVisibilityCacheForTests();
     mkdirSync(join(root, 'people'), { recursive: true });
     mkdirSync(join(root, 'companies'), { recursive: true });
@@ -425,6 +417,7 @@ for (const backend of testBackends()) {
         git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename acme');
         await sync();
 
+        // expiry-clock-ok: static historical link transition date round-tripped through fence
         expect(await addLink.handler(ctx, {
           from: ALICE, to: ACME_LABS, link_type: 'advises', valid_until: '2026-02-01',
         })).toEqual({ status: 'ok' });
