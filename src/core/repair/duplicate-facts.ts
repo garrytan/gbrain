@@ -117,12 +117,10 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     checked.add(pageKey);
     const snap = await engine.readPageSnapshot(slug, { sourceId });
     if (!snap || isSegmentedPage(snap.page)) continue;
-    if (Object.values(factsFenceView(snap.page).repeated).some(Boolean)) {
+    const view = factsFenceView(snap.page);
+    if (Object.values(view.repeated).some(Boolean)) {
       repeatedFence.add(pageKey);
-    } else if (
-      fenceRewriteWarnings(parseFactsFenceFor(snap.page.compiled_truth ?? '', { slug })).length > 0
-      || fenceRewriteWarnings(parseFactsFenceFor(snap.page.timeline ?? '', { slug })).length > 0
-    ) {
+    } else if (view.unreadable && Object.values(view.unreadable).some(Boolean)) {
       unreadableFence.add(pageKey);
     }
   }

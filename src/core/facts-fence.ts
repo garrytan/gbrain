@@ -1041,13 +1041,17 @@ export interface FactsFenceView {
   timeline: FactsFenceParseResult;
   sections: { body: boolean; timeline: boolean };
   repeated: { body: boolean; timeline: boolean };
+  unreadable?: { body: boolean; timeline: boolean };
   timelineMarker: boolean;
 }
 
 export function factsFenceView(page: { compiled_truth: string | null; timeline?: string | null; slug?: string }): FactsFenceView {
   const opts = { slug: page.slug };
-  return { body: parseFactsFenceFor(page.compiled_truth ?? '', opts), timeline: parseFactsFenceFor(page.timeline ?? '', opts), sections: factsFenceSections(page),
+  const body = parseFactsFenceFor(page.compiled_truth ?? '', opts);
+  const timeline = parseFactsFenceFor(page.timeline ?? '', opts);
+  return { body, timeline, sections: factsFenceSections(page),
     repeated: { body: hasRepeatedFactsFenceMarker(page.compiled_truth ?? ''), timeline: hasRepeatedFactsFenceMarker(page.timeline ?? '') },
+    unreadable: { body: fenceRewriteWarnings(body).length > 0, timeline: fenceRewriteWarnings(timeline).length > 0 },
     timelineMarker: timelineHasGenuineFactsFenceMarker(page.timeline ?? '') };
 }
 

@@ -386,6 +386,40 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
 }
 
+const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
+  'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
+  'add_timeline_entry', 'add_link', 'remove_link',
+]);
+
+export async function remoteFactsPreservationOptions(
+  engine: MemberEngine,
+  row: Pick<WriteRequest, 'operation' | 'authority'>,
+  isSegmented: boolean,
+  keepHiddenRows: boolean,
+): Promise<{
+  restoreHeldRows: boolean;
+  ownerRemoteWriter: boolean;
+  preserveStoredFactsVerbatim: boolean;
+  householdOwner: () => Promise<boolean>;
+}> {
+  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
+  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
+    || (row.authority.ownerRawFenceReads === 'inline_only' && !isSegmented);
+  return {
+    restoreHeldRows: keepHiddenRows || !writerReadsHeld,
+    ownerRemoteWriter: writerReadsHeld
+      && ownerSawRawFacts
+      && row.authority.principal.kind !== 'local_stdio'
+      && !row.authority.actingFor
+      && !row.authority.restrictedNamespace
+      && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
+      && !keepHiddenRows,
+    preserveStoredFactsVerbatim: row.operation.startsWith('takes_')
+      || PRESERVE_STORED_FACTS_VERBATIM_OPS.has(row.operation),
+    householdOwner: async () => writerReadsHeld,
+  };
+}
+
 /**
  * GST-2091: whether a stored page write is the brain owner's own (WriteAuthority.ownerWrite), judged live: it still holds
  * write scope and storedOwnerSpeaksForItself still names the same owner member. Such a write reaches a private page the

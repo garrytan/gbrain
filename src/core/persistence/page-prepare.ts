@@ -42,7 +42,7 @@ import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
-import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
+import { remoteFactsPreservationOptions, remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
@@ -1281,20 +1281,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
   enterClaimStep(clock, 'import_content', undefined, 'db');
-  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
-  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
-    || (row.authority.ownerRawFenceReads === 'inline_only' && !(snapshot && isSegmentedPage(snapshot.page)));
-  const ownerRemoteWriter = writerReadsHeld
-    && ownerSawRawFacts
-    && row.authority.principal.kind !== 'local_stdio'
-    && !row.authority.actingFor
-    && !row.authority.restrictedNamespace
-    && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
-    && p.keep_hidden_rows !== true;
-  const preserveStoredFactsVerbatim = row.operation.startsWith('takes_')
-    || ['edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag', 'add_timeline_entry', 'add_link', 'remove_link'].includes(row.operation);
   const result = await importFromContent(engine, row.slug, content, {
-    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, restoreHeldRows: p.keep_hidden_rows === true || !writerReadsHeld, ownerRemoteWriter, preserveStoredFactsVerbatim, householdOwner: async () => writerReadsHeld, activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
+    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.

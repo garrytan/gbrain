@@ -302,12 +302,8 @@ export async function importFromContent(
     reuseSegments?: SegmentedImport;
     /** Untrusted caller (remote MCP put_page: `ctx.remote !== false`); drives the remote fence merge and hidden rows. */
     remote?: boolean;
-    /** GST-2891: with `remote`, the writer read the page without its held fence rows (worldOnlyFacts), so the merge restores them as stored. */
-    restoreHeldRows?: boolean;
-    /** With `remote`: true when the caller is the brain owner who already reads all private/held rows and raw facts fences. */
-    ownerRemoteWriter?: boolean;
-    /** With `remote`: true for server-constructed mutations (takes_*, edit_page, append_page, restore_page, tags/links) that carry the stored facts fence verbatim. */
-    preserveStoredFactsVerbatim?: boolean;
+    /** GST-2891: with `remote`, `restoreHeldRows` restores held rows; `ownerRemoteWriter` allows owner raw-fence repair; `preserveStoredFactsVerbatim` marks server-constructed writes carrying stored facts verbatim. */
+    restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;
     /**
