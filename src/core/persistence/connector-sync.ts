@@ -5,7 +5,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { loadConfig } from '../config.ts';
 import { importFromContent } from '../import-file.ts';
-import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
 import { slugifyPath } from '../sync.ts';
 import type { Page } from '../types.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -20,7 +20,7 @@ import { authorizeStoredRequest, authorizeWrite, sharedWriterRow } from './autho
 import { MIRROR_READ_ONLY_SQL } from './mirror-read-only.ts';
 import { registerEngineView } from './switches.ts';
 import { SLUG_ROOT_MODE_SQL } from '../sync-anchor.ts';
-import { materializeTimeline, prepareCanonicalProjections } from './canonical-projections.ts';
+import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
 import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor } from './journal.ts';
 import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, type WorktreeBinding } from './ownership.ts';
@@ -32,10 +32,8 @@ import { managedSyncAuthority, validateManagedSyncOptions, validateSyncAuthority
 import type { PreparedContentImport } from './prepared-import.ts';
 import { persistenceFileHash, type PreparedMutation } from './coordinator.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
-import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
+import { databaseOnlyPublication, prepareFileTarget } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
-import { sourceCanonicalGit } from './git-door.ts';
-import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
@@ -46,9 +44,7 @@ import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncA
 import { connectorConfigDigest } from './connector-account-mismatch.ts';
 import { connectorAccountChanged, connectorFenceHint, docsAnchor, receiptDeliveredHint, CONNECTOR_INTENT_OUTDATED_OLD_HOST, CONNECTOR_INTENT_OUTDATED_PRE_UPGRADE } from './connector-errors.ts';
 import { inspectUnchanged, screeningRequest } from './noop-kernel.ts';
-import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
-import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
-import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { applyMovedConnectorMigration, assertMovedSnapshotUnchanged, prepareMovedConnectorContent, strictPrivateFile, strictPrivateImport } from './connector-sync-move.ts';
 import { readJournalLimits } from './limits.ts';
 import { withCoordinatedWrite } from './context.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
@@ -61,9 +57,7 @@ import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
-import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
-import { carryLinksFenceText } from '../connectors/fence-carry.ts';
-import { applyCarriedPrivacyFrontmatter, migrateMovedConnectorPage, readNonFrontmatterTags } from '../connectors/page-move.ts';
+import { applyCarriedPrivacyFrontmatter, readNonFrontmatterTags } from '../connectors/page-move.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
 type ConnectorIntentKind = 'connector_v2_import' | 'connector_v2_delete' | 'connector_v2_checkpoint' | 'connector_v2_google_receipts';
@@ -317,32 +311,6 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
   return { path, root, content, expectedBeforeHash: before };
 }
 
-/**
- * G6: on a strict (canonical: git) source a private page is a declared database-only class and is never committed
- * (docs/designs/GIT_CANONICAL_MEMORY.md), so a connector import of one (a calendar event the provider marks private,
- * or a re-render of a page already private) publishes no file. Submission and publication decide it the same way.
- */
-async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null,
-  movedSnapshot: PageSnapshot | null = null): Promise<boolean> {
-  const parsed = parseMarkdown(content, sourcePath);
-  const carry = (snapshot && snapshot.page.deleted_at == null ? snapshot : null) ?? movedSnapshot;
-  const frontmatter = { ...parsed.frontmatter };
-  applyCarriedPrivacyFrontmatter(carry?.page ?? null, frontmatter);
-  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
-}
-
-/**
- * #7971: the file target of a strict private import, or null when the import is not one. A page turning private (its
- * stored snapshot is live and public) gets the removal of the file it still has in the worktree or at HEAD, which the
- * door commits with the publication (G7a, preparePrivateTransition), so the public file leaves HEAD and no private byte
- * is committed. A page already private, or one without a file, publishes no file.
- */
-async function strictPrivateFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'>, content: string, sourcePath: string,
-  snapshot: PageSnapshot | null, movedSnapshot: PageSnapshot | null = null): Promise<{ file: PreparedMutation['file'] } | null> {
-  if (!await strictPrivateImport(engine, row.source_id, content, sourcePath, snapshot, movedSnapshot)) return null;
-  const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: snapshot.page.frontmatter });
-  return { file: turning ? await preparePrivateTransition(engine, row, snapshot) : undefined };
-}
 
 /** #9552: the connectors whose imports queue fact extraction, as an unmanaged sync does; never Google mail or GitHub. */
 function factsConnector(connector: ConnectorKind): boolean {
@@ -1427,39 +1395,11 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   }
   const activePack = p.noSchemaPack ? undefined : (await loadActivePackForEngine(engine, { remote: false, sourceId: row.source_id }).catch(() => null))?.manifest;
   const liveSnapshot = snapshot && snapshot.page.deleted_at == null ? snapshot : null;
-  const moved = !liveSnapshot && typeof p.carryFrom === 'string' && p.carryFrom !== row.slug
-    ? await materializedSnapshot(engine, await engine.readPageSnapshot(p.carryFrom, { sourceId: row.source_id })) : null;
-  // #13087: screen the un-carried provider render against page purge tombstones before carrying fences/privacy from moved.
-  if (moved || typeof p.rawPurgeContent === 'string') {
-    const purgeCandidates = new Set<string>([p.content]);
-    if (typeof p.rawPurgeContent === 'string' && p.rawPurgeContent.length > 0) purgeCandidates.add(p.rawPurgeContent);
-    for (const candidate of purgeCandidates) {
-      if (await intentCarriesPurgedContent(engine, { source_id: row.source_id, slug: row.slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
-        throw opError('purged_content', 'purged_content: this page content was purged from this source and cannot be saved again.',
-          `The replacement render for ${row.slug} in ${row.source_id} matches a page purge tombstone, so nothing was written and the moved page stayed intact. To allow it back in, run gbrain pages unpurge ${row.slug} --source ${row.source_id}.`);
-      }
-    }
-  }
-  const carry = liveSnapshot ?? moved;
-  const parsed = parseMarkdown(p.content, row.slug, { activePack });
-  if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
-    `The provider content's frontmatter names a slug other than ${row.slug}.`);
-  // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, carry, 'preserving');
-  // Facts, takes, and links fences added on the brain (remember, loop extraction, add_link) are not part of the provider's render;
-  // carry them over verbatim so a re-render or slug move does not expire those facts or drop manual links.
-  const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
-  // Fix wave 4: a stored fence the render cannot carry verbatim (below the timeline sentinel, duplicated,
-  // unbalanced or unparseable) is refused instead of silently expiring its rows on re-render.
-  const storedFence = carry && !hasFence(parsed.compiled_truth) && (hasFence(carry.page.compiled_truth) || hasFence(carry.page.timeline));
-  const hold = storedFence ? conceptPreservationHold(carry!.page) : null;
-  if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
-  const fenced = storedFence && hasFence(carry!.page.compiled_truth)
-    ? preserveCanonicalFences(carry!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const withLinks = carry ? carryLinksFenceText(carry.page.compiled_truth, carry.page.timeline, fenced) : fenced;
-  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (carry?.page ?? null) : null, (carried.materialized || withLinks !== parsed.compiled_truth) && carry
-    ? serializePageToMarkdown({ ...carry.page, ...parsed, compiled_truth: withLinks, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : carry.page.type }, parsed.tags)
-    : p.content, p.sourcePath);
+  const { moved, carry, content } = await prepareMovedConnectorContent(engine, {
+    row, connector: p.connector, sourcePath: p.sourcePath, rawContent: p.content, carryFrom: p.carryFrom,
+    rawPurgeContent: p.rawPurgeContent, liveSnapshot, activePack,
+    makeRefusal: connectorPublicationRefusal, makeFenceRefusal: connectorFenceRefusal,
+  });
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
@@ -1501,30 +1441,14 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     validate: async tx => {
       await validate(tx);
       await ready.validate(tx);
-      if (moved) {
-        const currentMoved = await tx.readPageSnapshot(moved.page.slug, { sourceId: row.source_id });
-        if (!currentMoved || Number(currentMoved.page.id) !== Number(moved.page.id) || currentMoved.revision !== moved.revision) {
-          throw connectorPublicationRefusal('revision_conflict', 'The moved connector page changed during preparation.', row,
-            `Page ${moved.page.slug} in ${row.source_id} changed while its replacement ${row.slug} was being prepared.`);
-        }
-      }
+      await assertMovedSnapshotUnchanged(tx, row, moved, connectorPublicationRefusal);
     },
     file, ...databaseOnlyPublication(row, file), noop: ready.noop, deferEmbedding: p.noEmbed,
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);
     // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
     if (!ready.noop) {
-      if (moved) {
-        const targetPageId = installed?.pageId ?? (await tx.readPageSnapshot(row.slug, { sourceId: row.source_id }))?.page.id;
-        if (targetPageId != null && Number(targetPageId) !== Number(moved.page.id)) {
-          await migrateMovedConnectorPage(tx, row.source_id, moved.page.slug, row.slug, {
-            fromPageId: Number(moved.page.id),
-            toPageId: Number(targetPageId),
-            preserveSourceTags: true,
-            clearStaleTargetTags: Boolean(snapshot && !liveSnapshot),
-          });
-        }
-      }
+      await applyMovedConnectorMigration(tx, row.source_id, row.slug, moved, installed?.pageId, Boolean(snapshot && !liveSnapshot));
       await project(tx, installed?.pageId);
       if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id);
     }
