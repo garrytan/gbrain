@@ -412,4 +412,61 @@ async function withForcedSqlTimeoutOnce(
       },
     ]);
   });
+
+  test('attributes negative-cache skipped_after_timeout on legacy fallback to legacy/other and isolates runRare 57014 timeouts', async () => {
+    const baseOpts = { remote: true, sourceId: 'default', config: { engine: 'postgres' as const, embedding_disabled: true } };
+    const observed: SearchOutcomeRecord[] = [];
+
+    // 1. Two-call default-cache since-filter search: call 1 times out on legacy SQL, call 2 hits negative-cache skip -> BOTH must attribute to legacy/other (not chunk_fts/ready)
+    await withSearchOutcomeObserver(r => observed.push(r), async () => {
+      await withForcedSqlTimeoutOnce(engine, sql => sql.includes('ranked_chunks') && sql.includes('content_chunks'), async () => {
+        await dispatchToolCall(engine, 'search', { query: 'meridian legacy skip', since: '2025-01-01', use_cache: false, include_meta: true }, baseOpts);
+        await dispatchToolCall(engine, 'search', { query: 'meridian legacy skip', since: '2025-01-01', use_cache: false, include_meta: true }, baseOpts);
+      });
+    });
+
+    expect(observed).toHaveLength(2);
+    expect(observed[0]!.keyword_path).toBe('legacy');
+    expect(observed[0]!.keyword_routing_reason).toBe('other');
+    expect(observed[0]!.keyword_outcome).toBe('timeout');
+    expect(observed[0]!.outcome_cause?.kw_path).toBe('legacy');
+
+    expect(observed[1]!.keyword_path).toBe('legacy');
+    expect(observed[1]!.keyword_routing_reason).toBe('other');
+    expect(observed[1]!.keyword_outcome).toBe('skipped_after_timeout');
+    expect(observed[1]!.outcome_cause).toEqual({
+      contributor: 'keyword_only',
+      kw_path: 'legacy',
+      vector_fb: 'none',
+      error_class: 'skipped_after_timeout',
+    });
+
+    // 2. runRare 57014 during OR rarity rerank must NOT pollute keyword_outcome or outcome
+    const runRareObserved: SearchOutcomeRecord[] = [];
+    let rankedCalls = 0;
+    let runRareTimedOut = false;
+    await withSearchOutcomeObserver(r => runRareObserved.push(r), async () => {
+      await withForcedSqlTimeoutOnce(
+        engine,
+        sql => {
+          if (!sql.includes('ranked_chunks')) return false;
+          rankedCalls++;
+          if (rankedCalls === 3) {
+            runRareTimedOut = true;
+            return true;
+          }
+          return false;
+        },
+        async () => {
+          await dispatchToolCall(engine, 'search', { query: 'meridian zzzzznonexistent', use_cache: false, include_meta: true }, baseOpts);
+        },
+      );
+    });
+
+    expect(runRareTimedOut).toBe(true);
+    expect(runRareObserved).toHaveLength(1);
+    expect(runRareObserved[0]!.outcome).toBe('normal');
+    expect(runRareObserved[0]!.keyword_path).toBe('chunk_fts');
+    expect(runRareObserved[0]!.keyword_outcome).toBe('ok');
+  });
 });
