@@ -20,6 +20,7 @@ import {
   inspectFileUploadOwnership,
   normalizeFileHash,
   readActivePageId,
+  releaseUnboundOwnerClaim,
   storagePathConcurrentClaimError,
   storagePathExistsError,
 } from '../engine-sql/file-upload-guard.ts';
@@ -165,11 +166,12 @@ const file_upload: Operation = {
       }
     }
 
-    await ensureUnboundOwnerClaimed(ctx.engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
+    const claimRollback = await ensureUnboundOwnerClaimed(ctx.engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
     try {
       await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
     } catch (uploadErr) {
+      await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
       throw opError('storage_error', `Upload failed: ${uploadErr instanceof Error ? uploadErr.message : String(uploadErr)}`,
         'Nothing was recorded. Check the storage backend (credentials, bucket, disk) with `gbrain doctor --json`, then upload again; the upload is keyed by content hash, so repeating it is safe.');
@@ -202,6 +204,7 @@ const file_upload: Operation = {
         [embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend }],
       );
     } catch (dbErr) {
+      await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
       // Rollback only a brand-new exclusive object; never delete a pre-existing object we replaced.
       if (exclusive) {
@@ -212,6 +215,7 @@ const file_upload: Operation = {
       throw dbErr;
     }
     if (!written.length) {
+      await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
     }
 

@@ -10,6 +10,7 @@
  * page's stored bytes or steal its files row.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 
 type RawExec = Pick<BrainEngine, 'executeRaw'>;
@@ -244,12 +245,30 @@ export async function claimUnboundFileOwner(
   return rows.length > 0;
 }
 
+export interface UnboundClaimRollback {
+  storagePath: string;
+  prevSourceId: string;
+  prevPageSlug: string | null;
+  prevContentHash: string;
+  claimedSourceId: string;
+  claimedPageId: number;
+}
+
+const RELEASE_UNBOUND_FILE_OWNER_SQL = `UPDATE files
+SET source_id = $2,
+    page_id = NULL,
+    page_slug = $3
+WHERE storage_path = $1
+  AND source_id = $4
+  AND page_id = $5
+  AND content_hash = $6`;
+
 export async function ensureUnboundOwnerClaimed(
   exec: RawExec,
   ownership: FileUploadOwnership,
   params: { storagePath: string; sourceId: string; targetPageId: number | null; pageSlug: string | null; filename: string },
-): Promise<void> {
-  if (ownership.kind !== 'owned' || ownership.row.page_id !== null || params.targetPageId === null) return;
+): Promise<UnboundClaimRollback | null> {
+  if (ownership.kind !== 'owned' || ownership.row.page_id !== null || params.targetPageId === null) return null;
   const claimed = await claimUnboundFileOwner(exec, {
     storagePath: params.storagePath,
     sourceId: params.sourceId,
@@ -258,4 +277,28 @@ export async function ensureUnboundOwnerClaimed(
     filename: params.filename,
   });
   if (!claimed) throw storagePathConcurrentClaimError(params.storagePath);
+  return {
+    storagePath: params.storagePath,
+    prevSourceId: ownership.row.source_id,
+    prevPageSlug: ownership.row.page_slug,
+    prevContentHash: ownership.row.content_hash,
+    claimedSourceId: params.sourceId,
+    claimedPageId: params.targetPageId,
+  };
+}
+
+export async function releaseUnboundOwnerClaim(exec: RawExec, rollback: UnboundClaimRollback | null): Promise<void> {
+  if (!rollback) return;
+  try {
+    await exec.executeRaw(RELEASE_UNBOUND_FILE_OWNER_SQL, [
+      rollback.storagePath,
+      rollback.prevSourceId,
+      rollback.prevPageSlug,
+      rollback.claimedSourceId,
+      rollback.claimedPageId,
+      rollback.prevContentHash,
+    ]);
+  } catch (err) { // silent-read-ok: best-effort rollback of an unbound claim while rethrowing the primary upload or DB error
+    rethrowCapabilityRefusal(err);
+  }
 }

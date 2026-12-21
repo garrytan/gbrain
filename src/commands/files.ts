@@ -13,9 +13,11 @@ import {
   inspectFileUploadOwnership,
   normalizeFileHash,
   readActivePageId,
+  releaseUnboundOwnerClaim,
   storagePathConcurrentClaimError,
   storagePathExistsError,
 } from '../core/engine-sql/file-upload-guard.ts';
+import { opError } from '../core/ops/contract.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -182,6 +184,21 @@ async function listFiles(engine: BrainEngine, slug?: string) {
   }
 }
 
+async function resolveUploadSourceId(engine: BrainEngine, args: string[]): Promise<string> {
+  const eq = args.find((a) => a.startsWith('--source='));
+  const sourceArg = eq ? eq.slice('--source='.length) : (args.find((a, i) => args[i - 1] === '--source') || null);
+  const { ALL_SOURCES, resolveSourceId } = await import('../core/source-resolver.ts');
+  const sourceId = await resolveSourceId(engine, sourceArg);
+  if (sourceId === ALL_SOURCES) {
+    throw opError(
+      'invalid_params',
+      'Cannot upload a file to all sources (__all__).',
+      'Pass a single registered source with --source (run `gbrain sources list` to see registered sources).',
+    );
+  }
+  return sourceId;
+}
+
 async function uploadFile(engine: BrainEngine, args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const filePath = firstPositionalArg(args, new Set(['--page', '--source']));
@@ -212,7 +229,7 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   const storagePath = pageSlug ? `${pageSlug}/${filename}` : `unsorted/${hash.slice(0, 8)}-${filename}`;
   const mimeType = getMimeType(filePath);
 
-  const sourceId = 'default';
+  const sourceId = await resolveUploadSourceId(engine, args);
   const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
   const ownership = await inspectFileUploadOwnership(engine, {
     storagePath,
@@ -239,13 +256,14 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
     }
   }
 
-  await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
+  const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
   const exclusive = ownership.kind === 'free';
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
   try {
     await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
   } catch (uploadErr) {
+    await releaseUnboundOwnerClaim(engine, claimRollback);
     if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
     throw uploadErr;
   }
@@ -275,6 +293,7 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
       [{ storage: storageConfig.backend }],
     );
   } catch (dbErr) {
+    await releaseUnboundOwnerClaim(engine, claimRollback);
     rethrowCapabilityRefusal(dbErr);
     if (exclusive) {
       try {
@@ -284,6 +303,7 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
     throw dbErr;
   }
   if (!written.length) {
+    await releaseUnboundOwnerClaim(engine, claimRollback);
     throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
   }
 
@@ -341,10 +361,8 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       console.error('files upload-raw: --page <slug> is required for git-storage (small text/PDF) files.');
       process.exit(1);
     }
-    const { resolveSourceId } = await import('../core/source-resolver.ts');
     const { resolvePageWriteTarget } = await import('../core/write-through.ts');
-    const sourceArg = args.find((a, i) => args[i - 1] === '--source') || null;
-    const sourceId = await resolveSourceId(engine, sourceArg);
+    const sourceId = await resolveUploadSourceId(engine, args);
     const target = await resolvePageWriteTarget(engine, pageSlug, sourceId);
     if (!target.ok) {
       console.error(
@@ -395,7 +413,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     });
     if (ownership.kind === 'conflict') throw ownership.error;
 
-    await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
+    const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
     let copiedExclusively = false;
     if (needsCopy) {
@@ -404,6 +422,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
         atomicCopyFileSync(filePath, dest, { exclusive });
         copiedExclusively = exclusive;
       } catch (copyErr) {
+        await releaseUnboundOwnerClaim(engine, claimRollback);
         if (isStorageAlreadyExistsError(copyErr)) throw storagePathExistsError(storagePath);
         throw copyErr;
       }
@@ -429,6 +448,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
         [{ storage: 'git', ...(fileType ? { type: fileType } : {}) }],
       );
     } catch (dbErr) {
+      await releaseUnboundOwnerClaim(engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
       if (copiedExclusively) {
         try {
@@ -438,6 +458,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       throw dbErr;
     }
     if (!written.length) {
+      await releaseUnboundOwnerClaim(engine, claimRollback);
       throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive && needsCopy });
     }
     console.log(JSON.stringify({
@@ -489,7 +510,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   const backend = (config.storage as StorageConfig).backend;
   const reference = `${backend}://${bucket}/${storagePath}`;
 
-  const sourceId = 'default';
+  const sourceId = await resolveUploadSourceId(engine, args);
   const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
   const ownership = await inspectFileUploadOwnership(engine, {
     storagePath,
@@ -501,13 +522,14 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   });
   if (ownership.kind === 'conflict') throw ownership.error;
 
-  await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
+  const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
   const exclusive = ownership.kind === 'free';
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
   try {
     await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
   } catch (uploadErr) {
+    await releaseUnboundOwnerClaim(engine, claimRollback);
     if (isStorageAlreadyExistsError(uploadErr)) throw storagePathExistsError(storagePath);
     throw uploadErr;
   }
@@ -536,6 +558,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       [{ storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method }],
     );
   } catch (dbErr) {
+    await releaseUnboundOwnerClaim(engine, claimRollback);
     rethrowCapabilityRefusal(dbErr);
     if (exclusive) {
       try {
@@ -545,6 +568,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     throw dbErr;
   }
   if (!written.length) {
+    await releaseUnboundOwnerClaim(engine, claimRollback);
     throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
   }
 

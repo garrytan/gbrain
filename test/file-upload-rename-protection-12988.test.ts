@@ -806,6 +806,114 @@ for (const backend of testBackends()) {
         await engine.executeRaw('DELETE FROM files WHERE storage_path = $1', [racedKey]);
         rmSync(join(storageDir, racedKey), { force: true });
       }
+
+      // 3. Soft-deleted 72h-recoverable page: upload-raw cloud lane refuses and writes no .redirect.yaml.
+      const sdSlug = `notes/raw-cloud-sd-${tag}`;
+      await engine.putPage(sdSlug, { type: 'note', title: 'RawCloudSD', compiled_truth: 'body', timeline: '' });
+      const sdId = await pageId(sdSlug);
+      const sdImgA = join(workDir, `sd-${tag}.png`);
+      const sdBytesA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11]);
+      writeFileSync(sdImgA, sdBytesA);
+      await runFilesQuiet(engine, ['upload-raw', sdImgA, '--page', sdSlug]);
+      await engine.softDeletePage(sdSlug);
+
+      const sdDirB = join(workDir, `sd-b-${tag}`);
+      mkdirSync(sdDirB, { recursive: true });
+      const sdImgB = join(sdDirB, `sd-${tag}.png`);
+      writeFileSync(sdImgB, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x22]));
+      const sdErr = await catchOpError(() => runFilesQuiet(engine, ['upload-raw', sdImgB, '--page', sdSlug]));
+      expect(sdErr?.code).toBe('invalid_params');
+      expect(existsSync(sdImgB + '.redirect.yaml')).toBe(false);
+      const sdKey = `${sdSlug}/sd-${tag}.png`;
+      expect(Buffer.compare(readFileSync(join(storageDir, sdKey)), sdBytesA)).toBe(0);
+      expect(await fileRow(sdKey)).toMatchObject({ page_id: sdId, page_slug: sdSlug, content_hash: `sha256:${sha256(sdBytesA)}` });
+    }), 60_000);
+
+    test('failed upload over unbound row rolls back ownership claim and preserves original source bytes', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+      const otherSource = `src-${tag}`;
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`, [otherSource]);
+      const slug = `notes/unbound-rb-${tag}`;
+      await engine.putPage(slug, { type: 'note', title: 'OtherSrcPage', compiled_truth: 'body', timeline: '' }, { sourceId: otherSource });
+      const key = `${slug}/prepage-${tag}.txt`;
+      mkdirSync(join(storageDir, slug), { recursive: true });
+      writeFileSync(join(storageDir, key), 'source-a prepage bytes');
+      await engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, size_bytes, metadata)
+         VALUES ('default', $1, NULL, $2, $3, $4, 22, '{"storage":"local"}'::jsonb)`,
+        [slug, `prepage-${tag}.txt`, key, sha256('source-a prepage bytes')],
+      );
+
+      const incoming = join(cwdFixtureDir, `prepage-${tag}.txt`);
+      writeFileSync(incoming, 'source-b replacement bytes');
+      const original = LocalStorage.prototype.uploadFile;
+      LocalStorage.prototype.uploadFile = async function (this: LocalStorage, path: string, ...rest: [string, string?, string?, { exclusive?: boolean }?]) {
+        if (path === key) throw new Error('simulated storage 503');
+        return original.call(this, path, ...rest);
+      };
+      try {
+        const err = await catchOpError(() =>
+          operationsByName.file_upload!.handler(ctxFor(false, otherSource), { path: incoming, page_slug: slug }),
+        );
+        expect(err?.code).toBe('storage_error');
+      } finally {
+        LocalStorage.prototype.uploadFile = original;
+      }
+
+      // Ownership claim was rolled back: row stays unbound on 'default', bytes untouched.
+      expect(await fileRow(key)).toMatchObject({ source_id: 'default', page_id: null, page_slug: slug, content_hash: sha256('source-a prepage bytes') });
+      expect(readFileSync(join(storageDir, key), 'utf8')).toBe('source-a prepage bytes');
+    }), 60_000);
+
+    test('CLI files upload and upload-raw cloud lane honor --source, bind page_id, and guard non-default sources', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+      const workSource = `work-${tag}`;
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`, [workSource]);
+
+      // 1. gbrain files upload --source <id> binds (source_id, page_id) and allows legitimate same-page re-upload
+      //    even when the original attachment was uploaded via file_upload.
+      const docSlug = `notes/work-doc-${tag}`;
+      await engine.putPage(docSlug, { type: 'note', title: 'WorkDoc', compiled_truth: 'body', timeline: '' }, { sourceId: workSource });
+      const docId = await pageId(docSlug, workSource);
+      const docFile = join(cwdFixtureDir, `spec-${tag}.txt`);
+      writeFileSync(docFile, 'work doc v1');
+      await operationsByName.file_upload!.handler(ctxFor(false, workSource), { path: docFile, page_slug: docSlug });
+
+      writeFileSync(docFile, 'work doc v2 via cli');
+      await runFilesQuiet(engine, ['upload', docFile, '--page', docSlug, '--source', workSource]);
+      const docKey = `${docSlug}/spec-${tag}.txt`;
+      expect(await fileRow(docKey)).toMatchObject({ source_id: workSource, page_id: docId, page_slug: docSlug, content_hash: sha256('work doc v2 via cli') });
+      expect(readFileSync(join(storageDir, docKey), 'utf8')).toBe('work doc v2 via cli');
+
+      // Refuses --source __all__.
+      const allErr = await catchOpError(() => runFilesQuiet(engine, ['upload', docFile, '--page', docSlug, '--source', '__all__']));
+      expect(allErr?.code).toBe('invalid_params');
+
+      // 2. gbrain files upload-raw (cloud lane) --source <id> binds (source_id, page_id) and protects soft-deleted pages.
+      const imgSlug = `notes/work-img-${tag}`;
+      await engine.putPage(imgSlug, { type: 'note', title: 'WorkImg', compiled_truth: 'body', timeline: '' }, { sourceId: workSource });
+      const imgId = await pageId(imgSlug, workSource);
+      const imgFile = join(workDir, `chart-${tag}.png`);
+      const imgV1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x31]);
+      writeFileSync(imgFile, imgV1);
+      await runFilesQuiet(engine, ['upload-raw', imgFile, '--page', imgSlug, '--source', workSource, '--no-pointer']);
+      const imgKey = `${imgSlug}/chart-${tag}.png`;
+      expect(await fileRow(imgKey)).toMatchObject({ source_id: workSource, page_id: imgId, page_slug: imgSlug, content_hash: `sha256:${sha256(imgV1)}` });
+
+      const imgV2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x32]);
+      writeFileSync(imgFile, imgV2);
+      await runFilesQuiet(engine, ['upload-raw', imgFile, '--page', imgSlug, '--source', workSource, '--no-pointer']);
+      expect(await fileRow(imgKey)).toMatchObject({ source_id: workSource, page_id: imgId, content_hash: `sha256:${sha256(imgV2)}` });
+
+      // Soft-deleting the page in workSource blocks subsequent upload-raw from both workSource and default.
+      await engine.softDeletePage(imgSlug, { sourceId: workSource });
+      const [sdCheck] = await engine.executeRaw<{ deleted_at: unknown }>('SELECT deleted_at FROM pages WHERE source_id = $1 AND slug = $2', [workSource, imgSlug]);
+      expect(sdCheck?.deleted_at).not.toBeNull();
+      const imgV3 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x33]);
+      writeFileSync(imgFile, imgV3);
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', imgFile, '--page', imgSlug, '--source', workSource])))?.code).toBe('invalid_params');
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', imgFile, '--page', imgSlug])))?.code).toBe('invalid_params');
+      expect(Buffer.compare(readFileSync(join(storageDir, imgKey)), imgV2)).toBe(0);
     }), 60_000);
   });
 }
