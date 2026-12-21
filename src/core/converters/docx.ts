@@ -236,7 +236,6 @@ function probeBranchContent(
   currentConversionBudget()?.check();
   if (depth > MAX_DOCX_TRAVERSAL_DEPTH || blockDepth > MAX_DOCX_TRAVERSAL_DEPTH) {
     if (node.children.some((c) => isXmlElement(c) || c.trim().length > 0)) {
-      state.depthLimitHit = true;
       return 'indeterminate';
     }
     return 'empty';
@@ -267,11 +266,13 @@ function probeBranchContent(
       continue;
     }
     if (local === 'AlternateContent') {
-      const picked = resolveAlternateContent(child, mode, state, depth + 1, blockDepth);
+      const picked = resolveAlternateContent(child, mode, state, depth + 1, blockDepth, true);
       if (picked.branch) {
         if (merge(probeBranchContent(picked.branch, mode, state, depth + 1, blockDepth))) break;
+      } else if (picked.indeterminate) {
+        merge('indeterminate');
       } else if (picked.suppressed) {
-        outcome = 'suppressed';
+        merge('suppressed');
       }
       continue;
     }
@@ -331,7 +332,9 @@ function probeBranchContent(
     if (merge(probeBranchContent(child, 'textbox', state, depth + 1, blockDepth))) break;
   }
 
-  cache.set(node, outcome);
+  if (outcome !== 'indeterminate') {
+    cache.set(node, outcome);
+  }
   return outcome;
 }
 
@@ -341,19 +344,17 @@ function resolveAlternateContent(
   state: DocxTraversalState,
   depth: number,
   blockDepth = 0,
-): { branch: XmlElement | null; suppressed: boolean } {
+  speculative = false,
+): { branch: XmlElement | null; suppressed: boolean; indeterminate?: boolean } {
   currentConversionBudget()?.check();
   const cached = state.branchCache.get(altEl);
   if (cached !== undefined) return cached;
   if (depth > MAX_DOCX_TRAVERSAL_DEPTH || blockDepth > MAX_DOCX_TRAVERSAL_DEPTH) {
     const hasElements = altEl.children.some(isXmlElement);
-    if (hasElements) state.depthLimitHit = true;
-    const bounded = { branch: null, suppressed: hasElements };
-    state.branchCache.set(altEl, bounded);
-    return bounded;
+    if (hasElements && !speculative) state.depthLimitHit = true;
+    return { branch: null, suppressed: hasElements, indeterminate: hasElements };
   }
 
-  let blockFallback = false;
   let fallback: XmlElement | null = null;
 
   for (const child of altEl.children) {
@@ -366,26 +367,32 @@ function resolveAlternateContent(
         state.branchCache.set(altEl, picked);
         return picked;
       }
-      if (probed === 'suppressed' || probed === 'indeterminate') {
-        blockFallback = true;
+      if (probed === 'suppressed') {
+        const suppressed = { branch: null, suppressed: true };
+        state.branchCache.set(altEl, suppressed);
+        return suppressed;
+      }
+      if (probed === 'indeterminate') {
+        if (!speculative) state.depthLimitHit = true;
+        return { branch: null, suppressed: true, indeterminate: true };
       }
     } else if (child.localName === 'Fallback' && fallback === null) {
       fallback = child;
     }
   }
 
-  if (blockFallback) {
-    const suppressed = { branch: null, suppressed: true };
-    state.branchCache.set(altEl, suppressed);
-    return suppressed;
-  }
-
   if (fallback) {
     const probed = probeBranchContent(fallback, mode, state, depth, blockDepth);
-    const picked =
-      probed === 'content'
-        ? { branch: fallback, suppressed: false }
-        : { branch: null, suppressed: probed === 'suppressed' || probed === 'indeterminate' };
+    if (probed === 'content') {
+      const picked = { branch: fallback, suppressed: false };
+      state.branchCache.set(altEl, picked);
+      return picked;
+    }
+    if (probed === 'indeterminate') {
+      if (!speculative) state.depthLimitHit = true;
+      return { branch: null, suppressed: true, indeterminate: true };
+    }
+    const picked = { branch: null, suppressed: probed === 'suppressed' };
     state.branchCache.set(altEl, picked);
     return picked;
   }
@@ -862,6 +869,7 @@ export class DocxConverter implements DocumentConverter {
             fnBudget.remaining -= overhead;
             const fnParas: XmlElement[] = [];
             collectCellParagraphs(fn, fnParas, state);
+            const fnBoxes: XmlElement[] = [];
             const parts: string[] = [];
             for (const p of fnParas) {
               currentConversionBudget()?.check();
@@ -870,6 +878,39 @@ export class DocxConverter implements DocumentConverter {
               renderParagraphInto(p, rels, pParts, fnBudget, state, 0);
               const t = pParts.join('').trim();
               if (t) parts.push(t);
+              if (!fnBudget.truncated) {
+                collectTextBoxes(p, fnBoxes, state, 'inline', 0, 0);
+              }
+            }
+            const collectFootnoteBoxText = (boxes: XmlElement[], boxDepth: number): void => {
+              if (boxDepth > MAX_DOCX_TRAVERSAL_DEPTH) {
+                if (boxes.length > 0) state.depthLimitHit = true;
+                return;
+              }
+              for (const box of boxes) {
+                currentConversionBudget()?.check();
+                if (fnBudget.truncated) break;
+                const boxParas: XmlElement[] = [];
+                collectCellParagraphs(box, boxParas, state, 0, boxDepth);
+                const nestedBoxes: XmlElement[] = [];
+                for (const bp of boxParas) {
+                  currentConversionBudget()?.check();
+                  if (fnBudget.truncated) break;
+                  const bpParts: string[] = [];
+                  renderParagraphInto(bp, rels, bpParts, fnBudget, state, 0, boxDepth);
+                  const bt = bpParts.join('').trim();
+                  if (bt) parts.push(bt);
+                  if (!fnBudget.truncated) {
+                    collectTextBoxes(bp, nestedBoxes, state, 'inline', 0, boxDepth);
+                  }
+                }
+                if (nestedBoxes.length > 0 && !fnBudget.truncated) {
+                  collectFootnoteBoxText(nestedBoxes, boxDepth + 1);
+                }
+              }
+            };
+            if (fnBoxes.length > 0 && !fnBudget.truncated) {
+              collectFootnoteBoxText(fnBoxes, 1);
             }
             const joined = parts.join(' ').trim();
             if (joined) notes.push({ id, text: joined });

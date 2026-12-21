@@ -354,6 +354,87 @@ describe('DOCX converter safeguards and wrapper extraction (#13073)', () => {
       defaultDocumentConverterRegistry.convert(traversalDocx, { filename: 'escape.docx' }),
     ).rejects.toMatchObject({ code: 'document_unsupported', docReason: 'zip_path_traversal' });
   });
+
+  test('(h) fails closed across multi-Choice suppression/depth cutoff, avoids branchCache poisoning, extracts footnote text boxes, and covers hyperlink/block/table AlternateContent', async () => {
+    // 1. Multi-Choice fail-closed: suppressed or depth-limited Choice 1 must NOT fall through to Choice 2 or Fallback.
+    const multiChoiceDocx = buildSyntheticDocx({
+      bodyXml: [
+        `<w:p><mc:AlternateContent ${MC_NS}><mc:Choice Requires="w16"><w:del w:id="60"><w:r><w:delText>Deleted in choice 1</w:delText></w:r></w:del></mc:Choice><mc:Choice Requires="wps">${run('Stale choice 2 ghost')}</mc:Choice><mc:Fallback>${run('Stale fallback ghost')}</mc:Fallback></mc:AlternateContent></w:p>`,
+        `<w:p><mc:AlternateContent ${MC_NS}><mc:Choice Requires="w16">${'<w:customXml>'.repeat(18)}<w:del w:id="61"><w:r><w:delText>Deep deleted in choice 1</w:delText></w:r></w:del>${'</w:customXml>'.repeat(18)}</mc:Choice><mc:Choice Requires="wps">${run('Stale choice 2 after deep choice 1')}</mc:Choice></mc:AlternateContent></w:p>`,
+        `<w:p>${run('Surviving sibling paragraph')}</w:p>`,
+      ].join(''),
+    });
+    const multiRes = await defaultDocumentConverterRegistry.convert(multiChoiceDocx, { filename: 'multi-choice.docx' });
+    expect(multiRes.markdown).toContain('Surviving sibling paragraph');
+    expect(multiRes.markdown).not.toContain('Deleted in choice 1');
+    expect(multiRes.markdown).not.toContain('Stale choice 2 ghost');
+    expect(multiRes.markdown).not.toContain('Stale fallback ghost');
+    expect(multiRes.markdown).not.toContain('Deep deleted in choice 1');
+    expect(multiRes.markdown).not.toContain('Stale choice 2 after deep choice 1');
+    expect(multiRes.truncated).toBe(true);
+    expect(multiRes.truncatedReason).toBe('nesting_depth_limit');
+
+    // 2. Block mc:AlternateContent wrapping a table with 12 nested w:moveTo + inner AlternateContent inside w:tc
+    // must NOT poison branchCache at speculative depth 17 when renderTable reaches it at cell depth 13 <= 16.
+    const nestedAltTableDocx = buildSyntheticDocx({
+      bodyXml:
+        `<mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:tbl><w:tr><w:tc>` +
+        '<w:moveTo w:id="70">'.repeat(12) +
+        `<mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:p>${run('Inner cell choice preserved')}</w:p></mc:Choice><mc:Fallback><w:p>${run('Inner cell fallback unused')}</w:p></mc:Fallback></mc:AlternateContent>` +
+        '</w:moveTo>'.repeat(12) +
+        `<w:p>${run('Trailing outer cell text')}</w:p></w:tc></w:tr></w:tbl></mc:Choice><mc:Fallback><w:p>${run('Outer fallback unused')}</w:p></mc:Fallback></mc:AlternateContent>`,
+    });
+    const tableAltRes = await defaultDocumentConverterRegistry.convert(nestedAltTableDocx, { filename: 'nested-alt-table.docx' });
+    expect(tableAltRes.truncated ?? false).toBe(false);
+    expect(tableAltRes.markdown).toContain('Inner cell choice preserved');
+    expect(tableAltRes.markdown).toContain('Trailing outer cell text');
+    expect(tableAltRes.markdown).not.toContain('Inner cell fallback unused');
+    expect(tableAltRes.markdown).not.toContain('Outer fallback unused');
+
+    // 3. Footnote with mc:AlternateContent (Choice = DrawingML textbox, Fallback = inline run) preserves footnote text once.
+    const footnoteBoxDocx = buildSyntheticDocx({
+      bodyXml: `<w:p>${run('Main body')}<w:r><w:footnoteReference w:id="1"/></w:r></w:p>`,
+      footnotesXml:
+        `<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ${MC_NS}>` +
+        `<w:footnote w:id="1"><w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps">${drawingBox(`<w:p>${run('Footnote boxed note once')}<w:del w:id="71"><w:r><w:delText>Footnote deleted ghost</w:delText></w:r></w:del></w:p>`)}</mc:Choice><mc:Fallback>${run('Footnote fallback unused')}</mc:Fallback></mc:AlternateContent></w:r></w:p></w:footnote>` +
+        '</w:footnotes>',
+    });
+    const fnRes = await defaultDocumentConverterRegistry.convert(footnoteBoxDocx, { filename: 'footnote-box.docx' });
+    expect(fnRes.truncated ?? false).toBe(false);
+    expect(fnRes.markdown).toContain('## Footnotes');
+    expect(fnRes.markdown.split('Footnote boxed note once').length - 1).toBe(1);
+    expect(fnRes.markdown).not.toContain('Footnote deleted ghost');
+    expect(fnRes.markdown).not.toContain('Footnote fallback unused');
+
+    // 4. Hyperlink wrapper/deletion/AlternateContent/depth handling + w:tbl/w:tr/w:tc AlternateContent boundaries.
+    const hyperlinkAndTableAltDocx = buildSyntheticDocx({
+      bodyXml: [
+        '<w:p><w:hyperlink r:id="rId1">',
+        `<w:moveTo w:id="80">${run('Moved ')}</w:moveTo>`,
+        `<w:sdt><w:sdtContent>${run('Control ')}</w:sdtContent></w:sdt>`,
+        `<w:dir w:val="rtl">${rtlRun('שלום ')}</w:dir>`,
+        `<mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps">${run('LinkChoice')}</mc:Choice><mc:Fallback>${run('LinkFallback')}</mc:Fallback></mc:AlternateContent>`,
+        '<w:del w:id="81"><w:r><w:delText>DeletedLinkGhost</w:delText></w:r></w:del>',
+        '<w:moveFrom w:id="82"><w:r><w:t>MovedFromLinkGhost</w:t></w:r></w:moveFrom>',
+        '</w:hyperlink></w:p>',
+        `<w:tbl><mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:tr><mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:tc><w:p>${run('RowAndCellAltChoice')}</w:p></w:tc></mc:Choice><mc:Fallback><w:tc><w:p>${run('CellAltFallback')}</w:p></w:tc></mc:Fallback></mc:AlternateContent></w:tr></mc:Choice><mc:Fallback><w:tr><w:tc><w:p>${run('RowAltFallback')}</w:p></w:tc></w:tr></mc:Fallback></mc:AlternateContent></w:tbl>`,
+      ].join(''),
+      relsXml:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://acme.example/docs" TargetMode="External"/>' +
+        '</Relationships>',
+    });
+    const hlRes = await defaultDocumentConverterRegistry.convert(hyperlinkAndTableAltDocx, { filename: 'hyperlink-table-alt.docx' });
+    expect(hlRes.truncated ?? false).toBe(false);
+    expect(hlRes.markdown).toContain('[Moved Control שלום LinkChoice](https://acme.example/docs)');
+    expect(hlRes.markdown).not.toContain('LinkFallback');
+    expect(hlRes.markdown).not.toContain('DeletedLinkGhost');
+    expect(hlRes.markdown).not.toContain('MovedFromLinkGhost');
+    expect(hlRes.markdown).toContain('RowAndCellAltChoice');
+    expect(hlRes.markdown).not.toContain('CellAltFallback');
+    expect(hlRes.markdown).not.toContain('RowAltFallback');
+  });
 });
 
 describe('DOCX safeguards end-to-end across capture CLI and untrusted webhook ingestion (PGLite)', () => {
