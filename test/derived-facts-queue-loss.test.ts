@@ -1054,6 +1054,37 @@ for (const backend of testBackends()) {
       expect(segWindowsCalled).toBe(2);
       const segFinal = await readDerivedCoverageRowSql(engine, segId);
       expect(segFinal!.in_flight_attempt_id).toBeNull();
+      // Fail-closed: concurrent segmented body_generation bump during in-process extraction must NOT stamp unextracted revision covered_populated.
+      const { pageId: segRaceId } = await segmentPage(engine, 'seg-inproc-race', {
+        generation: 2,
+        occurrences: [{ id: 109, byteStart: 0, genFrom: 2, chunks: [{ text: 'Alice Example started Acme Example in 2026.\n' }] }],
+      });
+      const [segRaceInit] = await engine.executeRaw<{ knowledge_revision: string }>(
+        `SELECT knowledge_revision::text AS knowledge_revision FROM pages WHERE id = $1`,
+        [segRaceId],
+      );
+      const segRaceRev1 = segRaceInit!.knowledge_revision;
+      const segRaceRev2 = randomUUID();
+      await markFactsPending(engine, {
+        pageId: segRaceId, revision: segRaceRev1, compiledTruth: null, segmented: true, bodyGeneration: 2, policyHash,
+        writePolicy: { origin_kind: 'mcp:put_page', pending_revision: segRaceRev1, notability_filter: 'all', visibility: 'private' },
+      });
+      await runInProcessQueuedExtractionWithCoverage(engine, {
+        sourceId: 'default', slug: 'seg-inproc-race', policyHash,
+        queuedExtractableHash: null, queuedBodySha256: null,
+        unmanaged: { pageId: segRaceId, revision: segRaceRev1, segmented: true },
+        matchesSnapshot: () => false,
+        execute: async ({ onBeforeLlmDispatch }) => {
+          await onBeforeLlmDispatch?.();
+          await engine.executeRaw(`UPDATE pages SET knowledge_revision = $2::uuid, body_generation = 3 WHERE id = $1`, [segRaceId, segRaceRev2]);
+          return { inserted: 1, duplicate: 0, superseded: 0, fact_ids: [1], entity_slugs: ['seg-inproc-race'] };
+        },
+      });
+      const segRaceAfter = await readDerivedCoverageRowSql(engine, segRaceId);
+      expect(segRaceAfter!.covered_revision).not.toBe(segRaceRev2);
+      expect(segRaceAfter!.outcome).toBe('pending');
+      expect(segRaceAfter!.in_flight_attempt_id).toBeNull();
+      await engine.executeRaw(`UPDATE page_extraction_state SET outcome = 'covered_empty', covered_revision = $2, first_pending_at = NULL, next_retry_at = NULL WHERE page_id = $1`, [segRaceId, segRaceRev2]);
 
       // 5. Unleased Cut C rows failing terminal reconcile skips (!auth.ok) settle/park cleanly and NEVER livelock healthy pages behind them.
       await engine.executeRaw(`DELETE FROM minion_jobs`);

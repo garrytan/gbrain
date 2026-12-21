@@ -41,6 +41,7 @@ import {
   FACTS_DURABLE_SINCE_KEY,
   markUnmanagedInProcessFactsPending,
   stripManagedFencesForExtraction,
+  stripProtectedFencesForLlmExtraction,
 } from '../src/core/facts/durable-coverage.ts';
 import { retryDeadFactsAbsorb } from '../src/core/facts/dead-absorb-retry.ts';
 import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
@@ -798,9 +799,14 @@ for (const backend of testBackends()) {
       expect(computeExtractableContentHash(multiNewlineFenced)).toBe(computeExtractableContentHash(multiNewlineBase));
       expect(computeExtractableWatermarkSha256(multiNewlineFenced)).toBe(computeExtractableWatermarkSha256(multiNewlineBase));
       expect(computeExtractableContentHash('Alice founded Acme.\n\n## Facts\n- Manual prose bullet')).not.toBe(computeExtractableContentHash('Alice founded Acme.'));
-      // Code-quoted and unclosed facts fence markers keep trailing edits hashed.
+      // Code-quoted and unclosed facts fence markers keep trailing edits hashed for change detection...
       expect(computeExtractableContentHash('Doc `<!--- gbrain:facts:begin -->`\nAlice is engineer.')).not.toBe(computeExtractableContentHash('Doc `<!--- gbrain:facts:begin -->`\nAlice is CEO.'));
       expect(computeExtractableContentHash('Unclosed <!--- gbrain:facts:begin -->\nAlice is engineer.')).not.toBe(computeExtractableContentHash('Unclosed <!--- gbrain:facts:begin -->\nAlice is CEO.'));
+      // ...while LLM privacy stripping fails closed via protectedRegions even inside balanced code fences or unpaired begin markers.
+      const secretFactsFence = renderFactsTable([{ rowNum: 1, claim: 'SECRET_PRIVATE_FACT_ROW', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2026-01-01', validUntil: undefined, source: 'note', context: '', active: true, supersededBy: undefined, forgotten: false }]);
+      expect(stripProtectedFencesForLlmExtraction(`Prose\n\`\`\`\n## Facts\n${secretFactsFence}\n\`\`\``)).not.toContain('SECRET_PRIVATE_FACT_ROW');
+      expect(stripProtectedFencesForLlmExtraction(`Prose\n~~~\n## Takes\n${TAKES_FENCE_BEGIN}\n- SECRET_PRIVATE_TAKE\n${TAKES_FENCE_END}\n~~~`)).not.toContain('SECRET_PRIVATE_TAKE');
+      expect(stripProtectedFencesForLlmExtraction(`Prose\n<!--- gbrain:facts:begin -->\nSECRET_UNPAIRED_TAIL`)).not.toContain('SECRET_UNPAIRED_TAIL');
 
       // 2. probeCutCFactsReceiptsSql never treats partial/unrelated facts rows as whole-page completion.
       const pCut = await seedPage(engine, { slug: 'people/alice-cutc' });

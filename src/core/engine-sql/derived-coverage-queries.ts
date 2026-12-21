@@ -399,6 +399,8 @@ export async function readFactsCoverageHealthSql(
         AND NOT COALESCE(src.config->>'guest' = 'true', false)
         AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
         AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+        AND NOT (pg_catalog.row_security_active('guest_sources') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_sources'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
+        AND NOT (pg_catalog.row_security_active('guest_marks') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_marks'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
         AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))
       GROUP BY p.source_id
      HAVING COUNT(*) FILTER (WHERE s.outcome = 'pending' AND COALESCE(s.first_pending_at, s.updated_at) <= now() - ($1::double precision * interval '1 second')) > 0

@@ -346,9 +346,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
                 .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
               if (cov?.in_flight_attempt_id === outcomeParams.attemptId) {
                 const wp = cov.write_policy;
-                const policyAdvanced = (wp?.authority_revision ?? wp?.pending_revision) === live.revision
+                safeSelfFence = (wp?.authority_revision ?? wp?.pending_revision) === live.revision
                   && (wp?.authority_body_generation == null || wp.authority_body_generation === live.bodyGeneration);
-                safeSelfFence = policyAdvanced || (wp == null && selfFenced === true);
               }
             }
           }

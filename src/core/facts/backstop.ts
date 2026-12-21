@@ -1135,9 +1135,10 @@ async function runPipelineBodyInner(
   }
 
   const notabilityAdmission = resolveNotabilityAdmission(ctx.notabilityFilter);
-  const llmTurnText = input.extractText !== undefined
-    ? input.extractText
-    : (input.pageSlug ? (await import('./durable-coverage.ts')).stripManagedFencesForExtraction(input.turnText) : input.turnText);
+  const rawLlmTurnText = input.extractText !== undefined ? input.extractText : input.turnText;
+  const llmTurnText = input.pageSlug
+    ? (await import('./durable-coverage.ts')).stripProtectedFencesForLlmExtraction(rawLlmTurnText)
+    : rawLlmTurnText;
   const extract = () => extractFactsFromTurnWithOutcome({
     turnText: llmTurnText,
     sessionId: ctx.sessionId,

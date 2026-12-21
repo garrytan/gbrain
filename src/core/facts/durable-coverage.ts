@@ -44,7 +44,8 @@ import { isMissingSchemaObject } from '../utils.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
-import { indexOfOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
+import { indexOfOutsideCode, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
+import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -128,6 +129,24 @@ export function stripManagedFencesForExtraction(body: string): string {
   }
   out += body.slice(cursor);
   return out;
+}
+
+/**
+ * Fail-closed privacy strip for LLM extraction input (parity with sanitizeRemoteBody):
+ * strips every protected ## Facts and ## Takes region via protectedRegions (never skipping
+ * balanced code fences and truncating at unpaired begin markers), then removes remaining
+ * managed fences/headings.
+ */
+export function stripProtectedFencesForLlmExtraction(body: string): string {
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const region of regions) {
+    parts.push(body.slice(cursor, region.start));
+    cursor = region.end;
+  }
+  parts.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
+  return stripManagedFencesForExtraction(parts.join(''));
 }
 
 export function computeExtractableContentHash(compiledTruth: string): string {
@@ -672,13 +691,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
         if (!params.unmanaged.segmented) {
           safeSelfFence = params.matchesSnapshot(fresh);
         } else if (isSegmentedPage(fresh.page)) {
-          if (initialBodyGeneration !== null && fresh.bodyGeneration === initialBodyGeneration) {
-            safeSelfFence = true;
-          } else if (attemptId !== null && res.entity_slugs?.includes(params.slug)) {
-            // silent-read-ok: self-fence CAS check; read failure falls back to lease release
-            const cov = await readDerivedCoverageRowSql(engine, params.unmanaged.pageId, 'facts_backstop').catch((err) => { rethrowCapabilityRefusal(err); return null; });
-            safeSelfFence = cov?.in_flight_attempt_id === attemptId;
-          }
+          safeSelfFence = initialBodyGeneration !== null && fresh.bodyGeneration === initialBodyGeneration;
         }
       }
       if (safeSelfFence && fresh) {
