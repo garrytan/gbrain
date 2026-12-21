@@ -970,7 +970,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         manifestBytesRead = raw.byteLength;
         manifest = validateLibraryManifest(JSON.parse(raw.toString('utf8')));
       } catch (err) {
-        handleInterruptError(err);
+        throw handleInterruptError(err);
       }
     }
 
@@ -1119,7 +1119,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
       };
     } catch (err) {
       try { stagingDb.close(); } catch {}
-      handleInterruptError(err);
+      throw handleInterruptError(err);
     }
   } finally {
     catalogDb.close();

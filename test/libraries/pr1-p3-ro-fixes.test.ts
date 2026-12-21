@@ -9,7 +9,9 @@ import { boundLibraryEvidenceBundle } from '../../src/core/libraries/render.ts';
 import { ReadOnlyLibraryStorage } from '../../src/core/libraries/storage-ro.ts';
 import { LocalStorage } from '../../src/core/storage/local.ts';
 import { newspaperOcrAdapter } from '../../src/core/libraries/adapters/newspaper-ocr.ts';
+import { wrapBuiltinAdapter } from '../../src/libraries/adapter-ipc.ts';
 import { openLibraryCatalog, readCatalogState } from '../../src/libraries/catalog.ts';
+const noopLogger = { info() {}, warn() {}, error() {}, debug() {} } as unknown as OperationContext['logger'];
 import { resolveLibraryDir } from '../../src/libraries/fs-guard.ts';
 import { indexLibrary } from '../../src/libraries/indexer.ts';
 import {
@@ -83,13 +85,17 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
 
       const makeCtx = (overrides: Partial<OperationContext> = {}): OperationContext => ({
         engine: sharedEngine,
+        config: { engine: 'pglite' } as OperationContext['config'],
+        logger: noopLogger,
+        dryRun: false,
+        sourceId: 'default',
         remote: true,
         transport: 'http',
+        ...overrides,
         auth: {
           ...baseAuth,
           ...overrides.auth,
         } as OperationContext['auth'],
-        ...overrides,
       });
 
       const searchOp = operations.find((o) => o.name === 'search')!;
@@ -225,8 +231,8 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
     const runSizeCap = () => indexLibrary({
       gbrainHome: homeA,
       library: libA,
-      storage: new ReadOnlyLibraryStorage(new LocalStorage(corpusA), { storageKind: 'local', bucketOrRoot: corpusA }),
-      adapter: newspaperOcrAdapter,
+      storage: new ReadOnlyLibraryStorage(new LocalStorage(corpusA), {}),
+      adapter: wrapBuiltinAdapter(newspaperOcrAdapter),
       maxIndexBytes: 100, // SQLite staging DB header alone is >100 bytes
     });
 
@@ -265,8 +271,8 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
     const runReqCap = () => indexLibrary({
       gbrainHome: homeB,
       library: libB,
-      storage: new ReadOnlyLibraryStorage(mockS3, { storageKind: 's3', bucketOrRoot: 'synthetic-archive-bucket' }),
-      adapter: newspaperOcrAdapter,
+      storage: new ReadOnlyLibraryStorage(mockS3, { bucket: 'synthetic-archive-bucket' }),
+      adapter: wrapBuiltinAdapter(newspaperOcrAdapter),
       maxRequests: 1,
     });
 
@@ -292,9 +298,9 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         const groupId = `newspaper:${slug}`;
         groups.push({
           evidence_group: groupId,
-          library_slug: slug,
-          source_label: `Archive Library ${l}`,
+          label: `Archive Library ${l}`,
           item_count: itemsPerLib,
+          libraries: [slug],
         });
         for (let i = 0; i < itemsPerLib; i++) {
           const cit = `cit:v1:${slug}:snap_${'a'.repeat(24)}:1906-04-18.jsonl:raw_bytes:0:120:${'b'.repeat(16)}`;
@@ -311,16 +317,29 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
           items.push({
             citation_id: cit,
             library_slug: slug,
+            library_title: `Archive Library ${l}`,
+            snapshot_id: `snap_${'a'.repeat(24)}`,
+            snapshot_status: 'active',
             evidence_group: groupId,
+            evidence_group_label: `Archive Library ${l}`,
+            evidence_kind: 'contemporary_reporting',
+            text_origin: 'ocr',
             title: `Edition ${l} Article ${i} — Morning Report`,
             doc_date: '1906-04-18',
             excerpt: excerptText,
-            score: 10 - i,
-            locator_canonical: 'raw_bytes:0:120',
-            content_sha256: 'd'.repeat(64),
-            pin,
             quoted: 'library',
-            untrusted: true,
+            ocr_status: 'complete',
+            ocr_engine: 'alto-ocr-v4',
+            ocr_confidence: 0.94,
+            ocr_limitation_note: null,
+            scan_ref: null,
+            revision_id: `rev-${i}`,
+            revision_timestamp: null,
+            section_path: null,
+            timestamp_start: null,
+            timestamp_end: null,
+            score: 10 - i,
+            pin,
           });
         }
       }
@@ -464,7 +483,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         backend: 'local',
         bucketUri: corpusDir,
         adapterId: 'newspaper-ocr-v1',
-        visibilityScope: 'owner',
+        visibilityScope: 'owner_only',
         gbrainHome: home,
       });
       await indexLibraryHost(sharedEngine, { librarySlug: 'sf-until-leak', gbrainHome: home });
@@ -475,7 +494,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         backend: 'local',
         bucketUri: corpusCovDir,
         adapterId: 'newspaper-ocr-v1',
-        visibilityScope: 'owner',
+        visibilityScope: 'owner_only',
         gbrainHome: home,
       });
       await indexLibraryHost(sharedEngine, { librarySlug: 'sf-until-boundary-cov', gbrainHome: home });
@@ -483,11 +502,21 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       const searchOp = operations.find((o) => o.name === 'search')!;
       const queryOp = operations.find((o) => o.name === 'query')!;
 
+      const localCtx = (meta: Record<string, unknown>): OperationContext => ({
+        engine: sharedEngine,
+        config: { engine: 'pglite' } as OperationContext['config'],
+        logger: noopLogger,
+        dryRun: false,
+        sourceId: 'default',
+        remote: false,
+        emitResponseMeta: (k, v) => { meta[k] = v; },
+      });
+
       // (a) search & query with bare until="1906-04-18" must NOT return 1906-04-19's "Nextdayferryboat"
       for (const op of [searchOp, queryOp]) {
         const meta: Record<string, unknown> = {};
         await op.handler(
-          { engine: sharedEngine, remote: false, emitResponseMeta: (k, v) => { meta[k] = v; } },
+          localCtx(meta),
           { query: 'Nextdayferryboat', since: '1906-04-18', until: '1906-04-18', libraries: ['sf-until-leak'] },
         );
         const lb = (meta.retrieval as { library_evidence?: LibraryEvidenceBundle } | undefined)?.library_evidence;
@@ -497,7 +526,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       // (b) bare until="1906-04-18" on complete 1906-04-01..1906-04-18 library must emit searched_no_match (NOT missing_issue for 1906-04-19)
       const covMeta: Record<string, unknown> = {};
       await searchOp.handler(
-        { engine: sharedEngine, remote: false, emitResponseMeta: (k, v) => { covMeta[k] = v; } },
+        localCtx(covMeta),
         { query: 'nonexistenttermxyz', since: '1906-04-01', until: '1906-04-18', libraries: ['sf-until-boundary-cov'] },
       );
       const covLb = (covMeta.retrieval as { library_evidence?: LibraryEvidenceBundle } | undefined)?.library_evidence;
