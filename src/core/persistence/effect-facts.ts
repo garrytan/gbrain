@@ -107,7 +107,7 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
   if (!live || isSegmentedPage(live) || bodyUnread(page) || live.compiled_truth !== page.compiled_truth) return false;
   if (!isFactsBackstopEligible(slug, live).ok) return false;
   const extractableHash = computeExtractableContentHash(live.compiled_truth);
-  const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash)
+  const durable = await readDurableFactsOfferStateSql(engine, live.id, extractableHash, before?.revision ?? null)
     .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
   if (durable?.exists) {
     if (durable.covered && !durable.pending) return true;

@@ -17,7 +17,7 @@ import { PAGE_WRITE_NOTABILITY_FILTER_DEFAULT, PAGE_WRITE_NOTABILITY_FILTER_KEY,
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
 import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
-import { computeExtractableContentHash, computeFactsPolicyHash, computeRawBodySha256, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
+import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
@@ -28,12 +28,9 @@ import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
-const PURE_METADATA_COVERAGE_ADVANCE_OPERATIONS = new Set([
+const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
   'add_tag', 'remove_tag', 'add_timeline_entry',
   'add_link', 'remove_link',
-]);
-
-const COVERED_ONLY_COVERAGE_ADVANCE_OPERATIONS = new Set([
   'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
   'remember', 'forget', 'forget_fact',
   'loops_close', 'decide_proposal', 'trust_owner_page', 'trust_release',
@@ -174,7 +171,6 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           writePolicy: {
             origin_kind: originKind,
             authority_revision: snapshot.revision,
-            ...(!segmented ? { authority_raw_body_sha256: computeRawBodySha256(snapshot.page.compiled_truth) } : {}),
             notability_filter: notabilityFilter,
             visibility,
             remote_write: row.authority?.remote !== false,
@@ -199,19 +195,16 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         ? String((outcome.facts_backstop as { skipped: string }).skipped)
         : undefined;
       if (skipReason === undefined) {
-        const isPureMetadataOp = PURE_METADATA_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '');
-        const isCoveredOnlyOp =
-          COVERED_ONLY_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '')
+        const isNonBodyOp =
+          NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '')
           || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
-        if (isPureMetadataOp || isCoveredOnlyOp) {
+        if (isNonBodyOp) {
           const seg = isSegmentedPage(snapshot.page);
           await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
             pageId: Number(snapshot.page.id),
             readRevision: snapshot.revision,
             extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
-            rawBodySha256: seg ? null : computeRawBodySha256(snapshot.page.compiled_truth),
             bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
-            coveredOnly: !isPureMetadataOp,
             inTransaction: true,
             lockedPage,
           }).catch(err => {

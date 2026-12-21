@@ -473,10 +473,6 @@ export async function runFactsBackstop(
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
-        const contentHash = createHash('sha256')
-          .update(parsedPage.compiled_truth)
-          .digest('hex')
-          .slice(0, 16);
         const minions = new MinionQueue(ctx.engine);
         // [ENG-8] Caller-unset visibility resolves the brain default HERE
         // (not in the long-lived worker) so the durable payload carries the
@@ -484,14 +480,17 @@ export async function runFactsBackstop(
         const { resolveDefaultVisibility } = await import('./visibility.ts');
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
+        let liveBodyForHash = parsedPage.compiled_truth;
         if (pageRow && !pageRow.page.deleted_at) {
           const { computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
+          const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
+          if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
           const marked = await markFactsPending(ctx.engine, {
             pageId: Number(pageRow.page.id),
             revision: pageRow.revision,
-            compiledTruth: seg ? null : parsedPage.compiled_truth,
+            compiledTruth: liveCompiledTruth,
             segmented: seg,
             bodyGeneration: seg ? (pageRow.bodyGeneration ?? null) : null,
             policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source }),
@@ -527,7 +526,7 @@ export async function runFactsBackstop(
             queue: 'default',
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
+            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${createHash('sha256').update(liveBodyForHash).digest('hex').slice(0, 16)}`,
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would
@@ -551,8 +550,8 @@ export async function runFactsBackstop(
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const {
       computeExtractableContentHash,
+      computeExtractableWatermarkSha256,
       computeFactsPolicyHash,
-      computeRawBodySha256,
       markUnmanagedInProcessFactsPending,
       runInProcessQueuedExtractionWithCoverage,
     } = await import('./durable-coverage.ts');
@@ -567,7 +566,7 @@ export async function runFactsBackstop(
       : computeExtractableContentHash(parsedPage.compiled_truth);
     const queuedBodySha256 = parsedPage.segmentedPageId !== undefined
       ? null
-      : computeRawBodySha256(parsedPage.compiled_truth);
+      : computeExtractableWatermarkSha256(parsedPage.compiled_truth);
     const pendingRes = await markUnmanagedInProcessFactsPending(ctx.engine, {
       slug: parsedPage.slug,
       sourceId: ctx.sourceId ?? 'default',
@@ -720,8 +719,10 @@ async function runPipeline(
   // Large pages A7: past the watermark the extractor reads only the appended
   // tail; without a usable one it reads the head and the receipt says so.
   const { MAX_TURN_TEXT_CHARS } = await import('./extract.ts');
+  const { stripManagedFencesForExtraction } = await import('./durable-coverage.ts');
+  const extractableBody = stripManagedFencesForExtraction(parsedPage.compiled_truth);
   const { pageId, stored, inputTruncated } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
-  const plan = planExtraction(parsedPage.compiled_truth, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
+  const plan = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
   if (!plan.text) {
     let noopSettled = false;
     if (pageId !== null && ctx.readRevision) {
@@ -744,7 +745,7 @@ async function runPipeline(
   const result = await runPipelineWithBody(
     {
       turnText: parsedPage.compiled_truth,
-      ...(plan.mode === 'full' ? {} : { extractText: plan.text }),
+      ...(plan.text !== parsedPage.compiled_truth ? { extractText: plan.text } : {}),
       isDreamGenerated: false,  // eligibility check already rejected dream pages
       ref: parsedPage.slug,
       // #4819: page provenance for DB-only rows. The turn-path entry
@@ -856,7 +857,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
   const gateInput = derivedGateInput(derivation.trust, ctx.persistenceRequestId);
   const write_gate = emptyGateTally();
   const decideFact = (row: { fact: string; context?: string | null; source?: string | null }, slug: string | null, payload: Record<string, unknown>) =>
-    decideFactWrite({ ...row, source_text: row.fact.includes('[redacted]') ? input.turnText : null },
+    decideFactWrite({ ...row, source_text: row.fact.includes('[redacted]') ? (input.extractText ?? input.turnText) : null },
       { sourceId: ctx.sourceId, slug, payload: { ...payload, embedding: null }, input: gateInput, cfg: gateCfg });
   /** A DB-only insert: one attributed transaction at the derived tier, gated, with input edges for a new row. */
   const insertDerivedFact = (newFact: NewFact, originalSubject?: string | null) => maintenanceTransaction(ctx.engine, tx =>
@@ -1117,8 +1118,11 @@ async function runPipelineBodyInner(
   }
 
   const notabilityAdmission = resolveNotabilityAdmission(ctx.notabilityFilter);
+  const llmTurnText = input.extractText !== undefined
+    ? input.extractText
+    : (input.pageSlug ? (await import('./durable-coverage.ts')).stripManagedFencesForExtraction(input.turnText) : input.turnText);
   const extract = () => extractFactsFromTurnWithOutcome({
-    turnText: input.extractText ?? input.turnText,
+    turnText: llmTurnText,
     sessionId: ctx.sessionId,
     entityHints: ctx.entityHints,
     source: ctx.source,

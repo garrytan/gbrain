@@ -33,6 +33,7 @@ import {
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DueDerivedPageRow,
+  type LeaseScopeFence,
   type LockedPageSnapshot,
   type RecordOutcomeResult,
   type SourceFactsCoverageHealth,
@@ -40,6 +41,8 @@ import {
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
+import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
@@ -54,11 +57,32 @@ import type { FactsBackstopResult } from './backstop.ts';
 export { DEFAULT_IN_FLIGHT_LEASE_MS, DEFAULT_MAX_FAILURE_BUDGET, FACTS_DURABLE_SINCE_KEY };
 export type { SourceFactsCoverageHealth };
 
-const FACTS_FENCE_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as const;
+const MANAGED_FENCE_PAIRS = [
+  { begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END },
+  { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END },
+  { begin: LINKS_FENCE_BEGIN, end: LINKS_FENCE_END },
+] as const;
 
-function stripFactsFenceForHash(body: string): string {
-  if (!body.includes(FACTS_FENCE_BEGIN) && !body.includes(FACTS_FENCE_END)) return body;
-  const { regions } = protectedRegions(body, FACTS_FENCE_PAIR);
+const MANAGED_FENCE_HEADING_RES = [
+  /(?:^|\r?\n)## Facts[ \t]*(?:\r?\n)+$/,
+  /(?:^|\r?\n)## Takes[ \t]*(?:\r?\n)+$/,
+  /(?:^|\r?\n)## Links[ \t]*(?:\r?\n)+$/,
+] as const;
+
+const EMPTY_AFTER_FENCE_RE = /^[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*(?:$|## |<!--\s*timeline|---\s+timeline\s+---|<!---?\s*gbrain:(?:facts|takes|links):begin)/i;
+
+/**
+ * Strip balanced, reader-visible GBrain managed fences (## Facts, ## Takes, ## Links)
+ * and their empty section headings so both extractable-content hashing and LLM input
+ * are invariant to managed fence writes and never feed fence rows back into extraction.
+ */
+export function stripManagedFencesForExtraction(body: string): string {
+  const hasAny =
+    body.includes(FACTS_FENCE_BEGIN) || body.includes(FACTS_FENCE_END)
+    || body.includes(TAKES_FENCE_BEGIN) || body.includes(TAKES_FENCE_END)
+    || body.includes(LINKS_FENCE_BEGIN) || body.includes(LINKS_FENCE_END);
+  if (!hasAny) return body;
+  const { regions } = protectedRegions(body, MANAGED_FENCE_PAIRS);
   const liveRegions = regions.filter((r) => r.read);
   if (liveRegions.length === 0) return body;
   let out = '';
@@ -66,10 +90,11 @@ function stripFactsFenceForHash(body: string): string {
   for (const region of liveRegions) {
     let prefix = body.slice(cursor, region.start);
     const after = body.slice(region.end);
-    const headingMatch = /(?:^|\n)## Facts[ \t]*\n+$/.exec(prefix);
-    const emptyAfter = /^[ \t]*(?:\n|$)(?:[ \t]*\n)*(?:$|## |<!--\s*timeline|---\s+timeline\s+---)/i.test(after);
-    if (headingMatch && emptyAfter) {
-      prefix = prefix.slice(0, headingMatch.index + (headingMatch[0].startsWith('\n') ? 1 : 0));
+    const headingRe = MANAGED_FENCE_HEADING_RES[region.pair];
+    const headingMatch = headingRe ? headingRe.exec(prefix) : null;
+    if (headingMatch && EMPTY_AFTER_FENCE_RE.test(after)) {
+      const leadingNewlineLen = headingMatch[0].startsWith('\r\n') ? 2 : (headingMatch[0].startsWith('\n') ? 1 : 0);
+      prefix = prefix.slice(0, headingMatch.index + leadingNewlineLen);
     }
     out += prefix;
     cursor = region.end;
@@ -79,12 +104,12 @@ function stripFactsFenceForHash(body: string): string {
 }
 
 export function computeExtractableContentHash(compiledTruth: string): string {
-  const normalized = stripFactsFenceForHash(compiledTruth.replace(/\r\n?/g, '\n')).trim();
+  const normalized = stripManagedFencesForExtraction(compiledTruth.replace(/\r\n?/g, '\n')).trim();
   return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
-export function computeRawBodySha256(compiledTruth: string): string {
-  return createHash('sha256').update(compiledTruth, 'utf8').digest('hex');
+export function computeExtractableWatermarkSha256(compiledTruth: string): string {
+  return createHash('sha256').update(stripManagedFencesForExtraction(compiledTruth), 'utf8').digest('hex');
 }
 
 export const CANONICAL_FACTS_ORIGINS = [
@@ -169,17 +194,6 @@ export async function markFactsPending(
   const extractableHash = !params.segmented && params.compiledTruth !== null
     ? computeExtractableContentHash(params.compiledTruth)
     : null;
-  const rawBodySha256 = !params.segmented && params.compiledTruth !== null
-    ? computeRawBodySha256(params.compiledTruth)
-    : null;
-  const writePolicy = params.writePolicy
-    ? {
-        ...params.writePolicy,
-        ...(rawBodySha256 && !params.writePolicy.authority_raw_body_sha256
-          ? { authority_raw_body_sha256: rawBodySha256 }
-          : {}),
-      }
-    : null;
   return markDerivedPendingSql(engine, {
     pageId: params.pageId,
     pipeline: 'facts_backstop',
@@ -188,7 +202,7 @@ export async function markFactsPending(
     bodyGeneration: params.bodyGeneration ?? null,
     policyHash: params.policyHash,
     authorityRequestId: params.authorityRequestId ?? null,
-    writePolicy,
+    writePolicy: params.writePolicy ?? null,
     inTransaction: params.inTransaction,
     lockedPage: params.lockedPage,
   });
@@ -222,7 +236,7 @@ export async function markUnmanagedInProcessFactsPending(
   const marked = await markFactsPending(engine, {
     pageId,
     revision: snap.revision,
-    compiledTruth: segmented ? null : params.compiledTruth,
+    compiledTruth: segmented ? null : snap.page.compiled_truth,
     segmented,
     bodyGeneration: segmented ? (snap.bodyGeneration ?? null) : null,
     policyHash: params.policyHash,
@@ -369,8 +383,13 @@ export async function claimAndReconcileFactsAttempt(
   return { action: 'proceed', attemptId: claim.attemptId, row: claim.row };
 }
 
-export async function markFactsDispatched(engine: BrainEngine, pageId: number, attemptId: string): Promise<boolean> {
-  return markDerivedDispatchedSql(engine, pageId, attemptId, 'facts_backstop');
+export async function markFactsDispatched(
+  engine: BrainEngine,
+  pageId: number,
+  attemptId: string,
+  scope?: LeaseScopeFence,
+): Promise<boolean> {
+  return markDerivedDispatchedSql(engine, pageId, attemptId, 'facts_backstop', scope);
 }
 
 export async function attachFactsProviderBatchRef(
@@ -378,8 +397,9 @@ export async function attachFactsProviderBatchRef(
   pageId: number,
   attemptId: string,
   providerBatchRef: string,
+  scope?: LeaseScopeFence,
 ): Promise<boolean> {
-  return attachDerivedProviderBatchRefSql(engine, pageId, attemptId, providerBatchRef, 'facts_backstop');
+  return attachDerivedProviderBatchRefSql(engine, pageId, attemptId, providerBatchRef, 'facts_backstop', scope);
 }
 
 export async function renewFactsLease(
@@ -387,8 +407,9 @@ export async function renewFactsLease(
   pageId: number,
   attemptId: string,
   leaseMs = DEFAULT_IN_FLIGHT_LEASE_MS,
+  scope?: LeaseScopeFence,
 ): Promise<boolean> {
-  return renewDerivedCoverageLeaseSql(engine, pageId, attemptId, leaseMs, 'facts_backstop');
+  return renewDerivedCoverageLeaseSql(engine, pageId, attemptId, leaseMs, 'facts_backstop', scope);
 }
 
 export async function releaseFactsLease(engine: BrainEngine, pageId: number, attemptId: string): Promise<boolean> {
@@ -536,9 +557,10 @@ export async function runInProcessQueuedExtractionWithCoverage(
   if (claim && claim.action !== 'proceed') return;
   const attemptId = claim?.action === 'proceed' ? claim.attemptId : null;
   let leaseTimer: ReturnType<typeof setInterval> | null = null;
+  const leaseScope: LeaseScopeFence = { readRevision, policyHash: params.policyHash };
   if (attemptId) {
     leaseTimer = setInterval(() => {
-      void renewFactsLease(engine, params.unmanaged!.pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS).catch(() => undefined);
+      void renewFactsLease(engine, params.unmanaged!.pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, leaseScope).catch(() => undefined);
     }, Math.floor(DEFAULT_IN_FLIGHT_LEASE_MS / 3));
     leaseTimer.unref?.();
   }
@@ -550,7 +572,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
       strictCoverage: attemptId !== null,
       onBeforeLlmDispatch: async () => {
         if (attemptId) {
-          const ok = await markFactsDispatched(engine, params.unmanaged!.pageId, attemptId);
+          const ok = await markFactsDispatched(engine, params.unmanaged!.pageId, attemptId, leaseScope);
           if (!ok) throw new Error('lease_lost');
         }
         llmDispatched = true;
@@ -566,6 +588,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
         errorCode: llmDispatched ? 'aborted_post_dispatch' : 'aborted',
         retryDelayMs: llmDispatched ? 60_000 : 5_000,
         budgetDelta: llmDispatched ? 1 : 0,
+        preserveDispatchedAt: llmDispatched,
       }).catch(() => undefined);
       return;
     }
@@ -622,6 +645,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
       errorCode: aborted ? (llmDispatched ? 'aborted_post_dispatch' : 'aborted') : (err instanceof Error ? err.name : 'inproc_error'),
       retryDelayMs: aborted && !llmDispatched ? 5_000 : 60_000,
       budgetDelta: llmDispatched ? 1 : 0,
+      preserveDispatchedAt: aborted && llmDispatched,
     }).catch(() => undefined);
     throw err;
   } finally {
@@ -660,7 +684,15 @@ export interface ReconcileFactsResult {
   enqueued: number;
   skippedPolicy: number;
   alreadyQueued: number;
+  errors: number;
 }
+
+const TERMINAL_MANAGED_AUTHORITY_CODES = new Set([
+  'permission_denied',
+  'source_changed',
+  'page_not_found',
+  'actor_unlinked',
+]);
 
 async function validateManagedAuthorityForDuePage(
   engine: BrainEngine,
@@ -681,7 +713,7 @@ async function validateManagedAuthorityForDuePage(
   try {
     await authorizeFactsBackstop(engine, req, false);
   } catch (err) {
-    if (err instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(err.code)) {
+    if (err instanceof OperationError && TERMINAL_MANAGED_AUTHORITY_CODES.has(err.code)) {
       return { ok: false, reason: err.code };
     }
     throw err;
@@ -693,7 +725,7 @@ export async function reconcileDueFactsPages(
   engine: BrainEngine,
   opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean } = {},
 ): Promise<ReconcileFactsResult> {
-  const res: ReconcileFactsResult = { scanned: 0, enqueued: 0, skippedPolicy: 0, alreadyQueued: 0 };
+  const res: ReconcileFactsResult = { scanned: 0, enqueued: 0, skippedPolicy: 0, alreadyQueued: 0, errors: 0 };
   if (!(await isFactsExtractionEnabled(engine))) return res;
 
   let due: DueDerivedPageRow[];
@@ -718,85 +750,104 @@ export async function reconcileDueFactsPages(
   const defaultVisibility = await resolveDefaultVisibility(engine);
 
   for (const row of due) {
-    if (await hasLiveFactsWorkForRevisionSql(engine, row.page_id, row.knowledge_revision)) {
-      res.alreadyQueued++;
-      continue;
-    }
-    const guestSkip = await guestSourceSkip(engine, 'facts_backstop', row.source_id);
-    if (guestSkip !== null) {
-      if (guestSkip.details.reason === 'guest_source') {
-        await clearStaleFactsAuthorityOnSkipSql(engine, {
-          pageId: row.page_id,
-          revision: row.knowledge_revision,
-          reason: 'guest_source',
-        });
-        res.skippedPolicy++;
-      }
-      continue;
-    }
-    // silent-read-ok: due page vanished or became unreadable concurrently; reconcile retries on next pass
-    const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, requireLiveSource: true }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
-    if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
-      continue;
-    }
-    if (!isSegmentedPage(snap.page)) {
-      const elig = isFactsBackstopEligible(row.slug, snap.page);
-      if (!elig.ok) {
-        await clearStaleFactsAuthorityOnSkipSql(engine, {
-          pageId: row.page_id,
-          revision: row.knowledge_revision,
-          reason: elig.reason,
-        });
-        res.skippedPolicy++;
+    try {
+      if (await hasLiveFactsWorkForRevisionSql(engine, row.page_id, row.knowledge_revision)) {
+        res.alreadyQueued++;
         continue;
       }
-    }
-
-    let persistenceRequestId: string | undefined;
-    let remoteWrite = row.write_policy?.remote_write === true;
-    if (managed) {
-      const auth = await validateManagedAuthorityForDuePage(engine, row);
-      if (!auth.ok) {
-        await clearStaleFactsAuthorityOnSkipSql(engine, {
-          pageId: row.page_id,
-          revision: row.knowledge_revision,
-          reason: auth.reason,
-        });
-        res.skippedPolicy++;
+      const guestSkip = await guestSourceSkip(engine, 'facts_backstop', row.source_id);
+      if (guestSkip !== null) {
+        if (guestSkip.details.reason === 'guest_source') {
+          await clearStaleFactsAuthorityOnSkipSql(engine, {
+            pageId: row.page_id,
+            revision: row.knowledge_revision,
+            reason: 'guest_source',
+          });
+          res.skippedPolicy++;
+        }
         continue;
       }
-      persistenceRequestId = auth.requestId;
-      remoteWrite = auth.remoteWrite;
+      // silent-read-ok: due page vanished or became unreadable concurrently; reconcile retries on next pass
+      const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, requireLiveSource: true }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+      if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
+        continue;
+      }
+      if (!isSegmentedPage(snap.page)) {
+        const elig = isFactsBackstopEligible(row.slug, snap.page);
+        if (!elig.ok) {
+          await clearStaleFactsAuthorityOnSkipSql(engine, {
+            pageId: row.page_id,
+            revision: row.knowledge_revision,
+            reason: elig.reason,
+          });
+          res.skippedPolicy++;
+          continue;
+        }
+      }
+
+      let persistenceRequestId: string | undefined;
+      let remoteWrite = row.write_policy?.remote_write === true;
+      if (managed) {
+        const auth = await validateManagedAuthorityForDuePage(engine, row);
+        if (!auth.ok) {
+          await clearStaleFactsAuthorityOnSkipSql(engine, {
+            pageId: row.page_id,
+            revision: row.knowledge_revision,
+            reason: auth.reason,
+          });
+          res.skippedPolicy++;
+          continue;
+        }
+        persistenceRequestId = auth.requestId;
+        remoteWrite = auth.remoteWrite;
+      }
+
+      const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
+      await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
+
+      const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
+      const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
+      const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
+      await queue.add(
+        'facts-absorb',
+        {
+          slug: row.slug,
+          sourceId: row.source_id,
+          source: originKind,
+          sessionId: row.write_policy?.session_key ?? `put_page:${row.slug}`,
+          notabilityFilter,
+          visibility,
+          page_id: row.page_id,
+          revision: row.knowledge_revision,
+          ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
+          ...(remoteWrite ? { remote_write: true } : {}),
+        },
+        {
+          queue: 'default',
+          idempotency_key: reconcileKey,
+          max_attempts: 5,
+          backoff_delay: 60_000,
+        },
+      );
+      res.enqueued++;
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      res.errors++;
+      const errCode = err instanceof OperationError
+        ? err.code
+        : (err instanceof Error ? err.name : 'reconcile_error');
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: row.page_id,
+        pipeline: 'facts_backstop',
+        readRevision: row.knowledge_revision,
+        outcome: 'deferred',
+        policyHash: row.policy_hash,
+        errorCode: `reconcile_${errCode}`,
+        retryDelayMs: 60_000,
+        budgetDelta: 0,
+        preserveDispatchedAt: row.dispatched_at !== null || row.provider_batch_ref !== null,
+      }).catch(() => undefined);
     }
-
-    const reconcileKey = `derived-facts-reconcile:${row.page_id}:${row.knowledge_revision}`;
-    await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
-
-    const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
-    const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
-    const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
-    await queue.add(
-      'facts-absorb',
-      {
-        slug: row.slug,
-        sourceId: row.source_id,
-        source: originKind,
-        sessionId: row.write_policy?.session_key ?? `put_page:${row.slug}`,
-        notabilityFilter,
-        visibility,
-        page_id: row.page_id,
-        revision: row.knowledge_revision,
-        ...(persistenceRequestId ? { persistence_request_id: persistenceRequestId } : {}),
-        ...(remoteWrite ? { remote_write: true } : {}),
-      },
-      {
-        queue: 'default',
-        idempotency_key: reconcileKey,
-        max_attempts: 5,
-        backoff_delay: 60_000,
-      },
-    );
-    res.enqueued++;
   }
 
   return res;

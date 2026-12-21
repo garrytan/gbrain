@@ -201,7 +201,6 @@ export async function recordFactWithdrawal(
             previousRevision: prior?.revision ?? null,
             previousBodyGeneration: prior?.bodyGeneration ?? null,
             forceBodyUnchanged: true,
-            coveredOnly: true,
             inTransaction: true,
             lockedPage: { id: Number(page.id), knowledgeRevision: page.knowledge_revision, deletedAt: null },
           }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });

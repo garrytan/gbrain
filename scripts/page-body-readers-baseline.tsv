@@ -305,6 +305,7 @@ src/core/facts/backstop.ts	runPipeline	field	STREAM
 src/core/facts/claim-match-sql.ts	carriesClaimSql	sql	STREAM	strpos over NULL never matches a segmented page; withSegmentedProse probes its segment texts
 src/core/facts/conversation-window-extract.ts	regularPageVersionToken	field	STREAM	
 src/core/facts/drain.ts	estimateBacklogUsd	sql	META	
+src/core/facts/durable-coverage.ts	markUnmanagedInProcessFactsPending	field	INLINE	skips segmented pages (isSegmentedPage) before hashing inline compiled_truth paired with snap.revision
 src/core/facts/eligibility.ts	isFactsBackstopEligible	field	LEAD	
 src/core/facts/fence-fact-append.ts	prepareFenceFactAppend	call:serializePageToMarkdown	SEGW	assertInlineBody first
 src/core/facts/fence-fact-append.ts	prepareFenceFactAppend	field	SEGW	assertInlineBody before the fence write

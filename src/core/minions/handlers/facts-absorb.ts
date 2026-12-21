@@ -224,8 +224,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       claimAndReconcileFactsAttempt,
       classifyFactsExtractionOutcome,
       computeExtractableContentHash,
+      computeExtractableWatermarkSha256,
       computeFactsPolicyHash,
-      computeRawBodySha256,
       DEFAULT_IN_FLIGHT_LEASE_MS,
       isMissingDerivedCoverageSchemaError,
       markFactsDispatched,
@@ -260,7 +260,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         bodyGeneration,
         policyHash,
         segmented,
-        bodySha256: segmented ? null : computeRawBodySha256(page.compiled_truth),
+        bodySha256: segmented ? null : computeExtractableWatermarkSha256(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
@@ -289,8 +289,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         }
         attemptId = claim.attemptId;
         priorConsecutiveFailures = claim.row.consecutive_failures;
+        const leaseScope = { readRevision, policyHash };
         leaseTimer = setInterval(() => {
-          if (attemptId) void renewFactsLease(engine, pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS).catch(() => undefined);
+          if (attemptId) void renewFactsLease(engine, pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, leaseScope).catch(() => undefined);
         }, Math.floor(DEFAULT_IN_FLIGHT_LEASE_MS / 3));
         leaseTimer.unref?.();
       }
@@ -379,7 +380,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           strictCoverage: attemptId !== null,
           onBeforeLlmDispatch: async () => {
             if (attemptId) {
-              const ok = await markFactsDispatched(engine, pageId, attemptId);
+              const ok = await markFactsDispatched(engine, pageId, attemptId, { readRevision, policyHash });
               if (!ok) throw new JobDeferredError('lease_lost', `lost facts-absorb lease before dispatch for ${slug}`, 15_000);
             }
             llmDispatched = true;
@@ -392,7 +393,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-            errorCode: 'aborted_post_dispatch', retryDelayMs, budgetDelta: 1,
+            errorCode: 'aborted_post_dispatch', retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
           });
         } else {
           await recordCoverageSafe({ pageId, attemptId, readRevision, policyHash, outcome: 'deferred', errorCode: 'aborted', retryDelayMs: 5_000 });

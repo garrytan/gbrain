@@ -130,14 +130,17 @@ export async function readDurableFactsOfferStateSql(
   engine: BrainEngine,
   pageId: number,
   extractableHash: string,
+  beforeRevision?: string | null,
 ): Promise<DurableFactsOfferState> {
   const [row] = await engine.executeRaw<{
     outcome: DerivedCoverageOutcome | null;
+    covered_revision: string | null;
     covered_extractable_hash: string | null;
     first_pending_at: string | Date | null;
     live_lease: boolean;
   }>(
     `SELECT outcome,
+            covered_revision,
             covered_extractable_hash,
             first_pending_at,
             (in_flight_attempt_id IS NOT NULL AND in_flight_lease_expires_at > now()) AS live_lease
@@ -148,7 +151,14 @@ export async function readDurableFactsOfferStateSql(
   if (!row || row.outcome === null) {
     return { exists: false, covered: false, pending: false, outcome: null, firstPendingAt: null };
   }
-  const covered = isContentCoveredOutcome(row.outcome) && row.covered_extractable_hash === extractableHash;
+  const covered = isContentCoveredOutcome(row.outcome) && (
+    row.covered_extractable_hash === extractableHash
+    || (
+      row.covered_extractable_hash === null
+      && beforeRevision != null
+      && row.covered_revision === beforeRevision
+    )
+  );
   const pending = Boolean(row.live_lease)
     || row.outcome === 'pending'
     || row.outcome === 'deferred'
@@ -195,6 +205,7 @@ export async function discoverDueDerivedPagesSql(
          JOIN pages p ON p.id = s.page_id
          JOIN sources src ON src.id = p.source_id
         WHERE s.pipeline = $1::text
+          AND s.pipeline_version <= $2::integer
           AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
           AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
           AND p.deleted_at IS NULL
@@ -226,14 +237,15 @@ export async function discoverDueDerivedPagesSql(
             AND EXISTS (
               SELECT 1 FROM minion_jobs mj
                WHERE mj.name = 'facts-absorb'
+                 AND mj.idempotency_key LIKE 'facts-absorb:write:%'
                  AND mj.status IN ('dead', 'failed')
                  AND mj.data->>'page_id' = p.id::text
                  AND mj.data->>'revision' = p.knowledge_revision::text
             )
           )
         ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
-        LIMIT $2::integer`,
-      [pipeline, limit],
+        LIMIT $3::integer`,
+      [pipeline, pipelineVersion, limit],
     )
     : await engine.executeRaw<Record<string, unknown>>(
       `WITH cutoff AS (
@@ -293,6 +305,7 @@ export async function discoverDueDerivedPagesSql(
             AND EXISTS (
               SELECT 1 FROM minion_jobs mj
                WHERE mj.name = 'facts-absorb'
+                 AND mj.idempotency_key LIKE 'facts-absorb:write:%'
                  AND mj.status IN ('dead', 'failed')
                  AND mj.data->>'page_id' = p.id::text
                  AND mj.data->>'revision' = p.knowledge_revision::text
@@ -300,7 +313,8 @@ export async function discoverDueDerivedPagesSql(
           )
           AND (
             (
-              s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
+              s.pipeline_version <= $2::integer
+              AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
               AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
             )
             OR (
@@ -378,8 +392,13 @@ export async function readFactsCoverageHealthSql(
             MIN(COALESCE(s.first_pending_at, s.last_attempted_at, s.updated_at)) AS oldest_pending_at
        FROM page_extraction_state s
        JOIN pages p ON p.id = s.page_id AND p.deleted_at IS NULL
+       JOIN sources src ON src.id = p.source_id
       WHERE s.pipeline = 'facts_backstop'
         AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling', 'budget_exhausted', 'ambiguous_held')
+        AND NOT COALESCE(src.archived, false)
+        AND NOT COALESCE(src.config->>'guest' = 'true', false)
+        AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
+        AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
         AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))
       GROUP BY p.source_id
      HAVING COUNT(*) FILTER (WHERE s.outcome = 'pending' AND COALESCE(s.first_pending_at, s.updated_at) <= now() - ($1::double precision * interval '1 second')) > 0

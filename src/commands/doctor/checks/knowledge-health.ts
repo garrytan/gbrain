@@ -369,7 +369,13 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       try {
         coverageIssues = await readFactsCoverageHealth(engine, sourceIds);
       } catch (covErr) {
-        if (!isMissingDerivedCoverageSchemaError(covErr)) throw covErr;
+        const covCode = (covErr as { code?: string } | null)?.code;
+        if (covCode === '42501') {
+          check.status = 'warn';
+          check.message = `${check.message} RLS denies SELECT on page_extraction_state; durable facts coverage was skipped.`;
+        } else if (!isMissingDerivedCoverageSchemaError(covErr)) {
+          throw covErr;
+        }
       }
       const actionableCoverageIssues = isKeylessExtraction
         ? coverageIssues.filter(c => c.uncertain_reconciling > 0 || c.budget_exhausted > 0 || c.ambiguous_held > 0)

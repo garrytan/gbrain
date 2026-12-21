@@ -26,9 +26,9 @@ export type DerivedCoverageOutcome =
 
 export interface DerivedCoverageWritePolicy {
   origin_kind: string;
+  pending_revision?: string;
   authority_revision?: string;
   authority_extractable_hash?: string;
-  authority_raw_body_sha256?: string;
   authority_body_generation?: number;
   notability_filter?: 'all' | 'medium-and-up' | 'high-only';
   visibility?: string;
@@ -155,14 +155,30 @@ function blankCoverageRow(pageId: number, pipeline: DerivedPipeline, pipelineVer
   };
 }
 
+const CLEARED_ATTEMPT_STATE = {
+  last_attempted_revision: null,
+  next_retry_at: null,
+  consecutive_failures: 0,
+  failure_budget_spent: 0,
+  last_error_code: null,
+  in_flight_owner: null,
+  in_flight_lease_expires_at: null,
+  in_flight_attempt_id: null,
+  in_flight_idempotency_key: null,
+  dispatched_at: null,
+  provider_batch_ref: null,
+} as const;
+
 export function enrichWritePolicy(
   writePolicy: DerivedCoverageWritePolicy | null | undefined,
   extractableHash: string | null | undefined,
   bodyGeneration: number | null | undefined,
+  pendingRevision?: string | null,
 ): DerivedCoverageWritePolicy | null {
   if (!writePolicy) return null;
   return {
     ...writePolicy,
+    ...(pendingRevision ? { pending_revision: pendingRevision } : {}),
     ...(extractableHash ? { authority_extractable_hash: extractableHash } : {}),
     ...(bodyGeneration != null ? { authority_body_generation: bodyGeneration } : {}),
   };
@@ -196,7 +212,7 @@ export function transitionMarkPending(
   }
   const targetVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
   const extractableHash = input.extractableHash ?? null;
-  const effectivePolicy = enrichWritePolicy(input.writePolicy, extractableHash, input.bodyGeneration);
+  const effectivePolicy = enrichWritePolicy(input.writePolicy, extractableHash, input.bodyGeneration, input.revision);
   const authReqId = input.authorityRequestId ?? null;
 
   if (!existing) {
@@ -218,25 +234,16 @@ export function transitionMarkPending(
     return { write: null, result: { noopAdvanced: false, held: isHeldOutcome(existing.outcome) } };
   }
 
-  // Pipeline version upgrade: cleanly reset the row to pending so held/reconciling/batch fields never tear.
+  // Pipeline version upgrade: cleanly reset the row to pending so held/reconciling/batch/lease fields never tear.
   if (targetVer > existing.pipeline_version) {
     return {
       write: {
         ...existing,
+        ...CLEARED_ATTEMPT_STATE,
         pipeline_version: targetVer,
         policy_hash: input.policyHash,
         outcome: 'pending',
         first_pending_at: clock.nowIso,
-        next_retry_at: null,
-        consecutive_failures: 0,
-        failure_budget_spent: 0,
-        last_error_code: null,
-        in_flight_owner: null,
-        in_flight_lease_expires_at: null,
-        in_flight_attempt_id: null,
-        in_flight_idempotency_key: null,
-        dispatched_at: null,
-        provider_batch_ref: null,
         authority_request_id: authReqId,
         write_policy: effectivePolicy,
         updated_at: clock.nowIso,
@@ -246,8 +253,9 @@ export function transitionMarkPending(
   }
 
   const samePolicy = (existing.policy_hash ?? null) === (input.policyHash ?? null);
+  const sameCoveredPolicy = samePolicy || existing.policy_hash === null;
 
-  if (isContentCoveredOutcome(existing.outcome) && samePolicy) {
+  if (isContentCoveredOutcome(existing.outcome) && sameCoveredPolicy) {
     if (existing.covered_revision === input.revision) {
       return { write: null, result: { noopAdvanced: true, held: false } };
     }
@@ -256,6 +264,7 @@ export function transitionMarkPending(
         write: {
           ...existing,
           covered_revision: input.revision,
+          policy_hash: existing.policy_hash ?? input.policyHash,
           first_pending_at: null,
           next_retry_at: null,
           authority_request_id: authReqId ?? existing.authority_request_id,
@@ -300,7 +309,15 @@ export function transitionMarkPending(
   }
 
   // Same revision & policy without Cut C state: keep failure counters and first_pending_at, clear retry delay.
-  if (samePolicy && (sameAttemptRevision || (existing.outcome === 'pending' && existing.last_attempted_revision === null))) {
+  // Unattempted pending rows coalesce only when the stored pending/authority revision matches input.revision.
+  const sameUnattemptedPending =
+    existing.outcome === 'pending'
+    && existing.last_attempted_revision === null
+    && (
+      (existing.write_policy?.authority_revision != null && existing.write_policy.authority_revision === input.revision)
+      || (existing.write_policy?.pending_revision != null && existing.write_policy.pending_revision === input.revision)
+    );
+  if (samePolicy && (sameAttemptRevision || sameUnattemptedPending)) {
     return {
       write: {
         ...existing,
@@ -315,19 +332,14 @@ export function transitionMarkPending(
     };
   }
 
-  // New revision or changed policy: fresh pending cycle with reset retry budget.
+  // New revision or changed policy: fresh pending cycle with all stale lease/attempt/batch state cleared.
   return {
     write: {
       ...existing,
+      ...CLEARED_ATTEMPT_STATE,
       policy_hash: input.policyHash,
       outcome: 'pending',
       first_pending_at: clock.nowIso,
-      next_retry_at: null,
-      consecutive_failures: 0,
-      failure_budget_spent: 0,
-      last_error_code: null,
-      dispatched_at: null,
-      provider_batch_ref: null,
       authority_request_id: authReqId,
       write_policy: effectivePolicy,
       updated_at: clock.nowIso,
@@ -339,12 +351,10 @@ export function transitionMarkPending(
 export interface AdvanceNonBodyWriteInput {
   readRevision: string;
   extractableHash: string | null;
-  rawBodySha256?: string | null;
   bodyGeneration?: number | null;
   forceBodyUnchanged?: boolean;
   previousRevision?: string | null;
   previousBodyGeneration?: number | null;
-  coveredOnly?: boolean;
 }
 
 export function transitionAdvanceNonBodyWrite(
@@ -357,9 +367,6 @@ export function transitionAdvanceNonBodyWrite(
     return { write: null, result: false };
   }
   if (existing.outcome === 'skipped_policy') {
-    return { write: null, result: false };
-  }
-  if (input.coveredOnly && !isContentCoveredOutcome(existing.outcome)) {
     return { write: null, result: false };
   }
 
@@ -383,11 +390,8 @@ export function transitionAdvanceNonBodyWrite(
     if (isContentCoveredOutcome(existing.outcome)) {
       bodyMatches = existing.covered_extractable_hash !== null && existing.covered_extractable_hash === input.extractableHash;
     } else if (existing.write_policy !== null) {
-      const hashMatch = existing.write_policy.authority_extractable_hash != null
+      bodyMatches = existing.write_policy.authority_extractable_hash != null
         && existing.write_policy.authority_extractable_hash === input.extractableHash;
-      const rawMatch = !existing.write_policy.authority_raw_body_sha256
-        || (input.rawBodySha256 != null && existing.write_policy.authority_raw_body_sha256 === input.rawBodySha256);
-      bodyMatches = hashMatch && rawMatch;
     } else {
       // Fail-closed: write_policy IS NULL requires a proven non-null covered_extractable_hash match.
       bodyMatches = existing.covered_extractable_hash !== null && existing.covered_extractable_hash === input.extractableHash;
@@ -396,10 +400,11 @@ export function transitionAdvanceNonBodyWrite(
 
   if (!bodyMatches) return { write: null, result: false };
 
-  const updatedPolicy = existing.write_policy?.authority_revision
+  const updatedPolicy = existing.write_policy && (existing.write_policy.authority_revision || existing.write_policy.pending_revision)
     ? {
       ...existing.write_policy,
-      authority_revision: input.readRevision,
+      ...(existing.write_policy.authority_revision ? { authority_revision: input.readRevision } : {}),
+      ...(existing.write_policy.pending_revision ? { pending_revision: input.readRevision } : {}),
       ...(input.forceBodyUnchanged === true && input.bodyGeneration != null && existing.write_policy.authority_body_generation != null
         ? { authority_body_generation: input.bodyGeneration }
         : {}),
@@ -686,33 +691,6 @@ export function transitionClaimLease(
   return { write: fresh, result: { claimed: true, row: fresh, attemptId: input.attemptId, expiredAfterDispatch: null } };
 }
 
-export function transitionReclaimExpiredPreDispatchLease(
-  page: LockedPageSnapshot | null,
-  existing: DerivedCoverageRow | null,
-  attemptId: string,
-  clock: TransitionClock,
-): TransitionDecision<boolean> {
-  if (!page || page.deletedAt !== null || !existing) return { write: null, result: false };
-  if (existing.in_flight_attempt_id !== attemptId) return { write: null, result: false };
-  if (isLiveLease(existing, clock.nowMs)) return { write: null, result: false };
-  if (existing.dispatched_at !== null || existing.provider_batch_ref !== null) return { write: null, result: false };
-
-  const preserveOutcome = isTerminalCoveredOutcome(existing.outcome) || isHeldOutcome(existing.outcome);
-  return {
-    write: {
-      ...existing,
-      outcome: preserveOutcome ? existing.outcome : 'deferred',
-      last_error_code: preserveOutcome ? existing.last_error_code : 'lease_expired_pre_dispatch',
-      next_retry_at: preserveOutcome ? existing.next_retry_at : clock.nowIso,
-      in_flight_owner: null,
-      in_flight_lease_expires_at: null,
-      in_flight_attempt_id: null,
-      updated_at: clock.nowIso,
-    },
-    result: true,
-  };
-}
-
 export interface RecordOutcomeInput {
   pageId: number;
   pipeline: DerivedPipeline;
@@ -781,8 +759,9 @@ export function transitionRecordOutcome(
         in_flight_owner: null,
         in_flight_lease_expires_at: null,
         in_flight_attempt_id: null,
-        dispatched_at: input.preserveDispatchedAt ? existing.dispatched_at : null,
-        provider_batch_ref: input.clearProviderBatchRef ? null : existing.provider_batch_ref,
+        in_flight_idempotency_key: null,
+        dispatched_at: null,
+        provider_batch_ref: null,
         updated_at: clock.nowIso,
       },
       result: { applied: false, outcome: input.outcome, reason: 'policy_changed' },
@@ -943,13 +922,49 @@ export function transitionAdvanceCoveredRevisionNoop(
   };
 }
 
+export interface LeaseScopeFence {
+  readRevision?: string | null;
+  policyHash?: string | null;
+}
+
+function matchesLeaseScope(
+  page: LockedPageSnapshot,
+  existing: DerivedCoverageRow,
+  scope: LeaseScopeFence | undefined,
+  requireCurrentPageRevision: boolean,
+): boolean {
+  if (!scope) return true;
+  if (scope.policyHash != null && existing.policy_hash !== null && existing.policy_hash !== scope.policyHash) {
+    return false;
+  }
+  if (scope.readRevision != null) {
+    if (existing.last_attempted_revision !== null && existing.last_attempted_revision !== scope.readRevision) {
+      return false;
+    }
+    if (requireCurrentPageRevision && page.knowledgeRevision !== scope.readRevision) {
+      if (existing.write_policy?.authority_revision !== page.knowledgeRevision) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function transitionMarkDispatched(
   page: LockedPageSnapshot | null,
   existing: DerivedCoverageRow | null,
   attemptId: string,
   clock: TransitionClock,
+  scope?: LeaseScopeFence,
 ): TransitionDecision<boolean> {
-  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId || !isLiveLease(existing, clock.nowMs)) {
+  if (
+    !page
+    || page.deletedAt !== null
+    || !existing
+    || existing.in_flight_attempt_id !== attemptId
+    || !isLiveLease(existing, clock.nowMs)
+    || !matchesLeaseScope(page, existing, scope, true)
+  ) {
     return { write: null, result: false };
   }
   return {
@@ -968,8 +983,16 @@ export function transitionAttachProviderBatchRef(
   attemptId: string,
   providerBatchRef: string,
   clock: TransitionClock,
+  scope?: LeaseScopeFence,
 ): TransitionDecision<boolean> {
-  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId) {
+  if (
+    !page
+    || page.deletedAt !== null
+    || !existing
+    || existing.in_flight_attempt_id !== attemptId
+    || !isLiveLease(existing, clock.nowMs)
+    || !matchesLeaseScope(page, existing, scope, true)
+  ) {
     return { write: null, result: false };
   }
   return {
@@ -989,8 +1012,16 @@ export function transitionRenewLease(
   attemptId: string,
   leaseMs: number,
   clock: TransitionClock,
+  scope?: LeaseScopeFence,
 ): TransitionDecision<boolean> {
-  if (!page || page.deletedAt !== null || !existing || existing.in_flight_attempt_id !== attemptId || !isLiveLease(existing, clock.nowMs)) {
+  if (
+    !page
+    || page.deletedAt !== null
+    || !existing
+    || existing.in_flight_attempt_id !== attemptId
+    || !isLiveLease(existing, clock.nowMs)
+    || !matchesLeaseScope(page, existing, scope, false)
+  ) {
     return { write: null, result: false };
   }
   return {

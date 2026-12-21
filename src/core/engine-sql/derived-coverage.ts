@@ -14,7 +14,6 @@ import {
   transitionClearAuthorityOnSkip,
   transitionMarkDispatched,
   transitionMarkPending,
-  transitionReclaimExpiredPreDispatchLease,
   transitionRecordOutcome,
   transitionReleaseLease,
   transitionRenewLease,
@@ -25,6 +24,7 @@ import {
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DerivedPipeline,
+  type LeaseScopeFence,
   type LockedPageSnapshot,
   type MarkPendingResult,
   type RecordOutcomeResult,
@@ -300,7 +300,7 @@ export async function markDerivedPendingSql(
   }
   if (params.inTransaction && params.lockedPage && params.lockedPage.deletedAt === null && params.lockedPage.knowledgeRevision === params.revision) {
     const targetVer = params.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[pipeline];
-    const effectivePolicy = enrichWritePolicy(params.writePolicy, params.extractableHash, params.bodyGeneration);
+    const effectivePolicy = enrichWritePolicy(params.writePolicy, params.extractableHash, params.bodyGeneration, params.revision);
     const inserted = await engine.executeRaw<{ inserted: number }>(
       `INSERT INTO page_extraction_state (
          page_id, pipeline, pipeline_version, policy_hash, outcome,
@@ -424,11 +424,12 @@ export async function markDerivedDispatchedSql(
   pageId: number,
   attemptId: string,
   pipeline: DerivedPipeline = 'facts_backstop',
+  scope?: LeaseScopeFence,
 ): Promise<boolean> {
   return runCoverageTransition(
     engine,
     { pageId, pipeline, allowInsert: false },
-    (page, existing, clock) => transitionMarkDispatched(page, existing, attemptId, clock),
+    (page, existing, clock) => transitionMarkDispatched(page, existing, attemptId, clock, scope),
   );
 }
 
@@ -438,11 +439,12 @@ export async function attachDerivedProviderBatchRefSql(
   attemptId: string,
   providerBatchRef: string,
   pipeline: DerivedPipeline = 'facts_backstop',
+  scope?: LeaseScopeFence,
 ): Promise<boolean> {
   return runCoverageTransition(
     engine,
     { pageId, pipeline, allowInsert: false },
-    (page, existing, clock) => transitionAttachProviderBatchRef(page, existing, attemptId, providerBatchRef, clock),
+    (page, existing, clock) => transitionAttachProviderBatchRef(page, existing, attemptId, providerBatchRef, clock, scope),
   );
 }
 
@@ -452,11 +454,12 @@ export async function renewDerivedCoverageLeaseSql(
   attemptId: string,
   leaseMs: number,
   pipeline: DerivedPipeline = 'facts_backstop',
+  scope?: LeaseScopeFence,
 ): Promise<boolean> {
   return runCoverageTransition(
     engine,
     { pageId, pipeline, allowInsert: false },
-    (page, existing, clock) => transitionRenewLease(page, existing, attemptId, leaseMs, clock),
+    (page, existing, clock) => transitionRenewLease(page, existing, attemptId, leaseMs, clock, scope),
   );
 }
 
@@ -470,19 +473,6 @@ export async function releaseDerivedCoverageLeaseSql(
     engine,
     { pageId, pipeline, allowInsert: false },
     (page, existing, clock) => transitionReleaseLease(page, existing, attemptId, clock),
-  );
-}
-
-export async function reclaimExpiredPreDispatchLeaseSql(
-  engine: BrainEngine,
-  pageId: number,
-  attemptId: string,
-  pipeline: DerivedPipeline = 'facts_backstop',
-): Promise<boolean> {
-  return runCoverageTransition(
-    engine,
-    { pageId, pipeline, allowInsert: false },
-    (page, existing, clock) => transitionReclaimExpiredPreDispatchLease(page, existing, attemptId, clock),
   );
 }
 

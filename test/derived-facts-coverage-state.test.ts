@@ -27,16 +27,23 @@ import {
   readDerivedCoverageRowSql,
   readDurableFactsOfferStateSql,
   readFactsCoverageHealthSql,
-  reclaimExpiredPreDispatchLeaseSql,
   recordDerivedCoverageOutcomeSql,
+  renewDerivedCoverageLeaseSql,
   resetHeldDerivedCoverageForRetrySql,
 } from '../src/core/engine-sql/derived-coverage.ts';
 import { hasUncoveredDerivedAuthoritySql } from '../src/core/engine-sql/derived-authority-guard.ts';
 import { listCompactableReceipts } from '../src/core/engine-sql/persistence-housekeeping.ts';
 import { commitExtractionPlan, planExtraction, setExtractionReceipt } from '../src/core/extraction-watermark.ts';
 import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
-import { computeExtractableContentHash, computeRawBodySha256, FACTS_DURABLE_SINCE_KEY } from '../src/core/facts/durable-coverage.ts';
+import {
+  computeExtractableContentHash,
+  FACTS_DURABLE_SINCE_KEY,
+  markUnmanagedInProcessFactsPending,
+  stripManagedFencesForExtraction,
+} from '../src/core/facts/durable-coverage.ts';
 import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
+import { replaceOrInsertLinksFence, renderLinksFence } from '../src/core/links-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
 import { prepareFactsBackstop } from '../src/core/persistence/effect-facts.ts';
@@ -344,7 +351,7 @@ for (const backend of testBackends()) {
       expect(covRow!.pipeline_version).toBe(2);
     });
 
-    test('C7: clearStaleFactsAuthorityOnSkip clears lease, reclaimExpiredPreDispatchLease never clobbers skipped_policy, and offerState ignores expired leases', async () => {
+    test('C7: clearStaleFactsAuthorityOnSkip clears lease, expired lease on skipped_policy stays covered, and offerState ignores expired leases', async () => {
       const page = await seedPage(engine, { slug: 'c7-skip-lease' });
       const claim = await claimDerivedCoverageLeaseSql(engine, {
         pageId: page.id, readRevision: page.revision, policyHash: 'pol1', owner: 'w1',
@@ -357,7 +364,7 @@ for (const backend of testBackends()) {
       expect(afterSkip!.outcome).toBe('skipped_policy');
       expect(afterSkip!.in_flight_attempt_id).toBeNull();
 
-      // Even if a pre-dispatch expired lease existed on a skipped_policy row, reclaim must NOT flip outcome to deferred.
+      // Even if a pre-dispatch expired lease existed on a skipped_policy row, claim/offerState preserve skipped_policy.
       const fakeAttempt = randomUUID();
       await engine.executeRaw(
         `UPDATE page_extraction_state SET in_flight_attempt_id = $2::uuid, in_flight_lease_expires_at = now() - interval '10 seconds' WHERE page_id = $1`,
@@ -366,10 +373,12 @@ for (const backend of testBackends()) {
       const offer = await readDurableFactsOfferStateSql(engine, page.id, page.hash);
       expect(offer.pending).toBe(false);
 
-      expect(await reclaimExpiredPreDispatchLeaseSql(engine, page.id, fakeAttempt)).toBe(true);
-      const afterReclaim = await readDerivedCoverageRowSql(engine, page.id);
-      expect(afterReclaim!.outcome).toBe('skipped_policy');
-      expect(afterReclaim!.in_flight_attempt_id).toBeNull();
+      const claim2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: page.id, readRevision: rev2, policyHash: 'pol1', owner: 'w2',
+      });
+      expect(claim2).toMatchObject({ claimed: false, reason: 'already_covered' });
+      const afterClaim = await readDerivedCoverageRowSql(engine, page.id);
+      expect(afterClaim!.outcome).toBe('skipped_policy');
     });
 
     test('C8: recordDerivedCoverageOutcomeSql terminal branch never coalesces prior revision hashes onto a new revision', async () => {
@@ -836,7 +845,7 @@ for (const backend of testBackends()) {
         attemptId: claimP1.claimed ? claimP1.attemptId : null, extractableHash: pPol.hash, policyHash: 'pol-1',
       });
       expect(staleRec.applied).toBe(false);
-      expect(staleRec.reason).toBe('policy_changed');
+      expect(staleRec.reason).toBe('attempt_mismatch');
       const polRow = await readDerivedCoverageRowSql(engine, pPol.id);
       expect(polRow!.outcome).toBe('pending');
       expect(polRow!.policy_hash).toBe('pol-2');
@@ -908,9 +917,12 @@ for (const backend of testBackends()) {
 
       // Dead same-revision job suppresses re-enqueue while last_attempted_revision IS NULL, but queue wipe restores discovery.
       await engine.executeRaw(
-        `INSERT INTO minion_jobs (name, queue, data, status, submission_authority)
-         VALUES ('facts-absorb', 'default', $1::text::jsonb, 'dead', '{"kind":"local_cli"}'::jsonb)`,
-        [JSON.stringify({ slug: 'fast-path-in-tx-page', sourceId: 'default', page_id: pFast.id, revision: pFast.revision })],
+        `INSERT INTO minion_jobs (name, queue, data, status, idempotency_key, submission_authority)
+         VALUES ('facts-absorb', 'default', $1::text::jsonb, 'dead', $2, '{"kind":"local_cli"}'::jsonb)`,
+        [
+          JSON.stringify({ slug: 'fast-path-in-tx-page', sourceId: 'default', page_id: pFast.id, revision: pFast.revision }),
+          `facts-absorb:write:${randomUUID()}`,
+        ],
       );
       expect((await discoverDueDerivedPagesSql(engine, { limit: 100 })).some((r) => r.page_id === pFast.id)).toBe(false);
       await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'page_id' = $1`, [String(pFast.id)]);
@@ -1002,7 +1014,7 @@ for (const backend of testBackends()) {
         expect(cl2.row.outcome).toBe('uncertain_reconciling');
       }
 
-      // 3. Stale policy_hash worker cannot clobber newer policy_hash with skipped_policy, failed, or budget_exhausted.
+      // 3. Policy change and new-revision markPending clear stale leases/last_attempted_revision and fence dispatch/batch/renew/outcome.
       for (const staleOutcome of ['skipped_policy', 'failed', 'budget_exhausted'] as const) {
         const pStalePol = await seedPage(engine, { slug: `stale-pol-${staleOutcome}` });
         const clOld = await claimDerivedCoverageLeaseSql(engine, {
@@ -1013,66 +1025,170 @@ for (const backend of testBackends()) {
         await markDerivedPendingSql(engine, {
           pageId: pStalePol.id, revision: pStalePol.revision, extractableHash: pStalePol.hash, policyHash: 'pol-2',
         });
+        const afterPending = await readDerivedCoverageRowSql(engine, pStalePol.id);
+        expect(afterPending!.in_flight_attempt_id).toBeNull();
+        expect(afterPending!.last_attempted_revision).toBeNull();
+        expect(await markDerivedDispatchedSql(engine, pStalePol.id, clOld.attemptId, 'facts_backstop', { readRevision: pStalePol.revision, policyHash: 'pol-1' })).toBe(false);
+        expect(await attachDerivedProviderBatchRefSql(engine, pStalePol.id, clOld.attemptId, 'batch-stale', 'facts_backstop', { readRevision: pStalePol.revision, policyHash: 'pol-1' })).toBe(false);
+        expect(await renewDerivedCoverageLeaseSql(engine, pStalePol.id, clOld.attemptId, 60_000, 'facts_backstop', { readRevision: pStalePol.revision, policyHash: 'pol-1' })).toBe(false);
         const rec = await recordDerivedCoverageOutcomeSql(engine, {
           pageId: pStalePol.id, readRevision: pStalePol.revision, outcome: staleOutcome,
-          attemptId: clOld.attemptId, policyHash: 'pol-1', errorCode: 'stale_err',
+          attemptId: clOld.attemptId, policyHash: 'pol-1', errorCode: 'stale_err', preserveDispatchedAt: true,
         });
-        expect(rec).toEqual({ applied: false, outcome: staleOutcome, reason: 'policy_changed' });
+        expect(rec).toEqual({ applied: false, outcome: staleOutcome, reason: 'attempt_mismatch' });
         const afterRow = await readDerivedCoverageRowSql(engine, pStalePol.id);
         expect(afterRow!.policy_hash).toBe('pol-2');
         expect(afterRow!.outcome).toBe('pending');
         expect(afterRow!.in_flight_attempt_id).toBeNull();
+        expect(afterRow!.dispatched_at).toBeNull();
       }
+      // Direct policy_changed mismatch also unconditionally clears dispatched_at & provider_batch_ref, and renewLease enforces live/matching lease.
+      const pLeaseCheck = await seedPage(engine, { slug: 'lease-renew-and-pol-mismatch' });
+      const clPol2 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pLeaseCheck.id, readRevision: pLeaseCheck.revision, extractableHash: pLeaseCheck.hash, policyHash: 'pol-2', owner: 'w-pol2',
+      });
+      if (!clPol2.claimed) throw new Error('expected clPol2');
+      expect(await markDerivedDispatchedSql(engine, pLeaseCheck.id, clPol2.attemptId, 'facts_backstop', { readRevision: pLeaseCheck.revision, policyHash: 'pol-2' })).toBe(true);
+      expect(await renewDerivedCoverageLeaseSql(engine, pLeaseCheck.id, clPol2.attemptId, 90_000, 'facts_backstop', { readRevision: pLeaseCheck.revision, policyHash: 'pol-2' })).toBe(true);
+      expect(await renewDerivedCoverageLeaseSql(engine, pLeaseCheck.id, randomUUID(), 90_000, 'facts_backstop', { readRevision: pLeaseCheck.revision, policyHash: 'pol-2' })).toBe(false);
+      const polMismatch = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pLeaseCheck.id, readRevision: pLeaseCheck.revision, outcome: 'failed',
+        attemptId: clPol2.attemptId, policyHash: 'pol-1', preserveDispatchedAt: true,
+      });
+      expect(polMismatch).toEqual({ applied: false, outcome: 'failed', reason: 'policy_changed' });
+      const afterPolMismatch = await readDerivedCoverageRowSql(engine, pLeaseCheck.id);
+      expect(afterPolMismatch!.dispatched_at).toBeNull();
+      expect(afterPolMismatch!.provider_batch_ref).toBeNull();
+      // Expired lease refuses renew and attachProviderBatchRef.
+      const clExp = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pLeaseCheck.id, readRevision: pLeaseCheck.revision, extractableHash: pLeaseCheck.hash, policyHash: 'pol-2', owner: 'w-exp',
+      });
+      if (!clExp.claimed) throw new Error('expected clExp');
+      await engine.executeRaw(`UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '5 seconds' WHERE page_id = $1`, [pLeaseCheck.id]);
+      expect(await renewDerivedCoverageLeaseSql(engine, pLeaseCheck.id, clExp.attemptId, 60_000, 'facts_backstop', { readRevision: pLeaseCheck.revision, policyHash: 'pol-2' })).toBe(false);
+      expect(await attachDerivedProviderBatchRefSql(engine, pLeaseCheck.id, clExp.attemptId, 'batch-exp', 'facts_backstop', { readRevision: pLeaseCheck.revision, policyHash: 'pol-2' })).toBe(false);
 
-      // 4. Confined/private fence write on pending page NEVER advances authority_revision (coveredOnly + rawBodySha256).
+      // 4. Unified managed-fence stripping covers ## Facts, ## Takes, and ## Links: preserves extractableHash, strips fence rows from LLM input, and advances pending authority cleanly.
       const pFence = await seedPage(engine, {
-        slug: 'confined-fence-pending-page',
+        slug: 'unified-managed-fence-page',
         body: 'Original public body written under unconfined authority for testing fence isolation.',
       });
-      const origRawSha = computeRawBodySha256(pFence.body);
       await markDerivedPendingSql(engine, {
         pageId: pFence.id, revision: pFence.revision, extractableHash: pFence.hash, policyHash: 'pol1',
         authorityRequestId: randomUUID(),
         writePolicy: {
           origin_kind: 'mcp:put_page',
           authority_revision: pFence.revision,
-          authority_raw_body_sha256: origRawSha,
           notability_filter: 'all',
           visibility: 'world',
           remote_write: true,
         },
       });
-      const fencedBody = replaceOrInsertFactsFence(
+      const withFacts = replaceOrInsertFactsFence(
         pFence.body,
         renderFactsTable([{ rowNum: 1, claim: 'Private confined secret claim', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2026-01-01', validUntil: undefined, source: 'remember', context: '', active: true, supersededBy: undefined, forgotten: false }]),
       );
-      expect(computeExtractableContentHash(fencedBody)).toBe(pFence.hash);
-      expect(computeRawBodySha256(fencedBody)).not.toBe(origRawSha);
+      const withFactsAndTakes = `${withFacts}\n\n## Takes\n\n${TAKES_FENCE_BEGIN}\n| 1 | Private secret take |\n${TAKES_FENCE_END}\n`;
+      const withAllThreeFences = replaceOrInsertLinksFence(
+        withFactsAndTakes,
+        renderLinksFence([{ to: 'companies/acme-example', type: 'works_at', source: 'manual', context: 'Private link note' }]),
+      );
+      expect(computeExtractableContentHash(withAllThreeFences)).toBe(pFence.hash);
+      const stripped = stripManagedFencesForExtraction(withAllThreeFences);
+      expect(stripped).not.toContain('Private confined secret claim');
+      expect(stripped).not.toContain('Private secret take');
+      expect(stripped).not.toContain('Private link note');
+      expect(stripped.trim()).toBe(pFence.body);
       const revFenced = randomUUID();
-      await engine.executeRaw(`UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1`, [pFence.id, fencedBody, revFenced]);
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1`, [pFence.id, withAllThreeFences, revFenced]);
       expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
-        pageId: pFence.id, readRevision: revFenced, extractableHash: pFence.hash,
-        rawBodySha256: computeRawBodySha256(fencedBody), coveredOnly: true,
-      })).toBe(false);
-      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
-        pageId: pFence.id, readRevision: revFenced, extractableHash: pFence.hash,
-        rawBodySha256: computeRawBodySha256(fencedBody), coveredOnly: false,
-      })).toBe(false);
-      expect((await readDerivedCoverageRowSql(engine, pFence.id))!.write_policy?.authority_revision).toBe(pFence.revision);
-
-      // On an ALREADY-COVERED page, coveredOnly: true still advances covered_revision safely.
-      await recordDerivedCoverageOutcomeSql(engine, {
-        pageId: pFence.id, readRevision: revFenced, outcome: 'covered_populated',
-        extractableHash: pFence.hash, policyHash: 'pol1',
-      });
-      const revFenced2 = randomUUID();
-      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1`, [pFence.id, revFenced2]);
-      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
-        pageId: pFence.id, readRevision: revFenced2, extractableHash: pFence.hash, coveredOnly: true,
+        pageId: pFence.id, readRevision: revFenced, extractableHash: computeExtractableContentHash(withAllThreeFences),
       })).toBe(true);
-      expect((await readDerivedCoverageRowSql(engine, pFence.id))!.covered_revision).toBe(revFenced2);
+      expect((await readDerivedCoverageRowSql(engine, pFence.id))!.write_policy?.authority_revision).toBe(revFenced);
 
-      // 5. Grandfathered page with no prior row records covered_populated + covered_extractable_hash on preserveCovered skip.
+      // 5. Unattempted pending row does NOT coalesce a new revision (resets first_pending_at and replaces authority_request_id).
+      const pNoCoalesce = await seedPage(engine, { slug: 'unattempted-pending-new-rev', body: 'Initial body B1.' });
+      const authReq1 = randomUUID();
+      await markDerivedPendingSql(engine, {
+        pageId: pNoCoalesce.id, revision: pNoCoalesce.revision, extractableHash: pNoCoalesce.hash, policyHash: 'pol1',
+        authorityRequestId: authReq1,
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: pNoCoalesce.revision },
+      });
+      await engine.executeRaw(
+        `UPDATE page_extraction_state SET first_pending_at = now() - interval '2 hours' WHERE page_id = $1`,
+        [pNoCoalesce.id],
+      );
+      const beforeEditPendingAt = (await readDerivedCoverageRowSql(engine, pNoCoalesce.id))!.first_pending_at!;
+      const { revision: ncRev2, hash: ncHash2 } = await bumpPageRevision(engine, pNoCoalesce.id, 'Updated body B2.');
+      await markDerivedPendingSql(engine, {
+        pageId: pNoCoalesce.id, revision: ncRev2, extractableHash: ncHash2, policyHash: 'pol1',
+        authorityRequestId: null,
+        writePolicy: { origin_kind: 'sync:import' },
+      });
+      const afterEditRow = await readDerivedCoverageRowSql(engine, pNoCoalesce.id);
+      expect(afterEditRow!.authority_request_id).toBeNull();
+      expect(Date.parse(afterEditRow!.first_pending_at!)).toBeGreaterThan(Date.parse(beforeEditPendingAt));
+
+      // 6. Unmanaged markUnmanagedInProcessFactsPending pairs snap.revision with snap.page.compiled_truth (stale caller body cannot mark rev2 covered).
+      const pPair = await seedPage(engine, { slug: 'unmanaged-live-body-pair', body: 'Body B1 already extracted.' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pPair.id, readRevision: pPair.revision, outcome: 'covered_populated',
+        extractableHash: pPair.hash, policyHash: 'pol-unm',
+      });
+      const { revision: pairRev2, hash: pairHash2 } = await bumpPageRevision(engine, pPair.id, 'Brand new body B2 never extracted.');
+      const staleWriterRes = await markUnmanagedInProcessFactsPending(engine, {
+        slug: pPair.slug, sourceId: pPair.sourceId, compiledTruth: pPair.body,
+        source: 'sync:import', notabilityFilter: 'all', visibility: 'private', remote: false,
+        sessionId: null, policyHash: 'pol-unm',
+      });
+      expect(staleWriterRes.skipReason).toBeNull();
+      const afterPair = await readDerivedCoverageRowSql(engine, pPair.id);
+      expect(afterPair!.outcome).toBe('pending');
+      expect(afterPair!.covered_revision).toBe(pPair.revision);
+      expect(afterPair!.write_policy?.authority_extractable_hash).toBe(pairHash2);
+      expect(afterPair!.write_policy?.pending_revision).toBe(pairRev2);
+
+      // 7. v358-grandfathered page (covered_extractable_hash=NULL, policy_hash=NULL) reports covered=true on same-body rewrite in offerState.
+      const pV358 = await seedPage(engine, { slug: 'v358-grandfathered-same-body', body: 'Grandfathered page body.' });
+      await engine.executeRaw(
+        `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, covered_revision, covered_extractable_hash, policy_hash, outcome, updated_at)
+         VALUES ($1, 'facts_backstop', 1, $2, NULL, NULL, 'covered_populated', now())`,
+        [pV358.id, pV358.revision],
+      );
+      const offerSameBody = await readDurableFactsOfferStateSql(engine, pV358.id, pV358.hash, pV358.revision);
+      expect(offerSameBody.covered).toBe(true);
+      expect(offerSameBody.pending).toBe(false);
+
+      // 8. discoverDueDerivedPagesSql skips newer pipeline_version rows and scopes dead-job suppression to facts-absorb:write:% keys.
+      const pFutureVer = await seedPage(engine, { slug: 'future-pipeline-version-page' });
+      await markDerivedPendingSql(engine, {
+        pageId: pFutureVer.id, revision: pFutureVer.revision, extractableHash: pFutureVer.hash, policyHash: 'pol1', pipelineVersion: 2,
+      });
+      const dueDefaultV1 = await discoverDueDerivedPagesSql(engine, { pipelineVersion: 1 });
+      expect(dueDefaultV1.some(r => r.page_id === pFutureVer.id)).toBe(false);
+      const pNonWriteDead = await seedPage(engine, { slug: 'dead-reconcile-key-page' });
+      await markDerivedPendingSql(engine, {
+        pageId: pNonWriteDead.id, revision: pNonWriteDead.revision, extractableHash: pNonWriteDead.hash, policyHash: 'pol1',
+      });
+      const nonWriteQueue = new MinionQueue(engine);
+      const nonWriteJob = await nonWriteQueue.add(
+        'facts-absorb',
+        { page_id: pNonWriteDead.id, revision: pNonWriteDead.revision, slug: pNonWriteDead.slug },
+        { queue: 'default', idempotency_key: `derived-facts-reconcile:${pNonWriteDead.id}:${pNonWriteDead.revision}`, max_attempts: 5 },
+      );
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'dead', attempts_started = 5, attempts_made = 5 WHERE id = $1`, [nonWriteJob.id]);
+      expect((await discoverDueDerivedPagesSql(engine)).some(r => r.page_id === pNonWriteDead.id)).toBe(true);
+
+      // 9. readFactsCoverageHealthSql excludes archived and guest sources.
+      const pArchived = await seedPage(engine, { slug: 'archived-health-page', sourceId: 'src-archived' });
+      await engine.executeRaw(`UPDATE sources SET archived = true WHERE id = 'src-archived'`);
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pArchived.id, readRevision: pArchived.revision, outcome: 'ambiguous_held', errorCode: 'test',
+      });
+      const healthAll = await readFactsCoverageHealthSql(engine, ['src-archived']);
+      expect(healthAll).toEqual([]);
+
+      // 10. Grandfathered page with no prior row records covered_populated + covered_extractable_hash on preserveCovered skip.
       const pGrand = await seedPage(engine, { slug: 'grandfathered-preserve-covered' });
       expect(await clearStaleFactsAuthorityOnSkipSql(engine, {
         pageId: pGrand.id, revision: pGrand.revision, reason: 'body_unchanged',

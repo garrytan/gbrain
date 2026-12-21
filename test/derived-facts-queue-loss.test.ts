@@ -46,8 +46,8 @@ import {
   claimAndReconcileFactsAttempt,
   classifyFactsExtractionOutcome,
   computeExtractableContentHash,
+  computeExtractableWatermarkSha256,
   computeFactsPolicyHash,
-  computeRawBodySha256,
   FACTS_DURABLE_SINCE_KEY,
   markFactsPending,
   normalizeFactsOriginKind,
@@ -356,8 +356,21 @@ for (const backend of testBackends()) {
         authorityRequestId: req2,
         writePolicy: { origin_kind: 'put_page', authority_revision: pNonBody.revision, notability_filter: 'all', visibility: 'private', remote_write: false },
       });
+      const { replaceOrInsertFactsFence, renderFactsTable } = await import('../src/core/facts-fence.ts');
+      const { replaceOrInsertLinksFence, renderLinksFence } = await import('../src/core/links-fence.ts');
+      const nbWithFences = replaceOrInsertLinksFence(
+        replaceOrInsertFactsFence(
+          pNonBody.body,
+          renderFactsTable([{ rowNum: 1, claim: 'CONFINED_PRIVATE_FENCE_SECRET_DO_NOT_LEAK', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2026-12-01', validUntil: undefined, source: 'remember', context: '', active: true, supersededBy: undefined, forgotten: false }]),
+        ),
+        renderLinksFence([{ to: 'companies/acme-example', type: 'works_at', source: 'manual', context: 'CONFINED_LINK_SECRET' }]),
+      );
       const nbRev2 = randomUUID();
-      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1`, [pNonBody.id, nbRev2]);
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1`, [pNonBody.id, nbWithFences, nbRev2]);
+
+      // Seed Case 3 pages before enabling managed-writer trigger.
+      const pBad = await insertPage(engine, { slug: 'reconcile-bad-head' });
+      const pGood = await insertPage(engine, { slug: 'reconcile-good-tail' });
 
       await engine.executeRaw(
         `INSERT INTO persistence_brain (singleton, enabled) VALUES (1, true) ON CONFLICT (singleton) DO UPDATE SET enabled = true`,
@@ -368,11 +381,23 @@ for (const backend of testBackends()) {
       expect(skippedRow!.outcome).toBe('skipped_policy');
       expect(skippedRow!.authority_request_id).toBeNull();
 
-      // Case 2: Non-body write on pending put_page advances authority_revision to nbRev2 and converges.
+      // Case 2: Concurrent fence write (## Facts + ## Links) on pending put_page advances authority_revision,
+      // converges without stale_write_authority drop, and NEVER sends fence text to the LLM.
+      const capturedPrompts: string[] = [];
+      __setChatTransportForTests(async (req): Promise<ChatResult> => {
+        llmCalls++;
+        capturedPrompts.push(JSON.stringify(req));
+        return {
+          text: JSON.stringify({
+            facts: [{ fact: 'Alice Example approved durable queue rollout', kind: 'decision', entity: 'alice-example', notability: 'high' }],
+          }),
+          model: 'gpt-4o-mini', stopReason: 'end', blocks: [], providerId: 'test',
+          usage: { input_tokens: 100, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        };
+      });
       const advanced = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
         pageId: pNonBody.id, readRevision: nbRev2,
-        extractableHash: computeExtractableContentHash(pNonBody.body),
-        rawBodySha256: computeRawBodySha256(pNonBody.body),
+        extractableHash: computeExtractableContentHash(nbWithFences),
       });
       expect(advanced).toBe(true);
       const nbRow = await readDerivedCoverageRowSql(engine, pNonBody.id);
@@ -382,7 +407,36 @@ for (const backend of testBackends()) {
       expect(rec2.enqueued).toBe(1);
       await runQueuedFactsJobs(engine);
       expect(llmCalls).toBe(1);
+      expect(capturedPrompts.join('\n')).not.toContain('CONFINED_PRIVATE_FENCE_SECRET_DO_NOT_LEAK');
+      expect(capturedPrompts.join('\n')).not.toContain('CONFINED_LINK_SECRET');
       expect((await readDerivedCoverageRowSql(engine, pNonBody.id))!.outcome).toBe('covered_populated');
+
+      // Case 3: Per-row reconcile isolation — a corrupt/failing oldest due row defers without starving healthy rows behind it.
+      const badReqId = randomUUID();
+      const goodReqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (id, request_id, principal_kind, principal_id, source_id, source_incarnation, slug, operation, state, digest, intent, authority, outcome, intent_bytes, terminal_reservation, completed_at)
+         VALUES ($1::uuid, $1::uuid, 'local_cli', $4, 'default', $2::uuid, $3, 'put_page', 'committed', 'd3', '{}'::jsonb, $5::text::jsonb, $6::text::jsonb, 0, 4096, now())`,
+        [goodReqId, inc, pGood.slug, writerId, validAuth, JSON.stringify({ revision: pGood.revision })],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (id, request_id, principal_kind, principal_id, source_id, source_incarnation, slug, operation, state, digest, intent, authority, outcome, intent_bytes, terminal_reservation, completed_at)
+         VALUES ($1::uuid, $1::uuid, 'local_cli', $4, 'default', $2::uuid, $3, 'put_page', 'committed', 'd-bad', '{}'::jsonb, '{"kind":"corrupt_unknown"}'::jsonb, $5::text::jsonb, 0, 4096, now())`,
+        [badReqId, inc, pBad.slug, writerId, JSON.stringify({ revision: pBad.revision })],
+      );
+      await markFactsPending(engine, {
+        pageId: pBad.id, revision: pBad.revision, compiledTruth: pBad.body, policyHash: 'pol1',
+        authorityRequestId: badReqId,
+        writePolicy: { origin_kind: 'put_page', authority_revision: pBad.revision, notability_filter: 'all', visibility: 'private', remote_write: false },
+      });
+      await markFactsPending(engine, {
+        pageId: pGood.id, revision: pGood.revision, compiledTruth: pGood.body, policyHash: 'pol1',
+        authorityRequestId: goodReqId,
+        writePolicy: { origin_kind: 'put_page', authority_revision: pGood.revision, notability_filter: 'all', visibility: 'private', remote_write: false },
+      });
+      await engine.executeRaw(`UPDATE page_extraction_state SET first_pending_at = now() - interval '10 minutes' WHERE page_id = $1`, [pBad.id]);
+      const recIsolated = await reconcileDueFactsPages(engine);
+      expect(recIsolated.enqueued).toBe(1);
     });
 
     test('stale worker lease takeover cannot clobber covered_populated with terminal or non-terminal outcomes', async () => {
@@ -434,12 +488,12 @@ for (const backend of testBackends()) {
                 watermark_updated_at = now(),
                 in_flight_lease_expires_at = now() - interval '5 seconds'
           WHERE page_id = $1 AND pipeline = 'facts_backstop'`,
-        [pLanded.id, computeRawBodySha256(pLanded.body), Buffer.byteLength(pLanded.body, 'utf8')],
+        [pLanded.id, computeExtractableWatermarkSha256(pLanded.body), Buffer.byteLength(pLanded.body, 'utf8')],
       );
       const act1 = await claimAndReconcileFactsAttempt(engine, {
         pageId: pLanded.id, sourceId: pLanded.sourceId, slug: pLanded.slug, readRevision: pLanded.revision,
         extractableHash: computeExtractableContentHash(pLanded.body), policyHash: 'pol1', segmented: false,
-        bodySha256: computeRawBodySha256(pLanded.body), owner: 'w2',
+        bodySha256: computeExtractableWatermarkSha256(pLanded.body), owner: 'w2',
       });
       expect(act1.action).toBe('settled_from_receipt');
       expect((await readDerivedCoverageRowSql(engine, pLanded.id))!.outcome).toBe('covered_populated');
@@ -469,7 +523,7 @@ for (const backend of testBackends()) {
       const w1 = await claimAndReconcileFactsAttempt(engine, {
         pageId: pBatch.id, sourceId: pBatch.sourceId, slug: pBatch.slug, readRevision: pBatch.revision,
         extractableHash: computeExtractableContentHash(pBatch.body), policyHash: 'pol1', segmented: false,
-        bodySha256: computeRawBodySha256(pBatch.body), owner: 'wb2',
+        bodySha256: computeExtractableWatermarkSha256(pBatch.body), owner: 'wb2',
       });
       expect(w1.action).toBe('wait_remote_batch');
 
@@ -478,7 +532,7 @@ for (const backend of testBackends()) {
       const w2 = await claimAndReconcileFactsAttempt(engine, {
         pageId: pBatch.id, sourceId: pBatch.sourceId, slug: pBatch.slug, readRevision: pBatch.revision,
         extractableHash: computeExtractableContentHash(pBatch.body), policyHash: 'pol1', segmented: false,
-        bodySha256: computeRawBodySha256(pBatch.body), owner: 'wb3',
+        bodySha256: computeExtractableWatermarkSha256(pBatch.body), owner: 'wb3',
       });
       expect(w2.action).toBe('wait_remote_batch');
 
@@ -489,7 +543,7 @@ for (const backend of testBackends()) {
       const w3 = await claimAndReconcileFactsAttempt(engine, {
         pageId: pBatch.id, sourceId: pBatch.sourceId, slug: pBatch.slug, readRevision: pBatch.revision,
         extractableHash: computeExtractableContentHash(pBatch.body), policyHash: 'pol1', segmented: false,
-        bodySha256: computeRawBodySha256(pBatch.body), owner: 'wb4',
+        bodySha256: computeExtractableWatermarkSha256(pBatch.body), owner: 'wb4',
       });
       expect(w3.action).toBe('settled_from_receipt');
 
@@ -502,7 +556,7 @@ for (const backend of testBackends()) {
       const actAmb = await claimAndReconcileFactsAttempt(engine, {
         pageId: pAmb.id, sourceId: pAmb.sourceId, slug: pAmb.slug, readRevision: pAmb.revision,
         extractableHash: computeExtractableContentHash(pAmb.body), policyHash: 'pol1', segmented: false,
-        bodySha256: computeRawBodySha256(pAmb.body), owner: 'wa2',
+        bodySha256: computeExtractableWatermarkSha256(pAmb.body), owner: 'wa2',
       });
       expect(actAmb.action).toBe('held_ambiguous');
       const health = await readFactsCoverageHealth(engine, ['default']);
@@ -597,7 +651,7 @@ for (const backend of testBackends()) {
         slug: abortPage.slug,
         sourceId: abortPage.sourceId,
         queuedExtractableHash: computeExtractableContentHash(abortPage.body),
-        queuedBodySha256: computeRawBodySha256(abortPage.body),
+        queuedBodySha256: computeExtractableWatermarkSha256(abortPage.body),
         policyHash: abortPolicy,
         signal: ac.signal,
         matchesSnapshot: () => true,
