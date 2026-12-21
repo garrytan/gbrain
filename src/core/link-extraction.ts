@@ -1646,7 +1646,6 @@ export interface ResolveOptions {
   selfSlug?: string;
   /** Keep the matched page's own slug instead of following its retirement pointer (`superseded_by` / `merged_into`) to a live replacement. */
   historical?: boolean;
-  exactOnly?: boolean;
 }
 
 export interface SlugResolver {
@@ -1873,7 +1872,7 @@ export function makeResolver(
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
 
-    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
+    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions & { exactOnly?: boolean }): Promise<string | null> {
       if (!name || typeof name !== 'string') return null;
       const trimmed = name.trim();
       if (!trimmed) return null;
@@ -2099,7 +2098,7 @@ export async function extractFrontmatterLinks(
         : await resolver.resolve(linkTarget, mapping.dirHint, historical ? { historical: true } : undefined);
     } else {
       const exactOnly = field === 'source' && !lookupValue.trim().startsWith('[[');
-      const resolveOpts: ResolveOptions | undefined = allowBasename || historical || exactOnly
+      const resolveOpts: (ResolveOptions & { exactOnly?: boolean }) | undefined = allowBasename || historical || exactOnly
         ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}), ...(exactOnly ? { exactOnly: true } : {}) }
         : undefined;
       resolved = await (resolveExact
