@@ -68,6 +68,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
+import { lockPhantomPageRow, phantomHasUnmovedRows } from '../engine-sql/phantom-residue.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -556,13 +557,25 @@ async function materializeCanonicalToDisk(
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
 const PHANTOM_STUB_FRONTMATTER = new Set(['title', 'type', 'tags']);
 
-/** Anything a redirect would lose: body beyond the fence, timeline text or rows, custom frontmatter. */
+function hasNonEmptyFrontmatterTags(tags: unknown): boolean {
+  if (Array.isArray(tags)) return tags.some(t => typeof t === 'string' ? t.trim().length > 0 : t != null);
+  if (typeof tags === 'string') return tags.trim().length > 0;
+  return false;
+}
+
+/**
+ * Anything a redirect would lose: body beyond the fence, timeline text, custom
+ * frontmatter, non-empty tags, or any unmoved database row (attachments,
+ * raw_data, entity_identities, takes, tags, timeline_entries, link_transitions,
+ * aliases, open_loops, holds, etc.).
+ */
 export async function phantomHasResidue(engine: BrainEngine, page: Page): Promise<boolean> {
   const residue = stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '')
     + (page.timeline ?? '').trim()
     + Object.keys(page.frontmatter ?? {}).filter(key => !PHANTOM_STUB_FRONTMATTER.has(key)).join(',');
   if (residue.length > 0) return true;
-  return (await engine.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [page.id])).length > 0;
+  if (hasNonEmptyFrontmatterTags(page.frontmatter?.tags)) return true;
+  return phantomHasUnmovedRows(engine, page.id, page.source_id ?? 'default', page.slug);
 }
 
 /**
@@ -698,11 +711,25 @@ export async function tryRedirectPhantom(
   if (canonicalPage) await mergePhantomLinks(engine, page.id, canonicalPage.id);
   await recordRenameAlias(engine, sourceId, page.slug, canonical);
 
-  // Round 19/20: soft-delete + unlink. Order matters — softDelete first
-  // so a concurrent sync that observes the phantom .md gone treats it as
-  // a normal deletion (not a regression). The file is re-read right before
-  // the unlink: one that changed since it was compared is kept and reported.
-  await maintenanceTransaction(engine, tx => tx.softDeletePage(page.slug, { sourceId }));
+  // Round 19/20 + #13009: lock pages(id) FOR UPDATE and re-verify no unmoved
+  // rows arrived concurrently before soft-deleting or unlinking the file.
+  // Statement separation ensures PostgreSQL READ COMMITTED takes a fresh MVCC
+  // snapshot after waiting on any concurrent FOR SHARE / FOR KEY SHARE writer.
+  const softDeleteOutcome = await maintenanceTransaction(engine, async tx => {
+    if (!await lockPhantomPageRow(tx, page.id, sourceId)) return 'gone' as const;
+    if (await phantomHasUnmovedRows(tx, page.id, sourceId, page.slug)) return 'residue' as const;
+    await tx.softDeletePage(page.slug, { sourceId });
+    return 'deleted' as const;
+  });
+  if (softDeleteOutcome === 'residue') {
+    logPhantomEvent({
+      phantom_slug: page.slug,
+      outcome: 'drift',
+      source_id: sourceId,
+      reason: 'phantom gained unmoved data before soft-delete',
+    });
+    return { outcome: 'drift', canonical };
+  }
   let held: string | undefined;
   if (phantomFile && fs.existsSync(phantomPath)) {
     let current: string | null = null;

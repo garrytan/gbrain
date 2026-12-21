@@ -1,0 +1,328 @@
+/**
+ * Single-source-of-truth SQL leaf for phantom-redirect residue protection (#13009, #12737).
+ *
+ * Phantom redirect only migrates fenced facts, fact withdrawals, links, and the
+ * slug alias. Any other row keyed to the phantom page (attachments bound by
+ * page_id or slug-only including legacy NULL source_id rows, raw_data,
+ * entity_identities, takes, tags, timeline_entries, link_transitions, aliases,
+ * open_loops, holds, etc.) is unmoved data that soft-deleting and purging the
+ * phantom would destroy or orphan.
+ *
+ * Both queries below are static SQL literals (zero dynamic interpolation) and
+ * are pinned by test/phantom-redirect-residue-protection.test.ts against live
+ * pg_constraint + information_schema metadata so any future page-referencing
+ * table must be classified in PHANTOM_PAGE_REF_TABLES.
+ */
+import type { BrainEngine } from '../engine.ts';
+
+type Raw = Pick<BrainEngine, 'executeRaw'>;
+
+export type PhantomPageRefDisposition = 'residue' | 'migrated' | 'derived';
+
+/**
+ * Exhaustive classification of every table referencing pages(id) or page_slug.
+ *
+ *  - 'residue':  holds unmoved data; presence blocks automatic phantom deletion
+ *                and holds already-soft-deleted phantom tombstones out of
+ *                automatic retention purges.
+ *  - 'migrated': moved to the canonical page by phantom redirect.
+ *  - 'derived':  recomputable projections, caches, or audit/cursor state that
+ *                safe deletion of a genuinely empty stub may drop.
+ */
+export const PHANTOM_PAGE_REF_TABLES: Readonly<Record<string, PhantomPageRefDisposition>> = {
+  // Unmoved data (residue)
+  timeline_entries: 'residue',
+  files: 'residue',
+  raw_data: 'residue',
+  entity_identities: 'residue',
+  takes: 'residue',
+  tags: 'residue',
+  link_transitions: 'residue',
+  link_edge_proposals: 'residue',
+  page_aliases: 'residue',
+  open_loops: 'residue',
+  guest_marks: 'residue',
+  guest_promotions: 'residue',
+  page_label_guards: 'residue',
+  secret_store_occurrence: 'residue',
+  synthesis_evidence: 'residue',
+  core_edit_notices: 'residue',
+  write_gate_holds: 'residue',
+  drift_decisions: 'residue',
+  page_body_manifest: 'residue',
+  page_body_stagings: 'residue',
+  take_proposals: 'residue',
+  pinned_questions: 'residue',
+  question_evidence: 'residue',
+
+  // Migrated by phantom redirect
+  links: 'migrated',
+  slug_aliases: 'migrated',
+
+  // Derived / recomputable / bookkeeping tables
+  content_chunks: 'derived',
+  chunk_fts: 'derived',
+  page_versions: 'derived',
+  page_retrievals: 'derived',
+  page_facts_reconcile: 'derived',
+  page_extraction_state: 'derived',
+  page_embedding_budget: 'derived',
+  page_mention_state: 'derived',
+  page_view_digests: 'derived',
+  page_derivation_spend: 'derived',
+  page_segment_derivations: 'derived',
+  page_segment_derivation_purge_pages: 'derived',
+  page_segment_derivation_purges: 'derived',
+  chronicle_page_state: 'derived',
+  chronicle_judge_reservations: 'derived',
+  conversation_publication_clock: 'derived',
+  extract_atoms_page_state: 'derived',
+  wanted_links: 'derived',
+  link_relationships: 'derived',
+  belief_page_lifetimes: 'derived',
+  persistence_requests: 'derived',
+  access_read_log: 'derived',
+};
+
+/**
+ * Checks whether a single page ($1::int page_id, $2::text source_id, $3::text slug)
+ * owns any unmoved residue row across all 23 residue tables.
+ *
+ * Parity with deletePurgedPageFiles: matches files bound by page_id OR slug-only
+ * rows where page_id IS NULL AND page_slug = $3 AND (source_id = $2 OR source_id IS NULL).
+ */
+export const PHANTOM_UNMOVED_ROWS_SQL = `
+SELECT 1 AS has_residue
+WHERE (
+  EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1::int OR event_page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = $1::int OR (f.page_id IS NULL AND f.page_slug = $3::text AND (f.source_id = $2::text OR f.source_id IS NULL)))
+  OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = $1::int OR lt.to_page_id = $1::int OR lt.origin_page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM link_edge_proposals lep WHERE lep.from_page_id = $1::int OR lep.a_to_page_id = $1::int OR lep.b_to_page_id = $1::int OR lep.ending_to_page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id = $2::text AND pa.slug = $3::text)
+  OR EXISTS (SELECT 1 FROM open_loops ol WHERE ol.source_id = $2::text AND ol.page_slug = $3::text)
+  OR EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM guest_promotions gp WHERE gp.guest_page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM page_label_guards plg WHERE plg.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM secret_store_occurrence sso WHERE sso.commit_sha IS NULL AND (sso.page_id = $1::int OR (sso.page_id IS NULL AND sso.source_id = $2::text AND sso.slug = $3::text)))
+  OR EXISTS (SELECT 1 FROM synthesis_evidence se WHERE se.synthesis_page_id = $1::int OR se.take_page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM core_edit_notices cen WHERE cen.page_id = $1::int OR (cen.source_id = $2::text AND cen.slug = $3::text))
+  OR EXISTS (SELECT 1 FROM write_gate_holds wgh WHERE wgh.source_id = $2::text AND (wgh.page_id = $1::int OR (wgh.page_id IS NULL AND (wgh.slug = $3::text OR ($1::int)::bigint = ANY(COALESCE(wgh.page_candidates, '{}'::bigint[]))))))
+  OR EXISTS (SELECT 1 FROM drift_decisions dd WHERE dd.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM page_body_manifest pbm WHERE pbm.page_id = $1::int)
+  OR EXISTS (SELECT 1 FROM page_body_stagings pbs WHERE pbs.state IN ('open', 'sealed', 'prepared') AND (pbs.page_id = $1::int OR (pbs.source_id = $2::text AND pbs.slug = $3::text)))
+  OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = $2::text AND tp.page_slug = $3::text)
+  OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = $2::text AND pq.slug = $3::text)
+  OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = $1::int OR (qe.page_id IS NULL AND qe.source_id = $2::text AND qe.page_slug = $3::text))
+)
+`;
+
+/**
+ * Finds already-soft-deleted phantom-redirect tombstones still inside or past
+ * retention ($1::text hours) that carry unmoved residue rows.
+ *
+ * Matches ONLY unprefixed root pages soft-deleted by phantom redirect (via
+ * slug_aliases notes='rename' or uncompacted committed managed_maintenance_phantom_delete
+ * receipt), excluding origin_twin tombstones (twin-merge intentionally leaves
+ * import-owned frontmatter tags on the twin) and intentional user deletes.
+ */
+export const PHANTOM_RESIDUE_TOMBSTONES_SQL = `
+SELECT p.id, p.source_id, p.slug,
+       p.deleted_at < now() - ($1::text || ' hours')::interval AS expired
+FROM pages p
+WHERE p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND (
+    EXISTS (
+      SELECT 1 FROM slug_aliases sa
+      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
+    )
+    OR EXISTS (
+      SELECT 1 FROM persistence_requests pr
+      WHERE pr.source_id = p.source_id AND pr.slug = p.slug AND pr.page_id = p.id
+        AND pr.intent IS NOT NULL AND NOT pr.compacted AND pr.state = 'committed'
+        AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
+        AND pr.completed_at >= p.deleted_at
+    )
+  )
+  AND (
+    (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
+    OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
+    OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = p.id OR lt.to_page_id = p.id OR lt.origin_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM link_edge_proposals lep WHERE lep.from_page_id = p.id OR lep.a_to_page_id = p.id OR lep.b_to_page_id = p.id OR lep.ending_to_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug)
+    OR EXISTS (SELECT 1 FROM open_loops ol WHERE ol.source_id = p.source_id AND ol.page_slug = p.slug)
+    OR EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM guest_promotions gp WHERE gp.guest_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_label_guards plg WHERE plg.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM secret_store_occurrence sso WHERE sso.commit_sha IS NULL AND (sso.page_id = p.id OR (sso.page_id IS NULL AND sso.source_id = p.source_id AND sso.slug = p.slug)))
+    OR EXISTS (SELECT 1 FROM synthesis_evidence se WHERE se.synthesis_page_id = p.id OR se.take_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM core_edit_notices cen WHERE cen.page_id = p.id OR (cen.source_id = p.source_id AND cen.slug = p.slug))
+    OR EXISTS (SELECT 1 FROM write_gate_holds wgh WHERE wgh.source_id = p.source_id AND (wgh.page_id = p.id OR (wgh.page_id IS NULL AND (wgh.slug = p.slug OR p.id::bigint = ANY(COALESCE(wgh.page_candidates, '{}'::bigint[]))))))
+    OR EXISTS (SELECT 1 FROM drift_decisions dd WHERE dd.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_body_manifest pbm WHERE pbm.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_body_stagings pbs WHERE pbs.state IN ('open', 'sealed', 'prepared') AND (pbs.page_id = p.id OR (pbs.source_id = p.source_id AND pbs.slug = p.slug)))
+    OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = p.source_id AND tp.page_slug = p.slug)
+    OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = p.source_id AND pq.slug = p.slug)
+    OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
+  )
+ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC
+`;
+
+/**
+ * Single-page variant of PHANTOM_RESIDUE_TOMBSTONES_SQL ($1::int page_id), used
+ * at the destructive automatic-purge boundary inside a transaction AFTER
+ * locking pages(id) FOR UPDATE so PostgreSQL READ COMMITTED sees concurrent
+ * FOR SHARE / FOR KEY SHARE writers in a fresh MVCC snapshot.
+ */
+export const IS_PHANTOM_RESIDUE_TOMBSTONE_SQL = `
+SELECT 1 AS has_residue
+FROM pages p
+WHERE p.id = $1::int
+  AND p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND (
+    EXISTS (
+      SELECT 1 FROM slug_aliases sa
+      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
+    )
+    OR EXISTS (
+      SELECT 1 FROM persistence_requests pr
+      WHERE pr.source_id = p.source_id AND pr.slug = p.slug AND pr.page_id = p.id
+        AND pr.intent IS NOT NULL AND NOT pr.compacted AND pr.state = 'committed'
+        AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
+        AND pr.completed_at >= p.deleted_at
+    )
+  )
+  AND (
+    (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
+    OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
+    OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = p.id OR lt.to_page_id = p.id OR lt.origin_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM link_edge_proposals lep WHERE lep.from_page_id = p.id OR lep.a_to_page_id = p.id OR lep.b_to_page_id = p.id OR lep.ending_to_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug)
+    OR EXISTS (SELECT 1 FROM open_loops ol WHERE ol.source_id = p.source_id AND ol.page_slug = p.slug)
+    OR EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM guest_promotions gp WHERE gp.guest_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_label_guards plg WHERE plg.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM secret_store_occurrence sso WHERE sso.commit_sha IS NULL AND (sso.page_id = p.id OR (sso.page_id IS NULL AND sso.source_id = p.source_id AND sso.slug = p.slug)))
+    OR EXISTS (SELECT 1 FROM synthesis_evidence se WHERE se.synthesis_page_id = p.id OR se.take_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM core_edit_notices cen WHERE cen.page_id = p.id OR (cen.source_id = p.source_id AND cen.slug = p.slug))
+    OR EXISTS (SELECT 1 FROM write_gate_holds wgh WHERE wgh.source_id = p.source_id AND (wgh.page_id = p.id OR (wgh.page_id IS NULL AND (wgh.slug = p.slug OR p.id::bigint = ANY(COALESCE(wgh.page_candidates, '{}'::bigint[]))))))
+    OR EXISTS (SELECT 1 FROM drift_decisions dd WHERE dd.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_body_manifest pbm WHERE pbm.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_body_stagings pbs WHERE pbs.state IN ('open', 'sealed', 'prepared') AND (pbs.page_id = p.id OR (pbs.source_id = p.source_id AND pbs.slug = p.slug)))
+    OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = p.source_id AND tp.page_slug = p.slug)
+    OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = p.source_id AND pq.slug = p.slug)
+    OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
+  )
+`;
+
+/**
+ * Lock a soft-deleted phantom tombstone row FOR UPDATE as its own SQL statement
+ * BEFORE calling isPhantomResidueTombstone inside the same transaction.
+ */
+export async function lockDeletedPhantomPageRow(exec: Raw, pageId: number, sourceId: string): Promise<boolean> {
+  const rows = await exec.executeRaw<{ id: number }>(
+    'SELECT id FROM pages WHERE id = $1::int AND source_id = $2::text AND deleted_at IS NOT NULL FOR UPDATE',
+    [pageId, sourceId],
+  );
+  return rows.length > 0;
+}
+
+/** True iff the given soft-deleted page id is a phantom-redirect tombstone still holding unmoved residue. */
+export async function isPhantomResidueTombstone(exec: Raw, pageId: number): Promise<boolean> {
+  const rows = await exec.executeRaw<{ has_residue: number }>(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL, [pageId]);
+  return rows.length > 0;
+}
+
+/**
+ * Lock a soft-deleted phantom tombstone FOR UPDATE in its own statement, then
+ * check IS_PHANTOM_RESIDUE_TOMBSTONE_SQL in a fresh READ COMMITTED snapshot.
+ */
+export async function lockedPhantomTombstoneHasResidue(exec: Raw, pageId: number, sourceId: string): Promise<boolean> {
+  await lockDeletedPhantomPageRow(exec, pageId, sourceId);
+  return isPhantomResidueTombstone(exec, pageId);
+}
+
+/**
+ * Lock a live phantom page row FOR UPDATE as its own SQL statement BEFORE
+ * calling phantomHasUnmovedRows inside the same transaction.
+ *
+ * In PostgreSQL READ COMMITTED, locking FOR UPDATE in a separate statement
+ * waits for concurrent FOR SHARE (file_upload) and FOR KEY SHARE (FK inserts
+ * into raw_data, entity_identities, takes, tags, etc.) transactions to settle
+ * so the subsequent phantomHasUnmovedRows query reads a fresh MVCC snapshot
+ * containing their committed rows.
+ */
+export async function lockPhantomPageRow(exec: Raw, pageId: number, sourceId: string): Promise<boolean> {
+  const rows = await exec.executeRaw<{ id: number }>(
+    'SELECT id FROM pages WHERE id = $1::int AND source_id = $2::text AND deleted_at IS NULL FOR UPDATE',
+    [pageId, sourceId],
+  );
+  return rows.length > 0;
+}
+
+/** True iff the page owns any unmoved row across all residue tables. */
+export async function phantomHasUnmovedRows(
+  exec: Raw,
+  pageId: number,
+  sourceId: string,
+  slug: string,
+): Promise<boolean> {
+  const rows = await exec.executeRaw<{ has_residue: number }>(
+    PHANTOM_UNMOVED_ROWS_SQL,
+    [pageId, sourceId, slug],
+  );
+  return rows.length > 0;
+}
+
+export interface PhantomResidueTombstone {
+  id: number;
+  source_id: string;
+  slug: string;
+  expired: boolean;
+}
+
+/**
+ * Every soft-deleted phantom-redirect tombstone still holding unmoved residue
+ * rows, whatever its age, so automatic purges cannot race a tombstone across
+ * the retention cutoff.
+ */
+export async function readPhantomResidueTombstones(
+  exec: Raw,
+  olderThanHours: number,
+): Promise<PhantomResidueTombstone[]> {
+  const hours = String(Math.max(0, Math.floor(olderThanHours)));
+  const rows = await exec.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
+    PHANTOM_RESIDUE_TOMBSTONES_SQL,
+    [hours],
+  );
+  return rows.map(row => ({ ...row, id: Number(row.id) }));
+}
+
+export const PHANTOM_RESIDUE_HELD_CODE = 'phantom_redirect_residue_unreviewed';
+
+/** The blocked entry for a phantom-redirect tombstone with unmoved residue held by an automatic purge. */
+export const phantomResidueHeld = (row: { source_id: string; slug: string }, olderThanHours: number) => ({
+  source_id: row.source_id,
+  slug: row.slug,
+  code: PHANTOM_RESIDUE_HELD_CODE,
+  reason: `This root page was soft-deleted by a phantom redirect while still holding unmoved data (attachments, raw data, takes, tags, entity identities, or related records), so the automatic purge keeps it. `
+    + `Restore it with gbrain restore ${row.slug} --source-id ${row.source_id} --force (add --detach on an unmanaged brain whose markdown file was removed), `
+    + `or review with gbrain pages purge-deleted --older-than ${olderThanHours}h --dry-run and purge with --yes; a purged page can only come back from a backup.`,
+});

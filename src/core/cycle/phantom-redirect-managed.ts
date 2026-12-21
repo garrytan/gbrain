@@ -30,6 +30,7 @@ import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { lockPhantomPageRow, phantomHasUnmovedRows } from '../engine-sql/phantom-residue.ts';
 import { mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 export async function redirectManagedPhantom(engine: BrainEngine, page: Page, canonical: string, sourceId: string): Promise<RedirectResult> {
@@ -65,6 +66,7 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const current = await engine.readPageSnapshot(page.slug, { sourceId });
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
+    if (await phantomHasResidue(engine, current.page)) return drift('phantom page gained unmoved data after its merge; delete deferred to the next run');
     await submitMaintenanceIntent(engine, authority, page.slug, { kind: 'managed_maintenance_phantom_delete',
       expected_revision: phantom.revision, canonical_slug: canonical });
   }
@@ -79,7 +81,12 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
   const phantomSlug = String(p.phantom_slug);
   const phantomId = Number(p.phantom_page_id);
   const rowMap = new Map((p.row_map as Array<[number, number]>).map(([from, to]) => [Number(from), Number(to)]));
-  const phantomUnchanged = async (db: BrainEngine) => {
+  const phantomUnchanged = async (db: BrainEngine, lock: boolean) => {
+    if (lock && !await lockPhantomPageRow(db, phantomId, row.source_id)) {
+      throw opError('revision_conflict', 'The phantom page changed before its redirect.',
+        `Phantom page ${phantomSlug} in source ${row.source_id} changed before request ${row.request_id} could redirect it, so nothing was merged. Review the page; the next cycle re-evaluates it.`,
+        { fix: readFix(`Shows page ${phantomSlug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', phantomSlug] }) });
+    }
     const phantom = await db.readPageSnapshot(phantomSlug, { sourceId: row.source_id });
     if (!phantom || phantom.page.id !== phantomId || phantom.revision !== p.phantom_revision || await phantomHasResidue(db, phantom.page)) {
       throw opError('revision_conflict', 'The phantom page changed before its redirect.',
@@ -87,10 +94,10 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
         { fix: readFix(`Shows page ${phantomSlug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', phantomSlug] }) });
     }
   };
-  await phantomUnchanged(engine);
+  await phantomUnchanged(engine, false);
   const page = await preparePageMutation(engine, row, config);
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: phantomSlug }],
-    validate: async tx => { await page.validate?.(tx); await phantomUnchanged(tx); },
+    validate: async tx => { await page.validate?.(tx); await phantomUnchanged(tx, true); },
     apply: async tx => {
       // Withdrawals move first so the trigger honors them as the rows take the
       // canonical subject; moved rows then match the published fence rows.
@@ -115,21 +122,32 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
  * Preparer for `managed_maintenance_phantom_delete`: the phantom's soft delete
  * and file removal, holding the canonical key too. Edges added to the phantom
  * after the merge (they advance no revision) move in the same transaction;
- * timeline rows added since then defer the delete.
+ * any unmoved data (attachments, raw_data, timeline entries, takes, tags,
+ * entity identities, aliases, open loops, holds, etc.) added since then defers
+ * the delete. Inside validate(tx), lockPhantomPageRow takes FOR UPDATE as a
+ * separate statement before phantomHasUnmovedRows so PostgreSQL READ COMMITTED
+ * waits for concurrent FOR SHARE / FOR KEY SHARE writers and reads a fresh
+ * MVCC snapshot.
  */
 export async function preparePhantomDelete(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
   const canonicalSlug = String(row.intent!.canonical_slug);
-  const noTimeline = async (db: BrainEngine) => {
-    if ((await db.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [row.page_id])).length) {
-      throw opError('revision_conflict', 'The phantom gained timeline rows after its merge.',
-        `Phantom page ${row.slug} in source ${row.source_id} gained timeline entries after its merge, so request ${row.request_id} did not delete it. Review those entries; the next cycle re-evaluates the phantom.`,
-        { fix: readFix(`Shows page ${row.slug} with its timeline, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
+  const noResidue = async (db: BrainEngine, lock: boolean) => {
+    const pageId = Number(row.page_id);
+    if (lock && !await lockPhantomPageRow(db, pageId, row.source_id)) {
+      throw opError('revision_conflict', 'The phantom page changed after its merge.',
+        `Phantom page ${row.slug} in source ${row.source_id} changed before request ${row.request_id} could delete it, so nothing was deleted. Review the page; the next cycle re-evaluates it.`,
+        { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
+    }
+    if (await phantomHasUnmovedRows(db, pageId, row.source_id, row.slug)) {
+      throw opError('revision_conflict', 'The phantom gained unmoved data after its merge.',
+        `Phantom page ${row.slug} in source ${row.source_id} gained unmoved data after its merge, so request ${row.request_id} did not delete it. Review the page; the next cycle re-evaluates it.`,
+        { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
     }
   };
-  await noTimeline(engine);
+  await noResidue(engine, false);
   const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config);
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: canonicalSlug }],
-    validate: async tx => { await page.validate?.(tx); await noTimeline(tx); },
+    validate: async tx => { await page.validate?.(tx); await noResidue(tx, true); },
     apply: async tx => {
       const canonical = await tx.readPageSnapshot(canonicalSlug, { sourceId: row.source_id });
       if (!canonical) {
