@@ -556,13 +556,23 @@ async function materializeCanonicalToDisk(
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
 const PHANTOM_STUB_FRONTMATTER = new Set(['title', 'type', 'tags']);
 
-/** Anything a redirect would lose: body beyond the fence, timeline text or rows, custom frontmatter. */
+/**
+ * Rows keyed by the stub that a redirect neither moves nor merges: they would stay on the soft-deleted phantom until the
+ * purge deletes them. An attachment counts also when its row names the stub by slug only.
+ */
+const PHANTOM_UNMOVED_ROWS_SQL = `SELECT 1 WHERE EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1)
+  OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = $1
+    OR (f.page_id IS NULL AND f.page_slug = $2 AND f.source_id = (SELECT p.source_id FROM pages p WHERE p.id = $1)))
+  OR EXISTS (SELECT 1 FROM takes WHERE page_id = $1) OR EXISTS (SELECT 1 FROM raw_data WHERE page_id = $1)
+  OR EXISTS (SELECT 1 FROM entity_identities WHERE page_id = $1)`;
+
+/** Anything a redirect would lose: body beyond the fence, timeline text, custom frontmatter, rows it would not move. */
 export async function phantomHasResidue(engine: BrainEngine, page: Page): Promise<boolean> {
   const residue = stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '')
     + (page.timeline ?? '').trim()
     + Object.keys(page.frontmatter ?? {}).filter(key => !PHANTOM_STUB_FRONTMATTER.has(key)).join(',');
   if (residue.length > 0) return true;
-  return (await engine.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [page.id])).length > 0;
+  return (await engine.executeRaw(PHANTOM_UNMOVED_ROWS_SQL, [page.id, page.slug])).length > 0;
 }
 
 /**
