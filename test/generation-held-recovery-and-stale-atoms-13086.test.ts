@@ -169,15 +169,15 @@ for (const backend of backends) {
         await publishExtractedFacts(engine, {
           sourceId: 'default', slug: 'notes/live-page', writer: 'conversation', coverage: 'whole_body', input: efInput,
           facts: [
-            { fact: 'Fact alpha from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
-            { fact: 'Fact beta from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
-            { fact: 'Fact gamma from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
-            { fact: 'Fact delta from live page', visibility: 'world', source_markdown_slug: 'notes/live-page' },
+            { fact: 'Fact alpha from live page', visibility: 'world' },
+            { fact: 'Fact beta from live page', visibility: 'world' },
+            { fact: 'Fact gamma from live page', visibility: 'world' },
+            { fact: 'Fact delta from live page', visibility: 'world' },
           ],
         });
         const efHeld = await publishExtractedFacts(engine, {
           sourceId: 'default', slug: 'notes/live-page', writer: 'conversation', coverage: 'whole_body', input: { pin: 'ef-pin-v2', size: 100 },
-          facts: [{ fact: 'Fact epsilon kept after shrink', visibility: 'world', source_markdown_slug: 'notes/live-page' }],
+          facts: [{ fact: 'Fact epsilon kept after shrink', visibility: 'world' }],
         });
         expect(efHeld.state).toBe('held');
 
