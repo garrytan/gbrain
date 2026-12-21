@@ -994,9 +994,9 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
 export function parseSourceIdParam(
   raw: unknown,
   opName: string,
-  opts?: { allowAll?: boolean },
+  opts?: { allowAll?: boolean; rejectNull?: boolean },
 ): string | undefined {
-  if (raw === undefined || raw === null) return undefined;
+  if (raw === undefined || (raw === null && opts?.rejectNull !== true)) return undefined;
   if (typeof raw === 'string') {
     if (raw === ALL_SOURCES) {
       if (opts?.allowAll === true) return raw;

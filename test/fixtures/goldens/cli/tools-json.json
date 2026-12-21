@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366159,
-    "stdoutSha256": "f28edb10ac13e6cdb8055bee401206e7f0f0dec3d14f345d559157f4011ddc64",
+    "stdoutBytes": 366180,
+    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
     "toolNames": [
       "remember",
       "entity",
@@ -2791,7 +2791,7 @@
               "type": "string"
             },
             "link_type": {
-              "description": "Only remove edges of this link type (omit = all types)",
+              "description": "Only remove edges of this link type (\"\" = untyped only; omit = all types)",
               "type": "string"
             },
             "request_id": {

@@ -586,6 +586,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "source_id": {
         "type": "string",
+        "strictOptional": true,
         "description": "#4329: source holding the row to soft-delete (a multi-source brain can hold the same slug in several sources). Defaults to ctx.sourceId. Remote callers may only target their write source — federated read grants do not confer delete access."
       },
       "expected_revision": {
@@ -2420,10 +2421,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "link_type": {
         "type": "string",
-        "description": "Only remove edges of this link type (omit = all types)"
+        "strictOptional": true,
+        "description": "Only remove edges of this link type (\"\" = untyped only; omit = all types)"
       },
       "link_source": {
         "type": "string",
+        "strictOptional": true,
         "description": "Only remove edges of this provenance (e.g. citation-graph); omit = any provenance"
       }
     },
@@ -3544,7 +3547,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "source_id": {
         "type": "string",
-        "description": "Exactly one granted source."
+        "description": "Exactly one granted source.",
+        "strictOptional": true
       },
       "source_incarnation": {
         "type": "string",
@@ -7777,6 +7781,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
+        "strictOptional": true,
         "description": "Source the member page lives in. Defaults to the routed source ('default')."
       }
     },
@@ -9047,6 +9052,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "source_id": {
         "type": "string",
+        "strictOptional": true,
         "description": "Source to clear. Required unless all_sources=true."
       },
       "all_sources": {
@@ -9900,6 +9906,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "source_id": {
         "type": "string",
+        "strictOptional": true,
         "description": "Source (default: the current one)."
       },
       "about": {
@@ -9907,6 +9914,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
+        "strictOptional": true,
         "description": "Subject page slugs to reclassify; only the records about them are re-placed."
       },
       "role": {
@@ -9919,6 +9927,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "home",
           "other"
         ],
+        "strictOptional": true,
         "description": "The household_role to give each about subject (needs about)."
       }
     },
