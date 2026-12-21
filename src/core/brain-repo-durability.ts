@@ -1015,7 +1015,7 @@ source ~/.zshrc 2>/dev/null || source ~/.bashrc 2>/dev/null || true
 # both the classic .git-dir layout AND worktrees/submodules (where the git
 # marker is a FILE), so a bare dir test would wrongly disable a live worktree.
 if ! git -C '${q(repoPath)}' rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "$(date -u +%FT%TZ) [cron] not a git work tree, skipping: ${q(repoPath)}" >> "${q(logPath)}" 2>/dev/null || true
+  echo "$(date -u +%FT%TZ) [cron] not a git work tree, skipping: ${q(repoPath)}" >> '${q(logPath)}' 2>/dev/null || true
   exit 0
 fi
 exec '${q(cli)}' sources pull --path '${q(repoPath)}' --branch '${q(branch)}'
@@ -1082,9 +1082,13 @@ export function installDurabilityCron(
     return { status: 'fixed', detail: `launchd ${cronLabel(sourceId)} every ${intervalSec}s` };
   }
   // Linux: crontab line, deduped on the label marker.
+  if (/[\r\n]/.test(wrapper)) {
+    return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
+  }
   const minutes = Math.max(1, Math.round(intervalSec / 60));
   const marker = `# ${cronLabel(sourceId)}`;
-  const cronLine = `*/${minutes} * * * * ${wrapper} ${marker}`;
+  // #12581: cron runs via sh -c and treats unescaped '%' as newline/stdin, so quote with shq() and escape '%'.
+  const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
   // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
   // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
