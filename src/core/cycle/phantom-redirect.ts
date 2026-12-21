@@ -363,6 +363,7 @@ async function commitPhantomRedirectTx(
       }
       return { outcome: 'deleted' as const, migrated };
     });
+  // capability-refusal-ok: only catches local fileMoved sentinel; rethrows every other error
   } catch (err) {
     if (plan.mode === 'file') fs.rmSync(plan.tmpPath, { force: true });
     if (err === fileMoved) return { outcome: 'canonical_drift', migrated: 0 };
