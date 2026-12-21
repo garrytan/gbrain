@@ -57,7 +57,7 @@ export interface FrontmatterRecovery {
   recovery_version: number;
 }
 
-const KEY_LINE = /^([A-Za-z_][\w-]*):(?=[ \t]|$)/;
+const KEY_LINE = /^([\p{L}_][\p{L}\p{M}\p{N}_. -]*?)[ \t]*:(?=[ \t]|$)/u;
 
 interface Row { text: string; eol: string }
 interface YamlFailure { reason: string; line: number | null; column: number | null }
