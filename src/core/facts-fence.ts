@@ -685,13 +685,24 @@ export function restoreHiddenFactRows(
     ...existing.facts.map((f) => f.rowNum),
   ) + 1;
   const renumbered: Array<{ from: number; to: number }> = [];
+  for (const f of incoming.facts) {
+    if (!heldAsStored.has(f.rowNum) && collidingRowNums.has(f.rowNum)) renumbered.push({ from: f.rowNum, to: next++ });
+  }
+  // A link this write adds (`superseded by #N` the stored row at that number does not already carry) names the caller's
+  // own row N; when that row moved, the link moves with it (left as is, it would name the hidden row that kept N). A
+  // link already stored names the row it was written against, hidden or not, and stays.
+  const moved = new Map(renumbered.map((r) => [r.from, r.to]));
+  const storedLink = new Map(existing.facts.map((f) => [f.rowNum, f.supersededBy]));
+  const relink = (f: ParsedFact): ParsedFact => {
+    const to = f.supersededBy != null ? moved.get(f.supersededBy) : undefined;
+    if (to === undefined || storedLink.get(f.rowNum) === f.supersededBy) return f;
+    return { ...f, supersededBy: to, context: f.context?.replace(/superseded by #(\d+)/i, (m) => m.replace(/\d+$/, String(to))) };
+  };
   const kept = incoming.facts.map((f) => {
     const asStored = heldAsStored.get(f.rowNum);
     if (asStored) return asStored;
-    if (!collidingRowNums.has(f.rowNum)) return f;
-    const to = next++;
-    renumbered.push({ from: f.rowNum, to });
-    return { ...f, rowNum: to };
+    const to = collidingRowNums.has(f.rowNum) ? moved.get(f.rowNum) : undefined;
+    return relink(to === undefined ? f : { ...f, rowNum: to });
   });
   const merged = [...kept, ...restored].sort((a, b) => a.rowNum - b.rowNum);
   return { merged, restored, renumbered };
