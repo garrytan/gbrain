@@ -58,6 +58,7 @@
 #        installOutputCapture( / startCliSocketServer(  -> _uninstallOutputCaptureForTests
 #        redirectStdoutLoggingToStderr( / _resetStdoutRedirectForTests(  -> _resetStdoutRedirectForTests
 #        installSigchldHandler(  -> _uninstallSigchldHandlerForTests
+#        runFactsDrain( / runPhaseFactsDrain(  -> __resetFactsDrainNoticesForTests
 #
 # Scope:
 #  - Recursively scans `test/**/*.test.ts`.
@@ -137,8 +138,9 @@ SOURCE_TREE_SCRATCH_PATTERN="(import\\.meta\\.dir(name)?|__dirname)[[:space:]]*,
 # R9: installer pattern|restorer name, one pair per line.
 PAIRED_RULES='installOutputCapture[[:space:]]*[(]|startCliSocketServer[[:space:]]*[(]|_uninstallOutputCaptureForTests
 redirectStdoutLoggingToStderr[[:space:]]*[(]|_resetStdoutRedirectForTests[[:space:]]*[(]|_resetStdoutRedirectForTests
-installSigchldHandler[[:space:]]*[(]|_uninstallSigchldHandlerForTests'
-PAIRED_PATTERN='installOutputCapture[[:space:]]*[(]|startCliSocketServer[[:space:]]*[(]|redirectStdoutLoggingToStderr[[:space:]]*[(]|_resetStdoutRedirectForTests[[:space:]]*[(]|installSigchldHandler[[:space:]]*[(]'
+installSigchldHandler[[:space:]]*[(]|_uninstallSigchldHandlerForTests
+runFactsDrain[[:space:]]*[(]|runPhaseFactsDrain[[:space:]]*[(]|__resetFactsDrainNoticesForTests'
+PAIRED_PATTERN='installOutputCapture[[:space:]]*[(]|startCliSocketServer[[:space:]]*[(]|redirectStdoutLoggingToStderr[[:space:]]*[(]|_resetStdoutRedirectForTests[[:space:]]*[(]|installSigchldHandler[[:space:]]*[(]|runFactsDrain[[:space:]]*[(]|runPhaseFactsDrain[[:space:]]*[(]'
 
 # One awk process lints every candidate file (#8053): a grep or awk process
 # per rule per file cost about 90 s for 2,000 candidates. Each file is read
