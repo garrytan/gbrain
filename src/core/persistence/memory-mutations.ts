@@ -313,7 +313,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   assertStorageSourceWriter(ctx, sourceId, source.role, {});
   await refuseGuestSourceWrite(ctx.engine, sourceId, () => Promise.resolve(principal), 'remember');
   const { parseTtlParam } = await import('../ops/facts.ts');
-  const validUntil = parseTtlParam(p.ttl);
+  const validUntil = parseTtlParam(p.ttl, p.valid_from);
   const entity = typeof p.entity === 'string' && !isNullLikeEntity(p.entity) ? p.entity.trim() : null;
   const resolved = entity ? await resolveRememberEntity(ctx, sourceId, entity) : null;
   // GST-359 C2: a remote member's fact is private, on its member page, and never inferred onto another page.

@@ -233,7 +233,7 @@ const remember: Operation = {
       );
     }
     if (ctx.dryRun) {
-      parseTtlParam(p.ttl); // Dry runs still validate without admitting intent.
+      parseTtlParam(p.ttl, p.valid_from); // Dry runs still validate without admitting intent.
       return {
         dry_run: true,
         action: 'remember',

@@ -1428,14 +1428,23 @@ export { parseSinceParam } from '../facts/since-parse.ts';
  * fix, not a mystery. Returns null for null/undefined/empty (= never expires).
  * Throws verbError('invalid_params') on anything unparseable.
  */
-export function parseTtlParam(raw: unknown): Date | null {
+export function parseTtlParam(raw: unknown, validFrom?: unknown): Date | null {
   // Grammar lives in the dependency-free leaf (core/facts/ttl-parse.ts — E1,
   // ambient-writeback wave) so the engine-free hook lane shares it without
   // importing this module's gateway-reaching graph. This wrapper owns the
   // wire contract: the verbError copy below is byte-identical to the
   // pre-extraction messages.
   const parsed = parseTtlShorthand(raw);
-  if (parsed.ok) return parsed.validUntil;
+  if (parsed.ok) {
+    if (parsed.validUntil && typeof validFrom === 'string' && parsed.validUntil.getTime() <= new Date(validFrom).getTime()) {
+      throw verbError(
+        'invalid_params',
+        `remember: ttl ends ${parsed.validUntil.toISOString()}, on or before valid_from ${validFrom}, so the fact would never be true; nothing was saved.`,
+        'ttl counts from now ("30d" ends 30 days from today), not from valid_from. Pass the end of the fact as an absolute date after valid_from (ttl: "YYYY-MM-DD"), or omit ttl.',
+      );
+    }
+    return parsed.validUntil;
+  }
   if (parsed.code === 'not_string') {
     throw verbError(
       'invalid_params',
