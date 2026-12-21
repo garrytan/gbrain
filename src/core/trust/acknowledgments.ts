@@ -180,11 +180,11 @@ async function activeFlagReceipts(engine: Pick<BrainEngine, 'executeRaw'>, table
     id: string | number; content_hash: string; detector_version: number; reason_families: string[];
     acknowledged_at: string | Date | null; acknowledged_revision: string | null;
   }>(
-    `SELECT id, content_hash, detector_version, reason_families, acknowledged_at, acknowledged_revision
-       FROM write_gate_receipts
-      WHERE target_table = $1 AND target_id = $2 AND verdict = 'flag'
-        AND reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
-      ORDER BY id`,
+    `SELECT r.id, r.content_hash, r.detector_version, r.reason_families, r.acknowledged_at, r.acknowledged_revision
+       FROM write_gate_receipts r
+      WHERE r.target_table = $1 AND r.target_id = $2 AND r.verdict = 'flag'
+        AND r.reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
+      ORDER BY r.id`,
     [table, String(targetId)],
   );
   return rows.map(r => ({
@@ -339,11 +339,11 @@ export async function applyAcknowledgeTarget(
       }
     }
     const lockedReceipts = await tx.executeRaw<{ id: string; content_hash: string; detector_version: number; reason_families: string[] }>(
-      `SELECT id::text AS id, content_hash, detector_version, reason_families
-         FROM write_gate_receipts
-        WHERE target_table = $1 AND target_id = $2 AND verdict = 'flag'
-          AND reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
-        ORDER BY id
+      `SELECT r.id::text AS id, r.content_hash, r.detector_version, r.reason_families
+         FROM write_gate_receipts r
+        WHERE r.target_table = $1 AND r.target_id = $2 AND r.verdict = 'flag'
+          AND r.reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
+        ORDER BY r.id
         FOR UPDATE`,
       [target.table, String(target.targetId)],
     );
