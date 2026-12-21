@@ -9,11 +9,21 @@ import { git, gitAsync } from './git-run.ts';
 export interface CanonicalRootCandidate {
   root: string;
   source_id?: string | null;
+  source_incarnation?: string | null;
+  worktree_id?: string | null;
+  brain_id?: string | null;
+  relative_path?: string | null;
+  relative_paths?: ReadonlyArray<string> | null;
 }
 
 export interface DuplicateOriginMatch {
   root: string;
   source_id: string | null;
+  source_incarnation?: string | null;
+  worktree_id?: string | null;
+  brain_id?: string | null;
+  relative_path?: string | null;
+  relative_paths?: string[] | null;
   origin: string;
   sparse: boolean;
   linkedWorktree: boolean;
@@ -226,10 +236,12 @@ function isSameCanonicalCheckout(top: string, metadata: string | null, recCanoni
  * (`recMeta === null`) never borrow an enclosing repository's origin.
  */
 export interface ProtectedSubtreesResult {
-  /** Normalized repo-relative subtrees owned by canonical brain checkouts; null when any canonical checkout owns the whole repo (fail-closed) or candidate sits inside one. */
+  /** Normalized repo-relative subtrees owned by canonical brain checkouts; null when any canonical checkout owns the whole repo (fail-closed), candidate sits inside/encloses one, or a legacy managed root lacks persisted relative_path. */
   subtrees: string[] | null;
   primary: DuplicateOriginMatch;
   matches: DuplicateOriginMatch[];
+  /** True only when refusal was solely caused by legacy managed-worktree record(s) written before relative_path was persisted. */
+  needsRegistryRefresh?: boolean;
 }
 
 function normalizeSubtreeRel(raw: string): string | null {
@@ -257,7 +269,16 @@ export function findCanonicalDuplicateOrigins(
   const metadata = checkoutGitMetadata(top);
   const canonicals = registered.map(rec => {
     const root = canonicalPathOrResolve(rec.root);
-    return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
+    return {
+      root,
+      source_id: rec.source_id ?? null,
+      source_incarnation: rec.source_incarnation ?? null,
+      worktree_id: rec.worktree_id ?? null,
+      brain_id: rec.brain_id ?? null,
+      relative_path: rec.relative_path,
+      relative_paths: rec.relative_paths ? [...rec.relative_paths] : undefined,
+      meta: checkoutGitMetadata(root),
+    };
   });
   if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return [];
   const enclosedSubdirs = !hasSymlinkedDotGit(top) && metadata !== null
@@ -278,7 +299,18 @@ export function findCanonicalDuplicateOrigins(
     if (rec.meta === null) continue;
     const recOrigin = gitOriginUrl(rec.root);
     if (recOrigin && recOrigin === origin) {
-      matches.push({ root: rec.root, source_id: rec.source_id, origin, sparse, linkedWorktree });
+      matches.push({
+        root: rec.root,
+        source_id: rec.source_id,
+        ...(rec.source_incarnation ? { source_incarnation: rec.source_incarnation } : {}),
+        ...(rec.worktree_id ? { worktree_id: rec.worktree_id } : {}),
+        ...(rec.brain_id ? { brain_id: rec.brain_id } : {}),
+        ...(rec.relative_path !== undefined ? { relative_path: rec.relative_path } : {}),
+        ...(rec.relative_paths !== undefined ? { relative_paths: rec.relative_paths } : {}),
+        origin,
+        sparse,
+        linkedWorktree,
+      });
     }
   }
   return matches;
@@ -291,10 +323,26 @@ export function findCanonicalDuplicateOrigin(
   return findCanonicalDuplicateOrigins(candidateRoot, registered)[0] ?? null;
 }
 
+function normalizedLocalSourceRoots(canonTop: string): { present: boolean; subtrees: string[] | null } {
+  const res = git(canonTop, ['config', '--local', '--get-all', 'gbrain.sourceRoot'], { timeoutMs: PROBE_TIMEOUT_MS, returnStopped: true });
+  if (res.code === 1 && !res.stopped) return { present: false, subtrees: null };
+  if (res.code !== 0 || res.stopped) return { present: true, subtrees: null };
+  const rawLines = res.stdout.replace(/\r?\n$/, '').split(/\r?\n/);
+  if (!rawLines.length || rawLines.some(v => !v.trim())) return { present: true, subtrees: null };
+  const out: string[] = [];
+  for (const raw of rawLines.map(v => v.trim())) {
+    const candidate = isAbsolute(raw) ? relative(canonTop, canonicalPathOrResolve(raw)) : raw;
+    const norm = normalizeSubtreeRel(candidate);
+    if (norm === null || norm === '') return { present: true, subtrees: null };
+    out.push(norm);
+  }
+  return { present: true, subtrees: out };
+}
+
 /**
  * Compute protected repo-relative brain subtrees for canonical checkouts sharing normalized `origin`
  * with `candidateRoot`. Returns `subtrees: null` (fail-closed) when `candidateRoot` is physically nested
- * inside a canonical root, when any canonical root owns the entire repo (`['']`), or when Git metadata cannot be read.
+ * inside or encloses a canonical root, when any canonical root owns the entire repo (`['']`), or when Git metadata cannot be read.
  */
 export function protectedBrainSubtreesForDuplicates(
   candidateRoot: string,
@@ -304,30 +352,73 @@ export function protectedBrainSubtreesForDuplicates(
   const all = [...matches];
   const top = canonicalPathOrResolve(candidateRoot);
   if (all.some(m => { const canonRoot = canonicalPathOrResolve(m.root); return within(canonRoot, top) || within(top, canonRoot); })) return { subtrees: null, primary, matches: all };
-  const subtrees: string[] = [];
+  interface ResolvedMatch {
+    match: DuplicateOriginMatch;
+    canonTop: string;
+    canonRoot: string;
+    rel: string;
+  }
+  const resolved: ResolvedMatch[] = [];
   // diff-guard-ok: bounded loop over registered canonical checkouts sharing the same normalized origin
   for (const m of all) {
     const canonTopRaw = gitWorktreeTopLevel(m.root);
     if (!canonTopRaw) return { subtrees: null, primary, matches: all };
     const canonTop = canonicalPathOrResolve(canonTopRaw);
+    if (within(canonTop, top) || within(top, canonTop)) return { subtrees: null, primary, matches: all };
     const canonRoot = canonicalPathOrResolve(m.root);
     const rel = normalizeSubtreeRel(relative(canonTop, canonRoot));
     if (rel === null) return { subtrees: null, primary, matches: all };
-    if (rel !== '') {
-      subtrees.push(rel);
+    resolved.push({ match: m, canonTop, canonRoot, rel });
+  }
+  const subtrees: string[] = [];
+  let needsRegistryRefresh = false;
+  const cfgCache = new Map<string, { present: boolean; subtrees: string[] | null }>();
+  const sourceRootsFor = (canonTop: string) => {
+    let cached = cfgCache.get(canonTop);
+    if (!cached) {
+      cached = normalizedLocalSourceRoots(canonTop);
+      cfgCache.set(canonTop, cached);
+    }
+    return cached;
+  };
+  for (const item of resolved) {
+    if (item.rel !== '') {
+      subtrees.push(item.rel);
       continue;
     }
-    const rawCfg = safeGit(canonTop, ['config', '--local', '--get-all', 'gbrain.sourceRoot']);
-    if (!rawCfg) return { subtrees: null, primary, matches: all };
-    const entries = rawCfg.split('\n').map(v => v.trim()).filter(Boolean);
-    if (!entries.length) return { subtrees: null, primary, matches: all };
-    for (const raw of entries) {
-      const candidate = isAbsolute(raw) ? relative(canonTop, canonicalPathOrResolve(raw)) : raw;
-      const norm = normalizeSubtreeRel(candidate);
-      if (norm === null || norm === '') return { subtrees: null, primary, matches: all };
-      subtrees.push(norm);
+    const m = item.match;
+    const cfg = sourceRootsFor(item.canonTop);
+    if (cfg.present) {
+      if (!cfg.subtrees) return { subtrees: null, primary, matches: all };
+      subtrees.push(...cfg.subtrees);
     }
+    const isManagedWorktree = typeof m.worktree_id === 'string' && m.worktree_id.length > 0;
+    const hasExplicitRelPaths = m.relative_paths !== undefined && m.relative_paths !== null;
+    const hasExplicitRelPath = typeof m.relative_path === 'string';
+    if (isManagedWorktree && (hasExplicitRelPaths || hasExplicitRelPath)) {
+      const declared = hasExplicitRelPaths
+        ? (Array.isArray(m.relative_paths) && m.relative_paths.length > 0 ? m.relative_paths : null)
+        : [m.relative_path!];
+      if (!declared) return { subtrees: null, primary, matches: all };
+      for (const raw of declared) {
+        if (typeof raw !== 'string') return { subtrees: null, primary, matches: all };
+        const norm = normalizeSubtreeRel(raw);
+        if (norm === null || norm === '') return { subtrees: null, primary, matches: all };
+        subtrees.push(norm);
+      }
+      continue;
+    }
+    // Legacy pre-upgrade managed-worktree record lacking relative_path/relative_paths:
+    // fail closed until a complete binding snapshot from the brain DB confirms no whole-repo or unhardened source
+    // was collapsed away, even when local gbrain.sourceRoot is set on the checkout.
+    if (isManagedWorktree) {
+      needsRegistryRefresh = true;
+      continue;
+    }
+    if (cfg.present && cfg.subtrees?.length) continue;
+    return { subtrees: null, primary, matches: all };
   }
+  if (needsRegistryRefresh) return { subtrees: null, primary, matches: all, needsRegistryRefresh: true };
   return { subtrees: subtrees.length ? [...new Set(subtrees)] : null, primary, matches: all };
 }
 
@@ -421,7 +512,14 @@ export async function findCanonicalDuplicateOriginAsync(
   const metadata = checkoutGitMetadata(top);
   const canonicals = registered.map(rec => {
     const root = canonicalPathOrResolve(rec.root);
-    return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
+    return {
+      root,
+      source_id: rec.source_id ?? null,
+      worktree_id: rec.worktree_id ?? null,
+      relative_path: rec.relative_path ?? null,
+      ...(rec.relative_paths !== undefined ? { relative_paths: rec.relative_paths ? [...rec.relative_paths] : null } : {}),
+      meta: checkoutGitMetadata(root),
+    };
   });
   if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
   const enclosedSubdirs = !hasSymlinkedDotGit(top) && metadata !== null
@@ -440,5 +538,14 @@ export async function findCanonicalDuplicateOriginAsync(
   const origins = await Promise.all(gitCanonicals.map(async rec => ({ rec, origin: await gitOriginUrlAsync(rec.root) })));
   const hit = origins.find(o => o.origin !== null && o.origin === origin);
   if (!hit) return null;
-  return { root: hit.rec.root, source_id: hit.rec.source_id, origin, sparse: await isSparseCheckoutAsync(top), linkedWorktree: isLinkedGitWorktree(top) };
+  return {
+    root: hit.rec.root,
+    source_id: hit.rec.source_id,
+    worktree_id: hit.rec.worktree_id,
+    relative_path: hit.rec.relative_path,
+    ...(hit.rec.relative_paths !== undefined ? { relative_paths: hit.rec.relative_paths } : {}),
+    origin,
+    sparse: await isSparseCheckoutAsync(top),
+    linkedWorktree: isLinkedGitWorktree(top),
+  };
 }
