@@ -22,6 +22,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
+import { defaultReadAuth } from '../src/core/grants/model.ts';
 import { federatedSearchScope, grantedSearchScope } from '../src/core/ops/context.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -97,6 +98,26 @@ describe('token default read scope', () => {
     const ctx = { engine, remote: true, sourceId: auth.sourceId, auth } as unknown as OperationContext;
     expect(federatedSearchScope(ctx)).toEqual({ sourceId: 'dr-notes' });
     expect(grantedSearchScope(ctx)).toEqual({ sourceIds: [...SOURCES] });
+  });
+
+  test('unnamed link reads keep the whole grant', async () => {
+    for (const id of ['dr-notes', 'dr-mail']) {
+      await engine.putPage('notes/link-target', { type: 'note', title: 'Link target', compiled_truth: 'x', timeline: '' }, { sourceId: id });
+      await engine.addLink(`notes/page-in-${id}`, 'notes/link-target', '', 'mentions', 'manual', undefined, undefined, { fromSourceId: id, toSourceId: id });
+    }
+    const auth = await verify();
+    const out = await dispatchToolCall(engine, 'get_backlinks', { slug: 'notes/link-target' }, {
+      remote: true, transport: 'http', auth, sourceId: auth.sourceId, takesHoldersAllowList: ['world'],
+    });
+    const text = out.content.map(c => (c as { text?: string }).text ?? '').join('\n');
+    expect(text).toContain('page-in-dr-notes');
+    expect(text).toContain('page-in-dr-mail');
+  });
+
+  test('a single-source grant carries the default, so shared reads added to it are narrowed too', () => {
+    expect(defaultReadAuth({ sources: { kind: 'scalar', writeSource: 'dr-notes' }, defaultRead: 'write_source' })).toEqual({ defaultReadSourceId: 'dr-notes' });
+    const ctx = { remote: true, sourceId: 'dr-notes', auth: { allowedSources: ['dr-notes', 'dr-mail'], defaultReadSourceId: 'dr-notes' } } as unknown as OperationContext;
+    expect(federatedSearchScope(ctx)).toEqual({ sourceId: 'dr-notes' });
   });
 
   test('the bearer HTTP transport applies the same default', async () => {

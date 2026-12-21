@@ -413,7 +413,7 @@ export function privatePagesAuth(g: Pick<PrincipalGrant, 'sources' | 'privatePag
  * stores `write_source` and lists its sources. Both verifiers spread it.
  */
 export function defaultReadAuth(g: Pick<PrincipalGrant, 'sources' | 'defaultRead'>): { defaultReadSourceId?: string } {
-  return g.defaultRead === 'write_source' && g.sources.kind === 'federated' ? { defaultReadSourceId: g.sources.writeSource } : {};
+  return g.defaultRead === 'write_source' && (g.sources.kind === 'federated' || g.sources.kind === 'scalar') ? { defaultReadSourceId: g.sources.writeSource } : {};
 }
 
 /**
