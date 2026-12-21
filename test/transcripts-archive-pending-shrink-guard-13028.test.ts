@@ -39,6 +39,7 @@ import {
   readArchiveLedger,
   runTranscriptArchive,
   setArchiveEnabled,
+  type ArchiveChannel,
   type ArchiveReader,
 } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
@@ -59,8 +60,8 @@ const M2: Turn = ['assistant', '2026-11-10T08:05:00.000Z', 'canary-beta-second-m
 const M3: Turn = ['user', '2026-11-10T08:10:00.000Z', 'canary-gamma-third-message-13028'];
 const M4: Turn = ['assistant', '2026-11-10T08:15:00.000Z', 'canary-delta-fourth-message-13028'];
 
-const makeReader = (turns: Turn[], key = KEY): ArchiveReader[] => [
-  staticReader('codex', [conversation('codex', key, turns)]),
+const makeReader = (turns: Turn[], key = KEY, channel?: ArchiveChannel): ArchiveReader[] => [
+  staticReader('codex', [conversation('codex', key, turns, channel)]),
 ];
 
 for (const kind of testBackends()) {
@@ -99,11 +100,11 @@ for (const kind of testBackends()) {
       if (res.state !== 'committed') throw new Error('expected committed put_page for ' + slug + ', got ' + res.state);
     });
 
-    const runArchive = (turns: Turn[], opts: { now?: Date; deadlineAtMs?: number; dryRun?: boolean; key?: string } = {}) =>
+    const runArchive = (turns: Turn[], opts: { now?: Date; deadlineAtMs?: number; dryRun?: boolean; key?: string; channel?: ArchiveChannel } = {}) =>
       withEnv(envFor(), () => runTranscriptArchive(engine, {
         mode: 'run',
         now: opts.now ?? OPEN_NOW,
-        readers: makeReader(turns, opts.key),
+        readers: makeReader(turns, opts.key, opts.channel),
         dryRun: opts.dryRun,
         makeContext: source => makeContext(engine, { source, dry_run: false }),
         ...(opts.deadlineAtMs !== undefined ? { deadlineAtMs: opts.deadlineAtMs } : {}),
@@ -114,7 +115,7 @@ for (const kind of testBackends()) {
 
     const waitAllPublished = () => waitFor(async () => {
       const rows = await engine.executeRaw<{ n: number }>(
-        "SELECT count(*)::int AS n FROM persistence_requests WHERE operation = 'put_page' AND state NOT IN ('committed', 'failed', 'cancelled', 'conflict')");
+        "SELECT count(*)::int AS n FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')");
       return rows[0]!.n === 0;
     }, { timeoutMs: 30_000, label: 'accepted archive writes settle' });
 
@@ -993,6 +994,100 @@ for (const kind of testBackends()) {
       const existsFn = async (_e: BrainEngine, _s: string, slug: string) => slug === baseSlug;
       expect(await allPagesExist(engine, 'conversations', [{ slug: baseSlug }, { slug: staleSlug }], existsFn)).toBe(false);
       expect(await allPagesExist(engine, 'conversations', [{ slug: baseSlug }], existsFn)).toBe(true);
+    }, 180_000);
+
+    test('(o) late-committed pending update rebuilds day index on unchanged and kept promotion when slug or message count changed', async () => {
+      const indexSlug = 'conversations/days/' + DAY;
+      const dayIndex = async () => (await archivedPages(engine)).find(p => p.slug === indexSlug);
+      const groupChannel: ArchiveChannel = { chatType: 'group', verified: true };
+
+      // Part 1: unchanged branch promotion (slug rename + message count 1 -> 2)
+      expect((await runArchive([M1])).errors).toEqual([]);
+      const oldSlug = (await conversationDayPage())!.slug;
+      expect((await dayIndex())?.body).toContain('[[' + oldSlug + ']] (codex, 1 message)');
+
+      const restore1 = stallCoordinator();
+      try {
+        const upd = await runArchive([M1, M2], { channel: groupChannel, deadlineAtMs: Date.now() + 800 });
+        expect(upd.errors).toEqual([]);
+        expect(upd.days.map(d => [d.day, d.status])).toEqual([[DAY, 'accepted']]);
+      } finally {
+        restore1();
+      }
+      await waitAllPublished();
+
+      const newSlug = (await conversationDayPage())!.slug;
+      expect(newSlug).not.toBe(oldSlug);
+      expect((await archivedPages(engine)).some(p => p.slug === oldSlug)).toBe(false);
+      expect((await dayIndex())?.body).toContain('[[' + oldSlug + ']] (codex, 1 message)');
+
+      const promotedUnchanged = await runArchive([M1, M2], { channel: groupChannel });
+      expect(promotedUnchanged.errors).toEqual([]);
+      expect(promotedUnchanged.days.map(d => [d.day, d.status])).toEqual([[DAY, 'unchanged']]);
+      expect(promotedUnchanged.index_pages).toContain(indexSlug);
+      const idxAfterUnchanged = (await dayIndex())!.body;
+      expect(idxAfterUnchanged).toContain('[[' + newSlug + ']] (codex, 2 messages)');
+      expect(idxAfterUnchanged).not.toContain('[[' + oldSlug + ']]');
+      expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe('[]');
+
+      // Part 2: kept branch promotion (message count 2 -> 3 returns accepted, commits late, then source shrinks to [M1])
+      const restore2 = stallCoordinator();
+      try {
+        const upd2 = await runArchive([M1, M2, M3], { channel: groupChannel, deadlineAtMs: Date.now() + 800 });
+        expect(upd2.errors).toEqual([]);
+        expect(upd2.days.map(d => [d.day, d.status])).toEqual([[DAY, 'accepted']]);
+      } finally {
+        restore2();
+      }
+      await waitAllPublished();
+      expect((await dayIndex())!.body).toContain('[[' + newSlug + ']] (codex, 2 messages)');
+
+      const promotedKept = await runArchive([M1], { channel: groupChannel });
+      expect(promotedKept.errors).toEqual([]);
+      expect(promotedKept.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+      expect(promotedKept.index_pages).toContain(indexSlug);
+      const idxAfterKept = (await dayIndex())!.body;
+      expect(idxAfterKept).toContain('[[' + newSlug + ']] (codex, 3 messages)');
+      expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe('[]');
+
+      // Part 3: index-pending marker is retained if day-index rebuild fails after promotion, and reconciles on next run
+      const restore3 = stallCoordinator();
+      try {
+        const upd3 = await runArchive([M1, M2, M3, M4], { channel: groupChannel, deadlineAtMs: Date.now() + 800 });
+        expect(upd3.errors).toEqual([]);
+        expect(upd3.days.map(d => [d.day, d.status])).toEqual([[DAY, 'accepted']]);
+      } finally {
+        restore3();
+      }
+      await waitAllPublished();
+
+      const origReadSnap = engine.readPageSnapshot;
+      let failedIndexOnce = false;
+      engine.readPageSnapshot = (async function (this: BrainEngine, slugArg: string, optsArg?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+        if (!failedIndexOnce && slugArg === indexSlug) {
+          failedIndexOnce = true;
+          throw new Error('simulated transient day-index write failure');
+        }
+        return origReadSnap.call(this, slugArg, optsArg);
+      }) as typeof engine.readPageSnapshot;
+      try {
+        const promotedIdxFail = await runArchive([M1, M2, M3, M4], { channel: groupChannel });
+        expect(promotedIdxFail.days.map(d => [d.day, d.status])).toEqual([[DAY, 'unchanged']]);
+        expect(promotedIdxFail.errors.some(e => e.harness === 'index')).toBe(true);
+      } finally {
+        engine.readPageSnapshot = origReadSnap;
+      }
+      expect(failedIndexOnce).toBe(true);
+      expect((await ledgerEntry())?.pending).toBeUndefined();
+      expect((await ledgerEntry())?.messages).toBe(4);
+      expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe(JSON.stringify([DAY]));
+
+      const reconciled = await runArchive([M1, M2, M3, M4], { channel: groupChannel });
+      expect(reconciled.errors).toEqual([]);
+      expect(reconciled.days.map(d => [d.day, d.status])).toEqual([[DAY, 'unchanged']]);
+      expect(reconciled.index_pages).toContain(indexSlug);
+      expect((await dayIndex())!.body).toContain('[[' + newSlug + ']] (codex, 4 messages)');
+      expect(await engine.getConfig('transcripts.archive.index_pending.conversations')).toBe('[]');
     }, 180_000);
   });
 }

@@ -53,7 +53,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import {
   allPagesExist, applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs, isShrunkAgainstLedger,
-  ledgerSlugs, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
+  ledgerSlugs, pendingPromotionChangedIndex, persistSettledLedger, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ArchivePendingLedger,
 } from './archive-pending.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
@@ -990,7 +990,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (isShrunkAgainstLedger(resolved, ids, rendered.messages, filteredIds, allowMutableRewrite)) {
         if (!dryRun && pendingState === 'in_flight') { outcome.status = 'accepted'; outcome.message = 'an earlier write for this day is still publishing while the source holds fewer messages; keeping the pending write intact until it settles'; continue; }
         if (!dryRun) {
-          if ((pendingState === 'committed' || pendingState === 'failed') && effectiveBefore) { await writeLedger(engine, effectiveBefore); ledger.set(dayKey, effectiveBefore); }
+          if ((pendingState === 'committed' || pendingState === 'failed') && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
           if (hold === 'release' && (effectiveBefore?.hash || pendingState === 'partial_commit')) await releaseOpenDayHold(engine, sourceId, releaseSlugsForPending(effectiveBefore, pendingState, pendingSnap, rendered.parts.map(p => p.slug)));
         }
         outcome.status = 'kept';
@@ -1004,7 +1004,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         if (pendingSettled || effectiveBefore.redaction !== redactionVersion) {
           const updated = effectiveBefore.redaction !== redactionVersion ? { ...effectiveBefore, redaction: redactionVersion } : effectiveBefore;
-          await writeLedger(engine, updated); ledger.set(dayKey, updated);
+          await persistSettledLedger(engine, ledger, dayKey, updated, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
         }
         outcome.status = 'unchanged';
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, ledgerSlugs(effectiveBefore, rendered.parts.map(p => p.slug)));
@@ -1014,7 +1014,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
       }
-      if (pendingSettled && effectiveBefore) { await writeLedger(engine, effectiveBefore); ledger.set(dayKey, effectiveBefore); }
+      if (pendingSettled && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
       batch.push({

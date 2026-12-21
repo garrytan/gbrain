@@ -314,3 +314,28 @@ export function buildAcceptedLedgerEntry(
       };
   return { ...base, pending: pendingEntry };
 }
+
+export function pendingPromotionChangedIndex(
+  pendingState: PendingReceiptState | null,
+  confirmedBefore: ArchiveLedgerEntry | undefined,
+  effectiveBefore: ArchiveLedgerEntry | undefined,
+): boolean {
+  return pendingState === 'committed'
+    && Boolean(confirmedBefore && effectiveBefore)
+    && (confirmedBefore!.slug !== effectiveBefore!.slug || confirmedBefore!.messages !== effectiveBefore!.messages);
+}
+
+export async function persistSettledLedger(
+  engine: BrainEngine,
+  ledger: Map<string, ArchiveLedgerEntry>,
+  dayKey: string,
+  entry: ArchiveLedgerEntry,
+  indexSync?: { pendingKey: string; touched: Set<string>; day: string; changed: boolean },
+): Promise<void> {
+  if (indexSync?.changed) {
+    indexSync.touched.add(indexSync.day);
+    await engine.setConfig(indexSync.pendingKey, JSON.stringify([...indexSync.touched].sort()));
+  }
+  await writeArchiveLedger(engine, entry);
+  ledger.set(dayKey, entry);
+}
