@@ -1262,6 +1262,7 @@ const durabilityRootFs: DurabilityRootFs = {
   writeConfigAll: (top, key, values) => {
     const run = (args: string[]) => execFileSync('git', ['-C', top, 'config', '--local', ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }) });
     try { run(['--unset-all', key]); } catch { /* absent */ } // silent-read-ok: git config --unset-all exits 5 when key is absent
+    // diff-guard-ok: bounded loop over active hardened sources registered in one local git checkout
     try { for (const value of values) run(['--add', key, value]); } catch { /* best-effort */ } // silent-read-ok: best-effort local git config write
   },
 };

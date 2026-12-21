@@ -406,6 +406,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
           runGit(work, 'commit', '-q', '-m', 'commit after purge');
           const localSha = runGit(work, 'rev-parse', 'HEAD');
           expect(localSha).not.toBe(liveSha);
+          // gstack-timing-ok: bounded settle window confirming no detached background hook push lands after teardown
           await new Promise((r) => setTimeout(r, 1_500));
           expect(runGit(bare, 'rev-parse', 'refs/heads/main')).toBe(liveSha);
         });
