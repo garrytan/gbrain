@@ -179,23 +179,33 @@ function safeDate(value: unknown): Date | null {
 type EventRow = PageRowData & { content_hash: string | null };
 type Projection = { date: string; summary: string; detail: string };
 
-/** The depth page row (a live one first), for its id; null when it was purged. */
-async function depthRow(db: BrainEngine, sourceId: string, slug: string): Promise<{ id: number; live: boolean } | null> {
-  const [row] = await db.executeRaw<{ id: number; live: boolean }>(
-    'SELECT id, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND slug=$2 ORDER BY deleted_at NULLS FIRST, id DESC LIMIT 1', [sourceId, slug]);
+/** The depth page row (a live one first), for its id; null when it was purged. When `followRenameAlias` is set, falls back to a `notes='rename'` alias if no row holds `slug`. */
+async function depthRow(db: BrainEngine, sourceId: string, slug: string, followRenameAlias = false): Promise<{ id: number; live: boolean } | null> {
+  const sql = followRenameAlias
+    ? `SELECT id, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND slug = CASE
+         WHEN EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2) THEN $2
+         ELSE COALESCE((SELECT canonical_slug FROM slug_aliases WHERE source_id=$1 AND alias_slug=$2 AND notes='rename' LIMIT 1), $2)
+       END ORDER BY deleted_at NULLS FIRST, id DESC LIMIT 1`
+    : 'SELECT id, deleted_at IS NULL AS live FROM pages WHERE source_id=$1 AND slug=$2 ORDER BY deleted_at NULLS FIRST, id DESC LIMIT 1';
+  const [row] = await db.executeRaw<{ id: number; live: boolean }>(sql, [sourceId, slug]);
   return row ? { id: Number(row.id), live: row.live } : null;
+}
+
+async function ownedEventLedger(db: BrainEngine, sourceId: string, pageId: number): Promise<{ hashes: Set<string>; slugs: Set<string> }> {
+  const rows = await db.executeRaw<{ event_hashes: string[] | null; event_slugs: string[] | null }>(
+    'SELECT event_hashes, event_slugs FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2', [sourceId, pageId]);
+  const hashes = new Set<string>();
+  const slugs = new Set<string>();
+  for (const row of rows) {
+    for (const hash of row.event_hashes ?? []) hashes.add(hash);
+    for (const slug of row.event_slugs ?? []) slugs.add(slug);
+  }
+  return { hashes, slugs };
 }
 
 /** Every event content hash the chronicle ledger recorded for the depth page `pageId`. */
 export async function ownedEventHashes(db: BrainEngine, sourceId: string, pageId: number): Promise<Set<string>> {
-  const rows = await db.executeRaw<{ hash: string }>('SELECT DISTINCT unnest(event_hashes) AS hash FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2', [sourceId, pageId]);
-  return new Set(rows.map(row => row.hash));
-}
-
-/** Every event slug the chronicle ledger recorded for the depth page `pageId`. */
-async function ownedEventSlugs(db: BrainEngine, sourceId: string, pageId: number): Promise<Set<string>> {
-  const rows = await db.executeRaw<{ slug: string }>('SELECT DISTINCT unnest(event_slugs) AS slug FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2', [sourceId, pageId]);
-  return new Set(rows.map(row => row.slug));
+  return (await ownedEventLedger(db, sourceId, pageId)).hashes;
 }
 
 /** Slugs of `sourceId` the chronicle ledger records as retired by a generation (the verified half of a retirement stamp). */
@@ -223,14 +233,7 @@ export async function verifiedChronicleRetirement(
   if ((await ledgerRetired(db, sourceId, [page.slug])).has(page.slug)) return true;
   const depth = (page.frontmatter?.event as { depth?: unknown } | undefined)?.depth;
   if (stamp !== CHRONICLE_RETIRED_BY || typeof depth !== 'string' || !page.content_hash) return false;
-  let row = await depthRow(db, sourceId, depth);
-  if (!row) {
-    const [alias] = await db.executeRaw<{ canonical_slug: string }>(
-      `SELECT canonical_slug FROM slug_aliases WHERE source_id=$1 AND alias_slug=$2 AND notes='rename' LIMIT 1`,
-      [sourceId, depth],
-    );
-    if (alias) row = await depthRow(db, sourceId, alias.canonical_slug);
-  }
+  const row = await depthRow(db, sourceId, depth, true);
   return row !== null && ownsEventPage(page, await ownedEventHashes(db, sourceId, row.id), tags, { stripRetirementStamps: true });
 }
 
@@ -250,16 +253,19 @@ async function projectionRows(db: BrainEngine, pageIds: readonly number[]): Prom
 async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context?: ChronicleGenerationContext): Promise<Map<string, ItemRow>> {
   const depth = depthOf(key);
   const depthPage = await depthRow(db, key.sourceId, depth);
-  const owned = depthPage ? await ownedEventHashes(db, key.sourceId, depthPage.id) : new Set<string>();
-  const ledgerSlugs = depthPage ? await ownedEventSlugs(db, key.sourceId, depthPage.id) : new Set<string>();
-  const recorded = new Map((await db.executeRaw<{ item_key: string; identity_hash: string }>(
-    `SELECT i.item_key, i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='live' AND i.action <> 'retired'`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]))
-    .map(row => [row.item_key, row.identity_hash]));
-  const historySlugs = new Set((await db.executeRaw<{ item_key: string }>(
-    `SELECT DISTINCT i.item_key FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]))
-    .map(row => row.item_key));
+  const ledger = depthPage ? await ownedEventLedger(db, key.sourceId, depthPage.id) : { hashes: new Set<string>(), slugs: new Set<string>() };
+  const owned = ledger.hashes;
+  const ledgerSlugs = ledger.slugs;
+  const genItems = await db.executeRaw<{ item_key: string; identity_hash: string; is_live: boolean }>(
+    `SELECT i.item_key, i.identity_hash, (g.state = 'live' AND i.action <> 'retired') AS is_live
+       FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3`, [key.sourceId, CHRONICLE_EVENT_KIND, key.ownerKey]);
+  const recorded = new Map<string, string>();
+  const historySlugs = new Set<string>();
+  for (const row of genItems) {
+    historySlugs.add(row.item_key);
+    if (row.is_live) recorded.set(row.item_key, row.identity_hash);
+  }
   const lookupKeys = [...new Set([...itemKeys, ...recorded.keys(), ...ledgerSlugs])];
   const rows = await readPageRows(db, key.sourceId, `p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND p.type='event' AND p.frontmatter->'event'->>'depth' = $3
       AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`, [lookupKeys, depth]);

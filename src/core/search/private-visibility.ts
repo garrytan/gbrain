@@ -841,9 +841,7 @@ function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
  */
 function chronicleOriginNotVisibleSql(p: string): string {
   return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)})
-      AND ${privateSnapshotFilterFragment('chronicle_origin')}
-      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})
+      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}) AND ${privateSnapshotFilterFragment('chronicle_origin')} AND NOT ${declaredLineagePrivateSql('chronicle_origin')})
     OR ${chronicleMovedOriginPrivateSql(p, o => `NOT ${privateSnapshotFilterFragment(o)}`)})`;
 }
 

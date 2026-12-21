@@ -929,24 +929,29 @@ for (const backend of testBackends()) {
         expect(visPlan.items.map(i => i.slug)).toContain(worldEv.slug);
       }), 180_000);
 
-    test('pre-v248 schema compatibility: moveSlugBindings succeeds when derived_generations, chronicle_page_state, and pages.body_storage/body_bytes do not exist', async () => {
-      // Runs on an isolated DB (PGLite or isolated PG) and drops v199/v248/v265 objects to simulate a pre-v248 upgrade (e.g. v002)
-      let eng: BrainEngine;
-      let teardown: () => Promise<void>;
-      if (backend === 'postgres') {
-        const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
-        eng = pg.engine;
-        teardown = pg.close;
-      } else {
-        const pgl = new PGLiteEngine();
-        await pgl.connect({});
-        await pgl.initSchema();
-        eng = pgl;
-        teardown = () => pgl.disconnect();
-      }
-      try {
-        await eng.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
-        await maintenanceTransaction(eng, tx =>
+    describe('pre-v248 schema compatibility', () => {
+      let legacyEng: BrainEngine;
+      let teardownLegacy: () => Promise<void>;
+      beforeAll(async () => {
+        if (backend === 'postgres') {
+          const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+          legacyEng = pg.engine;
+          teardownLegacy = pg.close;
+        } else {
+          const pgl = new PGLiteEngine();
+          await pgl.connect({});
+          await pgl.initSchema();
+          legacyEng = pgl;
+          teardownLegacy = () => pgl.disconnect();
+        }
+      }, 120_000);
+      afterAll(async () => {
+        await teardownLegacy();
+      });
+
+      test('moveSlugBindings succeeds when derived_generations, chronicle_page_state, and pages.body_storage/body_bytes do not exist', async () => {
+        await legacyEng.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+        await maintenanceTransaction(legacyEng, tx =>
           tx.putPage('notes/legacy-old', { type: 'note', title: 'Legacy', compiled_truth: 'Pre-v248 body.' }, { sourceId: 'default' }),
         );
         for (const ddl of [
@@ -958,15 +963,13 @@ for (const backend of testBackends()) {
           'ALTER TABLE pages DROP COLUMN IF EXISTS body_storage CASCADE',
           'ALTER TABLE pages DROP COLUMN IF EXISTS body_bytes CASCADE',
         ]) {
-          await eng.executeRaw(ddl);
+          await legacyEng.executeRaw(ddl);
         }
         await expect(
-          maintenanceTransaction(eng, tx => moveSlugBindings(tx, 'default', 'notes/legacy-old', 'notes/legacy-new')),
+          maintenanceTransaction(legacyEng, tx => moveSlugBindings(tx, 'default', 'notes/legacy-old', 'notes/legacy-new')),
         ).resolves.toBeUndefined();
-      } finally {
-        await teardown();
-      }
-    }, 120_000);
+      }, 120_000);
+    });
 
     test('renaming onto a soft-deleted tombstone with unretired events retires only tombstone events and preserves live renamed page events', async () => {
       const { engine, close } = await openClassicBrain(backend);
