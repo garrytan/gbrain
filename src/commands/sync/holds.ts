@@ -146,6 +146,14 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
     const filePath = fileUnderRoot(input.root, path);
     if (!selected || !filePath) {
       if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
+      if (selected) {
+        const classic = classifyClassicFile(input.root, path, input.gitRoot ?? input.root);
+        if (classic && classic.reason !== 'deleted_locally') {
+          if (holds.active) holds.rescreen.push(path);
+          if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
+          continue;
+        }
+      }
       holds.gone.push(path);
       if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
       continue;
@@ -463,17 +471,32 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
  * Full sync is authoritative for the tree it walked: a held path it walked
  * without holding or failing (imported, unchanged or no longer refused), or
  * whose file is gone, clears; every retry request was re-screened.
+ * #13029: unwalked paths that remain held under classic file rules (sparse
+ * skip-worktree, symlink, symlinked ancestor, non-regular, permission denied)
+ * keep their holds so widening the cone or replacing the symlink imports them.
  */
-export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; walked: ReadonlySet<string>; failed: ReadonlySet<string>; unreadableDirs?: ReadonlyArray<UncheckablePath> }): Promise<void> {
+export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; gitRoot?: string; walked: ReadonlySet<string>; failed: ReadonlySet<string>; unreadableDirs?: ReadonlyArray<UncheckablePath> }): Promise<void> {
   if (!holds) return;
-  for (const path of holds.existing.keys()) {
+  const gitRoot = input.gitRoot ?? input.root;
+  for (const [path, record] of holds.existing) {
     if (input.failed.has(path)) continue;
     const byteGone = bytePathHoldGone(input.root, path);
     if (byteGone !== null) {
       if (byteGone) await clearLegacyHold(engine, holds, path);
       continue;
     }
-    if (input.walked.has(path) || (!fileUnderRoot(input.root, path) && probeUncheckablePath(input.root, path, input.unreadableDirs) === null)) {
+    if (input.walked.has(path)) {
+      await clearLegacyHold(engine, holds, path);
+      continue;
+    }
+    const classic = classifyClassicFile(input.root, path, gitRoot);
+    if (classic && classic.reason !== 'deleted_locally') {
+      if (holds.active && (record.code !== classic.code || record.meta.reason !== classic.reason)) {
+        await holdClassicFile(engine, holds, path, classic);
+      }
+      continue;
+    }
+    if (!fileUnderRoot(input.root, path) && probeUncheckablePath(input.root, path, input.unreadableDirs) === null) {
       await clearLegacyHold(engine, holds, path);
     }
   }

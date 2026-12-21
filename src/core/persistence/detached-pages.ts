@@ -15,9 +15,12 @@
  * managed sources on their owner host).
  */
 import { execFileSync } from '../spawn.ts';
-import { gitChildEnv } from '../git-env.ts';
+import { GIT_READ_ENV, gitChildEnv } from '../git-env.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { classifyPreservedSourcePath } from '../classic-file-holds.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
+import { listSkipWorktreePaths } from '../sync-reconcile.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { isNestedSkipMetafile, isSyncable, readMetafilePagesMode, type MetafilePagesMode, type SyncStrategy } from '../sync.ts';
@@ -57,6 +60,11 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
+  const rel = relative(target.writeRoot, target.filePath);
+  if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
+    const gitRoot = gitTopLevel(target.writeRoot);
+    if (classifyPreservedSourcePath(target.writeRoot, rel, { gitRoot: gitRoot ?? target.writeRoot })) return null;
+  }
   const scopeRel = () => relative(target.writeRoot, target.filePath).split('\\').join('/');
   if (!isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile, scopeRel })) return null;
   if (!isNestedSkipMetafile(sourcePath)) return sourcePath;
@@ -64,7 +72,7 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null }>('SELECT local_path, last_commit FROM sources WHERE id=$1', [sourceId]);
   const root = source?.local_path;
   if (!root || !existsSync(root)) return null;
-  const metafilePage = recordedMetafilePage(await readMetafilePagesMode(engine), root, source.last_commit, () => relative(root, target.filePath).split('\\').join('/'));
+  const metafilePage = recordedMetafilePage(await readMetafilePagesMode(engine), root, gitTopLevel(root), source.last_commit, () => relative(root, target.filePath).split('\\').join('/'));
   return metafilePage(sourcePath) ? sourcePath : null;
 }
 
@@ -113,13 +121,22 @@ export function __setMissingFilesScanLimitForTests(limit: number | null): void {
 
 export interface MissingRecordedFiles { source_id: string; pages: Array<{ slug: string; source_path: string }>; inspected: number; truncated: boolean; limit: number }
 
+/** Enclosing Git worktree root for `root`, or null outside a Git checkout. */
+function gitTopLevel(root: string): string | null {
+  try {
+    return execFileSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv(GIT_READ_ENV),
+    }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * GBRA-150: whether a recorded nested metafile is a page the way `sync --full` judges it: its file under `root`, else its
  * blob at the source's last synced commit. `toFile` maps a recorded `source_path` to its root-relative file.
  */
-function recordedMetafilePage(metafilePages: MetafilePagesMode, root: string, lastCommit: string | null, toFile: (path: string) => string): (path: string) => boolean {
-  let gitRoot: string | null = null;
-  try { gitRoot = execFileSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv() }).trim(); } catch { /* not a checkout */ }
+function recordedMetafilePage(metafilePages: MetafilePagesMode, root: string, gitRoot: string | null, lastCommit: string | null, toFile: (path: string) => string): (path: string) => boolean {
   const lastSynced = gitRoot ? gitMetafileHeads(gitRoot, [lastCommit]) : null;
   const rootInGit = gitRoot ? relative(gitRoot, realpathSync(root)).split('\\').join('/') : '';
   const disk = diskMetafileHeads(root);
@@ -149,14 +166,24 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const files = new Map(rows.map(row => [row.source_path, relative(root, fileOf(row)).split('\\').join('/')]));
   const metafilePages = await readMetafilePagesMode(engine);
   const scopeRel = (path: string) => files.get(path) ?? path;
-  const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, scopeRel);
+  const gitRoot = gitTopLevel(root);
+  const metafilePage = recordedMetafilePage(metafilePages, root, gitRoot, source.last_commit, scopeRel);
   const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage, scopeRel }));
   const result: MissingRecordedFiles = { source_id: sourceId, pages: [], inspected: inspected.length, truncated, limit: scanLimit };
   if (!inspected.length) return result;
   const { collectSyncableFiles } = await import('../../commands/import.ts');
   const present = new Set(collectSyncableFiles(root, { strategy, metafilePages }).map(file => resolve(file)));
-  for (const row of inspected) {
-    if (!present.has(resolve(fileOf(row)))) result.pages.push({ slug: row.slug, source_path: row.source_path });
+  const candidates = inspected.filter(row => !present.has(resolve(fileOf(row))));
+  if (!candidates.length) return result;
+  const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
+  if (gitRoot && skipWorktree === null) return result;
+  for (const row of candidates) {
+    const absFile = fileOf(row);
+    const rel = relative(root, absFile);
+    if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
+      if (classifyPreservedSourcePath(root, rel, { gitRoot: gitRoot ?? root, skipWorktree })) continue;
+    }
+    result.pages.push({ slug: row.slug, source_path: row.source_path });
   }
   return result;
 }

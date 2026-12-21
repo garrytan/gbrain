@@ -182,6 +182,7 @@ src/commands/extract-mentions-explain.ts	execute_raw	6
 src/commands/extract-stale-options.ts	execute_raw	1
 src/commands/extract-status.ts	execute_raw	1
 src/commands/extract-timeline-db.ts	execute_raw	2
+src/commands/extract-tree.ts	execute_raw	1	#13032: reads (slug, source_path, type) for live file-backed pages of the source to preserve off-disk sparse/symlink link targets and types without detoasting bodies; moves behind a typed engine method with extract.ts
 src/commands/extract.ts	execute_raw	3
 src/commands/files.ts	execute_raw	4
 src/commands/files.ts	sql_template	6

@@ -1209,6 +1209,7 @@ test/sync-drift-history-gst3328.test.ts
 test/sync-drift-rescreen-progress-gst2515.test.ts
 test/sync-dry-run-drain-7167.test.ts
 test/sync-exits-l4-6712.test.ts
+test/sync-extract-sparse-symlink-links-13032.test.ts
 test/sync-fence-trend-open-9646.test.ts
 test/sync-fenced-slices-gbra133.test.ts
 test/sync-file-drift-agrees-7931.test.ts
@@ -1220,6 +1221,7 @@ test/sync-frontmatter-recovery.test.ts
 test/sync-frontmatter-slug-conflict.test.ts
 test/sync-full-committed-progress-gbra133.test.ts
 test/sync-full-cursor-slices-6349.test.ts
+test/sync-full-sparse-symlink-preserve-13029.test.ts
 test/sync-full-untracked-import-5459.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts

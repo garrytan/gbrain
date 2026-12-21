@@ -29,7 +29,7 @@ import {
   readMetafilePagesMode,
 } from '../../core/sync.ts';
 import { shouldLogIngest } from '../import.ts';
-import { indexMarkdownTree, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
+import { indexMarkdownTree, withPreservedLinkTargets, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
 import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
 import type { SyncResult } from '../sync.ts';
 import { settleLegacyHolds } from './holds.ts';
@@ -377,12 +377,12 @@ export function buildExtractTreeFilter(
 
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
   const { engine, succeededPaths, failedFiles, pagesAffected } = run;
-  const { opts, company, gitContextRoot, anchorPath, lastCommit, pin, ckpt, filtered, metafilePages } = plan;
+  const { opts, company, gitContextRoot, syncImportRoot, anchorPath, lastCommit, pin, ckpt, filtered, metafilePages } = plan;
   let prefetchedTree: MarkdownTree | undefined;
   // issue #1939 — gate the bookmark through the shared failure ledger.
   //   • Fresh failures still BLOCK (fail-closed): the next sync re-walks the
@@ -401,7 +401,12 @@ async function applyBookmarkGate(
     // last_commit stays unchanged, and the next ordinary sync recovers once
     // permissions return.
     if (extractSlugs.length > 0) {
-      prefetchedTree = await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan));
+      prefetchedTree = await withPreservedLinkTargets(
+        engine,
+        gitContextRoot,
+        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan)),
+        { sourceId: opts.sourceId, gitRoot: gitContextRoot, rowRoot: syncImportRoot },
+      );
     }
     // v0.42.x (#1794): advance to the PINNED target (not live HEAD) — commits
     // past the pin are the next sync's pin..HEAD diff. `commitTimeMs(pin)` stamps
@@ -611,11 +616,11 @@ async function applyBookmarkGate(
 
 async function extractAffectedPages(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'pin' | 'totalChanges' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'pin' | 'totalChanges' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
   prefetched?: { tree?: MarkdownTree; slugs?: string[] },
 ): Promise<string | undefined> {
   const { engine, pagesAffected } = run;
-  const { opts, gitContextRoot, pin, totalChanges } = plan;
+  const { opts, gitContextRoot, syncImportRoot, pin, totalChanges } = plan;
   // Auto-extract links + timeline (cheap CPU, but skip-inline for LARGE syncs).
   // Thread opts.sourceId so the extract phase reconciles edges + timeline
   // entries against the right source — pre-fix (Data R1 HIGH 1) this phase
@@ -705,7 +710,12 @@ async function extractAffectedPages(
       // #774: pages' source_path is git-root-relative, so extract resolves
       // files from gitContextRoot (== repoPath realpath when unscoped).
       // GBRA-133 2b.1: one tree walk per run, shared by both hooks.
-      const tree = prefetched?.tree ?? await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan));
+      const tree = prefetched?.tree ?? await withPreservedLinkTargets(
+        engine,
+        gitContextRoot,
+        await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine), buildExtractTreeFilter(plan)),
+        { sourceId: opts.sourceId, gitRoot: gitContextRoot, rowRoot: syncImportRoot },
+      );
       const linksResult = await extractLinksForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });
       const timelineResult = await extractTimelineForSlugs(engine, gitContextRoot, slugsToExtract, { ...extractOpts, tree });
       if (linksResult.created > 0 || timelineResult.created > 0) {

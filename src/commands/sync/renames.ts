@@ -31,7 +31,8 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { classifyClassicFile } from '../../core/classic-file-holds.ts';
+import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -249,9 +250,19 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
+  const classicDest = holds?.active ? classifyClassicFile(syncImportRoot, to, gitContextRoot) : null;
+  // #13029: when a pending held rename's destination is sparse or a symlink,
+  // refresh the hold without moving the old page or reading through a symlinked dir.
+  if (classicDest && holds!.existing.get(to)?.meta.rename_from) {
+    if (await holdClassicFile(engine, holds!, to, classicDest)) {
+      await markCompleted(run, to);
+      progress.tick(1, newSlug);
+      return undefined;
+    }
+  }
   // #5988 (E13): a destination the import would refuse is screened before the
   // old page's slug or origin moves; it is held and the old page stays whole.
-  if (isPathSafe(filePath, gitContextRoot) && await holdRenameDestination(engine, holds, { from, to, filePath, oldSlug, activePack: syncActivePack })) {
+  if (!classicDest && isPathSafe(filePath, gitContextRoot) && await holdRenameDestination(engine, holds, { from, to, filePath, oldSlug, activePack: syncActivePack })) {
     await markCompleted(run, to);
     progress.tick(1, newSlug);
     return undefined;
@@ -299,7 +310,11 @@ async function applyRename(
   // throw) must not checkpoint `to` — the resume filter would skip the
   // rename forever, leaving the target permanently unimported.
   let importErrored = false;
-  if (existsSync(filePath) && isPathSafe(filePath, gitContextRoot)) {
+  if (classicDest && await holdClassicFile(engine, holds!, to, classicDest)) {
+    // #13029: destination is sparse skip-worktree, symlink, symlinked ancestor,
+    // non-regular, or unreadable; held so widening the cone or replacing the
+    // symlink re-screens and imports it cleanly without SYMLINK_NOT_ALLOWED.
+  } else if (existsSync(filePath) && isPathSafe(filePath, gitContextRoot)) {
     try {
       // #2683: dispatch renamed images to importImageFile (binary bytes
       // through importFile threw UTF-8 errors). Same gate as import.ts.

@@ -6,7 +6,7 @@
 import { execFileSync } from './spawn.ts';
 import { parseDurationSeconds } from './sync-concurrency.ts';
 import { resolveStallAbortSecondsFromEnv } from './stall-env.ts';
-import { gitChildEnv } from './git-env.ts';
+import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 
 /**
  * #2828 full-sync reconcile safety-valve thresholds. A reconcile that would
@@ -178,6 +178,32 @@ export function listEverCommittedPaths(repoPath: string): Set<string> | null {
   const set = new Set<string>();
   for (const line of stdout.split('\n')) {
     if (line) set.add(line.replace(/\\/g, '/'));
+  }
+  return set;
+}
+
+/**
+ * #13029: paths under `repoPath` carrying the Git index `skip-worktree` bit
+ * (`git ls-files -z -v`, tag `S`), such as committed files kept off disk by a
+ * sparse checkout. Returns null when `repoPath` is not a Git work tree or Git
+ * fails to list index flags (callers inside Git checkouts fail closed).
+ */
+export function listSkipWorktreePaths(repoPath: string): Set<string> | null {
+  let stdout: string;
+  try {
+    stdout = execFileSync(
+      'git',
+      ['-C', repoPath, '-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', 'ls-files', '-z', '-v'],
+      { env: gitChildEnv(GIT_READ_ENV), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+  } catch {
+    return null;
+  }
+  const set = new Set<string>();
+  for (const entry of stdout.split('\0')) {
+    if (entry.length > 2 && entry[0] === 'S' && entry[1] === ' ') {
+      set.add(entry.slice(2));
+    }
   }
   return set;
 }

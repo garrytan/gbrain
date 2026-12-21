@@ -1,0 +1,557 @@
+/**
+ * #13029: preserve committed sparse (skip-worktree) and symlinked (leaf and
+ * symlinked-ancestor) pages and holds across full-sync paths (sync --full,
+ * chunker_version upgrade trigger, --include-gitignored), monorepo source-root
+ * with non-ASCII paths, doctor missing_recorded_files, and incremental renames.
+ *
+ * Dual-backend: runs on PGLite always, and real Postgres 16 when DATABASE_URL is set.
+ * Synthetic fixtures only.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { writeChunkerVersion } from '../src/core/sync-anchor.ts';
+import { readGitSourceHolds, type GitHoldRecord } from '../src/core/persistence/sync-holds.ts';
+import { loadSyncFailures } from '../src/core/sync-failure-ledger.ts';
+import { absentRecordedFile, scanMissingRecordedFiles } from '../src/core/persistence/detached-pages.ts';
+import { classifyClassicFile } from '../src/core/classic-file-holds.ts';
+import { listSkipWorktreePaths } from '../src/core/sync-reconcile.ts';
+import { softDeleteSyncPages } from '../src/core/company-brain/profile.ts';
+import { operations, type OperationContext } from '../src/core/operations.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const backends = testBackends();
+const engines: Array<{ name: string; engine: BrainEngine }> = [];
+let closePostgres: (() => Promise<void>) | undefined;
+let home: string;
+const restorePageOp = operations.find(o => o.name === 'restore_page')!;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function initRepo(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.email', 'example@example.invalid');
+  git(dir, 'config', 'user.name', 'Example User');
+}
+
+function writeNote(root: string, rel: string, title: string, body = `Synthetic body for ${title}.`): void {
+  const full = join(root, rel);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, `---\ntype: note\ntitle: ${title}\n---\n\n${body}\n`);
+}
+
+function commitAll(cwd: string, msg: string): string {
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-qm', msg);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+/** Create an upstream bare repo + clone so sparse checkout can pull upstream edits/adds/renames cleanly. */
+function initWithOrigin(prefix: string): { origin: string; writer: string; clone: string } {
+  const base = mkdtempSync(join(home, prefix));
+  const origin = join(base, 'origin.git');
+  const writer = join(base, 'writer');
+  const clone = join(base, 'clone');
+  mkdirSync(origin, { recursive: true });
+  git(origin, 'init', '--bare', '-q');
+  initRepo(writer);
+  git(writer, 'remote', 'add', 'origin', origin);
+  return { origin, writer, clone };
+}
+
+function cloneOrigin(origin: string, clone: string): void {
+  execFileSync('git', ['clone', '-q', origin, clone], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git(clone, 'config', 'user.email', 'example@example.invalid');
+  git(clone, 'config', 'user.name', 'Example User');
+}
+
+function pushWriter(writer: string): string {
+  const branch = git(writer, 'rev-parse', '--abbrev-ref', 'HEAD');
+  git(writer, 'push', '-q', '-u', 'origin', branch);
+  return git(writer, 'rev-parse', 'HEAD');
+}
+
+function pullClone(clone: string): string {
+  git(clone, 'pull', '-q', '--ff-only');
+  return git(clone, 'rev-parse', 'HEAD');
+}
+
+async function registerSource(engine: BrainEngine, localPath: string, config: Record<string, unknown> = {}): Promise<string> {
+  const id = `s13029-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  await engine.executeRaw(
+    'INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+    [id, localPath, JSON.stringify(config)],
+  );
+  return id;
+}
+
+async function livePages(engine: BrainEngine, sourceId: string): Promise<Array<{ slug: string; source_path: string | null; compiled_truth: string }>> {
+  return engine.executeRaw<{ slug: string; source_path: string | null; compiled_truth: string }>(
+    'SELECT slug, source_path, compiled_truth FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug',
+    [sourceId],
+  );
+}
+
+async function holdsOf(engine: BrainEngine, sourceId: string): Promise<GitHoldRecord[]> {
+  return (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+}
+
+function syncSource(engine: BrainEngine, sourceId: string, repoPath: string, extra: Record<string, unknown> = {}) {
+  return withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () =>
+    performSync(engine, {
+      repoPath,
+      sourceId,
+      noPull: true,
+      noEmbed: true,
+      noExtract: true,
+      concurrency: 1,
+      ...extra,
+    } as never),
+  );
+}
+
+beforeAll(async () => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13029-')));
+  if (backends.includes('pglite')) {
+    const pglite = new PGLiteEngine();
+    await pglite.connect({});
+    await pglite.initSchema();
+    engines.push({ name: 'pglite', engine: pglite });
+  }
+  if (backends.includes('postgres')) {
+    const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+    engines.push({ name: 'postgres', engine: pg.engine });
+    closePostgres = pg.close;
+  }
+  for (const { engine } of engines) {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await engine.setConfig('sync.write_through', 'false');
+  }
+  _resetWriteThroughCacheForTest();
+}, 120_000);
+
+afterAll(async () => {
+  for (const { engine } of engines) {
+    if (engine.kind === 'pglite') await engine.disconnect();
+  }
+  await closePostgres?.();
+  if (home) rmSync(home, { recursive: true, force: true });
+}, 60_000);
+
+const eachEngine = (fn: (engine: BrainEngine, backend: string) => Promise<void>) => async () => {
+  for (const { name, engine } of engines) {
+    await fn(engine, name);
+  }
+};
+
+describe('#13029: full sync preserves sparse skip-worktree and symlinked pages and holds', () => {
+  test('sparse skip-worktree page and existing hold survive sync --full, chunker_version upgrade, and --include-gitignored, and import when cone widens', eachEngine(async (engine) => {
+    const { origin, writer, clone } = initWithOrigin('sparse-');
+    writeNote(writer, 'notes/plan.md', 'Plan', 'Initial plan body.');
+    writeNote(writer, 'archive/q1-review.md', 'Q1 Review', 'Q1 review v1.');
+    commitAll(writer, 'seed notes and archive');
+    pushWriter(writer);
+    cloneOrigin(origin, clone);
+
+    const sid = await registerSource(engine, clone);
+    const first = await syncSource(engine, sid, clone);
+    expect(first.status).toBe('first_sync');
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['archive/q1-review', 'notes/plan']);
+
+    // Set sparse cone to notes only -> archive/q1-review.md is off disk with skip-worktree tag S.
+    git(clone, 'sparse-checkout', 'init', '--cone');
+    git(clone, 'sparse-checkout', 'set', 'notes');
+
+    // Upstream adds a brand-new off-cone note (no page yet) and edits the existing off-cone note.
+    writeNote(writer, 'archive/q1-review.md', 'Q1 Review', 'Q1 review v2 upstream edit.');
+    writeNote(writer, 'archive/q2-draft.md', 'Q2 Draft', 'Brand new Q2 draft.');
+    commitAll(writer, 'upstream edit and new off-cone note');
+    pushWriter(writer);
+    pullClone(clone);
+
+    // Incremental sync holds both off-cone paths and keeps the existing page.
+    const inc = await syncSource(engine, sid, clone);
+    expect(inc.status).toBe('synced');
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['archive/q1-review', 'notes/plan']);
+    expect((await holdsOf(engine, sid)).map(h => ({ path: h.path, code: h.code, reason: h.meta.reason })).sort((a, b) => a.path.localeCompare(b.path)))
+      .toEqual([
+        { path: 'archive/q1-review.md', code: 'absent_from_worktree', reason: 'skip_worktree' },
+        { path: 'archive/q2-draft.md', code: 'absent_from_worktree', reason: 'skip_worktree' },
+      ]);
+
+    // 1. Explicit sync --full must NOT delete archive/q1-review and must NOT drop either hold.
+    const fullRes = await syncSource(engine, sid, clone, { full: true });
+    expect(fullRes.status).toBe('first_sync');
+    expect(fullRes.deleted).toBe(0);
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['archive/q1-review', 'notes/plan']);
+    expect((await holdsOf(engine, sid)).map(h => h.path).sort()).toEqual(['archive/q1-review.md', 'archive/q2-draft.md']);
+
+    // 2. Unattended chunker_version upgrade trigger (plain sync, no --full) must preserve page and holds.
+    await writeChunkerVersion(engine, sid, 'legacy-stale-chunker-stamp');
+    const upgradeRes = await syncSource(engine, sid, clone);
+    expect(upgradeRes.status).toBe('first_sync');
+    expect(upgradeRes.deleted).toBe(0);
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['archive/q1-review', 'notes/plan']);
+    expect((await holdsOf(engine, sid)).map(h => h.path).sort()).toEqual(['archive/q1-review.md', 'archive/q2-draft.md']);
+
+    // 3. --include-gitignored (FS-walk full reconcile) must preserve page and holds.
+    const ignRes = await syncSource(engine, sid, clone, { includeGitignored: true });
+    expect(ignRes.status).toBe('first_sync');
+    expect(ignRes.deleted).toBe(0);
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['archive/q1-review', 'notes/plan']);
+    expect((await holdsOf(engine, sid)).map(h => h.path).sort()).toEqual(['archive/q1-review.md', 'archive/q2-draft.md']);
+
+    // 4. Widening the sparse cone (no new commit) + plain sync imports both the upstream edit and the new note!
+    git(clone, 'sparse-checkout', 'disable');
+    const widened = await syncSource(engine, sid, clone);
+    expect(widened.status).toBe('synced');
+    expect(await holdsOf(engine, sid)).toEqual([]);
+    const after = await livePages(engine, sid);
+    expect(after.map(p => p.slug)).toEqual(['archive/q1-review', 'archive/q2-draft', 'notes/plan']);
+    expect(after.find(p => p.slug === 'archive/q1-review')?.compiled_truth).toContain('Q1 review v2 upstream edit.');
+    expect(after.find(p => p.slug === 'archive/q2-draft')?.compiled_truth).toContain('Brand new Q2 draft.');
+  }), 180_000);
+
+  test('leaf symlinks and files under symlinked ancestor directories survive sync --full without soft-delete or hold drop', eachEngine(async (engine) => {
+    const base = mkdtempSync(join(home, 'symlink-'));
+    const repo = join(base, 'repo');
+    const outsideDir = join(base, 'outside');
+    mkdirSync(outsideDir, { recursive: true });
+    writeNote(outsideDir, 'ext.md', 'External', 'Outside file.');
+    writeNote(outsideDir, 'sub.md', 'Outside Sub', 'Outside sub file.');
+
+    initRepo(repo);
+    writeNote(repo, 'notes/target.md', 'Target', 'In-repo target.');
+    writeNote(repo, 'notes/in-link.md', 'In Link', 'Original in-link.');
+    writeNote(repo, 'notes/out-link.md', 'Out Link', 'Original out-link.');
+    writeNote(repo, 'notes/dangling-link.md', 'Dangling Link', 'Original dangling-link.');
+    writeNote(repo, 'anc-in/page.md', 'Anc In', 'Original anc-in page.');
+    writeNote(repo, 'anc-out/page.md', 'Anc Out', 'Original anc-out page.');
+    writeNote(repo, 'real-in-dir/page.md', 'Real In Dir', 'Real in-dir target.');
+    commitAll(repo, 'seed regular pages');
+
+    const sid = await registerSource(engine, repo);
+    expect((await syncSource(engine, sid, repo)).status).toBe('first_sync');
+
+    // Replace leaf notes with symlinks + add a brand-new outside symlink with no page yet.
+    unlinkSync(join(repo, 'notes/in-link.md'));
+    symlinkSync('target.md', join(repo, 'notes/in-link.md'));
+    unlinkSync(join(repo, 'notes/out-link.md'));
+    symlinkSync(join(outsideDir, 'ext.md'), join(repo, 'notes/out-link.md'));
+    unlinkSync(join(repo, 'notes/dangling-link.md'));
+    symlinkSync(join(outsideDir, 'does-not-exist.md'), join(repo, 'notes/dangling-link.md'));
+    symlinkSync(join(outsideDir, 'sub.md'), join(repo, 'notes/new-out-link.md'));
+    commitAll(repo, 'replace leaves with symlinks and add new symlink');
+
+    // Incremental sync holds the leaf symlinks (including new-out-link.md which has no page yet).
+    const inc = await syncSource(engine, sid, repo);
+    expect(inc.status).toBe('synced');
+    expect((await holdsOf(engine, sid)).some(h => h.path === 'notes/new-out-link.md' && h.meta.reason === 'symlink_outside_root')).toBe(true);
+
+    // Replace ancestor directories with symlinks (uncommitted, so files stay in git index while throughSymlink skips them).
+    // Note: leaf lstatSync on anc-in/page.md and anc-out/page.md follows the symlinked dir and sees isFile() === true!
+    rmSync(join(repo, 'anc-in'), { recursive: true, force: true });
+    symlinkSync('real-in-dir', join(repo, 'anc-in'));
+    rmSync(join(repo, 'anc-out'), { recursive: true, force: true });
+    symlinkSync(outsideDir, join(repo, 'anc-out'));
+    writeNote(outsideDir, 'page.md', 'Outside Page', 'Outside page.');
+
+    // Direct classifier check: symlinked ancestor dir must classify as file_unreadable/symlink_* (never null).
+    expect(classifyClassicFile(repo, 'anc-in/page.md', repo)).toMatchObject({ code: 'file_unreadable', reason: 'symlink_in_repo' });
+    expect(classifyClassicFile(repo, 'anc-out/page.md', repo)).toMatchObject({ code: 'file_unreadable', reason: 'symlink_outside_root' });
+
+    // Full sync must NOT delete any of the 5 live pages behind symlinks/symlinked-ancestors and must keep new-out-link hold.
+    const fullRes = await syncSource(engine, sid, repo, { full: true });
+    expect(fullRes.status).toBe('first_sync');
+    expect(fullRes.deleted).toBe(0);
+    const liveSlugs = (await livePages(engine, sid)).map(p => p.slug);
+    for (const expected of ['anc-in/page', 'anc-out/page', 'notes/dangling-link', 'notes/in-link', 'notes/out-link']) {
+      expect(liveSlugs).toContain(expected);
+    }
+    const holdsByPath = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(holdsByPath['notes/in-link.md']?.meta.reason).toBe('symlink_in_repo');
+    expect(holdsByPath['notes/out-link.md']?.meta.reason).toBe('symlink_outside_root');
+    expect(holdsByPath['notes/dangling-link.md']?.meta.reason).toBe('symlink_dangling');
+    expect(holdsByPath['notes/new-out-link.md']?.meta.reason).toBe('symlink_outside_root');
+    expect(holdsByPath['anc-in/page.md']?.meta.reason).toBe('symlink_in_repo');
+    expect(holdsByPath['anc-out/page.md']?.meta.reason).toBe('symlink_outside_root');
+
+    // Replace symlinked leaf + symlinked ancestor dir with regular files (no new commit) -> plain sync imports them!
+    unlinkSync(join(repo, 'notes/new-out-link.md'));
+    writeNote(repo, 'notes/new-out-link.md', 'New Regular', 'Replaced new symlink with regular file.');
+    unlinkSync(join(repo, 'anc-out'));
+    writeNote(repo, 'anc-out/page.md', 'Anc Out Regular', 'Replaced anc-out symlink dir with real dir.');
+
+    const afterFix = await syncSource(engine, sid, repo);
+    expect(afterFix.status).toBe('synced');
+    const pagesAfter = await livePages(engine, sid);
+    expect(pagesAfter.find(p => p.slug === 'notes/new-out-link')?.compiled_truth).toContain('Replaced new symlink with regular file.');
+    expect(pagesAfter.find(p => p.slug === 'anc-out/page')?.compiled_truth).toContain('Replaced anc-out symlink dir with real dir.');
+    const remainingHoldPaths = (await holdsOf(engine, sid)).map(h => h.path);
+    expect(remainingHoldPaths).not.toContain('notes/new-out-link.md');
+    expect(remainingHoldPaths).not.toContain('anc-out/page.md');
+  }), 180_000);
+
+  test('monorepo source-root (gitRoot != root) preserves non-ASCII sparse pages, plumbs gitRoot for symlink holds, and deletes genuine removals', eachEngine(async (engine) => {
+    const base = mkdtempSync(join(home, 'monorepo-'));
+    const repo = join(base, 'repo');
+    const docs = join(repo, 'docs');
+    initRepo(repo);
+    writeNote(repo, 'shared/ref.md', 'Shared Ref', 'Inside gitRoot, outside docs.');
+    writeNote(repo, 'docs/notes/plan.md', 'Plan', 'Docs plan.');
+    writeNote(repo, 'docs/archive/café/résumé.md', 'Résumé', 'Non-ASCII sparse note v1.');
+    writeNote(repo, 'docs/notes/gone.md', 'Gone', 'Will be genuinely deleted.');
+    commitAll(repo, 'seed monorepo docs');
+
+    const sid = await registerSource(engine, docs, { slug_root_mode: 'source-root' });
+    const first = await syncSource(engine, sid, docs);
+    expect(first.status).toBe('first_sync');
+    const initialPaths = (await livePages(engine, sid)).map(p => p.source_path).sort();
+    expect(initialPaths).toEqual(['archive/café/résumé.md', 'notes/gone.md', 'notes/plan.md']);
+
+    // Add a symlink inside docs/ pointing to ../../shared/ref.md (outside docs/ but INSIDE gitRoot!).
+    // Also genuinely delete docs/notes/gone.md.
+    symlinkSync('../../shared/ref.md', join(docs, 'notes/repo-link.md'));
+    git(repo, 'rm', '-q', 'docs/notes/gone.md');
+    commitAll(repo, 'add in-repo symlink across source-root boundary and delete gone.md');
+
+    // Incremental sync holds notes/repo-link.md as symlink_in_repo (because gitRoot = repo).
+    const inc = await syncSource(engine, sid, docs);
+    expect(inc.status).toBe('synced');
+    expect((await holdsOf(engine, sid)).find(h => h.path === 'notes/repo-link.md')?.meta.reason).toBe('symlink_in_repo');
+
+    // Re-add notes/gone2.md, sync, then delete it before full sync so we also verify genuine delete in source-root full sync.
+    writeNote(repo, 'docs/notes/gone2.md', 'Gone 2', 'Deleted before full sync.');
+    commitAll(repo, 'add gone2');
+    await syncSource(engine, sid, docs);
+    git(repo, 'rm', '-q', 'docs/notes/gone2.md');
+    commitAll(repo, 'delete gone2');
+
+    // Sparse checkout excludes docs/archive (containing non-ASCII café/résumé.md).
+    git(repo, 'sparse-checkout', 'init', '--cone');
+    git(repo, 'sparse-checkout', 'set', 'docs/notes', 'shared');
+
+    const fullRes = await syncSource(engine, sid, docs, { full: true });
+    expect(fullRes.status).toBe('first_sync');
+    expect(fullRes.deleted).toBe(1); // gone2.md genuinely deleted!
+
+    const livePaths = (await livePages(engine, sid)).map(p => p.source_path).sort();
+    expect(livePaths).toEqual(['archive/café/résumé.md', 'notes/plan.md']);
+
+    const holdsByPath = Object.fromEntries((await holdsOf(engine, sid)).map(h => [h.path, h]));
+    expect(holdsByPath['archive/café/résumé.md']).toMatchObject({ code: 'absent_from_worktree', meta: { reason: 'skip_worktree' } });
+    // gitRoot plumbed into settleFullSyncHolds -> still symlink_in_repo (not dropped and not downgraded to symlink_outside_root!).
+    expect(holdsByPath['notes/repo-link.md']).toMatchObject({ code: 'file_unreadable', meta: { reason: 'symlink_in_repo' } });
+  }), 180_000);
+
+  test('companion sites: scanMissingRecordedFiles and absentRecordedFile exclude sparse/symlinked pages, while keeping genuine deletions and remote=true safety', eachEngine(async (engine) => {
+    const base = mkdtempSync(join(home, 'companion-'));
+    const repo = join(base, 'repo');
+    initRepo(repo);
+    writeNote(repo, 'notes/keep.md', 'Keep', 'Normal note.');
+    writeNote(repo, 'archive/sparse.md', 'Sparse', 'Sparse note.');
+    writeNote(repo, 'notes/sym.md', 'Sym', 'Symlink note.');
+    writeNote(repo, 'anc/nested.md', 'Nested', 'Ancestor symlink note.');
+    writeNote(repo, 'real-dir/nested.md', 'Real Nested', 'Target dir.');
+    writeNote(repo, 'notes/deleted.md', 'Deleted', 'Will be committed-deleted.');
+    commitAll(repo, 'seed companion fixture');
+
+    const sid = await registerSource(engine, repo);
+    await syncSource(engine, sid, repo);
+
+    // Turn notes/sym.md into a symlink, anc into a symlink dir, archive/sparse.md into sparse skip-worktree,
+    // and delete notes/deleted.md without syncing yet.
+    unlinkSync(join(repo, 'notes/sym.md'));
+    symlinkSync('keep.md', join(repo, 'notes/sym.md'));
+    git(repo, 'rm', '-q', 'notes/deleted.md');
+    commitAll(repo, 'symlink and delete');
+    git(repo, 'sparse-checkout', 'init', '--cone');
+    git(repo, 'sparse-checkout', 'set', 'notes', 'real-dir', 'anc');
+    rmSync(join(repo, 'anc'), { recursive: true, force: true });
+    symlinkSync('real-dir', join(repo, 'anc'));
+
+    const scan = await scanMissingRecordedFiles(engine, sid);
+    expect(scan).not.toBeNull();
+    // Only notes/deleted.md is genuinely missing; sparse, leaf symlink, and symlinked-ancestor pages are NOT flagged!
+    expect(scan!.pages.map(p => p.source_path)).toEqual(['notes/deleted.md']);
+
+    // absentRecordedFile: sparse page is NOT absent (full sync keeps it); deleted page IS absent (remote=true refuses with actor='user').
+    expect(await absentRecordedFile(engine, sid, { slug: 'archive/sparse', source_path: 'archive/sparse.md' })).toBeNull();
+    expect(await absentRecordedFile(engine, sid, { slug: 'notes/sym', source_path: 'notes/sym.md' })).toBeNull();
+    expect(await absentRecordedFile(engine, sid, { slug: 'anc/nested', source_path: 'anc/nested.md' })).toBeNull();
+    expect(await absentRecordedFile(engine, sid, { slug: 'notes/deleted', source_path: 'notes/deleted.md' })).toBe('notes/deleted.md');
+
+    // Soft-delete notes/deleted and archive/sparse to verify remote=true restore_page:
+    // - notes/deleted still refuses canonical_file_absent with actor='user' and no host-path leak
+    // - archive/sparse restores cleanly without --detach because sync --full preserves skip-worktree pages
+    await softDeleteSyncPages(engine, ['notes/deleted', 'archive/sparse'], { sourceId: sid });
+    const deletedSnap = await engine.readPageSnapshot('notes/deleted', { sourceId: sid, includeDeleted: true });
+    const sparseSnap = await engine.readPageSnapshot('archive/sparse', { sourceId: sid, includeDeleted: true });
+    expect(deletedSnap).not.toBeNull();
+    expect(sparseSnap).not.toBeNull();
+    const remoteCtx = {
+      engine,
+      config: { engine: engine.kind },
+      logger: { info() {}, warn() {}, error() {} },
+      dryRun: false,
+      remote: true,
+      sourceId: sid,
+    } as unknown as OperationContext;
+    let err: OperationError | null = null;
+    try {
+      await restorePageOp.handler(remoteCtx, { slug: 'notes/deleted', source_id: sid, expected_revision: deletedSnap!.revision, request_id: randomUUID() });
+    } catch (e) {
+      err = e as OperationError;
+    }
+    expect(err).not.toBeNull();
+    expect(err!.code).toBe('source_changed');
+    expect(err!.detail).toBe('canonical_file_absent');
+    expect(err!.fix?.actor).toBe('user');
+    expect(err!.message).not.toContain(repo);
+
+    const restoredSparse = await restorePageOp.handler(remoteCtx, {
+      slug: 'archive/sparse',
+      source_id: sid,
+      expected_revision: sparseSnap!.revision,
+      request_id: randomUUID(),
+    }) as Record<string, unknown>;
+    expect(restoredSparse.status).toBe('restored');
+
+    // Non-git plain folder: genuinely missing file IS still reported by scanMissingRecordedFiles.
+    const plain = mkdtempSync(join(home, 'plain-'));
+    writeNote(plain, 'notes/plain-keep.md', 'Plain Keep', 'Present.');
+    writeNote(plain, 'notes/plain-gone.md', 'Plain Gone', 'Will disappear.');
+    const plainSid = await registerSource(engine, plain);
+    await syncSource(engine, plainSid, plain);
+    unlinkSync(join(plain, 'notes/plain-gone.md'));
+    const plainScan = await scanMissingRecordedFiles(engine, plainSid);
+    expect(plainScan).not.toBeNull();
+    expect(plainScan!.pages.map(p => p.source_path)).toEqual(['notes/plain-gone.md']);
+  }), 180_000);
+
+  test('companion site renames.ts: sparse off-cone rename holds destination so widening imports upstream edit, and symlink rename holds cleanly without SYMLINK_NOT_ALLOWED', eachEngine(async (engine) => {
+    const { origin, writer, clone } = initWithOrigin('renames-');
+    writeNote(writer, 'notes/target.md', 'Target', 'Target body.');
+    writeNote(writer, 'archive/old.md', 'Old Archive', 'Archive body line 1.\nArchive body line 2.\nArchive body line 3.\nArchive body line 4.\nArchive body line 5.\nVersion v1.');
+    writeNote(writer, 'links/a.md', 'Link A', 'Initial link A.');
+    commitAll(writer, 'seed renames fixture');
+    pushWriter(writer);
+    cloneOrigin(origin, clone);
+
+    const sid = await registerSource(engine, clone);
+    expect((await syncSource(engine, sid, clone)).status).toBe('first_sync');
+
+    // Enable sparse checkout excluding archive/
+    git(clone, 'sparse-checkout', 'init', '--cone');
+    git(clone, 'sparse-checkout', 'set', 'notes', 'links');
+
+    // Row 10: upstream edits archive/old.md -> v2 (held), then renames archive/old.md -> archive/new.md while off-cone.
+    writeNote(writer, 'archive/old.md', 'Old Archive', 'Archive body line 1.\nArchive body line 2.\nArchive body line 3.\nArchive body line 4.\nArchive body line 5.\nVersion v2 upstream.');
+    commitAll(writer, 'edit off-cone note');
+    pushWriter(writer);
+    pullClone(clone);
+    expect((await syncSource(engine, sid, clone)).status).toBe('synced');
+
+    git(writer, 'mv', 'archive/old.md', 'archive/new.md');
+    commitAll(writer, 'rename off-cone note');
+    pushWriter(writer);
+    pullClone(clone);
+
+    const renameSparseRes = await syncSource(engine, sid, clone);
+    expect(renameSparseRes.status).toBe('synced');
+    expect((await holdsOf(engine, sid)).map(h => ({ path: h.path, code: h.code, reason: h.meta.reason })))
+      .toEqual([{ path: 'archive/new.md', code: 'absent_from_worktree', reason: 'skip_worktree' }]);
+
+    // Widening the cone imports the v2 edit into archive/new and clears the hold!
+    git(clone, 'sparse-checkout', 'disable');
+    const afterWiden = await syncSource(engine, sid, clone);
+    expect(afterWiden.status).toBe('synced');
+    expect(await holdsOf(engine, sid)).toEqual([]);
+    expect((await livePages(engine, sid)).find(p => p.slug === 'archive/new')?.compiled_truth).toContain('Version v2 upstream.');
+
+    // Row 11: replace links/a.md with a committed symlink, sync, then rename links/a.md -> links/b.md.
+    unlinkSync(join(writer, 'links/a.md'));
+    symlinkSync('../notes/target.md', join(writer, 'links/a.md'));
+    commitAll(writer, 'turn links/a.md into symlink');
+    pushWriter(writer);
+    pullClone(clone);
+    expect((await syncSource(engine, sid, clone)).status).toBe('synced');
+
+    git(writer, 'mv', 'links/a.md', 'links/b.md');
+    commitAll(writer, 'rename symlink links/a.md -> links/b.md');
+    pushWriter(writer);
+    pullClone(clone);
+
+    const renameSymRes = await syncSource(engine, sid, clone);
+    expect(renameSymRes.status).toBe('synced');
+    expect(renameSymRes.failedFiles).toBeUndefined();
+    expect(loadSyncFailures().filter(f => f.source_id === sid)).toEqual([]);
+    expect((await holdsOf(engine, sid)).map(h => ({ path: h.path, code: h.code, reason: h.meta.reason })))
+      .toEqual([{ path: 'links/b.md', code: 'file_unreadable', reason: 'symlink_in_repo' }]);
+
+    // Replacing links/b.md with a regular file (no new commit) imports it on the next plain sync.
+    unlinkSync(join(clone, 'links/b.md'));
+    writeNote(clone, 'links/b.md', 'Link B Regular', 'Regular link B content.');
+    const fixedSym = await syncSource(engine, sid, clone);
+    expect(fixedSym.status).toBe('synced');
+    expect(await holdsOf(engine, sid)).toEqual([]);
+    expect((await livePages(engine, sid)).find(p => p.slug === 'links/b')?.compiled_truth).toContain('Regular link B content.');
+  }), 180_000);
+
+  test('control: genuine committed deletion and local uncommitted deletion still soft-delete on sync --full', eachEngine(async (engine) => {
+    const repo = mkdtempSync(join(home, 'control-del-'));
+    initRepo(repo);
+    writeNote(repo, 'notes/keep.md', 'Keep', 'Still here.');
+    writeNote(repo, 'notes/committed-del.md', 'Committed Del', 'Will git rm.');
+    writeNote(repo, 'notes/local-del.md', 'Local Del', 'Will unlink locally.');
+    commitAll(repo, 'seed control');
+
+    const sid = await registerSource(engine, repo);
+    await syncSource(engine, sid, repo);
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['notes/committed-del', 'notes/keep', 'notes/local-del']);
+
+    git(repo, 'rm', '-q', 'notes/committed-del.md');
+    commitAll(repo, 'delete committed-del.md');
+    unlinkSync(join(repo, 'notes/local-del.md'));
+
+    const fullRes = await syncSource(engine, sid, repo, { full: true });
+    expect(fullRes.status).toBe('first_sync');
+    expect(fullRes.deleted).toBe(2);
+    expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['notes/keep']);
+    expect(await holdsOf(engine, sid)).toEqual([]);
+  }), 180_000);
+
+  test('listSkipWorktreePaths handles non-ASCII UTF-8 paths (incl. --sparse-index) and returns null on non-git dirs', () => {
+    const plain = mkdtempSync(join(home, 'non-git-lsw-'));
+    expect(listSkipWorktreePaths(plain)).toBeNull();
+
+    const repo = mkdtempSync(join(home, 'sparse-idx-lsw-'));
+    initRepo(repo);
+    writeNote(repo, 'notes/keep.md', 'Keep', 'In cone.');
+    writeNote(repo, 'archive/café/résumé.md', 'Résumé', 'UTF-8 off cone.');
+    commitAll(repo, 'seed sparse index');
+    git(repo, 'sparse-checkout', 'init', '--cone', '--sparse-index');
+    git(repo, 'sparse-checkout', 'set', 'notes');
+
+    const skipSet = listSkipWorktreePaths(repo);
+    expect(skipSet).not.toBeNull();
+    expect(skipSet!.has('archive/café/résumé.md')).toBe(true);
+    expect(skipSet!.has('notes/keep.md')).toBe(false);
+  });
+});

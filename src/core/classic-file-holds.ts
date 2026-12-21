@@ -14,10 +14,11 @@
  * `classicFileHoldFix` is the fix every hold surface renders for these codes.
  */
 import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import type { Action } from './agent-output.ts';
 import { gitChildEnv, literalPathspecs } from './git-env.ts';
+import { relativeEscapesRoot } from './path-confine.ts';
 import { buildGitInvocation, isWithinRoot } from './sync-git.ts';
 import type { GitHoldRecord } from './persistence/sync-holds.ts';
 
@@ -49,9 +50,34 @@ function hold(code: ClassicFileHoldCode, reason: ClassicFileHoldReason, relPath:
 /** Read-only Git plumbing in the source root: optional locks off, literal pathspecs, null on any failure. */
 function gitRead(root: string, args: string[]): string | null {
   try {
-    return execFileSync('git', buildGitInvocation(root, args), { env: gitChildEnv({ GIT_OPTIONAL_LOCKS: '0' }),
+    return execFileSync('git', buildGitInvocation(root, args, ['core.fsmonitor=false']), { env: gitChildEnv({ GIT_OPTIONAL_LOCKS: '0' }),
       encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return null; }
+}
+
+/** Outermost-to-innermost intermediate directory prefixes of a relative path (preserving literal POSIX backslashes). */
+function ancestorRelDirs(relPath: string): string[] {
+  const dirs: string[] = [];
+  let cur = dirname(relPath);
+  while (cur && cur !== '.' && cur !== '/' && cur !== dirname(cur)) {
+    dirs.push(cur);
+    cur = dirname(cur);
+  }
+  dirs.reverse();
+  return dirs;
+}
+
+/** Classify a symlink path (leaf or ancestor directory) against `gitRoot` without reading content. */
+function classifySymlink(linkPath: string, relPath: string, gitRoot: string): ClassicFileHold | null {
+  let target: string;
+  try { target = realpathSync(linkPath); } catch (e) {
+    if (errno(e) === 'ELOOP') return hold('file_unreadable', 'symlink_loop', relPath);
+    if (errno(e) === 'ENOENT') return hold('file_unreadable', 'symlink_dangling', relPath);
+    return DENIED.has(errno(e) ?? '') ? hold('file_unreadable', 'permission_denied', relPath) : null;
+  }
+  let rootReal: string;
+  try { rootReal = realpathSync(gitRoot); } catch { return null; }
+  return hold('file_unreadable', isWithinRoot(target, rootReal) ? 'symlink_in_repo' : 'symlink_outside_root', relPath);
 }
 
 /** A committed file missing on disk: skip_worktree when the index marks it so, deleted_locally otherwise; null when HEAD has no blob there. */
@@ -66,30 +92,76 @@ function absentFromWorktree(root: string, relPath: string): ClassicFileHold | nu
  * The hold for `relPath` under `root` (the source root sync joins paths to), or null when it is a readable regular file or
  * fails some other way. `gitRoot` bounds a symlink target as in or out of the repository.
  */
-export function classifyClassicFile(root: string, relPath: string, gitRoot: string = root): ClassicFileHold | null {
+function inspectClassicPath(
+  root: string,
+  relPath: string,
+  gitRoot: string,
+  onMissing: () => ClassicFileHold | null,
+): ClassicFileHold | null {
+  if (!relPath || isAbsolute(relPath) || relativeEscapesRoot(relPath) || relPath.includes('/../') || relPath.endsWith('/..')) {
+    return null;
+  }
+  for (const anc of ancestorRelDirs(relPath)) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- anc is a non-escaping prefix of a git path; lstat checks intermediate directory components without following symlinks
+    const ancFull = join(root, anc);
+    let ancStat;
+    try { ancStat = lstatSync(ancFull); } catch (e) {
+      const code = errno(e);
+      if (DENIED.has(code ?? '')) return hold('file_unreadable', 'permission_denied', relPath);
+      if (code === 'ELOOP') return hold('file_unreadable', 'symlink_loop', relPath);
+      return code === 'ENOENT' || code === 'ENOTDIR' ? onMissing() : null;
+    }
+    if (ancStat.isSymbolicLink()) return classifySymlink(ancFull, relPath, gitRoot);
+    if (!ancStat.isDirectory()) return onMissing();
+  }
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath is a git path of the synced repo; only metadata is read (lstat, realpath, open+close) and a symlink is never followed for content
   const full = join(root, relPath);
   let stat;
   try { stat = lstatSync(full); } catch (e) {
-    if (DENIED.has(errno(e) ?? '')) return hold('file_unreadable', 'permission_denied', relPath);
-    return errno(e) === 'ENOENT' || errno(e) === 'ENOTDIR' ? absentFromWorktree(root, relPath) : null;
+    const code = errno(e);
+    if (DENIED.has(code ?? '')) return hold('file_unreadable', 'permission_denied', relPath);
+    if (code === 'ELOOP') return hold('file_unreadable', 'symlink_loop', relPath);
+    return code === 'ENOENT' || code === 'ENOTDIR' ? onMissing() : null;
   }
-  if (stat.isSymbolicLink()) {
-    let target: string;
-    try { target = realpathSync(full); } catch (e) {
-      if (errno(e) === 'ELOOP') return hold('file_unreadable', 'symlink_loop', relPath);
-      if (errno(e) === 'ENOENT') return hold('file_unreadable', 'symlink_dangling', relPath);
-      return DENIED.has(errno(e) ?? '') ? hold('file_unreadable', 'permission_denied', relPath) : null;
-    }
-    let rootReal: string;
-    try { rootReal = realpathSync(gitRoot); } catch { return null; }
-    return hold('file_unreadable', isWithinRoot(target, rootReal) ? 'symlink_in_repo' : 'symlink_outside_root', relPath);
-  }
+  if (stat.isSymbolicLink()) return classifySymlink(full, relPath, gitRoot);
   if (stat.isDirectory()) return null;
   if (!stat.isFile()) return hold('file_unreadable', 'not_regular_file', relPath);
   try { closeSync(openSync(full, 'r')); } catch (e) {
     return DENIED.has(errno(e) ?? '') ? hold('file_unreadable', 'permission_denied', relPath) : null;
   }
+  return null;
+}
+
+export function classifyClassicFile(root: string, relPath: string, gitRoot: string = root): ClassicFileHold | null {
+  return inspectClassicPath(root, relPath, gitRoot, () => absentFromWorktree(root, relPath));
+}
+
+/**
+ * #13029/#13032: shared classifier deciding whether an unwalked source path
+ * must keep its live DB page and saved links instead of being treated as
+ * deleted. Returns a non-`deleted_locally` ClassicFileHold for sparse
+ * `skip-worktree` files, leaf or ancestor symlinks, non-regular files, and
+ * unreadable paths; returns null for readable regular files and genuine
+ * deletions (committed removals or uncommitted `deleted_locally`).
+ *
+ * When `skipWorktree` is supplied from a single `listSkipWorktreePaths` call,
+ * missing paths resolve in O(1) without spawning per-file Git subprocesses.
+ */
+export function classifyPreservedSourcePath(
+  root: string,
+  relPath: string,
+  opts: { gitRoot?: string; skipWorktree?: ReadonlySet<string> | null } = {},
+): ClassicFileHold | null {
+  const norm = relPath.replace(/\\/g, '/');
+  const isSkipWorktree = opts.skipWorktree != null && (opts.skipWorktree.has(relPath) || opts.skipWorktree.has(norm));
+  const classifyPath = sep === '\\' ? norm : relPath;
+  const preserved = inspectClassicPath(root, classifyPath, opts.gitRoot ?? root, () => {
+    if (isSkipWorktree) return hold('absent_from_worktree', 'skip_worktree', relPath);
+    if (opts.skipWorktree !== undefined) return null;
+    const absent = absentFromWorktree(root, classifyPath);
+    return absent && absent.reason !== 'deleted_locally' ? absent : null;
+  });
+  if (preserved && preserved.reason !== 'deleted_locally') return preserved;
   return null;
 }
 
