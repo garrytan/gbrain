@@ -30,9 +30,9 @@ import { writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { execFileSync } from '../core/spawn.ts';
 import { gitChildEnv } from '../core/git-env.ts';
 import { GIT_ENV } from '../core/git-transport.ts';
-import { managedFilesystemRootFor, staleEnclosingMarker } from '../core/persistence/filesystem-guard.ts';
+import { hasExistingLocalHostId, managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclosingMarker, withoutConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
-import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords } from '../core/persistence/root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
 import { findCanonicalDuplicateOrigins, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
@@ -210,6 +210,7 @@ interface SourceCheckoutOpts {
   pending?: boolean;
   branch?: string;
   message?: string;
+  dryRun?: boolean;
 }
 
 function duplicateOriginCheckoutError(
@@ -237,14 +238,16 @@ function duplicateOriginCheckoutError(
         docs: 'docs/guides/shared-checkout-git.md#outcomes' } });
 }
 
-async function refreshLegacyManagedRoots(): Promise<boolean> {
-  const refreshed = await withLocalBrain(async engine => {
-    if (!(await engine.hasPersistenceTable('persistence_brain'))) return false;
-    const { refreshManagedFilesystemRoots } = await import('../core/persistence/filesystem-guard.ts');
-    await refreshManagedFilesystemRoots(engine);
-    return true;
-  }, 10_000);
-  return refreshed === true;
+async function refreshLegacyManagedRoots(
+  legacyRoots: ReadonlySet<string>,
+  currentRegistered: ReadonlyArray<RegisteredManagedRootRecord>,
+  dryRun: boolean,
+): Promise<RegisteredManagedRootRecord[] | null> {
+  if (!legacyRoots.size || !hasExistingLocalHostId()) return null;
+  return withoutConnectRootRefresh(() => withLocalBrain(
+    (engine, signal) => refreshVerifiedLegacyManagedRoots(engine, legacyRoots, currentRegistered, dryRun, signal),
+    10_000,
+  ));
 }
 
 async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
@@ -265,12 +268,23 @@ async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {})
   if (duplicates.length) {
     let resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
     if (opts.explicitPath && !opts.pending && !resolved.subtrees && resolved.needsRegistryRefresh) {
-      if (await refreshLegacyManagedRoots()) {
-        registered = registeredManagedRootRecords(false, true);
+      const legacyRoots = new Set(
+        duplicates
+          .filter(m => typeof m.worktree_id === 'string' && m.worktree_id.length > 0 && m.relative_path == null && m.relative_paths == null)
+          .map(m => canonicalFilesystemPath(m.root)),
+      );
+      const refreshed = await refreshLegacyManagedRoots(legacyRoots, registered, Boolean(opts.dryRun));
+      if (refreshed) {
+        registered = refreshed;
         if (isRegisteredCanonical(registered)) return undefined;
         duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
         if (!duplicates.length) return undefined;
-        resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+        // Guard against any legacy managed root losing its worktree_id or explicit scope during refresh.
+        const downgraded = [...legacyRoots].some(root => {
+          const match = duplicates.find(m => canonicalFilesystemPath(m.root) === root);
+          return !match || !match.worktree_id || (typeof match.relative_path !== 'string' && !Array.isArray(match.relative_paths));
+        });
+        if (!downgraded) resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
       }
     }
     const { primary, subtrees } = resolved;
@@ -386,26 +400,40 @@ async function untrackPagesFor(repo: string, paths: string[]): Promise<UntrackPa
 }
 
 /** Opens this machine's brain with no migration or startup step for `fn`, then closes it; null when there is no brain or it cannot be opened in time. */
-async function withLocalBrain<T>(fn: (engine: BrainEngine) => Promise<T>, timeoutMs = 30_000): Promise<T | null> {
+async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) => Promise<T>, timeoutMs = 30_000): Promise<T | null> {
   const { isThinClient, loadConfig, toEngineConfig } = await import('../core/config.ts');
   const { createEngine } = await import('../core/engine-factory.ts');
   const config = loadConfig();
   if (!config || (isThinClient(config) && !config.database_url)) return null;
   let engine: BrainEngine | null = null, timer: ReturnType<typeof setTimeout> | undefined;
+  const ac = new AbortController();
   const work = (async () => {
     const engineConfig = isSqlEngineKind(config.engine) && capabilitiesForEngineKind(config.engine).has('single_owner') ? { ...toEngineConfig(config), pglite_shared_buffers: '32MB' } : { ...toEngineConfig(config), pool_max: 1 };
     engine = await createEngine(engineConfig);
     await engine.connect(engineConfig);
-    return fn(engine);
+    return fn(engine, ac.signal);
   })();
   let settled = false;
   void work.finally(() => { settled = true; }).catch(() => {});
   try {
-    return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(() => done(null), timeoutMs); })]);
+    return await Promise.race([
+      work.catch(() => null),
+      new Promise<null>(done => { timer = setTimeout(() => { ac.abort(); done(null); }, timeoutMs); }),
+    ]);
   } finally {
     clearTimeout(timer);
-    const close = () => (engine as BrainEngine | null)?.disconnect().catch(() => {});
-    if (settled) await close(); else void work.catch(() => {}).finally(close);
+    const close = async () => {
+      const target = engine as BrainEngine | null;
+      if (!target) return;
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          target.disconnect().catch(() => {}),
+          new Promise<void>(done => { closeTimer = setTimeout(done, 2_000); }),
+        ]);
+      } finally { clearTimeout(closeTimer); }
+    };
+    if (settled) await close(); else void work.catch(() => {}).finally(() => { void close(); });
   }
 }
 
@@ -461,15 +489,15 @@ export async function runGit(args: string[]): Promise<number> {
     if (p.sub === 'redact-unpushed') return await runRedactUnpushed(p);
     if (p.sub !== 'commit-push') throw opError('commit_paths_invalid', `Unknown subcommand: gbrain git ${p.sub}.`, HELP.split('\n')[0]);
     if (p.install || p.uninstall) throw opError('commit_paths_invalid', '--install and --uninstall belong to gbrain git guard.', 'Run gbrain git guard --install.');
-    const repo = checkoutRoot(p.path ?? process.cwd());
-    const cwd = p.path ? realpathSync(p.path) : process.cwd();
-    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message });
     if ((p.pull && p.pushOnly) || (p.pull && (p.message || p.paths.length || p.resolve.length || p.branch)) || (p.untrack && (p.pull || p.pushOnly || p.pending))
       || (p.pushOnly && (p.message || p.paths.length)) || ((p.resolve.length || p.branch || p.expectRemote || p.keepCheckout) && !p.pushOnly) || (p.scanTimeout !== undefined && p.pull)
       || (p.pending && (p.pull || p.pushOnly || p.paths.length)) || (p.allowOutside && p.pull) || (p.base.length && (p.pull || p.pushOnly || p.pending))) {
       throw opError('commit_paths_invalid', 'These flags do not combine.',
         'Use one mode: -m <msg> -- <paths> (commit + push), --untrack -m <msg> -- <paths>, --pending [-m <msg>], --push-only [--keep-checkout] [--branch <b>] [--expect-remote <sha> --resolve ...], or --pull [--require-clean].');
     }
+    const repo = checkoutRoot(p.path ?? process.cwd());
+    const cwd = p.path ? realpathSync(p.path) : process.cwd();
+    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message, dryRun: p.dryRun });
     const bases = new Map(p.base.map(spec => {
       const eq = spec.lastIndexOf('=');
       const [path, blob] = [spec.slice(0, eq), spec.slice(eq + 1)];

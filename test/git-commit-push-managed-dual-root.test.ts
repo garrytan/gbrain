@@ -32,7 +32,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -297,8 +297,14 @@ for (const backend of testBackends()) {
         expect(offlineRefused.exitCode).toBe(1);
         expect(JSON.parse(offlineRefused.stdout).code).toBe('checkout_not_a_source');
 
-        // 2. With the host's real config.json in place (zero manual reconfiguration), first run auto-refreshes and succeeds.
+        // 1b. --dry-run on a valid legacy host evaluates read-only without rewriting managed-roots/*.json.
         writeFileSync(configPath, JSON.stringify(configJson));
+        writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const dryLegacy = 1;\n');
+        const dryLegacyOk = await commitPush(work, home, '--dry-run', '--path', sibling, '--', 'scripts/helper.ts');
+        expect(dryLegacyOk.exitCode, dryLegacyOk.stdout + dryLegacyOk.stderr).toBe(0);
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBeUndefined();
+
+        // 2. With the host's real config.json in place (zero manual reconfiguration), first mutating/pull run auto-refreshes and succeeds.
         const pullOk = await runCli(['git', 'commit-push', '--json', '--pull', '--path', sibling], { cwd: work, home, env: identity });
         expect(pullOk.exitCode, pullOk.stdout + pullOk.stderr).toBe(0);
         expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('brain');
@@ -336,6 +342,29 @@ for (const backend of testBackends()) {
         expect(JSON.parse(refused.stdout).code).toBe('checkout_not_a_source');
         // Refresh persisted the discovered whole-repo protection ('') so future DB-free runs stay fail-closed.
         expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('');
+
+        // Missing or mismatched host.json on a legacy record with gbrain.sourceRoot='brain' MUST NOT mint host.json,
+        // MUST NOT strip worktree_id, and MUST FAIL CLOSED!
+        stripRelativePathsFromRegistry(home);
+        const origWorktreeId = registryEntries(home).find(e => e.record.root === canonRoot)!.record.worktree_id;
+        expect(typeof origWorktreeId).toBe('string');
+        const hostJsonPath = join(home, '.gbrain', 'persistence', 'host.json');
+        const origHostJson = readFileSync(hostJsonPath, 'utf8');
+        unlinkSync(hostJsonPath);
+        const missingHostRefused = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+        expect(missingHostRefused.exitCode).toBe(1);
+        expect(JSON.parse(missingHostRefused.stdout).code).toBe('checkout_not_a_source');
+        expect(existsSync(hostJsonPath)).toBe(false);
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.worktree_id).toBe(origWorktreeId);
+
+        // Mismatched host.json UUID must ALSO preserve worktree_id and fail closed!
+        const parsedHost = JSON.parse(origHostJson) as Record<string, unknown>;
+        writeFileSync(hostJsonPath, JSON.stringify({ ...parsedHost, host_id: randomUUID() }));
+        const mismatchHostRefused = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+        expect(mismatchHostRefused.exitCode).toBe(1);
+        expect(JSON.parse(mismatchHostRefused.stdout).code).toBe('checkout_not_a_source');
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.worktree_id).toBe(origWorktreeId);
+        writeFileSync(hostJsonPath, origHostJson);
       });
     }, 120_000);
 
