@@ -53,7 +53,10 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
     const probeRequested = args.includes('--probe-pglite');
     let cfgForProbe: ReturnType<typeof loadConfig> = null;
     try { cfgForProbe = loadConfig(); } catch { /* no config — nothing to diagnose */ }
-    const pgliteInitFailed = !engine && !fastMode && cfgForProbe?.engine === 'pglite';
+    // A rejected mount selection never attempted to open the configured store.
+    const routeReason = (ctx.connectError as { reason?: unknown } | null | undefined)?.reason;
+    const routeFailed = routeReason === 'unknown_brain' || routeReason === 'invalid_brain_id' || routeReason === 'unsafe_mount_boundary';
+    const pgliteInitFailed = !engine && !fastMode && !routeFailed && cfgForProbe?.engine === 'pglite';
 
     const pathIssue = cfgForProbe?.database_path !== undefined
       ? inspectPgliteDatabasePath(cfgForProbe.database_path as string)
