@@ -10,6 +10,29 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.876.0] - 2026-12-21
+
+<!-- behavior-change: beliefs_replay_purges_from_url_env_12953 -->
+**Fix Postgres purge replay from a pre-restore database URL so erased pages stay erased after point-in-time recovery.**
+
+**Remove the forced 10-improvement quota from cross-modal eval prompts so judges report zero, one, or several genuine findings without padding.**
+
+**Isolate process-wide facts drain notices across test files in parallel unit shards.**
+
+### Fixed
+- Opened an isolated single-connection Postgres pool in `gbrain beliefs replay-purges --from-url-env` so reading tombstones from the pre-restore database no longer joins the restored database's module singleton, closed that auxiliary pool on both success and failure, and rejected `--from-url-env` URLs (including aliased URLs) that resolve to the active restored target database itself with a redacted error. Reported by @oakleaf.
+- Made Postgres module-singleton `db.connect()` fail closed with a redacted `database_url_mismatch` error whenever a caller explicitly passes a different `database_url` than the active or in-flight singleton, and deferred saving `_savedConfig` in `PostgresEngine.connect()` until connection succeeds so silent wrong-database reads cannot recur. Embedders opening multiple Postgres databases concurrently in one process must pass `poolSize` to `PostgresEngine.connect()` for an isolated pool.
+- Added safe operator recovery and verification instructions in `docs/guides/troubleshooting.md#beliefs-replay-purges-from-url-env` for Postgres point-in-time restores previously run on versions before the first fixed release (including `v0.60.875.0` and earlier).
+
+- Removed the hardcoded `list exactly 10 specific, actionable improvements` instruction and `"1. ..." ... "10. ..."` array template from `buildPrompt()` in `src/core/cross-modal-eval/runner.ts`, clarifying that `"improvements"` is a JSON array of zero or more concrete strings while preserving blocking score and evidence rules.
+- Updated `skills/skillify/SKILL.md` cycle guidance to apply concrete verified improvements (if any) instead of assuming ten improvements per pass, and regenerated `skills/skills.lock.json` and `skills/skills.lock.history.json`.
+- Updated the malformed-JSON nuclear fallback in `src/core/eval-shared/json-repair.ts` to preserve unnumbered improvement strings and explicit empty `"improvements": []` arrays instead of requiring numbered prefixes or inserting a placeholder string.
+- Added unit and end-to-end CLI tests verifying that zero, one, and several findings parse, validate, aggregate, and render cleanly with blocking evidence intact.
+
+- Reset process-wide facts drain notices via `__resetFactsDrainNoticesForTests()` in `afterEach` and `afterAll` hooks across every test file calling `runFactsDrain` or `runPhaseFactsDrain` so `facts_drain_first_run` cannot leak into subsequent shard tests.
+- Added defense-in-depth facts drain notice resets in `test/search/term-evidence.test.ts` without weakening its strict `_meta` assertions.
+- Extended `scripts/check-test-isolation.sh` rule R9 and added a static regression test verifying that every test file calling `runFactsDrain` or `runPhaseFactsDrain` resets drain notices in an `afterEach` or `afterAll` hook.
+
 ## [0.60.875.0] - 2026-12-21
 
 **Keep paraphrased and non-lexical contradictory evidence when search tail trimming is enabled.**
