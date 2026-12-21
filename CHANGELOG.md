@@ -10,6 +10,35 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.877.0] - 2026-12-21
+
+**Wire continuity HTTP bridge endpoints for live multi-harness handoffs and make Hermes Turn-1 continuity hooks default-ON.**
+
+**Enable bounded concurrent Postgres vector fallback admission and adaptive speculative-walk cooldown by default with explicit opt-out.**
+
+**Suppress weak title-only similar-page advisories for recurring chronological and template page types.**
+
+**Fix permanent preview mismatch errors when acknowledging flagged pages or facts that carry multiple write-gate receipts across numeric digit boundaries.**
+
+### Added
+- Added `POST /admin/api/v1/continuity/action_propose` and `GET /admin/api/v1/continuity/worker_context` under `requireAdmin` with byte-identical silent wire envelopes on unauthorized or out-of-scope reads.
+- Added a dedicated session-keyed continuity rate limiter (`600/min`) in `serve-http-admin-limits.ts` so multi-harness control-plane traffic never throttles or starves OAuth connection endpoints.
+
+### Fixed
+- Aligned `computeAudienceSha256` with the canonical comma-joined sorted audience specification so `effect_slot` digests match across HTTP bridge consumers.
+- Honored optional `approval_expires_at` clamping and past-expiry rejection (`410 APPROVAL_EXPIRED`) on `approveAction`.
+- Enabled the continuity-aware Hermes `pre_llm_call` Turn-1 hook by default in `gbrain setup hermes` on both fresh and upgraded installs without requiring manual flags.
+
+- Enabled per-engine bounded concurrent Postgres vector fallback admission and adaptive speculative-walk cooldown by default on fresh and upgraded Postgres installs to stop cold-cache and IOPS-saturated searches from thrashing the database on concurrent fallback scans.
+- Bounded speculative HNSW walks to an 8 s walk budget with an automatic 15 s cooldown after cancel overruns or timeout bursts; serialized post-timeout and pressure fallback pools receive a fresh 8 s execution budget once admitted so walk overruns or FIFO queue waits do not starve slow fallback scans, isolated non-pressure walk timeouts still preserve pool widening and selective exact fallback, and any underfilled or shed fallback explicitly discloses degraded coverage instead of failing silently.
+- Added explicit opt-out via `gbrain config set search.vector_bounded_fallback off` (re-enable with `on` or `gbrain config unset search.vector_bounded_fallback`, taking effect immediately in the writing process and within 15 s in other processes), excluded from `gbrain search modes --reset` and `gbrain doctor` search-mode drift checks.
+
+- Skipped tier-4 `similar_title` matching in `put_page.similar_pages` for recurring chronological and template page types (`report`, `relay-conversation`, `conversation`, `source`, `meeting`, `daily`, `weekly`, chat and mail streams, `gbrain report` notes carrying `report_type`, and `unify-types` retyped recurring notes carrying `legacy_type`), eliminating repetitive advisory noise on dated entries while keeping `TITLE_SIMILARITY_FLOOR` at `0.55`.
+- Preserved stronger structural matches (`exact_title`, `alias`, and `same_name_other_directory`) on all page types and kept all four tiers active for durable entity and knowledge duplicates (`person`, `company`, `project`, `topic`, `concept`, and ordinary notes).
+- Hardened `findSimilarPages` and `similarPagesAdvisory` to fail closed when `excludePrivate` or `remote` is omitted and to keep `readable_by` member-access checks enforced for remote callers even when `search.remote_private_pages` is relaxed.
+
+- Qualified `write_gate_receipts.id` in the `ORDER BY` clauses of `activeFlagReceipts` and `applyAcknowledgeTarget` so PostgreSQL and PGLite sort receipts numerically by `BIGSERIAL` primary key rather than lexicographically by the `id::text` output alias, preventing permanent `preview_changed` refusals on multi-receipt `gbrain trust acknowledge` targets whose receipt IDs cross decimal digit boundaries (#12959, #12961, contributed by @thebergerking91 and @Masashi-Ono0611).
+
 ## [0.60.876.0] - 2026-12-21
 
 <!-- behavior-change: beliefs_replay_purges_from_url_env_12953 -->
