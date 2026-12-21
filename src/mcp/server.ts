@@ -224,7 +224,8 @@ export async function stdioVisibleTools<T extends OperationMeta>(
     try {
       const verified = await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'));
       if (verified.remote) {
-        scopes = verified.grant.scopes;
+        // Stdio carries no OAuth clientId, so scope='agent' ops (submit_agent / get_agent_job) are never callable on stdio.
+        scopes = verified.grant.scopes.filter(s => s !== 'agent');
         scopedAllowedOps = verified.grant.operations;
       }
     } catch {}

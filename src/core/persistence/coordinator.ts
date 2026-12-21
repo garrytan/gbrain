@@ -454,7 +454,12 @@ export async function publicationPostimage(tx: BrainEngine, row: WriteRequest, p
 /** The receipt fields every committed publication carries: revision, persistence mode and write-through. */
 export function decoratePublicationOutcome(row: WriteRequest, prepared: PreparedMutation, outcome: Record<string, unknown>,
   final: { revision: string } | null, fileCount: number, skill: boolean): void {
-  if (final) outcome.revision = final.revision;
+  if (final) {
+    outcome.revision = final.revision;
+    if (row.operation === 'remember' && (row.intent as { fence?: unknown } | null)?.fence === true && !prepared.noop) {
+      outcome.page_revision = final.revision;
+    }
+  }
   if (row.operation === FAST_IMPORT_OPERATION) {
     const headCommit = typeof (row.intent as { headCommit?: unknown } | null)?.headCommit === 'string'
       ? (row.intent as { headCommit: string }).headCommit : undefined;

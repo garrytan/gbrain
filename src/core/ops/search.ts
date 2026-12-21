@@ -20,7 +20,7 @@ import { applyQueryArms } from '../search/query-arms.ts';
 import { factRowOutput } from '../search/facts-arm.ts';
 import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { bindKeywordNextDateBounds, parseSearchPagingWithDates } from '../search/keyword-date-cursor.ts';
+import { bindKeywordNextDateBounds, resolveSearchPagingWithDates } from '../search/keyword-date-cursor.ts';
 import { loadSearchModeConfig, parseBoolKnob, resolveSearchMode, SOURCE_BOOSTS_KEY } from '../search/mode.ts';
 import { looksConceptShaped, classifyQueryShape } from '../search/query-intent.ts';
 import { gradeRetrievalConfidence, shouldEscalateRetrieval, confidenceRank, type CragMetaBlock } from '../search/crag.ts';
@@ -750,8 +750,7 @@ const search: Operation = {
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const queryText = p.query as string;
     const limit = (p.limit as number) > 0 ? p.limit as number : 20;
-    const { dateBounds, cutoff } = resolveOpDateBounds(p);
-    const paging = parseSearchPagingWithDates(ctx, p);
+    const { paging, params: effectiveP, dateBounds, cutoff, cursorRawDates } = resolveSearchPagingWithDates(ctx, p);
     const ops = parseAndValidateQueryOperators(queryText, 'search', { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined });
     emitQueryOperatorNotices(ctx, ops);
     const offset = paging.offset;
@@ -806,9 +805,9 @@ const search: Operation = {
       if (paging.match === 'keyword' && names && ops.hasExclusions && names.some(hasCJK)) refuseCjkKeywordExclusions(ctx, p, ops, true);
       const compiledAlias = names && !paging.cursor ? compileAliasOrWebsearchQuery(names, ops) : null;
       if (paging.match === 'keyword' && compiledAlias?.exclusionsOmitted) refuseCjkKeywordExclusions(ctx, p, ops, true);
-      const pageParams = compiledAlias ? { ...p, query: compiledAlias.query } : (!paging.cursor ? { ...p, query: ops.compiledWebsearchQuery } : p);
+      const pageParams = compiledAlias ? { ...effectiveP, query: compiledAlias.query } : (!paging.cursor ? { ...effectiveP, query: ops.compiledWebsearchQuery } : effectiveP);
       const page = paging.match === 'keyword' ? await timings.stage('lexical', () => readKeywordPage(ctx.engine, pageParams, keywordOpts, paging, Math.min(limit, searchLimitCap()), names)) : null;
-      bindKeywordNextDateBounds(page, pageParams, dateBounds);
+      bindKeywordNextDateBounds(page, pageParams, dateBounds, cursorRawDates);
       if (page && names) {
         if (!paging.cursor) page.meta.match_names = names;
         for (const row of page.rows) {
