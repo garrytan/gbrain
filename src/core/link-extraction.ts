@@ -1601,27 +1601,6 @@ export interface FrontmatterFieldMapping {
   dirHint: string | string[];
 }
 
-/** Fields whose bare value names a page or nothing: no title-similarity or keyword guess (#11576). */
-const EXACT_ONLY_FIELDS = new Set(['source']);
-type ExactResolveOptions = ResolveOptions & { exactOnly?: boolean };
-
-function resolveOptsFor(
-  mapping: FrontmatterFieldMapping,
-  field: string,
-  lookupValue: string,
-  allowBasename: boolean,
-  selfSlug: string,
-  historical: boolean,
-): ExactResolveOptions | undefined {
-  const exactOnly = mapping.fields.includes(field) && EXACT_ONLY_FIELDS.has(field) && !lookupValue.trim().startsWith('[[');
-  if (!allowBasename && !historical && !exactOnly) return undefined;
-  return {
-    ...(allowBasename ? { globalBasename: true, selfSlug } : {}),
-    ...(historical ? { historical: true } : {}),
-    ...(exactOnly ? { exactOnly: true } : {}),
-  };
-}
-
 /**
  * Canonical field → (type, direction, dir-hint) map. Consulted by
  * extractFrontmatterLinks for every YAML field on every written page.
@@ -1667,6 +1646,7 @@ export interface ResolveOptions {
   selfSlug?: string;
   /** Keep the matched page's own slug instead of following its retirement pointer (`superseded_by` / `merged_into`) to a live replacement. */
   historical?: boolean;
+  exactOnly?: boolean;
 }
 
 export interface SlugResolver {
@@ -1893,7 +1873,7 @@ export function makeResolver(
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
 
-    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ExactResolveOptions): Promise<string | null> {
+    async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
       if (!name || typeof name !== 'string') return null;
       const trimmed = name.trim();
       if (!trimmed) return null;
@@ -2118,7 +2098,10 @@ export async function extractFrontmatterLinks(
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
         : await resolver.resolve(linkTarget, mapping.dirHint, historical ? { historical: true } : undefined);
     } else {
-      const resolveOpts = resolveOptsFor(mapping, field, lookupValue, allowBasename, slug, historical);
+      const exactOnly = field === 'source' && !lookupValue.trim().startsWith('[[');
+      const resolveOpts: ResolveOptions | undefined = allowBasename || historical || exactOnly
+        ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}), ...(exactOnly ? { exactOnly: true } : {}) }
+        : undefined;
       resolved = await (resolveExact
         ? resolveExact(linkTarget)
         : canonicalAttendance && resolver.resolveAttendance

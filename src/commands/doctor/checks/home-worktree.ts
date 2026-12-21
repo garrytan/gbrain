@@ -59,7 +59,7 @@ export function hasWildcardGitignore(gbrainHome: string): boolean {
       }
     }
     return ignoredAll;
-  } catch {
+  } catch { // silent-read-ok: missing or unreadable .gitignore means no wildcard ignore rule is active
     return false;
   }
 }

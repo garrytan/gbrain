@@ -1082,12 +1082,9 @@ export function installDurabilityCron(
     return { status: 'fixed', detail: `launchd ${cronLabel(sourceId)} every ${intervalSec}s` };
   }
   // Linux: crontab line, deduped on the label marker.
-  if (/[\r\n]/.test(wrapper)) {
-    return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
-  }
+  if (/[\r\n]/.test(wrapper)) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
   const minutes = Math.max(1, Math.round(intervalSec / 60));
   const marker = `# ${cronLabel(sourceId)}`;
-  // #12581: cron runs via sh -c and treats unescaped '%' as newline/stdin, so quote with shq() and escape '%'.
   const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
   // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
