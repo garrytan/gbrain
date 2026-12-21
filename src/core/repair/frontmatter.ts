@@ -42,6 +42,8 @@
 import { execFileSync } from '../spawn.ts';
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { purgedSlug } from '../page-state/rename-alias.ts';
+import { hasExactPageAccessRestriction, isTombstoneRenameTarget, tombstoneAccessRuleMessage } from '../persistence/sync-rename-tombstone.ts';
 import { join } from 'node:path';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -436,7 +438,7 @@ async function bindProposal(ctx: FileContext, path: string, hold: GitHoldRecord 
   if (page && 'ambiguous' in page) return { source_id: src.sourceId, path, code: 'origin_conflict', resolution: originConflictMessage(src.sourceId, sourcePath, page.ambiguous) };
   const slug = page?.slug ?? (proposal.rename_from ? resolveSlugForPath(sourcePath) : hold?.slug ?? resolveSlugForPath(sourcePath));
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: src.sourceId, includeDeleted: true });
-  const revives = await revivesDeletedPage(ctx, { path, sourcePath, slug, snapshot, content: proposal.content, bound: !!page });
+  const revives = await revivesDeletedPage(ctx, { path, sourcePath, slug, snapshot, content: proposal.content, bound: !!page, renameFrom: proposal.rename_from });
   if (revives) return revives;
   // Wave B decision #1: the re-import compares the stored body whole, which a page stored in segments allows up to 24 MiB.
   if (proposal.reimport && snapshot && segmentedOverCeiling(snapshot.page)) {
@@ -466,7 +468,7 @@ async function bindProposal(ctx: FileContext, path: string, hold: GitHoldRecord 
  * the user's decision, made through the file-drift consent step (or `gbrain restore`), never by a frontmatter repair.
  */
 async function revivesDeletedPage(ctx: FileContext,
-  target: { path: string; sourcePath: string; slug: string; snapshot: PageSnapshot | null; content: string; bound: boolean }): Promise<NeedsReview | null> {
+  target: { path: string; sourcePath: string; slug: string; snapshot: PageSnapshot | null; content: string; bound: boolean; renameFrom?: SyncRename }): Promise<NeedsReview | null> {
   const { engine, src } = ctx;
   const { path, sourcePath, slug, snapshot } = target;
   const managed = src.mode === 'managed';
@@ -483,6 +485,13 @@ async function revivesDeletedPage(ctx: FileContext,
   for (const candidate of slugs) {
     const found = candidate === slug ? snapshot : await engine.readPageSnapshot(candidate, { sourceId: src.sourceId, includeDeleted: true });
     if (!found?.page.deleted_at) continue;
+    if (managed && candidate === slug && isTombstoneRenameTarget(target.renameFrom, slug, found)) {
+      if (await hasExactPageAccessRestriction(engine, src.sourceId, slug, purgedSlug(slug, found.page.id))) {
+        return { source_id: src.sourceId, path, code: 'page_identity_changed', reason: 'tombstone_access_rule',
+          resolution: tombstoneAccessRuleMessage(src.sourceId, path, slug) };
+      }
+      continue;
+    }
     return { source_id: src.sourceId, path, code: 'page_deleted', resolution: `Page ${candidate} is deleted, so importing ${path} would restore it, and that is the user's decision, which frontmatter repair never makes. `
       + `${managed ? `${drift('tombstone_edited')} ` : ''}If the user wants the page back, restore it with gbrain restore ${candidate} --source-id ${src.sourceId} --force, then preview again; to keep the deletion, remove ${path}.` };
   }
