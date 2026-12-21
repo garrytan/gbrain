@@ -296,10 +296,12 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * Aborts shortly before the earlier of a strict out-of-band deadline and the caller's own deadline (#6706: a job's
  * `timeout_at`), so the drain writes the final result instead of the watchdog.
  */
-function cooperativeDeadline(callerAtMs?: number): { signal?: AbortSignal; dispose(): void } {
+function cooperativeDeadline(callerAtMs?: number, yieldSignal?: AbortSignal): { signal?: AbortSignal; dispose(): void } {
   const run = currentRunDeadline();
   const atMs = Math.min(run?.strict ? run.atMs : Infinity, callerAtMs ?? Infinity);
-  if (!Number.isFinite(atMs)) return { dispose() {} };
+  if (!Number.isFinite(atMs)) {
+    return yieldSignal ? { signal: yieldSignal, dispose() {} } : { dispose() {} };
+  }
   const remaining = atMs - Date.now();
   const stopAt = Date.now() + Math.max(0, remaining - Math.min(DEADLINE_MARGIN_MS, remaining / 2));
   const controller = new AbortController();
@@ -312,7 +314,8 @@ function cooperativeDeadline(callerAtMs?: number): { signal?: AbortSignal; dispo
     timer.unref?.();
   };
   arm();
-  return { signal: controller.signal, dispose: () => clearTimeout(timer) };
+  const signal = yieldSignal ? AbortSignal.any([controller.signal, yieldSignal]) : controller.signal;
+  return { signal, dispose: () => clearTimeout(timer) };
 }
 
 export interface StallProbe {
@@ -339,6 +342,8 @@ export interface DrainInput {
   signal?: AbortSignal;
   /** #6706: absolute epoch ms the drain stops before (cooperatively, `resumable / deadline`); a job passes its `timeout_at`. */
   deadlineAtMs?: number;
+  /** Cooperative yield signal: stops the drain as `resumable / deadline` when a notifier preempts a long slice for a waiting source. */
+  yieldSignal?: AbortSignal;
   onProgress?: SyncOpts['onProgress'];
   probe?: StallProbe;
   /** Throttled progress lines on stderr (CLI). */
@@ -395,7 +400,7 @@ function inPassHeadAge(): (requestId: string | null | undefined, at: number, flo
 export async function runDrain(input: DrainInput): Promise<SyncResult> {
   const clock = input.clock ?? Date.now;
   const startedAt = clock(), headAge = inPassHeadAge();
-  const coop = cooperativeDeadline(input.deadlineAtMs);
+  const coop = cooperativeDeadline(input.deadlineAtMs, input.yieldSignal);
   const signal = coop.signal && input.signal ? AbortSignal.any([input.signal, coop.signal]) : coop.signal ?? input.signal;
   /** #6706: the drain's own deadline (not the caller's cancellation) stopped it, so the stop is a resumable report. */
   const deadlineStop = () => !!coop.signal?.aborted && !input.signal?.aborted;
@@ -852,7 +857,7 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
   // #6696 (A7): the first pass checks the run's estimated receipts against the capacity left before any admission.
   let preflighted = false;
   try {
-    result = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce, publicationCeilingMs, governMs: opts.governMs,
+    result = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, yieldSignal: opts.yieldSignal, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce, publicationCeilingMs, governMs: opts.governMs,
       reconnect: error => engine.reconnect({ error }),
       bulk: { enabled: bulk.enabled, reason: bulk.reason, lanes: bulk.lanes ?? 1, lanesMax: bulk.lanesMax, lanesReason: bulk.lanesReason ?? null, lanesCap: bulk.lanesCap },
       pass: (signal, onProgress) => {
@@ -866,7 +871,7 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
     if (laneRun) {
       // #6706 / GST-6165: a caller abort or deadline aborts in-flight lane waits and bounds lane teardown so open
       // lane transactions release their Postgres pool slots instead of sitting for up to 90s.
-      const abortedAtEntry = opts.signal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
+      const abortedAtEntry = opts.signal?.aborted === true || opts.yieldSignal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       let deadlineCtrl: AbortController | undefined;
       if (!abortedAtEntry && opts.deadlineAtMs !== undefined) {
@@ -919,12 +924,12 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
   // since the pin (an incremental pin..HEAD discovery, which also re-screens holds whose file a later commit changed), so the
   // invocation ends at HEAD instead of leaving the gap to the next launch. Never a second extra pass: a checkout that keeps
   // committing would otherwise loop forever.
-  if (result.drain?.outcome === 'synced' && result.toCommit && !opts.dryRun && !opts.signal?.aborted && result.status !== 'up_to_date' && !result.staged && !deadlinePassed(opts.deadlineAtMs)) {
+  if (result.drain?.outcome === 'synced' && result.toCommit && !opts.dryRun && !opts.signal?.aborted && !opts.yieldSignal?.aborted && result.status !== 'up_to_date' && !result.staged && !deadlinePassed(opts.deadlineAtMs)) {
     const head = await headOfSource(engine, opts);
     if (head && head !== result.toCommit) {
       if (announce) serr(`[sync] HEAD moved past the pinned target ${result.toCommit.slice(0, 8)} while the run drained; one more pass imports the commits since (to ${head.slice(0, 8)}).`);
       const pin = result.toCommit;
-      const again = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce: false, publicationCeilingMs, governMs: opts.governMs,
+      const again = await runDrain({ signal: opts.signal, deadlineAtMs: opts.deadlineAtMs, yieldSignal: opts.yieldSignal, onProgress: opts.onProgress, probe: engineStallProbe(engine, opts.sourceId), announce: false, publicationCeilingMs, governMs: opts.governMs,
         reconnect: error => engine.reconnect({ error }),
         bulk: { enabled: bulk.enabled, reason: bulk.reason, lanes: bulk.lanes ?? 1, lanesMax: bulk.lanesMax, lanesReason: bulk.lanesReason ?? null, lanesCap: bulk.lanesCap },
         pass: (signal, onProgress) => performManagedSync(engine, { ...opts, signal, onProgress, drainStartedAt, ...(bulk.enabled ? { bulk: { ...bulk, laneRun } } : {}) }) });

@@ -140,7 +140,7 @@ export function appendTrace(sourceId: string, event: Record<string, unknown>): s
 }
 
 /** The production start: the in-process delegated runner, as this host's cli writer, never pulling unless asked. */
-export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 'startSync' | 'jobStatus' | 'syncRunning' | 'drainHeld'> {
+export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 'startSync' | 'jobStatus' | 'abortSync' | 'syncRunning' | 'drainHeld'> {
   let runner: typeof import('../serve-sync-runner.ts') | null = null;
   const load = async () => runner ??= await import('../serve-sync-runner.ts');
   return {
@@ -164,6 +164,7 @@ export function runnerStart(engine: BrainEngine): Pick<CommitNotifierOptions, 's
       return { state: s.state, ...(s.drain ? { outcome: s.drain.outcome, committed: s.drain.written + s.drain.waived > 0, ...(s.drain.stop_reason ? { reason: s.drain.stop_reason } : {}) } : {}),
         ...(s.jobError ? { error: s.jobError } : {}) };
     },
+    abortSync: (jobId) => { runner?.abortDelegatedSync(jobId, 'yield'); },
     syncRunning: async () => (await load()).isDelegatedSyncRunning(),
     drainHeld: async (sourceId) => {
       // #7614: a killed holder's lock row defers nothing; the sync this starts takes its expired lease over.

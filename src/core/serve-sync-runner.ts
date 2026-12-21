@@ -79,7 +79,9 @@ import {
   type SyncStatusResponse,
   type WireSyncResult,
 } from './context/sync-ipc.ts';
-import type { DrainNext, DrainReport } from './persistence/sync-drain.ts';
+import { DEADLINE_PASS_GRACE_MS, type DrainNext, type DrainReport } from './persistence/sync-drain.ts';
+import { SyncLockBusyError } from './sync-lock.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 
 interface DelegatedSyncJob {
   id: string;
@@ -102,6 +104,10 @@ interface DelegatedSyncJob {
   lines: SyncStatusLine[];
   lineSeq: number;
   controller: AbortController;
+  /** Cooperative preemption signal: stops managed drains as `resumable / deadline` without throwing AbortError. */
+  yieldController: AbortController;
+  yieldGraceTimer?: ReturnType<typeof setTimeout>;
+  abortReason?: 'client' | 'yield' | 'deadline' | 'shutdown';
   /** Resolves when the job reaches done/error — the shutdown settle target. */
   settled: Promise<void>;
 }
@@ -248,6 +254,7 @@ function startDelegatedSyncScoped(
   }
 
   const controller = new AbortController();
+  const yieldController = new AbortController();
   const job: DelegatedSyncJob = {
     id: randomUUID(),
     clientToken,
@@ -258,6 +265,7 @@ function startDelegatedSyncScoped(
     lines: [],
     lineSeq: 0,
     controller,
+    yieldController,
     settled: Promise.resolve(),
   };
   current = job;
@@ -277,6 +285,7 @@ function startDelegatedSyncScoped(
     deadlineTimer = setTimeout(() => {
       if (!isTerminal(job.state) && !job.result) {
         log(`abort job=${job.id} reason=deadline after ${options.timeoutSeconds}s`);
+        job.abortReason ??= 'deadline';
         job.state = 'aborting';
         controller.abort();
       }
@@ -285,6 +294,7 @@ function startDelegatedSyncScoped(
   }
   const settle = (): void => {
     if (deadlineTimer) clearTimeout(deadlineTimer);
+    if (job.yieldGraceTimer) clearTimeout(job.yieldGraceTimer);
     job.finishedAt = Date.now();
   };
   const fail = (e: unknown): void => {
@@ -406,15 +416,18 @@ async function startVerifiedDelegatedSync(
           `start job=${job.id} source=${sourceId ?? 'default'} writer=${verified.principal.id} managed=${managed} ` +
           `opts=${JSON.stringify({ ...options, timeoutSeconds: undefined })} deadline=${options.timeoutSeconds}s`,
         );
+        const deadlineAtMs = options.timeoutSeconds > 0 ? job.startedAt + options.timeoutSeconds * 1000 : undefined;
         const r = await performSync(engine, {
           ...classicSyncOpts(options, sourceId),
           // The managed drain is the CLI's own path: the cursor owns processing options, so the CLI's effective
           // flags ride through; the classic path keeps the always-deferred embed rule of the legacy lane.
           ...(managed
             ? { drain: true, noBulk: options.noBulk, lanes: options.lanes, noEmbed: options.noEmbed, embedDeferred: options.embedDeferred,
-              // #6712 PR 1: the CLI's run follows a live drain-lease holder inside the serve, as it would in its own process.
-              followDrainLease: true, drainHolder: { kind: 'serve' as const, id: String(job.id) } }
+              // #6712 PR 1: interactive CLI runs follow a live drain-lease holder; background notifier runs yield fast instead of starving other sources.
+              followDrainLease: options.origin !== 'background', drainHolder: { kind: 'serve' as const, id: String(job.id) } }
             : { noEmbed: true }),
+          ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+          yieldSignal: job.yieldController.signal,
           signal: job.controller.signal,
           onProgress: (p) => {
             job.phase = p.phase;
@@ -436,14 +449,37 @@ async function startVerifiedDelegatedSync(
           `deleted=${r.deleted}${r.drain ? ` drain=${r.drain.outcome}` : ''}${stopFields} in=${Math.round((Date.now() - job.startedAt) / 1000)}s`,
         );
         if (stopFields && job.next) log(`next job=${job.id}: ${job.next.command} (${job.next.why})`);
-        // GBRA-133 PR 2a.3: the post-run re-check (generation-checked); whatever is still due goes to this serve's notifier.
-        if (!options.dryRun) await settleRunMarkers(engine, sourceId ?? 'default', markers, { pulled: !managed && !options.noPull, full: options.full === true }, { queue: false });
+        // GBRA-133 PR 2a.3: the post-run re-check (generation-checked); only completed runs settle full/pull markers so yielded runs preserve pending work.
+        const completed = !r.drain || r.drain.outcome === 'synced';
+        if (!options.dryRun && completed) await settleRunMarkers(engine, sourceId ?? 'default', markers, { pulled: !managed && !options.noPull, full: options.full === true }, { queue: false });
         if (!managed && !options.dryRun && !options.noEmbed && r.added + r.modified > 0) {
           scheduleDeferredSyncEmbeds(engine, sourceId);
         }
         job.state = 'done';
       }));
     } catch (e) {
+      if (options.origin === 'background' && e instanceof SyncLockBusyError) {
+        const id = job.sourceId ?? 'default';
+        const { leaseHeldResult, readDrainHolder } = await import('./persistence/sync-lease.ts');
+        let holder: import('./persistence/sync-lease.ts').DrainHolder | null = null;
+        try {
+          holder = await readDrainHolder(engine, id);
+        } catch (err) { // silent-read-ok: best-effort holder metadata for a busy-lease resumable result
+          rethrowCapabilityRefusal(err);
+        }
+        const held = leaseHeldResult(id, holder);
+        job.result = toWireSyncResult(held);
+        job.drain = held.drain;
+        job.state = 'done';
+        log(`done job=${job.id} status=partial drain=resumable stop=drain_lease_held in=${Math.round((Date.now() - job.startedAt) / 1000)}s`);
+        return;
+      }
+      if (job.abortReason === 'yield' && (job.yieldController.signal.aborted || job.controller.signal.aborted)) {
+        job.drain = { outcome: 'resumable', stop_reason: 'deadline', passes: 0, processed: 0, written: 0, waived: 0, remaining: null, rate_pages_per_min: null, eta_seconds: null, retry_after_ms: 0 };
+        job.state = 'done';
+        log(`done job=${job.id} status=partial drain=resumable stop=deadline reason=yield in=${Math.round((Date.now() - job.startedAt) / 1000)}s`);
+        return;
+      }
       hooks.fail(e);
     } finally {
       hooks.settle();
@@ -479,15 +515,28 @@ export function getDelegatedSyncStatus(jobId: string, afterLine = 0): SyncStatus
 }
 
 /** Handle a sync_abort request — cooperative; the client keeps polling to settle. */
-export function abortDelegatedSync(jobId: string): SyncAbortResponse {
+export function abortDelegatedSync(jobId: string, reason: 'client' | 'yield' = 'client'): SyncAbortResponse {
   const job = current;
   if (!job || job.id !== jobId) {
     return { ok: false, protocol: 2, error: 'unknown_job' };
   }
   if (!isTerminal(job.state) && !job.result) {
-    log(`abort job=${job.id} reason=client`);
+    log(`abort job=${job.id} reason=${reason}`);
+    job.abortReason = reason;
     job.state = 'aborting';
-    job.controller.abort();
+    if (reason === 'yield') {
+      job.yieldController.abort(new Error('notifier yield'));
+      if (!job.managed) {
+        job.controller.abort();
+      } else if (!job.yieldGraceTimer) {
+        job.yieldGraceTimer = setTimeout(() => {
+          if (!isTerminal(job.state) && !job.result) job.controller.abort();
+        }, DEADLINE_PASS_GRACE_MS + 5_000);
+        job.yieldGraceTimer.unref?.();
+      }
+    } else {
+      job.controller.abort();
+    }
   }
   return { ok: true, protocol: 2, state: job.state };
 }
