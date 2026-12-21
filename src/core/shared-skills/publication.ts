@@ -243,7 +243,7 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   if ((!adoption || adoption.mode === 'proposal') && (ctx.dryRun || params.dry_run)) {
     throw skillBundlePreviewError(adoption ? 'import_skill_proposal' : operation);
   }
-  const sourceId = pageMutationSource(ctx, params, operation);
+  const sourceId = pageMutationSource(ctx, params, operation, operation === 'delete_skill' ? { rejectNull: true } : undefined);
   const name = skillName(params.name);
   const packId = skillName(params.pack_id, 'pack_id');
   if (ctx.remote !== false && typeof params.request_id !== 'string') {
