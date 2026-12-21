@@ -37,6 +37,7 @@ export async function scrubPurgedSlugStores(
     removed[table] = (await engine.executeRaw(`DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING 1`, [sourceId, [...slugs]])).length;
   }
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
+  for (const [table, n] of Object.entries(await scrubPinnedQuestions(engine, sourceId, slugs, opts.ifPresent === true))) if (n) removed[table] = n;
   // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).
   await scrubCapturedPages(engine, sourceId, slugs, opts.pageIds ?? []);
   const [store] = opts.ifPresent ? await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('secret_store_occurrence') IS NOT NULL AS present") : [{ present: true }];
@@ -47,6 +48,24 @@ export async function scrubPurgedSlugStores(
     removed.secret_store = secrets.entries;
   }
   return removed;
+}
+
+/**
+ * A pinned question whose `questions/...` page is hard-deleted: the pin keeps the question and its answer, and its
+ * evidence rows the answer's citations, outside any foreign key. Left behind, questions_list, questions_status and
+ * context_pack keep serving the purged question and answer, and every standing-questions run tries to write the
+ * purged page back (refused as purged content). Both go with the page; `ifPresent` skips a database without them.
+ */
+async function scrubPinnedQuestions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: readonly string[], ifPresent: boolean): Promise<Record<string, number>> {
+  if (ifPresent) {
+    const [present] = await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('pinned_questions') IS NOT NULL AND to_regclass('question_evidence') IS NOT NULL AS present");
+    if (!present?.present) return {};
+  }
+  const [n] = await engine.executeRaw<{ pinned_questions: number; question_evidence: number }>(`WITH q AS (
+      DELETE FROM pinned_questions WHERE source_id = $1 AND slug = ANY($2::text[]) RETURNING id),
+    e AS (DELETE FROM question_evidence e USING q WHERE e.question_id = q.id RETURNING 1)
+    SELECT (SELECT count(*)::int FROM q) AS pinned_questions, (SELECT count(*)::int FROM e) AS question_evidence`, [sourceId, [...slugs]]);
+  return { pinned_questions: Number(n?.pinned_questions ?? 0), question_evidence: Number(n?.question_evidence ?? 0) };
 }
 
 /**
