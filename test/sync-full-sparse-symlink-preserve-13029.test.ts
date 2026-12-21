@@ -206,7 +206,8 @@ describe('#13029: full sync preserves sparse skip-worktree and symlinked pages a
     // 2. Unattended chunker_version upgrade trigger (plain sync, no --full) must preserve page and holds.
     await writeChunkerVersion(engine, sid, 'legacy-stale-chunker-stamp');
     const upgradeRes = await syncSource(engine, sid, clone);
-    expect(upgradeRes.status).toBe('first_sync');
+    // #13056: chunker_version upgrade now re-chunks from canonical DB (status 'synced'), never performFullSync ('first_sync').
+    expect(upgradeRes.status).toBe('synced');
     expect(upgradeRes.deleted).toBe(0);
     expect((await livePages(engine, sid)).map(p => p.slug)).toEqual(['archive/q1-review', 'notes/plan']);
     expect((await holdsOf(engine, sid)).map(h => h.path).sort()).toEqual(['archive/q1-review.md', 'archive/q2-draft.md']);
