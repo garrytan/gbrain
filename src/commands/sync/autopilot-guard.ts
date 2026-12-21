@@ -578,7 +578,7 @@ export async function detectLiveAutopilotForSync(
 
   // Scoped DB fallback: only inspect notifier rows matching THIS sourceId so an
   // autopilot notifier watching a different source never vouches for this one.
-  if (!deps.readNotifier) {
+  if (!deps.readNotifier && !notifier?.stalled) {
     const rowsProbe = await probeRead(() => engine.readNotifierStatusRows([sourceId]));
     const rows = rowsProbe.ok ? rowsProbe.value : [];
     for (const row of rows) {
