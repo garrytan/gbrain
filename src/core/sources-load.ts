@@ -18,6 +18,8 @@
  */
 import { existsSync } from 'fs';
 import { isAbsolute } from 'path';
+import { gbrainPath } from './config.ts';
+import { isStrictlyContainedNoSymlinks } from './path-confine.ts';
 import type { BrainEngine } from './engine.ts';
 
 export interface SourceRow {
@@ -157,11 +159,17 @@ export function sourceConfigHasRemoteUrl(config: unknown): boolean {
   return typeof remoteUrl === 'string' && remoteUrl.trim().length > 0;
 }
 
-function sourceHasRecoverableManagedClone(config: unknown): boolean {
+function sourceHasRecoverableManagedClone(localPath: string, config: unknown): boolean {
   const cfg = parseSourceConfig(config);
   const remoteUrl = cfg.remote_url;
   if (typeof remoteUrl !== 'string' || remoteUrl.trim().length === 0) return false;
-  return cfg.managed_clone === true;
+  if (cfg.managed_clone !== true) return false;
+  try {
+    return isStrictlyContainedNoSymlinks(localPath, gbrainPath('clones'), { excludeSubdirs: ['.tmp'] });
+  } catch {
+    // silent-read-ok: fail closed when managed clones root cannot be resolved
+    return false;
+  }
 }
 
 /**
@@ -179,7 +187,7 @@ export function sourceLocalPathSkipWarning(
   const relative = relativeSourceLocalPathSkipWarning(sourceId, localPath);
   if (relative) return relative;
   if (pathExists(localPath)) return null;
-  if (sourceHasRecoverableManagedClone(config)) return null;
+  if (sourceHasRecoverableManagedClone(localPath, config)) return null;
   return (
     `[autopilot] skipping source '${sourceId}': local_path ` +
     `'${localPath}' does not exist on this machine. Clone/register this ` +
