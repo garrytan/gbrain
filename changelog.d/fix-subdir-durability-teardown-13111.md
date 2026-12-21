@@ -1,0 +1,6 @@
+**Clear enclosing-repository push hooks, credential wiring, and cron jobs when tearing down hardened subdirectory sources (#13111).**
+
+### Fixed
+- Resolved the enclosing Git repository root during durability teardown in `unhardenBrainRepo` and `teardownDeletedSourceDurability`, so `sources unharden`, `sources remove`, `sources purge`, trusted-local `sources_remove`, and unattended archive purges remove post-commit auto-push hooks and managed credential wiring installed at the repository root for subdirectory sources.
+- Tracked hardened source registrations per repository in local Git config (`gbrain.durability.source` alongside `gbrain.sourceRoot`) via `src/core/brain-repo-durability-roots.ts` so removing one source keeps shared hooks and credentials active while another hardened source remains, including toplevel-before-subdir, subdir-before-toplevel, shared-directory, and legacy pre-fix layouts.
+- Supported teardown after a hardened subdirectory has already been deleted from disk by walking up to the nearest existing ancestor repository and requiring verified local ownership before clearing hooks, credentials, config entries, or cron wrappers, preventing deleted nested repositories, broken symlinks, or relative paths from affecting unrelated repositories.
