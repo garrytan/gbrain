@@ -149,6 +149,67 @@ describe('preserveMatchedFileFrontmatter envelope and YAML splicing', () => {
     // Multi-line flow array closing at column 0 fails closed on edit
     const multilineFlow = '---\ntitle: Alice Example\ntype: person\ntags: [\n  alpha,\n  beta\n]\nstatus: draft\n---\n\nOld.\n';
     expect(preserveMatchedFileFrontmatter(multilineFlow, withStatus(multilineFlow, 'active'), 'people/alice-example')).toBeNull();
+
+    // Duplicate edited key fails closed (yaml rejects duplicate keys or splice fails closed)
+    const dupKey = '---\ntitle: Alice Example\ntype: person\nstatus: draft\nstatus: review\n---\n\nOld.\n';
+    expect(preserveMatchedFileFrontmatter(dupKey, render('people/alice-example', {
+      title: 'Alice Example', type: 'person', compiled_truth: 'Updated.', frontmatter: { status: 'active' },
+    }), 'people/alice-example')).toBeNull();
+  });
+
+  test('handles long column-0 whitespace lines inside multiline scalars cleanly without quadratic backtracking', () => {
+    const before = '---\ntitle: Whitespace Test\ntype: note\nnote: "a\nb' + ' '.repeat(50_000) + '\nc"\n---\n\nOld.\n';
+    const parsed = parseMarkdown(before, 'notes/ws');
+    const target = render('notes/ws', {
+      title: 'Whitespace Test',
+      type: 'note',
+      compiled_truth: 'Updated.',
+      frontmatter: { ...parsed.frontmatter, status: 'active' },
+    });
+    expect(preserveMatchedFileFrontmatter(before, target, 'notes/ws')).toBeNull();
+  });
+
+  test('preserves raw YAML on schema-pack retyped pages (legacy_type), ---json with DB-only safety keys, and last-tag removal', () => {
+    // Retyped page: file has type: writing while stored has type: essay + legacy_type: writing
+    const retypedBefore = '---\n# keep retype comment\ntitle: Essay Title\ntype: writing\nzip: 02134\n---\n\nOld.\n';
+    const retypedStored: Pick<Page, 'type' | 'frontmatter'> = {
+      type: 'essay',
+      frontmatter: { zip: 2134, legacy_type: 'writing' },
+    };
+    const retypedTarget = render('notes/essay', {
+      type: 'essay',
+      title: 'Essay Title',
+      compiled_truth: 'Updated body.',
+      frontmatter: retypedStored.frontmatter,
+    });
+    const retypedOut = preserveMatchedFileFrontmatter(retypedBefore, retypedTarget, 'notes/essay', undefined, retypedStored);
+    expect(retypedOut).toBe('---\n# keep retype comment\ntitle: Essay Title\ntype: writing\nzip: 02134\n---\n\nUpdated body.\n');
+
+    // ---json with DB-only RECONCILE_SAFETY_KEYS preserves ---json verbatim on body-only writes
+    const jsonBefore = '---json\n{"title": "Test", "type": "note", "zip": "02134"}\n---\n\nOld.\n';
+    const jsonStored: Pick<Page, 'type' | 'frontmatter'> = {
+      type: 'note',
+      frontmatter: { zip: '02134', embed_skip: { reason: 'oversized' } },
+    };
+    const jsonTarget = render('notes/test', {
+      type: 'note',
+      title: 'Test',
+      compiled_truth: 'Updated.',
+      frontmatter: jsonStored.frontmatter,
+    });
+    expect(preserveMatchedFileFrontmatter(jsonBefore, jsonTarget, 'notes/test', undefined, jsonStored))
+      .toBe('---json\n{"title": "Test", "type": "note", "zip": "02134"}\n---\n\nUpdated.\n');
+
+    // Removing the last tag deletes tags key while keeping comments & raw values
+    const lastTagBefore = '---\n# keep tag comment\ntitle: Alice Example\ntype: person\nzip: 02134\ntags: [only]\n---\n\nOld.\n';
+    const noTagTarget = render('people/alice-example', {
+      title: 'Alice Example',
+      type: 'person',
+      compiled_truth: 'Updated.',
+      frontmatter: { zip: 2134 },
+    }, []);
+    expect(preserveMatchedFileFrontmatter(lastTagBefore, noTagTarget, 'people/alice-example'))
+      .toBe('---\n# keep tag comment\ntitle: Alice Example\ntype: person\nzip: 02134\n---\n\nUpdated.\n');
   });
 });
 

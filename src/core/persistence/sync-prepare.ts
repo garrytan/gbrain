@@ -355,6 +355,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
       if (!working || sha256(working) !== input.rawHash) return false;
       const parsedWorking = parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack });
       if (parsedWorking.typeExplicit !== true && base!.page.type) parsedWorking.type = base!.page.type;
+      keepStoredStamps(parsedWorking, base!.page);
       return sameCanonicalImport(
         { ...base!, page: { ...base!.page, frontmatter: withoutSafetyAssessments(base!.page.frontmatter ?? {}) } },
         { ...parsedWorking, frontmatter: withoutSafetyAssessments(parsedWorking.frontmatter) },
@@ -1010,8 +1011,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     const carried = preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: base.page.compiled_truth, tail: base.page.timeline ?? '' });
     parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
   }
-  keepStoredStamps(parsed, base?.page);
   if (!renamed && parsedInput.typeExplicit !== true && base?.page.type) parsed.type = base.page.type;
+  keepStoredStamps(parsed, base?.page);
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
   if (renamed && parsedInput.typeExplicit !== true) renderedPage.type = parsedInput.type;

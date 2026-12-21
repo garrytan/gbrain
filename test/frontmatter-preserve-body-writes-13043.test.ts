@@ -24,6 +24,8 @@ import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { prepareFileTarget } from '../src/core/persistence/page-prepare.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
+import { classifyDrift } from '../src/core/persistence/reconcile-additive.ts';
 import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -261,12 +263,24 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       assertPureEol(finnAfterAppend, eol);
       expect((await liveFileDrift(engine, 'default', 'people/finn-example')).reason).toBe('agrees');
 
-      // add_tag + remove_tag only touch tags, keeping comments & raw values.
+      // add_tag + remove_tag (including removing the last tag) only touch tags, keeping comments & raw values.
       expect(await call(ctx, 'add_tag', { slug: 'people/grace-example', tag: 'beta' })).toMatchObject({ state: 'committed', status: 'ok' });
       const graceAfterTag = readFileSync(join(root, 'people/grace-example.md'), 'utf8');
       assertRawValuesIntact(graceAfterTag);
       assertPureEol(graceAfterTag, eol);
       expect(parseMarkdown(graceAfterTag, 'people/grace-example').tags.sort()).toEqual(['alpha', 'beta']);
+
+      // Remove both tags via remove_tag -> tags key removed cleanly, comments & raw values preserved.
+      expect(await call(ctx, 'remove_tag', { slug: 'people/grace-example', tag: 'beta' })).toMatchObject({ state: 'committed', status: 'ok' });
+      expect(await call(ctx, 'remove_tag', { slug: 'people/grace-example', tag: 'alpha' })).toMatchObject({ state: 'committed', status: 'ok' });
+      const graceNoTags = readFileSync(join(root, 'people/grace-example.md'), 'utf8');
+      assertRawValuesIntact(graceNoTags);
+      assertPureEol(graceNoTags, eol);
+      expect(parseMarkdown(graceNoTags, 'people/grace-example').tags).toEqual([]);
+      expect(graceNoTags).not.toMatch(/^tags:/m);
+      // Re-add alpha and beta for the subsequent put_page test.
+      expect(await call(ctx, 'add_tag', { slug: 'people/grace-example', tag: 'alpha' })).toMatchObject({ state: 'committed', status: 'ok' });
+      expect(await call(ctx, 'add_tag', { slug: 'people/grace-example', tag: 'beta' })).toMatchObject({ state: 'committed', status: 'ok' });
 
       // Explicit frontmatter update via put_page updates only changed/added/removed keys.
       const snap = (await engine.readPageSnapshot('people/grace-example', { sourceId: 'default' }))!;
@@ -741,14 +755,32 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     expect(aliceAfter.knowledge_revision).toBe(aliceBefore.knowledge_revision);
     expect(aliceVersAfter[0]!.n).toBe(aliceVersBefore[0]!.n);
 
-    // Both raw YAML comments and CRLF remain intact after sync.
+    // Both raw YAML comments and CRLF remain intact after sync, and reconcileCanonical/classifyDrift report no_drift on CRLF.
     const crlfDisk = readFileSync(crlfPath, 'utf8');
     assertRawValuesIntact(crlfDisk);
     assertPureEol(crlfDisk, '\r\n');
+    const crlfSnap = (await engine.readPageSnapshot('people/alice-example', { sourceId: 'default' }))!;
+    const crlfParsed = parseMarkdown(crlfDisk, 'people/alice-example');
+    expect(classifyDrift(reconcileCanonical(crlfParsed, crlfParsed.tags), reconcileCanonical(crlfSnap.page, crlfSnap.tags)).verdict).toBe('no_drift');
     const omittedDisk = readFileSync(omittedTypePath, 'utf8');
     expect(omittedDisk).toContain('# keep: omitted type comment\n');
     expect(omittedDisk).toContain('zip: 02134\n');
     expect((await engine.getPage('notes/omitted-type', { sourceId: 'default' }))!.type).toBe(omittedBefore.type);
+
+    // Managed sync canonical overlay writeback (e.g. a file edit that omits a DB-held tag) preserves raw YAML comments & CRLF.
+    await call(ctx, 'add_tag', { slug: 'people/alice-example', tag: 'db-overlay-tag' });
+    await settleManagedGitEffects(engine);
+    const editedWithoutDbTag = crlfDisk.replace('Alice Example works at Acme Example.', 'Alice Example leads engineering at Acme Example.');
+    writeFileSync(crlfPath, editedWithoutDbTag);
+    commitAll(root, 'external body edit without db-held tag');
+    const overlaySync = await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    expect(overlaySync.failures ?? []).toHaveLength(0);
+    await settleManagedGitEffects(engine);
+    const afterOverlayDisk = readFileSync(crlfPath, 'utf8');
+    assertRawValuesIntact(afterOverlayDisk);
+    assertPureEol(afterOverlayDisk, '\r\n');
+    expect(afterOverlayDisk).toContain('Alice Example leads engineering at Acme Example.');
+    expect(parseMarkdown(afterOverlayDisk, 'people/alice-example').tags).toContain('db-overlay-tag');
   }, {
     ...brainOpts(),
     setup: async ({ engine, root }) => {

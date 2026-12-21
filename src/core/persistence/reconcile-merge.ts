@@ -15,7 +15,8 @@ const protectedKeys = new Set([...RECONCILE_SCAN_KEYS, ...RECONCILE_SAFETY_KEYS,
   'trust', 'trust_level', 'trusted', 'trust_frontmatter_overrides', 'allowed_tools']);
 
 export function reconcileCanonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]): ParsedPage {
-  const value = { type: page.type, title: page.title, compiled_truth: page.compiled_truth, timeline: page.timeline ?? '',
+  const value = { type: page.type, title: page.title, compiled_truth: page.compiled_truth.replace(/\r\n/g, '\n'),
+    timeline: (page.timeline ?? '').replace(/\r\n/g, '\n'),
     frontmatter: comparableFrontmatter(page.frontmatter), tags: [...new Set(tags)].sort() };
   validateReconcileJson(value, true);
   return JSON.parse(stableJson(value)) as ParsedPage;

@@ -138,7 +138,7 @@ function parseTopLevelKeyLine(line: string): { key: string; rest: string } | nul
     name = m[1]!.replace(/''/g, "'");
     rest = m[2]!;
   } else {
-    const m = /^([^\s#:?,\[\]{}&*!|>'"%@`-](?:[^:\r\n]|:(?![ \t]|$))*?)[ \t]*:(?=[ \t]|$)(.*)$/.exec(stripped);
+    const m = /^([^\s#:?,\[\]{}&*!|>'"%@`-](?:[^:\r\n]|:(?![ \t]|$))*?):(?=[ \t]|$)(.*)$/.exec(stripped);
     if (!m) return null;
     name = m[1]!.trim();
     rest = m[2]!;
@@ -313,7 +313,7 @@ function buildFrontmatterDiff(
 
 function verifyPreservedRoundTrip(
   spliced: string,
-  nextBlock: string,
+  nextBlock: string | null,
   filePath: string,
   parseOpts: ParseOpts | undefined,
   parsedTarget: ParsedMarkdown,
@@ -321,22 +321,25 @@ function verifyPreservedRoundTrip(
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
 ): boolean {
-  const checkRawYaml = parseYamlMap(nextBlock);
-  if (!checkRawYaml) return false;
-  if (Object.hasOwn(edit.set, 'slug') && digest(checkRawYaml.slug) !== digest(edit.set.slug)) return false;
+  if (nextBlock !== null) {
+    const checkRawYaml = parseYamlMap(nextBlock);
+    if (!checkRawYaml) return false;
+    if (Object.hasOwn(edit.set, 'slug') && digest(checkRawYaml.slug) !== digest(edit.set.slug)) return false;
+  }
   const check = parseMarkdown(spliced, filePath, parseOpts);
   if (check.slug !== parsedTarget.slug) return false;
+  const alignedCheck = { ...check, frontmatter: { ...check.frontmatter } };
   const checkType = stored && stored.type === parsedTarget.type
-    ? importedFileType({ ...check, frontmatter: { ...check.frontmatter } }, stored, inferred)
+    ? importedFileType(alignedCheck, stored, inferred)
     : check.type;
-  const checkFm = comparableFrontmatter(check.frontmatter);
+  const checkFm = comparableFrontmatter(alignedCheck.frontmatter);
   const targetFm = comparableFrontmatter(parsedTarget.frontmatter);
   for (const key of RECONCILE_SAFETY_KEYS) {
     if (stored?.frontmatter && Object.hasOwn(stored.frontmatter, key) && !Object.hasOwn(edit.set, key) && !edit.remove.includes(key)) {
       if (!Object.hasOwn(checkFm, key) && Object.hasOwn(targetFm, key)) checkFm[key] = targetFm[key];
     }
   }
-  const actual = fileCanonical({ ...check, type: checkType, frontmatter: checkFm }, check.tags);
+  const actual = fileCanonical({ ...alignedCheck, type: checkType, frontmatter: checkFm }, alignedCheck.tags);
   const expected = fileCanonical({ ...parsedTarget, frontmatter: targetFm }, parsedTarget.tags);
   return digest(actual) === digest(expected);
 }
@@ -372,15 +375,19 @@ export function preserveMatchedFileFrontmatter(
   if (contentEnv.language !== 'json' && !targetYaml) return null;
 
   const parsedBefore = parseMarkdown(before, filePath, parseOpts);
+  const alignedBefore = { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter } };
   const beforeType = stored
-    ? importedFileType({ ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter } }, stored, inferred)
+    ? importedFileType(alignedBefore, stored, inferred)
     : parsedBefore.type;
+  const diffBefore = Object.hasOwn(alignedBefore.frontmatter, 'legacy_type') && !Object.hasOwn(parsedBefore.frontmatter, 'legacy_type')
+    ? { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter, legacy_type: alignedBefore.frontmatter.legacy_type } }
+    : parsedBefore;
   const parsedTarget = parseMarkdown(content, filePath, parseOpts);
 
   const edit = buildFrontmatterDiff(
     beforeYaml ?? {},
     targetYaml ?? {},
-    parsedBefore,
+    diffBefore,
     beforeType,
     parsedTarget,
     stored,
@@ -389,12 +396,7 @@ export function preserveMatchedFileFrontmatter(
   if (beforeEnv.language === 'json') {
     if (hasFrontmatterChanges || parsedBefore.slug !== parsedTarget.slug) return null;
     const spliced = joinEnvelope(beforeEnv, beforeEnv.block, contentEnv.body);
-    const check = parseMarkdown(spliced, filePath, parseOpts);
-    if (check.slug !== parsedTarget.slug) return null;
-    const checkType = stored && stored.type === parsedTarget.type
-      ? importedFileType({ ...check, frontmatter: { ...check.frontmatter } }, stored, inferred)
-      : check.type;
-    return digest(fileCanonical({ ...check, type: checkType }, check.tags)) === digest(fileCanonical(parsedTarget, parsedTarget.tags))
+    return verifyPreservedRoundTrip(spliced, null, filePath, parseOpts, parsedTarget, edit, stored, inferred)
       ? spliced
       : null;
   }
