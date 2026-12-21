@@ -20,7 +20,7 @@
 import type { BrainEngine } from './engine.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from './engine-sql/remote-links.ts';
 import { normalizeAlias } from './search/alias-normalize.ts';
-import { callerAccessRecord, privatePagesFilterForCaller, privatePagesFilterFragment } from './search/private-visibility.ts';
+import { callerAccessRecord, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
 
 export type SimilarPageEvidence = 'exact_title' | 'alias' | 'same_name_other_directory' | 'similar_title';
 
@@ -83,7 +83,7 @@ export function isRecurringSimilarTitlePage(page: { type?: string | null; frontm
  * isolation, and (when `excludePrivate` is true) privacy rules regardless of
  * async-local caller context. Without `writerPolicy`, `excludePrivate`
  * (fail-closed when omitted) uses the active caller record when present and
- * falls back to `privatePagesFilterFragment` outside one. Returns null when
+ * falls back to `remoteReadFloorSql` outside one. Returns null when
  * `slug` already existed (not a create) or when `put_page.similar_pages` is
  * not turned on (default off).
  */
@@ -101,9 +101,9 @@ export async function findSimilarPages(engine: Pick<BrainEngine, 'executeRaw'>, 
   const dir = input.slug.includes('/') ? input.slug.slice(0, input.slug.indexOf('/')) : '';
   const excludePrivate = input.excludePrivate !== false;
   const privacy = input.writerPolicy
-    ? ` AND ${renderWriterReadPolicy(input.writerPolicy, 'p', excludePrivate)}`
+    ? ` AND ${withoutCallerAccess(() => renderWriterReadPolicy(input.writerPolicy!, 'p', excludePrivate))}`
     : excludePrivate
-      ? ` AND ${callerAccessRecord() !== null ? privatePagesFilterForCaller('p') : privatePagesFilterFragment('p')}`
+      ? ` AND ${callerAccessRecord() !== null ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}`
       : '';
   const suppressSimilarTitle = isRecurringSimilarTitlePage({ type: input.pageType, frontmatter: input.frontmatter });
   const checksRan = suppressSimilarTitle ? STRUCTURAL_CHECKS : CHECKS;

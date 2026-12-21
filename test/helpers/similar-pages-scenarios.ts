@@ -272,32 +272,35 @@ export async function similarPagesVisibilityAndFailClosed(databaseUrl?: string) 
     });
     expect(directRestrictedFailClosed!.candidates.map(c => c.slug)).not.toContain('people/restricted-canary');
 
-    // Operator privacy-relaxed remote (search.remote_private_pages=visible) STILL hides readable_by-restricted pages
-    await engine.setConfig('search.remote_private_pages', 'visible');
-    const relaxedRestr = await put(remoteCtx, 'people/restricted-canary-relaxed', 'Restricted Canary Profile', '', undefined, 'person');
-    expect(relaxedRestr.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/restricted-canary');
-    expect(JSON.stringify(relaxedRestr.similar_pages ?? {})).not.toContain('SECRET_BODY_CANARY_RESTRICTED');
+    // Operator privacy-relaxed remote (search.remote_private_pages=visible) STILL hides readable_by-restricted pages,
+    // and non-relaxable audiences + direct findSimilarPages stay fail-closed even under GBRAIN_REMOTE_PRIVATE_PAGES=1
+    try {
+      await engine.setConfig('search.remote_private_pages', 'visible');
+      const relaxedRestr = await put(remoteCtx, 'people/restricted-canary-relaxed', 'Restricted Canary Profile', '', undefined, 'person');
+      expect(relaxedRestr.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/restricted-canary');
+      expect(JSON.stringify(relaxedRestr.similar_pages ?? {})).not.toContain('SECRET_BODY_CANARY_RESTRICTED');
 
-    // Non-relaxable remote audience (guest / hidePrivate=true) + direct findSimilarPages stay fail-closed even when GBRAIN_REMOTE_PRIVATE_PAGES=1
-    await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
-      __resetPrivateVisibilityCacheForTests();
-      const directUnderEnv = await findSimilarPages(engine, {
-        sourceId: 'default',
-        slug: 'people/private-canary-env-direct',
-        title: 'Private Canary Profile',
-        excludePrivate: true,
+      await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
+        __resetPrivateVisibilityCacheForTests();
+        const directUnderEnv = await findSimilarPages(engine, {
+          sourceId: 'default',
+          slug: 'people/private-canary-env-direct',
+          title: 'Private Canary Profile',
+          excludePrivate: true,
+        });
+        expect(directUnderEnv!.candidates.map(c => c.slug)).not.toContain('people/private-canary');
+
+        const guestWrite = await withCallerAccess(
+          { identity: [], audienceIdentities: [[]], satisfiedRuleIds: [], folderCoverage: [], owner: false, restricted: true, hidePrivate: true, labelledOnly: false, audience: ['guest'] },
+          () => put(remoteCtx, 'people/private-canary-guest', 'Private Canary Profile', '', undefined, 'person'),
+        );
+        expect(guestWrite.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/private-canary');
+        expect(JSON.stringify(guestWrite.similar_pages ?? {})).not.toContain('SECRET_BODY_CANARY_PRIVATE');
       });
-      expect(directUnderEnv!.candidates.map(c => c.slug)).not.toContain('people/private-canary');
-
-      const guestWrite = await withCallerAccess(
-        { identity: [], audienceIdentities: [[]], satisfiedRuleIds: [], folderCoverage: [], owner: false, restricted: true, hidePrivate: true, labelledOnly: false, audience: ['guest'] },
-        () => put(remoteCtx, 'people/private-canary-guest', 'Private Canary Profile', '', undefined, 'person'),
-      );
-      expect(guestWrite.similar_pages?.candidates.map((c: { slug: string }) => c.slug) ?? []).not.toContain('people/private-canary');
-      expect(JSON.stringify(guestWrite.similar_pages ?? {})).not.toContain('SECRET_BODY_CANARY_PRIVATE');
-    });
-    __resetPrivateVisibilityCacheForTests();
-    await engine.setConfig('search.remote_private_pages', 'false');
+    } finally {
+      __resetPrivateVisibilityCacheForTests();
+      await engine.setConfig('search.remote_private_pages', 'false');
+    }
 
     // labelled_only remote writer creating a page labelled for itself never sees unlabelled shared pages
     await addMember(engine, 'bot-example', { remote: false });
