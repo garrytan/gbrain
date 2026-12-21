@@ -250,7 +250,10 @@ export function isClientTargetLocal(engine: unknown): boolean {
   try {
     const directHost = e.connectionManager?.describeMode?.()?.direct_host;
     if (typeof directHost === 'string' && directHost.trim()) {
-      const host = directHost.replace(/^\[|\]$/g, '');
+      const trimmed = directHost.trim();
+      let host: string;
+      try { host = new URL(`http://${trimmed}`).hostname.replace(/^\[|\]$/g, ''); }
+      catch { host = trimmed.replace(/^\[|\]$/g, ''); }
       if (!isLocalServerAddr(host)) return false;
       sawLocalTarget = true;
     }

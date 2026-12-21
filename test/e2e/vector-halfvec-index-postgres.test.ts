@@ -15,6 +15,9 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
@@ -230,6 +233,13 @@ function toPgVec(v: Float32Array): string {
     await seedEngine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${rlsRole}`);
     await seedEngine.executeRaw(`ALTER TABLE pages ENABLE ROW LEVEL SECURITY`);
     await seedEngine.executeRaw(`CREATE POLICY hv_rls_default_only ON pages FOR SELECT TO ${rlsRole} USING (source_id = 'default')`);
+    const rlsAuxTables = await seedEngine.executeRaw<{ relname: string }>(
+      `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity AND c.relname <> 'pages'`,
+    );
+    for (const { relname } of rlsAuxTables) {
+      await seedEngine.executeRaw(`CREATE POLICY hv_rls_read_${relname} ON "${relname}" FOR SELECT TO ${rlsRole} USING (true)`);
+    }
 
     rlsEngine = new PostgresEngine();
     await rlsEngine.connect({ engine: 'postgres', database_url: dbUrlFor(dbName, { user: rlsRole, password: rlsPass }), poolSize: 1 });
@@ -542,9 +552,14 @@ function toPgVec(v: Float32Array): string {
 
     const rlsOff = await rlsEngine.searchVector(tieQuery, { ...common, excludePrivate: true, vectorHalfvecIndex: false });
     const rlsOn = await rlsEngine.searchVector(tieQuery, { ...common, excludePrivate: true, vectorHalfvecIndex: true });
+    expect(rlsOff.length).toBeGreaterThanOrEqual(5);
+    expect(rlsOn.length).toBeGreaterThanOrEqual(5);
+    expect(rlsOn.some(r => r.slug === 'hv/tie-fp32-wins')).toBe(true);
     expect(rlsOn.some(r => r.slug === 'hv/other-source-hit')).toBe(false);
     expect(rlsOn.some(r => r.slug === 'hv/private-secret')).toBe(false);
     expect([...rlsOn.slice(0, 5).map(r => r.slug)].sort()).toEqual([...rlsOff.slice(0, 5).map(r => r.slug)].sort());
+    const rlsPlan = await rlsEngine.explainVectorSearch(tieQuery, { ...common, excludePrivate: true, vectorHalfvecIndex: true });
+    expect(JSON.stringify(rlsPlan)).toContain(HALFVEC_CHUNK_INDEX_NAME);
 
     const oldHit = onSec.find(r => r.slug === 'hv/superseded-old');
     expect(oldHit).toBeDefined();
@@ -1024,6 +1039,154 @@ function toPgVec(v: Float32Array): string {
       await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbSib} WITH (FORCE)`).catch(() => {});
       await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbApp} WITH (FORCE)`).catch(() => {});
       await admin!.unsafe(`DROP ROLE IF EXISTS ${appRole}`).catch(() => {});
+    }
+  }, 120_000);
+
+  test('7. Real Postgres lock-bound proof: ACCESS EXCLUSIVE on content_chunks with active halfvec index never hangs searchVector or explainVectorSearch', async () => {
+    const dbLock = `gbrain_test_hv_lock_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    await admin!.unsafe(`CREATE DATABASE ${dbLock}`);
+    const lockUrl = dbUrlFor(dbLock);
+    const setupEng = new PostgresEngine();
+    const locker = postgres(lockUrl, { max: 1, prepare: false });
+    try {
+      await setupEng.connect({ engine: 'postgres', database_url: lockUrl, poolSize: 2 });
+      await setupEng.initSchema();
+      await setupEng.executeRaw(`
+        INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+        VALUES ('lock/p-1', 'default', 'note', 'Lock P1', 'lock test body',
+                '00000000-0000-4000-8000-000000000001'::uuid,
+                '00000000-0000-4000-8000-000000000001'::uuid, 4)
+      `);
+      const qVec = unitVec({ 0: 1, 1: 0.5, 2: 0.25 });
+      await setupEng.executeRaw(
+        `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_text_hash, embedding)
+         SELECT id, 0, 'lock test body', 'compiled_truth', $1, md5('lock test body'), $2::text::vector FROM pages WHERE slug = 'lock/p-1'`,
+        [MODEL, toPgVec(qVec)],
+      );
+      await setupEng.executeRaw(`CREATE INDEX ${HALFVEC_CHUNK_INDEX_NAME} ON content_chunks USING hnsw (((embedding)::halfvec(${DIM})) halfvec_cosine_ops)`);
+      await setupEng.executeRaw('ANALYZE pages');
+      await setupEng.executeRaw('ANALYZE content_chunks');
+      await setupEng.disconnect();
+
+      const underLock = async <T>(fn: (fresh: PostgresEngine) => Promise<T>): Promise<'hung' | { value: T } | { code: string }> => {
+        const fresh = new PostgresEngine();
+        await fresh.connect({ engine: 'postgres', database_url: lockUrl, poolSize: 2 });
+        let release!: () => void;
+        const released = new Promise<void>(r => { release = r; });
+        let locked!: () => void;
+        const lockedUp = new Promise<void>(r => { locked = r; });
+        const held = locker.begin(async tx => {
+          await tx.unsafe('LOCK TABLE content_chunks IN ACCESS EXCLUSIVE MODE');
+          locked();
+          await released;
+        }).catch(() => {});
+        await lockedUp;
+        const call = fn(fresh).then(
+          value => ({ value }),
+          (err: unknown) => ({ code: String((err as { code?: string })?.code ?? (err as Error)?.message) }),
+        );
+        try {
+          return await Promise.race([call, new Promise<'hung'>(r => setTimeout(() => r('hung'), 25_000))]);
+        } finally {
+          release();
+          await held;
+          await call;
+          await fresh.disconnect();
+        }
+      };
+
+      const metas: unknown[] = [];
+      const searchRes = await underLock(fresh => fresh.searchVector(qVec, { onVectorPoolMeta: m => { metas.push(m); } }));
+      expect(searchRes).toEqual({ value: [] });
+      expect(metas).toEqual([expect.objectContaining({ underfilled: true, incomplete: true, reason: 'deadline' })]);
+
+      const explainRes = await underLock(fresh => fresh.explainVectorSearch(qVec));
+      expect(explainRes).toEqual({ code: '57014' });
+
+      // After lock release, a fresh engine uses idx_chunks_embedding_halfvec cleanly
+      const verifyEng = new PostgresEngine();
+      await verifyEng.connect({ engine: 'postgres', database_url: lockUrl, poolSize: 2 });
+      try {
+        const hits = await verifyEng.searchVector(qVec);
+        expect(hits.map(h => h.slug)).toEqual(['lock/p-1']);
+        const plan = await verifyEng.explainVectorSearch(qVec);
+        expect(JSON.stringify(plan)).toContain(HALFVEC_CHUNK_INDEX_NAME);
+      } finally {
+        await verifyEng.disconnect();
+      }
+
+      // CLI writeHalfvec() regression: GBRAIN_DATABASE_URL works env-only (no config.json),
+      // overrides a pglite config.json, and bare DATABASE_URL refuses a foreign non-gbrain DB
+      const tmpHome = mkdtempSync(join(tmpdir(), 'gbrain-hv-cli-'));
+      const dbForeign = `gbrain_test_hv_foreign_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+      await admin!.unsafe(`CREATE DATABASE ${dbForeign}`);
+      const foreignConn = postgres(dbUrlFor(dbForeign), { max: 1, prepare: false });
+      try {
+        await foreignConn.unsafe('CREATE TABLE unrelated_app_records (id integer primary key)');
+        await foreignConn.end({ timeout: 2 });
+
+        const runHalfvecCli = (envPatch: Record<string, string | undefined>) => {
+          const childEnv: Record<string, string> = {};
+          for (const [k, v] of Object.entries(process.env)) {
+            if (v !== undefined) childEnv[k] = v;
+          }
+          delete childEnv.DATABASE_URL;
+          delete childEnv.GBRAIN_DATABASE_URL;
+          delete childEnv.GBRAIN_BRAIN_ID;
+          delete childEnv.GBRAIN_SOURCE;
+          childEnv.GBRAIN_HOME = tmpHome;
+          childEnv.HOME = tmpHome;
+          for (const [k, v] of Object.entries(envPatch)) {
+            if (v === undefined) delete childEnv[k];
+            else childEnv[k] = v;
+          }
+          return Bun.spawnSync([process.execPath, 'run', 'src/cli.ts', 'embeddings', 'halfvec', 'status', '--json'], {
+            cwd: process.cwd(),
+            env: childEnv,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+        };
+
+        // 1) Env-only Postgres (no config.json on disk)
+        const envOnly = runHalfvecCli({ GBRAIN_DATABASE_URL: lockUrl });
+        expect(envOnly.exitCode).toBe(0);
+        const envOnlyJson = JSON.parse(new TextDecoder().decode(envOnly.stdout)) as {
+          halfvec_index: { valid: boolean } | null;
+          halfvec_ready_for_search: boolean;
+        };
+        expect(envOnlyJson.halfvec_index?.valid).toBe(true);
+        expect(envOnlyJson.halfvec_ready_for_search).toBe(true);
+
+        // 2) GBRAIN_DATABASE_URL overrides a pglite config.json in GBRAIN_HOME
+        mkdirSync(join(tmpHome, '.gbrain'), { recursive: true });
+        writeFileSync(
+          join(tmpHome, '.gbrain', 'config.json'),
+          JSON.stringify({ engine: 'pglite', pglite_dir: join(tmpHome, '.gbrain', 'pglite') }),
+        );
+        const overrideRes = runHalfvecCli({ GBRAIN_DATABASE_URL: lockUrl });
+        expect(overrideRes.exitCode).toBe(0);
+        const overrideJson = JSON.parse(new TextDecoder().decode(overrideRes.stdout)) as {
+          halfvec_index: { valid: boolean } | null;
+          halfvec_ready_for_search: boolean;
+        };
+        expect(overrideJson.halfvec_index?.valid).toBe(true);
+        expect(overrideJson.halfvec_ready_for_search).toBe(true);
+
+        // 3) Bare DATABASE_URL pointing at a foreign DB is refused by assertNotForeignDatabase
+        const foreignRes = runHalfvecCli({ DATABASE_URL: dbUrlFor(dbForeign) });
+        expect(foreignRes.exitCode).not.toBe(0);
+        const foreignOut = new TextDecoder().decode(foreignRes.stdout) + new TextDecoder().decode(foreignRes.stderr);
+        expect(foreignOut).toContain('foreign_database');
+      } finally {
+        await foreignConn.end({ timeout: 2 }).catch(() => {});
+        rmSync(tmpHome, { recursive: true, force: true });
+        await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbForeign} WITH (FORCE)`).catch(() => {});
+      }
+    } finally {
+      await locker.end({ timeout: 2 }).catch(() => {});
+      await setupEng.disconnect().catch(() => {});
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbLock} WITH (FORCE)`).catch(() => {});
     }
   }, 120_000);
 });

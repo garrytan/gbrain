@@ -172,9 +172,9 @@ import { SCHEMA_SQL } from './schema-embedded.generated.ts';
 import { verifySchema } from './schema-verify.ts';
 import { applyChunkEmbeddingIndexPolicy, dropZombieIndexes, supportsHnswIterativeScan } from './vector-index.ts';
 import { invalidateVectorBoundedFallback, resolveVectorCascadeState, searchIndexWalk, searchVectorPool, readVectorPool, remainingVectorBudget, indexWalkMaxScanTuples, type VectorPoolAttempt, POOL_MAX_SCAN_TUPLES } from './search/vector-pool.ts';
-import { BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, vectorStatementForms, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
+import { BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
 import { VECTOR_SETTING_DEFAULTS, vectorAttemptFlags, vectorScanSettings } from './search/vector-settings.ts';
-import { invalidateHalfvecCatalogCache, resolvePostgresHalfvecStage1 } from './search/vector-halfvec-index.ts';
+import { halfvecStatementForms, invalidateHalfvecCatalogCache, resolveInitialHalfvecStage1, resolvePostgresHalfvecStage1, type HalfvecStage1Plan } from './search/vector-halfvec-index.ts';
 import { stripCanonicalChunkEmbeddingIndexIfHalfvecOnly } from './vector-halfvec-lifecycle.ts';
 import { guardSearchStatistics } from './search/projection-statistics.ts';
 import {
@@ -1911,8 +1911,8 @@ export class PostgresEngine implements BrainEngine {
     // factor. Statement shape, freshness placement (#5824) and pool counts
     // live in search/vector-statement.ts, shared with PGLite and doctor.
     const scope = await this.vectorScope(opts), brainChunks = opts?.afterDate || opts?.beforeDate ? this.brainChunkEstimate(this._pageTransaction ? undefined : () => this.executeRaw<{ chunks: unknown }>(BRAIN_CHUNK_ESTIMATE_SQL, undefined, { timeoutMs: BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS })) : undefined;
-    const halfvecStage1 = await resolvePostgresHalfvecStage1(this, opts, { inTransaction: Boolean(this._pageTransaction) });
-    const statementFor = vectorStatementForms(chunkManifest => buildVectorSearchStatement({ dialect: 'postgres', embedding, limit, offset: opts?.offset || 0, opts, scope, chunkManifest, brainChunks, halfvecStage1 }));
+    const initHalfvec = await resolveInitialHalfvecStage1(this, embedding.length, opts, Boolean(this._pageTransaction), cb => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => cb(this.engineSqlOn(tx)), { alwaysTransaction: true, settings: { statement_timeout: '2000' } }));
+    const statementFor = halfvecStatementForms(initHalfvec, (chunkManifest, halfvecStage1) => buildVectorSearchStatement({ dialect: 'postgres', embedding, limit, offset: opts?.offset || 0, opts, scope, chunkManifest, brainChunks, halfvecStage1 }));
     const stmt = statementFor(true), iterative = await this.vectorIterativeScanSupported(), cascade = await resolveVectorCascadeState(this);
     const walked = await searchIndexWalk(stmt, limit, async walk => readVectorPool(await this.runVectorAttempt(statementFor, walk, iterative, opts, (tx, sql, bound) => tx.unsafe(sql, bound))), cascade);
     if (walked) return walked.map(rowToSearchResult);
@@ -1944,8 +1944,8 @@ export class PostgresEngine implements BrainEngine {
   async explainVectorSearch(embedding: Float32Array, opts?: SearchOpts): Promise<Record<string, unknown>> {
     const limit = clampSearchLimit(opts?.limit, 20, searchLimitCap());
     const scope = await this.vectorScope(opts), brainChunks = opts?.afterDate || opts?.beforeDate ? this.brainChunkEstimate(this._pageTransaction ? undefined : () => this.executeRaw<{ chunks: unknown }>(BRAIN_CHUNK_ESTIMATE_SQL, undefined, { timeoutMs: BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS })) : undefined;
-    const halfvecStage1 = await resolvePostgresHalfvecStage1(this, opts, { inTransaction: Boolean(this._pageTransaction) });
-    const statementFor = vectorStatementForms(chunkManifest => buildVectorSearchStatement({ dialect: 'postgres', embedding, limit, offset: opts?.offset || 0, opts, scope, chunkManifest, brainChunks, halfvecStage1 }));
+    const initHalfvec = await resolveInitialHalfvecStage1(this, embedding.length, opts, Boolean(this._pageTransaction), cb => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => cb(this.engineSqlOn(tx)), { alwaysTransaction: true, settings: { statement_timeout: '2000' } }));
+    const statementFor = halfvecStatementForms(initHalfvec, (chunkManifest, halfvecStage1) => buildVectorSearchStatement({ dialect: 'postgres', embedding, limit, offset: opts?.offset || 0, opts, scope, chunkManifest, brainChunks, halfvecStage1 }));
     const stmt = statementFor(true);
     const iterative = await this.vectorIterativeScanSupported();
     const attempt = { innerLimit: stmt.innerLimit, maxScanTuples: stmt.indexWalkSql || stmt.scopeScanSql ? indexWalkMaxScanTuples(stmt.innerLimit, stmt.indexWalkOverfetch) : POOL_MAX_SCAN_TUPLES, remainingMs: 8_000, exact: false, indexWalk: !!stmt.indexWalkSql, scopeScan: !stmt.indexWalkSql && !!stmt.scopeScanSql };
@@ -1976,7 +1976,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   private runVectorAttempt(
-    statementFor: (chunkManifest: boolean) => VectorSearchStatement,
+    statementFor: (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan) => VectorSearchStatement,
     { innerLimit, maxScanTuples, remainingMs, exact, indexWalk, scopeScan }: VectorPoolAttempt,
     iterative: boolean,
     opts: SearchOpts | undefined,
@@ -1986,7 +1986,7 @@ export class PostgresEngine implements BrainEngine {
     const shape = statementFor(true);
     const { walk, joined, materialOff } = vectorAttemptFlags(shape, { exact, indexWalk, scopeScan });
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async tx => {
-      const stmt = statementFor(await chunkManifestReads(this, this.engineSqlOn(tx)));
+      const txSql = this.engineSqlOn(tx), stmt = statementFor(await chunkManifestReads(this, txSql), await resolvePostgresHalfvecStage1(this, opts, { db: txSql, inTransaction: Boolean(this._pageTransaction) }));
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;
       return run(tx, (scopeScan && stmt.scopeScanSql) || (walk && stmt.indexWalkSql) || (exact ? stmt.exactSql : stmt.sql), bound as Parameters<typeof tx.unsafe>[1]);

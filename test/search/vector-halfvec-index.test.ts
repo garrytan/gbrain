@@ -1336,5 +1336,35 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     } as never, 'connect:read_only', { onViolation: err => violations.push(err.member) });
     expect(isClientTargetLocal(roUnverified)).toBe(false);
     expect(violations).toEqual([]);
+
+    // Real ConnectionManager with explicit ports on directUrl (127.0.0.1:5432, localhost:5432, [::1]:5432) stays local; remote stays remote
+    for (const [directUrl, expected] of [
+      ['postgresql://127.0.0.1:5432/gbrain_test', true],
+      ['postgresql://localhost:5432/gbrain_test', true],
+      ['postgresql://[::1]:5432/gbrain_test', true],
+      ['postgresql://db.remote.example.com:5432/gbrain_test', false],
+    ] as const) {
+      const realCm = new ConnectionManager({ url: 'postgresql://127.0.0.1:6432/gbrain_test', directUrl });
+      try {
+        const eng = { kind: 'postgres' as const, connectedDatabaseUrl: 'postgresql://127.0.0.1:6432/gbrain_test', connectionManager: realCm, executeRaw: async () => [] };
+        expect(isClientTargetLocal(eng as never)).toBe(expected);
+        const roEng = createReadOnlyEngine(eng as never, 'connect:read_only', { onViolation: err => violations.push(err.member) });
+        expect(isClientTargetLocal(roEng)).toBe(expected);
+      } finally {
+        await realCm.disconnect().catch(() => {});
+      }
+    }
+    expect(violations).toEqual([]);
+
+    // Bounded-tx probe: SQLSTATE 57014 from extra.db rethrows instead of being swallowed into 25P02
+    const txCancelEng = { kind: 'postgres' as const, executeRaw: async () => { throw new Error('outer executeRaw must not be called when extra.db is passed'); } };
+    const txDb = {
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM config')) return [];
+        const err = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        throw err;
+      },
+    };
+    await expect(resolvePostgresHalfvecStage1(txCancelEng as never, undefined, { db: txDb as never })).rejects.toMatchObject({ code: '57014' });
   });
 });

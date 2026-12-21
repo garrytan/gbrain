@@ -24,8 +24,10 @@ import { engineKey } from '../engine-key.ts';
 import { normalizeEngineColumn } from './embedding-column.ts';
 import { MERGED_CONFIG_BY_ENGINE } from '../published-config.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import type { VectorSearchStatement } from './vector-statement.ts';
 import {
   PGVECTOR_HNSW_HALFVEC_MAX_DIMS,
+  PGVECTOR_HNSW_VECTOR_MAX_DIMS,
   isPostgresEngineKind,
   parseHalfvecChunkIndexDef,
   supportsHalfvec,
@@ -141,6 +143,7 @@ const HALFVEC_CAPABILITY_SQL = `
   JOIN pg_am am ON am.oid = c.relam
   WHERE i.indrelid = to_regclass('content_chunks')
     AND am.amname = 'hnsw'
+    AND i.indexprs IS NOT NULL
     AND i.indisvalid = true
     AND i.indisready = true
   ORDER BY c.relname
@@ -153,12 +156,20 @@ export function isFullCorpusHalfvecWhere(whereClause: string | undefined): boole
   return /^embedding IS NOT NULL$/i.test(stripped);
 }
 
-async function probeHalfvecDims(engine: Pick<BrainEngine, 'executeRaw'> & object): Promise<number | null> {
+function isPgTxAbortError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code);
+}
+
+async function probeHalfvecDims(
+  engine: Pick<BrainEngine, 'executeRaw'> & object,
+  db: Pick<BrainEngine, 'executeRaw'> = engine,
+): Promise<number | null> {
   const state = stateFor(engine);
   const now = performance.now();
   if (state.catalog && now - state.catalog.at < CATALOG_CACHE_TTL_MS) return state.catalog.dims;
   try {
-    const rows = await engine.executeRaw<{
+    const rows = await db.executeRaw<{
       extversion: string | null;
       has_halfvec_type: boolean;
       col_type: string | null;
@@ -185,14 +196,16 @@ async function probeHalfvecDims(engine: Pick<BrainEngine, 'executeRaw'> & object
     }
     state.catalog = { at: now, dims };
     return dims;
-  } catch (err) { // silent-read-ok: catalog probe fails open to canonical fp32 search on restricted/old servers
+  } catch (err) { // silent-read-ok: catalog probe fails open to canonical fp32 search on restricted/old servers; rethrows inside a bounded tx so 57014 never becomes 25P02
     rethrowCapabilityRefusal(err);
+    if (db !== engine && isPgTxAbortError(err)) throw err;
     return null;
   }
 }
 
 async function readDbHalfvecConfig(
   engine: Pick<BrainEngine, 'executeRaw'> & object,
+  db: Pick<BrainEngine, 'executeRaw'> = engine,
 ): Promise<{ enabled: boolean }> {
   const state = stateFor(engine);
   const now = performance.now();
@@ -200,17 +213,37 @@ async function readDbHalfvecConfig(
     return { enabled: state.dbConfig.enabled };
   }
   try {
-    const rows = await engine.executeRaw<{ key: string; value: string }>(
+    const rows = await db.executeRaw<{ key: string; value: string }>(
       `SELECT key, value FROM config WHERE key = $1`,
       [VECTOR_HALFVEC_INDEX_KEY],
     );
     const enabled = parseVectorHalfvecFlag(rows[0]?.value) ?? VECTOR_HALFVEC_INDEX_DEFAULT;
     state.dbConfig = { at: now, enabled };
     return { enabled };
-  } catch (err) { // silent-read-ok: fail closed on DB config read error so an explicit opt-out is never bypassed
+  } catch (err) { // silent-read-ok: fail closed on DB config read error so an explicit opt-out is never bypassed; rethrows SQLSTATE inside a bounded tx
     rethrowCapabilityRefusal(err);
+    if (db !== engine && isPgTxAbortError(err)) throw err;
     return { enabled: false };
   }
+}
+
+function resolveStaticHalfvecDecision(
+  engine: Pick<BrainEngine, 'kind'> & object,
+  opts?: Pick<SearchOpts, 'embeddingColumn' | 'vectorHalfvecIndex'>,
+  env?: NodeJS.ProcessEnv,
+): 'disabled' | 'enabled' | 'check_db' {
+  if (!isPostgresEngineKind(engine.kind)) return 'disabled';
+  const col = normalizeEngineColumn(opts?.embeddingColumn);
+  if (col.name !== 'embedding' || col.type !== 'vector') return 'disabled';
+  if (opts?.vectorHalfvecIndex === false) return 'disabled';
+  if (opts?.vectorHalfvecIndex === true) return 'enabled';
+  const envSetting = readVectorHalfvecIndex(null, env);
+  if (envSetting.via === 'env') return envSetting.enabled ? 'enabled' : 'disabled';
+  const published = MERGED_CONFIG_BY_ENGINE.get(engineKey(engine));
+  const pubFlag = parseVectorHalfvecFlag(published?.search?.vector_halfvec_index);
+  if (pubFlag !== undefined) return pubFlag ? 'enabled' : 'disabled';
+  if (published !== undefined) return VECTOR_HALFVEC_INDEX_DEFAULT ? 'enabled' : 'disabled';
+  return 'check_db';
 }
 
 /**
@@ -223,47 +256,30 @@ async function readDbHalfvecConfig(
  *   2. Engine must be Postgres and target column `content_chunks.embedding vector`.
  *   3. Catalog must confirm pgvector >= 0.7 + `halfvec` type + valid, ready,
  *      dim-matched, full-corpus expression HNSW index; otherwise falls back to fp32.
+ *
+ * Pass `extra.db` (the active attempt transaction's SQL runner) so the catalog
+ * probe runs inside the attempt's bounded `SET LOCAL statement_timeout` transaction.
  */
 export async function resolvePostgresHalfvecStage1(
   engine: Pick<BrainEngine, 'kind' | 'executeRaw'> & object,
   opts?: Pick<SearchOpts, 'embeddingColumn' | 'vectorHalfvecIndex'>,
-  extra?: { env?: NodeJS.ProcessEnv; inTransaction?: boolean },
+  extra?: { env?: NodeJS.ProcessEnv; inTransaction?: boolean; db?: Pick<BrainEngine, 'executeRaw'> },
 ): Promise<HalfvecStage1Plan | undefined> {
-  if (!isPostgresEngineKind(engine.kind)) return undefined;
-  const col = normalizeEngineColumn(opts?.embeddingColumn);
-  if (col.name !== 'embedding' || col.type !== 'vector') return undefined;
+  const decision = resolveStaticHalfvecDecision(engine, opts, extra?.env);
+  if (decision === 'disabled') return undefined;
+  const queryDb = extra?.db ?? engine;
 
-  const published = MERGED_CONFIG_BY_ENGINE.get(engineKey(engine));
-  const envSetting = readVectorHalfvecIndex(null, extra?.env);
-  const envFlag = envSetting.via === 'env' ? envSetting.enabled : undefined;
-  const pubFlag = parseVectorHalfvecFlag(published?.search?.vector_halfvec_index);
-
-  let enabled: boolean;
-  if (opts?.vectorHalfvecIndex === false) {
-    return undefined;
-  } else if (opts?.vectorHalfvecIndex === true) {
-    enabled = true;
-  } else if (envFlag !== undefined) {
-    enabled = envFlag;
-  } else if (pubFlag !== undefined) {
-    enabled = pubFlag;
-  } else if (published !== undefined) {
-    // MERGED_CONFIG_BY_ENGINE already merged DB config; unset means default ON without a redundant DB query.
-    enabled = VECTOR_HALFVEC_INDEX_DEFAULT;
-  } else if (extra?.inTransaction) {
-    // Inside an active page transaction, never risk aborting the tx with a catalog/config probe.
-    // Fail closed unless we have a verified enabled DB config decision (never bypass an opt-out).
-    const state = stateFor(engine);
-    if (!state.dbConfig || state.dbConfig.enabled === false) return undefined;
-    const cached = state.catalog;
-    if (!cached || cached.dims === null) return undefined;
-    return { dims: cached.dims };
-  } else {
-    const dbCfg = await readDbHalfvecConfig(engine);
-    enabled = dbCfg.enabled;
+  if (decision === 'check_db') {
+    if (extra?.inTransaction) {
+      const state = stateFor(engine);
+      if (!state.dbConfig || state.dbConfig.enabled === false) return undefined;
+      const cached = state.catalog;
+      if (!cached || cached.dims === null) return undefined;
+      return { dims: cached.dims };
+    }
+    const dbCfg = await readDbHalfvecConfig(engine, queryDb);
+    if (!dbCfg.enabled) return undefined;
   }
-
-  if (!enabled) return undefined;
 
   if (extra?.inTransaction) {
     const cached = stateFor(engine).catalog;
@@ -271,7 +287,58 @@ export async function resolvePostgresHalfvecStage1(
     return { dims: cached.dims };
   }
 
-  const dims = await probeHalfvecDims(engine);
+  const dims = await probeHalfvecDims(engine, queryDb);
   if (dims === null) return undefined;
   return { dims };
+}
+
+/** Cache vector search statement forms keyed by (chunkManifest, halfvecStage1.dims). */
+export function halfvecStatementForms(
+  initialHalfvec: HalfvecStage1Plan | undefined,
+  build: (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan) => VectorSearchStatement,
+): (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan) => VectorSearchStatement {
+  const forms = new Map<string, VectorSearchStatement>();
+  return (chunkManifest, halfvecStage1 = initialHalfvec) => {
+    const key = `${chunkManifest ? 1 : 0}:${halfvecStage1?.dims ?? ''}`;
+    let stmt = forms.get(key);
+    if (!stmt) forms.set(key, stmt = build(chunkManifest, halfvecStage1));
+    return stmt;
+  };
+}
+
+/**
+ * Resolve initial shape-level halfvec state before opening a search attempt without
+ * ever running an unbounded SQL query outside a transaction.
+ * For <=2,000d columns (or cached/in-transaction reads), returns synchronously from
+ * cache so the first live probe runs inside `runVectorAttempt`'s bounded transaction.
+ * Only cold >2,000d queries (where halfvec determines whether an HNSW index exists at
+ * all) run a bounded transaction probe up front so `shape.indexed` / `indexWalkSql` match.
+ */
+export async function resolveInitialHalfvecStage1(
+  engine: Pick<BrainEngine, 'kind' | 'executeRaw'> & object,
+  embeddingDims: number,
+  opts: Pick<SearchOpts, 'embeddingColumn' | 'vectorHalfvecIndex'> | undefined,
+  inTransaction: boolean,
+  runBoundedTx: (fn: (db: Pick<BrainEngine, 'executeRaw'>) => Promise<HalfvecStage1Plan | undefined>) => Promise<HalfvecStage1Plan | undefined>,
+): Promise<HalfvecStage1Plan | undefined> {
+  const decision = resolveStaticHalfvecDecision(engine, opts);
+  if (decision === 'disabled') return undefined;
+  const state = stateFor(engine);
+  const now = performance.now();
+  const dbReady = decision === 'enabled' || (!!state.dbConfig && now - state.dbConfig.at < CATALOG_CACHE_TTL_MS);
+  const catReady = !!state.catalog && now - state.catalog.at < CATALOG_CACHE_TTL_MS;
+  if (dbReady && catReady) {
+    if (decision === 'check_db' && state.dbConfig?.enabled === false) return undefined;
+    return state.catalog!.dims !== null ? { dims: state.catalog!.dims } : undefined;
+  }
+  if (inTransaction || embeddingDims <= PGVECTOR_HNSW_VECTOR_MAX_DIMS) {
+    if (decision === 'check_db' && (!state.dbConfig || state.dbConfig.enabled === false)) return undefined;
+    return state.catalog && state.catalog.dims !== null ? { dims: state.catalog.dims } : undefined;
+  }
+  try {
+    return await runBoundedTx(db => resolvePostgresHalfvecStage1(engine, opts, { db, inTransaction: false }));
+  } catch (err) { // silent-read-ok: bounded >2000d probe timeout falls through to the main bounded attempt
+    rethrowCapabilityRefusal(err);
+    return undefined;
+  }
 }

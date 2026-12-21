@@ -17,7 +17,8 @@
  * takes a free-text query, so `search prewarm` would be a search.
  */
 import { existsSync } from 'node:fs';
-import { loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { getDbUrlSource, isThinClient, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { assertNotForeignDatabase } from '../core/foreign-database-guard.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -240,15 +241,19 @@ async function writeHalfvec(args: string[], json: boolean): Promise<void> {
       else if (a === '--shm-mb') parsedNumbers.shmMb = n;
     }
   }
-  const host = loadConfigFileOnly();
-  if (!host) throw opError('config_error', 'No gbrain config file found.', 'Run `gbrain init` first.');
-  if (host.remote_mcp) throw opError('config_error', 'This is a thin-client install; halfvec index management runs on the brain host.', 'Run this command on the brain host.');
-  const target = targetConfig(host, resolveBrainId(getCliOptions().brain));
-  if (!isPostgresEngineKind(target.engine ?? 'pglite')) throw vectorHalfvecUnsupportedEngine();
+  const host = loadConfig();
+  if (!host) throw opError('config_error', 'No gbrain config found.', 'Run `gbrain init` or set `GBRAIN_DATABASE_URL` first.');
+  if (isThinClient(host)) throw opError('config_error', 'This is a thin-client install; halfvec index management runs on the brain host.', 'Run this command on the brain host.');
+  const brainId = resolveBrainId(getCliOptions().brain);
+  const target = targetConfig(host, brainId);
+  if (!isPostgresEngineKind(target.engine)) throw vectorHalfvecUnsupportedEngine();
+  const fileHost = loadConfigFileOnly();
+  const fileTarget = fileHost ? targetConfig(fileHost, brainId) : undefined;
   const engine = await createEngine(toEngineConfig(target));
-  FILE_CONFIG_BY_ENGINE.set(engine, target);
+  if (fileTarget) FILE_CONFIG_BY_ENGINE.set(engine, fileTarget);
   await engine.connect(toEngineConfig(target));
   try {
+    await assertNotForeignDatabase(engine, { source: brainId === 'host' ? getDbUrlSource() : 'config-file' });
     const mb = (bytes: number | null) => bytes === null ? 'unknown' : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     if (action === 'status') {
       const s = await inspectHalfvecChunkIndexState(engine);
@@ -265,7 +270,7 @@ async function writeHalfvec(args: string[], json: boolean): Promise<void> {
         dryRun: flags.includes('--dry-run'),
         dropFp32Index: flags.includes('--drop-fp32-index'),
         force: flags.includes('--force'),
-        fileConfig: target,
+        fileConfig: fileTarget,
         ...(parsedNumbers.availableDiskMb !== undefined ? { availableDiskBytes: parsedNumbers.availableDiskMb * MIB } : {}),
         ...(parsedNumbers.diskLimitMb !== undefined ? { diskLimitBytes: parsedNumbers.diskLimitMb * MIB } : {}),
         ...(parsedNumbers.shmMb !== undefined ? { shmAvailableBytes: parsedNumbers.shmMb * MIB } : {}),
