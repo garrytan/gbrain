@@ -4,12 +4,19 @@
  * Full `gbrain extract` keeps its whole-tree page-type parse in extract.ts.
  */
 import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'fs';
-import { join, relative, sep } from 'path';
-import { parseMarkdown } from '../core/markdown.ts';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
+import { parseMarkdown, resolveSourceLocalFilePath, sourceGitScope } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
+import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
 import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
+import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
+import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
+import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
+import { discoverGitRoot } from '../core/sync-git.ts';
+import { relativeEscapesRoot } from '../core/path-confine.ts';
+import { isMissingSchemaObject } from '../core/utils.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
 
 /**
@@ -161,7 +168,7 @@ function* markdownWalkDir(
       const relDir = relative(dir, full).split(sep).join('/');
       if (!(includeHidden && includeHidden.length > 0) && isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
       yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative, includeHidden);
-    } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
+    } else if (st.isFile() && entry.endsWith('.md') && !entry.startsWith('_')) {
       const rel = relative(dir, full);
       if (!isSyncable(rel, { strategy: 'markdown', metafilePage, includeHidden, scopeRel: rootRelative })) continue;
       emit({ path: full, relPath: rel });
@@ -195,8 +202,157 @@ export function* markdownWalk(dir: string, d: string, emit: (file: { path: strin
   }
 }
 
-/** A source tree as the sync hooks read it: `walkMarkdownFiles` entries with their slugs, and `buildSlugPathIndex` of them. */
-export interface MarkdownTree { files: Array<{ path: string; relPath: string; slug: string }>; slugToPath: Map<string, string> }
+/**
+ * A source tree as the sync hooks read it: readable regular `walkMarkdownFiles`
+ * entries with their slugs, `buildSlugPathIndex` of those readable on-disk files,
+ * and optional `preservedTargets` (`slug -> pages.type`) for live DB pages kept
+ * off disk by Git `skip-worktree` or held symlinks (#13032).
+ */
+export interface MarkdownTree {
+  files: Array<{ path: string; relPath: string; slug: string }>;
+  slugToPath: Map<string, string>;
+  preservedTargets?: Map<string, string>;
+}
+
+/**
+ * True iff `relPath` under `root` is a regular file with no symlinked ancestor
+ * directories. Used by `resolveSlugRelPath`'s legacy fallback so off-disk sparse
+ * files and held symlinks are never read or followed.
+ */
+export function isRegularNoSymlinkPath(root: string, relPath: string): boolean {
+  if (!relPath || isAbsolute(relPath) || relativeEscapesRoot(relPath) || relPath.includes('/../') || relPath.endsWith('/..')) {
+    return false;
+  }
+  const ancestors: string[] = [];
+  let cur = dirname(relPath);
+  while (cur && cur !== '.' && cur !== '/' && cur !== dirname(cur)) {
+    ancestors.push(cur);
+    cur = dirname(cur);
+  }
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    try {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- non-escaping ancestor prefix verified above; lstat never follows symlinks
+      if (!lstatSync(join(root, ancestors[i]!)).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- non-escaping relPath verified above; lstat never follows symlinks
+    return lstatSync(join(root, relPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Full link-resolution target slug universe: on-disk regular files plus preserved off-disk/held live DB pages. */
+export function linkTargetSlugs(tree: MarkdownTree): Set<string> {
+  const slugs = new Set(tree.slugToPath.keys());
+  if (tree.preservedTargets) for (const slug of tree.preservedTargets.keys()) slugs.add(slug);
+  return slugs;
+}
+
+/** Seed a mutable page-type map with non-empty DB types from `preservedTargets`. */
+export function seedPageTypes(extraTypes?: ReadonlyMap<string, string>): Map<string, string> {
+  const types = new Map<string, string>();
+  if (extraTypes) for (const [slug, dbType] of extraTypes) if (dbType) types.set(slug, dbType);
+  return types;
+}
+
+export interface PreservedLinkTargetsOpts {
+  sourceId?: string;
+  gitRoot?: string | null;
+  /** Join root for DB `source_path` rows (defaults to `dir`; differs under `--source-root` scoped syncs). */
+  rowRoot?: string;
+}
+
+/**
+ * #13032: load live file-backed DB pages for `sourceId` that are absent from
+ * `walkedSlugs` because their source file is committed off-disk via Git
+ * `skip-worktree` (sparse checkout), a leaf symlink or inside a symlinked
+ * ancestor directory, a non-regular file, or unreadable.
+ *
+ * Returns `Map<slug, dbPageType>` without adding those paths to readable
+ * `slugToPath`. Fails closed with `UnreadableMarkdownTreeError` when inside
+ * a Git checkout and Git cannot list index flags.
+ */
+export async function loadPreservedLinkTargets(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  dir: string,
+  walkedSlugs: ReadonlySet<string>,
+  opts: PreservedLinkTargetsOpts = {},
+): Promise<Map<string, string>> {
+  if (typeof engine.executeRaw !== 'function') return new Map();
+  const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+  let rows: Array<{ slug: string; source_path: string; type: string | null }>;
+  try {
+    rows = await engine.executeRaw<{ slug: string; source_path: string; type: string | null }>(
+      `SELECT slug, source_path, type FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND NULLIF(btrim(source_path), '') IS NOT NULL`,
+      [sourceId],
+    );
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'pages')) return new Map();
+    throw err;
+  }
+  const missing = rows.filter(row => !walkedSlugs.has(row.slug));
+  if (missing.length === 0) return new Map();
+  const resolveRoot = opts.rowRoot ?? dir;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- resolveRoot is the configured sync/extract root directory (opts.rowRoot ?? dir), normalized to an absolute path so resolveSourceLocalFilePath and relativeEscapesRoot enforce containment under it
+  const absResolveRoot = resolve(resolveRoot);
+  const gitScope = sourceGitScope(absResolveRoot);
+  let gitRoot: string | null;
+  if (opts.gitRoot !== undefined) {
+    gitRoot = opts.gitRoot;
+  } else {
+    try { gitRoot = discoverGitRoot(resolveRoot); } catch { gitRoot = null; }
+  }
+  const expectGit = opts.gitRoot !== undefined ? Boolean(opts.gitRoot) : gitScope !== null;
+  const skipWorktree = gitRoot ? listSkipWorktreePaths(resolveRoot) : null;
+  if (expectGit && (!gitRoot || skipWorktree === null)) {
+    throw new UnreadableMarkdownTreeError(resolveRoot, [{
+      path: '.',
+      code: 'GIT_INDEX_UNREADABLE',
+      message: 'Git could not list index flags (skip-worktree) to verify off-disk pages',
+      isDir: true,
+    }]);
+  }
+  let heldOrigins = new Set<string>();
+  try {
+    const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+    heldOrigins = new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (!isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) throw err;
+  }
+  const preserved = new Map<string, string>();
+  for (const row of missing) {
+    if (heldOrigins.has(row.source_path)) {
+      preserved.set(row.slug, row.type?.trim() ?? '');
+      continue;
+    }
+    const resolvedAbs = resolveSourceLocalFilePath(absResolveRoot, row.source_path, row.slug, undefined, gitScope);
+    if (!resolvedAbs) continue;
+    const rel = relative(absResolveRoot, resolvedAbs);
+    if (!rel || isAbsolute(rel) || relativeEscapesRoot(rel)) continue;
+    if (heldOrigins.has(rel) || classifyPreservedSourcePath(resolveRoot, rel, { gitRoot: gitRoot ?? resolveRoot, skipWorktree })) {
+      preserved.set(row.slug, row.type?.trim() ?? '');
+    }
+  }
+  return preserved;
+}
+
+/** Attach `preservedTargets` to `tree` once (no-op if already computed on this tree). */
+export async function withPreservedLinkTargets(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  dir: string,
+  tree: MarkdownTree,
+  opts: PreservedLinkTargetsOpts = {},
+): Promise<MarkdownTree> {
+  if (tree.preservedTargets !== undefined) return tree;
+  const preservedTargets = await loadPreservedLinkTargets(engine, dir, new Set(tree.slugToPath.keys()), opts);
+  return { ...tree, preservedTargets };
+}
 
 /**
  * GBRA-133 2b.1/2b.3: `walkMarkdownFiles` plus `buildSlugPathIndex` for a sync, the same entries in the same order,
@@ -229,13 +385,18 @@ export async function walkEngineMarkdownFiles(
   return files;
 }
 
-/** Index `dir` honoring persisted `sync.exclude` / `sync.include_hidden` and `sync.metafile_pages`. */
+/** Index `dir` honoring persisted `sync.exclude` / `sync.include_hidden`, `sync.metafile_pages`, and (for link extraction) preserved off-disk/held live DB targets. */
 export async function indexEngineMarkdownTree(
-  engine: Pick<BrainEngine, 'getConfig'>,
+  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
   dir: string,
+  opts?: PreservedLinkTargetsOpts & { includePreserved?: boolean },
 ): Promise<MarkdownTree> {
   const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine)]);
-  return indexMarkdownTree(dir, metafilePages, filter);
+  const tree = await indexMarkdownTree(dir, metafilePages, filter);
+  if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
+    return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);
+  }
+  return tree;
 }
 
 export function indexSlugPath(index: Map<string, string>, slug: string, relPath: string): void {
@@ -256,10 +417,15 @@ export type PageTypeLookup = Pick<ReadonlyMap<string, string>, 'get'>;
  */
 export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownTree, pack: LinkExtractionPack | null,
   pass: (pageTypes: PageTypeLookup) => Promise<T>): Promise<T> {
-  const { files, slugToPath } = tree;
+  const { files, slugToPath, preservedTargets } = tree;
   const lastWalked = slugToPath.size === files.length ? null : new Map(files.map(file => [file.slug, file.relPath]));
   const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
   const types = new Map<string, string>();
+  if (preservedTargets) {
+    for (const [slug, dbType] of preservedTargets) {
+      if (!slugToPath.has(slug) && dbType) types.set(slug, dbType);
+    }
+  }
   for (;;) {
     const missing = new Set<string>();
     const result = await pass({ get: (slug) => {
