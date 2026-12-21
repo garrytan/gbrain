@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Full sync (including unattended chunker-version upgrades, --full, and --include-gitignored) now keeps and holds committed sparse-checkout (skip-worktree) pages, symlinked files, and files inside symlinked ancestor directories instead of soft-deleting them, and keeps existing holds on those paths so widening a sparse cone or replacing a symlink imports the file on the next sync. Doctor missing_recorded_files, incremental renames, and filesystem-backed link extraction (incremental sync, extract links --source fs, extractForSlugs, and dream --phase extract) now share the same classifier so saved links and pack-aware edge types targeting off-disk sparse or held symlinked live pages are preserved without reading missing or symlinked paths. Genuine committed and local uncommitted deletions still soft-delete and prune links as before.
