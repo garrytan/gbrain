@@ -354,6 +354,7 @@ export async function buildDeferredIndexes(target: BrainEngine, opts: { runId?: 
         log: opts.log ?? (line => process.stderr.write(`${line.replace(`[migrate] ${ANN_BUILD_MESSAGE}`, '[graduation] building deferred vector index')}\n`)),
       });
       if (result.skipped_over_cap.length) throw new Error(`deferred index ${index.name} exceeds the HNSW dimension cap on the target`);
+      if (result.skipped_unsupported?.length) throw new Error(`deferred index ${index.name} requires halfvec support unavailable on the target`);
     } else {
       await target.transaction(async tx => {
         await tx.executeRaw('SET LOCAL statement_timeout = 0');

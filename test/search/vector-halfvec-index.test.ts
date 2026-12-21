@@ -1468,4 +1468,45 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       performance.now = origNow;
     }
   });
+
+  test('buildDeferredAnnIndexes rethrows transient pg_extension probe error instead of clearing pending halfvec index', async () => {
+    let pending = [halfvecChunkAnnIndex(1024)];
+    const writes: number[] = [];
+    const pgTransientErr = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('indisvalid')) return [];
+        if (sql.includes('pg_extension')) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        return [];
+      },
+    };
+    await expect(buildDeferredAnnIndexes(pgTransientErr as never, {
+      targetDims: 1024,
+      readPending: async () => pending,
+      writePending: async next => { pending = next; writes.push(next.length); },
+      log: () => {},
+    })).rejects.toMatchObject({ code: '57014' });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.name).toBe(HALFVEC_CHUNK_INDEX_NAME);
+    expect(writes).toEqual([]);
+
+    // Genuine older pgvector (<0.7.0) returns null/false rows without throwing and still records skipped_unsupported
+    let pendingOld = [halfvecChunkAnnIndex(1024)];
+    const pgOld = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('indisvalid')) return [];
+        if (sql.includes('pg_extension')) return [{ extversion: '0.6.0', has_type: false }];
+        return [];
+      },
+    };
+    const oldRes = await buildDeferredAnnIndexes(pgOld as never, {
+      targetDims: 1024,
+      readPending: async () => pendingOld,
+      writePending: async next => { pendingOld = next; },
+      log: () => {},
+    });
+    expect(oldRes.skipped_unsupported).toEqual([HALFVEC_CHUNK_INDEX_NAME]);
+    expect(pendingOld).toEqual([]);
+  });
 });

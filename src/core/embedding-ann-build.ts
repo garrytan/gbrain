@@ -19,7 +19,6 @@
  */
 import type { BrainEngine } from './engine.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
-import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import {
   HALFVEC_CHUNK_INDEX_NAME,
   chunkEmbeddingIndexSql,
@@ -172,16 +171,11 @@ export function partitionDependentChunkAnnIndexes(
 }
 
 async function postgresSupportsHalfvec(engine: Pick<BrainEngine, 'executeRaw'>): Promise<boolean> {
-  try {
-    const [row] = await engine.executeRaw<{ extversion: string | null; has_type: boolean }>(
-      `SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector') AS extversion,
-              EXISTS (SELECT 1 FROM pg_type WHERE typname = 'halfvec') AS has_type`,
-    );
-    return Boolean(row && supportsHalfvec(row.extversion ?? undefined) && row.has_type === true);
-  } catch (err) { // silent-read-ok: pgvector extension/type probe fails closed to unsupported on older/non-pgvector installs
-    rethrowCapabilityRefusal(err);
-    return false;
-  }
+  const [row] = await engine.executeRaw<{ extversion: string | null; has_type: boolean }>(
+    `SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector') AS extversion,
+            EXISTS (SELECT 1 FROM pg_type WHERE typname = 'halfvec') AS has_type`,
+  );
+  return Boolean(row && supportsHalfvec(row.extversion ?? undefined) && row.has_type === true);
 }
 
 /**
