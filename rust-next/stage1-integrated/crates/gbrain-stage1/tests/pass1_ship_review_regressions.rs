@@ -964,8 +964,8 @@ fn p1_v355_write_gate_5_state_transitions_and_purge_canary_sweep() {
     );
 
     // #6: Fact hash spoofing + cross-visibility resurrection MUST be rejected
-    let fact_secret = "V355_PURGED_FACT_SECRET_4455";
-    let real_fh = v355_fact_hash(fact_secret);
+    let fact_canary = "v355-purged-fact-canary-4455";
+    let real_fh = v355_fact_hash(fact_canary);
     eng.apply_v355_op(
         V355MutationOp::PurgeFact {
             purge: V355FactPurge {
@@ -990,7 +990,7 @@ fn p1_v355_write_gate_5_state_transitions_and_purge_canary_sweep() {
             source_id: "default".into(),
             entity_slug: Some("alice-example".into()),
             source_markdown_slug: None,
-            fact: fact_secret.into(),
+            fact: fact_canary.into(),
             kind: "claim".into(),
             visibility: "shared".into(), // DIFFERENT visibility
             notability: "normal".into(),
