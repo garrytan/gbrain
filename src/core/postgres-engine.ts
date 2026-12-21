@@ -1976,7 +1976,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   private runVectorAttempt(
-    statementFor: (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan) => VectorSearchStatement,
+    statementFor: (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan | null) => VectorSearchStatement,
     { innerLimit, maxScanTuples, remainingMs, exact, indexWalk, scopeScan }: VectorPoolAttempt,
     iterative: boolean,
     opts: SearchOpts | undefined,
@@ -1986,7 +1986,7 @@ export class PostgresEngine implements BrainEngine {
     const shape = statementFor(true);
     const { walk, joined, materialOff } = vectorAttemptFlags(shape, { exact, indexWalk, scopeScan });
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async tx => {
-      const txSql = this.engineSqlOn(tx), stmt = statementFor(await chunkManifestReads(this, txSql), await resolvePostgresHalfvecStage1(this, opts, { db: txSql, inTransaction: Boolean(this._pageTransaction) }));
+      const txSql = this.engineSqlOn(tx), stmt = statementFor(await chunkManifestReads(this, txSql), (await resolvePostgresHalfvecStage1(this, opts, { db: txSql, inTransaction: Boolean(this._pageTransaction) })) ?? null);
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;
       return run(tx, (scopeScan && stmt.scopeScanSql) || (walk && stmt.indexWalkSql) || (exact ? stmt.exactSql : stmt.sql), bound as Parameters<typeof tx.unsafe>[1]);

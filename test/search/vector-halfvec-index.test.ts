@@ -34,9 +34,11 @@ import {
   VECTOR_HALFVEC_INDEX_KEY,
   VECTOR_HALFVEC_STATE_KEY,
   _resetVectorHalfvecIndexForTests,
+  halfvecStatementForms,
   invalidateHalfvecCatalogCache,
   isFullCorpusHalfvecWhere,
   readVectorHalfvecIndex,
+  resolveInitialHalfvecStage1,
   resolvePostgresHalfvecStage1,
   resolveVectorHalfvecIndex,
 } from '../../src/core/search/vector-halfvec-index.ts';
@@ -1366,5 +1368,104 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       },
     };
     await expect(resolvePostgresHalfvecStage1(txCancelEng as never, undefined, { db: txDb as never })).rejects.toMatchObject({ code: '57014' });
+
+    // p7 Wave 1 regression: halfvecStatementForms null override + expired TTL rollback + resolveInitialHalfvecStage1
+    const col1024 = { name: 'embedding', type: 'vector' as const, dimensions: 1024, embeddingModel: 'test:1024' };
+    const forms = halfvecStatementForms({ dims: 1024 }, (chunkManifest, halfvecStage1) => buildVectorSearchStatement({
+      dialect: 'postgres',
+      embedding: new Float32Array(1024).fill(0.1),
+      limit: 10,
+      offset: 0,
+      opts: { embeddingColumn: col1024 },
+      chunkManifest,
+      halfvecStage1,
+    }));
+    expect(forms(true).halfvecActive).toBe(true);
+    expect(forms(true, null).halfvecActive).toBeUndefined();
+    expect(forms(true, null).sql).not.toContain('::halfvec(');
+    expect(forms(true, { dims: 1024 }).halfvecActive).toBe(true);
+
+    // Expired TTL on <=2000d must NOT resurrect stale cached dims after out-of-band drop or DB opt-out
+    let activeInDb = true;
+    let dbOptOut = false;
+    const ttlEng = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM config')) return dbOptOut ? [{ key: VECTOR_HALFVEC_INDEX_KEY, value: 'false' }] : [];
+        return activeInDb
+          ? [{ extversion: '0.8.0', has_halfvec_type: true, col_type: 'vector', col_dims: 1024, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(1024)) halfvec_cosine_ops)' }]
+          : [{ extversion: '0.8.0', has_halfvec_type: true, col_type: 'vector', col_dims: 1024, indexdef: null }];
+      },
+    };
+    const origNow = performance.now;
+    let fakeNow = 10_000;
+    performance.now = () => fakeNow;
+    try {
+      let boundedCalls = 0;
+      const boundedDb = { executeRaw: async (sql: string, params?: unknown[]) => { boundedCalls++; return ttlEng.executeRaw(sql); } };
+      // Cold <=2000d skips boundedDb completely
+      expect(await resolveInitialHalfvecStage1(ttlEng as never, 1024, undefined, false, boundedDb as never)).toBeUndefined();
+      expect(boundedCalls).toBe(0);
+      // Warm cache via live bounded attempt probe
+      expect(await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { db: boundedDb as never })).toEqual({ dims: 1024 });
+      expect(await resolveInitialHalfvecStage1(ttlEng as never, 1024, undefined, false, boundedDb as never)).toEqual({ dims: 1024 });
+      // Advance past 60s TTL and drop index out-of-band: resolveInitialHalfvecStage1 must NOT return stale { dims: 1024 }
+      fakeNow += 65_000;
+      activeInDb = false;
+      const initAfterDrop = await resolveInitialHalfvecStage1(ttlEng as never, 1024, undefined, false, boundedDb as never);
+      expect(initAfterDrop).toBeUndefined();
+      // And even if initialHalfvec were non-null, passing live ?? null inside runVectorAttempt overrides to fp32
+      const liveAfterDrop = await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { db: boundedDb as never });
+      expect(liveAfterDrop).toBeUndefined();
+      const dropForms = halfvecStatementForms({ dims: 1024 }, (m, hv) => buildVectorSearchStatement({
+        dialect: 'postgres', embedding: new Float32Array(1024).fill(0.1), limit: 10, offset: 0, opts: { embeddingColumn: col1024 }, chunkManifest: m, halfvecStage1: hv,
+      }));
+      expect(dropForms(true, liveAfterDrop ?? null).halfvecActive).toBeUndefined();
+
+      // Re-warm, expire TTL, then fail probe: expired cache is cleared so inTransaction never resurrects stale dims
+      activeInDb = true;
+      fakeNow += 65_000;
+      expect(await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { db: boundedDb as never })).toEqual({ dims: 1024 });
+      fakeNow += 65_000;
+      const failDb = { executeRaw: async (sql: string) => { if (sql.includes('FROM config')) return []; throw new Error('transient'); } };
+      expect(await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { db: failDb as never })).toBeUndefined();
+      expect(await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { inTransaction: true })).toBeUndefined();
+
+      // Cold >2000d calls boundedDb, returns { dims: 3072 } on valid catalog, falls back on 57014, rethrows capability refusal
+      const eng3072 = { kind: 'postgres' as const, executeRaw: async () => { throw new Error('outer must not run'); } };
+      const ok3072Db = {
+        executeRaw: async (sql: string) => sql.includes('FROM config')
+          ? []
+          : [{ extversion: '0.8.0', has_halfvec_type: true, col_type: 'vector', col_dims: 3072, indexdef: 'CREATE INDEX idx_chunks_embedding_halfvec ON public.content_chunks USING hnsw (((embedding)::halfvec(3072)) halfvec_cosine_ops)' }],
+      };
+      expect(await resolveInitialHalfvecStage1(eng3072 as never, 3072, undefined, false, ok3072Db as never)).toEqual({ dims: 3072 });
+
+      const engTimeout = { kind: 'postgres' as const, executeRaw: async () => { throw new Error('outer must not run'); } };
+      const timeoutDb = {
+        executeRaw: async (sql: string) => {
+          if (sql.includes('FROM config')) return [];
+          throw Object.assign(new Error('statement timeout'), { code: '57014' });
+        },
+      };
+      expect(await resolveInitialHalfvecStage1(engTimeout as never, 3072, undefined, false, timeoutDb as never)).toBeUndefined();
+
+      const engCap = { kind: 'postgres' as const, executeRaw: async () => { throw new Error('outer must not run'); } };
+      const capDb = {
+        executeRaw: async () => { throw Object.assign(new Error('missing'), { code: 'engine_capability_missing' }); },
+      };
+      await expect(resolveInitialHalfvecStage1(engCap as never, 3072, undefined, false, capDb as never)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+      // DB opt-out after TTL expiry
+      activeInDb = true;
+      dbOptOut = false;
+      fakeNow += 65_000;
+      expect(await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { db: boundedDb as never })).toEqual({ dims: 1024 });
+      fakeNow += 65_000;
+      dbOptOut = true;
+      expect(await resolveInitialHalfvecStage1(ttlEng as never, 1024, undefined, false, boundedDb as never)).toBeUndefined();
+      expect(await resolvePostgresHalfvecStage1(ttlEng as never, undefined, { db: boundedDb as never })).toBeUndefined();
+    } finally {
+      performance.now = origNow;
+    }
   });
 });

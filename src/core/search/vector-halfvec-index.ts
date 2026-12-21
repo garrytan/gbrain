@@ -198,6 +198,7 @@ async function probeHalfvecDims(
     return dims;
   } catch (err) { // silent-read-ok: catalog probe fails open to canonical fp32 search on restricted/old servers; rethrows inside a bounded tx so 57014 never becomes 25P02
     rethrowCapabilityRefusal(err);
+    state.catalog = undefined;
     if (db !== engine && isPgTxAbortError(err)) throw err;
     return null;
   }
@@ -222,6 +223,7 @@ async function readDbHalfvecConfig(
     return { enabled };
   } catch (err) { // silent-read-ok: fail closed on DB config read error so an explicit opt-out is never bypassed; rethrows SQLSTATE inside a bounded tx
     rethrowCapabilityRefusal(err);
+    state.dbConfig = undefined;
     if (db !== engine && isPgTxAbortError(err)) throw err;
     return { enabled: false };
   }
@@ -292,16 +294,17 @@ export async function resolvePostgresHalfvecStage1(
   return { dims };
 }
 
-/** Cache vector search statement forms keyed by (chunkManifest, halfvecStage1.dims). */
+/** Cache vector search statement forms keyed by (chunkManifest, halfvecStage1.dims). Pass `null` to explicitly override `initialHalfvec` back to fp32; omit for shape-level default. */
 export function halfvecStatementForms(
   initialHalfvec: HalfvecStage1Plan | undefined,
   build: (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan) => VectorSearchStatement,
-): (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan) => VectorSearchStatement {
+): (chunkManifest: boolean, halfvecStage1?: HalfvecStage1Plan | null) => VectorSearchStatement {
   const forms = new Map<string, VectorSearchStatement>();
-  return (chunkManifest, halfvecStage1 = initialHalfvec) => {
-    const key = `${chunkManifest ? 1 : 0}:${halfvecStage1?.dims ?? ''}`;
+  return (chunkManifest, halfvecStage1) => {
+    const resolved = halfvecStage1 === undefined ? initialHalfvec : (halfvecStage1 ?? undefined);
+    const key = `${chunkManifest ? 1 : 0}:${resolved?.dims ?? ''}`;
     let stmt = forms.get(key);
-    if (!stmt) forms.set(key, stmt = build(chunkManifest, halfvecStage1));
+    if (!stmt) forms.set(key, stmt = build(chunkManifest, resolved));
     return stmt;
   };
 }
@@ -331,10 +334,11 @@ export async function resolveInitialHalfvecStage1(
     if (decision === 'check_db' && state.dbConfig?.enabled === false) return undefined;
     return state.catalog!.dims !== null ? { dims: state.catalog!.dims } : undefined;
   }
-  if (inTransaction || embeddingDims <= PGVECTOR_HNSW_VECTOR_MAX_DIMS) {
+  if (inTransaction) {
     if (decision === 'check_db' && (!state.dbConfig || state.dbConfig.enabled === false)) return undefined;
     return state.catalog && state.catalog.dims !== null ? { dims: state.catalog.dims } : undefined;
   }
+  if (embeddingDims <= PGVECTOR_HNSW_VECTOR_MAX_DIMS) return undefined;
   try {
     return await resolvePostgresHalfvecStage1(engine, opts, { db: boundedDb, inTransaction: false });
   } catch (err) { // silent-read-ok: bounded >2000d probe timeout falls through to the main bounded attempt
