@@ -504,9 +504,8 @@ impl FactStore {
     ) -> bool {
         if let Some(allow) = allowed_slots {
             match origin_dense_slot {
-                Some(slot) if !allow.contains(slot) => return false,
-                None if subject.is_some_and(|s| !s.starts_with("memory/members/")) => return false,
-                _ => {}
+                Some(slot) if allow.contains(slot) => {}
+                _ => return false,
             }
         }
         let probe = FactRecord {

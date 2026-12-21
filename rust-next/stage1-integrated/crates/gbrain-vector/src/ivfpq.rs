@@ -9,7 +9,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Cursor, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 const PART_CACHE_SHARDS: usize = 16;
@@ -350,6 +350,7 @@ pub struct PartitionedIvfPqIndex {
     part_cache: Vec<RwLock<HashMap<usize, Arc<Vec<u8>>>>>,
     max_cached_bytes_per_shard: usize,
     cached_bytes: Vec<AtomicUsize>,
+    purge_epoch: AtomicU64,
 }
 
 impl PartitionedIvfPqIndex {
@@ -360,8 +361,27 @@ impl PartitionedIvfPqIndex {
         orig_vec_ids: Option<&[u32]>,
         cfg: &IvfPqBuildConfig,
     ) -> io::Result<Arc<Self>> {
+        Self::build_from_fp16_with_cache(root, fp16_bytes, vec_slots, orig_vec_ids, cfg, 128)
+    }
+
+    pub fn build_from_fp16_with_cache(
+        root: impl AsRef<Path>,
+        fp16_bytes: &[u8],
+        vec_slots: &[u32],
+        orig_vec_ids: Option<&[u32]>,
+        cfg: &IvfPqBuildConfig,
+        part_cache_mb: usize,
+    ) -> io::Result<Arc<Self>> {
         assert_eq!(fp16_bytes.len(), vec_slots.len() * FP16_VEC_BYTES);
-        Self::build_internal(root, Some(fp16_bytes), None, vec_slots, orig_vec_ids, cfg)
+        Self::build_internal(
+            root,
+            Some(fp16_bytes),
+            None,
+            vec_slots,
+            orig_vec_ids,
+            cfg,
+            part_cache_mb,
+        )
     }
 
     pub fn build_from_fp16_file(
@@ -371,7 +391,7 @@ impl PartitionedIvfPqIndex {
         orig_vec_ids: Option<&[u32]>,
         cfg: &IvfPqBuildConfig,
     ) -> io::Result<Arc<Self>> {
-        Self::build_internal(root, None, Some(fp16_file), vec_slots, orig_vec_ids, cfg)
+        Self::build_internal(root, None, Some(fp16_file), vec_slots, orig_vec_ids, cfg, 128)
     }
 
     fn build_internal(
@@ -381,6 +401,7 @@ impl PartitionedIvfPqIndex {
         vec_slots: &[u32],
         orig_vec_ids: Option<&[u32]>,
         cfg: &IvfPqBuildConfig,
+        part_cache_mb: usize,
     ) -> io::Result<Arc<Self>> {
         let root = root.as_ref();
         std::fs::create_dir_all(root)?;
@@ -1042,7 +1063,7 @@ impl PartitionedIvfPqIndex {
         std::fs::rename(&tmp_path, &path)?;
         crate::sync_dir_strict(root)?;
 
-        Self::open(&path, 128)
+        Self::open(&path, part_cache_mb)
     }
 
     /// Opens an existing `ivfpq_index.bin` (`GBIVFPQ1` or `GBIVFPQ2`) loading ONLY centroids + codebooks + TOC!
@@ -1084,6 +1105,14 @@ impl PartitionedIvfPqIndex {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "GBIVFPQ2 CRC mismatch"));
             }
             let num_clusters = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+            let pq_m = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let pq_ks = u32::from_le_bytes(hdr[16..20].try_into().unwrap()) as usize;
+            if pq_m != PQ_M || pq_ks != PQ_KS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unsupported GBIVFPQ2 PQ parameters m={pq_m} ks={pq_ks}"),
+                ));
+            }
             let num_vectors = u32::from_le_bytes(hdr[20..24].try_into().unwrap());
             let centroids_off = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
             let codebooks_off = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
@@ -1189,6 +1218,14 @@ impl PartitionedIvfPqIndex {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "GBIVFPQ1 CRC mismatch"));
             }
             let num_clusters = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+            let pq_m = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let pq_ks = u32::from_le_bytes(hdr[16..20].try_into().unwrap()) as usize;
+            if pq_m != PQ_M || pq_ks != PQ_KS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unsupported GBIVFPQ2 PQ parameters m={pq_m} ks={pq_ks}"),
+                ));
+            }
             let num_vectors = u32::from_le_bytes(hdr[20..24].try_into().unwrap());
             let centroids_off = u64::from_le_bytes(hdr[24..32].try_into().unwrap());
             let codebooks_off = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
@@ -1286,6 +1323,7 @@ impl PartitionedIvfPqIndex {
             cached_bytes: (0..PART_CACHE_SHARDS)
                 .map(|_| AtomicUsize::new(0))
                 .collect(),
+            purge_epoch: AtomicU64::new(0),
         }))
     }
 
@@ -1386,6 +1424,7 @@ impl PartitionedIvfPqIndex {
         if let Some(buf) = self.part_cache[shard].read().unwrap().get(&cluster_id) {
             return Ok(Arc::clone(buf));
         }
+        let epoch_before = self.purge_epoch.load(Ordering::Acquire);
         let toc = self.part_toc[cluster_id];
         let byte_len = (toc.count as usize) * ENTRY_BYTES;
         let mut buf = vec![0_u8; byte_len];
@@ -1395,22 +1434,24 @@ impl PartitionedIvfPqIndex {
         let arc = Arc::new(buf);
         if self.max_cached_bytes_per_shard > 0 && byte_len <= self.max_cached_bytes_per_shard {
             let mut w = self.part_cache[shard].write().unwrap();
-            let cur = self.cached_bytes[shard].load(Ordering::Relaxed);
-            if cur + byte_len > self.max_cached_bytes_per_shard {
-                let mut keep = true;
-                w.retain(|_, _| {
-                    keep = !keep;
-                    keep
-                });
-                let mut recomputed: usize = w.values().map(|v| v.len()).sum();
-                if recomputed + byte_len > self.max_cached_bytes_per_shard {
-                    w.clear();
-                    recomputed = 0;
+            if self.purge_epoch.load(Ordering::Acquire) == epoch_before {
+                let cur = self.cached_bytes[shard].load(Ordering::Relaxed);
+                if cur + byte_len > self.max_cached_bytes_per_shard {
+                    let mut keep = true;
+                    w.retain(|_, _| {
+                        keep = !keep;
+                        keep
+                    });
+                    let mut recomputed: usize = w.values().map(|v| v.len()).sum();
+                    if recomputed + byte_len > self.max_cached_bytes_per_shard {
+                        w.clear();
+                        recomputed = 0;
+                    }
+                    self.cached_bytes[shard].store(recomputed, Ordering::Relaxed);
                 }
-                self.cached_bytes[shard].store(recomputed, Ordering::Relaxed);
-            }
-            if w.insert(cluster_id, Arc::clone(&arc)).is_none() {
-                self.cached_bytes[shard].fetch_add(byte_len, Ordering::Relaxed);
+                if w.insert(cluster_id, Arc::clone(&arc)).is_none() {
+                    self.cached_bytes[shard].fetch_add(byte_len, Ordering::Relaxed);
+                }
             }
         }
         Ok(arc)
@@ -1429,7 +1470,7 @@ impl PartitionedIvfPqIndex {
         rerank_k: usize,
         max_scan_threads: usize,
     ) -> io::Result<(Vec<(u32, u32, f32)>, usize)> {
-        if self.num_vectors == 0 || rerank_k == 0 {
+        if self.num_vectors == 0 || rerank_k == 0 || nprobe == 0 {
             return Ok((Vec::new(), 0));
         }
 
@@ -1796,6 +1837,8 @@ impl PartitionedIvfPqIndex {
         let mut tomb = [0_u8; ENTRY_BYTES];
         tomb[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
 
+        self.purge_epoch.fetch_add(1, Ordering::AcqRel);
+        let mut touched_clusters = Vec::new();
         for cid in 0..self.num_clusters {
             if !bms.get(cid).contains(target_slot) {
                 continue;
@@ -1812,13 +1855,17 @@ impl PartitionedIvfPqIndex {
                     scrubbed += 1;
                 }
             }
+            touched_clusters.push(cid);
+        }
+        if scrubbed > 0 {
+            crate::sync_file_strict(&rw)?;
+        }
+        self.purge_epoch.fetch_add(1, Ordering::AcqRel);
+        for cid in touched_clusters {
             let shard = cid & (PART_CACHE_SHARDS - 1);
             if let Some(old) = self.part_cache[shard].write().unwrap().remove(&cid) {
                 self.cached_bytes[shard].fetch_sub(old.len(), Ordering::Relaxed);
             }
-        }
-        if scrubbed > 0 {
-            crate::sync_file_strict(&rw)?;
         }
         Ok(scrubbed)
     }

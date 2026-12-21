@@ -82,6 +82,14 @@ fn load_csr_gen_pointer(root: &Path) -> io::Result<Option<CsrGenPointer>> {
     Ok(Some(ptr))
 }
 
+fn active_deltas_filename(generation: u64) -> String {
+    if generation == 0 {
+        "csr_deltas.bin".to_string()
+    } else {
+        format!("csr_deltas_g{generation}.bin")
+    }
+}
+
 fn active_csr_paths(root: &Path) -> io::Result<(Option<CsrGenPointer>, PathBuf, PathBuf, PathBuf, PathBuf, PathBuf)> {
     if let Some(ptr) = load_csr_gen_pointer(root)? {
         Ok((
@@ -241,6 +249,7 @@ impl LinkProvenanceState {
 /// write-time `supersedes` DAG acyclicity, and O(N) contraction compaction.
 pub struct PackedCsrGraph {
     root: PathBuf,
+    disk_gen: AtomicU64,
     disk: RwLock<Option<CsrDisk>>,
     link_store: RwLock<LinkProvenanceState>,
     deltas: RwLock<CsrDeltaState>,
@@ -314,10 +323,13 @@ impl PackedCsrGraph {
             None
         };
 
-        let deltas = Self::load_deltas_file(&root.join("csr_deltas.bin"))?;
+        let cur_gen = ptr_opt.as_ref().map(|p| p.generation).unwrap_or(0);
+        let deltas_path = root.join(active_deltas_filename(cur_gen));
+        let deltas = Self::load_deltas_file(&deltas_path)?;
         let link_store = Self::load_links_file(&root.join(CSR_LINKS_FILE))?;
         Ok(Self {
             root,
+            disk_gen: AtomicU64::new(cur_gen),
             disk: RwLock::new(disk),
             link_store: RwLock::new(link_store),
             deltas: RwLock::new(deltas),
@@ -410,7 +422,14 @@ impl PackedCsrGraph {
 
         // Unlink superseded generation files ONLY AFTER csr_gen.json rename + dir-fsync!
         if let Some(old) = prev_ptr {
-            for f in [old.csr_meta, old.fwd_off, old.fwd_edges, old.rev_off, old.rev_edges] {
+            for f in [
+                old.csr_meta,
+                old.fwd_off,
+                old.fwd_edges,
+                old.rev_off,
+                old.rev_edges,
+                active_deltas_filename(old.generation),
+            ] {
                 let _ = std::fs::remove_file(root.join(f));
             }
         }
@@ -420,6 +439,7 @@ impl PackedCsrGraph {
             "csr_fwd_edges.bin",
             "csr_rev_off.bin",
             "csr_rev_edges.bin",
+            "csr_deltas.bin",
         ] {
             let p = root.join(legacy);
             if p.exists() {
@@ -455,9 +475,10 @@ impl PackedCsrGraph {
         if !self.is_deltas_dirty() {
             return Ok(());
         }
-        let (snap_gen, buf_opt, links_json_opt): (u64, Option<Vec<u8>>, Option<Vec<u8>>) = {
+        let (cur_disk_gen, snap_gen, buf_opt, links_json_opt): (u64, u64, Option<Vec<u8>>, Option<Vec<u8>>) = {
             let ls = self.link_store.read().unwrap();
             let st = self.deltas.read().unwrap();
+            let cur_disk_gen = self.disk_gen.load(Ordering::Acquire);
             let cur_gen = self.dirty_gen.load(Ordering::Acquire);
             let mut adds: Vec<(u32, u32, u8)> = Vec::new();
             for (&src, list) in &st.added_fwd {
@@ -507,9 +528,10 @@ impl PackedCsrGraph {
                         .map_err(|e| io::Error::other(e.to_string()))?,
                 )
             };
-            (cur_gen, buf, links_json)
+            (cur_disk_gen, cur_gen, buf, links_json)
         };
-        let dst = self.root.join("csr_deltas.bin");
+        let deltas_name = active_deltas_filename(cur_disk_gen);
+        let dst = self.root.join(&deltas_name);
         match buf_opt {
             None => {
                 if dst.exists() {
@@ -518,7 +540,7 @@ impl PackedCsrGraph {
                 }
             }
             Some(buf) => {
-                write_atomic_file_synced(&self.root, "csr_deltas.bin", &buf)?;
+                write_atomic_file_synced(&self.root, &deltas_name, &buf)?;
             }
         }
         let links_dst = self.root.join(CSR_LINKS_FILE);
@@ -853,43 +875,48 @@ impl PackedCsrGraph {
         if let Some(adds) = delta.added_rev.get(&dst_slot) {
             out.extend_from_slice(adds);
         }
+        if !delta.removed.is_empty() || !delta.purged_slots.is_empty() {
+            out.retain(|e| {
+                !delta.removed.contains(&(e.neighbor, dst_slot, e.kind as u8))
+                    && !delta.purged_slots.contains(&e.neighbor)
+            });
+        }
 
         let mut tail_removed: HashSet<(u32, u8)> = HashSet::new();
+        let mut tail_added: Vec<CsrEdge> = Vec::new();
         for ed in &snap.wal_tail_mask.edge_deltas {
             if ed.dst_slot == dst_slot {
                 match ed.op {
                     EdgeDeltaOp::Add => {
                         tail_removed.remove(&(ed.src_slot, ed.kind as u8));
-                        out.push(CsrEdge {
+                        tail_added.push(CsrEdge {
                             neighbor: ed.src_slot,
                             kind: ed.kind,
                         });
                     }
                     EdgeDeltaOp::Remove => {
                         tail_removed.insert((ed.src_slot, ed.kind as u8));
+                        tail_added.retain(|e| !(e.neighbor == ed.src_slot && e.kind == ed.kind));
                     }
                 }
             }
         }
+        if !tail_removed.is_empty() {
+            out.retain(|e| !tail_removed.contains(&(e.neighbor, e.kind as u8)));
+        }
+        out.extend(tail_added);
 
-        let has_removed = !delta.removed.is_empty()
+        if kind_filter.is_some()
             || !delta.purged_slots.is_empty()
-            || !tail_removed.is_empty()
-            || !snap.wal_tail_mask.deleted_or_purged_slots.is_empty();
-
-        if has_removed || kind_filter.is_some() {
+            || !snap.wal_tail_mask.deleted_or_purged_slots.is_empty()
+        {
             out.retain(|e| {
                 if let Some(kf) = kind_filter
-                    && e.kind != kf {
-                        return false;
-                    }
-                if delta.removed.contains(&(e.neighbor, dst_slot, e.kind as u8)) {
+                    && e.kind != kf
+                {
                     return false;
                 }
                 if delta.purged_slots.contains(&e.neighbor) {
-                    return false;
-                }
-                if tail_removed.contains(&(e.neighbor, e.kind as u8)) {
                     return false;
                 }
                 if snap.wal_tail_mask.is_deleted_or_purged(e.neighbor) {
@@ -898,7 +925,7 @@ impl PackedCsrGraph {
                 true
             });
         }
-        if !snap.wal_tail_mask.edge_deltas.is_empty() && !out.is_empty() {
+        if out.len() > 1 {
             let mut seen: HashSet<(u32, u8)> = HashSet::with_capacity(out.len());
             out.retain(|e| seen.insert((e.neighbor, e.kind as u8)));
         }
@@ -930,37 +957,44 @@ impl PackedCsrGraph {
         if let Some(adds) = delta.added_fwd.get(&src_slot) {
             out.extend_from_slice(adds);
         }
+        if !delta.removed.is_empty() || !delta.purged_slots.is_empty() {
+            out.retain(|e| {
+                !delta.removed.contains(&(src_slot, e.neighbor, e.kind as u8))
+                    && !delta.purged_slots.contains(&e.neighbor)
+            });
+        }
 
         let mut tail_removed: HashSet<(u32, u8)> = HashSet::new();
+        let mut tail_added: Vec<CsrEdge> = Vec::new();
         for ed in &snap.wal_tail_mask.edge_deltas {
             if ed.src_slot == src_slot {
                 match ed.op {
                     EdgeDeltaOp::Add => {
                         tail_removed.remove(&(ed.dst_slot, ed.kind as u8));
-                        out.push(CsrEdge {
+                        tail_added.push(CsrEdge {
                             neighbor: ed.dst_slot,
                             kind: ed.kind,
                         });
                     }
                     EdgeDeltaOp::Remove => {
                         tail_removed.insert((ed.dst_slot, ed.kind as u8));
+                        tail_added.retain(|e| !(e.neighbor == ed.dst_slot && e.kind == ed.kind));
                     }
                 }
             }
         }
+        if !tail_removed.is_empty() {
+            out.retain(|e| !tail_removed.contains(&(e.neighbor, e.kind as u8)));
+        }
+        out.extend(tail_added);
 
         out.retain(|e| {
             if let Some(kf) = kind_filter
-                && e.kind != kf {
-                    return false;
-                }
-            if delta.removed.contains(&(src_slot, e.neighbor, e.kind as u8)) {
+                && e.kind != kf
+            {
                 return false;
             }
             if delta.purged_slots.contains(&e.neighbor) {
-                return false;
-            }
-            if tail_removed.contains(&(e.neighbor, e.kind as u8)) {
                 return false;
             }
             if snap.wal_tail_mask.is_deleted_or_purged(e.neighbor) {
@@ -968,7 +1002,7 @@ impl PackedCsrGraph {
             }
             true
         });
-        if !snap.wal_tail_mask.edge_deltas.is_empty() && !out.is_empty() {
+        if out.len() > 1 {
             let mut seen: HashSet<(u32, u8)> = HashSet::with_capacity(out.len());
             out.retain(|e| seen.insert((e.neighbor, e.kind as u8)));
         }
@@ -1117,6 +1151,8 @@ impl PackedCsrGraph {
                     d.fwd_edges.read_exact_at(&mut edges_raw, 0)?;
                 }
                 all_edges.reserve((d.num_fwd_edges as usize).min(1_000_000));
+                let mut seen_edges: HashSet<(u32, u32, u8)> =
+                    HashSet::with_capacity((d.num_fwd_edges as usize).min(1_000_000));
                 for src in 0..d.num_nodes {
                     if purged.contains(&src) {
                         continue;
@@ -1139,6 +1175,7 @@ impl PackedCsrGraph {
                         let e = CsrEdge::decode(edges_raw[eo..eo + 5].try_into().unwrap());
                         if !purged.contains(&e.neighbor)
                             && !removed.contains(&(src, e.neighbor, e.kind as u8))
+                            && seen_edges.insert((src, e.neighbor, e.kind as u8))
                         {
                             all_edges.push((src, e.neighbor, e.kind));
                         }
@@ -1147,13 +1184,18 @@ impl PackedCsrGraph {
             }
         }
 
+        let mut seen_all: HashSet<(u32, u32, u8)> =
+            all_edges.iter().map(|&(s, d, k)| (s, d, k as u8)).collect();
         for (src, vec) in added_fwd {
             if purged.contains(&src) {
                 continue;
             }
             max_node = max_node.max(src + 1);
             for e in vec {
-                if !purged.contains(&e.neighbor) && !removed.contains(&(src, e.neighbor, e.kind as u8)) {
+                if !purged.contains(&e.neighbor)
+                    && !removed.contains(&(src, e.neighbor, e.kind as u8))
+                    && seen_all.insert((src, e.neighbor, e.kind as u8))
+                {
                     max_node = max_node.max(e.neighbor + 1);
                     all_edges.push((src, e.neighbor, e.kind));
                 }
@@ -1162,9 +1204,11 @@ impl PackedCsrGraph {
 
         let live_count = all_edges.len() as u64;
         let rebuilt = Self::build(&self.root, max_node, &all_edges)?;
+        let new_disk_gen = rebuilt.disk_gen.load(Ordering::Acquire);
         {
             let mut disk_w = self.disk.write().unwrap();
             let mut d = self.deltas.write().unwrap();
+            self.disk_gen.store(new_disk_gen, Ordering::Release);
             *disk_w = rebuilt.disk.into_inner().unwrap();
             let concurrent_ops = d.compaction_journal.take().unwrap_or_default();
             journal_guard.armed = false;
@@ -1198,43 +1242,91 @@ impl PackedCsrGraph {
         extra_purged: &HashSet<u32>,
     ) -> io::Result<u64> {
         let mut all_edges: Vec<(u32, u32, LinkKind)> = Vec::new();
-        let deltas = Self::load_deltas_file(&root.join("csr_deltas.bin"))?;
+        let mut seen_edges: HashSet<(u32, u32, u8)> = HashSet::new();
+        let (ptr_opt, meta_path, fwd_off_path, fwd_edges_path, _, _) = active_csr_paths(root)?;
+        let cur_gen = ptr_opt.as_ref().map(|p| p.generation).unwrap_or(0);
+        let deltas_path = root.join(active_deltas_filename(cur_gen));
+        let deltas = Self::load_deltas_file(&deltas_path)?;
         let mut purged: HashSet<u32> = deltas.purged_slots.clone();
         purged.extend(extra_purged.iter().copied());
         let mut max_node = min_nodes;
 
-        let (_, meta_path, fwd_off_path, fwd_edges_path, _, _) = active_csr_paths(root)?;
-        if meta_path.exists() && fwd_off_path.exists() && fwd_edges_path.exists() {
+        let any_csr_present = ptr_opt.is_some()
+            || meta_path.try_exists()?
+            || fwd_off_path.try_exists()?
+            || fwd_edges_path.try_exists()?;
+        if any_csr_present {
+            if !meta_path.try_exists()?
+                || !fwd_off_path.try_exists()?
+                || !fwd_edges_path.try_exists()?
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "missing required authoritative CSR file during rebuild",
+                ));
+            }
             let hdr = std::fs::read(&meta_path)?;
-            if hdr.len() >= 28 && &hdr[0..8] == CSR_MAGIC {
-                let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
-                max_node = max_node.max(num_nodes);
-                let off_raw = std::fs::read(&fwd_off_path)?;
-                let edge_raw = std::fs::read(&fwd_edges_path)?;
-                for u in 0..num_nodes {
-                    if purged.contains(&u) {
-                        continue;
-                    }
-                    let o0 = (u as usize) * 4;
-                    if o0 + 8 > off_raw.len() {
-                        break;
-                    }
-                    let start = u32::from_le_bytes(off_raw[o0..o0 + 4].try_into().unwrap()) as usize;
-                    let end = u32::from_le_bytes(off_raw[o0 + 4..o0 + 8].try_into().unwrap()) as usize;
-                    for ei in start..end {
-                        let ep = ei * CsrEdge::ENCODED_BYTES;
-                        if ep + CsrEdge::ENCODED_BYTES > edge_raw.len() {
-                            break;
-                        }
-                        let e = CsrEdge::decode(
-                            edge_raw[ep..ep + CsrEdge::ENCODED_BYTES].try_into().unwrap(),
-                        );
-                        if !purged.contains(&e.neighbor)
-                            && !deltas.removed.contains(&(u, e.neighbor, e.kind as u8))
-                        {
-                            max_node = max_node.max(e.neighbor + 1);
-                            all_edges.push((u, e.neighbor, e.kind));
-                        }
+            if hdr.len() < 28 || &hdr[0..8] != CSR_MAGIC {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupt csr_meta header/magic during rebuild",
+                ));
+            }
+            let num_nodes = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+            let num_fwd_edges = u64::from_le_bytes(hdr[12..20].try_into().unwrap());
+            max_node = max_node.max(num_nodes);
+            let expected_off_len = (num_nodes as usize)
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "csr_fwd_off size overflow")
+                })?;
+            let expected_edge_len = usize::try_from(
+                num_fwd_edges
+                    .checked_mul(CsrEdge::ENCODED_BYTES as u64)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "csr_fwd_edges size overflow")
+                    })?,
+            )
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "csr_fwd_edges usize overflow")
+            })?;
+            let off_raw = std::fs::read(&fwd_off_path)?;
+            let edge_raw = std::fs::read(&fwd_edges_path)?;
+            if off_raw.len() < expected_off_len || edge_raw.len() < expected_edge_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated CSR offset/edge files during rebuild",
+                ));
+            }
+            for u in 0..num_nodes {
+                let o0 = (u as usize) * 4;
+                let start = u32::from_le_bytes(off_raw[o0..o0 + 4].try_into().unwrap()) as usize;
+                let end = u32::from_le_bytes(off_raw[o0 + 4..o0 + 8].try_into().unwrap()) as usize;
+                if end < start
+                    || end
+                        .checked_mul(CsrEdge::ENCODED_BYTES)
+                        .is_none_or(|eb| eb > edge_raw.len())
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "corrupt CSR node offset range out of bounds during rebuild",
+                    ));
+                }
+                if purged.contains(&u) {
+                    continue;
+                }
+                for ei in start..end {
+                    let ep = ei * CsrEdge::ENCODED_BYTES;
+                    let e = CsrEdge::decode(
+                        edge_raw[ep..ep + CsrEdge::ENCODED_BYTES].try_into().unwrap(),
+                    );
+                    if !purged.contains(&e.neighbor)
+                        && !deltas.removed.contains(&(u, e.neighbor, e.kind as u8))
+                        && seen_edges.insert((u, e.neighbor, e.kind as u8))
+                    {
+                        max_node = max_node.max(e.neighbor + 1);
+                        all_edges.push((u, e.neighbor, e.kind));
                     }
                 }
             }
@@ -1247,6 +1339,7 @@ impl PackedCsrGraph {
             for e in vec {
                 if !purged.contains(&e.neighbor)
                     && !deltas.removed.contains(&(src, e.neighbor, e.kind as u8))
+                    && seen_edges.insert((src, e.neighbor, e.kind as u8))
                 {
                     max_node = max_node.max(e.neighbor + 1);
                     all_edges.push((src, e.neighbor, e.kind));
@@ -1254,12 +1347,15 @@ impl PackedCsrGraph {
             }
         }
         let count = all_edges.len() as u64;
-        if count > 0 || meta_path.exists() {
+        if count > 0 || any_csr_present {
             let _rebuilt = Self::build(root, max_node, &all_edges)?;
         }
-        let dp = root.join("csr_deltas.bin");
-        if dp.exists() {
-            let _ = std::fs::remove_file(&dp);
+        if deltas_path.exists() {
+            let _ = std::fs::remove_file(&deltas_path);
+        }
+        let legacy_dp = root.join("csr_deltas.bin");
+        if legacy_dp != deltas_path && legacy_dp.exists() {
+            let _ = std::fs::remove_file(&legacy_dp);
         }
         let lp = root.join(CSR_LINKS_FILE);
         if lp.try_exists()? {

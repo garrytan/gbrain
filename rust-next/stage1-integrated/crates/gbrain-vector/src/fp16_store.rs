@@ -74,6 +74,7 @@ pub struct NonResidentFp16Store {
     max_per_shard: usize,
     pread_count: AtomicU64,
     cache_hits: AtomicU64,
+    purge_epoch: AtomicU64,
 }
 
 impl NonResidentFp16Store {
@@ -132,6 +133,7 @@ impl NonResidentFp16Store {
             max_per_shard,
             pread_count: AtomicU64::new(0),
             cache_hits: AtomicU64::new(0),
+            purge_epoch: AtomicU64::new(0),
         }))
     }
 
@@ -270,6 +272,7 @@ impl NonResidentFp16Store {
                 return Ok(Fp16DirEntry::decode(arr));
             }
         }
+        let epoch_before = self.purge_epoch.load(Ordering::Acquire);
         let guard = self.dir_file.read().unwrap();
         let f = guard
             .as_ref()
@@ -293,33 +296,42 @@ impl NonResidentFp16Store {
         let entry = Fp16DirEntry::decode(page[off..off + FP16_DIR_ENTRY_BYTES].try_into().unwrap());
         let arc = Arc::new(page);
         let mut w = self.dir_shards[shard].write().unwrap();
-        if w.len() >= MAX_DIR_PAGES_PER_SHARD {
-            let mut keep = true;
-            w.retain(|_, _| {
-                keep = !keep;
-                keep
-            });
+        if self.purge_epoch.load(Ordering::Acquire) == epoch_before {
+            if w.len() >= MAX_DIR_PAGES_PER_SHARD {
+                let mut keep = true;
+                w.retain(|_, _| {
+                    keep = !keep;
+                    keep
+                });
+            }
+            w.insert(page_id, arc);
         }
-        w.insert(page_id, arc);
         let _ = DIR_PAGE_BYTES;
         Ok(entry)
     }
 
-    fn insert_cached_vector(&self, vec_idx: u32, buf: [u8; FP16_VEC_BYTES]) -> Arc<[u8; FP16_VEC_BYTES]> {
+    fn insert_cached_vector_if_epoch(
+        &self,
+        vec_idx: u32,
+        buf: [u8; FP16_VEC_BYTES],
+        epoch_before: u64,
+    ) -> Arc<[u8; FP16_VEC_BYTES]> {
         let shard = (vec_idx as usize) & (CACHE_SHARDS - 1);
         let arc = Arc::new(buf);
         let mut w = self.shards[shard].write().unwrap();
-        if w.len() >= self.max_per_shard {
-            let mut keep = true;
-            w.retain(|_, _| {
-                keep = !keep;
-                keep
-            });
+        if self.purge_epoch.load(Ordering::Acquire) == epoch_before {
             if w.len() >= self.max_per_shard {
-                w.clear();
+                let mut keep = true;
+                w.retain(|_, _| {
+                    keep = !keep;
+                    keep
+                });
+                if w.len() >= self.max_per_shard {
+                    w.clear();
+                }
             }
+            w.insert(vec_idx, Arc::clone(&arc));
         }
-        w.insert(vec_idx, Arc::clone(&arc));
         arc
     }
 
@@ -379,6 +391,7 @@ impl NonResidentFp16Store {
             self.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Arc::clone(v));
         }
+        let epoch_before = self.purge_epoch.load(Ordering::Acquire);
         let guard = self.vec_file.read().unwrap();
         let f = guard
             .as_ref()
@@ -386,7 +399,7 @@ impl NonResidentFp16Store {
         let mut buf = [0_u8; FP16_VEC_BYTES];
         f.read_exact_at(&mut buf, u64::from(vec_idx) * FP16_VEC_BYTES as u64)?;
         self.pread_count.fetch_add(1, Ordering::Relaxed);
-        Ok(self.insert_cached_vector(vec_idx, buf))
+        Ok(self.insert_cached_vector_if_epoch(vec_idx, buf, epoch_before))
     }
 
     pub fn vec_indices_for_slots(&self, slots: &roaring::RoaringBitmap) -> io::Result<Vec<u32>> {
@@ -595,6 +608,7 @@ impl NonResidentFp16Store {
             let last_vi = sorted[end_i - 1];
             let span_vecs = (last_vi - start_vi + 1) as usize;
             let byte_len = span_vecs * FP16_VEC_BYTES;
+            let epoch_before = self.purge_epoch.load(Ordering::Acquire);
             buf.resize(byte_len, 0);
             f.read_exact_at(&mut buf, u64::from(start_vi) * FP16_VEC_BYTES as u64)?;
             self.pread_count.fetch_add(1, Ordering::Relaxed);
@@ -606,7 +620,7 @@ impl NonResidentFp16Store {
                 if populate_cache {
                     let mut arr = [0_u8; FP16_VEC_BYTES];
                     arr.copy_from_slice(vec_slice);
-                    let _ = self.insert_cached_vector(vi, arr);
+                    let _ = self.insert_cached_vector_if_epoch(vi, arr, epoch_before);
                 }
             }
         }
@@ -624,19 +638,23 @@ impl NonResidentFp16Store {
         let dir_path = self.root.join("fp16_dir.bin");
         let vf = OpenOptions::new().read(true).write(true).open(&vec_path)?;
         let df = OpenOptions::new().read(true).write(true).open(&dir_path)?;
+        self.purge_epoch.fetch_add(1, Ordering::AcqRel);
         let zeros = [0_u8; FP16_VEC_BYTES];
         let zero_dir = [0_u8; FP16_DIR_ENTRY_BYTES];
         for &vi in &vec_ids {
             vf.write_all_at(&zeros, u64::from(vi) * FP16_VEC_BYTES as u64)?;
             df.write_all_at(&zero_dir, u64::from(vi) * FP16_DIR_ENTRY_BYTES as u64)?;
+        }
+        crate::sync_file_strict(&vf)?;
+        crate::sync_file_strict(&df)?;
+        self.purge_epoch.fetch_add(1, Ordering::AcqRel);
+        for &vi in &vec_ids {
             let shard = (vi as usize) & (CACHE_SHARDS - 1);
             self.shards[shard].write().unwrap().remove(&vi);
             let page_id = vi / (DIR_PAGE_ENTRIES as u32);
             let dshard = (page_id as usize) & (CACHE_SHARDS - 1);
             self.dir_shards[dshard].write().unwrap().remove(&page_id);
         }
-        crate::sync_file_strict(&vf)?;
-        crate::sync_file_strict(&df)?;
         Ok(vec_ids.len())
     }
 }

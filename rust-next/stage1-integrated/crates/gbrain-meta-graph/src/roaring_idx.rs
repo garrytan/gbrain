@@ -341,11 +341,16 @@ impl DemandRoaringIndex {
     }
 
     pub fn apply_wal_op(&self, op: &WalOp, type_id: Option<u16>, source_id: Option<u16>) {
-        let disk_acl_bm = if let WalOp::UpdatePolicy { acl_ref, .. } = op {
-            self.load_disk_bitmap(KIND_BY_ACL, *acl_ref).ok()
-        } else {
-            None
-        };
+        let (disk_acl_bm, disk_live_bm, disk_quar_bm) =
+            if let WalOp::UpdatePolicy { acl_ref, .. } = op {
+                (
+                    self.load_disk_bitmap(KIND_BY_ACL, *acl_ref).ok(),
+                    self.load_disk_bitmap(KIND_LIVE_PAGES, 0).ok(),
+                    self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0).ok(),
+                )
+            } else {
+                (None, None, None)
+            };
         let mut d = self.deltas.write().unwrap();
         let mut mutated = true;
         match op {
@@ -432,6 +437,15 @@ impl DemandRoaringIndex {
                             flags: 0,
                         },
                     );
+                } else {
+                    d.page_chunks_overlay.insert(
+                        *dense_slot,
+                        PageChunkRange {
+                            first_chunk_id: 0,
+                            chunk_count: 0,
+                            flags: 0,
+                        },
+                    );
                 }
             }
             WalOp::DeletePage { dense_slot, .. } | WalOp::PurgePage { dense_slot, .. } => {
@@ -506,6 +520,18 @@ impl DemandRoaringIndex {
                     d.by_acl_add.entry(*acl_ref).or_default().insert(slot);
                     target_slots.insert(slot);
                 }
+                if *is_public_world && !target_slots.is_empty() {
+                    let mut live_now = disk_live_bm
+                        .as_ref()
+                        .map(|a| (**a).clone())
+                        .unwrap_or_default();
+                    if let Some(q) = disk_quar_bm.as_ref() {
+                        live_now -= q.as_ref();
+                    }
+                    live_now |= &d.added_live;
+                    live_now -= &d.removed_live;
+                    target_slots &= &live_now;
+                }
                 if target_slots.is_empty() {
                     mutated = false;
                 } else if *is_public_world {
@@ -562,14 +588,14 @@ impl DemandRoaringIndex {
 
     pub fn live_pages(&self, snap: &ConsistentSnapshot) -> io::Result<RoaringBitmap> {
         let mut bm = (*self.load_disk_bitmap(KIND_LIVE_PAGES, 0)?).clone();
+        let q = self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0)?;
+        bm -= q.as_ref();
         let d = self.deltas.read().unwrap();
         bm |= &d.added_live;
         bm -= &d.removed_live;
         for &slot in &snap.wal_tail_mask.deleted_or_purged_slots {
             bm.remove(slot);
         }
-        let q = self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0)?;
-        bm -= q.as_ref();
         Ok(bm)
     }
 
@@ -668,15 +694,34 @@ impl DemandRoaringIndex {
                     continue;
                 };
                 if r.chunk_count > 0 {
-                    chunks.insert_range(r.first_chunk_id..r.first_chunk_id + u32::from(r.chunk_count));
+                    let end = r
+                        .first_chunk_id
+                        .checked_add(u32::from(r.chunk_count))
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("page_chunks chunk range overflow for slot {slot}"),
+                            )
+                        })?;
+                    chunks.insert_range(r.first_chunk_id..end);
                 }
             }
         } else {
             for slot in pages.iter() {
                 if let Some(&r) = deltas.page_chunks_overlay.get(&slot)
-                    && r.chunk_count > 0 {
-                        chunks.insert_range(r.first_chunk_id..r.first_chunk_id + u32::from(r.chunk_count));
-                    }
+                    && r.chunk_count > 0
+                {
+                    let end = r
+                        .first_chunk_id
+                        .checked_add(u32::from(r.chunk_count))
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("page_chunks overlay range overflow for slot {slot}"),
+                            )
+                        })?;
+                    chunks.insert_range(r.first_chunk_id..end);
+                }
             }
         }
         Ok(chunks)
@@ -1108,6 +1153,7 @@ impl Policy5AclCache {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn set_bug_ignore_caller_grant_epoch(&self, v: bool) {
         self.bug_ignore_caller_grant_epoch.store(v, Ordering::SeqCst);
         self.state.write().unwrap().cache.clear();
@@ -1295,6 +1341,125 @@ impl Policy5AclCache {
             || st.revoked_principals.contains(&with_prefix)
     }
 
+    fn tail_has_active_regrant(
+        snap: &ConsistentSnapshot,
+        principal: &str,
+        bare: &str,
+        with_prefix: &str,
+        acl_ref: u32,
+    ) -> bool {
+        let has_regrant = snap
+            .wal_tail_mask
+            .regranted_rule_grants
+            .contains_key(&(principal.to_string(), acl_ref))
+            || snap
+                .wal_tail_mask
+                .regranted_rule_grants
+                .contains_key(&(bare.to_string(), acl_ref))
+            || snap
+                .wal_tail_mask
+                .regranted_rule_grants
+                .contains_key(&(with_prefix.to_string(), acl_ref));
+        has_regrant
+            && !snap
+                .wal_tail_mask
+                .is_rule_grant_revoked_since(principal, acl_ref, 0)
+    }
+
+    fn effective_acl_sets(
+        st: &AclState,
+        principal: &str,
+        bare: &str,
+        with_prefix: &str,
+        snap: &ConsistentSnapshot,
+        ignore_grant: bool,
+    ) -> (BTreeSet<u32>, BTreeSet<u32>, HashMap<u32, bool>) {
+        let persisted_globally_revoked = st.revoked_principals.contains(principal)
+            || st.revoked_principals.contains(bare)
+            || st.revoked_principals.contains(with_prefix);
+        let tail_globally_revoked = !ignore_grant
+            && (snap.wal_tail_mask.revoked_principals.contains_key(principal)
+                || snap.wal_tail_mask.revoked_principals.contains_key(bare)
+                || snap
+                    .wal_tail_mask
+                    .revoked_principals
+                    .contains_key(with_prefix));
+
+        let mut all_refs: BTreeSet<u32> = st.policies.keys().copied().collect();
+        if !ignore_grant {
+            all_refs.extend(snap.wal_tail_mask.acl_policy_overrides.keys().copied());
+            for (p, r) in snap.wal_tail_mask.regranted_rule_grants.keys() {
+                if p == principal || p == bare || p == with_prefix {
+                    all_refs.insert(*r);
+                }
+            }
+        }
+
+        let mut pub_refs = BTreeSet::new();
+        let mut non_pub_refs = BTreeSet::new();
+        let mut pub_map = HashMap::with_capacity(all_refs.len());
+
+        for acl_ref in all_refs {
+            let effective_rule: Option<AclPolicyRule> = if !ignore_grant
+                && let Some(ov) = snap.wal_tail_mask.acl_policy_overrides.get(&acl_ref)
+            {
+                let allowed_principals = serde_json::from_str::<AclPolicyRule>(&ov.policy_json)
+                    .map(|r| r.allowed_principals)
+                    .unwrap_or_default();
+                Some(AclPolicyRule {
+                    acl_ref,
+                    is_public_world: ov.is_public_world,
+                    allowed_principals,
+                })
+            } else {
+                st.policies.get(&acl_ref).cloned()
+            };
+
+            let effective_public = effective_rule.as_ref().is_some_and(|r| r.is_public_world);
+            if effective_rule.is_some() {
+                pub_map.insert(acl_ref, effective_public);
+            }
+            if effective_public {
+                pub_refs.insert(acl_ref);
+                continue;
+            }
+
+            let rule_revoked_in_tail = !ignore_grant
+                && snap
+                    .wal_tail_mask
+                    .is_rule_grant_revoked_since(principal, acl_ref, 0);
+            if rule_revoked_in_tail {
+                continue;
+            }
+
+            if !ignore_grant
+                && Self::tail_has_active_regrant(snap, principal, bare, with_prefix, acl_ref)
+            {
+                non_pub_refs.insert(acl_ref);
+                continue;
+            }
+
+            if !ignore_grant && (persisted_globally_revoked || tail_globally_revoked) {
+                continue;
+            }
+
+            if let Some(ref rule) = effective_rule
+                && Self::principal_has_grant_for_rule(
+                    st,
+                    principal,
+                    bare,
+                    with_prefix,
+                    acl_ref,
+                    rule,
+                )
+            {
+                non_pub_refs.insert(acl_ref);
+            }
+        }
+
+        (pub_refs, non_pub_refs, pub_map)
+    }
+
     /// Returns only live pages explicitly granted to principal via a NON-public ACL rule
     /// (never including is_public_world read-only pages). Used to gate non-admin fact mutations.
     pub fn allowed_non_public_pages(
@@ -1303,46 +1468,11 @@ impl Policy5AclCache {
         roaring: &DemandRoaringIndex,
         snap: &ConsistentSnapshot,
     ) -> io::Result<RoaringBitmap> {
-        if self.is_principal_revoked(principal, snap) {
-            return Ok(RoaringBitmap::new());
-        }
         let (bare, with_prefix) = Self::principal_aliases(principal);
         let ignore_grant = self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst);
-        let (allowed_refs, effective_public_map) = {
+        let (_, allowed_refs, effective_public_map) = {
             let st = self.state.read().unwrap();
-            let mut refs = BTreeSet::new();
-            let mut pub_map = HashMap::with_capacity(st.policies.len());
-            for (&acl_ref, rule) in &st.policies {
-                let effective_public = if !ignore_grant {
-                    snap.wal_tail_mask
-                        .acl_policy_overrides
-                        .get(&acl_ref)
-                        .map_or(rule.is_public_world, |ov| ov.is_public_world)
-                } else {
-                    rule.is_public_world
-                };
-                pub_map.insert(acl_ref, effective_public);
-                if effective_public {
-                    continue;
-                }
-                let rule_revoked_in_tail = !ignore_grant
-                    && snap
-                        .wal_tail_mask
-                        .is_rule_grant_revoked_since(principal, acl_ref, 0);
-                if !rule_revoked_in_tail
-                    && Self::principal_has_grant_for_rule(
-                        &st,
-                        principal,
-                        bare,
-                        &with_prefix,
-                        acl_ref,
-                        rule,
-                    )
-                {
-                    refs.insert(acl_ref);
-                }
-            }
-            (refs, pub_map)
+            Self::effective_acl_sets(&st, principal, bare, &with_prefix, snap, ignore_grant)
         };
         let live = roaring.live_pages(snap)?;
         let mut allowed = RoaringBitmap::new();
@@ -1417,54 +1547,7 @@ impl Policy5AclCache {
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
         let (public_refs, non_public_refs, effective_public_map) = {
             let st = self.state.read().unwrap();
-            let mut pub_refs = BTreeSet::new();
-            let mut non_pub_refs = BTreeSet::new();
-            let mut pub_map = HashMap::with_capacity(
-                st.policies.len() + snap.wal_tail_mask.acl_policy_overrides.len(),
-            );
-
-            for (&acl_ref, rule) in &st.policies {
-                let effective_public = if !ignore_grant {
-                    snap.wal_tail_mask
-                        .acl_policy_overrides
-                        .get(&acl_ref)
-                        .map_or(rule.is_public_world, |ov| ov.is_public_world)
-                } else {
-                    rule.is_public_world
-                };
-                pub_map.insert(acl_ref, effective_public);
-                if effective_public {
-                    pub_refs.insert(acl_ref);
-                } else if !globally_revoked {
-                    let rule_revoked_in_tail = !ignore_grant
-                        && snap
-                            .wal_tail_mask
-                            .is_rule_grant_revoked_since(principal, acl_ref, 0);
-                    if !rule_revoked_in_tail
-                        && Self::principal_has_grant_for_rule(
-                            &st,
-                            principal,
-                            bare,
-                            &with_prefix,
-                            acl_ref,
-                            rule,
-                        )
-                    {
-                        non_pub_refs.insert(acl_ref);
-                    }
-                }
-            }
-            if !ignore_grant {
-                for (&acl_ref, ov) in &snap.wal_tail_mask.acl_policy_overrides {
-                    if let std::collections::hash_map::Entry::Vacant(e) = pub_map.entry(acl_ref) {
-                        e.insert(ov.is_public_world);
-                        if ov.is_public_world {
-                            pub_refs.insert(acl_ref);
-                        }
-                    }
-                }
-            }
-            (pub_refs, non_pub_refs, pub_map)
+            Self::effective_acl_sets(&st, principal, bare, &with_prefix, snap, ignore_grant)
         };
 
         let live = roaring.live_pages(snap)?;
@@ -1485,7 +1568,7 @@ impl Policy5AclCache {
                 .copied()
                 .unwrap_or(ov.is_public_world);
             let can_see = if !ov.is_public_world || !effective_acl_public {
-                !globally_revoked && non_public_refs.contains(&ov.acl_ref)
+                non_public_refs.contains(&ov.acl_ref)
             } else {
                 true
             };
@@ -1502,6 +1585,7 @@ impl Policy5AclCache {
             || (self.policy_epoch.load(Ordering::Acquire) >= snap.policy_epoch
                 && self.caller_grant_epoch.load(Ordering::Acquire) >= snap.caller_grant_epoch);
         if !has_tail_acl_effects
+            && snap.wal_tail_mask.deleted_or_purged_slots.is_empty()
             && epochs_caught_up
             && self.slot_epoch.load(Ordering::Acquire) == slot_ep
         {

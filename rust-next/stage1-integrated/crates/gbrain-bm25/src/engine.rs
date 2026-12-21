@@ -163,6 +163,11 @@ impl L0Overlay {
     }
 
     fn put_slot(&mut self, slot: u32, lsn: Lsn, chunks: Vec<L0Chunk>) {
+        if self.slots.get(&slot).is_some_and(|(cur, _)| *cur >= lsn)
+            || self.deleted_slots.get(&slot).is_some_and(|&cur| cur >= lsn)
+        {
+            return;
+        }
         self.evict_slot_tokens(slot);
         self.deleted_slots.remove(&slot);
         for c in &chunks {
@@ -179,6 +184,11 @@ impl L0Overlay {
     }
 
     fn delete_slot(&mut self, slot: u32, lsn: Lsn) {
+        if self.slots.get(&slot).is_some_and(|(cur, _)| *cur >= lsn)
+            || self.deleted_slots.get(&slot).is_some_and(|&cur| cur >= lsn)
+        {
+            return;
+        }
         self.evict_slot_tokens(slot);
         self.deleted_slots.insert(slot, lsn);
         if lsn > self.max_lsn {
@@ -448,6 +458,7 @@ impl TieredBm25Engine {
         }))
     }
 
+    #[cfg(test)]
     pub fn set_inline_compaction_bug(&self, v: bool) {
         self.inline_compaction_bug.store(v, Ordering::SeqCst);
     }
@@ -652,15 +663,21 @@ impl TieredBm25Engine {
                 terms,
             });
         }
+        let seg_r = self.seg_set.read().unwrap();
+        if lsn <= seg_r.checkpoint_lsn {
+            return;
+        }
+        let mut l0 = self.l0.write().unwrap();
         if l0_chunks.is_empty() {
-            self.l0.write().unwrap().delete_slot(dense_slot, lsn);
+            l0.delete_slot(dense_slot, lsn);
         } else {
-            self.l0.write().unwrap().put_slot(dense_slot, lsn, l0_chunks);
+            l0.put_slot(dense_slot, lsn, l0_chunks);
         }
     }
 
     pub fn apply_delete_or_purge_page(&self, dense_slot: u32, lsn: Lsn) {
-        if lsn <= self.checkpoint_lsn() {
+        let seg_r = self.seg_set.read().unwrap();
+        if lsn <= seg_r.checkpoint_lsn {
             return;
         }
         self.l0.write().unwrap().delete_slot(dense_slot, lsn);
@@ -770,12 +787,14 @@ impl TieredBm25Engine {
         };
 
         // Snapshot L0 + current SegmentSet without blocking readers!
-        let (l0_inputs, l0_max_lsn, l0_deleted, l0_flushed_slots) = {
+        let (l0_inputs, l0_max_lsn, l0_deleted, l0_flushed_slots, l0_purged_slots) = {
             let l0 = self.l0.read().unwrap();
             let mut inputs = Vec::with_capacity(l0.total_chunks);
             let mut flushed_slots = HashMap::new();
+            let mut purged_l0 = HashMap::new();
             for (&slot, (lsn, chunks)) in &l0.slots {
                 if purged_slots.contains(&slot) {
+                    purged_l0.insert(slot, *lsn);
                     continue;
                 }
                 flushed_slots.insert(slot, *lsn);
@@ -791,7 +810,13 @@ impl TieredBm25Engine {
                     });
                 }
             }
-            (inputs, l0.max_lsn, l0.deleted_slots.clone(), flushed_slots)
+            (
+                inputs,
+                l0.max_lsn,
+                l0.deleted_slots.clone(),
+                flushed_slots,
+                purged_l0,
+            )
         };
 
         let cur_set = Arc::clone(&self.seg_set.read().unwrap());
@@ -1064,6 +1089,13 @@ impl TieredBm25Engine {
                     l0.evict_slot_tokens(*slot);
                 }
             }
+            for (slot, plsn) in &l0_purged_slots {
+                if let Some((cur_lsn, _)) = l0.slots.get(slot)
+                    && *cur_lsn <= *plsn
+                {
+                    l0.evict_slot_tokens(*slot);
+                }
+            }
             for (slot, dlsn) in &l0_deleted {
                 if let Some(&cur_dlsn) = l0.deleted_slots.get(slot)
                     && cur_dlsn <= *dlsn
@@ -1120,11 +1152,13 @@ impl TieredBm25Engine {
             return true;
         }
         if let Some(&(op_lsn, _)) = l0.slots.get(&slot)
+            && op_lsn <= snap.durable_lsn
             && op_lsn > seg.header.max_lsn
         {
             return true;
         }
         if let Some(&del_lsn) = l0.deleted_slots.get(&slot)
+            && del_lsn <= snap.durable_lsn
             && del_lsn > seg.header.max_lsn
         {
             return true;
@@ -1192,12 +1226,18 @@ impl TieredBm25Engine {
                 dead.insert(s);
             }
             for (&s, &(op_lsn, _)) in &l0.slots {
-                if op_lsn > seg.header.max_lsn && seg.present_slots.contains(s) {
+                if op_lsn <= snap.durable_lsn
+                    && op_lsn > seg.header.max_lsn
+                    && seg.present_slots.contains(s)
+                {
                     dead.insert(s);
                 }
             }
             for (&s, &del_lsn) in &l0.deleted_slots {
-                if del_lsn > seg.header.max_lsn && seg.present_slots.contains(s) {
+                if del_lsn <= snap.durable_lsn
+                    && del_lsn > seg.header.max_lsn
+                    && seg.present_slots.contains(s)
+                {
                     dead.insert(s);
                 }
             }
@@ -1271,17 +1311,25 @@ impl TieredBm25Engine {
                         }
                     }
                 } else {
-                    if let Some(ref rem_pub) = opts.public_removed_override {
-                        for s in (&seg.present_slots & rem_pub).iter() {
+                    if let Some(ref cur_pub) = opts.current_public_pages {
+                        for s in seg.present_slots.iter() {
                             if !dead.contains(&s) {
-                                flips.insert(s, false);
+                                flips.insert(s, cur_pub.contains(s));
                             }
                         }
-                    }
-                    if let Some(ref add_pub) = opts.public_added_override {
-                        for s in (&seg.present_slots & add_pub).iter() {
-                            if !dead.contains(&s) {
-                                flips.insert(s, true);
+                    } else {
+                        if let Some(ref rem_pub) = opts.public_removed_override {
+                            for s in (&seg.present_slots & rem_pub).iter() {
+                                if !dead.contains(&s) {
+                                    flips.insert(s, false);
+                                }
+                            }
+                        }
+                        if let Some(ref add_pub) = opts.public_added_override {
+                            for s in (&seg.present_slots & add_pub).iter() {
+                                if !dead.contains(&s) {
+                                    flips.insert(s, true);
+                                }
                             }
                         }
                     }
@@ -1373,8 +1421,18 @@ impl TieredBm25Engine {
             seg_dead_sigs.push(dead_sig);
         }
 
-        for (&slot, (_, chunks)) in &l0.slots {
-            if snap.wal_tail_mask.is_deleted_or_purged(slot) {
+        let l0_slot_visible = |slot: u32, op_lsn: Lsn| -> bool {
+            op_lsn <= snap.durable_lsn
+                && !snap.wal_tail_mask.is_deleted_or_purged(slot)
+                && !snap
+                    .wal_tail_mask
+                    .shadowed_slots
+                    .get(&slot)
+                    .is_some_and(|&sh_lsn| sh_lsn > op_lsn)
+        };
+
+        for (&slot, &(op_lsn, ref chunks)) in &l0.slots {
+            if !l0_slot_visible(slot, op_lsn) {
                 continue;
             }
             for c in chunks {
@@ -1742,10 +1800,9 @@ impl TieredBm25Engine {
         for (ti, &(th, _)) in q_terms.iter().enumerate() {
             if let Some(slots) = l0.inverted.get(&th) {
                 for &slot in slots {
-                    if snap.wal_tail_mask.is_deleted_or_purged(slot) {
-                        continue;
-                    }
-                    if let Some((_, chunks)) = l0.slots.get(&slot) {
+                    if let Some(&(op_lsn, ref chunks)) = l0.slots.get(&slot)
+                        && l0_slot_visible(slot, op_lsn)
+                    {
                         for c in chunks {
                             if c.emb_state == EMB_QUARANTINED {
                                 continue;
@@ -1797,33 +1854,37 @@ impl TieredBm25Engine {
                 if snap.wal_tail_mask.is_deleted_or_purged(slot) {
                     continue;
                 }
-                if let Some((_, chunks)) = l0.slots.get(&slot) {
-                    for c in chunks {
-                        if c.emb_state == EMB_QUARANTINED {
-                            continue;
-                        }
-                        let mut sc = 0.0_f64;
-                        for (ti, &(th, qtf)) in q_terms.iter().enumerate() {
-                            if let Ok(pos) = c.terms.binary_search_by_key(&th, |&(t, _)| t) {
-                                let tf = u32::from(c.terms[pos].1);
-                                sc += f64::from(qtf)
-                                    * term_idfs[ti]
-                                    * bm25_tf_component(tf, c.doc_len, avgdl);
+                if let Some(&(op_lsn, ref chunks)) = l0.slots.get(&slot)
+                    && op_lsn <= snap.durable_lsn
+                {
+                    if l0_slot_visible(slot, op_lsn) {
+                        for c in chunks {
+                            if c.emb_state == EMB_QUARANTINED {
+                                continue;
                             }
-                        }
-                        if sc > 0.0 {
-                            let item = HeapItem {
-                                score: sc,
-                                chunk_id: c.chunk_id,
-                                dense_slot: c.dense_slot,
-                                section_id: c.section_id,
-                                emb_state: c.emb_state,
-                            };
-                            push_hit(&mut top_heap, item, opts.top_k);
-                            if opts.include_null_vector_lane
-                                && matches!(c.emb_state, EMB_EMPTY | EMB_NULL | EMB_PENDING)
-                            {
-                                push_hit(&mut null_heap, item, opts.top_k);
+                            let mut sc = 0.0_f64;
+                            for (ti, &(th, qtf)) in q_terms.iter().enumerate() {
+                                if let Ok(pos) = c.terms.binary_search_by_key(&th, |&(t, _)| t) {
+                                    let tf = u32::from(c.terms[pos].1);
+                                    sc += f64::from(qtf)
+                                        * term_idfs[ti]
+                                        * bm25_tf_component(tf, c.doc_len, avgdl);
+                                }
+                            }
+                            if sc > 0.0 {
+                                let item = HeapItem {
+                                    score: sc,
+                                    chunk_id: c.chunk_id,
+                                    dense_slot: c.dense_slot,
+                                    section_id: c.section_id,
+                                    emb_state: c.emb_state,
+                                };
+                                push_hit(&mut top_heap, item, opts.top_k);
+                                if opts.include_null_vector_lane
+                                    && matches!(c.emb_state, EMB_EMPTY | EMB_NULL | EMB_PENDING)
+                                {
+                                    push_hit(&mut null_heap, item, opts.top_k);
+                                }
                             }
                         }
                     }
@@ -1889,7 +1950,9 @@ impl TieredBm25Engine {
             {
                 continue;
             }
-            if let Some((_, chunks)) = l0.slots.get(&slot) {
+            if let Some(&(op_lsn, ref chunks)) = l0.slots.get(&slot)
+                && l0_slot_visible(slot, op_lsn)
+            {
                 for c in chunks {
                     if c.emb_state == EMB_QUARANTINED {
                         continue;
@@ -2210,9 +2273,17 @@ impl TieredBm25Engine {
         let mut matched: Vec<usize> = Vec::with_capacity(m);
 
         loop {
-            let heap_full = top_heap.len() >= eff_k;
+            let top_full = top_heap.len() >= eff_k;
+            let null_full = !opts.include_null_vector_lane || null_heap.len() >= opts.top_k;
+            let heap_full = top_full && null_full;
             let threshold = if heap_full {
-                top_heap.peek().map(|h| h.score).unwrap_or(0.0)
+                let top_min = top_heap.peek().map(|h| h.score).unwrap_or(0.0);
+                if opts.include_null_vector_lane {
+                    let null_min = null_heap.peek().map(|h| h.score).unwrap_or(0.0);
+                    top_min.min(null_min)
+                } else {
+                    top_min
+                }
             } else {
                 0.0
             };
@@ -3124,6 +3195,44 @@ mod tests {
             assert!((a.score - b.score).abs() < 1e-11);
         }
 
+        // Legacy GBBM2503 with current_public_pages must match public_removed_override bit-for-bit
+        // and update dead_df_cache cleanly when current_public_pages narrows further.
+        let opts_cur = Bm25SearchOptions {
+            top_k: 10,
+            public_world_idf: true,
+            current_public_pages: Some(Arc::new(pub_allow.clone())),
+            ..Default::default()
+        };
+        let got_cur = eng
+            .search("legacytoken item005", Some(&pub_allow), &snap, &opts_cur)
+            .unwrap();
+        assert_eq!(got_cur.hits.len(), exp.hits.len());
+        for (a, b) in got_cur.hits.iter().zip(exp.hits.iter()) {
+            assert_eq!(a.chunk_id, b.chunk_id);
+            assert!((a.score - b.score).abs() < 1e-11);
+        }
+        let mut narrower_pub = RoaringBitmap::new();
+        for s in 0..20_u32 {
+            narrower_pub.insert(s);
+        }
+        let opts_narrow = Bm25SearchOptions {
+            top_k: 10,
+            public_world_idf: true,
+            current_public_pages: Some(Arc::new(narrower_pub.clone())),
+            ..Default::default()
+        };
+        let got_narrow = eng
+            .search("legacytoken item005", Some(&narrower_pub), &snap, &opts_narrow)
+            .unwrap();
+        let exp_narrow = ref_eng
+            .search("legacytoken item005", Some(&narrower_pub), &snap, &opts_narrow)
+            .unwrap();
+        assert_eq!(got_narrow.hits.len(), exp_narrow.hits.len());
+        for (a, b) in got_narrow.hits.iter().zip(exp_narrow.hits.iter()) {
+            assert_eq!(a.chunk_id, b.chunk_id);
+            assert!((a.score - b.score).abs() < 1e-11);
+        }
+
         eng.compact_tier2_with_public(0, &HashSet::new(), Some(&pub_allow)).unwrap();
         let eng2 = TieredBm25Engine::open_or_empty(&tmp).unwrap();
         assert!(eng2.seg_set.read().unwrap().segments[0].header.format_v4);
@@ -3600,6 +3709,173 @@ mod tests {
         for h in readers {
             h.join().unwrap();
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn l0_snapshot_isolation_purged_eviction_gbbm2503_public_idf_and_null_lane() {
+        let tmp = std::env::temp_dir().join(format!(
+            "gbrain_bm25_iso_purge_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let eng = TieredBm25Engine::open_or_empty(&tmp).unwrap();
+        // Flush slot 1 (public) at LSN 5 to disk.
+        eng.apply_put_page(
+            1,
+            Lsn(5),
+            true,
+            vec![(101, 0, EMB_READY, "publicanchor sharedterm".into())],
+        );
+        eng.flush_and_compact_uncancellable(false, &HashSet::new())
+            .unwrap();
+
+        // Future private overwrite at LSN 6 lands in L0.
+        eng.apply_put_page(
+            1,
+            Lsn(6),
+            false,
+            vec![(102, 0, EMB_READY, "secretfuture sharedterm".into())],
+        );
+
+        let snap_lsn5 = ConsistentSnapshot {
+            checkpoint_lsn: Lsn(5),
+            durable_lsn: Lsn(5),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        let opts = Bm25SearchOptions {
+            top_k: 10,
+            public_world_idf: true,
+            ..Default::default()
+        };
+        let mut allow1 = RoaringBitmap::new();
+        allow1.insert(1);
+
+        // Both rare-pushdown and general WAND at LSN 5 must NOT see LSN 6 L0 chunks and MUST still see LSN 5 disk chunk.
+        let r_rare_secret = eng
+            .search("secretfuture", Some(&allow1), &snap_lsn5, &opts)
+            .unwrap();
+        assert!(r_rare_secret.hits.is_empty());
+        let r_wand_secret = eng.search("secretfuture", None, &snap_lsn5, &opts).unwrap();
+        assert!(r_wand_secret.hits.is_empty());
+        let r_rare_old = eng
+            .search("publicanchor", Some(&allow1), &snap_lsn5, &opts)
+            .unwrap();
+        assert_eq!(r_rare_old.hits.len(), 1);
+        assert_eq!(r_rare_old.hits[0].chunk_id, 101);
+        let r_wand_old = eng.search("publicanchor", None, &snap_lsn5, &opts).unwrap();
+        assert_eq!(r_wand_old.hits.len(), 1);
+        assert_eq!(r_wand_old.hits[0].chunk_id, 101);
+
+        // Shadowed L0 entry (sh_lsn > op_lsn) must be suppressed on lagging readers.
+        let mut snap_shadow = ConsistentSnapshot {
+            checkpoint_lsn: Lsn(5),
+            durable_lsn: Lsn(7),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        snap_shadow.wal_tail_mask.shadowed_slots.insert(1, Lsn(7));
+        assert!(
+            eng.search("secretfuture", None, &snap_shadow, &opts)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        assert!(
+            eng.search("secretfuture", Some(&allow1), &snap_shadow, &opts)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+
+        // Purging slot 1 while it sits in L0 must evict it from L0 so a later compaction never resurrects it.
+        let mut purged = HashSet::new();
+        purged.insert(1_u32);
+        eng.flush_and_compact_uncancellable(true, &purged).unwrap();
+        let snap_lsn10 = ConsistentSnapshot {
+            checkpoint_lsn: Lsn(6),
+            durable_lsn: Lsn(10),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        assert!(
+            eng.search("secretfuture", None, &snap_lsn10, &opts)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        // Second compaction with empty purged set must NOT resurrect slot 1.
+        eng.apply_put_page(
+            2,
+            Lsn(8),
+            true,
+            vec![(201, 0, EMB_READY, "survivor alpha".into())],
+        );
+        eng.flush_and_compact_uncancellable(true, &HashSet::new())
+            .unwrap();
+        assert!(
+            eng.search("secretfuture", None, &snap_lsn10, &opts)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+
+        // WAND null-vector lane must not prune lower-scoring NULL-vector chunks when top_heap fills.
+        for s in 10..40_u32 {
+            eng.apply_put_page(
+                s,
+                Lsn(10 + u64::from(s)),
+                true,
+                vec![(
+                    1000 + u64::from(s),
+                    0,
+                    EMB_READY,
+                    "lantern lantern lantern lantern".into(),
+                )],
+            );
+        }
+        // One longer chunk with EMB_NULL (lower BM25 score than the short repeated ready chunks).
+        eng.apply_put_page(
+            50,
+            Lsn(100),
+            true,
+            vec![(
+                5000,
+                0,
+                EMB_NULL,
+                "lantern filler word one two three four five six seven eight nine ten eleven twelve"
+                    .into(),
+            )],
+        );
+        eng.flush_and_compact_uncancellable(true, &HashSet::new())
+            .unwrap();
+        let snap_hi = ConsistentSnapshot {
+            checkpoint_lsn: Lsn(100),
+            durable_lsn: Lsn(200),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        let null_opts = Bm25SearchOptions {
+            top_k: 5,
+            include_null_vector_lane: true,
+            ..Default::default()
+        };
+        let res_null = eng.search("lantern", None, &snap_hi, &null_opts).unwrap();
+        assert!(
+            res_null.null_vector_hits.iter().any(|h| h.chunk_id == 5000),
+            "WAND must retain lower-scoring EMB_NULL chunk in null_vector_hits"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

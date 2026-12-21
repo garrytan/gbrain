@@ -753,8 +753,10 @@ fn apply_op_to_tail_mask(
             mask.deleted_or_purged_slots.insert(*dense_slot);
             mask.shadowed_slots.insert(*dense_slot, lsn);
             mask.policy_overrides.remove(dense_slot);
-            mask.edge_deltas
-                .retain(|ed| ed.src_slot != *dense_slot && ed.dst_slot != *dense_slot);
+            mask.edge_deltas.retain(|ed| {
+                ed.op == gbrain_contract::EdgeDeltaOp::Remove
+                    || (ed.src_slot != *dense_slot && ed.dst_slot != *dense_slot)
+            });
         }
         WalOp::UpdatePolicy {
             acl_ref,

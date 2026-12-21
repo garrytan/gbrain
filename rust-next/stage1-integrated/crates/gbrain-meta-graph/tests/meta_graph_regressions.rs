@@ -667,3 +667,443 @@ fn renamed_page_old_disk_slug_does_not_resolve_before_or_after_checkpoint_and_re
     assert_eq!(reopened.lookup_slug("notes/new").unwrap(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn acl_tail_policy_json_regrants_cache_isolation_and_roaring_invariants() {
+    let dir = unique_tmp_dir("acl-tail-policy-json");
+    let mut input = RoaringBuildInput::default();
+    input.live_pages.insert(1);
+    input.live_pages.insert(2);
+    input.live_pages.insert(3);
+    input.quarantined_pages.insert(3);
+    input.by_acl.entry(20).or_default().insert(1);
+    input.by_acl.entry(30).or_default().insert(2);
+    input.by_acl.entry(0).or_default().insert(3);
+    input.by_acl.entry(40).or_default().insert(4);
+    input.page_chunk_ranges = vec![
+        gbrain_meta_graph::PageChunkRange::default(),
+        gbrain_meta_graph::PageChunkRange { first_chunk_id: 100, chunk_count: 2, flags: 0 },
+        gbrain_meta_graph::PageChunkRange { first_chunk_id: 200, chunk_count: 1, flags: 0 },
+        gbrain_meta_graph::PageChunkRange { first_chunk_id: 300, chunk_count: 1, flags: 0 },
+        gbrain_meta_graph::PageChunkRange { first_chunk_id: 400, chunk_count: 1, flags: 0 },
+    ];
+    let roaring = DemandRoaringIndex::build(&dir, &input).unwrap();
+
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+    let mut initial_principals = BTreeSet::new();
+    initial_principals.insert("alice-example".to_string());
+    initial_principals.insert("bob-example".to_string());
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 20,
+        is_public_world: false,
+        allowed_principals: initial_principals.clone(),
+    });
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 30,
+        is_public_world: false,
+        allowed_principals: initial_principals,
+    });
+
+    // 1. WAL-tail UpdatePolicy removes alice-example from acl_ref=20 via policy_json before apply_wal_op.
+    let mut only_bob = BTreeSet::new();
+    only_bob.insert("bob-example".to_string());
+    let updated_json = serde_json::to_string(&AclPolicyRule {
+        acl_ref: 20,
+        is_public_world: false,
+        allowed_principals: only_bob,
+    })
+    .unwrap();
+    let mut snap_policy_tighten = empty_snap();
+    snap_policy_tighten.policy_epoch = 1;
+    snap_policy_tighten.wal_tail_mask.acl_policy_overrides.insert(
+        20,
+        WalAclPolicyOverride {
+            policy_json: updated_json,
+            is_public_world: false,
+            lsn: Lsn(5),
+        },
+    );
+    assert!(
+        !acl.allowed_pages(Some("alice-example"), &roaring, &snap_policy_tighten)
+            .unwrap()
+            .contains(1)
+    );
+    assert!(
+        !acl.allowed_non_public_pages("alice-example", &roaring, &snap_policy_tighten)
+            .unwrap()
+            .contains(1)
+    );
+    assert!(
+        acl.allowed_pages(Some("bob-example"), &roaring, &snap_policy_tighten)
+            .unwrap()
+            .contains(1)
+    );
+
+    // 2. Blanket revoke followed by single-rule regrant in the same WAL tail grants ONLY acl_ref=20.
+    let mut snap_regrant = empty_snap();
+    snap_regrant.caller_grant_epoch = 6;
+    snap_regrant
+        .wal_tail_mask
+        .revoked_principals
+        .insert("alice-example".to_string(), 5);
+    snap_regrant
+        .wal_tail_mask
+        .revoked_principals
+        .insert("member:alice-example".to_string(), 5);
+    snap_regrant
+        .wal_tail_mask
+        .regranted_rule_grants
+        .insert(("alice-example".to_string(), 20), 6);
+    snap_regrant
+        .wal_tail_mask
+        .regranted_rule_grants
+        .insert(("member:alice-example".to_string(), 20), 6);
+    let allowed_rg = acl
+        .allowed_pages(Some("alice-example"), &roaring, &snap_regrant)
+        .unwrap();
+    assert!(allowed_rg.contains(1), "regranted acl_ref=20 must be readable");
+    assert!(!allowed_rg.contains(2), "un-regranted acl_ref=30 must stay denied");
+    let non_pub_rg = acl
+        .allowed_non_public_pages("alice-example", &roaring, &snap_regrant)
+        .unwrap();
+    assert!(non_pub_rg.contains(1));
+    assert!(!non_pub_rg.contains(2));
+
+    // 3. Snapshot with deleted_or_purged_slots must NOT poison Policy5AclCache for an older snapshot.
+    let mut snap_with_del = empty_snap();
+    snap_with_del.wal_tail_mask.deleted_or_purged_slots.insert(1);
+    let after_del = acl
+        .allowed_pages(Some("alice-example"), &roaring, &snap_with_del)
+        .unwrap();
+    assert!(!after_del.contains(1));
+    let older_snap = empty_snap();
+    let older_allowed = acl
+        .allowed_pages(Some("alice-example"), &roaring, &older_snap)
+        .unwrap();
+    assert!(
+        older_allowed.contains(1),
+        "older snapshot must still see slot 1 (no cache poisoning from deleted_or_purged_slots)"
+    );
+
+    // 4. Un-quarantining disk slot 3 via PutPage makes it live again, and empty chunks clears overlay range.
+    assert!(!roaring.live_pages(&older_snap).unwrap().contains(3));
+    roaring.apply_wal_op(
+        &WalOp::PutPage {
+            page_id: 3,
+            dense_slot: 3,
+            source_id: "default".into(),
+            slug: "slot-3".into(),
+            title: "Slot 3".into(),
+            page_type: "note".into(),
+            body: "unquarantined".into(),
+            acl_ref: 0,
+            is_public_world: true,
+            member_owner_id: None,
+            effective_date_us: 1,
+            revision: 2,
+            chunks: vec![],
+            edge_deltas: vec![],
+            request_id: None,
+            payload_sha256: None,
+        },
+        Some(1),
+        Some(1),
+    );
+    assert!(
+        roaring.live_pages(&older_snap).unwrap().contains(3),
+        "non-quarantined PutPage must override disk KIND_QUARANTINED_PAGES"
+    );
+    let mut bm3 = RoaringBitmap::new();
+    bm3.insert(3);
+    assert!(
+        roaring.expand_pages_to_chunks(&bm3).unwrap().is_empty(),
+        "empty-chunk PutPage must clear stale chunk range for slot 3"
+    );
+
+    // 5. UpdatePolicy promoting acl_ref=40 to public must NOT promote dead disk slot 4 into public_pages.
+    roaring.apply_wal_op(
+        &WalOp::UpdatePolicy {
+            acl_ref: 40,
+            policy_json: "{}".into(),
+            is_public_world: true,
+            affected_slots: vec![],
+            new_policy_epoch: 2,
+        },
+        None,
+        None,
+    );
+    assert!(
+        !roaring.public_pages().unwrap().contains(4),
+        "deleted disk slot 4 must not be promoted into public_pages"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scoped_claim_withdrawal_fails_closed_without_allowed_origin_slot() {
+    let dir = unique_tmp_dir("facts-scoped-fail-closed");
+    let store = FactStore::open_or_empty(&dir).unwrap();
+    let claim = "confidential milestone note";
+    store.apply_wal_op(&WalOp::WithdrawFact {
+        source_id: "default".into(),
+        subject: Some("memory/members/other-example".into()),
+        fingerprint_v2: fact_fingerprint_v2(claim),
+        fingerprint_v1: fact_fingerprint_v1(claim),
+        legacy_prefix_16hex: None,
+        withdrawn_at_us: 100,
+        request_id: None,
+    });
+    let snap = empty_snap();
+    let empty_allow = RoaringBitmap::new();
+    let mut slot7_allow = RoaringBitmap::new();
+    slot7_allow.insert(7);
+
+    // Scoped caller without a verified allowed origin_dense_slot MUST NOT observe tombstones.
+    assert!(!store.is_claim_withdrawn_scoped(
+        "default",
+        Some("memory/members/other-example"),
+        None,
+        claim,
+        &snap,
+        Some(&empty_allow),
+    ));
+    assert!(!store.is_claim_withdrawn_scoped(
+        "default",
+        None,
+        None,
+        claim,
+        &snap,
+        Some(&empty_allow),
+    ));
+    assert!(!store.is_claim_withdrawn_scoped(
+        "default",
+        Some("memory/members/other-example"),
+        Some(8),
+        claim,
+        &snap,
+        Some(&slot7_allow),
+    ));
+    // Verified allowed origin_dense_slot and unscoped admin checks still work.
+    assert!(store.is_claim_withdrawn_scoped(
+        "default",
+        Some("memory/members/other-example"),
+        Some(7),
+        claim,
+        &snap,
+        Some(&slot7_allow),
+    ));
+    assert!(store.is_claim_withdrawn(
+        "default",
+        Some("memory/members/other-example"),
+        claim,
+        &snap,
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_store_acl_override_fresh_purge_multisource_and_corrupt_compaction() {
+    // A. Purging an uncheckpointed page on a fresh store must reopen cleanly.
+    let fresh_dir = unique_tmp_dir("meta-fresh-purge");
+    let fresh = DemandMetaStore::open_or_empty(&fresh_dir).unwrap();
+    fresh.apply_wal_op(&WalOp::PutPage {
+        page_id: 1,
+        dense_slot: 0,
+        source_id: "default".into(),
+        slug: "fresh/ephemeral".into(),
+        title: "Ephemeral".into(),
+        page_type: "note".into(),
+        body: "to be purged before first checkpoint".into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 1,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    fresh.physical_purge_slot(0).unwrap();
+    let fresh_reopened = DemandMetaStore::open_or_empty(&fresh_dir).unwrap();
+    let fm0 = fresh_reopened.read_fixed_meta(0).unwrap().unwrap();
+    assert!(!fm0.is_live());
+    assert!(fresh_reopened.get_page_by_slot(0, &empty_snap()).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&fresh_dir);
+
+    // B. Multi-source purge preserves default slug, get_page_by_slot honors acl_policy_overrides,
+    //    and apply_wal_op(PurgePage) immediately masks disk slots before physical_purge_slot.
+    let dir = unique_tmp_dir("meta-acl-multisource");
+    let store = DemandMetaStore::open_or_empty(&dir).unwrap();
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 10,
+        dense_slot: 0,
+        source_id: "default".into(),
+        slug: "shared-slug".into(),
+        title: "Default Page".into(),
+        page_type: "note".into(),
+        body: "default body".into(),
+        acl_ref: 42,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 1,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 11,
+        dense_slot: 1,
+        source_id: "slack".into(),
+        slug: "shared-slug".into(),
+        title: "Slack Page".into(),
+        page_type: "note".into(),
+        body: "slack body".into(),
+        acl_ref: 42,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 1,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+
+    // Overlay path honors acl_policy_overrides.
+    let mut snap_demote = empty_snap();
+    snap_demote.wal_tail_mask.acl_policy_overrides.insert(
+        42,
+        WalAclPolicyOverride {
+            policy_json: "{}".into(),
+            is_public_world: false,
+            lsn: Lsn(3),
+        },
+    );
+    assert!(
+        !store
+            .get_page_by_slot(0, &snap_demote)
+            .unwrap()
+            .unwrap()
+            .is_public_world
+    );
+
+    let fs = gbrain_wal::OsDurableFs::new(&dir).unwrap();
+    store.checkpoint_flush(&fs).unwrap();
+
+    // Disk path honors acl_policy_overrides too.
+    assert!(
+        !store
+            .get_page_by_slot(0, &snap_demote)
+            .unwrap()
+            .unwrap()
+            .is_public_world
+    );
+
+    // Purging non-default slot 1 must NOT delete default source's "shared-slug" mapping.
+    store.apply_wal_op(&WalOp::PurgePage {
+        page_id: 11,
+        dense_slot: 1,
+        purged_at_us: 100,
+        request_id: None,
+    });
+    // Immediately after apply_wal_op(PurgePage), slot 1 is hidden even before physical_purge_slot.
+    assert!(store.get_page_by_slot(1, &empty_snap()).unwrap().is_none());
+    assert_eq!(store.lookup_slug_in_source("default", "shared-slug").unwrap(), Some(0));
+    store.physical_purge_slot(1).unwrap();
+    assert_eq!(store.lookup_slug_in_source("default", "shared-slug").unwrap(), Some(0));
+    let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
+    assert_eq!(reopened.lookup_slug_in_source("default", "shared-slug").unwrap(), Some(0));
+    assert_eq!(reopened.lookup_slug_in_source("slack", "shared-slug").unwrap(), None);
+
+    // C. Corrupt/truncated slug_pool on a surviving page causes physical_purge_slot to fail closed.
+    let gen_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta_gen.json")).unwrap()).unwrap();
+    let slug_file = gen_json["slug_pool"].as_str().unwrap();
+    std::fs::write(dir.join(slug_file), b"").unwrap();
+    let err = reopened.physical_purge_slot(1).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn csr_tail_readd_supersedes_cycle_generation_deltas_and_fail_closed_rebuild() {
+    let dir = unique_tmp_dir("csr-tail-readd");
+    let g = PackedCsrGraph::build(&dir, 4, &[(0, 1, LinkKind::Supersedes)]).unwrap();
+    // Remove (0 -> 1) in checkpointed delta, then re-add (0 -> 1) in WAL tail.
+    g.apply_deltas(&[gbrain_contract::PackedEdgeDelta {
+        src_slot: 0,
+        dst_slot: 1,
+        kind: LinkKind::Supersedes,
+        op: gbrain_contract::EdgeDeltaOp::Remove,
+    }]);
+    g.persist_deltas().unwrap();
+
+    let mut snap = empty_snap();
+    snap.wal_tail_mask
+        .edge_deltas
+        .push(gbrain_contract::PackedEdgeDelta {
+            src_slot: 0,
+            dst_slot: 1,
+            kind: LinkKind::Supersedes,
+            op: gbrain_contract::EdgeDeltaOp::Add,
+        });
+    assert_eq!(g.outlinks(0, Some(LinkKind::Supersedes), &snap).unwrap().len(), 1);
+    assert_eq!(g.backlinks(1, Some(LinkKind::Supersedes), &snap).unwrap().len(), 1);
+    assert!(
+        !g.check_supersedes_acyclic(1, 0, &snap).unwrap(),
+        "re-added WAL-tail Supersedes edge must still block closing cycle 1 -> 0"
+    );
+
+    // Duplicate disk + delta edge must deduplicate on read and on compact_contraction.
+    g.apply_deltas(&[
+        gbrain_contract::PackedEdgeDelta {
+            src_slot: 0,
+            dst_slot: 1,
+            kind: LinkKind::Supersedes,
+            op: gbrain_contract::EdgeDeltaOp::Add,
+        },
+        gbrain_contract::PackedEdgeDelta {
+            src_slot: 1,
+            dst_slot: 2,
+            kind: LinkKind::Mention,
+            op: gbrain_contract::EdgeDeltaOp::Add,
+        },
+    ]);
+    let live = g.compact_contraction(4).unwrap();
+    assert_eq!(live, 2, "compaction must deduplicate disk+delta edges");
+
+    // A stale legacy csr_deltas.bin left from a crash before unlink must NOT apply to gen >= 1.
+    let mut stale_buf = Vec::new();
+    stale_buf.extend_from_slice(&0_u32.to_le_bytes()); // n_add
+    stale_buf.extend_from_slice(&1_u32.to_le_bytes()); // n_rem = 1
+    stale_buf.extend_from_slice(&0_u32.to_le_bytes()); // n_purged
+    stale_buf.extend_from_slice(&0_u32.to_le_bytes());
+    stale_buf.extend_from_slice(&1_u32.to_le_bytes());
+    stale_buf.push(LinkKind::Supersedes as u8);
+    std::fs::write(dir.join("csr_deltas.bin"), &stale_buf).unwrap();
+    let reopened = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    assert_eq!(
+        reopened
+            .outlinks(0, Some(LinkKind::Supersedes), &empty_snap())
+            .unwrap()
+            .len(),
+        1,
+        "stale legacy csr_deltas.bin must not suppress compacted gen edges"
+    );
+
+    // rebuild_from_authoritative must fail closed when csr_meta is corrupt without deleting prior gen.
+    let gen_before: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("csr_gen.json")).unwrap()).unwrap();
+    let meta_name = gen_before["csr_meta"].as_str().unwrap().to_string();
+    std::fs::write(dir.join(&meta_name), b"BADMAGIC").unwrap();
+    let err = PackedCsrGraph::rebuild_from_authoritative(&dir, 0, &HashSet::new()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    let gen_after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("csr_gen.json")).unwrap()).unwrap();
+    assert_eq!(gen_before, gen_after, "failed rebuild must not overwrite csr_gen.json");
+    let _ = std::fs::remove_dir_all(&dir);
+}

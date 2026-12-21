@@ -307,12 +307,18 @@ impl DurableFs for OsDurableFs {
 
     fn full_sync_file(&self, rel_path: &Path) -> io::Result<()> {
         let path = self.resolve(rel_path)?;
-        if let Some((file, tick)) = self.fd_cache.read().unwrap().get(&path) {
-            tick.store(
-                self.fd_cache_tick.fetch_add(1, Ordering::Relaxed),
-                Ordering::Relaxed,
-            );
-            return sync_file_strict(file);
+        let cached = {
+            let r = self.fd_cache.read().unwrap();
+            r.get(&path).map(|(file, tick)| {
+                tick.store(
+                    self.fd_cache_tick.fetch_add(1, Ordering::Relaxed),
+                    Ordering::Relaxed,
+                );
+                Arc::clone(file)
+            })
+        };
+        if let Some(file) = cached {
+            return sync_file_strict(&file);
         }
         let file = OpenOptions::new()
             .read(true)

@@ -124,7 +124,7 @@ pub struct VectorEngine {
     l0_persisted_gen: std::sync::atomic::AtomicU64,
     l0_persist_lock: std::sync::Mutex<()>,
     purged_slots: RwLock<HashSet<u32>>,
-    cleared_disk_slots: RwLock<HashSet<u32>>,
+    cleared_disk_slots: RwLock<HashMap<u32, Lsn>>,
     active_searches: AtomicUsize,
     effective_vcpus: usize,
 }
@@ -145,7 +145,11 @@ impl VectorEngine {
         };
         let index_lsn = Self::load_index_lsn(&root.join(VECTOR_META_FILE))?;
         let l0_map = Self::load_l0_file(&root.join("l0_vectors.bin"))?;
-        let cleared_disk = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
+        let cleared_disk: HashMap<u32, Lsn> =
+            Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?
+                .into_iter()
+                .map(|s| (s, Lsn::ZERO))
+                .collect();
         Ok(Arc::new(Self {
             root,
             fp16,
@@ -197,17 +201,24 @@ impl VectorEngine {
 
         let ready_orig_u32: Vec<u32> = ready_orig_indices.iter().map(|&x| x as u32).collect();
         let ivfpq = if ready_slots.len() == entries.len() {
-            PartitionedIvfPqIndex::build_from_fp16(root, fp16_bytes, &ready_slots, None, cfg)?
+            PartitionedIvfPqIndex::build_from_fp16_with_cache(
+                root,
+                fp16_bytes,
+                &ready_slots,
+                None,
+                cfg,
+                part_cache_mb,
+            )?
         } else {
-            PartitionedIvfPqIndex::build_from_fp16(
+            PartitionedIvfPqIndex::build_from_fp16_with_cache(
                 root,
                 &ready_bytes,
                 &ready_slots,
                 Some(&ready_orig_u32),
                 cfg,
+                part_cache_mb,
             )?
         };
-        let _ = part_cache_mb;
         let stale_l0 = root.join("l0_vectors.bin");
         let stale_cleared = root.join("cleared_vector_slots.bin");
         let mut removed_stale = false;
@@ -234,7 +245,7 @@ impl VectorEngine {
             l0_persisted_gen: std::sync::atomic::AtomicU64::new(0),
             l0_persist_lock: std::sync::Mutex::new(()),
             purged_slots: RwLock::new(HashSet::new()),
-            cleared_disk_slots: RwLock::new(HashSet::new()),
+            cleared_disk_slots: RwLock::new(HashMap::new()),
             active_searches: AtomicUsize::new(0),
             effective_vcpus: crate::cpu_quota::detect_effective_vcpus(),
         }))
@@ -353,18 +364,15 @@ impl VectorEngine {
         *self.index_lsn.read().unwrap()
     }
 
-    fn persist_index_lsn(root: &Path, lsn: Lsn) -> io::Result<()> {
+    fn write_atomic_synced(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
         use std::io::Write;
-        let mut buf = [0_u8; 20];
-        buf[0..8].copy_from_slice(VECTOR_META_MAGIC);
-        buf[8..16].copy_from_slice(&lsn.get().to_le_bytes());
-        let crc = gbrain_contract::crc32c(&buf[0..16]);
-        buf[16..20].copy_from_slice(&crc.to_le_bytes());
-        let tmp = root.join(format!("{VECTOR_META_FILE}.tmp"));
-        let dst = root.join(VECTOR_META_FILE);
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = root.join(format!("{name}.tmp.{}.{seq}", std::process::id()));
+        let dst = root.join(name);
         let wres: io::Result<()> = (|| {
             let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&buf)?;
+            f.write_all(data)?;
             crate::sync_file_strict(&f)?;
             Ok(())
         })();
@@ -377,6 +385,15 @@ impl VectorEngine {
         std::fs::rename(&tmp, &dst)?;
         crate::sync_dir_strict(root)?;
         Ok(())
+    }
+
+    fn persist_index_lsn(root: &Path, lsn: Lsn) -> io::Result<()> {
+        let mut buf = [0_u8; 20];
+        buf[0..8].copy_from_slice(VECTOR_META_MAGIC);
+        buf[8..16].copy_from_slice(&lsn.get().to_le_bytes());
+        let crc = gbrain_contract::crc32c(&buf[0..16]);
+        buf[16..20].copy_from_slice(&crc.to_le_bytes());
+        Self::write_atomic_synced(root, VECTOR_META_FILE, &buf)
     }
 
     fn load_index_lsn(path: &Path) -> io::Result<Lsn> {
@@ -439,29 +456,39 @@ impl VectorEngine {
         }
         let mut vec_f32 = Box::new([0.0_f32; DIM]);
         decode_fp16_bytes_into_f32(&bytes, &mut vec_f32);
-        let mut l0 = self.l0_by_slot.write().unwrap();
-        let vec_list = l0.entry(dense_slot).or_default();
-        vec_list.retain(|e| e.chunk_id != chunk_id);
-        vec_list.push(L0VectorEntry {
-            chunk_id,
-            dense_slot,
-            emb_state,
-            vector_space_id,
-            lsn,
-            fp16_bytes: bytes,
-            vec_f32,
-        });
-        drop(l0);
-        self.purged_slots.write().unwrap().remove(&dense_slot);
-        // Never remove `dense_slot` from `cleared_disk_slots` on L0 upsert: on-disk
-        // `fp16_vectors.bin` / `ivfpq_index.bin` still hold any superseded vector until
-        // rewritten, so removing the tombstone would resurrect stale disk chunks on
-        // `load_embedded_chunk_ids`, IVF-PQ rebuild, or later L0 removal.
-        if self.fp16.num_vectors() > 0 {
-            self.cleared_disk_slots.write().unwrap().insert(dense_slot);
+        {
+            let mut l0 = self.l0_by_slot.write().unwrap();
+            let mut cleared = self.cleared_disk_slots.write().unwrap();
+            let mut purged = self.purged_slots.write().unwrap();
+            let vec_list = l0.entry(dense_slot).or_default();
+            vec_list.retain(|e| e.chunk_id != chunk_id);
+            vec_list.push(L0VectorEntry {
+                chunk_id,
+                dense_slot,
+                emb_state,
+                vector_space_id,
+                lsn,
+                fp16_bytes: bytes,
+                vec_f32,
+            });
+            // Never remove `dense_slot` from `cleared_disk_slots` on L0 upsert: on-disk
+            // `fp16_vectors.bin` / `ivfpq_index.bin` still hold any superseded vector until
+            // rewritten, so removing the tombstone would resurrect stale disk chunks on
+            // `load_embedded_chunk_ids`, IVF-PQ rebuild, or later L0 removal.
+            if self.fp16.num_vectors() > 0 {
+                cleared
+                    .entry(dense_slot)
+                    .and_modify(|prev| {
+                        if lsn < *prev {
+                            *prev = lsn;
+                        }
+                    })
+                    .or_insert(lsn);
+            }
+            purged.remove(&dense_slot);
+            self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
+            self.l0_dirty.store(true, Ordering::Release);
         }
-        self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
-        self.l0_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -469,8 +496,10 @@ impl VectorEngine {
     /// FP16/IVF-PQ vectors for `dense_slot` so quarantined or vectorless `PutPage` replacements
     /// never resurrect stale on-disk vectors after checkpoint/restart.
     pub fn clear_slot_vectors(&self, dense_slot: u32) {
-        let removed_l0 = self.l0_by_slot.write().unwrap().remove(&dense_slot).is_some();
-        let inserted_cleared = self.cleared_disk_slots.write().unwrap().insert(dense_slot);
+        let mut l0 = self.l0_by_slot.write().unwrap();
+        let mut cleared = self.cleared_disk_slots.write().unwrap();
+        let removed_l0 = l0.remove(&dense_slot).is_some();
+        let inserted_cleared = cleared.insert(dense_slot, Lsn::ZERO) != Some(Lsn::ZERO);
         if removed_l0 || inserted_cleared {
             self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.l0_dirty.store(true, Ordering::Release);
@@ -482,7 +511,6 @@ impl VectorEngine {
     }
 
     pub fn persist_l0(&self) -> io::Result<()> {
-        use std::io::Write;
         let _pl = self.l0_persist_lock.lock().unwrap();
         let is_dirty = self.l0_dirty.load(Ordering::Acquire)
             || self.l0_dirty_gen.load(Ordering::Acquire)
@@ -516,7 +544,7 @@ impl VectorEngine {
             let cleared_buf = if cleared.is_empty() {
                 None
             } else {
-                let mut sorted: Vec<u32> = cleared.iter().copied().collect();
+                let mut sorted: Vec<u32> = cleared.keys().copied().collect();
                 sorted.sort_unstable();
                 let mut cbuf = Vec::with_capacity(4 + sorted.len() * 4);
                 cbuf.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
@@ -527,56 +555,35 @@ impl VectorEngine {
             };
             (cur_gen, buf, cleared_buf)
         };
-        let tmp = self.root.join("l0_vectors.bin.tmp");
         let dst = self.root.join("l0_vectors.bin");
-        match buf_opt {
-            None => {
-                if dst.exists() {
-                    std::fs::remove_file(&dst)?;
-                    crate::sync_dir_strict(&self.root)?;
-                }
-            }
-            Some(buf) => {
-                let wres: io::Result<()> = (|| {
-                    let mut f = std::fs::File::create(&tmp)?;
-                    f.write_all(&buf)?;
-                    crate::sync_file_strict(&f)?;
-                    Ok(())
-                })();
-                if let Err(e) = wres {
-                    if tmp.is_file() {
-                        let _ = std::fs::remove_file(&tmp);
-                    }
-                    return Err(e);
-                }
-                std::fs::rename(&tmp, &dst)?;
-                crate::sync_dir_strict(&self.root)?;
-            }
-        }
-        let ctmp = self.root.join("cleared_vector_slots.bin.tmp");
         let cdst = self.root.join("cleared_vector_slots.bin");
-        match cleared_buf_opt {
+        let write_l0 = |opt: Option<&[u8]>| -> io::Result<()> {
+            match opt {
+                None => {
+                    if dst.exists() {
+                        std::fs::remove_file(&dst)?;
+                        crate::sync_dir_strict(&self.root)?;
+                    }
+                }
+                Some(buf) => {
+                    Self::write_atomic_synced(&self.root, "l0_vectors.bin", buf)?;
+                }
+            }
+            Ok(())
+        };
+        match cleared_buf_opt.as_deref() {
+            Some(cbuf) => {
+                // Fail-closed crash ordering: persist cleared_vector_slots.bin BEFORE updating/removing
+                // l0_vectors.bin so a crash never resurrects cleared/quarantined on-disk vectors.
+                Self::write_atomic_synced(&self.root, "cleared_vector_slots.bin", cbuf)?;
+                write_l0(buf_opt.as_deref())?;
+            }
             None => {
+                write_l0(buf_opt.as_deref())?;
                 if cdst.exists() {
                     std::fs::remove_file(&cdst)?;
                     crate::sync_dir_strict(&self.root)?;
                 }
-            }
-            Some(cbuf) => {
-                let wres: io::Result<()> = (|| {
-                    let mut f = std::fs::File::create(&ctmp)?;
-                    f.write_all(&cbuf)?;
-                    crate::sync_file_strict(&f)?;
-                    Ok(())
-                })();
-                if let Err(e) = wres {
-                    if ctmp.is_file() {
-                        let _ = std::fs::remove_file(&ctmp);
-                    }
-                    return Err(e);
-                }
-                std::fs::rename(&ctmp, &cdst)?;
-                crate::sync_dir_strict(&self.root)?;
             }
         }
         self.l0_persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
@@ -700,11 +707,16 @@ impl VectorEngine {
     }
 
     pub fn physical_purge_slot(&self, dense_slot: u32) -> io::Result<()> {
-        self.l0_by_slot.write().unwrap().remove(&dense_slot);
-        self.cleared_disk_slots.write().unwrap().insert(dense_slot);
-        self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
-        self.l0_dirty.store(true, Ordering::Release);
-        self.purged_slots.write().unwrap().insert(dense_slot);
+        {
+            let mut l0 = self.l0_by_slot.write().unwrap();
+            let mut cleared = self.cleared_disk_slots.write().unwrap();
+            let mut purged = self.purged_slots.write().unwrap();
+            l0.remove(&dense_slot);
+            cleared.insert(dense_slot, Lsn::ZERO);
+            purged.insert(dense_slot);
+            self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
+            self.l0_dirty.store(true, Ordering::Release);
+        }
         self.persist_l0()?;
         self.fp16.physical_purge_slot(dense_slot)?;
         if let Some(ivf) = self.ivfpq.read().unwrap().as_ref() {
@@ -758,16 +770,20 @@ impl VectorEngine {
         let allow_parallel_rerank = concurrent <= 1 && max_scan_threads >= 2;
 
         let idx_lsn = *self.index_lsn.read().unwrap();
-        let purged = self.purged_slots.read().unwrap().clone();
-        let cleared_disk = self.cleared_disk_slots.read().unwrap().clone();
         let l0_guard = self.l0_by_slot.read().unwrap();
+        let cleared_disk = self.cleared_disk_slots.read().unwrap().clone();
+        let purged = self.purged_slots.read().unwrap().clone();
 
         let mut shadowed_slots: HashSet<u32> = purged;
-        for &slot in &cleared_disk {
-            shadowed_slots.insert(slot);
+        for (&slot, &clear_lsn) in &cleared_disk {
+            if clear_lsn <= snap.durable_lsn {
+                shadowed_slots.insert(slot);
+            }
         }
-        for &slot in l0_guard.keys() {
-            shadowed_slots.insert(slot);
+        for (&slot, entries) in l0_guard.iter() {
+            if entries.iter().any(|e| e.lsn <= snap.durable_lsn) {
+                shadowed_slots.insert(slot);
+            }
         }
         for (&slot, &op_lsn) in &snap.wal_tail_mask.shadowed_slots {
             if op_lsn > idx_lsn {
@@ -945,7 +961,14 @@ impl VectorEngine {
                 {
                     continue;
                 }
+                let tail_shadow_lsn = snap.wal_tail_mask.shadowed_slots.get(&slot).copied();
                 for e in entries {
+                    if e.lsn > snap.durable_lsn {
+                        continue;
+                    }
+                    if tail_shadow_lsn.is_some_and(|sh_lsn| sh_lsn > e.lsn) {
+                        continue;
+                    }
                     if e.emb_state == EMB_QUARANTINED || e.vector_space_id != opts.expected_space_id {
                         continue;
                     }

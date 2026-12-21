@@ -2779,3 +2779,54 @@ fn oracle_individual_grouped_recovered_state_equivalence() {
     assert_eq!(receipts_i, receipts_g);
     assert_eq!(receipts_g, receipts_r);
 }
+
+#[test]
+fn soft_delete_and_restore_preserves_prior_tail_edge_removals() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 256 * 1024,
+        preallocate: false,
+        ..Default::default()
+    };
+    let uuid = [0xCD; 16];
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), uuid).unwrap();
+
+    // Remove a pre-existing edge (10 -> 20), soft-delete slot 10, then restore slot 10 without the edge.
+    wal.commit_op(WalOp::MutateEdgesPacked {
+        deltas: vec![PackedEdgeDelta {
+            src_slot: 10,
+            dst_slot: 20,
+            kind: LinkKind::Mention,
+            op: EdgeDeltaOp::Remove,
+        }],
+        request_id: None,
+    })
+    .unwrap();
+    wal.commit_op(WalOp::DeletePage {
+        page_id: 10,
+        dense_slot: 10,
+        deleted_at_us: 100,
+        request_id: None,
+    })
+    .unwrap();
+    let mut restore_put = sample_put(10, Some("restore-10"), 32);
+    if let WalOp::PutPage { edge_deltas, .. } = &mut restore_put {
+        edge_deltas.clear();
+    }
+    wal.commit_op(restore_put).unwrap();
+
+    let mask = wal.snapshot_coords_arc().4;
+    assert!(
+        !mask.is_deleted_or_purged(10),
+        "restored slot 10 must be live again"
+    );
+    assert!(
+        mask.edge_deltas.iter().any(|e| {
+            e.src_slot == 10
+                && e.dst_slot == 20
+                && e.kind == LinkKind::Mention
+                && e.op == EdgeDeltaOp::Remove
+        }),
+        "prior tail edge removal must survive soft-delete + restore in the same WAL tail"
+    );
+}

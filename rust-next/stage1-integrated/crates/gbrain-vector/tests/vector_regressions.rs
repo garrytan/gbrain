@@ -375,3 +375,88 @@ fn reopened_vector_engine_preserves_index_lsn_against_wal_tail_shadowed_slots() 
     };
     assert_eq!(err.kind(), ErrorKind::InvalidData);
 }
+
+#[test]
+fn vector_l0_snapshot_isolation_tail_shadow_and_nprobe_zero() {
+    let tmp = TempDir::new("l0-iso");
+    let v_old = basis_vec(0);
+    let v_new = basis_vec(2);
+
+    let eng = build_two_slot_disk_engine(&tmp.path);
+
+    // Future LSN 6 overwrite lands in L0.
+    eng.upsert_l0_vector(
+        202,
+        1,
+        EMB_READY,
+        1,
+        Lsn(6),
+        Some(encode_f32_slice_to_fp16(&v_new)),
+    )
+    .expect("upsert l0");
+
+    let opts = VectorSearchOptions {
+        top_k: 5,
+        ..Default::default()
+    };
+    let mut allow1 = roaring::RoaringBitmap::new();
+    allow1.insert(1);
+
+    // Snapshot pinned at LSN 5 must NOT see LSN 6 L0 vector and MUST still see LSN 5 disk vector.
+    let snap5 = empty_snap(5);
+    let r5_new = eng
+        .search(&v_new, Some(&allow1), &snap5, &opts)
+        .expect("search v_new at lsn 5");
+    assert!(
+        !r5_new.hits.iter().any(|h| h.chunk_id == 202),
+        "future L0 vector must not leak to older snapshot"
+    );
+    let r5_old = eng
+        .search(&v_old, Some(&allow1), &snap5, &opts)
+        .expect("search v_old at lsn 5");
+    assert_eq!(
+        r5_old.hits.first().map(|h| h.chunk_id),
+        Some(101),
+        "older snapshot must still see pre-overwrite disk vector"
+    );
+
+    // Snapshot at LSN 6 sees L0 chunk 202 and not superseded disk chunk 101.
+    let snap6 = empty_snap(6);
+    let r6 = eng
+        .search(&v_new, Some(&allow1), &snap6, &opts)
+        .expect("search at lsn 6");
+    assert_eq!(r6.hits.first().map(|h| h.chunk_id), Some(202));
+
+    // Shadowed L0 entry (sh_lsn = 7 > e.lsn = 6) must suppress stale L0 vector on lagging readers.
+    let mut snap7 = empty_snap(7);
+    snap7.wal_tail_mask.shadowed_slots.insert(1, Lsn(7));
+    let r7 = eng
+        .search(&v_new, Some(&allow1), &snap7, &opts)
+        .expect("search shadowed l0");
+    assert!(r7.hits.is_empty());
+
+    // nprobe == 0 must return empty without panicking.
+    let ivf = PartitionedIvfPqIndex::open(tmp.path.join("ivfpq_index.bin"), 4).expect("open ivf");
+    let (cands, probed) = ivf
+        .search_candidates(
+            &v_old,
+            None,
+            &std::collections::BTreeSet::new(),
+            &std::collections::HashSet::new(),
+            0,
+            10,
+            1,
+        )
+        .expect("nprobe 0");
+    assert!(cands.is_empty() && probed == 0);
+
+    // clear_slot_vectors + persist_l0 masks disk vector cleanly across reopen.
+    eng.clear_slot_vectors(1);
+    eng.persist_l0().expect("persist cleared");
+    drop(eng);
+    let reopened = VectorEngine::open_or_empty(&tmp.path, 4, 4).expect("reopen");
+    let r_cleared = reopened
+        .search(&v_old, Some(&allow1), &empty_snap(10), &opts)
+        .expect("search cleared");
+    assert!(r_cleared.hits.is_empty());
+}
