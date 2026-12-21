@@ -1695,8 +1695,8 @@ fn generation_item_set_hash(items: &[(String, String)]) -> String {
 
 struct RenameKeyMapping {
     kind: &'static str,
-    old_key: String,
-    new_key: String,
+    from_owner: String,
+    to_owner: String,
     prefer_existing_on_fallback_carry: bool,
     update_held_context_slug: bool,
     drop_moving_held: bool,
@@ -1706,40 +1706,40 @@ fn rename_key_mappings(old_slug: &str, new_slug: &str) -> Vec<RenameKeyMapping> 
     vec![
         RenameKeyMapping {
             kind: "chronicle_event",
-            old_key: format!("depth:{old_slug}"),
-            new_key: format!("depth:{new_slug}"),
+            from_owner: format!("depth:{old_slug}"),
+            to_owner: format!("depth:{new_slug}"),
             prefer_existing_on_fallback_carry: false,
             update_held_context_slug: false,
             drop_moving_held: true,
         },
         RenameKeyMapping {
             kind: "fact_fence",
-            old_key: format!("page:{old_slug}"),
-            new_key: format!("page:{new_slug}"),
+            from_owner: format!("page:{old_slug}"),
+            to_owner: format!("page:{new_slug}"),
             prefer_existing_on_fallback_carry: true,
             update_held_context_slug: true,
             drop_moving_held: false,
         },
         RenameKeyMapping {
             kind: "take_fence",
-            old_key: format!("page:{old_slug}"),
-            new_key: format!("page:{new_slug}"),
+            from_owner: format!("page:{old_slug}"),
+            to_owner: format!("page:{new_slug}"),
             prefer_existing_on_fallback_carry: true,
             update_held_context_slug: true,
             drop_moving_held: false,
         },
         RenameKeyMapping {
             kind: "extracted_facts",
-            old_key: format!("page:{old_slug}:conversation"),
-            new_key: format!("page:{new_slug}:conversation"),
+            from_owner: format!("page:{old_slug}:conversation"),
+            to_owner: format!("page:{new_slug}:conversation"),
             prefer_existing_on_fallback_carry: false,
             update_held_context_slug: false,
             drop_moving_held: true,
         },
         RenameKeyMapping {
             kind: "extracted_facts",
-            old_key: format!("page:{old_slug}:backstop"),
-            new_key: format!("page:{new_slug}:backstop"),
+            from_owner: format!("page:{old_slug}:backstop"),
+            to_owner: format!("page:{new_slug}:backstop"),
             prefer_existing_on_fallback_carry: false,
             update_held_context_slug: false,
             drop_moving_held: true,
@@ -1816,12 +1816,12 @@ pub(crate) fn rename_slug_rows(
     for mapping in &mappings {
         let moving: Vec<GenerationRecord> = all
             .iter()
-            .filter(|r| r.kind == mapping.kind && r.owner_key == mapping.old_key)
+            .filter(|r| r.kind == mapping.kind && r.owner_key == mapping.from_owner)
             .cloned()
             .collect();
         let dest: Vec<GenerationRecord> = all
             .iter()
-            .filter(|r| r.kind == mapping.kind && r.owner_key == mapping.new_key)
+            .filter(|r| r.kind == mapping.kind && r.owner_key == mapping.to_owner)
             .cloned()
             .collect();
         let has_dest_held = dest.iter().any(|r| r.state == "held");
@@ -1868,7 +1868,7 @@ pub(crate) fn rename_slug_rows(
                     tx.delete(&pointer_key(&old_gk, &row.state))?;
                 }
             }
-            row.owner_key = mapping.new_key.clone();
+            row.owner_key.clone_from(&mapping.to_owner);
             if mapping.update_held_context_slug
                 && let Some(Value::Object(map)) = &mut row.held_context
                 && map.contains_key("slug")
@@ -1966,7 +1966,7 @@ pub(crate) fn rename_slug_rows(
 
     // Re-key derived_generation_attempts.
     for mapping in &mappings {
-        let old_prefix = attempt_index_prefix(&[source_id, mapping.kind, &mapping.old_key]);
+        let old_prefix = attempt_index_prefix(&[source_id, mapping.kind, &mapping.from_owner]);
         for (k, _) in collect_prefix(&*tx, &old_prefix, false, usize::MAX)? {
             let hold_id = k
                 .iter()
@@ -1975,7 +1975,7 @@ pub(crate) fn rename_slug_rows(
                 .ok_or_else(|| corrupt("attempt index"))?;
             tx.delete(&k)?;
             if let Some(mut attempt) = get_json::<AttemptRecord>(&*tx, &attempt_key(&hold_id))? {
-                attempt.owner_key = mapping.new_key.clone();
+                attempt.owner_key.clone_from(&mapping.to_owner);
                 put_json(tx, &attempt_key(&hold_id), &attempt)?;
                 tx.put(&attempt_index_key(&attempt, &hold_id), &[])?;
             }
@@ -1985,7 +1985,7 @@ pub(crate) fn rename_slug_rows(
     // Re-key derived_generation_activations.
     let activation_renames: Vec<(&str, &str, &str)> = mappings
         .iter()
-        .map(|m| (m.kind, m.old_key.as_str(), m.new_key.as_str()))
+        .map(|m| (m.kind, m.from_owner.as_str(), m.to_owner.as_str()))
         .collect();
     activations::rename_owner_keys(tx, source_id, &activation_renames)?;
     Ok(())
@@ -2780,12 +2780,18 @@ mod tests {
             })
             .unwrap();
 
+        let fact_item =
+            |id: &str, action: &str, preimage: Option<Value>, preimage_bytes: Option<f64>| {
+                let mut item = owned(&format!("fact:{id}"));
+                item.identity_hash = id.into();
+                item.action = action.into();
+                item.preimage = preimage;
+                item.preimage_bytes = preimage_bytes;
+                item
+            };
+
         // Seed chronicle_event live + held + attempt + activation.
-        let ce_old = GenerationKey {
-            source_id: "default".into(),
-            kind: "chronicle_event".into(),
-            owner_key: "depth:meetings/old".into(),
-        };
+        let ce_old = consolidation("default", "chronicle_event", "depth:meetings/old");
         store
             .activate_generation_rows(
                 &ce_old,
@@ -2826,11 +2832,7 @@ mod tests {
             .unwrap();
 
         // Seed fact_fence live + held (with held_context.slug).
-        let ff_old = GenerationKey {
-            source_id: "default".into(),
-            kind: "fact_fence".into(),
-            owner_key: "page:meetings/old".into(),
-        };
+        let ff_old = consolidation("default", "fact_fence", "page:meetings/old");
         store
             .activate_generation_rows(&ff_old, None, &activation("op-ff", 1.0), &[owned("row:1")])
             .unwrap();
@@ -2879,33 +2881,24 @@ mod tests {
             Some("meetings/old"),
             None,
         );
-        let ef_old = GenerationKey {
-            source_id: "default".into(),
-            kind: "extracted_facts".into(),
-            owner_key: "page:meetings/old:conversation".into(),
-        };
+        let ef_old = consolidation(
+            "default",
+            "extracted_facts",
+            "page:meetings/old:conversation",
+        );
         store
             .activate_generation_rows(
                 &ef_old,
                 None,
                 &activation("op-ef", 1.0),
                 &[
-                    LedgerItemInput {
-                        item_key: format!("fact:{old_live_id}"),
-                        identity_hash: old_live_id.clone(),
-                        action: "published".into(),
-                        preimage: None,
-                        preimage_bytes: None,
-                        pending: false,
-                    },
-                    LedgerItemInput {
-                        item_key: format!("fact:{old_retired_id}"),
-                        identity_hash: old_retired_id.clone(),
-                        action: "retired".into(),
-                        preimage: Some(json!({"entity_slug": "meetings/old", "fact": "Retired old claim", "visibility": "private"})),
-                        preimage_bytes: Some(85.0),
-                        pending: false,
-                    },
+                    fact_item(&old_live_id, "published", None, None),
+                    fact_item(
+                        &old_retired_id,
+                        "retired",
+                        Some(json!({"entity_slug": "meetings/old", "fact": "Retired old claim", "visibility": "private"})),
+                        Some(85.0),
+                    ),
                 ],
             )
             .unwrap();
@@ -2926,11 +2919,7 @@ mod tests {
         store.record_held_generation_row(&ef_old, &ef_hold).unwrap();
 
         // Seed atom generation (must NOT move).
-        let atom_old = GenerationKey {
-            source_id: "default".into(),
-            kind: "atom".into(),
-            owner_key: "source_slug:meetings/old".into(),
-        };
+        let atom_old = consolidation("default", "atom", "source_slug:meetings/old");
         store
             .activate_generation_rows(
                 &atom_old,
@@ -2955,11 +2944,7 @@ mod tests {
         assert_eq!(slugs, vec!["meetings/new".to_string()]);
 
         // 2. chronicle_event live moved, held dropped, activation and attempt moved.
-        let ce_new = GenerationKey {
-            source_id: "default".into(),
-            kind: "chronicle_event".into(),
-            owner_key: "depth:meetings/new".into(),
-        };
+        let ce_new = consolidation("default", "chronicle_event", "depth:meetings/new");
         assert_eq!(
             store.read_live_generation_row(&ce_old).unwrap(),
             Value::Null
@@ -2977,11 +2962,7 @@ mod tests {
         );
 
         // 3. fact_fence live AND held moved, held_context.slug updated.
-        let ff_new = GenerationKey {
-            source_id: "default".into(),
-            kind: "fact_fence".into(),
-            owner_key: "page:meetings/new".into(),
-        };
+        let ff_new = consolidation("default", "fact_fence", "page:meetings/new");
         assert!(store.read_live_generation_row(&ff_new).unwrap().is_object());
         let ff_ctx = store
             .read_held_generation_context(&ff_new, "hold-ff")
@@ -2989,11 +2970,11 @@ mod tests {
         assert_eq!(ff_ctx["held_context"]["slug"], json!("meetings/new"));
 
         // 4. extracted_facts live moved, held dropped, live+retired items and item_set_hash re-keyed.
-        let ef_new = GenerationKey {
-            source_id: "default".into(),
-            kind: "extracted_facts".into(),
-            owner_key: "page:meetings/new:conversation".into(),
-        };
+        let ef_new = consolidation(
+            "default",
+            "extracted_facts",
+            "page:meetings/new:conversation",
+        );
         let ef_live = store.read_live_generation_row(&ef_new).unwrap();
         assert!(ef_live.is_object());
         assert!(

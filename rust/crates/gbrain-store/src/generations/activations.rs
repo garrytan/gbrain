@@ -170,11 +170,12 @@ pub(super) fn rename_owner_keys(
         if record.source_id != source_id {
             continue;
         }
-        if let Some((_, _, new_key)) = renames
+        if let Some((_, _, to_owner)) = renames
             .iter()
-            .find(|(kind, old_key, _)| record.kind == *kind && record.owner_key == *old_key)
+            .find(|(kind, from_owner, _)| record.kind == *kind && record.owner_key == *from_owner)
         {
-            record.owner_key = (*new_key).to_string();
+            record.owner_key.clear();
+            record.owner_key.push_str(to_owner);
             put_json(tx, &activation_key(&id), &record)?;
         }
     }
