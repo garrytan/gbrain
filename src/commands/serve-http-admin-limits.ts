@@ -30,6 +30,24 @@ export function createAdminLimiters() {
         res.status(429).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(problem));
       },
     }),
+    continuity: rateLimit({
+      windowMs: 60_000,
+      max: 600,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: req => String((req.cookies as Record<string, string> | undefined)?.gbrain_admin ?? req.ip ?? 'anonymous'),
+      handler: (_req, res) => {
+        const problem = buildProblemDetails({
+          code: 'RATE_LIMITED',
+          detail: 'Continuity control-plane rate limit reached. Wait for Retry-After before trying again.',
+          retryAfter: 60,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Retry-After', '60');
+        res.setHeader('X-Correlation-Id', problem.correlation_id);
+        res.status(429).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(problem));
+      },
+    }),
     oauthCallback: rateLimit({
       windowMs: 60_000,
       max: 30,

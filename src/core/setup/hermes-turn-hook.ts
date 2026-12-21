@@ -41,8 +41,8 @@ function isValidTurnRuleText(text: unknown): text is string {
     && text.includes(') for the people, companies, projects, meetings and decisions it touches.');
 }
 
-function renderContinuityHookCommand(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
-  const script = [
+function buildContinuityHookScript(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
+  return [
     'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
     `const base=${JSON.stringify(base)},explicitHome=${JSON.stringify(explicitHome)},srcFilter=${JSON.stringify(srcFilter)},ownFilter=${JSON.stringify(ownFilter)};`,
     'const envHome=process.env.GBRAIN_HOME&&process.env.GBRAIN_HOME.trim();',
@@ -57,16 +57,31 @@ function renderContinuityHookCommand(base: string, explicitHome: string | null, 
     'const b=r.rendered_block.trim();if(b&&Buffer.byteLength(b,"utf8")<=2048)block=b;}}}}catch{}',
     'process.stdout.write(JSON.stringify({context:block?block+"\\n\\n"+base:base})+"\\n");',
   ].join('');
-  return `/usr/bin/env bun -e '${script.replace(/'/g, '\\u0027')}'`;
 }
 
-/** Exact byte-for-byte match against renderContinuityHookCommand for valid JSON literals (#8846, CF-6). */
+const BUN_FLAG_PREFIX = '--';
+const HERMES_BUN_PREFIX = `/usr/bin/env bun ${BUN_FLAG_PREFIX}no-env-file ${BUN_FLAG_PREFIX}config=/dev/null -e `;
+const HERMES_BUN_LEGACY_PREFIX = '/usr/bin/env bun -e ';
+
+function renderContinuityHookCommand(base: string, explicitHome: string | null, srcFilter: string | null, ownFilter: string | null): string {
+  const script = buildContinuityHookScript(base, explicitHome, srcFilter, ownFilter);
+  return `${HERMES_BUN_PREFIX}'${script.replace(/'/g, '\\u0027')}'`;
+}
+
+/** Exact byte-for-byte match against renderContinuityHookCommand (or legacy unhardened form for upgrade revocation). */
 function isContinuityHookCommand(command: string, expectedBase?: string): boolean {
-  const prefix = '/usr/bin/env bun -e \'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");const base=';
-  if (!command.startsWith(prefix)) return false;
-  const semi = command.indexOf(';const envHome=', prefix.length);
+  const lead = '\'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");const base=';
+  let matchedPrefix: string | null = null;
+  if (command.startsWith(HERMES_BUN_PREFIX + lead)) {
+    matchedPrefix = HERMES_BUN_PREFIX;
+  } else if (expectedBase === undefined && command.startsWith(HERMES_BUN_LEGACY_PREFIX + lead)) {
+    matchedPrefix = HERMES_BUN_LEGACY_PREFIX;
+  }
+  if (!matchedPrefix) return false;
+  const fullPrefix = matchedPrefix + lead;
+  const semi = command.indexOf(';const envHome=', fullPrefix.length);
   if (semi < 0) return false;
-  const assignPart = command.slice(prefix.length, semi);
+  const assignPart = command.slice(fullPrefix.length, semi);
   const m = /^("(?:[^"\\]|\\.)*"),explicitHome=(null|"(?:[^"\\]|\\.)*"),srcFilter=(null|"(?:[^"\\]|\\.)*"),ownFilter=(null|"(?:[^"\\]|\\.)*")$/.exec(assignPart);
   if (!m) return false;
   let base: unknown, explicitHome: unknown, srcFilter: unknown, ownFilter: unknown;
@@ -81,7 +96,8 @@ function isContinuityHookCommand(command: string, expectedBase?: string): boolea
   if ((explicitHome !== null && typeof explicitHome !== 'string')
     || (srcFilter !== null && typeof srcFilter !== 'string')
     || (ownFilter !== null && typeof ownFilter !== 'string')) return false;
-  return command === renderContinuityHookCommand(base, explicitHome, srcFilter, ownFilter);
+  const expectedScript = buildContinuityHookScript(base, explicitHome, srcFilter, ownFilter).replace(/'/g, '\\u0027');
+  return command === `${matchedPrefix}'${expectedScript}'`;
 }
 
 /** Exactly the echo hermesTurnHookCommand writes, or the dynamic continuity Turn-1 reader command (#8846, CF-6). */
