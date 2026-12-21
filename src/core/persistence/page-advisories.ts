@@ -1379,7 +1379,9 @@ async function similarPagesAdvisory(engine: BrainEngine, row: WriteRequest, page
   // #6276: off by default, so the default path sends no statement; on Postgres the check runs with JIT off (its
   // correlated visibility subplans cross the JIT cost threshold on larger brains and compile on every call).
   if (!/^(true|1|yes|on)$/i.test((await engine.getConfig('put_page.similar_pages').catch(() => null))?.trim() ?? '')) return undefined;
-  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', excludePrivate: row.authority.excludePrivate ?? row.authority.remote };
+  const remote = row.authority.remote !== false;
+  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', pageType: page.type, frontmatter: page.frontmatter,
+    excludePrivate: row.authority.excludePrivate ?? remote, enforceMemberAccess: remote };
   const found = engine.kind === 'postgres'
     ? await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL jit = off'); return findSimilarPages(tx, input); })
     : await findSimilarPages(engine, input);

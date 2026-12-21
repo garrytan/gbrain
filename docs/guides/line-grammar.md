@@ -169,7 +169,13 @@ rose from 5.0% to 7.5%.
 When it is on and a write creates a page, a few indexed lexical checks look for
 an existing page in the same source that is probably the same thing: the same
 title, a declared alias, the same name in another directory, or a very similar
-title in the same directory. Up to three slugs come back in `similar_pages` with
+title in the same directory. Recurring chronological and template page types
+(`report`, `relay-conversation`, `conversation`, `source`, `meeting`,
+`daily`, `weekly`, chat/mail logs, and `report_type` report notes) skip the
+weak `similar_title` check while keeping `exact_title`, `alias`, and
+`same_name_other_directory` active; durable entity and knowledge types
+(`person`, `company`, `project`, `topic`, `concept`, plain `note`, etc.)
+run all four checks. Up to three slugs come back in `similar_pages` with
 the evidence that matched. It is a question, never a merge: move the content
 with `edit_page` and delete the new page if it is the same thing, keep both if
 not. Semantic (embedding) duplicate detection is not part of this check
