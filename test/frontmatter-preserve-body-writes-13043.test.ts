@@ -27,7 +27,7 @@ import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
-import { readLedger, resetLedgerCacheForTests } from '../src/core/git/commit-ledger.ts';
+import { readLedger, resetLedgerCacheForTests, type LedgerRecord } from '../src/core/git/commit-ledger.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/write-through.ts';
@@ -439,7 +439,8 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       resetLedgerCacheForTests();
       const nonStrictCommit = git(root, 'rev-parse', 'HEAD').trim();
       expect(nonStrictCommit).not.toBe(seedHead);
-      const nonStrictEntry = readLedger(join(root, '.git')).find(r => r.e === 'commit' && r.sha === nonStrictCommit);
+      const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+      const nonStrictEntry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === nonStrictCommit);
       expect(nonStrictEntry).toBeDefined();
       expect(nonStrictEntry?.verified).toBeUndefined();
       const heldEffects = await engine.executeRaw<{ state: string; error_code: string | null }>(
@@ -458,7 +459,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       expect(strictRes).toMatchObject({ state: 'committed', status: 'inserted' });
       resetLedgerCacheForTests();
       const strictCommit = strictRes.persistence.git_commit as string;
-      const strictEntry = readLedger(join(root, '.git')).find(r => r.e === 'commit' && r.sha === strictCommit);
+      const strictEntry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === strictCommit);
       expect(strictEntry).toBeDefined();
       expect(strictEntry?.verified).toBeUndefined();
       expect((await expectSecretRefusal()).code).toBe('publish_secret_found');
@@ -575,8 +576,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
         compiled_truth: 'Updated retype body.',
         timeline: '',
         frontmatter: { ...implicitPage.frontmatter, embed_skip: true },
-        source_id: 'default',
-      });
+      }, { sourceId: 'default' });
       // Omit expectedFileBytes to also exercise the disk-read fallback path.
       const retypeRes = await writePageThrough(engine.engine, implicitSlug, { sourceId: 'default' });
       expect(retypeRes.written).toBe(true);
@@ -597,8 +597,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
         compiled_truth: 'Recovered body.',
         timeline: '',
         frontmatter: {},
-        source_id: 'default',
-      });
+      }, { sourceId: 'default' });
       writeFileSync(badYamlPath, '---\n: broken: [yaml\n---\n\nOld\n');
       const badYamlRes = await writePageThrough(engine.engine, badYamlSlug, { sourceId: 'default' });
       expect(badYamlRes.written).toBe(true);
@@ -616,8 +615,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
         compiled_truth: 'Fresh canonical body.',
         timeline: '',
         frontmatter: {},
-        source_id: 'default',
-      });
+      }, { sourceId: 'default' });
       const symRes = await writePageThrough(engine.engine, symSlug, { sourceId: 'default' });
       expect(symRes.written).toBe(true);
       expect(readFileSync(symPath, 'utf8')).not.toContain('# should-not-be-copied-from-symlink');
