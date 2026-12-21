@@ -35,7 +35,7 @@ import { sourceGuardBlocksWrite } from '../../src/core/source-resolver.ts';
 import { acquirePageLock } from '../../src/core/page-lock.ts';
 import { gbrainPath } from '../../src/core/config.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
-import type { HybridSearchMeta } from '../../src/core/types.ts';
+import type { EngineConfig, HybridSearchMeta } from '../../src/core/types.ts';
 
 export type EngineKind = 'pglite' | 'postgres';
 type Name = 'a' | 'b';
@@ -56,7 +56,8 @@ export interface TestBrain {
 
 export async function openTestBrain(kind: EngineKind, settings: TestBrainSettings): Promise<TestBrain> {
   const engine = await createEngine({ engine: kind });
-  await engine.connect(kind === 'pglite' ? { engine: 'pglite' } : { engine: 'postgres', database_url: settings.databaseUrl });
+  // #12953: module-singleton Postgres connects refuse a second database_url fail-closed, so two Postgres brains in one process pass poolSize for isolated pools.
+  await engine.connect((kind === 'pglite' ? { engine: 'pglite' } : { engine: 'postgres', database_url: settings.databaseUrl, poolSize: 4 }) as EngineConfig);
   await engine.initSchema();
   configureGateway({
     embedding_model: settings.ai.embeddingModel,
@@ -306,16 +307,11 @@ export const CASES: IsolationCase[] = [
  * unexpected pass into a failure).
  */
 export const EXPECTED_FAILURES: Record<string, { wave: string; kinds: EngineKind[] }> = {
-  'pool: each engine reads and writes its own database': { wave: 'W2', kinds: ['postgres'] },
-  'jobs: a job submitted to one brain is invisible to the other': { wave: 'W2', kinds: ['postgres'] },
   'provider key: an embedding call carries its own brain\'s key': { wave: 'W2', kinds: ['pglite', 'postgres'] },
   'model client cache: an embedding call uses its own brain\'s model and endpoint': { wave: 'W2', kinds: ['pglite', 'postgres'] },
   'query-embedding cache: one brain\'s cached vector never answers the other': { wave: 'W2', kinds: ['pglite', 'postgres'] },
   'usage: chat usage lands in the calling brain\'s ledger': { wave: 'W2', kinds: ['pglite', 'postgres'] },
-  'telemetry: search telemetry flushes into the searching brain': { wave: 'W2', kinds: ['postgres'] },
   'link semantics: a brain\'s schema-pack relation semantics stay its own': { wave: 'W2', kinds: ['pglite', 'postgres'] },
-  'admission policy: a job name resolves each brain\'s own quota': { wave: 'W6', kinds: ['postgres'] },
-  'retrieval tracking: each brain honors its own search.track_retrieval': { wave: 'W6', kinds: ['postgres'] },
   'source resolver: one brain\'s schema shape never decides another brain\'s source guard': { wave: 'W6', kinds: ['pglite', 'postgres'] },
   'lock names: the same slug in two brains takes two locks': { wave: 'W5', kinds: ['pglite', 'postgres'] },
   'files: a brain\'s local files resolve under its own home': { wave: 'W6', kinds: ['pglite', 'postgres'] },

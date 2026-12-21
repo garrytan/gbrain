@@ -79,7 +79,11 @@ export function parseModelJSON(raw: string, opts?: ParseModelJSONOptions): Parse
   if (third.ok) return shape(third.value, opts);
 
   // Strategy 4: nuclear option — regex-extract scores + improvements.
-  const reconstructed = regexNuclearOption(obj, opts);
+  // Pass from the first '{' through the end of cleaned so trailing fields
+  // after the last '}' in a truncated outer object ("overall", "improvements")
+  // are still visible to extraction.
+  const tailFromOpen = cleaned.slice(match.index ?? 0);
+  const reconstructed = regexNuclearOption(tailFromOpen, opts);
   if (reconstructed) return reconstructed;
 
   throw new Error('parseModelJSON: all repair strategies failed');
@@ -247,6 +251,88 @@ function parseStrictBoundedScore(rawToken: string): number | null {
   return parseBoundedScore(trimmed);
 }
 
+function extractJsonStringArrayItems(tail: string): { items: string[]; closed: boolean; hasContent: boolean } {
+  const items: string[] = [];
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let hasContent = false;
+  let i = 0;
+  while (i < tail.length) {
+    const ch = tail[i]!;
+    if (ch === '"' || ch === "'") {
+      hasContent = true;
+      const quote = ch;
+      const start = i + 1;
+      let j = start;
+      let escaped = false;
+      let closedQuote = false;
+      while (j < tail.length) {
+        const c = tail[j]!;
+        if (escaped) {
+          escaped = false;
+        } else if (c === '\\') {
+          escaped = true;
+        } else if (c === quote) {
+          closedQuote = true;
+          break;
+        }
+        j++;
+      }
+      if (!closedQuote) {
+        return { items, closed: false, hasContent };
+      }
+      if (braceDepth === 0 && bracketDepth === 0) {
+        const raw = tail.slice(start, j);
+        if (raw.length > 0) {
+          let decoded = raw;
+          if (quote === '"') {
+            try {
+              decoded = JSON.parse(`"${raw}"`) as string;
+            } catch {
+              decoded = raw;
+            }
+          } else {
+            decoded = raw.replace(/\\(['"\\bfnrt])/g, (_m, esc: string) => {
+              switch (esc) {
+                case 'n': return '\n';
+                case 'r': return '\r';
+                case 't': return '\t';
+                case 'b': return '\b';
+                case 'f': return '\f';
+                default: return esc;
+              }
+            });
+          }
+          items.push(decoded);
+        }
+      }
+      i = j + 1;
+      continue;
+    }
+    if (ch === '{') {
+      hasContent = true;
+      braceDepth++;
+    } else if (ch === '}') {
+      if (braceDepth === 0 && bracketDepth === 0) {
+        return { items, closed: false, hasContent };
+      }
+      if (braceDepth > 0) braceDepth--;
+    } else if (ch === '[') {
+      hasContent = true;
+      bracketDepth++;
+    } else if (ch === ']') {
+      if (bracketDepth === 0) {
+        return { items, closed: true, hasContent };
+      }
+      bracketDepth--;
+    } else if (!/\s/.test(ch)) {
+      hasContent = true;
+    }
+    i++;
+  }
+  return { items, closed: false, hasContent };
+}
+
 function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedModelResult | null {
   const expectedSet = expectedSetFrom(opts);
   const scores: Record<string, ParsedScore> = {};
@@ -267,9 +353,25 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
   const validatedScores = validateExpectedDimensions(scores, opts?.expectedDimensions);
 
   const improvements: string[] = [];
-  const impRe = /"(\d+\.\s[^"]{10,})"/g;
-  for (const m of obj.matchAll(impRe)) {
-    improvements.push(m[1]!);
+  let explicitEmptyImprovements = false;
+  const impArrayMatches = [
+    ...obj.matchAll(/(?:^|(?<=[{,]\s*))(?:"improvements"|'improvements'|improvements)\s*:\s*\[/g),
+  ];
+  const lastImpMatch = impArrayMatches[impArrayMatches.length - 1];
+  if (lastImpMatch && lastImpMatch.index !== undefined) {
+    const rawArrayTail = obj.slice(lastImpMatch.index + lastImpMatch[0].length);
+    const { items, closed, hasContent } = extractJsonStringArrayItems(rawArrayTail);
+    if (closed && !hasContent) {
+      explicitEmptyImprovements = true;
+    } else {
+      improvements.push(...items);
+    }
+  }
+  if (!explicitEmptyImprovements && improvements.length === 0) {
+    const impRe = /"(\d+\.\s[^"]{10,})"/g;
+    for (const m of obj.matchAll(impRe)) {
+      improvements.push(m[1]!);
+    }
   }
 
   const overallMatch = obj.match(/(?:^|(?<=[{,]\s*))(?:"overall"|'overall'|overall)\s*:\s*([^,}\]]+)(?=[,}\]])/);
@@ -277,9 +379,11 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
     scores: validatedScores,
     overall: overallMatch ? (parseStrictBoundedScore(overallMatch[1]!) ?? undefined) : undefined,
     improvements:
-      improvements.length > 0
-        ? improvements
-        : ['(could not parse improvements from malformed JSON)'],
+      explicitEmptyImprovements
+        ? []
+        : improvements.length > 0
+          ? improvements
+          : ['(could not parse improvements from malformed JSON)'],
     _repaired: true,
   };
 }
