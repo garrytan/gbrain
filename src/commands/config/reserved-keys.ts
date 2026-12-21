@@ -110,7 +110,7 @@ export async function enforcePolicyProtectedConfigKeys(
   const keyIdx = patternAt >= 0 ? -1 : rest.findIndex((a) => !a.startsWith('-'));
   const key = keyIdx >= 0 ? rest[keyIdx] : undefined;
   const value = action === 'set' && keyIdx >= 0
-    ? rest.slice(keyIdx + 1).find((a) => !a.startsWith('-'))
+    ? (rest.slice(keyIdx + 1).find((a) => !a.startsWith('-')) ?? rest[keyIdx + 1])
     : undefined;
 
   if (action === 'set' && key === CORRECTION_MODE_CONFIG_KEY && value !== undefined) {
