@@ -928,6 +928,59 @@ describe('createProvisioner lifecycle & invariants', () => {
     expect(cfg.mcp?.servers?.gbrain?.url).toBe(`http://127.0.0.1:${mock.port}/mcp`);
   });
 
+  for (const scenario of ['initial', 'replacement', 'unknown'] as const) {
+    test(`after-write failure keeps the committed ${scenario} key recoverable on restart`, async () => {
+      const home = makeTempDir();
+      const stateDir = join(home, '.openclaw');
+      const brainDir = join(home, '.gbrain');
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(join(brainDir, 'serve'), { recursive: true });
+      const path = join(stateDir, 'openclaw.json');
+      const options = { adminToken: crypto.randomUUID(), mintedId: 'first', mintedToken: crypto.randomUUID(), statusOnlyTools: false };
+      const mock = await startMockGbrainHttp(options);
+      writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+      writeFileSync(adminTokenPathForBrain(brainDir), options.adminToken, { mode: 0o600 });
+      const { runtime } = makeRuntime(path);
+      const { logger } = makeLogger();
+      const pluginConfig = { port: mock.port, binaryPath: makeFakeGbrainBin(home) };
+      const start = () => createProvisioner({
+        api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig, runtime, logger, registerService: () => {}, on: () => {} },
+        pluginConfig: normalizePluginConfig(pluginConfig),
+        deps: {
+          env: { HOME: home, GBRAIN_HOME: home }, homeDir: home,
+          runCommand: () => ({ exitCode: 0, stdout: JSON.stringify({ status: 'exposed', checks: [{ name: 'verify.local', status: 'ok' }] }), stderr: '' }),
+        },
+      }).start({ config: {}, stateDir, logger });
+      if (scenario === 'replacement') {
+        options.statusOnlyTools = true;
+        expect((await start()).phase).toBe('degraded');
+        options.statusOnlyTools = false;
+      }
+      options.mintedId = 'committed';
+      options.mintedToken = crypto.randomUUID();
+      const { mutateConfigFile, readConfigFileSnapshot } = runtime.config;
+      runtime.config.mutateConfigFile = async params => {
+        await mutateConfigFile(params);
+        if (scenario === 'unknown') runtime.config.readConfigFileSnapshot = async () => { throw new Error('snapshot unavailable'); };
+        throw new Error('afterWrite failed');
+      };
+      expect((await start()).phase).toBe('failed');
+      const profile = () => readPluginStateFile(stateFilePathForBrain(brainDir)).profiles[profileKeyForConfigPath(path)];
+      const revokes = () => mock.calls.filter(call => call.url.endsWith('/revoke')).map(call => call.body);
+      expect(profile()?.keyId).toBe('committed');
+      expect(profile()?.status).toBe('pending');
+      expect(revokes()).not.toContainEqual({ id: 'committed' });
+      runtime.config.mutateConfigFile = mutateConfigFile;
+      runtime.config.readConfigFileSnapshot = readConfigFileSnapshot;
+      options.mintedId = 'recovered';
+      options.mintedToken = crypto.randomUUID();
+      expect((await start()).phase).toBe('ready');
+      expect(profile()?.status).toBe('active');
+      expect(revokes()).toContainEqual({ id: 'committed' });
+      if (scenario === 'replacement') expect(revokes()).toContainEqual({ id: 'first' });
+    });
+  }
+
   test('restart after degraded live verify revokes the prior pending key before minting a new one', async () => {
     const home = makeTempDir();
     const stateDir = join(home, '.openclaw');

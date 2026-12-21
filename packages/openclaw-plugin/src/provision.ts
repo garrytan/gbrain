@@ -1165,7 +1165,19 @@ export function createProvisioner(opts: {
           logger,
         });
       } catch (syncErr) {
-        await rollbackFailedSync();
+        // mutateConfigFile can throw after the source file was committed. Only a
+        // fresh, valid snapshot of this exact file can justify revoking a key.
+        // On uncertainty the pending record recognizes either token on restart.
+        const snapshot = await opts.api.runtime?.config?.readConfigFileSnapshot?.().catch(() => undefined);
+        if (snapshot?.path === configPath && snapshot.valid !== false && typeof snapshot.raw === 'string') {
+          const saved = inspectExistingGbrainEntry(snapshot.raw, ownershipFromProfile(pendingRecord));
+          if (saved.kind === 'absent' || (saved.kind === 'owned' && saved.tokenSha256 !== mintedHash)) {
+            await rollbackFailedSync();
+          } else if (saved.kind === 'owned' && saved.tokenSha256 === mintedHash &&
+                     previousPending?.keyId && previousPending.keyId !== minted.id) {
+            await revokeApiKey(baseUrl, adminCookie, previousPending.keyId, { fetchImpl: deps.fetchImpl }).catch(() => false);
+          }
+        }
         throw syncErr;
       }
       if (syncRes.action !== 'written' && syncRes.action !== 'unchanged') {
