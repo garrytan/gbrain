@@ -32,6 +32,8 @@ import { toWireSyncResult } from '../src/core/context/sync-ipc.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { listRevisions } from '../src/core/access/policy.ts';
+import { decisionId, decisionPath, serializeDecision } from '../src/core/entities/identity-decisions.ts';
+import { readUpstreamBaseline, readUpstreamDivergence } from '../src/core/sync-upstream-rewrite.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -80,7 +82,7 @@ interface TwoHostFixture {
 async function createTwoHostFixture(
   engine: BrainEngine,
   seedFiles: Record<string, string>,
-  opts: { useEngineHostIds?: boolean } = {},
+  opts: { useEngineHostIds?: boolean; sourceId?: string } = {},
 ): Promise<TwoHostFixture> {
   const base = mkdtempSync(join(home, 'fixture-'));
   const seed = join(base, 'seed');
@@ -113,11 +115,13 @@ async function createTwoHostFixture(
     if (applyEngineHostId) setEngineHostId(engine, host);
   };
 
-  const sourceId = `acme-example-${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+  const sourceId = opts.sourceId ?? `acme-example-${randomUUID().replace(/-/g, '').slice(0, 10)}`;
   await engine.executeRaw(
-    'INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)',
+    `INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)
+     ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, last_commit = NULL, config = '{}'::jsonb`,
     [sourceId, brain],
   );
+  await engine.executeRaw('DELETE FROM sync_notifier_sources WHERE source_id = $1', [sourceId]);
 
   const sync = (extra: Record<string, unknown> = {}, envHome = home) =>
     withEnv({ GBRAIN_HOME: envHome, GBRAIN_SYNC_FAILURES_DIR: envHome }, () =>
@@ -615,5 +619,151 @@ describe('#13100: multi-host classic sync guard against stale-host fallback & re
       committed: false,
       reason: 'behind_other_host',
     });
+  }), 120_000);
+
+  test('9. red-team#2: refused behind_other_host sync on default source never runs syncIdentityDecisions or deletes Host A identity decisions/links', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(
+      engine,
+      {
+        'people/alice-a.md': '---\ntitle: Alice Alpha\ntype: person\n---\n\nAlice alpha profile.\n',
+        'people/alice-b.md': '---\ntitle: Alice Beta\ntype: person\n---\n\nAlice beta profile.\n',
+      },
+      { sourceId: 'default' },
+    );
+
+    f.mount(HOST_A);
+    await f.sync();
+
+    const members = [
+      { source_id: 'default', slug: 'people/alice-a' },
+      { source_id: 'default', slug: 'people/alice-b' },
+    ];
+    const id = decisionId(members);
+    const entityId = 'ent-alice-example-13100';
+    writeRel(
+      f.brain,
+      decisionPath(id),
+      serializeDecision({
+        verdict: 'same',
+        members,
+        group_id: null,
+        entity_id: entityId,
+        canonical: members[0]!,
+        decided_by: 'alice-example',
+        decided_at: '2026-12-21T00:00:00.000Z',
+      }),
+    );
+    const commitL = commitAll(f.brain, 'L commits identity decision on host A');
+    const resA = await f.sync();
+    expect(['synced', 'up_to_date']).toContain(resA.status);
+    expect(await f.lastCommit()).toBe(commitL);
+
+    const beforeDecisions = await engine.listIdentityDecisions();
+    expect(beforeDecisions.decisions.map(d => d.decision_id)).toContain(id);
+    const beforeLinks = await engine.executeRaw<{ entity_id: string; established_by: string }>(
+      "SELECT entity_id, established_by FROM entity_identities WHERE entity_id = $1 AND established_by = 'dedupe:confirm'",
+      [entityId],
+    );
+    expect(beforeLinks).toHaveLength(2);
+
+    // Host B is still at c0 without .gbrain/identity/<id>.md.
+    f.mount(HOST_B);
+    const resB = await f.sync();
+    expect(resB.status).toBe('partial');
+    expect(resB.reason).toBe('behind_other_host');
+    expect(await f.lastCommit()).toBe(commitL);
+
+    // Crucial: Host A's projected entity_identity_reviews and dedupe:confirm entity_identities MUST survive untouched.
+    const afterDecisions = await engine.listIdentityDecisions();
+    expect(afterDecisions.decisions.map(d => d.decision_id)).toContain(id);
+    const afterLinks = await engine.executeRaw<{ entity_id: string; established_by: string }>(
+      "SELECT entity_id, established_by FROM entity_identities WHERE entity_id = $1 AND established_by = 'dedupe:confirm'",
+      [entityId],
+    );
+    expect(afterLinks).toHaveLength(2);
+  }), 120_000);
+
+  test('10. red-team#3: behind_other_host never mutates shared upstream_baseline or clears Host A upstream_rewritten alert during git pull', eachEngine(async (engine) => {
+    const f = await createTwoHostFixture(engine, {
+      'notes/alpha.md': noteDoc('Alpha', 'Alpha v1.'),
+    });
+    const syncWithPull = () =>
+      withEnv(
+        { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' },
+        () => performSync(engine, {
+          repoPath: f.brain,
+          sourceId: f.sourceId,
+          noPull: false,
+          noEmbed: true,
+          noExtract: true,
+          concurrency: 1,
+        }),
+      );
+
+    // Host A syncs c1, commits c2, pushes c2, and syncs with pull enabled (records upstream_baseline = c2).
+    f.mount(HOST_A);
+    const c1 = git(f.brain, 'rev-parse', 'HEAD');
+    await syncWithPull();
+    writeRel(f.brain, 'notes/from-a.md', noteDoc('From A', 'Commit C2 on host A.'));
+    const c2 = commitAll(f.brain, 'C2 on host A');
+    git(f.brain, 'push', '-q', 'origin', 'HEAD');
+    const resA2 = await syncWithPull();
+    expect(resA2.status).toBe('synced');
+    expect((await readUpstreamBaseline(engine, f.sourceId))?.sha).toBe(c2);
+
+    // Force-push origin from C2 to C2' (descending from C1) using a separate clone.
+    const rewriteClone = mkdtempSync(join(home, 'rewrite-origin-'));
+    execFileSync('git', ['clone', '-q', f.origin, rewriteClone], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    git(rewriteClone, 'reset', '--hard', c1);
+    writeRel(rewriteClone, 'notes/rewritten.md', noteDoc('Rewritten', 'Force-pushed commit C2 prime.'));
+    const c2Prime = commitAll(rewriteClone, 'C2 prime force-pushed');
+    git(rewriteClone, 'push', '-q', '--force', 'origin', 'HEAD');
+
+    // Host A syncs with pull -> pull fails fast-forward and records upstream_rewritten (ask_user + destructive consent).
+    const resARewrite = await syncWithPull();
+    expect(resARewrite.status).toBe('partial');
+    expect(resARewrite.reason).toBe('pull_failed');
+    const divBeforeB = await readUpstreamDivergence(engine, f.sourceId);
+    expect(divBeforeB?.code).toBe('upstream_rewritten');
+    expect(divBeforeB?.fix.ask_user).toBe(true);
+    expect(divBeforeB?.fix.consent).toEqual(['destructive']);
+    expect((await readUpstreamBaseline(engine, f.sourceId))?.sha).toBe(c2);
+
+    // Stale Host B at C1 syncs with pull -> git pull fast-forwards Host B to C2' (which does NOT contain last_commit C2).
+    // Guard must fire behind_other_host AND leave shared upstream_baseline (C2) + upstream_rewritten intact!
+    f.mount(HOST_B);
+    const resB = await syncWithPull();
+    expect(resB.status).toBe('partial');
+    expect(resB.reason).toBe('behind_other_host');
+    expect(git(f.brain, 'rev-parse', 'HEAD')).toBe(c2Prime);
+    expect((await readUpstreamBaseline(engine, f.sourceId))?.sha).toBe(c2);
+    const divAfterB = await readUpstreamDivergence(engine, f.sourceId);
+    expect(divAfterB?.code).toBe('upstream_rewritten');
+    expect(divAfterB?.fix.ask_user).toBe(true);
+    expect(divAfterB?.fix.consent).toEqual(['destructive']);
+
+    // Also prove pullFailed=true on stale Host B (local diverged commit) never overwrites upstream_divergence with Host B's HEAD.
+    writeRel(f.brain, 'notes/local-b.md', noteDoc('Local B', 'Diverged local note on host B.'));
+    commitAll(f.brain, 'Diverged local commit on host B');
+    git(f.brain, 'reset', '--hard', c1);
+    writeRel(f.brain, 'notes/local-b2.md', noteDoc('Local B2', 'Diverged local commit from c1.'));
+    const bLocal = commitAll(f.brain, 'Diverged from c1 on host B');
+    const resBFail = await syncWithPull();
+    expect(resBFail.status).toBe('partial');
+    expect(resBFail.reason).toBe('behind_other_host');
+    const divAfterBFail = await readUpstreamDivergence(engine, f.sourceId);
+    expect(divAfterBFail?.code).toBe('upstream_rewritten');
+    expect(divAfterBFail?.local).not.toBe(bLocal);
+    expect((await readUpstreamBaseline(engine, f.sourceId))?.sha).toBe(c2);
+
+    // Host A's next sync MUST STILL classify upstream_rewritten (never downgraded to auto-merge upstream_diverged).
+    f.mount(HOST_A);
+    const resANext = await syncWithPull();
+    expect(resANext.status).toBe('partial');
+    expect(resANext.reason).toBe('pull_failed');
+    const divAfterANext = await readUpstreamDivergence(engine, f.sourceId);
+    expect(divAfterANext?.code).toBe('upstream_rewritten');
+    expect(divAfterANext?.fix.ask_user).toBe(true);
+    expect(divAfterANext?.fix.consent).toEqual(['destructive']);
   }), 120_000);
 });

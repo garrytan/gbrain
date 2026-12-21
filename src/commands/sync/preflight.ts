@@ -62,7 +62,7 @@ import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
-import { formatUpstreamNotice, recordUpstreamBeforeFetch, settleUpstreamAfterPull } from '../../core/sync-upstream-rewrite.ts';
+import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
 import { readRecordedSyncerHost } from '../../core/notifier/store.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { existingHostIdFor } from '../../core/persistence/identity.ts';
@@ -77,11 +77,14 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
-  const { detachedHead, lastCommit, pullFailed, headCommit } = head;
+  const { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit } = head;
   const otherHostStop = await guardAgainstOtherHostBookmark(engine, {
     sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitContextRoot, lastCommit, headCommit, company,
   });
   if (otherHostStop) return { done: otherHostStop };
+  await persistDeferredUpstreamPull(engine, {
+    sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream,
+  });
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
   if (!opts.dryRun) await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
@@ -610,7 +613,7 @@ async function pullAndResolveHead(
   company: ReturnType<typeof currentCompanyBrainSync>,
   repoPath: string,
   gitContextRoot: string,
-): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullFailed: boolean; headCommit: string }> {
+): Promise<{ done: SyncResult } | { detachedHead: boolean; lastCommit: string | null; pullAttempted: boolean; pullFailed: boolean; preFetchUpstream: CheckoutUpstream | null; headCommit: string }> {
 
   serr(`[gbrain phase] sync.detect_head`);
   // Detect detached HEAD up front so the working-tree fallback fires for both
@@ -666,8 +669,11 @@ async function pullAndResolveHead(
   // protocol.file.allow=never, #1315) invisible forever: every nightly run
   // exited 0 with "Already up to date" and doctor's sync_freshness never
   // fired because last_sync_at kept advancing.
+  let pullAttempted = false;
   let pullFailed = false;
+  let preFetchUpstream: CheckoutUpstream | null = null;
   if (!opts.dryRun && !opts.noPull && !detachedHead && originRemotePresent) {
+    pullAttempted = true;
     const _t0 = Date.now();
     serr(`[gbrain phase] sync.git_pull start`);
     opts.onProgress?.({ phase: 'git_pull' });
@@ -678,7 +684,7 @@ async function pullAndResolveHead(
     // process exits could fast-forward the tree behind a released lock.
     const { pullRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
     const shutdown = abortOnCleanupPass('sync-git-pull');
-    if (opts.sourceId) await recordUpstreamBeforeFetch(engine, opts.sourceId, gitContextRoot);
+    if (opts.sourceId) preFetchUpstream = readCheckoutUpstream(gitContextRoot);
     try {
       // v0.41.13.0 (T3 / D-V4-mech-7): the pull is bounded by the operator's
       // --timeout through opts.signal, and by pullRepo's own 300s default
@@ -686,7 +692,6 @@ async function pullAndResolveHead(
       // (gitContextRoot), not just the sync scope — git has no per-subdir pull.
       await pullRepo(gitContextRoot, { signal: composeAbortSignals(opts.signal, shutdown.signal) });
       serr(`[gbrain phase] sync.git_pull done ${Date.now() - _t0}ms`);
-      if (opts.sourceId) await settleUpstreamAfterPull(engine, opts.sourceId, gitContextRoot, true);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       serr(`[gbrain phase] sync.git_pull error ${Date.now() - _t0}ms (${msg.slice(0, 200)})`);
@@ -709,11 +714,6 @@ async function pullAndResolveHead(
       } else {
         serr(`Warning: git pull failed: ${msg.slice(0, 200)}`); // #1315 stderr-first
       }
-      const upstream = opts.sourceId ? await settleUpstreamAfterPull(engine, opts.sourceId, gitContextRoot, false) : null;
-      if (upstream) serr(formatUpstreamNotice(upstream));
-      // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
-      const block = opts.sourceId ? await urlClonePullBlock(engine, opts.sourceId) : null;
-      if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
     } finally {
       shutdown.release();
     }
@@ -771,7 +771,30 @@ async function pullAndResolveHead(
   // covers the CLI path identically either way; the dream cycle not
   // calling it is a separate, pre-existing characteristic of the dream
   // cycle in general, not something this fix introduces or worsens).
-  return { detachedHead, lastCommit, pullFailed, headCommit };
+  return { detachedHead, lastCommit, pullAttempted, pullFailed, preFetchUpstream, headCommit };
+}
+
+async function persistDeferredUpstreamPull(
+  engine: BrainEngine,
+  input: {
+    sourceId: string | undefined;
+    gitContextRoot: string;
+    pullAttempted: boolean;
+    pullFailed: boolean;
+    preFetchUpstream: CheckoutUpstream | null;
+  },
+): Promise<void> {
+  const { sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream } = input;
+  if (!pullAttempted || !sourceId) return;
+  if (!pullFailed) {
+    await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, true);
+    return;
+  }
+  const upstream = await settleUpstreamAfterPull(engine, sourceId, gitContextRoot, false, preFetchUpstream);
+  if (upstream) serr(formatUpstreamNotice(upstream));
+  // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
+  const block = await urlClonePullBlock(engine, sourceId);
+  if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
 }
 
 /** Union the persisted `sync.exclude` / `sync.include_hidden` scope into the options. */

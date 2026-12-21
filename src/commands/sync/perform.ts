@@ -55,7 +55,13 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     result = await routeSync(engine, opts);
   }
   const sourceId = opts.sourceId ?? 'default';
-  if (baseSignal?.aborted || opts.yieldSignal?.aborted || result.drain?.stop_reason === 'deadline' || deadlineExceeded()) {
+  if (
+    (result.status === 'partial' && result.reason === 'behind_other_host')
+    || baseSignal?.aborted
+    || opts.yieldSignal?.aborted
+    || result.drain?.stop_reason === 'deadline'
+    || deadlineExceeded()
+  ) {
     return result;
   }
   const tailAbort = opts.deadlineAtMs !== undefined ? new AbortController() : null;
@@ -139,10 +145,11 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   const managed = await resolveSyncPersistenceMode(engine, opts);
   const finish = async (result: SyncResult, refresh = false): Promise<SyncResult> => {
     assertSyncDispatchActive();
+    if (result.status === 'partial' && result.reason === 'behind_other_host') return result;
     if (refresh && !opts.dryRun && (result.pagesAffected.length > 0 || result.deleted > 0)) {
       await refreshProjectionStatistics(engine, result.pagesAffected.length + result.deleted);
     }
-    if (refresh && !opts.dryRun && !(result.status === 'partial' && result.reason === 'behind_other_host')) await recordUpstreamObservation(engine, opts.sourceId ?? 'default', opts.repoPath);
+    if (refresh && !opts.dryRun) await recordUpstreamObservation(engine, opts.sourceId ?? 'default', opts.repoPath);
     return refresh && !opts.dryRun ? noteIdentityDowngrades(engine, opts.sourceId ?? 'default', result, serr) : result;
   };
   const interruptedBeforeWork = async (): Promise<SyncResult> => {
