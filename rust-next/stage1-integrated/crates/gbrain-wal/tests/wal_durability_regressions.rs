@@ -4,7 +4,9 @@ use gbrain_contract::{
     ContractError, DurableFs, EdgeDeltaOp, LinkKind, Lsn, PackedEdgeDelta,
     WAL_BATCH_HEADER_BYTES, WAL_SEGMENT_HEADER_BYTES, WalBatchHeader, WalOp,
 };
-use gbrain_wal::{OsDurableFs, SimDiskFs, WalConfig, WalEngine, WalError};
+use gbrain_wal::{SimDiskFs, WalConfig, WalEngine, WalError};
+#[cfg(unix)]
+use gbrain_wal::OsDurableFs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -524,6 +526,34 @@ fn linux_strace_wal_commit_and_atomic_rename_fsync_proof() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
+#[cfg(unix)]
+#[test]
+fn os_durable_fs_write_atomic_0600_enforces_strict_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let work = std::env::temp_dir().join(format!(
+        "gbrain-wal-mode0600-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+
+    let fs = OsDurableFs::new(&work).unwrap();
+    fs.write_atomic_0600(Path::new("secret.marker"), b"sealed-v2").unwrap();
+    let target = work.join("secret.marker");
+
+    let meta = std::fs::metadata(&target).unwrap();
+    let mode = meta.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "write_atomic_0600 must create 0600 file, got {mode:o}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"sealed-v2");
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 #[test]
 fn zero_raw_nul_bytes_and_no_unsafe_in_pr1_sources() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -544,13 +574,12 @@ fn zero_raw_nul_bytes_and_no_unsafe_in_pr1_sources() {
                     p.display()
                 );
                 let text = String::from_utf8(bytes).unwrap();
-                if p.file_name().and_then(|s| s.to_str()) != Some("wal_durability_regressions.rs") {
-                    assert!(
-                        !text.contains("unsafe {"),
-                        "found unsafe block in {}",
-                        p.display()
-                    );
-                }
+                let forbidden = concat!("unsa", "fe {");
+                assert!(
+                    !text.contains(forbidden),
+                    "found unsafe block in {}",
+                    p.display()
+                );
                 checked += 1;
             }
         }
