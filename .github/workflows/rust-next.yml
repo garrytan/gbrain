@@ -71,15 +71,24 @@ jobs:
             rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
       - name: Verify pure-safe workspace invariants
         working-directory: rust-next/stage1-integrated
+        shell: bash
         run: |
           set -euo pipefail
-          grep -q 'unsafe_code = "forbid"' Cargo.toml
-          for m in crates/*/Cargo.toml; do
-            grep -q '^\[lints\]' "$m"
-            grep -q 'workspace = true' "$m"
-          done
+          python3 - <<'PY'
+          import glob, pathlib, sys, tomllib
+          ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text("utf-8"))
+          if ws.get("workspace", {}).get("lints", {}).get("rust", {}).get("unsafe_code") != "forbid":
+              sys.exit("workspace.lints.rust.unsafe_code must be forbid")
+          members = sorted(glob.glob("crates/*/Cargo.toml"))
+          if not members:
+              sys.exit("no workspace crate manifests found")
+          for m in members:
+              data = tomllib.loads(pathlib.Path(m).read_text("utf-8"))
+              if data.get("lints", {}).get("workspace") is not True:
+                  sys.exit(f"{m} missing [lints] workspace = true")
+          PY
           rc=0
-          grep -rnE '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)' crates/ || rc=$?
+          grep -rnE '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b|\()' crates/ || rc=$?
           if [ "$rc" -ne 1 ]; then
             echo "::error::Pure-safe workspace check failed (grep rc=$rc)"
             exit 1
@@ -138,11 +147,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Prove APFS F_FULLFSYNC file and directory durability at runtime
         working-directory: rust-next/stage1-integrated
+        shell: bash
         run: |
           set -euo pipefail
           out="$(cargo test --release --locked -p gbrain-wal --lib fs::macos_fullfsync_tests::macos_fullfsync_file_and_dir_durability -- --exact --nocapture)"
           printf '%s\n' "$out"
-          printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'
+          grep -q 'test result: ok\. 1 passed; 0 failed' <<< "$out"
       - name: Run full release test suite on macos-26
         working-directory: rust-next/stage1-integrated
         run: cargo test --workspace --release --locked

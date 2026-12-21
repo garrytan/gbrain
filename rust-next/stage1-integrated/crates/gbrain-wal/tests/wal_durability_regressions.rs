@@ -45,6 +45,9 @@ struct FaultFs {
     fail_wal_write_target_seg: std::sync::Mutex<Option<String>>,
     fail_receipt_write: AtomicBool,
     panic_on_write_once: AtomicBool,
+    fail_sync_dir_after_seg_rename: std::sync::Mutex<Option<String>>,
+    arm_sync_dir_fail: AtomicBool,
+    sync_delay_ms: std::sync::atomic::AtomicU64,
 }
 
 impl FaultFs {
@@ -56,6 +59,9 @@ impl FaultFs {
             fail_wal_write_target_seg: std::sync::Mutex::new(None),
             fail_receipt_write: AtomicBool::new(false),
             panic_on_write_once: AtomicBool::new(false),
+            fail_sync_dir_after_seg_rename: std::sync::Mutex::new(None),
+            arm_sync_dir_fail: AtomicBool::new(false),
+            sync_delay_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -112,15 +118,28 @@ impl DurableFs for FaultFs {
     }
 
     fn full_sync_file(&self, rel_path: &Path) -> io::Result<()> {
+        let ms = self.sync_delay_ms.load(Ordering::Relaxed);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         self.inner.full_sync_file(rel_path)
     }
 
     fn sync_dir(&self, rel_dir: &Path) -> io::Result<()> {
+        if rel_dir == Path::new("wal") && self.arm_sync_dir_fail.swap(false, Ordering::SeqCst) {
+            return Err(io::Error::other("injected post-rename sync_dir EIO"));
+        }
         self.inner.sync_dir(rel_dir)
     }
 
     fn atomic_rename(&self, from_rel: &Path, to_rel: &Path) -> io::Result<()> {
-        self.inner.atomic_rename(from_rel, to_rel)
+        self.inner.atomic_rename(from_rel, to_rel)?;
+        if let Some(ref target) = *self.fail_sync_dir_after_seg_rename.lock().unwrap()
+            && to_rel.to_string_lossy().ends_with(target)
+        {
+            self.arm_sync_dir_fail.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     fn remove_file(&self, rel_path: &Path) -> io::Result<()> {
@@ -1487,5 +1506,326 @@ fn os_durable_fs_strict_0700_0600_modes_and_full_sync_missing_file_fails_closed(
         .mode()
         & 0o777;
     assert_eq!(seg_mode, 0o600, "WAL segment files must have strict 0600 mode");
+
+    // Verify path confinement rejects absolute paths and parent traversal.
+    let fs2 = OsDurableFs::new(&root).expect("reopen OsDurableFs");
+    assert_eq!(
+        fs2.read_all(Path::new("/etc/passwd")).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        fs2.read_all(Path::new("../escape.txt")).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_frame_tx_boundaries_out_of_order_tear_and_grouped_invalid_marker_dup() {
+    let sim = Arc::new(SimDiskFs::new());
+    let fault = Arc::new(FaultFs::new(sim.clone()));
+    fault.sync_delay_ms.store(8, Ordering::SeqCst);
+    let cfg = WalConfig {
+        segment_bytes: 256 * 1024,
+        gc_max_wait_ms: 15,
+        gc_max_ops: 32,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(fault.clone(), cfg.clone(), [0xE1; 16]).unwrap();
+
+    // Prime burst state, then coalesce two multi-op waiters and one single-op waiter into one single-frame batch.
+    wal.commit_op(sample_put(0, Some("seed"), 64)).unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let mut handles = Vec::new();
+    for (idx, multi) in [(1_u32, true), (2_u32, false), (3_u32, true)] {
+        let w = Arc::clone(&wal);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            let req = format!("tx-grp-{idx}");
+            let ops = if multi {
+                vec![sample_put(idx, Some(&req), 128), sample_vector_op(idx, idx as u8)]
+            } else {
+                vec![sample_put(idx, Some(&req), 128)]
+            };
+            w.commit_ops_grouped(ops).unwrap()
+        }));
+    }
+    let receipts: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let last_durable = wal.durable_lsn();
+    assert_eq!(last_durable, Lsn(6));
+
+    // Simulate out-of-order 4 KiB page persistence of an UNSYNCED write after last_durable:
+    // keep the trailing 4 KiB bytes of a synthetic un-fsynced frame while leaving its start zeroed.
+    let seg1 = Path::new("wal/wal-00000000000000000001.log");
+    let clean_len = sim.read_all(seg1).unwrap().len();
+    let mut seg_bytes = sim.read_all(seg1).unwrap();
+    // Append garbage at the end past the last valid frame's zero boundary (simulating out-of-order page flush).
+    let tail_off = seg_bytes
+        .iter()
+        .rposition(|&b| b != 0)
+        .map(|i| ((i + 8) + 7) & !7)
+        .unwrap_or(WAL_SEGMENT_HEADER_BYTES);
+    if tail_off + 8192 <= clean_len {
+        for b in &mut seg_bytes[tail_off + 4096..tail_off + 4160] {
+            *b = 0xAA;
+        }
+        sim.write_at(seg1, 0, &seg_bytes).unwrap();
+        sim.full_sync_file(seg1).unwrap();
+    }
+    drop(wal);
+
+    // Recovery must fence the torn tail cleanly and preserve every multi-op TX idempotency receipt!
+    let (wal2, rec) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xE1; 16]).unwrap();
+    assert_eq!(rec.durable_lsn, Lsn(6));
+    assert_eq!(wal2.get_write_request("tx-grp-1").lsn, Some(receipts[0].lsn));
+    assert_eq!(wal2.get_write_request("tx-grp-2").lsn, Some(receipts[1].lsn));
+    assert_eq!(wal2.get_write_request("tx-grp-3").lsn, Some(receipts[2].lsn));
+
+    // Coalesced duplicate of a future CheckpointMarker waiter must BOTH fail closed with InvalidOp!
+    let b2 = Arc::new(std::sync::Barrier::new(3));
+    let w_a = Arc::clone(&wal2);
+    let b_a = Arc::clone(&b2);
+    let h_a = std::thread::spawn(move || {
+        b_a.wait();
+        w_a.commit_ops_grouped(vec![
+            sample_put(20, Some("bad-marker-dup"), 32),
+            WalOp::CheckpointMarker {
+                view: gbrain_contract::DerivedViewKind::StorageCheckpoint,
+                applied_lsn: Lsn(9999),
+                manifest_gen: 1,
+            },
+        ])
+    });
+    let w_b = Arc::clone(&wal2);
+    let b_b = Arc::clone(&b2);
+    let h_b = std::thread::spawn(move || {
+        b_b.wait();
+        w_b.commit_ops_grouped(vec![
+            sample_put(20, Some("bad-marker-dup"), 32),
+            WalOp::CheckpointMarker {
+                view: gbrain_contract::DerivedViewKind::StorageCheckpoint,
+                applied_lsn: Lsn(9999),
+                manifest_gen: 1,
+            },
+        ])
+    });
+    let w_c = Arc::clone(&wal2);
+    let b_c = Arc::clone(&b2);
+    let h_c = std::thread::spawn(move || {
+        b_c.wait();
+        w_c.commit_op(sample_put(21, Some("good-peer"), 32))
+    });
+    assert!(matches!(h_a.join().unwrap(), Err(WalError::InvalidOp(_))));
+    assert!(matches!(h_b.join().unwrap(), Err(WalError::InvalidOp(_))));
+    assert!(h_c.join().unwrap().is_ok());
+    assert_eq!(
+        wal2.get_write_request("bad-marker-dup").status,
+        gbrain_contract::WriteRequestStatus::NotFound
+    );
+}
+
+#[test]
+fn recovery_guards_persisted_receipts_zero_header_with_body_and_post_scrub_bitflip() {
+    let cfg = WalConfig {
+        segment_bytes: 64 * 1024,
+        preallocate: true,
+        ..Default::default()
+    };
+
+    // 1. Missing all wal-*.log segments while idempotency_receipts.json exists must fail closed.
+    let fs1 = Arc::new(SimDiskFs::new());
+    let (wal1, _) = WalEngine::open_or_create(fs1.clone(), cfg.clone(), [0xE2; 16]).unwrap();
+    let r1 = wal1.commit_op(sample_put(1, Some("persist-1"), 64)).unwrap();
+    wal1.mark_checkpointed(r1.lsn, 1).unwrap();
+    drop(wal1);
+    fs1.remove_file(Path::new("wal/wal-00000000000000000001.log")).unwrap();
+    fs1.sync_dir(Path::new("wal")).unwrap();
+    assert!(
+        matches!(
+            WalEngine::open_or_create(fs1, cfg.clone(), [0xE2; 16]),
+            Err(WalError::Contract(ContractError::CorruptHeader(_)))
+        ),
+        "missing WAL files with persisted idempotency receipts must fail closed"
+    );
+
+    // 2. Zeroed 64-byte header with non-zero body in active segment must fail closed (never unlink!).
+    let fs2 = Arc::new(SimDiskFs::new());
+    let (wal2, _) = WalEngine::open_or_create(fs2.clone(), cfg.clone(), [0xE3; 16]).unwrap();
+    wal2.commit_op(sample_put(1, None, 64)).unwrap();
+    drop(wal2);
+    let seg1 = Path::new("wal/wal-00000000000000000001.log");
+    fs2.write_at(seg1, 0, &[0_u8; WAL_SEGMENT_HEADER_BYTES]).unwrap();
+    fs2.full_sync_file(seg1).unwrap();
+    assert!(
+        WalEngine::open_or_create(fs2.clone(), cfg.clone(), [0xE3; 16]).is_err(),
+        "zeroed segment header with committed body bytes must fail closed"
+    );
+    assert!(
+        fs2.exists(seg1),
+        "failed recovery on zeroed header with body must not delete the segment"
+    );
+
+    // 3. Bitflipped sole post-scrub anchor segment body must fail closed (never reset epochs to 0!).
+    let fs3 = Arc::new(SimDiskFs::new());
+    let (wal3, _) = WalEngine::open_or_create(fs3.clone(), cfg.clone(), [0xE4; 16]).unwrap();
+    let r3 = wal3.commit_op(sample_put(1, Some("scrub-anchor"), 64)).unwrap();
+    wal3.mark_checkpointed(r3.lsn, 1).unwrap();
+    wal3.physical_scrub_wal(r3.lsn).unwrap();
+    drop(wal3);
+    let seg2 = Path::new("wal/wal-00000000000000000002.log");
+    let mut b2 = fs3.read_all(seg2).unwrap();
+    b2[WAL_SEGMENT_HEADER_BYTES + 12] ^= 0xFF;
+    fs3.write_at(seg2, 0, &b2).unwrap();
+    fs3.full_sync_file(seg2).unwrap();
+    assert!(
+        WalEngine::open_or_create(fs3, cfg, [0xE4; 16]).is_err(),
+        "corrupted sole post-scrub anchor segment must fail closed"
+    );
+}
+
+#[test]
+fn post_rename_rollover_sync_dir_failure_poisons_and_prevents_reopen_brick() {
+    let sim = Arc::new(SimDiskFs::new());
+    let fault = Arc::new(FaultFs::new(sim.clone()));
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: true,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(fault.clone(), cfg.clone(), [0xE5; 16]).unwrap();
+    wal.commit_op(sample_put(1, Some("roll-1"), 900)).unwrap();
+
+    // Inject post-rename sync_dir failure on wal-2 creation during rollover.
+    *fault.fail_sync_dir_after_seg_rename.lock().unwrap() =
+        Some("wal-00000000000000000002.log".to_string());
+    let err = wal.commit_op(sample_put(2, Some("roll-2"), 900)).unwrap_err();
+    assert!(matches!(err, WalError::OutcomeUnknown { .. }));
+    assert!(
+        !sim.exists(Path::new("wal/wal-00000000000000000002.log")),
+        "post-rename sync_dir failure must remove orphan segment wal-2"
+    );
+    assert!(sim.exists(Path::new("poison.marker")));
+    // Subsequent small commit must be rejected as Poisoned (cannot write into wal-1 and brick reopen).
+    assert!(matches!(
+        wal.commit_op(sample_put(3, None, 16)),
+        Err(WalError::Poisoned(_))
+    ));
+}
+
+#[test]
+fn acl_fail_closed_racing_put_explicit_sha_content_binding_and_atomic_snapshot_tail() {
+    let sim = Arc::new(SimDiskFs::new());
+    let fault = Arc::new(FaultFs::new(sim.clone()));
+    let cfg = WalConfig {
+        segment_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(fault.clone(), cfg.clone(), [0xE6; 16]).unwrap();
+
+    // 1. UpdatePolicy restricts acl_ref=42 to private; racing PutPage(acl_ref=42, is_public_world=true) must stay non-public!
+    wal.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 42,
+        policy_json: r#"{"scope":"private"}"#.into(),
+        is_public_world: false,
+        affected_slots: vec![],
+        new_policy_epoch: 0,
+    })
+    .unwrap();
+    let mut racing_put = sample_put(7, Some("race-put"), 32);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut racing_put
+    {
+        *acl_ref = 42;
+        *is_public_world = true;
+    }
+    wal.commit_op(racing_put.clone()).unwrap();
+    let (cp0, durable0, _, _, mask0, tail0) = wal.snapshot_with_tail_ops();
+    assert_eq!(cp0, Lsn::ZERO);
+    assert_eq!(durable0, Lsn(2));
+    assert_eq!(tail0.len(), 2);
+    assert_eq!(
+        mask0.resolve_policy_override(7, 42),
+        Some((42, false, Some(r#"{"scope":"private"}"#)))
+    );
+    assert!(!mask0.policy_overrides.get(&7).unwrap().is_public_world);
+
+    // 2. Reusing explicit payload_sha256 with a different body must trigger IdempotencyConflict!
+    let mut diff_body = racing_put;
+    if let WalOp::PutPage { body, .. } = &mut diff_body {
+        *body = "completely different body content".into();
+    }
+    assert!(matches!(
+        wal.commit_op(diff_body),
+        Err(WalError::IdempotencyConflict(_))
+    ));
+
+    // 3. Even if persist_idempotency_receipts fails during mark_checkpointed, published checkpoint_lsn updates atomically
+    //    while earlier captured snapshot_with_tail_ops() retains its consistent tail_ops and tail_ops_since(0) fails closed.
+    fault.fail_receipt_write.store(true, Ordering::SeqCst);
+    assert!(wal.mark_checkpointed(Lsn(2), 1).is_err());
+    assert_eq!(wal.checkpoint_lsn(), Lsn(2));
+    assert_eq!(tail0.len(), 2);
+    assert!(matches!(
+        wal.tail_ops_since(Lsn(0)),
+        Err(WalError::Contract(ContractError::LsnDiscontinuity { .. }))
+    ));
+
+    // 4. Read-only mode refuses writes cleanly without mutating disk.
+    fault.fail_receipt_write.store(false, Ordering::SeqCst);
+    drop(wal);
+    let ro_cfg = WalConfig {
+        read_only: true,
+        ..cfg
+    };
+    let (ro_wal, _) = WalEngine::open_or_create(sim, ro_cfg, [0xE6; 16]).unwrap();
+    assert!(matches!(
+        ro_wal.commit_op(sample_put(9, None, 16)),
+        Err(WalError::InvalidOp(_))
+    ));
+}
+
+#[test]
+fn group_commit_leader_handoff_prevents_starvation_under_sustained_load() {
+    let sim = Arc::new(SimDiskFs::new());
+    let fault = Arc::new(FaultFs::new(sim.clone()));
+    fault.sync_delay_ms.store(2, Ordering::SeqCst);
+    let cfg = WalConfig {
+        segment_bytes: 2 * 1024 * 1024,
+        gc_max_wait_ms: 1,
+        gc_max_ops: 8,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(fault, cfg.clone(), [0xE7; 16]).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut bg = Vec::new();
+    for t in 0..3_u32 {
+        let w = Arc::clone(&wal);
+        let s = Arc::clone(&stop);
+        bg.push(std::thread::spawn(move || {
+            let mut k = 0_u32;
+            while !s.load(Ordering::Relaxed) && k < 25 {
+                w.commit_op(sample_put(100 * t + k, None, 32)).unwrap();
+                k += 1;
+            }
+        }));
+    }
+    let start = std::time::Instant::now();
+    wal.commit_op(sample_put(999, Some("bounded-leader"), 32))
+        .unwrap();
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    for h in bg {
+        h.join().unwrap();
+    }
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "leader handoff must prevent unbounded starvation under concurrent load (took {elapsed:?})"
+    );
+    drop(wal);
+    let (_, rec) = WalEngine::open_or_create(sim, cfg, [0xE7; 16]).unwrap();
+    assert!(rec.durable_lsn >= Lsn(1));
 }

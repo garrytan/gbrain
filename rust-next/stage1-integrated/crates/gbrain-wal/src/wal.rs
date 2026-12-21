@@ -7,7 +7,8 @@ use gbrain_contract::{
     CheckpointState, ContractError, CrashFailpoint, DEFAULT_GROUP_COMMIT_MAX_OPS,
     DEFAULT_MAX_WAL_RETAIN_BYTES, DEFAULT_WAL_SEGMENT_BYTES, DerivedViewKind, DowngradeToV1Receipt,
     DurableFs, Lsn, SEGMENT_MANIFEST_VERSION, STORE_FORMAT_MAGIC_V1, STORE_FORMAT_VERSION,
-    STORE_FORMAT_VERSION_V1, StoreFormatV2Meta, WAL_BATCH_FLAG_ATOMIC_TX, WAL_BATCH_HEADER_BYTES,
+    STORE_FORMAT_VERSION_V1, StoreFormatV2Meta, WAL_BATCH_FLAG_ATOMIC_TX,
+    WAL_BATCH_FLAG_TX_BOUNDARIES, WAL_BATCH_HEADER_BYTES,
     WAL_BATCH_TRAILER_BYTES, WAL_FLAG_PREALLOCATED, WAL_SEGMENT_HEADER_BYTES, WAL_VERSION,
     WalAclPolicyOverride, WalBatchHeader, WalConsumerKind,
     WalConsumerSlot, WalConsumerState, WalOp, WalPolicyOverride, WalSegmentHeader, WalSegmentInfo,
@@ -126,9 +127,15 @@ pub struct WalRecoveredState {
     pub segments_scanned: usize,
 }
 
+enum WaiterState {
+    Waiting,
+    PromotedLeader,
+    Completed(Result<CommitReceipt, WalError>),
+}
+
 struct PendingWaiter {
     ops: Vec<WalOp>,
-    result: Mutex<Option<Result<CommitReceipt, WalError>>>,
+    state: Mutex<WaiterState>,
     cvar: Condvar,
 }
 
@@ -136,31 +143,62 @@ impl PendingWaiter {
     fn new(ops: Vec<WalOp>) -> Arc<Self> {
         Arc::new(Self {
             ops,
-            result: Mutex::new(None),
+            state: Mutex::new(WaiterState::Waiting),
             cvar: Condvar::new(),
         })
     }
 
     fn complete(&self, res: Result<CommitReceipt, WalError>) {
-        let mut g = self.result.lock().unwrap_or_else(|e| e.into_inner());
-        *g = Some(res);
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *g = WaiterState::Completed(res);
         self.cvar.notify_one();
     }
 
     fn complete_if_pending(&self, res: Result<CommitReceipt, WalError>) {
-        let mut g = self.result.lock().unwrap_or_else(|e| e.into_inner());
-        if g.is_none() {
-            *g = Some(res);
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(*g, WaiterState::Completed(_)) {
+            *g = WaiterState::Completed(res);
             self.cvar.notify_one();
         }
     }
 
-    fn wait(&self) -> Result<CommitReceipt, WalError> {
-        let mut g = self.result.lock().unwrap();
-        while g.is_none() {
-            g = self.cvar.wait(g).unwrap();
+    fn promote_to_leader(&self) {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*g, WaiterState::Waiting) {
+            *g = WaiterState::PromotedLeader;
+            self.cvar.notify_one();
         }
-        g.take().unwrap()
+    }
+
+    fn is_completed(&self) -> bool {
+        let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(*g, WaiterState::Completed(_))
+    }
+
+    fn wait_or_take_leadership(&self) -> Option<Result<CommitReceipt, WalError>> {
+        let mut g = self.state.lock().unwrap();
+        loop {
+            match std::mem::replace(&mut *g, WaiterState::Waiting) {
+                WaiterState::Completed(res) => return Some(res),
+                WaiterState::PromotedLeader => return None,
+                WaiterState::Waiting => {
+                    g = self.cvar.wait(g).unwrap();
+                }
+            }
+        }
+    }
+
+    fn wait(&self) -> Result<CommitReceipt, WalError> {
+        let mut g = self.state.lock().unwrap();
+        loop {
+            match std::mem::replace(&mut *g, WaiterState::Waiting) {
+                WaiterState::Completed(res) => return res,
+                other => {
+                    *g = other;
+                    g = self.cvar.wait(g).unwrap();
+                }
+            }
+        }
     }
 }
 
@@ -191,6 +229,9 @@ struct WalCore {
     total_wal_bytes_written: u64,
 }
 
+/// Atomic read-snapshot tuple of WAL coordinates, tail mask, and matching tail operations.
+pub type WalTailSnapshot = (Lsn, Lsn, u64, u64, WalTailMask, Arc<[(Lsn, WalOp)]>);
+
 #[derive(Clone)]
 struct PublishedWalSnapshot {
     checkpoint_lsn: Lsn,
@@ -198,6 +239,7 @@ struct PublishedWalSnapshot {
     policy_epoch: u64,
     caller_grant_epoch: u64,
     wal_tail_mask: WalTailMask,
+    tail_ops: Arc<[(Lsn, WalOp)]>,
 }
 
 pub struct WalEngine {
@@ -355,9 +397,11 @@ fn op_request_id_and_hash(op: &WalOp) -> (Option<&str>, Option<String>) {
             ..
         } => match request_id.as_deref() {
             Some(rid) => {
-                let h = payload_sha256
-                    .clone()
-                    .unwrap_or_else(|| canonical_op_payload_sha256(op));
+                let canon = canonical_op_payload_sha256(op);
+                let h = match payload_sha256 {
+                    Some(explicit) => format!("explicit:{explicit}:canon:{canon}"),
+                    None => canon,
+                };
                 (Some(rid), Some(h))
             }
             None => (None, None),
@@ -503,11 +547,20 @@ fn apply_op_to_tail_mask(mask: &mut WalTailMask, lsn: Lsn, op: &WalOp) {
         } => {
             mask.deleted_or_purged_slots.remove(dense_slot);
             mask.shadowed_slots.insert(*dense_slot, lsn);
+            let effective_public = if *acl_ref != 0 {
+                *is_public_world
+                    && mask
+                        .acl_policy_overrides
+                        .get(acl_ref)
+                        .is_none_or(|a| a.is_public_world)
+            } else {
+                *is_public_world
+            };
             mask.policy_overrides.insert(
                 *dense_slot,
                 WalPolicyOverride {
                     acl_ref: *acl_ref,
-                    is_public_world: *is_public_world,
+                    is_public_world: effective_public,
                     lsn,
                 },
             );
@@ -799,18 +852,31 @@ impl WalEngine {
         let mut segments: Vec<WalSegmentInfo> = Vec::new();
         let mut idempotency: HashMap<String, WriteRequestReceiptV2> =
             Self::load_idempotency_receipts(fs.as_ref())?;
+        let max_persisted_receipt_lsn = idempotency
+            .values()
+            .filter_map(|r| r.lsn)
+            .max()
+            .unwrap_or(Lsn::ZERO);
         let mut torn_tail_fenced = false;
         let mut active_segment_id = 0_u64;
         let mut active_offset = WAL_SEGMENT_HEADER_BYTES as u64;
 
         let total_segs = seg_ids.len();
+        if total_segs == 0 && !idempotency.is_empty() {
+            return Err(WalError::Contract(ContractError::CorruptHeader(
+                "WAL segments missing while persisted idempotency receipts exist",
+            )));
+        }
         for (idx, seg_id) in seg_ids.iter().copied().enumerate() {
             let is_last_seg = idx + 1 == total_segs;
             let rel = seg_rel_path(seg_id);
             let data = fs.read_all(&rel)?;
             let sole_corrupt_history_loss = idx == 0 && (seg_id > 1 || !idempotency.is_empty());
             if data.len() < WAL_SEGMENT_HEADER_BYTES {
-                if is_last_seg && !sole_corrupt_history_loss {
+                if is_last_seg
+                    && !sole_corrupt_history_loss
+                    && durable_lsn >= max_persisted_receipt_lsn
+                {
                     torn_tail_fenced = true;
                     if !cfg.read_only {
                         fs.remove_file(&rel)?;
@@ -827,7 +893,12 @@ impl WalEngine {
                 .unwrap();
             let sh = match WalSegmentHeader::decode(&hdr_arr) {
                 Ok(v) => v,
-                Err(_) if is_last_seg && !sole_corrupt_history_loss && hdr_arr.iter().all(|&b| b == 0) => {
+                Err(_)
+                    if is_last_seg
+                        && !sole_corrupt_history_loss
+                        && durable_lsn >= max_persisted_receipt_lsn
+                        && data.iter().all(|&b| b == 0) =>
+                {
                     torn_tail_fenced = true;
                     if !cfg.read_only {
                         fs.remove_file(&rel)?;
@@ -904,13 +975,21 @@ impl WalEngine {
                 false
             };
 
+            let allow_torn_tail = |cur_durable: Lsn, saw_any: bool| -> bool {
+                is_last_seg
+                    && !(idx == 0 && sh.base_lsn > Lsn(1) && !saw_any)
+                    && cur_durable >= max_persisted_receipt_lsn
+            };
+
             while off + WAL_BATCH_HEADER_BYTES <= data.len() {
                 let bh_arr: [u8; WAL_BATCH_HEADER_BYTES] =
                     data[off..off + WAL_BATCH_HEADER_BYTES].try_into().unwrap();
                 let maybe_bh = match WalBatchHeader::decode(&bh_arr) {
                     Ok(v) => v,
                     Err(e) => {
-                        if is_last_seg && !has_later_valid_frame(off + 8, durable_lsn) {
+                        if allow_torn_tail(durable_lsn, saw_any_in_seg)
+                            && !has_later_valid_frame(off + 8, durable_lsn)
+                        {
                             torn_tail_fenced = true;
                             if !cfg.read_only {
                                 zero_tail_full(&rel, off, data.len())?;
@@ -923,7 +1002,9 @@ impl WalEngine {
                 };
                 let Some(bh) = maybe_bh else {
                     if data[off..].iter().any(|&b| b != 0) {
-                        if is_last_seg && !has_later_valid_frame(off + 8, durable_lsn) {
+                        if allow_torn_tail(durable_lsn, saw_any_in_seg)
+                            && !has_later_valid_frame(off + 8, durable_lsn)
+                        {
                             torn_tail_fenced = true;
                             if !cfg.read_only {
                                 zero_tail_full(&rel, off, data.len())?;
@@ -939,7 +1020,7 @@ impl WalEngine {
 
                 let frame_len = WalBatchHeader::aligned_frame_bytes(bh.payload_len);
                 if off + frame_len > data.len() {
-                    if is_last_seg {
+                    if allow_torn_tail(durable_lsn, saw_any_in_seg) {
                         torn_tail_fenced = true;
                         if !cfg.read_only {
                             zero_tail_full(&rel, off, data.len())?;
@@ -947,7 +1028,7 @@ impl WalEngine {
                         break;
                     }
                     return Err(WalError::Contract(ContractError::CorruptHeader(
-                        "truncated batch frame in sealed segment",
+                        "truncated batch frame in WAL segment",
                     )));
                 }
 
@@ -958,7 +1039,9 @@ impl WalEngine {
                 let commit_lsn = Lsn(u64::from_le_bytes(trailer_bytes.try_into().unwrap()));
 
                 if crc32c(payload) != bh.payload_crc32c || commit_lsn != bh.last_lsn {
-                    if is_last_seg && !has_later_valid_frame(off + frame_len, durable_lsn) {
+                    if allow_torn_tail(durable_lsn, saw_any_in_seg)
+                        && !has_later_valid_frame(off + frame_len, durable_lsn)
+                    {
                         torn_tail_fenced = true;
                         if !cfg.read_only {
                             zero_tail_full(&rel, off, data.len())?;
@@ -983,15 +1066,65 @@ impl WalEngine {
                     }));
                 }
 
-                let ops = decode_ops(payload, bh.op_count as usize)?;
-                let tx_fp = if (bh.flags & WAL_BATCH_FLAG_ATOMIC_TX) != 0 && ops.len() > 1 {
-                    Some(canonical_tx_fingerprint(&ops))
-                } else {
-                    None
-                };
+                let (ops, tx_groups): (Vec<WalOp>, Vec<(usize, usize)>) =
+                    if (bh.flags & WAL_BATCH_FLAG_TX_BOUNDARIES) != 0 {
+                        if payload.len() < 4 {
+                            return Err(WalError::Contract(ContractError::CorruptHeader(
+                                "truncated WAL tx boundary header",
+                            )));
+                        }
+                        let tx_count = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+                        let table_bytes = tx_count.checked_mul(4).and_then(|n| n.checked_add(4));
+                        let Some(ops_offset) = table_bytes.filter(|&n| tx_count >= 1 && n <= payload.len()) else {
+                            return Err(WalError::Contract(ContractError::CorruptHeader(
+                                "invalid WAL tx boundary table length",
+                            )));
+                        };
+                        let mut groups = Vec::with_capacity(tx_count);
+                        let mut sum = 0usize;
+                        for t in 0..tx_count {
+                            let pos = 4 + t * 4;
+                            let cnt = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap()) as usize;
+                            if cnt == 0 {
+                                return Err(WalError::Contract(ContractError::CorruptHeader(
+                                    "zero-length transaction in WAL tx boundary table",
+                                )));
+                            }
+                            groups.push((sum, cnt));
+                            sum = sum.checked_add(cnt).ok_or(WalError::Contract(
+                                ContractError::CorruptHeader("overflow in WAL tx boundary table"),
+                            ))?;
+                        }
+                        if sum != bh.op_count as usize {
+                            return Err(WalError::Contract(ContractError::CorruptHeader(
+                                "WAL tx boundary sum does not match batch op_count",
+                            )));
+                        }
+                        let decoded = decode_ops(&payload[ops_offset..], bh.op_count as usize)?;
+                        (decoded, groups)
+                    } else {
+                        let decoded = decode_ops(payload, bh.op_count as usize)?;
+                        let groups = if (bh.flags & WAL_BATCH_FLAG_ATOMIC_TX) != 0 && decoded.len() > 1 {
+                            vec![(0, decoded.len())]
+                        } else {
+                            (0..decoded.len()).map(|i| (i, 1)).collect()
+                        };
+                        (decoded, groups)
+                    };
+
                 if !saw_any_in_seg {
                     seg_first_lsn = bh.first_lsn;
                     saw_any_in_seg = true;
+                }
+                let mut tx_meta: Vec<(Option<String>, Lsn)> = vec![(None, Lsn::ZERO); ops.len()];
+                for &(start, len) in &tx_groups {
+                    if len > 1 {
+                        let fp = canonical_tx_fingerprint(&ops[start..start + len]);
+                        let tx_last_lsn = Lsn(bh.first_lsn.get() + (start + len - 1) as u64);
+                        for slot in &mut tx_meta[start..start + len] {
+                            *slot = (Some(fp.clone()), tx_last_lsn);
+                        }
+                    }
                 }
                 for (i, op) in ops.into_iter().enumerate() {
                     let op_lsn = Lsn(bh.first_lsn.get() + i as u64);
@@ -1014,8 +1147,9 @@ impl WalEngine {
                     }
                     let (req_id, hash) = op_request_id_and_hash(&op);
                     if let Some(rid) = req_id {
+                        let (ref tx_fp, tx_last_lsn) = tx_meta[i];
                         let effective_hash = tx_fp.clone().or(hash);
-                        let receipt_lsn = if tx_fp.is_some() { bh.last_lsn } else { op_lsn };
+                        let receipt_lsn = if tx_fp.is_some() { tx_last_lsn } else { op_lsn };
                         idempotency.insert(
                             rid.to_string(),
                             WriteRequestReceiptV2 {
@@ -1040,16 +1174,22 @@ impl WalEngine {
             }
 
             if !torn_tail_fenced && off < data.len() && data[off..].iter().any(|&b| b != 0) {
-                if is_last_seg {
+                if allow_torn_tail(durable_lsn, saw_any_in_seg) {
                     torn_tail_fenced = true;
                     if !cfg.read_only {
                         zero_tail_full(&rel, off, data.len())?;
                     }
                 } else {
                     return Err(WalError::Contract(ContractError::CorruptHeader(
-                        "non-zero truncated tail in sealed segment",
+                        "non-zero truncated tail in WAL segment",
                     )));
                 }
+            }
+
+            if idx == 0 && sh.base_lsn > Lsn(1) && !saw_any_in_seg {
+                return Err(WalError::Contract(ContractError::CorruptHeader(
+                    "post-scrub WAL anchor segment recovered zero durable frames",
+                )));
             }
 
             segments.push(WalSegmentInfo {
@@ -1063,6 +1203,13 @@ impl WalEngine {
                 active_segment_id = seg_id;
                 active_offset = off as u64;
             }
+        }
+
+        if durable_lsn < max_persisted_receipt_lsn {
+            return Err(WalError::Contract(ContractError::LsnDiscontinuity {
+                expected: max_persisted_receipt_lsn,
+                found: durable_lsn,
+            }));
         }
 
         for rec in idempotency.values_mut() {
@@ -1094,7 +1241,8 @@ impl WalEngine {
                 format_meta.store_uuid,
                 next_seg_id,
                 Lsn(durable_lsn.get() + 1),
-            )?;
+            )
+            .map_err(|(e, _)| e)?;
             segments.push(WalSegmentInfo {
                 segment_id: next_seg_id,
                 first_lsn: Lsn(durable_lsn.get() + 1),
@@ -1134,6 +1282,7 @@ impl WalEngine {
             policy_epoch,
             caller_grant_epoch,
             wal_tail_mask: wal_tail_mask.clone(),
+            tail_ops: Arc::from(tail_ops.as_slice()),
         });
         let engine = Arc::new(Self {
             fs,
@@ -1178,9 +1327,10 @@ impl WalEngine {
         store_uuid: [u8; 16],
         segment_id: u64,
         base_lsn: Lsn,
-    ) -> Result<(), WalError> {
+    ) -> Result<(), (WalError, bool)> {
         let rel = seg_rel_path(segment_id);
         let tmp_rel = Path::new(WAL_DIR).join(format!("wal-tmp-{segment_id:020}.log"));
+        let mut renamed = false;
         let res: Result<(), WalError> = (|| {
             let flags = if cfg.preallocate {
                 fs.preallocate_file(&tmp_rel, cfg.segment_bytes)?;
@@ -1204,13 +1354,20 @@ impl WalEngine {
             fs.write_at(&tmp_rel, 0, &sh.encode())?;
             fs.full_sync_file(&tmp_rel)?;
             fs.atomic_rename(&tmp_rel, &rel)?;
+            renamed = true;
             fs.sync_dir(Path::new(WAL_DIR))?;
             Ok(())
         })();
-        if res.is_err() {
-            let _ = fs.remove_file(&tmp_rel);
+        if let Err(err) = res {
+            if renamed {
+                let _ = fs.remove_file(&rel);
+                let _ = fs.sync_dir(Path::new(WAL_DIR));
+            } else {
+                let _ = fs.remove_file(&tmp_rel);
+            }
+            return Err((err, renamed));
         }
-        res
+        Ok(())
     }
 
     pub fn commit_op(&self, op: WalOp) -> Result<CommitReceipt, WalError> {
@@ -1248,8 +1405,10 @@ impl WalEngine {
             }
         };
 
-        if !is_leader {
-            return waiter.wait();
+        if !is_leader
+            && let Some(res) = waiter.wait_or_take_leadership()
+        {
+            return res;
         }
 
         struct FlushGuard<'a> {
@@ -1325,6 +1484,15 @@ impl WalEngine {
                 q.flushing = false;
                 flush_guard.active = false;
                 break;
+            }
+            if waiter.is_completed() {
+                // Hand leadership to the next queued waiter so this caller returns immediately
+                // instead of starving indefinitely under sustained concurrent write load.
+                if let Some(next_leader) = q.pending.front() {
+                    next_leader.promote_to_leader();
+                    flush_guard.active = false;
+                    break;
+                }
             }
         }
 
@@ -1454,13 +1622,26 @@ impl WalEngine {
         {
             let cur_durable = core.durable_lsn;
             let new_seg_id = core.active_segment_id + 1;
-            Self::create_segment_on_fs(
+            if let Err((err, post_rename)) = Self::create_segment_on_fs(
                 self.fs.as_ref(),
                 &self.cfg,
                 core.format_meta.store_uuid,
                 new_seg_id,
                 first_lsn,
-            )?;
+            ) {
+                if post_rename {
+                    let reason = format!("WAL rollover sync_dir failed after rename: {err}");
+                    core.poisoned = Some(reason.clone());
+                    let _ = self
+                        .fs
+                        .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
+                    return Err(WalError::OutcomeUnknown {
+                        request_id: None,
+                        reason,
+                    });
+                }
+                return Err(err);
+            }
             if let Some(last_seg) = core.segments.last_mut() {
                 last_seg.sealed = true;
                 last_seg.last_lsn = cur_durable;
@@ -1714,10 +1895,6 @@ impl WalEngine {
                 )));
                 continue;
             }
-            for (rid, h) in waiter_req_pairs {
-                batch_seen_req_ids.insert(rid, (h, idx));
-            }
-
             let base_tentative = core.durable_lsn.get() + to_write_ops.len() as u64 + 1;
             let mut invalid_marker: Option<String> = None;
             for (k, op) in w.ops.iter().enumerate() {
@@ -1736,6 +1913,9 @@ impl WalEngine {
             if let Some(msg) = invalid_marker {
                 pre_results[idx] = Some(Err(WalError::InvalidOp(msg)));
                 continue;
+            }
+            for (rid, h) in waiter_req_pairs {
+                batch_seen_req_ids.insert(rid, (h, idx));
             }
             let count = w.ops.len();
             for op in &w.ops {
@@ -1772,115 +1952,99 @@ impl WalEngine {
         }
 
         if to_write_ops.is_empty() {
+            for &(dup_idx, _) in &same_batch_dups {
+                waiters[dup_idx].complete(Err(WalError::IdempotencyConflict(
+                    "duplicate waiter matched no committed primary waiter".into(),
+                )));
+            }
             return;
         }
 
-        // Pack frames into one contiguous buffer so one write_at + one full_sync_file commits the
-        // entire group batch, while giving each multi-op waiter its own WAL_BATCH_FLAG_ATOMIC_TX frame
-        // so crash recovery reconstructs the exact transaction-wide idempotency digest!
+        // Emit ONE single CRC32C-and-trailer-protected WalBatchHeader frame per write_at +
+        // full_sync_file barrier so out-of-order pre-fsync 4 KiB sector persistence can never
+        // leave a valid later WalBatchHeader after a torn earlier one.
         let tx_ts = now_us();
         let first_lsn = Lsn(core.durable_lsn.get() + 1);
         let last_lsn = Lsn(core.durable_lsn.get() + to_write_ops.len() as u64);
+        let has_multi_op = to_write_waiters.iter().any(|&(_, count, _)| count > 1);
 
-        let mut frame_ranges: Vec<(usize, usize, u32)> = Vec::new();
-        let mut cursor = 0usize;
-        for &(_, count, _) in &to_write_waiters {
-            let end = cursor + count;
-            if count > 1 {
-                frame_ranges.push((cursor, end, WAL_BATCH_FLAG_ATOMIC_TX));
-            } else if let Some(last_spec) = frame_ranges.last_mut()
-                && last_spec.2 == 0
-            {
-                last_spec.1 = end;
-            } else {
-                frame_ranges.push((cursor, end, 0));
+        let complete_all_err = |err: WalError| {
+            for &(idx, _, _) in &to_write_waiters {
+                waiters[idx].complete(Err(err.clone()));
             }
-            cursor = end;
-        }
+            for &(dup_idx, _) in &same_batch_dups {
+                waiters[dup_idx].complete(Err(err.clone()));
+            }
+        };
 
-        let mut encoded_buf = Vec::new();
-        let mut cur_prev_lsn = core.durable_lsn;
-        let mut running_policy_epoch = core.policy_epoch;
-        let mut running_grant_epoch = core.caller_grant_epoch;
-        for &(start, end, flags) in &frame_ranges {
-            let slice = &to_write_ops[start..end];
-            for op in slice {
-                match op {
-                    WalOp::UpdatePolicy {
-                        new_policy_epoch, ..
-                    } => running_policy_epoch = running_policy_epoch.max(*new_policy_epoch),
-                    WalOp::RevokeGrant {
-                        new_caller_grant_epoch,
-                        ..
-                    }
-                    | WalOp::GrantPrincipal {
-                        new_caller_grant_epoch,
-                        ..
-                    } => running_grant_epoch = running_grant_epoch.max(*new_caller_grant_epoch),
-                    _ => {}
-                }
+        let op_count_u32 = match u32::try_from(to_write_ops.len()) {
+            Ok(v) => v,
+            Err(_) => {
+                complete_all_err(WalError::InvalidOp("batch op_count exceeds u32::MAX".into()));
+                return;
             }
-            let f_first = Lsn(cur_prev_lsn.get() + 1);
-            let f_last = Lsn(cur_prev_lsn.get() + slice.len() as u64);
-            let payload = encode_ops(slice);
-            let op_count_u32 = match u32::try_from(slice.len()) {
+        };
+        let (flags, payload) = if to_write_waiters.len() > 1 && has_multi_op {
+            let tx_count_u32 = match u32::try_from(to_write_waiters.len()) {
                 Ok(v) => v,
                 Err(_) => {
-                    let err = WalError::InvalidOp("batch op_count exceeds u32::MAX".into());
-                    for &(idx, _, _) in &to_write_waiters {
-                        waiters[idx].complete(Err(err.clone()));
-                    }
-                    for &(dup_idx, _) in &same_batch_dups {
-                        waiters[dup_idx].complete(Err(err.clone()));
-                    }
+                    complete_all_err(WalError::InvalidOp("tx_count exceeds u32::MAX".into()));
                     return;
                 }
             };
-            let payload_len_u32 = match u32::try_from(payload.len()) {
-                Ok(v) => v,
-                Err(_) => {
-                    let err = WalError::InvalidOp("batch payload exceeds u32::MAX".into());
-                    for &(idx, _, _) in &to_write_waiters {
-                        waiters[idx].complete(Err(err.clone()));
+            let ops_bytes = encode_ops(&to_write_ops);
+            let mut buf = Vec::with_capacity(4 + to_write_waiters.len() * 4 + ops_bytes.len());
+            buf.extend_from_slice(&tx_count_u32.to_le_bytes());
+            for &(_, count, _) in &to_write_waiters {
+                let c_u32 = match u32::try_from(count) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        complete_all_err(WalError::InvalidOp("waiter op_count exceeds u32::MAX".into()));
+                        return;
                     }
-                    for &(dup_idx, _) in &same_batch_dups {
-                        waiters[dup_idx].complete(Err(err.clone()));
-                    }
-                    return;
-                }
-            };
-            let aligned_len = WalBatchHeader::aligned_frame_bytes(payload_len_u32);
-            let bh = WalBatchHeader {
-                op_count: op_count_u32,
-                first_lsn: f_first,
-                last_lsn: f_last,
-                prev_lsn: cur_prev_lsn,
-                tx_timestamp_us: tx_ts,
-                policy_epoch: running_policy_epoch,
-                caller_grant_epoch: running_grant_epoch,
-                payload_len: payload_len_u32,
-                payload_crc32c: crc32c(&payload),
-                flags,
-            };
-            let hdr_bytes = match bh.encode() {
-                Ok(b) => b,
-                Err(e) => {
-                    for &(idx, _, _) in &to_write_waiters {
-                        waiters[idx].complete(Err(WalError::Contract(e.clone())));
-                    }
-                    for &(dup_idx, _) in &same_batch_dups {
-                        waiters[dup_idx].complete(Err(WalError::Contract(e.clone())));
-                    }
-                    return;
-                }
-            };
-            let base_len = encoded_buf.len();
-            encoded_buf.extend_from_slice(&hdr_bytes);
-            encoded_buf.extend_from_slice(&payload);
-            encoded_buf.extend_from_slice(&f_last.get().to_le_bytes());
-            encoded_buf.resize(base_len + aligned_len, 0);
-            cur_prev_lsn = f_last;
-        }
+                };
+                buf.extend_from_slice(&c_u32.to_le_bytes());
+            }
+            buf.extend_from_slice(&ops_bytes);
+            (WAL_BATCH_FLAG_TX_BOUNDARIES, buf)
+        } else if to_write_waiters.len() == 1 && has_multi_op {
+            (WAL_BATCH_FLAG_ATOMIC_TX, encode_ops(&to_write_ops))
+        } else {
+            (0_u32, encode_ops(&to_write_ops))
+        };
+
+        let payload_len_u32 = match u32::try_from(payload.len()) {
+            Ok(v) => v,
+            Err(_) => {
+                complete_all_err(WalError::InvalidOp("batch payload exceeds u32::MAX".into()));
+                return;
+            }
+        };
+        let aligned_len = WalBatchHeader::aligned_frame_bytes(payload_len_u32);
+        let bh = WalBatchHeader {
+            op_count: op_count_u32,
+            first_lsn,
+            last_lsn,
+            prev_lsn: core.durable_lsn,
+            tx_timestamp_us: tx_ts,
+            policy_epoch: next_policy_epoch,
+            caller_grant_epoch: next_grant_epoch,
+            payload_len: payload_len_u32,
+            payload_crc32c: crc32c(&payload),
+            flags,
+        };
+        let hdr_bytes = match bh.encode() {
+            Ok(b) => b,
+            Err(e) => {
+                complete_all_err(WalError::Contract(e));
+                return;
+            }
+        };
+        let mut encoded_buf = Vec::with_capacity(aligned_len);
+        encoded_buf.extend_from_slice(&hdr_bytes);
+        encoded_buf.extend_from_slice(&payload);
+        encoded_buf.extend_from_slice(&last_lsn.get().to_le_bytes());
+        encoded_buf.resize(aligned_len, 0);
         let frame_bytes = encoded_buf.len() as u64;
 
         if core.active_offset + frame_bytes > self.cfg.segment_bytes
@@ -1888,18 +2052,35 @@ impl WalEngine {
         {
             let cur_durable = core.durable_lsn;
             let new_seg_id = core.active_segment_id + 1;
-            if let Err(e) = Self::create_segment_on_fs(
+            if let Err((e, post_rename)) = Self::create_segment_on_fs(
                 self.fs.as_ref(),
                 &self.cfg,
                 core.format_meta.store_uuid,
                 new_seg_id,
                 first_lsn,
             ) {
-                for &(idx, _, _) in &to_write_waiters {
-                    waiters[idx].complete(Err(e.clone()));
-                }
-                for &(dup_idx, _) in &same_batch_dups {
-                    waiters[dup_idx].complete(Err(e.clone()));
+                if post_rename {
+                    let reason = format!("WAL rollover sync_dir failed after rename: {e}");
+                    core.poisoned = Some(reason.clone());
+                    let _ = self
+                        .fs
+                        .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
+                    for &(idx, _, _) in &to_write_waiters {
+                        let (rid, _) = op_request_id_and_hash(&waiters[idx].ops[0]);
+                        waiters[idx].complete(Err(WalError::OutcomeUnknown {
+                            request_id: rid.map(|s| s.to_string()),
+                            reason: reason.clone(),
+                        }));
+                    }
+                    for &(dup_idx, _) in &same_batch_dups {
+                        let (rid, _) = op_request_id_and_hash(&waiters[dup_idx].ops[0]);
+                        waiters[dup_idx].complete(Err(WalError::OutcomeUnknown {
+                            request_id: rid.map(|s| s.to_string()),
+                            reason: reason.clone(),
+                        }));
+                    }
+                } else {
+                    complete_all_err(e);
                 }
                 return;
             }
@@ -2037,14 +2218,19 @@ impl WalEngine {
             }));
         }
         for (dup_idx, primary_idx) in same_batch_dups {
-            let lsn = primary_lsns.get(&primary_idx).copied().unwrap_or(last_lsn);
-            waiters[dup_idx].complete(Ok(CommitReceipt {
-                lsn,
-                policy_epoch: next_policy_epoch,
-                caller_grant_epoch: next_grant_epoch,
-                batch_size: batch_writers,
-                idempotent_replay: true,
-            }));
+            if let Some(&lsn) = primary_lsns.get(&primary_idx) {
+                waiters[dup_idx].complete(Ok(CommitReceipt {
+                    lsn,
+                    policy_epoch: next_policy_epoch,
+                    caller_grant_epoch: next_grant_epoch,
+                    batch_size: batch_writers,
+                    idempotent_replay: true,
+                }));
+            } else {
+                waiters[dup_idx].complete(Err(WalError::IdempotencyConflict(
+                    "duplicate waiter matched no committed primary waiter".into(),
+                )));
+            }
         }
     }
 
@@ -2055,6 +2241,7 @@ impl WalEngine {
             policy_epoch: core.policy_epoch,
             caller_grant_epoch: core.caller_grant_epoch,
             wal_tail_mask: core.wal_tail_mask.clone(),
+            tail_ops: Arc::from(core.tail_ops.as_slice()),
         });
         *self.published_snap.write().unwrap() = snap;
         self.durable_lsn_atomic
@@ -2072,13 +2259,36 @@ impl WalEngine {
         )
     }
 
-    pub fn tail_ops_since(&self, since_lsn: Lsn) -> Vec<(Lsn, WalOp)> {
-        let core = self.core.lock().unwrap();
-        core.tail_ops
+    /// Atomically returns consistent coordinates, tail mask, and the exact matching WAL tail ops
+    /// covering `(checkpoint_lsn, durable_lsn]` so concurrent checkpoints never split mask and ops.
+    pub fn snapshot_with_tail_ops(&self) -> WalTailSnapshot {
+        let snap = Arc::clone(&self.published_snap.read().unwrap());
+        (
+            snap.checkpoint_lsn,
+            snap.durable_lsn,
+            snap.policy_epoch,
+            snap.caller_grant_epoch,
+            snap.wal_tail_mask.clone(),
+            Arc::clone(&snap.tail_ops),
+        )
+    }
+
+    /// Returns WAL tail ops strictly after `since_lsn`, failing closed if `since_lsn` has already
+    /// been pruned below `checkpoint_lsn`.
+    pub fn tail_ops_since(&self, since_lsn: Lsn) -> Result<Vec<(Lsn, WalOp)>, WalError> {
+        let snap = Arc::clone(&self.published_snap.read().unwrap());
+        if since_lsn < snap.checkpoint_lsn {
+            return Err(WalError::Contract(ContractError::LsnDiscontinuity {
+                expected: snap.checkpoint_lsn,
+                found: since_lsn,
+            }));
+        }
+        Ok(snap
+            .tail_ops
             .iter()
             .filter(|(lsn, _)| *lsn > since_lsn)
             .cloned()
-            .collect()
+            .collect())
     }
 
     pub fn durable_lsn(&self) -> Lsn {
@@ -2216,6 +2426,9 @@ impl WalEngine {
             apply_op_to_tail_mask(&mut new_mask, *lsn, op);
         }
         core.wal_tail_mask = new_mask;
+        // Publish updated checkpoint_lsn, wal_tail_mask, and tail_ops immediately so readers never
+        // observe stale coordinates if receipt persistence or segment unlinking fails.
+        self.publish_snapshot(&core);
 
         // Persist idempotency receipts BEFORE mutating core.segments or unlinking reclaimed segments.
         if !core.idempotency.is_empty() && !self.cfg.read_only {
@@ -2343,13 +2556,26 @@ impl WalEngine {
         let new_seg_id = max_known_seg + 1;
         let prev_lsn = core.durable_lsn;
         let base_lsn = Lsn(prev_lsn.get() + 1);
-        Self::create_segment_on_fs(
+        if let Err((err, post_rename)) = Self::create_segment_on_fs(
             self.fs.as_ref(),
             &self.cfg,
             core.format_meta.store_uuid,
             new_seg_id,
             base_lsn,
-        )?;
+        ) {
+            if post_rename {
+                let reason = format!("physical_scrub_wal sync_dir failed after rename: {err}");
+                core.poisoned = Some(reason.clone());
+                let _ = self
+                    .fs
+                    .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
+                return Err(WalError::OutcomeUnknown {
+                    request_id: None,
+                    reason,
+                });
+            }
+            return Err(err);
+        }
 
         // Write a clean zero-user-data CheckpointMarker carrying durable checkpoint_lsn,
         // policy_epoch, and caller_grant_epoch so reopening after scrub never resets epochs or LSNs!

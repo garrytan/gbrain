@@ -61,6 +61,8 @@ pub const WAL_BATCH_FRAME_MAGIC: u32 = 0x5742_4132;
 pub const WAL_FLAG_PREALLOCATED: u32 = 1 << 0;
 /// Batch header flag indicating every op in this frame belongs to one multi-op atomic transaction.
 pub const WAL_BATCH_FLAG_ATOMIC_TX: u32 = 1 << 0;
+/// Batch header flag bit 1: payload starts with a u32 transaction-boundary table for atomic multi-waiter group commits.
+pub const WAL_BATCH_FLAG_TX_BOUNDARIES: u32 = 1 << 1;
 
 /// Default preallocated WAL segment size (`64 MiB`).
 pub const DEFAULT_WAL_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
@@ -1191,11 +1193,12 @@ impl WalTailMask {
         };
         match (slot_ov, acl_ov) {
             (Some(s), Some(a)) => {
-                if a.lsn >= s.lsn {
-                    Some((effective_acl_ref, a.is_public_world, Some(a.policy_json.as_str())))
+                let effective_public = if a.lsn >= s.lsn {
+                    a.is_public_world
                 } else {
-                    Some((effective_acl_ref, s.is_public_world, Some(a.policy_json.as_str())))
-                }
+                    s.is_public_world && a.is_public_world
+                };
+                Some((effective_acl_ref, effective_public, Some(a.policy_json.as_str())))
             }
             (Some(s), None) => Some((s.acl_ref, s.is_public_world, None)),
             (None, Some(a)) => Some((
@@ -1546,18 +1549,28 @@ pub trait DurableFs: Send + Sync {
 
     /// Atomically writes a `0600` marker file (`temp + chmod 0600 + full_sync_file + rename + sync_dir`).
     fn write_atomic_0600(&self, rel_path: &Path, data: &[u8]) -> io::Result<()> {
+        static NEXT_ATOMIC_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let seq = NEXT_ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_name = format!(
-            "{}.tmp.{}",
+            ".{}.tmp.{}.{seq}",
             rel_path.file_name().and_then(|s| s.to_str()).unwrap_or("tmp"),
             std::process::id()
         );
         let tmp_rel = rel_path.with_file_name(tmp_name);
-        self.write_at(&tmp_rel, 0, data)?;
-        self.full_sync_file(&tmp_rel)?;
-        self.atomic_rename(&tmp_rel, rel_path)?;
-        let parent_rel = rel_path.parent().unwrap_or_else(|| Path::new(""));
-        self.sync_dir(parent_rel)?;
-        Ok(())
+        let _ = self.remove_file(&tmp_rel);
+        let res = (|| -> io::Result<()> {
+            self.write_at(&tmp_rel, 0, data)?;
+            self.full_sync_file(&tmp_rel)?;
+            self.atomic_rename(&tmp_rel, rel_path)?;
+            let parent_rel = rel_path.parent().unwrap_or_else(|| Path::new(""));
+            self.sync_dir(parent_rel)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = self.remove_file(&tmp_rel);
+        }
+        res
     }
 }
 

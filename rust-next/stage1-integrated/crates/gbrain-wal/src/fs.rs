@@ -45,8 +45,8 @@ impl OsDurableFs {
         let existed = root.exists();
         if !existed {
             DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         }
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         Ok(Self {
             root,
             fd_cache: RwLock::new(HashMap::new()),
@@ -114,7 +114,6 @@ impl OsDurableFs {
                 _ => break,
             }
         }
-        let existing_parent = cur;
         for d in missing.iter().rev() {
             match DirBuilder::new().mode(0o700).create(d) {
                 Ok(()) => {}
@@ -123,9 +122,11 @@ impl OsDurableFs {
             }
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
             sync_dir_strict(d)?;
-        }
-        if existing_parent.exists() && existing_parent.starts_with(&self.root) {
-            sync_dir_strict(&existing_parent)?;
+            if let Some(p) = d.parent()
+                && p.starts_with(&self.root)
+            {
+                sync_dir_strict(p)?;
+            }
         }
         Ok(())
     }
