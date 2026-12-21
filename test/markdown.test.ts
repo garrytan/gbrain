@@ -431,6 +431,7 @@ describe('filename fallback title — Unicode word boundaries and .mdx stripping
   test('capitalizes non-Latin cased scripts and preserves uncased scripts', () => {
     expect(fallbackTitle('notes/привет-мир.md')).toBe('Привет Мир');
     expect(fallbackTitle('notes/ελλάδα-αθήνα.md')).toBe('Ελλάδα Αθήνα');
+    expect(fallbackTitle('notes/\u{10428}-script.md')).toBe('\u{10400} Script');
     expect(fallbackTitle('notes/日本語-メモ.md')).toBe('日本語 メモ');
     expect(fallbackTitle('notes/한국어-노트.mdx')).toBe('한국어 노트');
     expect(fallbackTitle('notes/مرحبا-بالعالم.md')).toBe('مرحبا بالعالم');
