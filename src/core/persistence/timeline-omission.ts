@@ -183,5 +183,8 @@ export async function assertTimelineNotOmitted(engine: BrainEngine, input: { int
   const retryRemoved = input.writer === 'editing'
     ? removed
     : (await timelineRowsToRemove(engine, parsed, input.prior, input.slug, 'editing', { ...policy, drop: true })) ?? removed;
-  throw timelineOmissionRefusal(input.slug, input.sourceId, retryRemoved, { expectedRevision: input.prior.revision });
+  const priorRevision = normalizedRevision(input.prior.revision);
+  const callerRevision = typeof input.intent.expected_revision === 'string' ? normalizedRevision(input.intent.expected_revision) : undefined;
+  const pinRevision = Boolean(priorRevision && ((callerRevision !== undefined && callerRevision === priorRevision) || input.intent.force === true));
+  throw timelineOmissionRefusal(input.slug, input.sourceId, retryRemoved, pinRevision ? { expectedRevision: priorRevision } : undefined);
 }
