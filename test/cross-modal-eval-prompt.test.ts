@@ -108,4 +108,11 @@ describe('cross-modal evaluator prompt (anti-drift data boundary)', () => {
     expect(prompt).toMatch(/no trailing commas/i);
     expect(prompt).toMatch(/never.*?"scores".*?dimension/i);
   });
+
+  test('buildPrompt imposes no mandatory minimum improvement count quota', () => {
+    const prompt = buildPrompt('Return git rev-parse HEAD.', ['CORRECTNESS — Exact command?'], 'git rev-parse HEAD');
+    expect(prompt).not.toMatch(/exactly\s+10/i);
+    expect(prompt).not.toContain('"10. ..."');
+    expect(prompt).toContain('"improvements": []');
+  });
 });
