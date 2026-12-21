@@ -228,8 +228,8 @@ function pushBounded(parts: string[], piece: string, budget: InlineByteBudget): 
 
 function mergeBranchProbe(cur: BranchProbe, sub: BranchProbe): BranchProbe {
   if (sub === 'content' || cur === 'content') return 'content';
-  if (sub === 'suppressed' || cur === 'suppressed') return 'suppressed';
   if (sub === 'indeterminate' || cur === 'indeterminate') return 'indeterminate';
+  if (sub === 'suppressed' || cur === 'suppressed') return 'suppressed';
   return 'empty';
 }
 

@@ -435,6 +435,46 @@ describe('DOCX converter safeguards and wrapper extraction (#13073)', () => {
     expect(hlRes.markdown).not.toContain('CellAltFallback');
     expect(hlRes.markdown).not.toContain('RowAltFallback');
   });
+
+  test('(i) indeterminate outranks suppressed in mergeBranchProbe so w:del + deep subtree never poisons branchCache or masks nesting_depth_limit', async () => {
+    // 1. Outer block AlternateContent wrapping a table cell whose inner Choice mixes w:del + 10x w:moveTo at legal cell depth 14
+    // must NOT poison branchCache/probeCache during speculative outer probing.
+    const mixedCellDocx = buildSyntheticDocx({
+      bodyXml:
+        `<mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:tbl><w:tr><w:tc>` +
+        '<w:moveTo w:id="90">'.repeat(3) +
+        `<mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:del w:id="91"><w:p><w:r><w:delText>Deleted in cell choice</w:delText></w:r></w:p></w:del>` +
+        '<w:moveTo w:id="92">'.repeat(10) +
+        `<w:p>${run('Active cell depth 14')}</w:p>` +
+        '</w:moveTo>'.repeat(10) +
+        `</mc:Choice><mc:Fallback><w:p>${run('Cell fallback ghost')}</w:p></mc:Fallback></mc:AlternateContent>` +
+        '</w:moveTo>'.repeat(3) +
+        `<w:p>${run('Trailing cell paragraph')}</w:p></w:tc></w:tr></w:tbl></mc:Choice></mc:AlternateContent>`,
+    });
+    const cellRes = await defaultDocumentConverterRegistry.convert(mixedCellDocx, { filename: 'mix-cell.docx' });
+    expect(cellRes.markdown).toContain('Active cell depth 14');
+    expect(cellRes.markdown).toContain('Trailing cell paragraph');
+    expect(cellRes.markdown).not.toContain('Deleted in cell choice');
+    expect(cellRes.markdown).not.toContain('Cell fallback ghost');
+    expect(cellRes.truncated ?? false).toBe(false);
+
+    // 2. Standalone Choice mixing w:del with >16-deep active wrappers must fail closed (no Fallback resurrection)
+    // AND report nesting_depth_limit instead of silently dropping with truncated: false.
+    const standaloneMixedDocx = buildSyntheticDocx({
+      bodyXml:
+        `<w:p><mc:AlternateContent ${MC_NS}><mc:Choice Requires="wps"><w:del w:id="93"><w:r><w:delText>Deleted inline</w:delText></w:r></w:del>` +
+        '<w:moveTo w:id="94">'.repeat(18) +
+        run('Too deep active text') +
+        '</w:moveTo>'.repeat(18) +
+        `</mc:Choice><mc:Fallback>${run('Fallback must not resurrect')}</mc:Fallback></mc:AlternateContent></w:p>`,
+    });
+    const standaloneRes = await defaultDocumentConverterRegistry.convert(standaloneMixedDocx, { filename: 'mix-standalone.docx' });
+    expect(standaloneRes.markdown).not.toContain('Deleted inline');
+    expect(standaloneRes.markdown).not.toContain('Too deep active text');
+    expect(standaloneRes.markdown).not.toContain('Fallback must not resurrect');
+    expect(standaloneRes.truncated).toBe(true);
+    expect(standaloneRes.truncatedReason).toBe('nesting_depth_limit');
+  });
 });
 
 describe('DOCX safeguards end-to-end across capture CLI and untrusted webhook ingestion (PGLite)', () => {
