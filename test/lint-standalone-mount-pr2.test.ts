@@ -23,7 +23,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../src/core/persistence/prepared-maintenance.ts';
 import { registeredManagedRootRecords } from '../src/core/persistence/root-registry.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, persistenceConsumerConfig } from '../src/core/persistence/service.ts';
 import { acquireLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -216,6 +216,49 @@ describe('PR 1 p3 follow-ups: gitIgnoresDir, list/blockquote fences, parseSource
     const fixedInline = fixContent(inlineListMarker);
     expect(fixedInline).toContain('      return 1\n\n\n  def two():');
     expect(fixedInline).toContain('  ```\n\nDone.');
+
+    // Blockquote-indented fences: closed, list-inside-blockquote, and unclosed container exit
+    const closedBq = [
+      '> ```python',
+      '> def a(): pass',
+      '>',
+      '>',
+      '> def b(): pass',
+      '> ```',
+      '',
+      '',
+      '',
+      'After.',
+      '',
+    ].join('\n');
+    expect(collapseBlankLinesOutsideFences(closedBq)).toEqual({
+      text: '> ```python\n> def a(): pass\n>\n>\n> def b(): pass\n> ```\n\nAfter.\n',
+      endsInFence: false,
+    });
+
+    const listInBq = [
+      '> - ```python',
+      '>   x = 1',
+      '>',
+      '>',
+      '>   y = 2',
+      '>   ```',
+      '',
+      '',
+      '',
+      'After list-in-bq.',
+      '',
+    ].join('\n');
+    expect(collapseBlankLinesOutsideFences(listInBq)).toEqual({
+      text: '> - ```python\n>   x = 1\n>\n>\n>   y = 2\n>   ```\n\nAfter list-in-bq.\n',
+      endsInFence: false,
+    });
+
+    const exitedBq = '> ```python\n> x = 1\n\nOutside.\n\n\n\nNext.\n';
+    expect(collapseBlankLinesOutsideFences(exitedBq)).toEqual({
+      text: '> ```python\n> x = 1\n\nOutside.\n\nNext.\n',
+      endsInFence: false,
+    });
 
     const unclosedExample = [
       'To open a fence, write:',
@@ -467,34 +510,39 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
       let pgHandle: Awaited<ReturnType<typeof isolatedPersistencePostgres>> | undefined;
       const pgBaseUrl = backend === 'postgres' ? process.env.DATABASE_URL! : undefined;
       await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
-        if (backend === 'pglite') {
-          dbPath = join(base, 'host-db');
-          const engine = await initPgliteDatastore(dbPath);
-          await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
-          await engine.setConfig('sync.write_through', 'true');
-          await claimWorktree(engine, sourceId, root);
-          await seedManagedPage(engine, sourceId, 'notes/alpha', PREAMBLE_PAGE('Alpha'));
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-          await disposePersistenceConsumer(engine);
-          await engine.disconnect();
-          writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: dbPath, embedding_disabled: true });
-        } else {
-          pgHandle = await isolatedPersistencePostgres(pgBaseUrl!);
-          await pgHandle.engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
-          await pgHandle.engine.setConfig('sync.write_through', 'true');
-          await claimWorktree(pgHandle.engine, sourceId, root);
-          await seedManagedPage(pgHandle.engine, sourceId, 'notes/alpha', PREAMBLE_PAGE('Alpha'));
-          await pgHandle.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-          await disposePersistenceConsumer(pgHandle.engine);
-          writeJson(join(home, '.gbrain', 'config.json'), { engine: 'postgres', database_url: pgHandle.databaseUrl, embedding_disabled: true });
-        }
-
-        await runLint([root, '--fix']);
-
-        const verifyEngine = backend === 'pglite'
-          ? await initPgliteDatastore(dbPath!)
-          : pgHandle!.engine;
+        let verifyEngine: BrainEngine | undefined;
+        let verifyDisconnected = false;
         try {
+          if (backend === 'pglite') {
+            dbPath = join(base, 'host-db');
+            const engine = await initPgliteDatastore(dbPath);
+            try {
+              await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+              await engine.setConfig('sync.write_through', 'true');
+              await claimWorktree(engine, sourceId, root);
+              await seedManagedPage(engine, sourceId, 'notes/alpha', PREAMBLE_PAGE('Alpha'));
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+              await disposePersistenceConsumer(engine);
+            } finally {
+              await engine.disconnect();
+            }
+            writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: dbPath, embedding_disabled: true });
+          } else {
+            pgHandle = await isolatedPersistencePostgres(pgBaseUrl!);
+            await pgHandle.engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+            await pgHandle.engine.setConfig('sync.write_through', 'true');
+            await claimWorktree(pgHandle.engine, sourceId, root);
+            await seedManagedPage(pgHandle.engine, sourceId, 'notes/alpha', PREAMBLE_PAGE('Alpha'));
+            await pgHandle.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+            await disposePersistenceConsumer(pgHandle.engine);
+            writeJson(join(home, '.gbrain', 'config.json'), { engine: 'postgres', database_url: pgHandle.databaseUrl, embedding_disabled: true });
+          }
+
+          await runLint([root, '--fix']);
+
+          verifyEngine = backend === 'pglite'
+            ? await initPgliteDatastore(dbPath!)
+            : pgHandle!.engine;
           const snap = await verifyEngine.readPageSnapshot('notes/alpha', { sourceId });
           expect(snap?.page.compiled_truth).not.toContain('Sure! Here is the brain page.');
           expect(readFileSync(join(root, 'notes', 'alpha.md'), 'utf8')).not.toContain('Sure! Here is the brain page.');
@@ -508,7 +556,10 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
           await seedManagedPage(verifyEngine, sourceId, 'notes/drifted', '---\ntitle: Drifted\ntype: note\ncreated: 2026-04-11\n---\n\n# Drifted\n\nCanonical DB body.\n');
           await verifyEngine.setConfig('sync.write_through', 'false');
           await disposePersistenceConsumer(verifyEngine);
-          if (backend === 'pglite') await verifyEngine.disconnect();
+          if (backend === 'pglite') {
+            await verifyEngine.disconnect();
+            verifyDisconnected = true;
+          }
 
           // Overwrite disk file with diverged preamble content (drifted from DB)
           writeFileSync(join(root, 'notes', 'drifted.md'), PREAMBLE_PAGE('Drifted Stale Disk'));
@@ -531,6 +582,9 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
             if (backend === 'pglite') await checkDriftEngine.disconnect();
           }
         } finally {
+          if (backend === 'pglite' && verifyEngine && !verifyDisconnected) {
+            await verifyEngine.disconnect().catch(() => {});
+          }
           if (backend === 'postgres') await pgHandle?.close();
         }
       });
@@ -808,4 +862,203 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
       }
     });
   });
+
+  test('review security regressions: root-level symlink/.., external symlink/.. into mount, default pglite path, redaction, cross-brain & enclosing dir', async () => {
+    const base = mkDir('gbrain-pr2-security-regressions-');
+    const home = join(base, 'home');
+    const defaultDb = join(home, '.gbrain', 'brain.pglite');
+    const codeRepo = join(base, 'code-repo');
+    initGitRepo(codeRepo);
+    writeFileSync(join(codeRepo, 'README.md'), PREAMBLE_PAGE('Code Repo Readme'));
+
+    // 1. Host config.json with { engine: "pglite" } omitting database_path must open default ~/.gbrain/brain.pglite
+    const defEng = await initPgliteDatastore(defaultDb);
+    await defEng.executeRaw(
+      'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3)',
+      ['code-src', codeRepo, JSON.stringify({ strategy: 'code' })],
+    );
+    await defEng.disconnect();
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', embedding_disabled: true });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await runLint([codeRepo, '--fix']);
+      expect(readFileSync(join(codeRepo, 'README.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+    });
+
+    // 2. Root-level symlink/.. escape on managed source without .gbrain-managed stamp (legacy sync.repo_path, write_through=false)
+    const managedRoot = join(base, 'managed-legacy-root');
+    const outside = join(base, 'outside');
+    const outsideNested = join(outside, 'nested');
+    mkdirSync(managedRoot, { recursive: true });
+    mkdirSync(outsideNested, { recursive: true });
+    writeFileSync(join(outside, 'victim.md'), PREAMBLE_PAGE('Outside Victim'));
+    symlinkSync(outsideNested, join(managedRoot, 'escape_link'));
+    const legacyDb = join(base, 'legacy-managed-db');
+    const legacyEng = await initPgliteDatastore(legacyDb);
+    await legacyEng.setConfig('sync.repo_path', managedRoot);
+    await legacyEng.setConfig('sync.write_through', 'false');
+    await legacyEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await legacyEng.disconnect();
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: legacyDb, embedding_disabled: true });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      // Read-only lint must suppress managed-root stamping (suppressConnectRootRefresh)
+      await runLint([managedRoot]);
+      expect(existsSync(join(legacyDb, '.gbrain-managed'))).toBe(false);
+
+      // Root-level symlink/.. escape must be attributed to managedRoot and refused with source_changed
+      await expect(runLint([`${managedRoot}/escape_link/../victim.md`, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(outside, 'victim.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+    });
+
+    // 3. External directory symlink + .. reaching into a mounted managed worktree + cross-brain GBRAIN_BRAIN_ID / --brain mismatch
+    const hostDb = join(base, 'host-db');
+    const workDb = join(base, 'work-db');
+    const hostRepo = join(base, 'host-repo');
+    const workRepo = join(base, 'work-repo');
+    initGitRepo(hostRepo);
+    initGitRepo(workRepo);
+    mkdirSync(join(workRepo, 'notes'), { recursive: true });
+    mkdirSync(join(workRepo, 'excluded'), { recursive: true });
+    writeFileSync(join(hostRepo, 'host.md'), PREAMBLE_PAGE('Host Page'));
+    writeFileSync(join(workRepo, 'protected.md'), PREAMBLE_PAGE('Protected Work Page'));
+    writeFileSync(join(workRepo, 'excluded', 'secret.md'), PREAMBLE_PAGE('Excluded Work Secret'));
+    writeFileSync(join(workRepo, '.gbrain-mount'), 'work\n');
+    symlinkSync(join(workRepo, 'notes'), join(outside, 'link-to-notes'));
+
+    const hEng = await initPgliteDatastore(hostDb);
+    await hEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['host-src', hostRepo]);
+    await hEng.disconnect();
+
+    const wEng = await initPgliteDatastore(workDb);
+    await wEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['work-src', workRepo]);
+    await wEng.setConfig('sync.write_through', 'false');
+    await wEng.setConfig('sync.exclude', JSON.stringify(['excluded/**']));
+    await seedManagedPage(wEng, 'work-src', 'protected', PREAMBLE_PAGE('Protected Work Page'));
+    await wEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await wEng.disconnect();
+
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: hostDb, embedding_disabled: true });
+    writeJson(join(home, '.gbrain', 'mounts.json'), {
+      version: 1,
+      mounts: [{ id: 'work', path: workRepo, engine: 'pglite', database_path: workDb, enabled: true }],
+    });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      // External directory symlink + .. into mounted managed worktree must route to mount and refuse write
+      await expect(runLint([`${outside}/link-to-notes/../protected.md`, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(workRepo, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+
+      // Explicit --brain host against mounted managed workRepo must fail closed
+      await expect(runLint(['--brain', 'host', workRepo, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(workRepo, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      expect(readFileSync(join(workRepo, 'excluded', 'secret.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+
+      // Ambient GBRAIN_BRAIN_ID=host against mounted managed workRepo must fail closed on --fix
+      await withEnv({ GBRAIN_BRAIN_ID: 'host' }, async () => {
+        await expect(runLint([workRepo, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+        expect(readFileSync(join(workRepo, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      });
+
+      // Ambient GBRAIN_BRAIN_ID=work against hostRepo must fail closed on --fix, while allowing genuinely unowned scratch dir
+      const scratch = join(base, 'unowned-scratch');
+      mkdirSync(scratch, { recursive: true });
+      writeFileSync(join(scratch, 'note.md'), PREAMBLE_PAGE('Scratch Note'));
+      await withEnv({ GBRAIN_BRAIN_ID: 'work' }, async () => {
+        await expect(runLint([hostRepo, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+        expect(readFileSync(join(hostRepo, 'host.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+        await runLint([scratch, '--fix']);
+        expect(readFileSync(join(scratch, 'note.md'), 'utf8')).not.toContain('Sure! Here is the brain page.');
+      });
+
+      // Empty / missing --brain value refuses with invalid_params
+      await expect(runLint(['--brain=', hostRepo])).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(runLint(['--brain', '--fix', hostRepo])).rejects.toMatchObject({ code: 'invalid_params' });
+    });
+
+    // 4. Enclosing monorepo parent directory over subpath registered source without nested .git
+    const mono = join(base, 'monorepo');
+    initGitRepo(mono);
+    const subBrain = join(mono, 'brain');
+    mkdirSync(join(subBrain, 'excluded'), { recursive: true });
+    mkdirSync(join(subBrain, 'skills', 's1'), { recursive: true });
+    writeFileSync(join(subBrain, 'excluded', 'secret.md'), PREAMBLE_PAGE('Mono Excluded'));
+    writeFileSync(join(subBrain, 'skills', 's1', 'SKILL.md'), PREAMBLE_PAGE('Mono Skill'));
+    const monoDb = join(base, 'mono-db');
+    const monoEng = await initPgliteDatastore(monoDb);
+    await monoEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['mono-src', subBrain]);
+    await monoEng.setConfig('sync.exclude', JSON.stringify(['excluded/**']));
+    await monoEng.disconnect();
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: monoDb, embedding_disabled: true });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await expect(runLint([mono, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(subBrain, 'excluded', 'secret.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      expect(readFileSync(join(subBrain, 'skills', 's1', 'SKILL.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      const roMono = await captureStderr(() => runLint([mono]));
+      expect(roMono.stderr).toContain('[lint] warning:');
+    });
+
+    // 5. maintenanceConsumerConfig strips Postgres host database_url and survives malformed host config.json
+    const mountDirectDb = join(base, 'mount-direct-db');
+    const mountDirectRepo = join(base, 'mount-direct-repo');
+    initGitRepo(mountDirectRepo);
+    mkdirSync(join(mountDirectRepo, 'notes'), { recursive: true });
+    const mdEng = await initPgliteDatastore(mountDirectDb);
+    try {
+      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        await mdEng.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [mountDirectRepo, 'default']);
+        await mdEng.setConfig('sync.write_through', 'true');
+        await claimWorktree(mdEng, 'default', mountDirectRepo);
+        await seedManagedPage(mdEng, 'default', 'notes/p1', PREAMBLE_PAGE('Mount Direct 1'));
+        await seedManagedPage(mdEng, 'default', 'notes/p2', PREAMBLE_PAGE('Mount Direct 2'));
+        await mdEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await disposePersistenceConsumer(mdEng);
+
+        // Postgres host config must not leak database_url / remote_mcp into mounted PGLite consumer config
+        writeJson(join(home, '.gbrain', 'config.json'), {
+          engine: 'postgres',
+          database_url: ['postgres://', 'user', ':', 'testpass', '@10.20.30.40:5432/hostdb'].join(''),
+          remote_mcp: { url: 'https://example.test/mcp' },
+        });
+        await runLintCore({ target: join(mountDirectRepo, 'notes', 'p1.md'), fix: true, engine: mdEng, sourceId: 'default' });
+        const cfg = persistenceConsumerConfig(mdEng);
+        expect(cfg?.engine).toBe('pglite');
+        expect(cfg?.database_path).toBe(mountDirectDb);
+        expect(cfg?.database_url).toBeUndefined();
+        expect(cfg?.remote_mcp).toBeUndefined();
+        await disposePersistenceConsumer(mdEng);
+
+        // Malformed host config.json must not break mounted PGLite maintenance
+        writeFileSync(join(home, '.gbrain', 'config.json'), '{malformed json');
+        await runLintCore({ target: join(mountDirectRepo, 'notes', 'p2.md'), fix: true, engine: mdEng, sourceId: 'default' });
+        expect(readFileSync(join(mountDirectRepo, 'notes', 'p2.md'), 'utf8')).not.toContain('Sure! Here is the brain page.');
+        await disposePersistenceConsumer(mdEng);
+      });
+    } finally {
+      await disposePersistenceConsumer(mdEng).catch(() => {});
+      await mdEng.disconnect();
+    }
+
+    // 6. Malformed config.json fails closed on --fix and warns on read-only; read-only DB warning redacts IPv4 and credentials
+    const plainRepo = join(base, 'plain-repo');
+    mkdirSync(plainRepo, { recursive: true });
+    writeFileSync(join(plainRepo, 'note.md'), PREAMBLE_PAGE('Plain Note'));
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      writeFileSync(join(home, '.gbrain', 'config.json'), '{bad json');
+      await expect(runLint([plainRepo, '--fix'])).rejects.toThrow();
+      const roBad = await captureStderr(() => runLint([plainRepo]));
+      expect(roBad.stderr).toContain('[lint] warning:');
+
+      const fakeCred = 'syntheticTestToken';
+      writeJson(join(home, '.gbrain', 'config.json'), {
+        engine: 'postgres',
+        database_url: ['postgres://', 'u', ':', fakeCred, '@10.20.30.40:1/db?connect_timeout=1'].join(''),
+      });
+      const roRedact = await captureStderr(() => runLint([plainRepo]));
+      expect(roRedact.stderr).toContain('[lint] warning:');
+      expect(roRedact.stderr).not.toContain('10.20.30.40');
+      expect(roRedact.stderr).not.toContain(fakeCred);
+    });
+  }, 120_000);
 });

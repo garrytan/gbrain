@@ -190,11 +190,18 @@ function maintenanceConsumerConfig(engine: BrainEngine, authority: MaintenanceAu
   if (authority.config) return authority.config;
   const running = persistenceConsumerConfig(engine);
   if (running) return running;
-  const fallback = loadConfig() ?? { engine: engine.kind };
   const datastorePath = managedFilesystemDatastorePath(engine);
-  return datastorePath && fallback.database_path !== datastorePath
-    ? { ...fallback, engine: engine.kind, database_path: datastorePath }
-    : fallback;
+  let hostCfg: GBrainConfig | null = null;
+  try {
+    hostCfg = loadConfig();
+  } catch (err) { // silent-read-ok: mounted engine already identifies its filesystem datastore; non-filesystem engines rethrow
+    if (!datastorePath) throw err;
+  }
+  if (datastorePath) {
+    const { database_url: _du, database_path: _dp, remote_mcp: _rm, ...callerSettings } = hostCfg ?? {};
+    return { ...callerSettings, engine: engine.kind, database_path: datastorePath };
+  }
+  return hostCfg ?? { engine: engine.kind };
 }
 
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {

@@ -32,7 +32,7 @@ import { loadOperatorLiterals } from '../core/content-sanity-literals.ts';
 import { loadConfigWithEngine, gbrainPath, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { openStandaloneLintEngine, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
+import { checkStandaloneUnownedTarget, formatLintWarningReason, openStandaloneLintEngine, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../core/brain-repo-durability.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -1028,27 +1028,16 @@ interface RegisteredSourceRoot {
  * and classic brains (`sources.local_path`, else legacy `sync.repo_path` for
  * `default`).
  */
-async function findRegisteredSourceRoot(
+async function listRegisteredSourceRoots(
   engine: BrainEngine,
-  target: string,
-  sourceId: string | undefined,
   managed: boolean,
-): Promise<RegisteredSourceRoot | null> {
-  if (typeof engine.listAllSources !== 'function') return null;
-  let real: string;
-  // silent-read-ok: target existence is checked by caller; fall back cleanly if realpath fails
-  try { real = realpathSync.native(target); } catch { return null; }
-
+): Promise<Array<{ id: string; root: string; strategy: unknown; explicit: boolean }>> {
+  if (typeof engine.listAllSources !== 'function') return [];
   const sources = await engine.listAllSources();
-  const rawLegacyRepoPath = typeof engine.getConfig === 'function'
-    ? await engine.getConfig('sync.repo_path')
-    : null;
-  const legacyRepoPath = typeof rawLegacyRepoPath === 'string' && isAbsolute(rawLegacyRepoPath)
-    ? rawLegacyRepoPath
-    : null;
+  const rawLegacyRepoPath = typeof engine.getConfig === 'function' ? await engine.getConfig('sync.repo_path') : null;
+  const legacyRepoPath = typeof rawLegacyRepoPath === 'string' && isAbsolute(rawLegacyRepoPath) ? rawLegacyRepoPath : null;
   const candidates: Array<{ id: string; path: string; strategy: unknown; explicit: boolean }> = [];
   let hasDefaultSource = false;
-
   for (const source of sources) {
     if (source.id === 'default') hasDefaultSource = true;
     const sourceConfig = parseSourceConfig(source.config);
@@ -1062,41 +1051,38 @@ async function findRegisteredSourceRoot(
         explicit = true;
       }
     }
-    if (!path && isConnectorSourceKind(sourceConfig.kind)) {
-      continue;
-    }
-    if (!path && typeof source.local_path === 'string' && isAbsolute(source.local_path)) {
-      path = source.local_path;
-      explicit = true;
-    }
-    if (!path && source.id === 'default' && legacyRepoPath) {
-      path = legacyRepoPath;
-    }
-    if (!path) continue;
-    candidates.push({ id: source.id, path, strategy: sourceConfig.strategy, explicit });
+    if (!path && isConnectorSourceKind(sourceConfig.kind)) continue;
+    if (!path && typeof source.local_path === 'string' && isAbsolute(source.local_path)) { path = source.local_path; explicit = true; }
+    if (!path && source.id === 'default' && legacyRepoPath) path = legacyRepoPath;
+    if (path) candidates.push({ id: source.id, path, strategy: sourceConfig.strategy, explicit });
   }
-
   if (!hasDefaultSource && legacyRepoPath) {
     candidates.push({ id: 'default', path: legacyRepoPath, strategy: undefined, explicit: false });
   }
-
-  const held: Array<RegisteredSourceRoot & { explicit: boolean }> = [];
-  for (const candidate of candidates) {
-    let root: string;
+  const resolved: Array<{ id: string; root: string; strategy: unknown; explicit: boolean }> = [];
+  for (const c of candidates) {
     // silent-read-ok: a root missing on this disk holds no file this walk read
-    try { root = realpathSync.native(candidate.path); } catch { continue; }
-    const prefix = relative(root, real);
+    try { resolved.push({ id: c.id, root: realpathSync.native(c.path), strategy: c.strategy, explicit: c.explicit }); } catch { continue; }
+  }
+  return resolved;
+}
+
+async function findRegisteredSourceRoot(
+  engine: BrainEngine,
+  target: string,
+  sourceId: string | undefined,
+  managed: boolean,
+): Promise<RegisteredSourceRoot | null> {
+  let real: string;
+  // silent-read-ok: target existence is checked by caller; fall back cleanly if realpath fails
+  try { real = realpathSync.native(target); } catch { return null; }
+  const held: Array<RegisteredSourceRoot & { explicit: boolean }> = [];
+  for (const candidate of await listRegisteredSourceRoots(engine, managed)) {
+    const prefix = relative(candidate.root, real);
     if (!relativeEscapesRoot(prefix)) {
-      held.push({
-        id: candidate.id,
-        root,
-        prefix: prefix.split(sep).join('/'),
-        strategy: candidate.strategy,
-        explicit: candidate.explicit,
-      });
+      held.push({ ...candidate, prefix: prefix.split(sep).join('/') });
     }
   }
-
   return held.find(source => source.id === sourceId)
     ?? held.sort((a, b) => (b.root.length - a.root.length) || (Number(b.explicit) - Number(a.explicit)))[0]
     ?? null;
@@ -1410,6 +1396,17 @@ export async function runLint(args: string[]) {
   let liftedPack: LintTypePack | null | undefined;
 
   if (!standaloneEngine) {
+    try {
+      await checkStandaloneUnownedTarget({
+        target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, isManaged: false,
+        listSourceRoots: listRegisteredSourceRoots,
+        findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
+        prefixCrossesGitBoundary,
+      });
+    } catch (err) {
+      if (applyFixes) throw err;
+      console.error(`[lint] warning: could not inspect configured brain mounts (${formatLintWarningReason(err)}); running report-only without DB-backed sync scope.`);
+    }
     const fallback = await resolveLintContentSanity(undefined, { skipDbProbe: true, baseCfg: selectedBrain.baseCfg });
     liftedSanity = fallback.contentSanity;
     liftedPack = fallback.typePack;
@@ -1421,23 +1418,26 @@ export async function runLint(args: string[]) {
       try {
         const isManaged = await isManagedBrain(standaloneEngine);
         const owner = await resolveStandaloneOwner(
-          target,
-          targetIsFile,
-          targetProbeDir,
+          target, targetIsFile, targetProbeDir,
           (dir) => findRegisteredSourceRoot(standaloneEngine, dir, undefined, isManaged),
         );
         if (owner) {
           scopedEngine = standaloneEngine;
           scopedSourceId = owner.id;
         } else {
+          await checkStandaloneUnownedTarget({
+            target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, standaloneEngine, isManaged,
+            listSourceRoots: listRegisteredSourceRoots,
+            findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
+            prefixCrossesGitBoundary,
+          });
           const lifted = await resolveLintContentSanity(standaloneEngine, { baseCfg: selectedBrain.baseCfg });
           liftedSanity = lifted.contentSanity;
           liftedPack = lifted.typePack;
         }
       } catch (err) {
         if (applyFixes) throw err;
-        const reason = err instanceof Error ? err.message : String(err);
-        console.error(`[lint] warning: could not inspect configured brain database (${reason}); running report-only without DB-backed sync scope.`);
+        console.error(`[lint] warning: could not inspect configured brain database (${formatLintWarningReason(err)}); running report-only without DB-backed sync scope.`);
         const fallback = await resolveLintContentSanity(undefined, { skipDbProbe: true, baseCfg: selectedBrain.baseCfg });
         liftedSanity = fallback.contentSanity;
         liftedPack = fallback.typePack;
