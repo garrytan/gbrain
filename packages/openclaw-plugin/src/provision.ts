@@ -81,6 +81,7 @@ export interface ProvisionerDeps {
   fetchImpl?: typeof fetch;
   runCommand?: RunCommandFn;
   spawnChild?: SpawnChildFn;
+  ownsLocalListener?: (port: number) => boolean;
   sleep?: (ms: number) => Promise<void>;
   healthTimeoutMs?: number;
   probeVersion?: (binPath: string, env: NodeJS.ProcessEnv) => string | null;
@@ -322,6 +323,34 @@ export function detectForeignHostSupervisor(
       detail: `Unable to inspect existing host service at ${unitPath} (${err instanceof Error ? err.message : String(err)}); refusing to clobber it.`,
     };
   }
+}
+
+// Manual expose status checks the same health endpoint as the plugin. Consult
+// the kernel independently before adopting a listener in this user's trust domain.
+function ownsLocalListener(port: number): boolean {
+  const uid = process.getuid?.();
+  if (uid === undefined || !Number.isInteger(port) || port < 1 || port > 65535) return false;
+  try {
+    if (process.platform === 'linux') {
+      const endpoint = `0100007F:${port.toString(16).toUpperCase().padStart(4, '0')}`;
+      const listeners = readFileSync('/proc/net/tcp', 'utf8').trim().split('\n')
+        .map(line => line.trim().split(/\s+/))
+        .filter(fields => fields[1] === endpoint && fields[3] === '0A');
+      return listeners.length > 0 && listeners.every(fields => fields[7] === String(uid));
+    }
+    if (process.platform === 'darwin') {
+      const result = spawnSync('/usr/sbin/lsof', [
+        '-nP', '-a', `-i4TCP@127.0.0.1:${port}`, '-sTCP:LISTEN', '-Fpu',
+      ], { encoding: 'utf8', timeout: 2_000, env: { PATH: '/usr/bin:/bin' } });
+      if (result.status !== 0) return false;
+      const fields = result.stdout.trim().split('\n').filter(field => !/^f\d+$/.test(field));
+      return fields.length >= 2 && fields.length % 2 === 0 &&
+        fields.every((field, i) => i % 2 === 0 ? /^p\d+$/.test(field) : field === `u${uid}`);
+    }
+  } catch {
+    // Unreadable procfs or unavailable platform tooling is not proof of ownership.
+  }
+  return false;
 }
 
 export function parseExposeStatusJson(
@@ -866,6 +895,12 @@ export function createProvisioner(opts: {
           );
           const parsedStatus = statusRes.exitCode === 0 ? parseExposeStatusJson(statusRes.stdout) : null;
           if (parsedStatus?.running && (parsedStatus.port === undefined || parsedStatus.port === activePort)) {
+            const manual = receipt.service?.target === 'none' || receipt.service?.state === 'manual';
+            if (manual && !(deps.ownsLocalListener ?? ownsLocalListener)(activePort)) {
+              const msg = `Cannot verify ownership of the manual GBrain service at ${baseUrl}; refusing to send credentials.`;
+              logger.warn(`[gbrain] ${msg}`);
+              return finish({ phase: 'refused', detail: msg, port: activePort });
+            }
             listenerVerified = true;
           } else {
             const msg = `Listener on ${baseUrl} passed /health but could not be corroborated via \`gbrain mcp expose --status --json\`; refusing to send credentials to an unverified listener.`;

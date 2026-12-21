@@ -839,6 +839,37 @@ describe('createProvisioner lifecycle & invariants', () => {
     expect(getWrites()).toBe(0);
   });
 
+  test('manual adoption requires independent local ownership before authentication', async () => {
+    const home = makeTempDir();
+    const stateDir = join(home, '.openclaw');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const adminToken = crypto.randomUUID();
+    const mock = await startMockGbrainHttp({ adminToken });
+    const receipt = { port: mock.port, service: { target: 'none', state: 'manual' } };
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(exposeReceiptPathForBrain(brainDir), JSON.stringify(receipt));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    const { runtime, getWrites } = makeRuntime(join(stateDir, 'openclaw.json'));
+    const { logger } = makeLogger();
+    const pluginConfig = { port: mock.port, binaryPath: makeFakeGbrainBin(home) };
+    const provisioner = createProvisioner({
+      api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig, runtime, logger, registerService: () => {}, on: () => {} },
+      pluginConfig: normalizePluginConfig(pluginConfig),
+      deps: {
+        env: { HOME: home, GBRAIN_HOME: home }, homeDir: home,
+        runCommand: () => ({ exitCode: 0, stdout: JSON.stringify({ status: 'exposed', receipt, checks: [{ name: 'verify.local', status: 'ok' }] }), stderr: '' }),
+        ownsLocalListener: () => false,
+      },
+    });
+    const result = await provisioner.start({ config: {}, stateDir, logger });
+    expect(result.phase).toBe('refused');
+    expect(mock.calls.every(call => call.url === '/health')).toBe(true);
+    expect(getWrites()).toBe(0);
+    expect(provisioner.isMcpReady()).toBe(false);
+  });
+
   test('second profile adopts a healthy manual server reported as status: exposed', async () => {
     const home = makeTempDir();
     const stateDir = join(home, '.openclaw-second');
