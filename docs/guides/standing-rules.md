@@ -189,15 +189,17 @@ or finish a stopped one with `correct {"receipt_id": ..., "resume": true}`.
 Scoped owner corrections (`rule_meta:v1`, inspectable locally with `gbrain correct explain`) are controlled by a
 single configuration enum, `memory_moment.correction_mode`, with three modes:
 
-- `draft_only` (opt-in via `gbrain config set memory_moment.correction_mode draft_only`): for eligible personal
-  brains once you save a scoped correction (silent no-op when no active scoped corrections exist; non-personal or
-  shared brains and group or unverified rooms fail closed silently). Suppresses raw `rule_meta:v1` preference noise
-  from hot memory, `context_pack`, and `delta`, and when `policy.enforcement` is `enforced` and live `gbrain serve`
-  answers the hook, monotonically narrows mapped `send` tool calls in `gbrain hook pre-tool` so outbound sends ask or
-  deny before execution (`side_effects: none`) with human-readable provenance (`<date> · <provenance> · fact #<id> · "<excerpt>"`).
+- `draft_only` (default for eligible personal brains on fresh and upgraded installs): silent no-op when no active
+  scoped corrections exist; non-personal or shared brains (`access.serves` / `brain.audience`) and group or
+  unverified rooms fail closed silently. On personal brains, suppresses raw `rule_meta:v1` preference noise from hot
+  memory, `context_pack`, and `delta`; for verified local owner-direct `turn_context` sessions, injects matched
+  active owner corrections directly beneath the turn-context envelope with pre-reserved byte budget and provenance
+  citations (`<date> · <provenance> · fact #<id> · "<excerpt>"`); and when `policy.enforcement` is `enforced` and
+  live `gbrain serve` answers the hook, monotonically narrows mapped `send` tool calls in `gbrain hook pre-tool` so
+  outbound sends ask or deny before execution (`side_effects: none`).
 - `shadow`: local zero-mutation observation writing allowlisted zero-PII `correction_shadow` counters to
   `correction-shadow.jsonl`. Inspect active rules and shadow counters locally with `gbrain correct explain`.
-- `off` (default): zero scoped-correction observation, suppression, citation, or send narrowing.
+- `off`: explicit opt-out disabling scoped-correction observation, suppression, citation, and send narrowing.
 
 Rollback:
 

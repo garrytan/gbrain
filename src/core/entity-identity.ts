@@ -178,6 +178,7 @@ export async function listEntityIdentities(
   engine: BrainEngine,
   opts: { entityId?: string; slug?: string; slugSourceId?: string; sourceId?: string; allowedSources?: string[]; excludePrivate?: boolean } = {},
 ): Promise<EntityIdentityMember[]> {
+  if (opts.allowedSources !== undefined && opts.allowedSources.length === 0 && !opts.sourceId) return [];
   const where: string[] = [];
   const params: unknown[] = [];
   const allowedSources = opts.allowedSources?.length ? opts.allowedSources
@@ -329,6 +330,7 @@ export async function unionLinksAcrossIdentity(
     page?: import('./link-validity.ts').LinkReadPage; onMemberRead?: (rows: Link[]) => void;
   } = {},
 ): Promise<Link[]> {
+  if (opts.allowedSources !== undefined && opts.allowedSources.length === 0 && !opts.sourceId) return links;
   if (!(await isIdentityUnionEnabled(engine))) return links;
   let members: EntityIdentityMember[];
   try {
@@ -357,7 +359,7 @@ export async function unionLinksAcrossIdentity(
 
   const merged: Link[] = [...links];
   const keyOf = (l: Link) =>
-    `${l.from_source_id}:${l.from_slug}|${l.to_source_id}:${l.to_slug}|${l.link_type}|${l.link_source ?? ''}`;
+    `${l.from_source_id}:${l.from_slug}|${l.to_source_id}:${l.to_slug}|${l.link_type}|${l.link_source ?? ''}|${l.origin_source_id ?? ''}|${l.origin_slug ?? ''}|${l.origin_field ?? ''}`;
   const seen = new Set(merged.map(keyOf));
   for (const m of coMembers) {
     try {
