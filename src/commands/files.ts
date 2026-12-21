@@ -731,6 +731,12 @@ function sanitizeMirrorPrefix(raw: string | undefined): string {
   return `${stripped}/`;
 }
 
+// Unversioned mirrors of the current directory recorded './' for root objects.
+function readMirrorPrefix(marker: { prefix?: string; key_version?: string }): string {
+  if (marker.key_version === undefined && marker.prefix === './') return '';
+  return sanitizeMirrorPrefix(marker.prefix);
+}
+
 function computeMirrorPrefix(dir: string): string {
   const canonicalDir = realpathSync(dir);
   const rawBase = basename(canonicalDir).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+|\.+$/g, '');
@@ -761,7 +767,7 @@ async function mirrorFiles(args: string[]) {
   let prefix: string;
   if (existsSync(markerPath)) {
     const existing = parseYaml(readFileSync(markerPath, 'utf-8'));
-    const existingPrefix = sanitizeMirrorPrefix(existing.prefix);
+    const existingPrefix = readMirrorPrefix(existing);
     const isLegacyBasenameMarker = existing.key_version !== '2' && existingPrefix === sanitizeMirrorPrefix(`${basename(realpathSync(dir))}/`);
     prefix = isLegacyBasenameMarker ? computeMirrorPrefix(dir) : (existingPrefix || computeMirrorPrefix(dir));
   } else {
@@ -888,7 +894,7 @@ async function redirectFiles(args: string[]) {
 
   const { parse: parseYaml, stringify } = await import('../core/yaml-lite.ts');
   const marker = parseYaml(readFileSync(markerPath, 'utf-8'));
-  const prefix = sanitizeMirrorPrefix(marker.prefix);
+  const prefix = readMirrorPrefix(marker);
   const isLegacyMarker = marker.key_version !== '2';
   const files = collectFiles(dir).filter(f => !isRedirectBreadcrumb(f));
 
