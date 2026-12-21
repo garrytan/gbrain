@@ -168,7 +168,7 @@ function* markdownWalkDir(
       const relDir = relative(dir, full).split(sep).join('/');
       if (!(includeHidden && includeHidden.length > 0) && isRetiredAtomPath(rootRelative ? rootRelative(relDir) : relDir)) continue;
       yield* markdownWalkDir(dir, full, emit, metafilePages, metafilePage, onUnreadable, rootRelative, includeHidden);
-    } else if (st.isFile() && entry.endsWith('.md') && !entry.startsWith('_')) {
+    } else if (st.isFile() && entry.toLowerCase().endsWith('.md') && !entry.startsWith('_')) {
       const rel = relative(dir, full);
       if (!isSyncable(rel, { strategy: 'markdown', metafilePage, includeHidden, scopeRel: rootRelative })) continue;
       emit({ path: full, relPath: rel });
