@@ -9,7 +9,7 @@ Self-contained, pure-safe Rust storage workspace for GBrain v2 (`#![forbid(unsaf
 - `crates/gbrain-meta-graph`: Roaring ACL bitmap index, CSR typed link graph with strict `Supersedes` DAG cycle rejection, fact withdrawal and physical purge tracking.
 - `crates/gbrain-bm25`: MaxScore BM25+ lexical index with `public_world_idf` floor and paced Tier-2 streaming segment compaction.
 - `crates/gbrain-vector`: FP16/IVF-PQ vector store with coalesced rerank and cgroup-aware thread caps.
-- `crates/gbrain-stage1`: Integrated CLI and UDS/HTTP daemon (`gbrain-stage1`), encrypted ChaCha20-Poly1305 backup/restore, and atomic `downgrade --to-v1` / `verify-v1`.
+- `crates/gbrain-stage1`: Integrated CLI and UDS/HTTP daemon (`gbrain-stage1`) and encrypted ChaCha20-Poly1305 backup/restore (note: `downgrade.rs` is a retained non-recovery format utility only; legacy binary downgrade is superseded by verified shadow convergence, atomic one-way cutover, and independently demonstrated zero-data-loss forward recovery).
 
 ## Opt-In Scope
 

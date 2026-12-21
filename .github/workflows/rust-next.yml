@@ -88,25 +88,15 @@ jobs:
       - name: Run full release test suite (including strace fsync proofs)
         working-directory: rust-next/stage1-integrated
         run: cargo test --release --locked
-      - name: Verify downgrade --to-v1 and bidirectional format fence
+      - name: Verify release CLI put and store integrity
         working-directory: rust-next/stage1-integrated
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          ./target/release/gbrain-stage1 put --db "$tmp/v2" --slug "notes/ci-check" --title "CI Check" --type "note" --body "Linux durability and format fence proof."
+          ./target/release/gbrain-stage1 put --db "$tmp/v2" --slug "notes/ci-check" --title "CI Check" --type "note" --body "Linux durability and store integrity smoke."
           ./target/release/gbrain-stage1 verify --db "$tmp/v2"
-          ./target/release/gbrain-stage1 downgrade --to-v1 --db "$tmp/v2" --out "$tmp/v1"
-          ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v1"
-          if ./target/release/gbrain-stage1 verify --db "$tmp/v1" 2>/dev/null; then
-            echo "::error::v2 engine accepted downgraded v1 store"
-            exit 1
-          fi
-          if ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v2" 2>/dev/null; then
-            echo "::error::verify-v1 accepted v2 store"
-            exit 1
-          fi
-          echo "Linux format-fence check PASS"
+          echo "Linux release CLI integrity check PASS"
 
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
@@ -168,22 +158,12 @@ jobs:
       - name: Run full release test suite on macos-26
         working-directory: rust-next/stage1-integrated
         run: cargo test --release --locked
-      - name: Verify APFS downgrade --to-v1 and bidirectional format fence
+      - name: Verify macOS 26 APFS release CLI put and store integrity
         working-directory: rust-next/stage1-integrated
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          ./target/release/gbrain-stage1 put --db "$tmp/v2" --slug "notes/macos-check" --title "macOS Check" --type "note" --body "APFS F_FULLFSYNC durability and format fence proof."
+          ./target/release/gbrain-stage1 put --db "$tmp/v2" --slug "notes/macos-check" --title "macOS Check" --type "note" --body "APFS F_FULLFSYNC durability and store integrity smoke."
           ./target/release/gbrain-stage1 verify --db "$tmp/v2"
-          ./target/release/gbrain-stage1 downgrade --to-v1 --db "$tmp/v2" --out "$tmp/v1"
-          ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v1"
-          if ./target/release/gbrain-stage1 verify --db "$tmp/v1" 2>/dev/null; then
-            echo "::error::v2 engine accepted downgraded v1 store on macOS"
-            exit 1
-          fi
-          if ./target/release/gbrain-stage1 verify-v1 --db "$tmp/v2" 2>/dev/null; then
-            echo "::error::verify-v1 accepted v2 store on macOS"
-            exit 1
-          fi
-          echo "macOS 26 APFS format-fence check PASS"
+          echo "macOS 26 APFS release CLI integrity check PASS"

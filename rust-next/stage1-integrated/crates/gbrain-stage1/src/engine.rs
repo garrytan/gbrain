@@ -259,6 +259,14 @@ pub struct IntegratedEngine {
     active_hybrid: AtomicUsize,
 }
 
+impl Drop for IntegratedEngine {
+    fn drop(&mut self) {
+        if let Some(ref lock_file) = self._owner_lock {
+            let _ = rustix::fs::flock(lock_file, rustix::fs::FlockOperation::Unlock);
+        }
+    }
+}
+
 struct ActiveHybridGuard<'a>(&'a AtomicUsize);
 impl Drop for ActiveHybridGuard<'_> {
     fn drop(&mut self) {

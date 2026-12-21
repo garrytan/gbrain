@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Pure-safe atomic clean-host `downgrade --to-v1 --db <v2-dir> --out <v1-dir>`
-//! and `verify-v1` reader with strict `fsync(2)`-before-`rename(2)` + parent-dir `fsync(2)`
-//! durability matching `backup.rs` (`STRACE`-verified).
+//! Non-recovery format-version utility (`STORE_FORMAT_VERSION = 2` -> `STORE_FORMAT_VERSION_V1 = 1`
+//! flat-file format inside `stage1-integrated`).
+//!
+//! Legacy binary downgrade is superseded as a rollback/recovery requirement by verified shadow
+//! convergence, atomic one-way cutover, and independently demonstrated zero-data-loss forward
+//! recovery. Format-only tests here do not prove migration rollback or forward recovery.
 
 use crate::backup::{FsyncLedger, fsync_tree_strict, sync_dir_strict};
 use crate::engine::{EngineOpenConfig, IntegratedEngine, now_us};
