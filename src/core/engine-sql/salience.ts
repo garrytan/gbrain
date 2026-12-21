@@ -21,7 +21,7 @@ import {
 import { buildRecencyComponentSql } from '../search/sql-ranking.ts';
 import { computeAnomaliesFromBuckets } from '../cycle/anomaly.ts';
 import type { SqlExecutor } from './executor.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 
@@ -103,7 +103,7 @@ export async function setEmotionalWeightBatch(exec: SqlExecutor, rows: Emotional
     return result.length;
   }
 
-export async function getRecentSalience(exec: LegacyUnscopedRead, opts: SalienceOpts): Promise<SalienceResult[]> {
+export async function getRecentSalience(exec: ScopedRead, opts: SalienceOpts): Promise<SalienceResult[]> {
     const days = Math.max(0, opts.days ?? 14);
     const limit = clampSearchLimit(opts.limit, 20, 100);
     const slugPrefix = opts.slugPrefix;
@@ -188,7 +188,7 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
     }));
   }
 
-export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: EnrichCandidatesOpts): Promise<EnrichCandidate[]> {
+export async function listEnrichCandidates(exec: ScopedRead, opts: EnrichCandidatesOpts): Promise<EnrichCandidate[]> {
     // v0.41.39 (issue #1700). Empty types → no rows (no SQL).
     if (!opts.types || opts.types.length === 0) return [];
     const limit = Math.max(1, Math.min(opts.limit ?? 50, 5000));
@@ -276,7 +276,7 @@ export const OWNER_CONTACT_WINDOW_DAYS = 90;
  * 1 + body_len / thin threshold, so a fuller page ranks lower. Ties fall back
  * to the inbound-link count.
  */
-async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
+async function listOwnerContactCandidates(exec: ScopedRead, o: {
   limit: number; threshold: number; bodyLen: ReturnType<typeof trustedSql>; types: string[]; ownerSlug?: string; ownerSourceId?: string;
   sourceCondition: SqlFragment; recencyCondition: SqlFragment; dreamCondition: SqlFragment; orderBy: ReturnType<typeof trustedSql>;
 }): Promise<EnrichCandidate[]> {
@@ -359,7 +359,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
     }));
   }
 
-export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpts): Promise<AnomalyResult[]> {
+export async function findAnomalies(exec: ScopedRead, opts: AnomaliesOpts): Promise<AnomalyResult[]> {
     const sigma = opts.sigma ?? 3.0;
     const lookbackDays = Math.max(1, opts.lookback_days ?? 30);
     // Boundaries: today's window is [since, since+1day); baseline is [since-lookback, since).

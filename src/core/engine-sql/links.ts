@@ -530,7 +530,7 @@ export async function listLinkSources(
   }
 
 
-export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
+export async function findOrphanPages(exec: ScopedRead, opts?: {
     sourceId?: string;
     sourceIds?: string[];
     excludePrivate?: boolean;
@@ -665,7 +665,7 @@ function sourceScope(alias: keyof typeof SCOPED_SOURCE_COLUMNS, opts?: { sourceI
 }
 
 export async function traverseGraph(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     slug: string,
     depth: number = 5,
     opts?: TraverseGraphOpts,
@@ -717,7 +717,7 @@ export async function traverseGraph(
 
 
 export async function traversePathsDetailed(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     slug: string,
     opts?: LinkReadScope & { depth?: number; linkType?: string; direction?: 'in' | 'out' | 'both' },
   ): Promise<{ paths: GraphPath[]; truncated: boolean }> {

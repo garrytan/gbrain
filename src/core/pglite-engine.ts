@@ -1427,7 +1427,7 @@ export class PGLiteEngine implements BrainEngine {
     paths: string[],
     opts: { sourceId: string },
   ): Promise<Map<string, string>> {
-    return pagesImpl.resolveSlugsByPaths(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), paths, opts);
+    return pagesImpl.resolveSlugsByPaths(scopedRead(this.engineSql), paths, opts);
   }
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
     return pagesImpl.softDeletePage(this.engineSql, slug, opts);
@@ -1583,7 +1583,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async resolveSlugs(partial: string, opts?: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean }): Promise<string[]> {
-    return pagesImpl.resolveSlugs(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), partial, opts);
+    return pagesImpl.resolveSlugs(scopedRead(this.engineSql), partial, opts);
   }
 
   // Search
@@ -2052,7 +2052,7 @@ export class PGLiteEngine implements BrainEngine {
 
   async sumStaleChunkChars(opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean }): Promise<number> {
     const column = (await resolveActiveEmbeddingColumnFromEngine(this, { fallbackToLegacy: true })).name;
-    return chunksImpl.sumStaleChunkChars(unscopedExecutor(this.engineSql, 'chunks: unscoped on master (EO4 inventory)'), column, opts);
+    return chunksImpl.sumStaleChunkChars(scopedRead(this.engineSql), column, opts);
   }
 
   async setPageEmbeddingSignature(slug: string, opts: { sourceId?: string; signature: string }): Promise<void> {
@@ -2236,7 +2236,7 @@ export class PGLiteEngine implements BrainEngine {
     minSimilarity: number = 0.55,
     sourceId?: string,
   ): Promise<{ slug: string; similarity: number } | null> {
-    return pagesImpl.findByTitleFuzzy(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), name, dirPrefix, minSimilarity, sourceId);
+    return pagesImpl.findByTitleFuzzy(scopedRead(this.engineSql), name, dirPrefix, minSimilarity, sourceId);
   }
 
   async traverseGraph(
@@ -2244,7 +2244,7 @@ export class PGLiteEngine implements BrainEngine {
     depth: number = 5,
     opts?: import('./engine.ts').TraverseGraphOpts,
   ): Promise<GraphNode[]> {
-    return plannerRead(this, this._pageTransaction, () => linksImpl.traverseGraph(unscopedExecutor(this.engineSql, 'links: unscoped on master (EO4 inventory)'), slug, depth, opts));
+    return plannerRead(this, this._pageTransaction, () => linksImpl.traverseGraph(scopedRead(this.engineSql), slug, depth, opts));
   }
 
   async traversePaths(
@@ -2258,7 +2258,7 @@ export class PGLiteEngine implements BrainEngine {
     slug: string,
     opts?: { depth?: number; linkType?: string; direction?: 'in' | 'out' | 'both'; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean },
   ): Promise<{ paths: GraphPath[]; truncated: boolean }> {
-    return plannerRead(this, this._pageTransaction, () => linksImpl.traversePathsDetailed(unscopedExecutor(this.engineSql, 'links: unscoped on master (EO4 inventory)'), slug, opts));
+    return plannerRead(this, this._pageTransaction, () => linksImpl.traversePathsDetailed(scopedRead(this.engineSql), slug, opts));
   }
 
   async relationalFanout(
@@ -2306,7 +2306,7 @@ export class PGLiteEngine implements BrainEngine {
     excludePrivate?: boolean;
     mode?: 'inbound' | 'islanded'; scopeInbound?: boolean;
   }): Promise<Array<{ slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string }>> {
-    return plannerRead(this, this._pageTransaction, () => linksImpl.findOrphanPages(unscopedExecutor(this.engineSql, 'links: unscoped on master (EO4 inventory)'), opts));
+    return plannerRead(this, this._pageTransaction, () => linksImpl.findOrphanPages(scopedRead(this.engineSql), opts));
   }
 
   // Tags
@@ -2327,7 +2327,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getTags(slug: string, opts?: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; liveOnly?: boolean }): Promise<string[]> {
-    return tagsImpl.getTags(unscopedExecutor(this.engineSql, 'tags: unscoped on master (EO4 inventory)'), slug, opts);
+    return tagsImpl.getTags(scopedRead(this.engineSql), slug, opts);
   }
 
   // Timeline
@@ -2459,7 +2459,7 @@ export class PGLiteEngine implements BrainEngine {
     else { params.push(opts?.sourceId ?? null); scope = `AND ($${params.length}::text IS NULL OR source_id = $${params.length})`; }
     // Page-visibility gate on the provenance and entity pages, applied BEFORE DISTINCT ON
     // so the untrusted caller resolves the newest value they may see; a deleted page's observations are hidden for everyone.
-    const privacy = `AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`;
+    const privacy = `AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND COALESCE(source_markdown_slug, '') NOT ILIKE 'life/diary/%' AND COALESCE(entity_slug, '') NOT ILIKE 'life/diary/%'` : ''}`;
     params.push(opts?.visibility ?? null);
     const visibility = `AND ($${params.length}::text[] IS NULL OR visibility = ANY($${params.length}::text[]))`;
     const r = await this.db.query(
@@ -2503,7 +2503,7 @@ export class PGLiteEngine implements BrainEngine {
     else { params.push(opts?.sourceId ?? null); scope = `AND ($${params.length}::text IS NULL OR source_id = $${params.length})`; }
     // Same page gates as getOntology, inside the CTE so a conflict
     // that only exists because of a hidden provenance is never reported.
-    const privacy = `AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`;
+    const privacy = `AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND COALESCE(source_markdown_slug, '') NOT ILIKE 'life/diary/%' AND COALESCE(entity_slug, '') NOT ILIKE 'life/diary/%'` : ''}`;
     params.push(opts?.visibility ?? null);
     const visibility = `AND ($${params.length}::text[] IS NULL OR visibility = ANY($${params.length}::text[]))`;
     const r = await this.db.query(
@@ -2608,7 +2608,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getFile(sourceId: string, storagePath: string): Promise<FileRow | null> {
-    return filesImpl.getFile(unscopedExecutor(this.engineSql, 'files: unscoped on master (EO4 inventory)'), sourceId, storagePath);
+    return filesImpl.getFile(scopedRead(this.engineSql), sourceId, storagePath);
   }
 
   async listFilesForPage(pageId: number): Promise<FileRow[]> {
@@ -2730,7 +2730,7 @@ export class PGLiteEngine implements BrainEngine {
     entitySlug: string,
     opts?: FactListOpts,
   ): Promise<FactRow[]> {
-    return factsImpl.listFactsByEntity(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, entitySlug, opts);
+    return factsImpl.listFactsByEntity(scopedRead(this.engineSql), source_id, entitySlug, opts);
   }
 
   async listFactsSince(
@@ -2738,7 +2738,7 @@ export class PGLiteEngine implements BrainEngine {
     since: Date,
     opts?: RecallFactReadOpts,
   ): Promise<FactRow[]> {
-    return factsImpl.listFactsSince(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, since, opts);
+    return factsImpl.listFactsSince(scopedRead(this.engineSql), source_id, since, opts);
   }
 
   async listFactsKeyset(
@@ -2746,7 +2746,7 @@ export class PGLiteEngine implements BrainEngine {
     after: { createdAt: string; id: number | null } | null,
     opts?: RecallFactReadOpts,
   ): Promise<FactRow[]> {
-    return factsImpl.listFactsKeyset(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, after, opts);
+    return factsImpl.listFactsKeyset(scopedRead(this.engineSql), source_id, after, opts);
   }
 
   async listFactsBySession(
@@ -2754,18 +2754,18 @@ export class PGLiteEngine implements BrainEngine {
     sessionId: string,
     opts?: FactListOpts,
   ): Promise<FactRow[]> {
-    return factsImpl.listFactsBySession(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, sessionId, opts);
+    return factsImpl.listFactsBySession(scopedRead(this.engineSql), source_id, sessionId, opts);
   }
 
   async listSupersessions(
     source_id: string,
     opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('./engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean },
   ): Promise<FactRow[]> {
-    return factsImpl.listSupersessions(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, opts);
+    return factsImpl.listSupersessions(scopedRead(this.engineSql), source_id, opts);
   }
 
   async countUnconsolidatedFacts(source_id: string): Promise<number> {
-    return factsImpl.countUnconsolidatedFacts(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id);
+    return factsImpl.countUnconsolidatedFacts(scopedRead(this.engineSql), source_id);
   }
 
   async findCandidateDuplicates(
@@ -2774,11 +2774,11 @@ export class PGLiteEngine implements BrainEngine {
     factText: string,
     opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: import('./engine.ts').FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
   ): Promise<FactRow[]> {
-    return factsImpl.findCandidateDuplicates(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, entitySlug, factText, opts);
+    return factsImpl.findCandidateDuplicates(scopedRead(this.engineSql), source_id, entitySlug, factText, opts);
   }
 
   async findTrajectory(opts: import('./engine.ts').TrajectoryOpts): Promise<import('./engine.ts').TrajectoryPoint[]> {
-    return factsImpl.findTrajectory(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), opts);
+    return factsImpl.findTrajectory(scopedRead(this.engineSql), opts);
   }
 
   async consolidateFact(id: number, takeId: number): Promise<void> {
@@ -2786,7 +2786,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getFactsHealth(source_id: string): Promise<FactsHealth> {
-    return factsImpl.getFactsHealth(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id);
+    return factsImpl.getFactsHealth(scopedRead(this.engineSql), source_id);
   }
 
   // Segmented page storage (Wave B): SQL in ./engine-sql/page-body.ts.
@@ -2904,21 +2904,21 @@ export class PGLiteEngine implements BrainEngine {
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) { return contradictionsCycleImpl.listLiveTakesByIds(this.rawRead, ids, policy, floor); }
 
   async listTakes(opts: TakesListOpts = {}): Promise<Take[]> {
-    return takesImpl.listTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts);
+    return takesImpl.listTakes(scopedRead(this.engineSql), opts);
   }
 
   async searchTakes(
     query: string,
     opts: SearchOpts & { takesHoldersAllowList?: string[]; eligibility?: import('./eligibility/policy.ts').ReadEligibility } = {},
   ): Promise<TakeHit[]> {
-    return takesImpl.searchTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), query, opts);
+    return takesImpl.searchTakes(scopedRead(this.engineSql), query, opts);
   }
 
   async searchTakesVector(
     embedding: Float32Array,
     opts: SearchOpts & { takesHoldersAllowList?: string[]; eligibility?: import('./eligibility/policy.ts').ReadEligibility } = {},
   ): Promise<TakeHit[]> {
-    return takesImpl.searchTakesVector(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), embedding, opts);
+    return takesImpl.searchTakesVector(scopedRead(this.engineSql), embedding, opts);
   }
 
   async getTakeEmbeddings(ids: number[]): Promise<Map<number, Float32Array>> {
@@ -2926,11 +2926,11 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async countStaleTakes(opts?: StaleTakeOpts): Promise<number> {
-    return takesImpl.countStaleTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts);
+    return takesImpl.countStaleTakes(scopedRead(this.engineSql), opts);
   }
 
   async listStaleTakes(opts?: StaleTakeOpts): Promise<StaleTakeRow[]> {
-    return takesImpl.listStaleTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts);
+    return takesImpl.listStaleTakes(scopedRead(this.engineSql), opts);
   }
 
   async updateTakeEmbeddings(rowsIn: TakeEmbeddingInput[], opts?: BatchOpts): Promise<number> { return takesImpl.updateTakeEmbeddings(() => this.engineSql, (site, signal, fn, size) => this.batchRetry(site, signal, fn, size), rowsIn, opts); }
@@ -2956,11 +2956,11 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getScorecard(opts: TakesScorecardOpts, allowList: string[] | undefined): Promise<TakesScorecard> {
-    return takesImpl.getScorecard(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts, allowList);
+    return takesImpl.getScorecard(scopedRead(this.engineSql), opts, allowList);
   }
 
   async getCalibrationCurve(opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
-    return takesImpl.getCalibrationCurve(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts, allowList);
+    return takesImpl.getCalibrationCurve(scopedRead(this.engineSql), opts, allowList);
   }
 
   async addSynthesisEvidence(rowsIn: SynthesisEvidenceInput[]): Promise<number> {
@@ -2973,7 +2973,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getVersions<B extends boolean = true>(slug: string, opts?: GetVersionsOpts<B>): Promise<PageVersionRows<B>> {
-    return pagesImpl.getVersions(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), slug, opts);
+    return pagesImpl.getVersions(scopedRead(this.engineSql), slug, opts);
   }
 
   async revertToVersion(
@@ -3040,7 +3040,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getHealth(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainHealth> {
-    return plannerRead(this, this._pageTransaction, () => healthImpl.getHealth(unscopedExecutor(this.engineSql, 'health: unscoped on master (EO4 inventory)'), opts, {
+    return plannerRead(this, this._pageTransaction, () => healthImpl.getHealth(scopedRead(this.engineSql), opts, {
       embeddingColumn: async () => (await resolveActiveEmbeddingColumnFromEngine(this, { fallbackToLegacy: true })).name,
       countStalePagesForExtraction: (o) => this.countStalePagesForExtraction(o),
       getConfig: (key) => this.getConfig(key),
@@ -3107,7 +3107,7 @@ export class PGLiteEngine implements BrainEngine {
     sourceOrSources: string | readonly string[],
     opts?: { excludePrivate?: boolean },
   ): Promise<{ canonical_slug: string; source_id: string } | null> {
-    return pagesImpl.resolveSlugWithAliasDetailed(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), slug, sourceOrSources, opts);
+    return pagesImpl.resolveSlugWithAliasDetailed(scopedRead(this.engineSql), slug, sourceOrSources, opts);
   }
 
   async resolveAliases(
@@ -3213,7 +3213,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getChunksWithEmbeddings(slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
-    return chunksImpl.getChunksWithEmbeddings(unscopedExecutor(this.engineSql, 'chunks: unscoped on master (EO4 inventory)'), slug, opts);
+    return chunksImpl.getChunksWithEmbeddings(scopedRead(this.engineSql), slug, opts);
   }
 
   async executeRaw<T = Record<string, unknown>>(
@@ -3348,14 +3348,14 @@ export class PGLiteEngine implements BrainEngine {
     qualifiedName: string,
     opts?: { sourceId?: string; allSources?: boolean; limit?: number; chunkId?: number },
   ): Promise<import('./types.ts').CodeEdgeResult[]> {
-    return codeEdgesImpl.getCallersOf(unscopedExecutor(this.engineSql, 'code-edges: unscoped on master (EO4 inventory)'), qualifiedName, opts);
+    return codeEdgesImpl.getCallersOf(scopedRead(this.engineSql), qualifiedName, opts);
   }
 
   async getCalleesOf(
     qualifiedName: string,
     opts?: { sourceId?: string; allSources?: boolean; limit?: number; bareFallback?: boolean; chunkId?: number },
   ): Promise<import('./types.ts').CodeEdgeResult[]> {
-    return codeEdgesImpl.getCalleesOf(unscopedExecutor(this.engineSql, 'code-edges: unscoped on master (EO4 inventory)'), qualifiedName, opts);
+    return codeEdgesImpl.getCalleesOf(scopedRead(this.engineSql), qualifiedName, opts);
   }
 
   async getEdgesByChunk(
@@ -3439,15 +3439,15 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async getRecentSalience(opts: SalienceOpts): Promise<SalienceResult[]> {
-    return salienceImpl.getRecentSalience(unscopedExecutor(this.engineSql, 'salience: unscoped on master (EO4 inventory)'), opts);
+    return salienceImpl.getRecentSalience(scopedRead(this.engineSql), opts);
   }
 
   async listEnrichCandidates(opts: EnrichCandidatesOpts): Promise<EnrichCandidate[]> {
-    return salienceImpl.listEnrichCandidates(unscopedExecutor(this.engineSql, 'salience: unscoped on master (EO4 inventory)'), opts);
+    return salienceImpl.listEnrichCandidates(scopedRead(this.engineSql), opts);
   }
 
   async findAnomalies(opts: AnomaliesOpts): Promise<AnomalyResult[]> {
-    return salienceImpl.findAnomalies(unscopedExecutor(this.engineSql, 'salience: unscoped on master (EO4 inventory)'), opts);
+    return salienceImpl.findAnomalies(scopedRead(this.engineSql), opts);
   }
   isFactPurged(sourceId: string, visibility: string, claim: string, entitySlug: string | null) { return trustWithdrawalsImpl.isFactPurged(unscopedExecutor(this.engineSql, 'trust: the purged-claim check ran through executeRaw unscoped'), sourceId, visibility, claim, entitySlug); }
   insertFactWithdrawal(sourceId: string, visibility: string, claim: string, subject: string, withdrawnAt: string | null) { return trustWithdrawalsImpl.insertFactWithdrawal(this.engineSql, sourceId, visibility, claim, subject, withdrawnAt); }

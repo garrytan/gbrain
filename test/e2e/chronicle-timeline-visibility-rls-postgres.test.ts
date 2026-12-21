@@ -404,6 +404,53 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     const localPage = await operationsByName.get_page.handler(localA, { slug: 'people/shared-b2', include_timeline_entries: true }) as { timeline_entries?: Array<{ summary: string }> };
     expect(localPage.timeline_entries?.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a', 'cross-source-diary-event-row']);
 
+    // Seed a meeting page + meeting event projection in src-a to exercise stampRowTrust and loadOperatorMeetings* under a minimal-grant role.
+    await seedPage(engine, {
+      slug: 'meetings/rls-restricted-sync',
+      title: 'Restricted Sync',
+      type: 'meeting',
+      sourceId: 'src-a',
+      effectiveDate: '2026-07-08T10:00:00Z',
+      frontmatter: { event: { kind: 'call', who: ['people/rls-unquoted'] } },
+    });
+    await engine.addTimelineEntry('meetings/rls-restricted-sync', { date: '2026-07-08', source: 'meetings/rls-restricted-sync', summary: 'restricted-meeting-row', detail: '' }, { sourceId: 'src-a' });
+    await engine.upsertEventProjection({ depthSlug: 'people/rls-unquoted', eventSlug: 'meetings/rls-restricted-sync', date: '2026-07-08', summary: 'restricted-meeting-event', sourceId: 'src-a' });
+
+    // Restricted NOBYPASSRLS role lacking SELECT on write_gate_receipts and fact_purges must degrade
+    // fail-closed on get_timeline & chronicle_day (unknown trust, quoted transcript) without aborting the
+    // enclosing Postgres transaction (25P02). Revoking guest_sources additionally forces fail-closed refusal
+    // via stampGuestNotes (GBRA-504) so a potentially guest-authored note is never returned unmarked.
+    await engine.executeRaw(`REVOKE SELECT ON write_gate_receipts, fact_purges FROM ${role}`);
+    try {
+      const restrictedRes = await asRole(engine, async (tx) => {
+        const rCtx = makeCtx(tx, { remote: true, sourceId: 'src-a' });
+        const tl = await operationsByName.get_timeline.handler(rCtx, { slug: 'meetings/rls-restricted-sync', limit: 5 }) as Array<{ trust_tier: string; quoted?: string; summary: string }>;
+        const day = await operationsByName.chronicle_day.handler(rCtx, { date: '2026-07-08', limit: 5 }) as Array<{ page_slug: string; quoted?: string; kind?: string | null }>;
+        return { tl, day };
+      });
+      expect(restrictedRes.tl).toHaveLength(1);
+      expect(restrictedRes.tl[0]!.trust_tier).toBe('unknown');
+      expect(restrictedRes.tl[0]!.quoted).toBe('transcript');
+      const meetingDay = restrictedRes.day.find((r) => r.page_slug === 'people/rls-unquoted');
+      expect(meetingDay?.quoted).toBe('transcript');
+      expect(meetingDay?.kind ?? '').toContain('quoted');
+
+      // get_page refuses fail-closed when write_gate_receipts / fact_purges are unreadable; revoking guest_sources
+      // also causes get_timeline to refuse fail-closed via stampGuestNotes rather than returning an unmarked row.
+      await expect(asRole(engine, async (tx) => {
+        const rCtx = makeCtx(tx, { remote: true, sourceId: 'src-a' });
+        return operationsByName.get_page.handler(rCtx, { slug: 'meetings/rls-restricted-sync', include_timeline_entries: true });
+      })).rejects.toThrow(/permission denied/i);
+
+      await engine.executeRaw(`REVOKE SELECT ON guest_sources FROM ${role}`);
+      await expect(asRole(engine, async (tx) => {
+        const rCtx = makeCtx(tx, { remote: true, sourceId: 'src-a' });
+        return operationsByName.get_timeline.handler(rCtx, { slug: 'meetings/rls-restricted-sync', limit: 5 });
+      })).rejects.toThrow(/permission denied/i);
+    } finally {
+      await engine.executeRaw(`GRANT SELECT ON write_gate_receipts, guest_sources, fact_purges TO ${role}`);
+    }
+
     // Control: with GBRAIN_RLS_SCOPE_BINDING=0 and empty app.scopes, RLS admits zero rows on all five reads.
     process.env.GBRAIN_RLS_SCOPE_BINDING = '0';
     try {

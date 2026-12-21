@@ -8,7 +8,9 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadChronicleContext } from '../src/core/context/chronicle-context.ts';
+import { withScopedEngineRead } from '../src/core/ops/scoped-raw-read.ts';
 import { quoteTimelineRows } from '../src/core/ops/timeline-quote.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const ENTITY = 'people/alex-example';
 const DIARY_PAGE = 'life/diary/2026-06-18';
@@ -224,5 +226,74 @@ describe('chronicle timeline visibility filtering before LIMIT (PGLite)', () => 
     expect(localShared.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a']);
     const localPage = await operationsByName.get_page.handler(localA, { slug: SHARED_SLUG, include_timeline_entries: true }) as { timeline_entries?: Array<{ summary: string }> };
     expect(localPage.timeline_entries?.map((r) => r.summary)).toEqual(['mixed-diary-source-row', 'mixed-diary-event-row', 'shared-visible-a']);
+  });
+
+  test('withScopedEngineRead skips non-Postgres engines, skips empty get_timeline, and isolates fail-closed transaction errors', async () => {
+    await withEnv({ GBRAIN_RLS_SCOPE_BINDING: '1' }, async () => {
+      // Non-Postgres engines (rust, pglite, or missing raw_sql capability) must bypass transaction/executeRaw.
+      for (const fake of [
+        { kind: 'rust', transaction: () => { throw new Error('rust must not open tx'); }, executeRaw: () => { throw new Error('raw_sql_missing'); } },
+        { kind: 'pglite', transaction: () => { throw new Error('pglite must not open tx'); }, executeRaw: () => { throw new Error('should not run'); } },
+        { kind: 'postgres', capabilities: new Set<string>(), transaction: () => { throw new Error('no raw_sql must not open tx'); } },
+      ]) {
+        const res = await withScopedEngineRead(fake as unknown as BrainEngine, { sourceId: 'src-a' }, async (t) => (t as unknown) === fake);
+        expect(res).toBe(true);
+      }
+
+      const noopLogger = { info() {}, warn() {}, error() {}, debug() {} };
+      // Empty get_timeline short-circuits without opening a Postgres read transaction.
+      let emptyTxCalls = 0;
+      const emptyPg = {
+        kind: 'postgres',
+        capabilities: new Set(['raw_sql']),
+        getTimeline: async () => [],
+        getConfig: async () => null,
+        transaction: async () => { emptyTxCalls += 1; return []; },
+      };
+      const emptyRes = await operationsByName.get_timeline.handler(
+        { engine: emptyPg, config: {}, logger: noopLogger, dryRun: false, remote: true, sourceId: 'src-a' } as unknown as OperationContext,
+        { slug: 'people/nobody' },
+      );
+      expect(emptyRes).toEqual([]);
+      expect(emptyTxCalls).toBe(0);
+
+      // Postgres-like transaction that rethrows caught inner SQL errors (mirroring postgres.js uncaughtError)
+      // must still let get_timeline degrade fail-closed when write_gate_receipts/guest_sources are denied (42501).
+      const pgDenied = {
+        kind: 'postgres',
+        capabilities: new Set(['raw_sql']),
+        getConfig: async () => null,
+        getTimeline: async () => [{ id: 11, page_id: 99, date: '2026-07-01', source: 'meetings/sync', summary: 'meeting-note', detail: '' }],
+        transaction: async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+          let uncaughtError: unknown;
+          const tx = {
+            executeRaw: async () => [],
+            readRowTrustRows: async () => {
+              const err = Object.assign(new Error('permission denied for table write_gate_receipts'), { code: '42501' });
+              uncaughtError ??= err;
+              throw err;
+            },
+            listPageRefsByIds: async () => [{ id: 99, slug: 'meetings/sync', source_id: 'src-a', type: 'meeting' }],
+            readPageTrustRows: async () => {
+              const err = Object.assign(new Error('permission denied for table guest_sources'), { code: '42501' });
+              uncaughtError ??= err;
+              throw err;
+            },
+          } as unknown as BrainEngine;
+          const out = await fn(tx);
+          if (uncaughtError) throw uncaughtError;
+          return out;
+        },
+      };
+      const degraded = await operationsByName.get_timeline.handler(
+        { engine: pgDenied, config: {}, logger: noopLogger, dryRun: false, remote: true, sourceId: 'src-a' } as unknown as OperationContext,
+        { slug: 'meetings/sync' },
+      ) as Array<{ trust_tier: string; origin: string; quoted?: string; summary: string }>;
+      expect(degraded).toHaveLength(1);
+      expect(degraded[0]!.trust_tier).toBe('unknown');
+      expect(degraded[0]!.origin).toBe('unrecorded');
+      expect(degraded[0]!.quoted).toBe('transcript');
+      expect(degraded[0]!.summary).toContain('quoted');
+    });
   });
 });

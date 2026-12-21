@@ -264,7 +264,7 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
  * pages are ambiguous is left out (never an arbitrary twin).
  */
 export async function resolveSlugsByPaths(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   paths: string[],
   opts: { sourceId: string },
 ): Promise<Map<string, string>> {
@@ -804,7 +804,7 @@ export async function listCorpusSample(scoped: ScopedReadRunner, opts: CorpusSam
   }
 
 export async function resolveSlugs(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   partial: string,
   opts?: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean },
 ): Promise<string[]> {
@@ -1036,7 +1036,7 @@ export async function stripStaleFrontmatterKeys(exec: SqlExecutor, opts: { sourc
   }
 
 export async function findByTitleFuzzy(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   name: string,
   dirPrefix?: string,
   minSimilarity: number = 0.55,
@@ -1132,7 +1132,7 @@ const VERSION_VALID_TIME_COLUMNS = `${validDateSql("pv.frontmatter->>'valid_from
  * the body columns.
  */
 export async function getVersions<B extends boolean = true>(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   slug: string,
   opts?: GetVersionsOpts<B>,
 ): Promise<PageVersionRows<B>> {
@@ -1271,7 +1271,7 @@ export async function replaceDerivedAliases(exec: SqlExecutor, slug: string, sou
 }
 
 export async function resolveSlugWithAliasDetailed(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   slug: string,
   sourceOrSources: string | readonly string[],
   opts?: { excludePrivate?: boolean },

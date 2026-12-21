@@ -1225,7 +1225,8 @@ export class PostgresEngine implements BrainEngine {
     paths: string[],
     opts: { sourceId: string },
   ): Promise<Map<string, string>> {
-    return pagesImpl.resolveSlugsByPaths(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), paths, opts);
+    if (paths.length === 0) return new Map();
+    return this.withScopedReadTransaction(undefined, opts.sourceId, tx => pagesImpl.resolveSlugsByPaths(scopedRead(this.engineSqlOn(tx)), paths, opts));
   }
 
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
@@ -1459,7 +1460,7 @@ export class PostgresEngine implements BrainEngine {
   readGuestSourceRow(sourceId: string) { return this.ownRawRead(exec => cliReadsImpl.readGuestSourceRow(exec, sourceId)); }
   private get cliReads() { return unscopedExecutor(refuseWrites(refuseAborted(this.engineSql)), 'cli reads: the import and extract paths ran these unscoped through executeRaw'); }
   listGuestSourceIds(sourceIds: readonly string[]) { return this.preparationRead(exec => cliReadsImpl.listGuestSourceIds(unscopedExecutor(exec, 'cli reads: the import and extract paths ran these unscoped through executeRaw'), sourceIds)); }
-  readPageTrustRows(lookup: PageTrustLookup) { return cliReadsImpl.readPageTrustRows(this.cliReads, lookup); }
+  readPageTrustRows(lookup: PageTrustLookup) { return cliReadsImpl.readPageTrustRows(this.cliReads, lookup, this._pageTransaction ? run => this.transaction(tx => run((tx as PostgresEngine).cliReads), { readOnly: true }) : undefined); }
   readRowTrustRows(lookup: RowTrustLookup) { return cliReadsImpl.readRowTrustRows(this.cliReads, lookup); }
   private get writeMiscReads() { return refuseWrites(refuseAborted(unscopedExecutor(this.engineSql, 'write misc: page writes ran these unscoped through executeRaw'))); }
   private writeMiscRead<T>(fn: (exec: ReturnType<typeof unscopedExecutor>) => Promise<T>) {
@@ -1507,7 +1508,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async resolveSlugs(partial: string, opts?: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean }): Promise<string[]> {
-    return pagesImpl.resolveSlugs(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), partial, opts);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => pagesImpl.resolveSlugs(scopedRead(this.engineSqlOn(tx)), partial, opts));
   }
 
   // Search
@@ -2163,7 +2164,7 @@ export class PostgresEngine implements BrainEngine {
 
   async sumStaleChunkChars(opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean }): Promise<number> {
     const column = (await resolveActiveEmbeddingColumnFromEngine(this, { fallbackToLegacy: true })).name;
-    return chunksImpl.sumStaleChunkChars(unscopedExecutor(this.engineSql, 'chunks: unscoped on master (EO4 inventory)'), column, opts);
+    return this.withScopedReadTransaction(undefined, opts?.sourceId, tx => chunksImpl.sumStaleChunkChars(scopedRead(this.engineSqlOn(tx)), column, opts));
   }
 
   async setPageEmbeddingSignature(slug: string, opts: { sourceId?: string; signature: string }): Promise<void> {
@@ -2348,7 +2349,7 @@ export class PostgresEngine implements BrainEngine {
     minSimilarity: number = 0.55,
     sourceId?: string,
   ): Promise<{ slug: string; similarity: number } | null> {
-    return pagesImpl.findByTitleFuzzy(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), name, dirPrefix, minSimilarity, sourceId);
+    return this.withScopedReadTransaction(undefined, sourceId, tx => pagesImpl.findByTitleFuzzy(scopedRead(this.engineSqlOn(tx)), name, dirPrefix, minSimilarity, sourceId));
   }
 
   async traverseGraph(
@@ -2356,7 +2357,7 @@ export class PostgresEngine implements BrainEngine {
     depth: number = 5,
     opts?: import('./engine.ts').TraverseGraphOpts,
   ): Promise<GraphNode[]> {
-    return linksImpl.traverseGraph(unscopedExecutor(this.engineSql, 'links: unscoped on master (EO4 inventory)'), slug, depth, opts);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => linksImpl.traverseGraph(scopedRead(this.engineSqlOn(tx)), slug, depth, opts));
   }
 
   async traversePaths(
@@ -2370,7 +2371,7 @@ export class PostgresEngine implements BrainEngine {
     slug: string,
     opts?: { depth?: number; linkType?: string; direction?: 'in' | 'out' | 'both'; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean },
   ): Promise<{ paths: GraphPath[]; truncated: boolean }> {
-    return linksImpl.traversePathsDetailed(unscopedExecutor(this.engineSql, 'links: unscoped on master (EO4 inventory)'), slug, opts);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => linksImpl.traversePathsDetailed(scopedRead(this.engineSqlOn(tx)), slug, opts));
   }
 
   async relationalFanout(
@@ -2420,7 +2421,7 @@ export class PostgresEngine implements BrainEngine {
     excludePrivate?: boolean;
     mode?: 'inbound' | 'islanded'; scopeInbound?: boolean;
   }): Promise<Array<{ slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string }>> {
-    return linksImpl.findOrphanPages(unscopedExecutor(this.engineSql, 'links: unscoped on master (EO4 inventory)'), opts);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => linksImpl.findOrphanPages(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   // Tags
@@ -2441,7 +2442,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getTags(slug: string, opts?: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; liveOnly?: boolean }): Promise<string[]> {
-    return tagsImpl.getTags(unscopedExecutor(this.engineSql, 'tags: unscoped on master (EO4 inventory)'), slug, opts);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => tagsImpl.getTags(scopedRead(this.engineSqlOn(tx)), slug, opts));
   }
 
   // Timeline
@@ -2570,7 +2571,7 @@ export class PostgresEngine implements BrainEngine {
         ? sql`AND source_id = ANY(${opts.sourceIds})`
         : sql`AND (${opts?.sourceId ?? null}::text IS NULL OR source_id = ${opts?.sourceId ?? null})`;
       // Provenance/entity page gates and the deleted-page hide, BEFORE DISTINCT ON: the caller gets the newest value they may see.
-      const privacy = sql.unsafe(`AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`);
+      const privacy = sql.unsafe(`AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND COALESCE(source_markdown_slug, '') NOT ILIKE 'life/diary/%' AND COALESCE(entity_slug, '') NOT ILIKE 'life/diary/%'` : ''}`);
       const visibility = opts?.visibility ? sql`AND visibility = ANY(${opts.visibility})` : sql``;
       const rows = await sql<OntologyValue[]>`
         SELECT DISTINCT ON (dimension)
@@ -2587,11 +2588,11 @@ export class PostgresEngine implements BrainEngine {
         ORDER BY dimension, valid_from DESC NULLS LAST, confidence DESC, id DESC`;
       return rows.map((r) => ({ ...r, confidence: Number(r.confidence), fact_id: Number(r.fact_id) }));
     };
-    return opts?.excludePrivate ? this.jitOffRead(run) : run(this.sql);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, run, opts?.excludePrivate ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
   async discoverOntologyDimensions(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<OntologyDimensionStat[]> {
-    return this.jitOffRead(async (sql) => {
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (sql) => {
       const scope = opts?.sourceIds && opts.sourceIds.length
         ? sql`AND source_id = ANY(${opts.sourceIds})`
         : sql`AND (${opts?.sourceId ?? null}::text IS NULL OR source_id = ${opts?.sourceId ?? null})`;
@@ -2601,18 +2602,18 @@ export class PostgresEngine implements BrainEngine {
         WHERE dimension IS NOT NULL AND expired_at IS NULL AND ${sql.unsafe(rederiveHiddenSql('facts', 'facts'))} AND ${sql.unsafe(withdrawnFactHiddenSql('facts'))} AND ${sql.unsafe(NOT_CONVERSATION_SLOT_SQL)} ${scope}
         GROUP BY dimension ORDER BY entities DESC, dimension`;
       return rows.map((r) => ({ dimension: r.dimension, entities: Number(r.entities), observations: Number(r.observations) }));
-    });
+    }, { alwaysTransaction: true, jitOff: true });
   }
 
   async findOntologyConflicts(opts?: PageReadScope & Pick<OntologyReadOpts, 'minConfidence' | 'visibility' | 'excludeDiary'>): Promise<OntologyConflict[]> {
-    return this.jitOffRead(async (sql) => {
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (sql) => {
       const minConf = opts?.minConfidence ?? 0;
       const scope = opts?.sourceIds && opts.sourceIds.length
         ? sql`AND source_id = ANY(${opts.sourceIds})`
         : sql`AND (${opts?.sourceId ?? null}::text IS NULL OR source_id = ${opts?.sourceId ?? null})`;
       // Same page gates as getOntology, inside the CTE so a conflict
       // that only exists because of a hidden provenance is never reported.
-      const privacy = sql.unsafe(`AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`);
+      const privacy = sql.unsafe(`AND ${projectionEligibleSql('facts', 'facts', undefined)}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND COALESCE(source_markdown_slug, '') NOT ILIKE 'life/diary/%' AND COALESCE(entity_slug, '') NOT ILIKE 'life/diary/%'` : ''}`);
       const visibility = opts?.visibility ? sql`AND visibility = ANY(${opts.visibility})` : sql``;
       const rows = await sql<{ entity_slug: string; dimension: string; values: OntologyConflict['values'] }[]>`
         WITH cur AS (
@@ -2629,7 +2630,7 @@ export class PostgresEngine implements BrainEngine {
         HAVING count(DISTINCT value) >= 2 AND count(DISTINCT source) >= 2
         ORDER BY entity_slug, dimension`;
       return rows.map((r) => ({ entity_slug: r.entity_slug, dimension: r.dimension, values: r.values }));
-    });
+    }, { alwaysTransaction: true, jitOff: true });
   }
 
   // Raw data
@@ -2715,7 +2716,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getFile(sourceId: string, storagePath: string): Promise<FileRow | null> {
-    return filesImpl.getFile(unscopedExecutor(this.engineSql, 'files: unscoped on master (EO4 inventory)'), sourceId, storagePath);
+    return this.withScopedReadTransaction(undefined, sourceId, tx => filesImpl.getFile(scopedRead(this.engineSqlOn(tx)), sourceId, storagePath));
   }
 
   async listFilesForPage(pageId: number): Promise<FileRow[]> {
@@ -2880,8 +2881,7 @@ export class PostgresEngine implements BrainEngine {
     entitySlug: string,
     opts?: FactListOpts,
   ): Promise<FactRow[]> {
-    const run = (exec: SqlExecutor) => factsImpl.listFactsByEntity(unscopedExecutor(exec, 'facts: unscoped on master (EO4 inventory)'), source_id, entitySlug, opts);
-    return opts?.excludePrivate || opts?.activeOnly === false ? this.jitOffRead(tx => run(this.engineSqlOn(tx))) : run(this.engineSql);
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.listFactsByEntity(scopedRead(this.engineSqlOn(tx)), source_id, entitySlug, opts), opts?.excludePrivate || opts?.activeOnly === false ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
   async listFactsSince(
@@ -2889,8 +2889,7 @@ export class PostgresEngine implements BrainEngine {
     since: Date,
     opts?: RecallFactReadOpts,
   ): Promise<FactRow[]> {
-    const run = (exec: SqlExecutor) => factsImpl.listFactsSince(unscopedExecutor(exec, 'facts: unscoped on master (EO4 inventory)'), source_id, since, opts);
-    return opts?.excludePrivate || opts?.activeOnly === false ? this.jitOffRead(tx => run(this.engineSqlOn(tx))) : run(this.engineSql);
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.listFactsSince(scopedRead(this.engineSqlOn(tx)), source_id, since, opts), opts?.excludePrivate || opts?.activeOnly === false ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
   async listFactsKeyset(
@@ -2898,8 +2897,7 @@ export class PostgresEngine implements BrainEngine {
     after: { createdAt: string; id: number | null } | null,
     opts?: RecallFactReadOpts,
   ): Promise<FactRow[]> {
-    const run = (exec: SqlExecutor) => factsImpl.listFactsKeyset(unscopedExecutor(exec, 'facts: unscoped on master (EO4 inventory)'), source_id, after, opts);
-    return opts?.excludePrivate || opts?.activeOnly === false ? this.jitOffRead(tx => run(this.engineSqlOn(tx))) : run(this.engineSql);
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.listFactsKeyset(scopedRead(this.engineSqlOn(tx)), source_id, after, opts), opts?.excludePrivate || opts?.activeOnly === false ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
   async listFactsBySession(
@@ -2907,19 +2905,18 @@ export class PostgresEngine implements BrainEngine {
     sessionId: string,
     opts?: FactListOpts,
   ): Promise<FactRow[]> {
-    const run = (exec: SqlExecutor) => factsImpl.listFactsBySession(unscopedExecutor(exec, 'facts: unscoped on master (EO4 inventory)'), source_id, sessionId, opts);
-    return opts?.excludePrivate || opts?.activeOnly === false ? this.jitOffRead(tx => run(this.engineSqlOn(tx))) : run(this.engineSql);
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.listFactsBySession(scopedRead(this.engineSqlOn(tx)), source_id, sessionId, opts), opts?.excludePrivate || opts?.activeOnly === false ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
   async listSupersessions(
     source_id: string,
     opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('./engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean },
   ): Promise<FactRow[]> {
-    return this.jitOffRead(tx => factsImpl.listSupersessions(unscopedExecutor(this.engineSqlOn(tx), 'facts: unscoped on master (EO4 inventory)'), source_id, opts));
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.listSupersessions(scopedRead(this.engineSqlOn(tx)), source_id, opts), { alwaysTransaction: true, jitOff: true });
   }
 
   async countUnconsolidatedFacts(source_id: string): Promise<number> {
-    return this.jitOffRead(tx => factsImpl.countUnconsolidatedFacts(unscopedExecutor(this.engineSqlOn(tx), 'facts: unscoped on master (EO4 inventory)'), source_id));
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.countUnconsolidatedFacts(scopedRead(this.engineSqlOn(tx)), source_id), { alwaysTransaction: true, jitOff: true });
   }
 
   async findCandidateDuplicates(
@@ -2928,7 +2925,7 @@ export class PostgresEngine implements BrainEngine {
     factText: string,
     opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: import('./engine.ts').FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
   ): Promise<FactRow[]> {
-    return factsImpl.findCandidateDuplicates(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, entitySlug, factText, opts);
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.findCandidateDuplicates(scopedRead(this.engineSqlOn(tx)), source_id, entitySlug, factText, opts));
   }
 
   async consolidateFact(id: number, takeId: number): Promise<void> {
@@ -2936,12 +2933,11 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async findTrajectory(opts: import('./engine.ts').TrajectoryOpts): Promise<import('./engine.ts').TrajectoryPoint[]> {
-    const run = (exec: SqlExecutor) => factsImpl.findTrajectory(unscopedExecutor(exec, 'facts: unscoped on master (EO4 inventory)'), opts);
-    return opts.excludePrivate ? this.jitOffRead(tx => run(this.engineSqlOn(tx))) : run(this.engineSql);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId ?? 'default', tx => factsImpl.findTrajectory(scopedRead(this.engineSqlOn(tx)), opts), opts.excludePrivate ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
   async getFactsHealth(source_id: string): Promise<FactsHealth> {
-    return this.jitOffRead(tx => factsImpl.getFactsHealth(unscopedExecutor(this.engineSqlOn(tx), 'facts: unscoped on master (EO4 inventory)'), source_id));
+    return this.withScopedReadTransaction(undefined, source_id, tx => factsImpl.getFactsHealth(scopedRead(this.engineSqlOn(tx)), source_id), { alwaysTransaction: true, jitOff: true });
   }
 
   // Segmented page storage (Wave B): SQL in ./engine-sql/page-body.ts.
@@ -3059,18 +3055,18 @@ export class PostgresEngine implements BrainEngine {
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) { return contradictionsCycleImpl.listLiveTakesByIds(this.executeRaw.bind(this), ids, policy, floor); }
 
   async listTakes(opts: TakesListOpts = {}): Promise<Take[]> {
-    return takesImpl.listTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => takesImpl.listTakes(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   async searchTakes(query: string, opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: import('./eligibility/policy.ts').ReadEligibility } = {}): Promise<TakeHit[]> {
-    return takesImpl.searchTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), query, opts);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => takesImpl.searchTakes(scopedRead(this.engineSqlOn(tx)), query, opts));
   }
 
   async searchTakesVector(
     embedding: Float32Array,
     opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: import('./eligibility/policy.ts').ReadEligibility } = {},
   ): Promise<TakeHit[]> {
-    return takesImpl.searchTakesVector(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), embedding, opts);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => takesImpl.searchTakesVector(scopedRead(this.engineSqlOn(tx)), embedding, opts));
   }
 
   async getTakeEmbeddings(ids: number[]): Promise<Map<number, Float32Array>> {
@@ -3078,11 +3074,11 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async countStaleTakes(opts?: StaleTakeOpts): Promise<number> {
-    return takesImpl.countStaleTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts);
+    return this.withScopedReadTransaction(undefined, opts?.sourceId, tx => takesImpl.countStaleTakes(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   async listStaleTakes(opts?: StaleTakeOpts): Promise<StaleTakeRow[]> {
-    return takesImpl.listStaleTakes(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts);
+    return this.withScopedReadTransaction(undefined, opts?.sourceId, tx => takesImpl.listStaleTakes(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   async updateTakeEmbeddings(rowsIn: TakeEmbeddingInput[], opts?: BatchOpts): Promise<number> { return takesImpl.updateTakeEmbeddings(() => this.engineSql, (site, signal, fn, size) => this.batchRetry(site, signal, fn, size), rowsIn, opts); }
@@ -3108,11 +3104,11 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getScorecard(opts: TakesScorecardOpts, allowList: string[] | undefined): Promise<TakesScorecard> {
-    return takesImpl.getScorecard(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts, allowList);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => takesImpl.getScorecard(scopedRead(this.engineSqlOn(tx)), opts, allowList));
   }
 
   async getCalibrationCurve(opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
-    return takesImpl.getCalibrationCurve(unscopedExecutor(this.engineSql, 'takes: unscoped on master (EO4 inventory)'), opts, allowList);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => takesImpl.getCalibrationCurve(scopedRead(this.engineSqlOn(tx)), opts, allowList));
   }
 
   async addSynthesisEvidence(rowsIn: SynthesisEvidenceInput[]): Promise<number> {
@@ -3125,7 +3121,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getVersions<B extends boolean = true>(slug: string, opts?: GetVersionsOpts<B>): Promise<PageVersionRows<B>> {
-    return pagesImpl.getVersions(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), slug, opts);
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => pagesImpl.getVersions(scopedRead(this.engineSqlOn(tx)), slug, opts));
   }
 
   async revertToVersion(
@@ -3138,7 +3134,6 @@ export class PostgresEngine implements BrainEngine {
 
   // Stats + health
   async getStats(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainStats> {
-    const sql = this.sql;
     // #4592: optional source scope. NULL = brain-wide (trusted local); a
     // scope array confines EVERY counter — including chunk/link/tag/timeline
     // counts and pages_by_type — so a scoped remote grant can't recover an
@@ -3153,6 +3148,7 @@ export class PostgresEngine implements BrainEngine {
     throwIfRequestAborted();
     const colId = await this.activeEmbeddingColId({ fallbackToLegacy: true });
     throwIfRequestAborted();
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (sql) => {
     const [stats] = await sql`
       SELECT
         -- v0.26.5: exclude soft-deleted from page_count. Same posture as the
@@ -3201,12 +3197,13 @@ export class PostgresEngine implements BrainEngine {
       timeline_entry_count: Number(stats.timeline_entry_count),
       pages_by_type,
     };
+    });
   }
 
   async getHealth(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainHealth> {
     // Each statement in its own JIT-off transaction (at 50k two spent ~0.5 of ~0.56 s compiling); the deps stay on the pool.
-    const exec: SqlExecutor = { ...this.engineSql, run: (fragment, runOpts) => this.jitOffRead(tx => this.engineSqlOn(tx).run(fragment, runOpts)) };
-    return healthImpl.getHealth(unscopedExecutor(exec, 'health: unscoped on master (EO4 inventory)'), opts, {
+    const exec: SqlExecutor = { ...this.engineSql, run: (fragment, runOpts) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => this.engineSqlOn(tx).run(fragment, runOpts), { alwaysTransaction: true, jitOff: true }) };
+    return healthImpl.getHealth(scopedRead(exec), opts, {
       embeddingColumn: async () => (await resolveActiveEmbeddingColumnFromEngine(this, { fallbackToLegacy: true })).name,
       countStalePagesForExtraction: (o) => this.countStalePagesForExtraction(o),
       getConfig: (key) => this.getConfig(key),
@@ -3229,22 +3226,20 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getIngestLog(opts?: { limit?: number; sourceIds?: string[] }): Promise<IngestLogEntry[]> {
-    const sql = this.sql;
     const limit = opts?.limit || 50;
-    // Source-scope for remote / federated callers; unscoped only for trusted
-    // local callers (same posture as searchKeyword's sourceIds filter).
-    const scope = opts?.sourceIds && opts.sourceIds.length > 0
-      ? sql`WHERE source_id = ANY(${opts.sourceIds}::text[])`
-      : sql``;
-    // id DESC breaks ties: PGLite's clock ticks in milliseconds, so rows written in one millisecond share created_at.
-    const rows = await sql`
-      SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log ${scope} ORDER BY created_at DESC, id DESC LIMIT ${limit}
-    `;
-    // Belt-and-suspenders source_id fallback for any pre-v50 row.
-    return (rows as unknown as IngestLogEntry[]).map(r => ({
-      ...r,
-      source_id: r.source_id ?? 'default',
-    }));
+    return this.withScopedReadTransaction(opts?.sourceIds, undefined, async (sql) => {
+      // Source-scope for remote / federated callers; unscoped only for trusted
+      // local callers (same posture as searchKeyword's sourceIds filter).
+      const scope = opts?.sourceIds && opts.sourceIds.length > 0
+        ? sql`WHERE source_id = ANY(${opts.sourceIds}::text[])`
+        : sql``;
+      // id DESC breaks ties: PGLite's clock ticks in milliseconds, so rows written in one millisecond share created_at.
+      const rows = await sql`
+        SELECT id, source_id, source_type, source_ref, pages_updated, summary, created_at FROM ingest_log ${scope} ORDER BY created_at DESC, id DESC LIMIT ${limit}
+      `;
+      // Belt-and-suspenders source_id fallback for any pre-v50 row.
+      return (rows as unknown as IngestLogEntry[]).map(r => ({ ...r, source_id: r.source_id ?? 'default' }));
+    });
   }
 
   // Sync
@@ -3275,7 +3270,10 @@ export class PostgresEngine implements BrainEngine {
     sourceOrSources: string | readonly string[],
     opts?: { excludePrivate?: boolean },
   ): Promise<{ canonical_slug: string; source_id: string } | null> {
-    return this.engineSqlRead(exec => pagesImpl.resolveSlugWithAliasDetailed(unscopedExecutor(exec, 'pages: unscoped on master (EO4 inventory)'), slug, sourceOrSources, opts));
+    throwIfRequestAborted();
+    const sourceIds = Array.isArray(sourceOrSources) ? [...sourceOrSources] : undefined;
+    if (sourceIds && sourceIds.length === 0) return null;
+    return this.withScopedReadTransaction(sourceIds, typeof sourceOrSources === 'string' ? sourceOrSources : undefined, tx => pagesImpl.resolveSlugWithAliasDetailed(scopedRead(refuseWrites(refuseAborted(this.engineSqlOn(tx)))), slug, sourceOrSources, opts));
   }
 
   async resolveAliases(
@@ -3448,7 +3446,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getChunksWithEmbeddings(slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
-    return chunksImpl.getChunksWithEmbeddings(unscopedExecutor(this.engineSql, 'chunks: unscoped on master (EO4 inventory)'), slug, opts);
+    return this.withScopedReadTransaction(undefined, opts?.sourceId, tx => chunksImpl.getChunksWithEmbeddings(scopedRead(this.engineSqlOn(tx)), slug, opts));
   }
 
   /**
@@ -3758,14 +3756,14 @@ export class PostgresEngine implements BrainEngine {
     qualifiedName: string,
     opts?: { sourceId?: string; allSources?: boolean; limit?: number; chunkId?: number },
   ): Promise<import('./types.ts').CodeEdgeResult[]> {
-    return codeEdgesImpl.getCallersOf(unscopedExecutor(this.engineSql, 'code-edges: unscoped on master (EO4 inventory)'), qualifiedName, opts);
+    return this.withScopedReadTransaction(undefined, opts?.allSources ? undefined : opts?.sourceId, tx => codeEdgesImpl.getCallersOf(scopedRead(this.engineSqlOn(tx)), qualifiedName, opts));
   }
 
   async getCalleesOf(
     qualifiedName: string,
     opts?: { sourceId?: string; allSources?: boolean; limit?: number; bareFallback?: boolean; chunkId?: number },
   ): Promise<import('./types.ts').CodeEdgeResult[]> {
-    return codeEdgesImpl.getCalleesOf(unscopedExecutor(this.engineSql, 'code-edges: unscoped on master (EO4 inventory)'), qualifiedName, opts);
+    return this.withScopedReadTransaction(undefined, opts?.allSources ? undefined : opts?.sourceId, tx => codeEdgesImpl.getCalleesOf(scopedRead(this.engineSqlOn(tx)), qualifiedName, opts));
   }
 
   async getEdgesByChunk(
@@ -3852,15 +3850,16 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getRecentSalience(opts: SalienceOpts): Promise<SalienceResult[]> {
-    return salienceImpl.getRecentSalience(unscopedExecutor(this.engineSql, 'salience: unscoped on master (EO4 inventory)'), opts);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => salienceImpl.getRecentSalience(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   async listEnrichCandidates(opts: EnrichCandidatesOpts): Promise<EnrichCandidate[]> {
-    return salienceImpl.listEnrichCandidates(unscopedExecutor(this.engineSql, 'salience: unscoped on master (EO4 inventory)'), opts);
+    if (!opts.types || opts.types.length === 0) return [];
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => salienceImpl.listEnrichCandidates(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   async findAnomalies(opts: AnomaliesOpts): Promise<AnomalyResult[]> {
-    return salienceImpl.findAnomalies(unscopedExecutor(this.engineSql, 'salience: unscoped on master (EO4 inventory)'), opts);
+    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => salienceImpl.findAnomalies(scopedRead(this.engineSqlOn(tx)), opts));
   }
   isFactPurged(sourceId: string, visibility: string, claim: string, entitySlug: string | null) { return trustWithdrawalsImpl.isFactPurged(unscopedExecutor(refuseAborted(this.engineSql), 'trust: the purged-claim check ran through executeRaw unscoped'), sourceId, visibility, claim, entitySlug); }
   insertFactWithdrawal(sourceId: string, visibility: string, claim: string, subject: string, withdrawnAt: string | null) { return trustWithdrawalsImpl.insertFactWithdrawal(refuseAborted(this.autocommitSql), sourceId, visibility, claim, subject, withdrawnAt); }

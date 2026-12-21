@@ -26,7 +26,7 @@ import { resolveSupersededByRow, isInt4RowRef, supersessionChainOf, type Superse
 import { escapeLikePattern } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import type { SqlExecutor } from './executor.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
 import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
@@ -424,7 +424,7 @@ export async function deleteFactsForPage(
   }
 
 export async function listFactsByEntity(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     source_id: string,
     entitySlug: string,
     opts?: FactListOpts,
@@ -466,7 +466,7 @@ export async function listFactsByEntity(
 const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
 
 export async function listFactsSince(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     source_id: string,
     since: Date,
     opts?: RecallFactReadOpts,
@@ -505,7 +505,7 @@ export async function listFactsSince(
  * `listFactsSince` is unchanged.
  */
 export async function listFactsKeyset(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   source_id: string,
   after: { createdAt: string; id: number | null } | null,
   opts?: RecallFactReadOpts,
@@ -533,7 +533,7 @@ export async function listFactsKeyset(
 }
 
 export async function listFactsBySession(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     source_id: string,
     sessionId: string,
     opts?: FactListOpts,
@@ -563,7 +563,7 @@ export async function listFactsBySession(
   }
 
 export async function listSupersessions(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     source_id: string,
     opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('../engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean },
   ): Promise<FactRow[]> {
@@ -588,7 +588,7 @@ export async function listSupersessions(
     return rows.map(rowToFact);
   }
 
-export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_id: string): Promise<number> {
+export async function countUnconsolidatedFacts(exec: ScopedRead, source_id: string): Promise<number> {
     // Audit checkpoint rows never set consolidated_at, so without the source
     // exclusion each one counts as forever-pending consolidation backlog.
     // Validity-lapsed rows are excluded too: the consolidator reads via
@@ -609,7 +609,7 @@ export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_
   }
 
 export async function findCandidateDuplicates(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     source_id: string,
     entitySlug: string,
     factText: string,
@@ -672,7 +672,7 @@ export async function findCandidateDuplicates(
  * one entity's facts: no index is needed at k <= 20.
  */
 async function findKeywordCandidates(
-  exec: LegacyUnscopedRead, source_id: string, entitySlug: string, factText: string, k: number,
+  exec: ScopedRead, source_id: string, entitySlug: string, factText: string, k: number,
   opts: { embedding?: Float32Array; embeddingModel?: string | null; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
 ): Promise<FactRow[]> {
   if (opts.embedding && !opts.embeddingModel) return [];
@@ -706,7 +706,7 @@ export async function consolidateFact(exec: SqlExecutor, id: number, takeId: num
     (await exec.run(sqlFragment`UPDATE facts SET consolidated_at = now(), consolidated_into = ${takeId} WHERE id = ${id}`)).rows;
   }
 
-export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../engine.ts').TrajectoryOpts): Promise<import('../engine.ts').TrajectoryPoint[]> {
+export async function findTrajectory(exec: ScopedRead, opts: import('../engine.ts').TrajectoryOpts): Promise<import('../engine.ts').TrajectoryPoint[]> {
     const limit = clampSearchLimit(opts.limit, 100, 500);
     const sinceDate = opts.since ? new Date(opts.since) : null;
     const untilDate = opts.until ? new Date(opts.until) : null;
@@ -778,7 +778,7 @@ export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../
     }));
   }
 
-export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string): Promise<FactsHealth> {
+export async function getFactsHealth(exec: ScopedRead, source_id: string): Promise<FactsHealth> {
     // WP5 TTL honesty: validity-lapsed, withdrawn, and suppressed-origin rows
     // count as inactive, never active — matching every active recall path.
     // Evaluate projectionEligibleSql once per row in a CTE so totals partition

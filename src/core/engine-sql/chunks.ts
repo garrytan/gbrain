@@ -552,7 +552,7 @@ export async function countStaleChunks(exec: ScopedRead, column: string, opts?: 
     return Number(rows[0]?.count ?? 0);
   }
 
-export async function sumStaleChunkChars(exec: LegacyUnscopedRead, column: string, opts?: StaleChunkOpts): Promise<number> {
+export async function sumStaleChunkChars(exec: ScopedRead, column: string, opts?: StaleChunkOpts): Promise<number> {
     // Sibling of countStaleChunks: same stale predicate, summing chunk_text
     // length for the sync cost preview. ::bigint guards int4 overflow.
     // #8811: with a signature the predicate ORs a chunk column with a page
@@ -1281,7 +1281,7 @@ export async function getChunkWindows(exec: ScopedRead, requests: ChunkWindowReq
   return mapChunkWindowRows(rows, maxRows);
 }
 
-export async function getChunksWithEmbeddings(exec: LegacyUnscopedRead, slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
+export async function getChunksWithEmbeddings(exec: ScopedRead, slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
     const sourceId = opts?.sourceId;
     const projection = opts?.includeUnsealed
       ? trustedSql(chunkGenerationFilter('p', 'cc'))

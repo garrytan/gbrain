@@ -19,7 +19,7 @@ import { invalidParam, rejectDryRun } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unquoteFactText } from '../search/transcript-quote.ts';
-import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
+import { EMPTY_OPERATOR_MEETINGS, hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds, type OperatorMeetingSet } from '../search/operator-meetings.ts';
 
 // ── Remote diary redaction (fail-closed) ─────────────────────────────────
 // The exact mechanism the ontology siblings use (`ctx.remote !== false` →
@@ -47,13 +47,19 @@ async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[
   const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows), scope);
   const events = quoted.flatMap(r => (r.kind ? [Number(r.event_page_id)] : []));
   if (!appliesRemoteReadPolicy(ctx.remote) || events.length === 0) return quoted;
-  const { pages, own } = await withScopedEngineRead(ctx.engine, scope, async (tx) => {
-    const pageMap = new Map((await tx.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
-      'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]])).map(p => [Number(p.id), p]));
-    // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
-    const ownMeetings = await loadOperatorMeetingsByIds(tx, [...pageMap.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
-    return { pages: pageMap, own: ownMeetings };
-  });
+  const pages = new Map((await scopedRawRead<{ id: number | string; type: string | null; trust_tier: string | null }>(
+    ctx.engine, scope, 'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]],
+  )).map(p => [Number(p.id), p]));
+  // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
+  const meetingEventIds = [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id));
+  let own: OperatorMeetingSet = EMPTY_OPERATOR_MEETINGS;
+  if (meetingEventIds.length > 0) {
+    try {
+      own = await withScopedEngineRead(ctx.engine, scope, tx => loadOperatorMeetingsByIds(tx, meetingEventIds));
+    } catch { // silent-read-ok: closed answer leaves meeting event kinds quoted when an auxiliary trust lookup fails inside a scoped transaction
+      own = EMPTY_OPERATOR_MEETINGS;
+    }
+  }
   return quoted.map(r => {
     if (!r.kind) return r;
     const page = pages.get(Number(r.event_page_id));
@@ -232,7 +238,7 @@ const ontology_get: Operation = {
     const rows = resolveOntologyRows(await Promise.all(legacySpellings(String(p.entity)).map(slug => ctx.engine.getOntology(slug, read))));
     // Remote redaction: the visibility recall reads (worldOnlyFacts), resolved before
     // DISTINCT ON; never surface diary-sourced ontology to untrusted callers.
-    return appliesRemoteReadPolicy(ctx.remote) ? remoteOntology(ctx, rows.filter((r) => !(r.source ?? '').startsWith('life/diary/'))) : rows;
+    return appliesRemoteReadPolicy(ctx.remote) ? remoteOntology(ctx, rows.filter((r) => !(r.source ?? '').toLowerCase().startsWith('life/diary/'))) : rows;
   },
   cliHints: { name: 'ontology', positional: ['entity'] },
 };
@@ -395,7 +401,7 @@ const ontology_conflicts: Operation = {
     // Remote: redact diary-sourced values; drop conflicts that no longer have
     // ≥2 distinct values once diary provenance is removed (no leak via conflicts).
     const kept = conflicts
-      .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').startsWith('life/diary/')) }))
+      .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').toLowerCase().startsWith('life/diary/')) }))
       .filter((c) => new Set(c.values.map((v) => v.value)).size >= 2);
     const quoted = await remoteOntology(ctx, kept.flatMap((c) => c.values));
     let at = 0;

@@ -49,7 +49,7 @@ import { loadOrphanPolicyOverrides, orphanExclusionSql } from '../orphan-policy.
 import { loadTimelineGradedPredicate } from '../timeline-grading.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
 import { entityTypePredicateSql, type EntityTypeFilter, type EntityTypeResolution } from '../schema-pack/entity-types.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../embed-skip.ts';
 import { compileRowNormalizer } from './normalize.ts';
@@ -95,7 +95,7 @@ const normalizeAggregate = compileRowNormalizer<HealthAggregateRow>({
 });
 
 export async function getHealth(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   opts: { sourceId?: string; sourceIds?: string[] } | undefined,
   deps: HealthDeps,
 ): Promise<BrainHealth> {

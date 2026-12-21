@@ -54,6 +54,7 @@ import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { scopedRawRead, withScopedEngineRead } from '../ops/scoped-raw-read.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -372,7 +373,9 @@ export async function selectEntityCandidates(
   // card's tie-break needs. Guarded like the reflex.
   let rows: CardPageRow[] = [];
   try {
-    rows = await engine.executeRaw<CardPageRow>(
+    rows = await scopedRawRead<CardPageRow>(
+      engine,
+      { sourceId },
       `SELECT ${CARD_ROW_COLUMNS}
          FROM pages
         WHERE deleted_at IS NULL
@@ -398,7 +401,9 @@ export async function selectEntityCandidates(
   const missing = [...rankBySlug.keys()].filter(s => !rowBySlug.has(s));
   if (missing.length) {
     try {
-      const extra = await engine.executeRaw<CardPageRow>(
+      const extra = await scopedRawRead<CardPageRow>(
+        engine,
+        { sourceId },
         `SELECT ${CARD_ROW_COLUMNS}
            FROM pages
           WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[])${privatePredicate}`,
@@ -672,8 +677,9 @@ async function assembleCard(
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
-    engine
-      .executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
+    scopedRawRead<{ from_slug: string; link_type: string; context: string | null }>(
+        engine,
+        { sourceId },
         `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
            FROM links l
            JOIN pages f ON f.id = l.from_page_id
@@ -686,8 +692,9 @@ async function assembleCard(
       )
       .then(rs => rs.map(r => annotateTemporalRow(r)))
       .catch(() => [] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>),
-    engine
-      .executeRaw<{ n: string | number }>(
+    scopedRawRead<{ n: string | number }>(
+        engine,
+        { sourceId },
         `SELECT COUNT(*) AS n
            FROM links l
            JOIN pages f ON f.id = l.from_page_id
@@ -698,7 +705,7 @@ async function assembleCard(
       )
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(() => 0),
-    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(() => []),
+    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, ...(remote || readerRemote ? { excludeDiary: true } : {}), eligibility }).catch(() => []),
     Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
       activeOnly: true,
       limit: FACT_FETCH_CAP,
@@ -720,8 +727,9 @@ async function assembleCard(
     // entities. Same predicate as the fetch (active + source + caller
     // visibility), indexed COUNT instead of rows. Fail-soft to null so a
     // count failure degrades to the capped payload length, never to 0.
-    engine
-      .executeRaw<{ n: string | number }>(
+    scopedRawRead<{ n: string | number }>(
+        engine,
+        { sourceId },
         `SELECT COUNT(*) AS n
            FROM facts
           WHERE source_id = $1 AND entity_slug = ANY($2::text[])
@@ -771,7 +779,7 @@ async function assembleCard(
     // (summaries derive from private mail, often another source), so a
     // world-only card never reads them; open_loops serves remote callers
     // inside their grant.
-    const loopRows = remote ? [] : await engine.executeRaw<{
+    const loopRows = remote ? [] : await scopedRawRead<{
       id: number;
       loop_type: string;
       summary: string;
@@ -779,6 +787,8 @@ async function assembleCard(
       last_activity_at: string;
       fact_id: number | null;
     }>(
+      engine,
+      { sourceId },
       `SELECT id, loop_type, summary, due_at, last_activity_at, fact_id
        FROM open_loops
        WHERE status = 'open' AND counterparty_slug = $1
@@ -813,7 +823,7 @@ async function assembleCard(
     /* pre-v144 brains have no open_loops table — facts path below covers it */
   }
   const pageTrust = typeof engine.readPageTrustRows === 'function'
-    ? (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }])).byKey.get(`${sourceId}\u0000${pageSlug}`)
+    ? (await withScopedEngineRead(engine, { sourceId }, tx => loadPageTrust(tx, [{ source_id: sourceId, slug: pageSlug }]))).byKey.get(`${sourceId}\u0000${pageSlug}`)
     : undefined;
   for (const f of facts) {
     if (openThreads.length >= OPEN_THREADS_CAP) break;
@@ -898,8 +908,9 @@ async function assembleCard(
 
 /** The card's `aka`: the page's normalized aliases (page_aliases reverse lookup); empty on a pre-migration brain. */
 export async function readAka(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
-  return engine
-    .executeRaw<{ alias_norm: string }>(
+  return scopedRawRead<{ alias_norm: string }>(
+      engine,
+      { sourceId },
       `SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 ORDER BY alias_norm`,
       [sourceId, slug],
     )

@@ -11,6 +11,7 @@ import { clampSearchLimit } from '../engine.ts';
 import { linkReadScopeOpts, localFederatedScope } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { invalidParam } from './op-fix.ts';
 
 function isValidPagesUpdated(raw: unknown): raw is string[] {
@@ -76,6 +77,8 @@ const log_ingest: Operation = {
   },
 };
 
+const REMOTE_INGEST_SCAN_CAP = 1000;
+
 const get_ingest_log: Operation = {
   name: 'get_ingest_log',
   mutating: false,
@@ -93,30 +96,53 @@ const get_ingest_log: Operation = {
     // can carry another source's private context, so an unscoped remote read
     // is a cross-source leak.
     const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    const limit = clampSearchLimit(p.limit as number | undefined, 20, 50);
     const scope = remoteRead ? (ctx.remote === false ? localFederatedScope(ctx) : linkReadScopeOpts(ctx)) : {};
-    const rows = await ctx.engine.getIngestLog({
-      limit: clampSearchLimit(p.limit as number | undefined, 20, 50),
-      ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
-    });
-    if (!remoteRead) return rows;
-    // GBRA-431: a remote reader sees a row only when every page it names is a live page the reader can read (its
-    // summary may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout).
-    // A row that names its page in source_ref alone is checked on that page; one whose ref names a page the reader
-    // cannot read is dropped too.
-    const checkable = rows.filter(
-      r => typeof r.source_id === 'string' && typeof r.source_ref === 'string' && isValidPagesUpdated(r.pages_updated),
-    );
-    if (checkable.length === 0) return [];
-    const { known, readable } = await remotePageAccess(
-      ctx.engine,
-      checkable.flatMap(r => [...r.pages_updated, r.source_ref].map(slug => ({ source_id: r.source_id, slug }))),
-    );
-    const key = (r: { source_id: string }, slug: string) => `${r.source_id}\u0000${slug}`;
-    return checkable.filter(r => {
-      if (!r.pages_updated.every(slug => readable.has(key(r, slug)))) return false;
-      if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
-      return !known.has(key(r, r.source_ref)) || readable.has(key(r, r.source_ref));
-    }).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
+    const sourceIds = scope.sourceIds ? scope.sourceIds : scope.sourceId ? [scope.sourceId] : undefined;
+    if (!remoteRead) {
+      return ctx.engine.getIngestLog({ limit, ...(sourceIds ? { sourceIds } : {}) });
+    }
+    // GBRA-431 + #12791: a remote reader sees a row only when every page it names is a live page the reader can read
+    // (its summary may describe any of them), with no host filesystem path. When dropped rows leave the page short,
+    // widen the window (limit, 4x, ..., up to REMOTE_INGEST_SCAN_CAP) until `limit` readable rows are collected or
+    // the log ends, checking page access only for newly seen page references inside the caller's RLS scope.
+    const key = (source_id: string, slug: string) => `${source_id}\u0000${slug}`;
+    const checkedPages = new Set<string>();
+    const known = new Set<string>();
+    const readable = new Set<string>();
+    let windowSize = limit;
+    let kept: Array<Awaited<ReturnType<typeof ctx.engine.getIngestLog>>[number]> = [];
+
+    for (;;) {
+      const rows = await ctx.engine.getIngestLog({ limit: windowSize, ...(sourceIds ? { sourceIds } : {}) });
+      const checkable = rows.filter(
+        r => typeof r.source_id === 'string' && typeof r.source_ref === 'string' && isValidPagesUpdated(r.pages_updated),
+      );
+      const newPageRefs: Array<{ source_id: string; slug: string }> = [];
+      for (const r of checkable) {
+        for (const slug of [...r.pages_updated, r.source_ref]) {
+          const k = key(r.source_id, slug);
+          if (!checkedPages.has(k)) {
+            checkedPages.add(k);
+            newPageRefs.push({ source_id: r.source_id, slug });
+          }
+        }
+      }
+      if (newPageRefs.length > 0) {
+        const access = await withScopedEngineRead(ctx.engine, scope, tx => remotePageAccess(tx, newPageRefs));
+        for (const k of access.known) known.add(k);
+        for (const k of access.readable) readable.add(k);
+      }
+      kept = checkable.filter(r => {
+        if (!r.pages_updated.every(slug => readable.has(key(r.source_id, slug)))) return false;
+        if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r.source_id, r.source_ref));
+        return !known.has(key(r.source_id, r.source_ref)) || readable.has(key(r.source_id, r.source_ref));
+      });
+      if (kept.length >= limit || rows.length < windowSize || windowSize >= REMOTE_INGEST_SCAN_CAP) {
+        return kept.slice(0, limit).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
+      }
+      windowSize = Math.min(REMOTE_INGEST_SCAN_CAP, windowSize * 4);
+    }
   },
   scope: 'read',
 };

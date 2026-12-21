@@ -10,7 +10,7 @@
  */
 import type { FileRow, FileSpec, ListFilesOptions } from '../engine.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { sqlFragment } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
 
@@ -37,7 +37,7 @@ export async function upsertFile(exec: SqlExecutor, spec: FileSpec): Promise<{ i
     return { id: rows[0].id, created: !!rows[0].created };
   }
 
-export async function getFile(exec: LegacyUnscopedRead, sourceId: string, storagePath: string): Promise<FileRow | null> {
+export async function getFile(exec: ScopedRead, sourceId: string, storagePath: string): Promise<FileRow | null> {
     const { rows } = await exec.run(sqlFragment`
       SELECT id, source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at
       FROM files

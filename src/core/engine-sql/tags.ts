@@ -7,12 +7,12 @@
  */
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { ScopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
 export async function getTags(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
   slug: string,
   opts?: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; liveOnly?: boolean },
 ): Promise<string[]> {

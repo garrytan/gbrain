@@ -1,7 +1,7 @@
 import type { OperationContext } from './contract.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
-import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
-import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
+import { EMPTY_OPERATOR_MEETINGS, hasUnambiguousTranscriptLine, isOperatorMeetingRef, loadOperatorMeetings, type OperatorMeetingSet } from '../search/operator-meetings.ts';
+import { quotePageText, quotesStored } from '../search/transcript-quote.ts';
 import { withScopedEngineRead } from './scoped-raw-read.ts';
 
 /**
@@ -17,7 +17,19 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
 ): Promise<Array<T | (T & { quoted: 'transcript' })>> {
   if (!appliesRemoteReadPolicy(ctx.remote) || rows.length === 0) return rows;
   const pageIds = rows.map(e => e.page_id);
-  const { types, operatorMeetings } = await withScopedEngineRead(ctx.engine, scope ?? {}, tx => pageQuoteInfoById(tx, pageIds));
+  const refs = await withScopedEngineRead(ctx.engine, scope ?? {}, tx => tx.listPageRefsByIds(pageIds));
+  const types = new Map(refs.map(r => [r.id, r.type]));
+  const meetingRefs = refs
+    .filter(r => r.type === 'meeting')
+    .map(r => ({ type: r.type, page_id: r.id, source_id: r.source_id, slug: r.slug }));
+  let operatorMeetings: OperatorMeetingSet = EMPTY_OPERATOR_MEETINGS;
+  if (meetingRefs.length > 0) {
+    try {
+      operatorMeetings = await withScopedEngineRead(ctx.engine, scope ?? {}, tx => loadOperatorMeetings(tx, meetingRefs));
+    } catch { // silent-read-ok: closed answer leaves meetings quoted when an auxiliary trust lookup fails inside a scoped transaction
+      operatorMeetings = EMPTY_OPERATOR_MEETINGS;
+    }
+  }
   return rows.map(e => {
     const hasMeta = types.has(e.page_id);
     const type = hasMeta ? types.get(e.page_id) : 'conversation';

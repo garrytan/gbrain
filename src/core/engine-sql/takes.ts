@@ -26,7 +26,7 @@ import { staleTakeRowToRow, takeRowToTake, takeHitRowToHit, tryParseEmbedding } 
 import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -291,7 +291,7 @@ function takeEligibility(policy: ReadEligibility | undefined) {
   return sqlFragment` AND ${trustedSql(policy ? projectionEligibleSql('takes', 't', policy) : rederiveHiddenSql('takes', 't'))}`;
 }
 
-export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = {}): Promise<Take[]> {
+export async function listTakes(exec: ScopedRead, opts: TakesListOpts = {}): Promise<Take[]> {
     const limit = clampSearchLimit(opts.limit, 100, 500);
     const offset = Math.max(0, Math.floor(opts.offset ?? 0));
     const active = opts.active ?? true;
@@ -356,7 +356,7 @@ function takeDateBoundsFilter(opts: Pick<SearchOpts, 'afterDate' | 'afterDateInc
   return sqlFragment`${afterFrag}${beforeFrag}`;
 }
 
-export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility } = {}): Promise<TakeHit[]> {
+export async function searchTakes(exec: ScopedRead, query: string, opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility } = {}): Promise<TakeHit[]> {
     const limit = clampSearchLimit(opts.limit, 30, 100);
     const sourceFilter = opts.sourceIds && opts.sourceIds.length > 0
       ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
@@ -388,7 +388,7 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
   }
 
 export async function searchTakesVector(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     embedding: Float32Array,
     opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility } = {},
   ): Promise<TakeHit[]> {
@@ -452,7 +452,7 @@ function staleTakeWhere(opts?: StaleTakeOpts) {
           OR (${opts?.dims ?? null}::int IS NOT NULL AND vector_dims(t.embedding) <> ${opts?.dims ?? null}::int))`;
 }
 
-export async function countStaleTakes(exec: LegacyUnscopedRead, opts?: StaleTakeOpts): Promise<number> {
+export async function countStaleTakes(exec: ScopedRead, opts?: StaleTakeOpts): Promise<number> {
     const [row] = (await exec.run(sqlFragment`
       SELECT count(*)::int AS count FROM takes t JOIN pages p ON p.id = t.page_id
       WHERE ${staleTakeWhere(opts)}
@@ -460,7 +460,7 @@ export async function countStaleTakes(exec: LegacyUnscopedRead, opts?: StaleTake
     return Number((row as { count?: number } | undefined)?.count ?? 0);
   }
 
-export async function listStaleTakes(exec: LegacyUnscopedRead, opts?: StaleTakeOpts): Promise<StaleTakeRow[]> {
+export async function listStaleTakes(exec: ScopedRead, opts?: StaleTakeOpts): Promise<StaleTakeRow[]> {
     const rows = (await exec.run(sqlFragment`
       SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim
       FROM takes t
@@ -626,7 +626,7 @@ function scoringCohort(opts: TakesScorecardOpts | CalibrationCurveOpts, allowLis
    * Hidden-holder rows contribute zero to aggregates. NULL allowList means
    * trusted caller (no filtering). Empty array → zero results.
    */
-export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecardOpts, allowList: string[] | undefined): Promise<TakesScorecard> {
+export async function getScorecard(exec: ScopedRead, opts: TakesScorecardOpts, allowList: string[] | undefined): Promise<TakesScorecard> {
     const domainClause = opts.domainPrefix && opts.domainPrefixAlso?.length
       ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.slug LIKE ANY(${[opts.domainPrefix, ...opts.domainPrefixAlso].map(prefix => prefix + '%')}::text[]))`
       : opts.domainPrefix
@@ -668,7 +668,7 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
    * and bomb with `invalid input syntax for type integer: "0.1"`. PGLite is
    * more permissive — caught at e2e parity by takes-scorecard-parity.test.ts.
    */
-export async function getCalibrationCurve(exec: LegacyUnscopedRead, opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
+export async function getCalibrationCurve(exec: ScopedRead, opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
     const bucketSize = opts.bucketSize && opts.bucketSize > 0 && opts.bucketSize <= 1 ? opts.bucketSize : 0.1;
     const maxIdx = Math.floor(1 / bucketSize) - 1;
     // Bucketing uses NUMERIC for exact decimal arithmetic. Going through

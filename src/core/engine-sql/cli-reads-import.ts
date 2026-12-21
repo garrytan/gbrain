@@ -76,22 +76,26 @@ export async function readRowTrustRows(exec: LegacyUnscopedRead, lookup: RowTrus
  * The trust rows of pages by id and by (source_id, slug): `byId` marks the rows found by id. A brain whose schema is
  * behind the guest-notes migration reads the guest flag from the config alone, as withGuestSourceSql does.
  */
-export async function readPageTrustRows(exec: LegacyUnscopedRead, lookup: PageTrustLookup): Promise<PageTrustRow[]> {
+export async function readPageTrustRows(
+  exec: LegacyUnscopedRead,
+  lookup: PageTrustLookup,
+  attempt: <T>(run: (target: LegacyUnscopedRead) => Promise<T>) => Promise<T> = run => run(exec),
+): Promise<PageTrustRow[]> {
   const ids = lookup.ids ?? [];
   const keys = lookup.keys ?? [];
-  const read = async (tableGuest: boolean): Promise<PageTrustRow[]> => {
+  const read = (tableGuest: boolean): Promise<PageTrustRow[]> => attempt(async target => {
     const found: PageTrustRow[] = [];
     if (ids.length) {
       const { text, params } = renderFragment(sqlFragment`SELECT ${trustColumns(tableGuest)} WHERE pages.id = ANY(${[...ids]}::int[])`);
-      for (const row of await exec.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params)) found.push({ ...row, byId: true });
+      for (const row of await target.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params)) found.push({ ...row, byId: true });
     }
     if (keys.length) {
       const { text, params } = renderFragment(sqlFragment`SELECT ${trustColumns(tableGuest)}
           WHERE ${trustedSql(lookup.includeDeleted ? '' : 'pages.deleted_at IS NULL AND ')}(pages.source_id, pages.slug) IN (SELECT * FROM unnest(${keys.map(k => k.source_id)}::text[], ${keys.map(k => k.slug)}::text[]))`);
-      for (const row of await exec.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params)) found.push({ ...row, byId: false });
+      for (const row of await target.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params)) found.push({ ...row, byId: false });
     }
     return found;
-  };
+  });
   try { return await read(true); } catch (e) {
     if (!isMissingSchemaObject(e, 'table', 'guest_sources')) throw e;
     return read(false);

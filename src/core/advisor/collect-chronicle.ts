@@ -126,8 +126,8 @@ export const collectChronicle: AdvisorCollector = {
         });
         const conflicts = isRemote
           ? rawConflicts
-              .filter((c) => !c.entity_slug.startsWith('life/diary/'))
-              .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').startsWith('life/diary/')) }))
+              .filter((c) => !c.entity_slug.toLowerCase().startsWith('life/diary/'))
+              .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').toLowerCase().startsWith('life/diary/')) }))
               .filter((c) => new Set(c.values.map((v) => v.value)).size >= 2)
           : rawConflicts;
         if (conflicts.length > 0) {

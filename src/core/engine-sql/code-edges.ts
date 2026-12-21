@@ -15,7 +15,7 @@
 import type { CodeEdgeInput, CodeEdgeResult } from '../types.ts';
 import { currentCodeEdgeFilter } from '../code-intel/read-scope.ts';
 import type { SqlExecutor } from './executor.ts';
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /** Rows per statement for a shape binding `bindsPerRow` params. */
@@ -73,7 +73,7 @@ export async function deleteCodeEdgesForChunks(exec: SqlExecutor, chunkIds: numb
  * the caller's source.
  */
 export async function getCallersOf(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     qualifiedName: string,
     opts?: { sourceId?: string; allSources?: boolean; limit?: number; chunkId?: number },
   ): Promise<CodeEdgeResult[]> {
@@ -102,7 +102,7 @@ export async function getCallersOf(
 
 /** #5439: `opts.chunkId` reads the edges leaving that chunk (both tables) instead of the name's. */
 export async function getCalleesOf(
-  exec: LegacyUnscopedRead,
+  exec: ScopedRead,
     qualifiedName: string,
     opts?: { sourceId?: string; allSources?: boolean; limit?: number; bareFallback?: boolean; chunkId?: number },
   ): Promise<CodeEdgeResult[]> {

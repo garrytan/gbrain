@@ -229,10 +229,10 @@ for (const backend of testBackends()) {
         }
         expect(rawText).not.toContain('canary-poison-newest');
 
-        // limit: 1 lands solely on the newest poison row: must NOT throw internal_error; returns [] consistently on both backends
+        // #12791: limit: 1 refills past the newest poison rows without throwing internal_error or leaking canaries, returning the readable row
         const oneRes = await dispatchToolCall(engine, 'get_ingest_log', { limit: 1 }, opts);
         expect(oneRes.isError ?? false).toBe(false);
-        expect(parsePayload(oneRes)).toEqual([]);
+        expect((parsePayload(oneRes) as Array<{ source_ref: string }>).map(r => r.source_ref)).toEqual(['meeting-good-older']);
       }
 
       // Local operator (remote: false) still sees all rows for diagnostics/inspection
@@ -262,7 +262,7 @@ for (const backend of testBackends()) {
 
       const limitOneRead = await dispatchToolCall(engine, 'get_ingest_log', { limit: 1 }, remoteStdio);
       expect(limitOneRead.isError ?? false).toBe(false);
-      expect(parsePayload(limitOneRead)).toEqual([]);
+      expect((parsePayload(limitOneRead) as Array<{ source_ref: string }>).map(r => r.source_ref)).toEqual(['meeting-1']);
     });
   });
 }

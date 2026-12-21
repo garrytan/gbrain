@@ -185,8 +185,8 @@ describe('EO4 RLS scope inventory (master)', () => {
     const scoping = astScoping(capture.ast);
 
     const callSites = Object.values(capture.ast).reduce((a, m) => a + m.directCallSites, 0);
-    expect(callSites).toBe(42);
-    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(41);
+    expect(callSites).toBe(81);
+    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(80);
 
     const byMethod = new Map<string, RuntimeObservation[]>();
     for (const [key, obs] of Object.entries(capture.runtime)) {
@@ -210,9 +210,30 @@ describe('EO4 RLS scope inventory (master)', () => {
 
     // Flag off, a scoped read that did not already need a transaction on
     // master stays on the pool: no new pool hold (#1794).
+    // The jitOffRead variants below already opened a read-only transaction on
+    // master for SET LOCAL jit = off; keep exact case-level pinning so default
+    // non-jitOff variants (e.g. listFactsByEntity#default, getOntology#default)
+    // still fail if they ever gain a flag-off transaction.
+    const MASTER_JIT_OFF_TX_CASES = new Set([
+      'listFactsByEntity#allFilters',
+      'listFactsKeyset#keyset',
+      'listFactsSince#allFilters',
+      'listFactsBySession#allFilters',
+      'listSupersessions#default',
+      'listSupersessions#since+visibility',
+      'countUnconsolidatedFacts#default',
+      'getFactsHealth#default',
+      'getOntology#sourceIds+excludePrivate',
+      'discoverOntologyDimensions#default',
+      'discoverOntologyDimensions#sourceIds',
+      'findOntologyConflicts#default',
+      'findOntologyConflicts#sourceIds+excludePrivate',
+      'getHealth#default',
+    ]);
     const newHolds = Object.entries(capture.runtime)
       .filter(([k, o]) => scoping[k.slice(0, k.indexOf('#'))] === 'direct' && o.flagOffOpensTransaction
-        && !/^(searchKeyword|searchKeywordChunks|searchTitles|searchVector|listCorpusSample)#/.test(k))
+        && !/^(searchKeyword|searchKeywordChunks|searchTitles|searchVector|listCorpusSample)#/.test(k)
+        && !MASTER_JIT_OFF_TX_CASES.has(k))
       .map(([k]) => k);
     expect(newHolds).toEqual([]);
 
