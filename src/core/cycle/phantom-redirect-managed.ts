@@ -35,10 +35,11 @@ import { noteBelief } from '../belief/ledger.ts';
 import { hashFile } from '../persistence/large-file.ts';
 import { prepareFileTarget, preparePageMutation } from '../persistence/page-prepare.ts';
 import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
+import { writeFailureDiagnostic } from '../persistence/verb-errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
+import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
   try {
@@ -53,7 +54,9 @@ const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
   CANONICAL_FILE_MISSING,
   'file_database_drift',
   'raw_file_changed',
+  'unsafe_file_target',
   'path_escapes_source_root',
+  'refusal_breaker',
   'pending_import',
   'sync_held',
   'uncommitted_local_edit',
@@ -63,7 +66,10 @@ const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
   'true_divergence',
 ]);
 
-function phantomMergeRequestId(
+const NATIVE_TARGET_UNSAFE_MESSAGE = 'The canonical file target has no unambiguous native identity.';
+const MAX_PHANTOM_MAINTENANCE_ATTEMPTS = 64;
+
+function phantomRequestId(
   authority: MaintenanceAuthority,
   slug: string,
   intent: Record<string, unknown>,
@@ -73,23 +79,26 @@ function phantomMergeRequestId(
   return `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
 }
 
-async function nextPhantomMergeRequestId(
+async function nextPhantomRequestId(
   engine: BrainEngine,
   authority: MaintenanceAuthority,
   slug: string,
   intent: Record<string, unknown>,
 ): Promise<string> {
-  for (let attempt = 0; ; attempt++) {
-    const requestId = phantomMergeRequestId(authority, slug, intent, attempt);
+  for (let attempt = 0; attempt < MAX_PHANTOM_MAINTENANCE_ATTEMPTS; attempt++) {
+    const requestId = phantomRequestId(authority, slug, intent, attempt);
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
     if (!prior || prior.state === 'committed' || !isTerminal(prior)) return requestId;
   }
+  return phantomRequestId(authority, slug, intent, MAX_PHANTOM_MAINTENANCE_ATTEMPTS);
 }
 
 function isPhantomFileDriftRefusal(err: unknown): err is OperationError {
   if (!(err instanceof OperationError) || err.code !== 'source_changed') return false;
+  if (err.message === NATIVE_TARGET_UNSAFE_MESSAGE) return true;
   const origin = (err.writeRequest as { write_error_detail?: { origin?: unknown } } | undefined)?.write_error_detail?.origin;
-  return [err.detail, err.reason, origin].some(
+  const diagnosed = writeFailureDiagnostic(err.code, err.message).reason;
+  return [err.detail, err.reason, origin, diagnosed].some(
     (tag): tag is string => typeof tag === 'string' && PHANTOM_FILE_DRIFT_ORIGINS.has(tag),
   );
 }
@@ -117,7 +126,7 @@ async function verifyManagedPhantomFileTarget(
   );
 }
 
-export function reverifyManagedPhantomFile(
+function reverifyManagedPhantomFile(
   phantomFile: PreparedMutation['file'],
   sourceId: string,
   phantomSlug: string,
@@ -128,7 +137,7 @@ export function reverifyManagedPhantomFile(
       'source_changed',
       'The canonical file target is outside its registered source.',
       `Nothing was written for ${phantomSlug} in '${sourceId}': the resolved file path escaped its source worktree root.`,
-      { detail: 'path_escapes_source_root' },
+      { detail: 'unsafe_file_target' },
     );
   }
   const kind = inspectRegularFile(phantomFile.path);
@@ -199,19 +208,31 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   if (parseFactsFence(target.page.compiled_truth).warnings.length > 0) return drift('canonical facts fence does not parse cleanly');
   if (authority.binding) {
     const activePack = await loadOptionalActivePack(engine, sourceId, authority.writer.remote);
+    const bindingTarget = {
+      source_id: sourceId,
+      worktree_id: authority.binding.worktree_id,
+      source_incarnation: authority.writer.sourceIncarnation,
+    };
     try {
-      await verifyManagedPhantomFileTarget(
+      const phantomFile = await verifyManagedPhantomFileTarget(
         engine,
-        {
-          source_id: sourceId,
-          worktree_id: authority.binding.worktree_id,
-          source_incarnation: authority.writer.sourceIncarnation,
-        },
+        bindingTarget,
         page.slug,
         phantom,
         activePack,
         authority.writer.remote,
       );
+      const canonicalFile = await verifyManagedPhantomFileTarget(
+        engine,
+        bindingTarget,
+        canonical,
+        target,
+        activePack,
+        authority.writer.remote,
+      );
+      if (phantomFile && canonicalFile && pathsReferToSameFile(phantomFile.path, canonicalFile.path)) {
+        return drift('phantom file path resolves to canonical file');
+      }
     } catch (err) {
       if (isPhantomFileDriftRefusal(err)) return drift(err.message);
       throw err;
@@ -225,7 +246,7 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
     content: serializePageToMarkdown({ ...target.page, compiled_truth: merged.body ?? target.page.compiled_truth }, target.tags),
     phantom_slug: page.slug, phantom_page_id: page.id, phantom_revision: phantom.revision, row_map: [...merged.renumber],
   };
-  const mergeRequestId = await nextPhantomMergeRequestId(engine, authority, canonical, mergeIntent);
+  const mergeRequestId = await nextPhantomRequestId(engine, authority, canonical, mergeIntent);
   let outcome: Record<string, unknown>;
   try {
     outcome = await submitMaintenanceIntent(engine, authority, canonical, mergeIntent, mergeRequestId);
@@ -239,8 +260,18 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
   const current = await engine.readPageSnapshot(page.slug, { sourceId });
   if (current?.page.id === page.id) {
     if (current.revision !== phantom.revision) return drift('phantom page edited after its merge; delete deferred to the next run');
-    await submitMaintenanceIntent(engine, authority, page.slug, { kind: 'managed_maintenance_phantom_delete',
-      expected_revision: phantom.revision, canonical_slug: canonical });
+    const deleteIntent = {
+      kind: 'managed_maintenance_phantom_delete',
+      expected_revision: phantom.revision,
+      canonical_slug: canonical,
+    };
+    const deleteRequestId = await nextPhantomRequestId(engine, authority, page.slug, deleteIntent);
+    try {
+      await submitMaintenanceIntent(engine, authority, page.slug, deleteIntent, deleteRequestId);
+    } catch (err) {
+      if (isPhantomFileDriftRefusal(err)) return drift(err.message);
+      throw err;
+    }
   }
   logPhantomEvent({ phantom_slug: page.slug, canonical_slug: canonical, outcome: 'redirected',
     fact_count: Number(outcome.facts_moved ?? 0), source_id: sourceId });
@@ -266,6 +297,18 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
   const activePack = await loadOptionalActivePack(engine, row.source_id, row.authority.remote);
   const phantomFile = await verifyManagedPhantomFileTarget(engine, row, phantomSlug, phantom, activePack, row.authority.remote);
   const page = await preparePageMutation(engine, row, config);
+  const canonicalSnap = !page.file && row.worktree_id ? await engine.readPageSnapshot(row.slug, { sourceId: row.source_id }) : null;
+  const canonicalFile = page.file ?? (canonicalSnap
+    ? await verifyManagedPhantomFileTarget(engine, row, row.slug, canonicalSnap, activePack, row.authority.remote)
+    : undefined);
+  if (phantomFile && canonicalFile && pathsReferToSameFile(phantomFile.path, canonicalFile.path)) {
+    throw opError(
+      'source_changed',
+      'The canonical file contains an uncoordinated local edit.',
+      `Nothing was written for ${phantomSlug} in '${row.source_id}': the phantom page resolves to the same checkout file as canonical page ${row.slug}.`,
+      { detail: 'file_database_drift' },
+    );
+  }
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: phantomSlug }],
     validate: async tx => {
       await page.validate?.(tx);

@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { runPhantomRedirectPass, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
-import { preparePhantomMerge, reverifyManagedPhantomFile } from '../src/core/cycle/phantom-redirect-managed.ts';
+import { preparePhantomMerge } from '../src/core/cycle/phantom-redirect-managed.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { replaceableFile } from '../src/core/facts/file-body-guard.ts';
@@ -26,7 +26,7 @@ import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/owner
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { CANONICAL_FILE_MISSING } from '../src/core/persistence/publication-failure.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { _resetWriteThroughCacheForTest, recordedPathFromFileUri } from '../src/core/write-through.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -824,7 +824,7 @@ for (const backend of testBackends()) {
           // Restore original stub bytes for next sub-case.
           writeFileSync(stubAbs, origBytes);
 
-          // 2. TOCTOU symlink escape between preparePhantomMerge and validate(tx) -> path_escapes_source_root.
+          // 2. TOCTOU symlink escape between preparePhantomMerge and validate(tx) -> unsafe_file_target.
           const prepSym = await preparePhantomMerge(engine, buildRow(), cfg);
           const outsideFile = join(outsideDir, 'outside.md');
           writeFileSync(outsideFile, origBytes);
@@ -834,24 +834,20 @@ for (const backend of testBackends()) {
           try { await engine.transaction(tx => prepSym.validate!(tx)); } catch (err) { symErr = err; }
           expect(symErr).toBeInstanceOf(OperationError);
           expect((symErr as OperationError).code).toBe('source_changed');
-          expect((symErr as OperationError).detail).toBe('path_escapes_source_root');
+          expect((symErr as OperationError).detail).toBe('unsafe_file_target');
 
-          // 3. reverifyManagedPhantomFile handles expectedBeforeHash === null cleanly.
-          const absentPath = join(root, 'withheld-stub.md');
-          expect(() => reverifyManagedPhantomFile(
-            { path: absentPath, root, content: null, expectedBeforeHash: null },
-            id,
-            'withheld-stub',
-          )).not.toThrow();
-          writeFileSync(absentPath, 'unexpected file appeared\n');
+          // 3. Withheld stub (expectedBeforeHash === null) via real preparePhantomMerge -> validate(tx):
+          // stays valid when file remains absent, rejects with file_database_drift if a file appears before commit.
+          rmSync(stubAbs);
+          await engine.executeRaw(
+            'UPDATE pages SET source_path = NULL, source_uri = NULL, withheld_source_path = $1 WHERE source_id = $2 AND slug = $3',
+            ['alice.md', id, STUB_SLUG],
+          );
+          const prepWithheld = await preparePhantomMerge(engine, buildRow(), cfg);
+          await engine.transaction(tx => prepWithheld.validate!(tx));
+          writeFileSync(stubAbs, 'unexpected file appeared\n');
           let appearErr: unknown;
-          try {
-            reverifyManagedPhantomFile(
-              { path: absentPath, root, content: null, expectedBeforeHash: null },
-              id,
-              'withheld-stub',
-            );
-          } catch (err) { appearErr = err; }
+          try { await engine.transaction(tx => prepWithheld.validate!(tx)); } catch (err) { appearErr = err; }
           expect(appearErr).toBeInstanceOf(OperationError);
           expect((appearErr as OperationError).code).toBe('source_changed');
           expect((appearErr as OperationError).detail).toBe('file_database_drift');
@@ -895,6 +891,245 @@ for (const backend of testBackends()) {
         expect(second.warnings).toEqual([]);
         expect(existsSync(stubAbs)).toBe(false);
         expect(readFileSync(canonicalAbs, 'utf-8')).toContain(CLAIM);
+      });
+    }, 120_000);
+
+    // ─── Round 3 hardening: multi-source claimRoot, symlinked roots, managed twins & confinement ──
+
+    test('classic: non-default source under sync.repo_path finds live claimants under .sources/<id>/', async () => {
+      const id = `team-${randomUUID().slice(0, 8)}`;
+      const runDir = mkdtempSync(join(tmpRoot, `${id}-`));
+      const repoDir = join(runDir, 'repo');
+      const sourceDir = join(repoDir, '.sources', id);
+      const home = join(runDir, 'home');
+      const audit = join(runDir, 'audit');
+      mkdirSync(sourceDir, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      mkdirSync(audit, { recursive: true });
+
+      const canonicalAbs = writeRel(sourceDir, 'people/alice-example.md', CANONICAL_MD);
+      const stubAbs = writeRel(sourceDir, 'alice.md', STUB_MD);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, NULL)', [id]);
+      await engine.setConfig('sync.repo_path', repoDir);
+      await engine.setConfig('sync.write_through', 'true');
+      _resetWriteThroughCacheForTest();
+
+      await engine.putPage(CANONICAL_SLUG, {
+        title: 'Alice Example',
+        type: 'person',
+        compiled_truth: 'Alice Example is an engineer at Acme Example.',
+      }, { sourceId: id });
+      await engine.executeRaw('UPDATE pages SET source_path = $1 WHERE source_id = $2 AND slug = $3', ['people/alice-example.md', id, CANONICAL_SLUG]);
+      await engine.putPage(STUB_SLUG, {
+        title: 'alice',
+        type: 'person',
+        compiled_truth: STUB_MD.replace(/^---[\s\S]*?---\n+/, ''),
+      }, { sourceId: id });
+      await engine.executeRaw(
+        'UPDATE pages SET source_path = NULL, source_uri = $1 WHERE source_id = $2 AND slug = $3',
+        [`file://${stubAbs}`, id, STUB_SLUG],
+      );
+      await engine.putPage('notes/alice-copy', {
+        title: 'Alice Copy',
+        type: 'note',
+        compiled_truth: 'Shared copy.',
+      }, { sourceId: id });
+      await engine.executeRaw('UPDATE pages SET source_path = $1 WHERE source_id = $2 AND slug = $3', ['alice.md', id, 'notes/alice-copy']);
+
+      try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, async () => {
+          const stubPage = (await engine.getPage(STUB_SLUG, { sourceId: id }))!;
+          const res = await tryRedirectPhantom(engine, stubPage, id, repoDir, false);
+          expect(res.outcome).toBe('drift');
+        });
+        expect(existsSync(stubAbs)).toBe(true);
+        expect(existsSync(canonicalAbs)).toBe(true);
+      } finally {
+        await engine.executeRaw("DELETE FROM config WHERE key = 'sync.repo_path'");
+      }
+    });
+
+    test('classic & write-through: symlinked root vs file:// source_uri claimant holds as drift in both directions', async () => {
+      const { id, brain, home, audit, stubAbs } = await setupClassicSynced();
+      const linkParent = mkdtempSync(join(tmpRoot, 'symlink-root-'));
+      const linkDir = join(linkParent, 'brain-link');
+      symlinkSync(brain, linkDir);
+
+      // Direct recordedPathFromFileUri checks across symlinked root in both directions.
+      expect(recordedPathFromFileUri(`file://${stubAbs}`, linkDir)).toBe('alice.md');
+      expect(recordedPathFromFileUri(`file://${join(linkDir, 'alice.md')}`, brain)).toBe('alice.md');
+
+      // Direction 1: realpath root + symlinked file:// claimant.
+      await engine.putPage('notes/alice-sym', {
+        title: 'Alice Sym',
+        type: 'note',
+        compiled_truth: 'Captured through symlink.',
+      }, { sourceId: id });
+      await engine.executeRaw(
+        'UPDATE pages SET source_path = NULL, source_uri = $1 WHERE source_id = $2 AND slug = $3',
+        [`file://${join(linkDir, 'alice.md')}`, id, 'notes/alice-sym'],
+      );
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, async () => {
+        const stubPage = (await engine.getPage(STUB_SLUG, { sourceId: id }))!;
+        const res1 = await tryRedirectPhantom(engine, stubPage, id, brain, false);
+        expect(res1.outcome).toBe('drift');
+        expect(existsSync(stubAbs)).toBe(true);
+
+        // Direction 2: symlinked source local_path + realpath file:// claimant.
+        await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [linkDir, id]);
+        await engine.executeRaw(
+          'UPDATE pages SET source_uri = $1 WHERE source_id = $2 AND slug = $3',
+          [`file://${stubAbs}`, id, 'notes/alice-sym'],
+        );
+        const res2 = await tryRedirectPhantom(engine, stubPage, id, linkDir, false);
+        expect(res2.outcome).toBe('drift');
+        expect(existsSync(stubAbs)).toBe(true);
+      });
+    });
+
+    test('classic: in-tree symlink stub targeting another live page and directory stub both hold as drift', async () => {
+      const { id, brain, home, audit, stubAbs } = await setupClassicSynced();
+      const otherAbs = writeRel(brain, 'notes/real-note.md', STUB_MD);
+      await engine.putPage('notes/real-note', {
+        title: 'Real Note',
+        type: 'note',
+        compiled_truth: STUB_MD.replace(/^---[\s\S]*?---\n+/, ''),
+      }, { sourceId: id });
+      await engine.executeRaw('UPDATE pages SET source_path = $1 WHERE source_id = $2 AND slug = $3', ['notes/real-note.md', id, 'notes/real-note']);
+      rmSync(stubAbs);
+      symlinkSync(otherAbs, stubAbs);
+
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, async () => {
+        const stubPage = (await engine.getPage(STUB_SLUG, { sourceId: id }))!;
+        const resSym = await tryRedirectPhantom(engine, stubPage, id, brain, false);
+        expect(resSym.outcome).toBe('drift');
+        expect(existsSync(otherAbs)).toBe(true);
+        expect((await engine.getPage(STUB_SLUG, { sourceId: id }))?.deleted_at ?? null).toBeNull();
+
+        // Directory at stub path holds cleanly instead of throwing EISDIR.
+        rmSync(stubAbs);
+        mkdirSync(stubAbs);
+        const resDir = await tryRedirectPhantom(engine, stubPage, id, brain, false);
+        expect(resDir.outcome).toBe('drift');
+        expect((await engine.getPage(STUB_SLUG, { sourceId: id }))?.deleted_at ?? null).toBeNull();
+      });
+    });
+
+    test('classic write_through=false: non-default DB-only source still redirects when default owns sync.repo_path', async () => {
+      const { id: defaultBrainId, brain, home, audit } = await setupClassicSynced();
+      const dbOnlyId = `notes-${randomUUID().slice(0, 8)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, NULL)', [dbOnlyId]);
+      await engine.setConfig('sync.repo_path', brain);
+      await engine.setConfig('sync.write_through', 'false');
+      _resetWriteThroughCacheForTest();
+      try {
+        await engine.putPage(CANONICAL_SLUG, {
+          title: 'Alice Example',
+          type: 'person',
+          compiled_truth: 'Alice Example is an engineer at Acme Example.',
+        }, { sourceId: dbOnlyId });
+        await engine.putPage(STUB_SLUG, {
+          title: 'alice',
+          type: 'person',
+          compiled_truth: STUB_MD.replace(/^---[\s\S]*?---\n+/, ''),
+        }, { sourceId: dbOnlyId });
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, async () => {
+          const stubPage = (await engine.getPage(STUB_SLUG, { sourceId: dbOnlyId }))!;
+          const res = await tryRedirectPhantom(engine, stubPage, dbOnlyId, brain, false);
+          expect(res.outcome).toBe('redirected');
+          expect(res.canonical).toBe(CANONICAL_SLUG);
+        });
+        expect(await engine.getPage(STUB_SLUG, { sourceId: dbOnlyId })).toBeNull();
+      } finally {
+        expect(defaultBrainId).toBeTruthy();
+        await engine.executeRaw("DELETE FROM config WHERE key = 'sync.repo_path'");
+        await engine.setConfig('sync.write_through', 'true');
+        _resetWriteThroughCacheForTest();
+      }
+    });
+
+    test('managed: origin twin sharing unrecorded canonical slug-path file holds as drift and never deletes canonical file', async () => {
+      await withManagedFixture({}, async ({ id, root, home, audit, canonicalAbs, stubAbs }) => {
+        // Canonical has source_path=NULL and source_uri=NULL with people/alice-example.md on disk;
+        // stub points at canonicalAbs via file:// source_uri with matching bytes.
+        const stubBytes = readFileSync(stubAbs, 'utf-8');
+        const stubPageBefore = (await engine.getPage(STUB_SLUG, { sourceId: id }))!;
+        writeFileSync(canonicalAbs, stubBytes, 'utf-8');
+        rmSync(stubAbs);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+        try {
+          await engine.executeRaw(
+            'UPDATE pages SET source_path = NULL, source_uri = NULL, compiled_truth = $1 WHERE source_id = $2 AND slug = $3',
+            [stubPageBefore.compiled_truth, id, CANONICAL_SLUG],
+          );
+          await engine.executeRaw(
+            'UPDATE pages SET source_path = NULL, source_uri = $1 WHERE source_id = $2 AND slug = $3',
+            [`file://${canonicalAbs}`, id, STUB_SLUG],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        }
+
+        const res = await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, () =>
+          runExtractFacts(engine, { sourceId: id, brainDir: root }),
+        );
+        expect(res.phantomsRedirected).toBe(0);
+        expect(res.phantomsSkippedDrift).toBe(1);
+        expect(res.warnings.filter(w => w.includes('phantom'))).toEqual([]);
+        expect(existsSync(canonicalAbs)).toBe(true);
+        expect((await engine.getPage(STUB_SLUG, { sourceId: id }))?.deleted_at ?? null).toBeNull();
+      });
+    }, 120_000);
+
+    test('managed: canonical escaping symlink and TOCTOU stub escaping symlink return clean drift with zero failure warnings', async () => {
+      await withManagedFixture({}, async ({ id, root, home, audit, canonicalAbs, stubAbs }) => {
+        const outsideDir = mkdtempSync(join(tmpdir(), 'gbrain-13020-e2e-sym-'));
+        try {
+          const origCanon = readFileSync(canonicalAbs, 'utf-8');
+          const origStub = readFileSync(stubAbs, 'utf-8');
+          const outsideFile = join(outsideDir, 'outside.md');
+          writeFileSync(outsideFile, origCanon, 'utf-8');
+
+          // 1. Canonical file replaced by escaping symlink -> clean drift, warnings=[].
+          rmSync(canonicalAbs);
+          symlinkSync(outsideFile, canonicalAbs);
+          const resCanon = await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, () =>
+            runExtractFacts(engine, { sourceId: id, brainDir: root }),
+          );
+          expect(resCanon.phantomsRedirected).toBe(0);
+          expect(resCanon.phantomsSkippedDrift).toBe(1);
+          expect(resCanon.warnings).toEqual([]);
+
+          // Restore canonical; now swap stub to escaping symlink inside preparePhantomMerge (TOCTOU across coordinator).
+          rmSync(canonicalAbs);
+          writeFileSync(canonicalAbs, origCanon, 'utf-8');
+          writeFileSync(outsideFile, origStub, 'utf-8');
+          const origRead = engine.readPageSnapshot;
+          let swapped = false;
+          engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+            if (!swapped && slug === STUB_SLUG && new Error().stack?.includes('preparePhantomMerge')) {
+              swapped = true;
+              rmSync(stubAbs);
+              symlinkSync(outsideFile, stubAbs);
+            }
+            return origRead.call(this, slug, opts);
+          }) as BrainEngine['readPageSnapshot'];
+          let resStub: Awaited<ReturnType<typeof runExtractFacts>>;
+          try {
+            resStub = await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, () =>
+              runExtractFacts(engine, { sourceId: id, brainDir: root }),
+            );
+          } finally {
+            delete (engine as { readPageSnapshot?: unknown }).readPageSnapshot;
+          }
+          expect(swapped).toBe(true);
+          expect(resStub.phantomsRedirected).toBe(0);
+          expect(resStub.phantomsSkippedDrift).toBe(1);
+          expect(resStub.warnings).toEqual([]);
+        } finally {
+          rmSync(outsideDir, { recursive: true, force: true });
+        }
       });
     }, 120_000);
   });

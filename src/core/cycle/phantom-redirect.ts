@@ -63,7 +63,9 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { isWriteThroughDisabled, recordedPathFromFileUri, resolvePageWriteTarget, sanitizeRecordedSourcePath, scannerSlugRootMode } from '../write-through.ts';
-import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-claims.ts';
+import { OperationError } from '../ops/contract.ts';
+import { absentCanonicalPath, findLiveFileClaimants, recordedReconcilePath } from '../persistence/file-claims.ts';
+import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
@@ -269,7 +271,7 @@ export function inspectRegularFile(filePath: string): 'missing' | 'not_regular' 
   }
 }
 
-function pathsReferToSameFile(a: string, b: string): boolean {
+export function pathsReferToSameFile(a: string, b: string): boolean {
   const resolvedA = path.resolve(a);
   const resolvedB = path.resolve(b);
   if (resolvedA === resolvedB) return true;
@@ -304,7 +306,7 @@ async function resolveCheckoutFileTarget(
   const hasRecordedFile = hasRecordedCheckoutFile(origin);
   const recordedUri = origin?.source_uri ?? null;
   if (writeTarget.ok) {
-    return { ok: true, filePath: writeTarget.filePath, root: writeTarget.writeRoot, hasRecordedFile, recordedUri };
+    return { ok: true, filePath: writeTarget.filePath, root: writeTarget.scanRoot, hasRecordedFile, recordedUri };
   }
   const recordedPath = sanitizeRecordedSourcePath(origin?.source_path);
   const uriPath = recordedPath ? null : recordedPathFromFileUri(recordedUri, brainDir);
@@ -707,30 +709,6 @@ export async function tryRedirectPhantom(
     return { outcome: 'ambiguous', canonical };
   }
 
-  const resolvedPhantom = await resolveCheckoutFileTarget(engine, page.slug, sourceId, brainDir);
-  // Round 27/29/30: bi-directional drift check (never read an unconfined fallback path).
-  if (!resolvedPhantom.ok) {
-    if (
-      resolvedPhantom.skipped === 'path_escapes_source_root'
-      || resolvedPhantom.skipped === 'source_repo_belongs_to_other_source'
-    ) {
-      logPhantomEvent({
-        phantom_slug: page.slug,
-        outcome: 'drift',
-        source_id: sourceId,
-        reason: `phantom write target unavailable: ${resolvedPhantom.skipped}`,
-      });
-      return { outcome: 'drift', canonical };
-    }
-  } else if (fenceDbDrift(page, resolvedPhantom.filePath)) {
-    logPhantomEvent({
-      phantom_slug: page.slug,
-      outcome: 'drift',
-      source_id: sourceId,
-    });
-    return { outcome: 'drift', canonical };
-  }
-
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
   // the parser skipped rows of would lose them: leave it for a person.
   if (parseFactsFence(page.compiled_truth ?? '').warnings.length > 0) {
@@ -743,26 +721,27 @@ export async function tryRedirectPhantom(
     return { outcome: 'drift', canonical };
   }
 
-  // D10: dry-run preview — no FS / DB / audit writes.
-  if (dryRun) return { outcome: 'redirected', canonical };
-
+  // Managed brains resolve their own worktree binding (or run unbound for
+  // connector sources), so never gate them behind classic checkout resolution.
   if (await managedPersistenceEnabled(engine)) {
+    if (dryRun) return { outcome: 'redirected', canonical };
     const { redirectManagedPhantom } = await import('./phantom-redirect-managed.ts');
     return redirectManagedPhantom(engine, page, canonical, sourceId);
   }
 
-  // ─── Commit phase (codex #3/#4/#6/#7) ─────────────────────────────
+  // ─── Classic mode: DB-only vs checkout write-through ──────────────
   // #6982: with write-through off the database is the copy of record, so the
-  // rows merge into the canonical's database body and no file is written or
-  // removed. Otherwise the phantom's file goes only when it holds nothing its
-  // row lacks, and the canonical file takes the rows only when it agrees with
-  // the canonical's database body.
+  // rows merge into the canonical's database body and no file is read, written
+  // or removed. Otherwise both phantom and canonical checkout files are
+  // resolved within the source's confined root before any mutation.
   const writeThroughOff = await isWriteThroughDisabled(engine);
   let phantomPath: string | null = null;
   let phantomRoot: string | null = null;
+  let phantomRecordedUri: string | null = null;
   let canonicalFilePath: string | null = null;
   let phantomFile: { ok: true; expectedFileBytes: string | null } | null = null;
   if (!writeThroughOff) {
+    const resolvedPhantom = await resolveCheckoutFileTarget(engine, page.slug, sourceId, brainDir);
     if (!resolvedPhantom.ok) {
       logPhantomEvent({
         phantom_slug: page.slug,
@@ -772,13 +751,35 @@ export async function tryRedirectPhantom(
       });
       return { outcome: 'drift', canonical };
     }
+    if (inspectRegularFile(resolvedPhantom.filePath) === 'not_regular') {
+      logPhantomEvent({
+        phantom_slug: page.slug,
+        outcome: 'drift',
+        source_id: sourceId,
+        reason: 'phantom file target is not a regular file',
+      });
+      return { outcome: 'drift', canonical };
+    }
+    // Round 27/29/30: bi-directional drift check (confined regular file only).
+    if (fenceDbDrift(page, resolvedPhantom.filePath)) {
+      logPhantomEvent({
+        phantom_slug: page.slug,
+        outcome: 'drift',
+        source_id: sourceId,
+      });
+      return { outcome: 'drift', canonical };
+    }
+    if (dryRun) return { outcome: 'redirected', canonical };
     phantomPath = resolvedPhantom.filePath;
     phantomRoot = resolvedPhantom.root;
+    phantomRecordedUri = resolvedPhantom.recordedUri;
     const checked = await replaceableFile(engine, sourceId, page.slug, phantomPath);
     if (!checked.ok || (resolvedPhantom.hasRecordedFile && checked.expectedFileBytes === null)) {
       return driftHold(page.slug, sourceId, canonical, phantomFileDriftToken(page.slug, sourceId, 'before'));
     }
     phantomFile = checked;
+  } else if (dryRun) {
+    return { outcome: 'redirected', canonical };
   }
 
   const target = await engine.getPage(canonical, { sourceId });
@@ -804,6 +805,15 @@ export async function tryRedirectPhantom(
       });
       return { outcome: 'drift', canonical };
     }
+    if (inspectRegularFile(canonicalTarget.filePath) === 'not_regular') {
+      logPhantomEvent({
+        phantom_slug: page.slug,
+        outcome: 'drift',
+        source_id: sourceId,
+        reason: 'canonical file target is not a regular file',
+      });
+      return { outcome: 'drift', canonical };
+    }
     canonicalFilePath = canonicalTarget.filePath;
     if (phantomPath && pathsReferToSameFile(phantomPath, canonicalFilePath)) {
       logPhantomEvent({
@@ -815,26 +825,51 @@ export async function tryRedirectPhantom(
       return { outcome: 'drift', canonical };
     }
     if (phantomPath && phantomRoot && phantomFile && phantomFile.expectedFileBytes !== null) {
+      let claimRoot: string;
+      let nativePhantomPath: string;
       let canonicalPhantomPath: string;
       try {
-        canonicalPhantomPath = fs.realpathSync(phantomPath);
+        claimRoot = fs.realpathSync(phantomRoot);
+        const relToRoot = path.relative(path.resolve(phantomRoot), path.resolve(phantomPath));
+        nativePhantomPath = nativeFileTarget(claimRoot, path.join(claimRoot, relToRoot));
+        canonicalPhantomPath = fs.realpathSync(nativePhantomPath);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
           return driftHold(page.slug, sourceId, canonical, phantomFileDriftToken(page.slug, sourceId, 'before'));
         }
+        if (err instanceof OperationError) {
+          logPhantomEvent({
+            phantom_slug: page.slug,
+            outcome: 'drift',
+            source_id: sourceId,
+            reason: err.message,
+          });
+          return { outcome: 'drift', canonical };
+        }
         throw err;
       }
-      const mode = await scannerSlugRootMode(engine, sourceId, phantomRoot);
-      const claimants = await findLiveFileClaimants(engine, {
+      const mode = await scannerSlugRootMode(engine, sourceId, claimRoot);
+      const claimTarget = {
         sourceId,
         slug: page.slug,
         pageId: page.id,
-        root: phantomRoot,
+        root: claimRoot,
         mode,
-        path: phantomPath,
+        path: nativePhantomPath,
         canonicalPath: canonicalPhantomPath,
-        recordedUri: resolvedPhantom.ok ? resolvedPhantom.recordedUri : null,
-      });
+        recordedUri: phantomRecordedUri,
+      };
+      let claimants = await findLiveFileClaimants(engine, claimTarget);
+      if (claimants.length === 0 && (process.platform === 'darwin' || process.platform === 'win32')) {
+        const aliasClaimants = await findLiveFileClaimants(engine, { ...claimTarget, matchAliases: true });
+        const verified = [];
+        for (const c of aliasClaimants) {
+          const origin = await engine.readPageFileOrigin(sourceId, c.slug);
+          const candidatePath = origin ? recordedReconcilePath(claimRoot, { slug: c.slug, ...origin }, mode) : null;
+          if (candidatePath && pathsReferToSameFile(candidatePath, nativePhantomPath)) verified.push(c);
+        }
+        claimants = verified;
+      }
       if (claimants.length > 0) {
         logPhantomEvent({
           phantom_slug: page.slug,
