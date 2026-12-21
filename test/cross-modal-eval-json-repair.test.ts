@@ -431,4 +431,47 @@ describe('cross-modal-eval/json-repair', () => {
       'Verify row count before commit.',
     ]);
   });
+
+  test('nuclear fallback handles empty items, truncated apostrophes, missing ], unclosed [, escapes, and earlier feedback mentions', () => {
+    // Empty "" element before real findings must not invert quote parity.
+    const withEmpty =
+      '{ "scores": { "CORRECTNESS": { "score": 3 } }, "improvements": ["", "Fix SQL injection.", "Add rollback."] ';
+    const withEmptyOut = parseModelJSON(withEmpty, { expectedDimensions: ['CORRECTNESS'] });
+    expect(withEmptyOut._repaired).toBe(true);
+    expect(withEmptyOut.improvements).toEqual(['Fix SQL injection.', 'Add rollback.']);
+
+    // Truncation mid-string with inner apostrophes must not fabricate substring items.
+    const truncApostrophe =
+      '{ "scores": { "CORRECTNESS": { "score": 3 } }, "improvements": ["Fix A", "Don\'t break user\'s code';
+    const truncOut = parseModelJSON(truncApostrophe, { expectedDimensions: ['CORRECTNESS'] });
+    expect(truncOut._repaired).toBe(true);
+    expect(truncOut.improvements).toEqual(['Fix A']);
+
+    // Missing ] before outer } must not leak subsequent JSON keys into improvements.
+    const missingBracket =
+      '{ "scores": { "CORRECTNESS": { "score": 3 } }, "improvements": ["Fix line 14"}, "overall": 3 }';
+    const bracketOut = parseModelJSON(missingBracket, { expectedDimensions: ['CORRECTNESS'] });
+    expect(bracketOut._repaired).toBe(true);
+    expect(bracketOut.improvements).toEqual(['Fix line 14']);
+
+    // Unclosed empty array must not be treated as explicit empty [].
+    const unclosedEmpty = '{ "scores": { "CORRECTNESS": { "score": 3 } }, "improvements": [';
+    const unclosedOut = parseModelJSON(unclosedEmpty, { expectedDimensions: ['CORRECTNESS'] });
+    expect(unclosedOut._repaired).toBe(true);
+    expect(unclosedOut.improvements).toEqual(['(could not parse improvements from malformed JSON)']);
+
+    // Escaped quotes, single-quoted items, raw newlines, and earlier feedback mentioning "improvements": [.
+    const complexTrunc =
+      '{ "scores": { "CORRECTNESS": { "score": 4, "feedback": "Saw \\"improvements\\": [ in output" } }, ' +
+      '"improvements": ["Pass \\"--if-exists\\" to pg_restore.", ' +
+      "'Keep \\\'rollback\\\' safe.', " +
+      '"Line 1\nLine 2" ';
+    const complexOut = parseModelJSON(complexTrunc, { expectedDimensions: ['CORRECTNESS'] });
+    expect(complexOut._repaired).toBe(true);
+    expect(complexOut.improvements).toEqual([
+      'Pass "--if-exists" to pg_restore.',
+      "Keep 'rollback' safe.",
+      'Line 1\nLine 2',
+    ]);
+  });
 });

@@ -251,28 +251,86 @@ function parseStrictBoundedScore(rawToken: string): number | null {
   return parseBoundedScore(trimmed);
 }
 
-function sliceJsonArrayBody(tail: string): { body: string; closed: boolean } {
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-  for (let i = 0; i < tail.length; i++) {
+function extractJsonStringArrayItems(tail: string): { items: string[]; closed: boolean; hasContent: boolean } {
+  const items: string[] = [];
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let hasContent = false;
+  let i = 0;
+  while (i < tail.length) {
     const ch = tail[i]!;
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === quote) {
-        quote = null;
+    if (ch === '"' || ch === "'") {
+      hasContent = true;
+      const quote = ch;
+      const start = i + 1;
+      let j = start;
+      let escaped = false;
+      let closedQuote = false;
+      while (j < tail.length) {
+        const c = tail[j]!;
+        if (escaped) {
+          escaped = false;
+        } else if (c === '\\') {
+          escaped = true;
+        } else if (c === quote) {
+          closedQuote = true;
+          break;
+        }
+        j++;
       }
+      if (!closedQuote) {
+        return { items, closed: false, hasContent };
+      }
+      if (braceDepth === 0 && bracketDepth === 0) {
+        const raw = tail.slice(start, j);
+        if (raw.length > 0) {
+          let decoded = raw;
+          if (quote === '"') {
+            try {
+              decoded = JSON.parse(`"${raw}"`) as string;
+            } catch {
+              decoded = raw;
+            }
+          } else {
+            decoded = raw.replace(/\\(['"\\bfnrt])/g, (_m, esc: string) => {
+              switch (esc) {
+                case 'n': return '\n';
+                case 'r': return '\r';
+                case 't': return '\t';
+                case 'b': return '\b';
+                case 'f': return '\f';
+                default: return esc;
+              }
+            });
+          }
+          items.push(decoded);
+        }
+      }
+      i = j + 1;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (ch === '{') {
+      hasContent = true;
+      braceDepth++;
+    } else if (ch === '}') {
+      if (braceDepth === 0 && bracketDepth === 0) {
+        return { items, closed: false, hasContent };
+      }
+      if (braceDepth > 0) braceDepth--;
+    } else if (ch === '[') {
+      hasContent = true;
+      bracketDepth++;
     } else if (ch === ']') {
-      return { body: tail.slice(0, i), closed: true };
+      if (bracketDepth === 0) {
+        return { items, closed: true, hasContent };
+      }
+      bracketDepth--;
+    } else if (!/\s/.test(ch)) {
+      hasContent = true;
     }
+    i++;
   }
-  return { body: tail, closed: false };
+  return { items, closed: false, hasContent };
 }
 
 function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedModelResult | null {
@@ -302,20 +360,11 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
   const lastImpMatch = impArrayMatches[impArrayMatches.length - 1];
   if (lastImpMatch && lastImpMatch.index !== undefined) {
     const rawArrayTail = obj.slice(lastImpMatch.index + lastImpMatch[0].length);
-    const { body: arrayBody, closed } = sliceJsonArrayBody(rawArrayTail);
-    if (closed && arrayBody.trim().length === 0) {
+    const { items, closed, hasContent } = extractJsonStringArrayItems(rawArrayTail);
+    if (closed && !hasContent) {
       explicitEmptyImprovements = true;
     } else {
-      const quotedItemRe = /"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'/g;
-      for (const m of arrayBody.matchAll(quotedItemRe)) {
-        const rawItem = m[1] ?? m[2];
-        if (!rawItem) continue;
-        try {
-          improvements.push(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : rawItem);
-        } catch {
-          improvements.push(rawItem);
-        }
-      }
+      improvements.push(...items);
     }
   }
   if (!explicitEmptyImprovements && improvements.length === 0) {
