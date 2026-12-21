@@ -1,0 +1,138 @@
+name: Rust Next Engine
+
+# Validates the opt-in pure-safe `rust-next/stage1-integrated/` storage workspace on both
+# Linux (x86_64, with strace syscall durability verification) and Apple Silicon macOS
+# (`macos-26`, proving native `aarch64-apple-darwin` builds and live APFS `F_FULLFSYNC`
+# file+dir durability). Path-scoped so unrelated PRs never trigger these jobs.
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'rust-next/stage1-integrated/**'
+      - 'rust-next/Cargo.toml'
+      - '.github/workflows/rust-next.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'rust-next/stage1-integrated/**'
+      - 'rust-next/Cargo.toml'
+      - '.github/workflows/rust-next.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-next-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 pure-safe build, clippy, tests & strace durability
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - name: Install strace for fsync syscall durability verification
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+          strace --version | head -n 1
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      - name: Name cargo cache
+        id: cachename
+        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-next/stage1-integrated/target
+          key: ${{ steps.cachename.outputs.value }}
+          restore-keys: |
+            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Verify pure-safe workspace invariants
+        working-directory: rust-next/stage1-integrated
+        run: |
+          set -euo pipefail
+          grep -q 'unsafe_code = "forbid"' Cargo.toml
+          if grep -rn 'unsafe {' crates/ >/dev/null 2>&1; then
+            echo "::error::Found unsafe block inside rust-next/stage1-integrated/crates/"
+            exit 1
+          fi
+          echo "Pure-safe workspace check PASS"
+      - name: Clippy (-D warnings)
+        working-directory: rust-next/stage1-integrated
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run full release test suite (including Linux strace fsync durability proof)
+        working-directory: rust-next/stage1-integrated
+        run: cargo test --workspace --release --locked
+
+  macos-26-arm64-fullfsync:
+    name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - name: Confirm Apple Silicon macOS runner
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          test "$(uname -m)" = "arm64"
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust-next/stage1-integrated/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component clippy
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      - name: Name cargo cache
+        id: cachename
+        run: echo "value=rust-next-s1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-next/stage1-integrated/Cargo.lock', 'rust-next/stage1-integrated/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-next/stage1-integrated/target
+          key: ${{ steps.cachename.outputs.value }}
+          restore-keys: |
+            rust-next-s1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Clippy (-D warnings) on aarch64-apple-darwin
+        working-directory: rust-next/stage1-integrated
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Prove APFS F_FULLFSYNC file and directory durability at runtime
+        working-directory: rust-next/stage1-integrated
+        run: cargo test --release --locked -p gbrain-wal macos_fullfsync_file_and_dir_durability -- --nocapture
+      - name: Run full release test suite on macos-26
+        working-directory: rust-next/stage1-integrated
+        run: cargo test --workspace --release --locked
