@@ -14,9 +14,10 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
+import ts from 'typescript';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
@@ -47,7 +48,7 @@ import {
   withFactsAbsorbHaltCooldown,
 } from '../src/core/minions/llm-halt-cooldown.ts';
 import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
-import { runFactsDrain } from '../src/core/facts/drain.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../src/core/facts/drain.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -174,6 +175,63 @@ describe('GST-6991 unit invariants: pre-extraction boundary & bounded jittered d
     expect(await probeWrapped(fakeJob)).toEqual({ ok: true });
     _resetLlmHaltCooldownsForTests();
   });
+
+  test('every test file calling runFactsDrain or runPhaseFactsDrain resets drain notices in afterEach/afterAll', () => {
+    const testRoot = resolve(import.meta.dir);
+    const DRAIN_CALLS = new Set(['runFactsDrain', 'runPhaseFactsDrain']);
+    const AFTER_HOOKS = new Set(['afterEach', 'afterAll']);
+
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          if (entry.name === 'fixtures') continue;
+          out.push(...walk(join(dir, entry.name)));
+        } else if (entry.isFile() && entry.name.endsWith('.test.ts')) {
+          out.push(join(dir, entry.name));
+        }
+      }
+      return out;
+    };
+
+    const calleeName = (expr: ts.Expression): string | null =>
+      ts.isIdentifier(expr) ? expr.text : ts.isPropertyAccessExpression(expr) ? expr.name.text : null;
+
+    const invokesReset = (node: ts.Node): boolean => {
+      if (ts.isCallExpression(node) && calleeName(node.expression) === '__resetFactsDrainNoticesForTests') return true;
+      return ts.forEachChild(node, invokesReset) ?? false;
+    };
+
+    const offenders: string[] = [];
+    let checked = 0;
+
+    for (const file of walk(testRoot)) {
+      const raw = readFileSync(file, 'utf8');
+      if (!raw.includes('runFactsDrain') && !raw.includes('runPhaseFactsDrain')) continue;
+      const sf = ts.createSourceFile(file, raw, ts.ScriptTarget.Latest, true);
+      let callsDrain = false;
+      let resetsInAfterHook = false;
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node)) {
+          const callee = calleeName(node.expression);
+          if (callee && DRAIN_CALLS.has(callee)) callsDrain = true;
+          if (callee && AFTER_HOOKS.has(callee)) {
+            if (node.arguments.some(arg => (ts.isIdentifier(arg) && arg.text === '__resetFactsDrainNoticesForTests') || invokesReset(arg))) {
+              resetsInAfterHook = true;
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      if (!callsDrain) continue;
+      checked++;
+      if (!resetsInAfterHook) offenders.push(relative(resolve(testRoot, '..'), file));
+    }
+
+    expect(checked).toBeGreaterThanOrEqual(7);
+    expect(offenders).toEqual([]);
+  });
 });
 
 for (const backend of testBackends()) {
@@ -201,6 +259,7 @@ for (const backend of testBackends()) {
     afterEach(async () => {
       failChatWith503 = false;
       installFaultHook(undefined);
+      __resetFactsDrainNoticesForTests();
       await disposePersistenceConsumer(engine);
     });
 
@@ -209,6 +268,7 @@ for (const backend of testBackends()) {
       __setEmbedTransportForTests(null);
       resetGateway();
       installFaultHook(undefined);
+      __resetFactsDrainNoticesForTests();
       await disposePersistenceConsumer(engine);
       await closeEngine();
     });
