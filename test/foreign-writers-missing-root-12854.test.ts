@@ -23,11 +23,15 @@ test('missing configured writer root marks foreign_writers warn with partial=tru
       progress: { heartbeat() {} },
     } as unknown as DoctorContext);
 
-  const [noRoot] = await runFor(null);
+  const noRootRes = await runFor(null);
+  expect(Array.isArray(noRootRes)).toBe(true);
+  const [noRoot] = Array.isArray(noRootRes) ? noRootRes : [];
   expect(noRoot).toMatchObject({ name: 'foreign_writers', status: 'ok' });
 
   const missingPath = join(dir, 'does-not-exist');
-  const [missing] = await runFor(missingPath);
+  const missingRes = await runFor(missingPath);
+  expect(Array.isArray(missingRes)).toBe(true);
+  const [missing] = Array.isArray(missingRes) ? missingRes : [];
   expect(missing).toMatchObject({
     name: 'foreign_writers',
     status: 'warn',
