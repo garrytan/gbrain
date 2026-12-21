@@ -600,17 +600,21 @@ page revision and current writer grant. Confined writers, unchanged pages,
 disabled extraction, dream-generated content and pages whose frontmatter sets
 `facts_backstop: false` (`skipped: "opted_out"`, #6232) do not enqueue work.
 Removing that line queues extraction again, even with an unchanged body.
-Extraction reads only `compiled_truth`, so a write that leaves it unchanged on
-a live page that was already eligible records
-`facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Title,
-tag, frontmatter and timeline edits fall in this case, as does
-`gbrain repair timeline` writing back rows the database already holds. If an
-extraction of that page is still pending (its effect not yet handed off, or
-its job not yet finished), the write queues anyway, because its new revision
-supersedes the pending one. A page that becomes eligible, or a deleted page
-written again, is extracted even with the same body. A body-preserving write
-does not extract an eligible page that was never extracted; its facts are
-extracted when the body next changes. For conversation-shaped pages
+Extraction reads only `compiled_truth`, so a write that leaves extractable
+content unchanged on a live, already-covered page records
+`facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Durable
+coverage in `page_extraction_state` tracks covered revisions and extractable
+content hashes across queue wipes and non-body revision advances (title, tag,
+frontmatter, timeline, and managed fence writes), rather than relying solely on
+pending effects or completed jobs. If a page's durable coverage is currently
+held (`budget_exhausted` or `ambiguous_held`) at the same extractable content
+and policy, repeating the write records `facts_backstop: { skipped: "held" }`
+and waits for operator inspection or `gbrain jobs retry <id>` instead of
+re-spending. If an extraction of that page is still pending, the write advances
+or queues coverage for the new revision. A page that becomes eligible, or a
+deleted page written again, is extracted even with the same body. A
+body-preserving write does not extract an eligible page that was never
+extracted; its facts are extracted when the body next changes. For conversation-shaped pages
 (`conversation`, `meeting`, `slack`, `email`, `imessage`), `gbrain
 extract-conversation-facts --dry-run` previews a backfill without model calls,
 and `--max-cost-usd` caps its spend.
