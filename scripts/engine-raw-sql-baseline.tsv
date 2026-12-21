@@ -1217,7 +1217,8 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-pending.ts	execute_raw	2	#13028: moved 2 existing executeRaw calls (readArchiveLedger config scan and persistence_requests state lookup) from src/core/transcripts/archive.ts (15 -> 13, net 0) to keep archive.ts under the 1500-line module cap; converts with the transcripts domain
+src/core/transcripts/archive.ts	execute_raw	13
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3
