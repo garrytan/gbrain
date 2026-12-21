@@ -185,8 +185,7 @@ async function listFiles(engine: BrainEngine, slug?: string) {
 }
 
 async function resolveUploadSourceId(engine: BrainEngine, args: string[]): Promise<string> {
-  const eq = args.find((a) => a.startsWith('--source='));
-  const sourceArg = eq ? eq.slice('--source='.length) : (args.find((a, i) => args[i - 1] === '--source') || null);
+  const sourceArg = args.find((a, i) => args[i - 1] === '--source') || null;
   const { ALL_SOURCES, resolveSourceId } = await import('../core/source-resolver.ts');
   const sourceId = await resolveSourceId(engine, sourceArg);
   if (sourceId === ALL_SOURCES) {
