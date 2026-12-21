@@ -483,7 +483,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         backend: 'local',
         bucketUri: corpusDir,
         adapterId: 'newspaper-ocr-v1',
-        visibilityScope: 'owner_only',
+        visibilityScope: 'private',
         gbrainHome: home,
       });
       await indexLibraryHost(sharedEngine, { librarySlug: 'sf-until-leak', gbrainHome: home });
@@ -494,7 +494,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
         backend: 'local',
         bucketUri: corpusCovDir,
         adapterId: 'newspaper-ocr-v1',
-        visibilityScope: 'owner_only',
+        visibilityScope: 'private',
         gbrainHome: home,
       });
       await indexLibraryHost(sharedEngine, { librarySlug: 'sf-until-boundary-cov', gbrainHome: home });
