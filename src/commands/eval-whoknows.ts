@@ -35,7 +35,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { findExperts, resolveLocalExpertOpts, type WhoknowsResult } from './whoknows.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
-import { readFixture, type FixtureRow } from '../core/whoknows-fixture.ts';
+import { readFixture, type FixtureRow } from './whoknows-fixture.ts';
 
 export { readFixture, type FixtureRow };
 

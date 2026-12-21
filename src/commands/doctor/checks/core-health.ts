@@ -11,7 +11,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { REPAIR_SOURCE_CONFIG_SQL } from '../../../core/source-config-sql.ts';
 import { checkLinkSourceCheck } from '../../../core/link-source-check-repair.ts';
 import { gbrainPath, loadConfig } from '../../../core/config.ts';
-import { readFixture } from '../../../core/whoknows-fixture.ts';
+import { readFixture } from '../../whoknows-fixture.ts';
 import type { ProgressReporter } from '../../../core/progress.ts';
 import type { Check } from '../../doctor.ts';
 import { PAGE_CHILD_FK_TARGETS, orphanPredicate } from '../../../core/repair/orphan-children.ts';
