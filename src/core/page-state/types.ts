@@ -96,11 +96,13 @@ export const PAGE_CHANGED_DURING_PREPARATION_MESSAGE = 'The page changed during 
  * supplied none and the page exists (#5385 → `revision_required`: the caller's omission, not a race, so a client
  * can read the page and resubmit instead of treating it as contention).
  */
+export const PAGE_SOFT_DELETED_MESSAGE = 'The slug belongs to a soft-deleted page, so the write was refused: a revision from a deleted page cannot be read with get_page.';
+
 export class PageRevisionConflictError extends Error {
   readonly code: 'revision_conflict' | 'revision_required' | 'revision_backfill_pending';
-  constructor(readonly expectedRevision: string | null | undefined, readonly currentRevision: string | null) {
+  constructor(readonly expectedRevision: string | null | undefined, readonly currentRevision: string | null, deleted = false) {
     super(currentRevision === null ? 'The page no longer exists at the expected revision.'
-      : expectedRevision === undefined ? 'The page already exists; an expected revision is required.'
+      : expectedRevision === undefined ? (deleted ? PAGE_SOFT_DELETED_MESSAGE : 'The page already exists; an expected revision is required.')
       : expectedRevision === null ? 'The page was created after it was read. Read its current revision before retrying.'
       : PAGE_CHANGED_AFTER_READ_MESSAGE);
     this.name = 'PageRevisionConflictError';
@@ -134,7 +136,7 @@ export class RevisionBackfillPendingError extends PageRevisionConflictError {
 }
 
 /** Call after locking the exact source/page key, including absent pages. */
-export function assertPageRevision(snapshot: Pick<PageSnapshot, 'revision'> | null, precondition: PageMutationPrecondition = {}): void {
+export function assertPageRevision(snapshot: (Pick<PageSnapshot, 'revision'> & { page?: { deleted_at?: unknown } }) | null, precondition: PageMutationPrecondition = {}): void {
   const { expectedRevision, force } = precondition;
   if (force !== undefined && typeof force !== 'boolean') throw new TypeError('force must be a boolean');
   if (expectedRevision != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expectedRevision)) {
@@ -143,6 +145,5 @@ export function assertPageRevision(snapshot: Pick<PageSnapshot, 'revision'> | nu
   if (force && expectedRevision !== undefined) throw new TypeError('force and expectedRevision are mutually exclusive');
   if (force) return;
   if (snapshot?.revision === REVISION_BACKFILL_PENDING) throw new RevisionBackfillPendingError(expectedRevision ?? null);
-  const current = snapshot?.revision ?? null;
-  if (current !== (expectedRevision?.toLowerCase() ?? null)) throw new PageRevisionConflictError(expectedRevision, current);
+  const current = snapshot?.revision ?? null;  if (current !== (expectedRevision?.toLowerCase() ?? null)) throw new PageRevisionConflictError(expectedRevision, current, snapshot?.page?.deleted_at != null);
 }

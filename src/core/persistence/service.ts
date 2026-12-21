@@ -36,6 +36,7 @@ import { fenceIssuesFromDetail, fenceLocationFromDetail } from '../fence-repair/
 import { withdrawnFromDetail } from '../facts/withdrawal.ts';
 import { heldFileDiagnostic, storedCheckoutRefusal } from './verb-errors.ts';
 import { isMissingPageMessage } from './page-identity.ts';
+import { PAGE_SOFT_DELETED_MESSAGE } from '../page-state/types.ts';
 import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
@@ -493,6 +494,15 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   // extraction's locked check, may hold one): it gets the plain refusal, as factWithdrawnRefusal answers it.
   const withdrawn = isTerminal(row) && row.authority?.remote === false ? withdrawnFromDetail(row.error_detail) : undefined;
   if (withdrawn) error.withdrawn = withdrawn;
+  // The slug holds a soft-deleted page: get_page cannot show it, and a forced put would revive it unasked, so the user decides.
+  if (isTerminal(row) && reason === 'revision_required' && row.error_message === PAGE_SOFT_DELETED_MESSAGE && row.slug) {
+    const slug = row.slug;
+    Object.assign(error, { suggestion: `Nothing was written. ${slug} is soft-deleted; do not retry with force. Ask the user whether to restore it (restore_page, then edit it) or to have the operator purge it to free the slug.`,
+      fix: { argv: ['gbrain', 'restore', slug, '--source-id', row.source_id], mcp: { tool: 'restore_page', arguments: { slug, source_id: row.source_id } },
+        consent: [], actor: 'user', ask_user: true, requires_exclusive: false,
+        why: 'Restoring brings back the page someone deleted; only the user can say whether to restore it or purge it, so do not overwrite it with force.',
+        user_message: `${slug} was deleted earlier, so the new content was not written. Do you want to restore the old page and edit it, or have the operator purge it so the slug is free?` } });
+  }
   if (reason === 'page_identity_changed' && isMissingPageMessage(row.error_message)) error.canonical = 'page_not_found';
   error.receiptFields = { operation: row.operation, source_id: row.source_id, slug: row.slug || null, principal_kind: row.principal_kind, principal_id: row.principal_id };
   error.writeRequest = receipt as WriteReceipt;
