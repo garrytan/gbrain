@@ -417,7 +417,6 @@ function gmailSlug(threadId: string, subject: string, sentAt: number): string {
   const thread: GmailThreadData = {
     account: 'owner@example.com',
     threadId,
-    subject,
     messages: [{
       id: '18ff00000013087a',
       threadId,
