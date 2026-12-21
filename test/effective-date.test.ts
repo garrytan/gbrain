@@ -249,4 +249,16 @@ describe('computeEffectiveDate: explicit historical dates (#5742)', () => {
     const r = run({ slug: 'meetings/2024-03-15-sync', filename: '2024-03-15-sync', fm: { event_date: '1851-10-18' } });
     expect(r.source).toBe('filename');
   });
+
+  test('named timezone abbreviations preserve their offset instead of shifting to UTC midnight (#11601)', () => {
+    const origTz = process.env.TZ;
+    try {
+      process.env.TZ = 'America/Los_Angeles';
+      const pdt = run({ fm: { date: 'May 1, 2026 PDT' } });
+      expect(pdt.date?.toISOString()).toBe('2026-05-01T07:00:00.000Z');
+    } finally {
+      if (origTz === undefined) delete process.env.TZ;
+      else process.env.TZ = origTz;
+    }
+  });
 });

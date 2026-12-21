@@ -155,7 +155,6 @@ export class SectionScanner {
   private sawFirstFallback = false;
   private fallbackLines: Array<{ text: string; line: number; continued: boolean }> = [];
   private fallbackChars = 0;
-  private fallbackOverflowLastLine = 0;
 
   private truthEndByte: number | null = null;
   private truthTailBytes: number[] = [];
@@ -228,9 +227,6 @@ export class SectionScanner {
     if (useFallback && this.onFirstMatchLine) {
       for (const entry of this.fallbackLines) {
         this.onFirstMatchLine(entry.text, entry.line, entry.continued);
-      }
-      if (this.fallbackOverflowLastLine > 0) {
-        this.onFirstMatchLine('.', this.fallbackOverflowLastLine, false);
       }
     }
     return {
@@ -446,12 +442,10 @@ export class SectionScanner {
       if (m.isFirst && this.onFirstMatchLine) {
         if (!m.fallback) {
           this.onFirstMatchLine(text, this.line, this.continued);
-        } else if (!this.sawFirstMatch) {
+        } else if (!this.sawFirstMatch && !isBlank) {
           if (this.fallbackChars < MAX_FALLBACK_BUFFER_CHARS) {
             this.fallbackLines.push({ text, line: this.line, continued: this.continued });
-            this.fallbackChars += text.length;
-          } else if (text.trim()) {
-            this.fallbackOverflowLastLine = this.line;
+            this.fallbackChars += text.length + 1;
           }
         }
       }

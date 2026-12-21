@@ -29,7 +29,13 @@ const calendarTimestamp = new Type('tag:yaml.org,2002:timestamp', {
 });
 // #11920: js-yaml parses integers with parseInt, rounding 19-digit IDs (Discord, X).
 // Preserve integers outside JS safe-integer range as the exact digits written.
-type IntegerBehavior = { resolve(data: string): boolean; construct(data: string): number };
+type IntegerBehavior = {
+  resolve(data: string): boolean;
+  construct(data: string): number;
+  predicate?: (data: object) => boolean;
+  represent?: Record<string, (data: object) => string>;
+  defaultStyle?: string;
+};
 const baseInteger = (DEFAULT_SCHEMA as unknown as { compiledTypeMap: { scalar: Record<string, IntegerBehavior> } })
   .compiledTypeMap.scalar['tag:yaml.org,2002:int']!;
 const safeInteger = new Type('tag:yaml.org,2002:int', {
@@ -39,6 +45,9 @@ const safeInteger = new Type('tag:yaml.org,2002:int', {
     const value = baseInteger.construct(data);
     return Number.isSafeInteger(value) ? value : data;
   },
+  predicate: baseInteger.predicate,
+  represent: baseInteger.represent,
+  defaultStyle: baseInteger.defaultStyle,
 });
 export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp, safeInteger] });
 

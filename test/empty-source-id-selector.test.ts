@@ -19,6 +19,9 @@ test('empty or whitespace-only source_id is rejected in sync_brain and get_skill
   const read = (params: Record<string, unknown>) =>
     skillsCatalogOperations.find(op => op.name === 'get_skill')!
       .handler(ctx, { name: 'pruning', ...params });
+  const list = (params: Record<string, unknown>) =>
+    skillsCatalogOperations.find(op => op.name === 'list_skills')!
+      .handler(ctx, { schema_version: 2, ...params });
   try {
     await start({});
     await read({});
@@ -26,7 +29,7 @@ test('empty or whitespace-only source_id is rejected in sync_brain and get_skill
     expect(lookup).toHaveBeenCalledTimes(1);
     const results: string[] = [];
     for (const bad of ['', '   ', '\t']) {
-      for (const call of [start, read]) {
+      for (const call of [start, read, list]) {
         results.push(await call({ source_id: bad }).then(() => 'accepted', (error: any) => error.code));
       }
     }
@@ -35,7 +38,7 @@ test('empty or whitespace-only source_id is rejected in sync_brain and get_skill
       syncSources: run.mock.calls.map(call => call[1]?.sourceId),
       hostLookups: lookup.mock.calls.length,
     }).toEqual({
-      results: Array(6).fill('invalid_params'),
+      results: Array(9).fill('invalid_params'),
       syncSources: ['orchard'],
       hostLookups: 1,
     });

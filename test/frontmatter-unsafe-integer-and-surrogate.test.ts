@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { dump } from 'js-yaml';
 import {
+  FRONTMATTER_SCHEMA,
   dumpFrontmatterYaml,
   parseDataFrontmatter,
   stringifyDataFrontmatter,
@@ -30,6 +32,7 @@ describe('frontmatter unsafe integer preservation (#11920)', () => {
     expect(roundTripped.data.discord_id).toBe('1234567890123456789');
     expect(roundTripped.data.neg_id).toBe('-1234567890123456789');
     expect(roundTripped.data.safe_id).toBe(9007199254740991);
+    expect(dump({ count: 42 }, { schema: FRONTMATTER_SCHEMA })).toContain('count: 42');
   });
 });
 

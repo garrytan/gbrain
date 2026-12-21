@@ -1015,7 +1015,7 @@ source ~/.zshrc 2>/dev/null || source ~/.bashrc 2>/dev/null || true
 # both the classic .git-dir layout AND worktrees/submodules (where the git
 # marker is a FILE), so a bare dir test would wrongly disable a live worktree.
 if ! git -C '${q(repoPath)}' rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "$(date -u +%FT%TZ) [cron] not a git work tree, skipping: ${q(repoPath)}" >> '${q(logPath)}' 2>/dev/null || true
+  printf '%s [cron] not a git work tree, skipping: %s\n' "$(date -u +%FT%TZ)" '${q(repoPath)}' >> '${q(logPath)}' 2>/dev/null || true
   exit 0
 fi
 exec '${q(cli)}' sources pull --path '${q(repoPath)}' --branch '${q(branch)}'
@@ -1070,6 +1070,7 @@ export function installDurabilityCron(
         'Run `gbrain sources harden <id>` on a persistent machine to add the scheduled pull.',
     };
   }
+  if (platform !== 'darwin' && /[\r\n]/.test(cronWrapperPath(sourceId))) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
   const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
   const runtimeEnv = process.env;
   if (platform === 'darwin') {
@@ -1082,7 +1083,6 @@ export function installDurabilityCron(
     return { status: 'fixed', detail: `launchd ${cronLabel(sourceId)} every ${intervalSec}s` };
   }
   // Linux: crontab line, deduped on the label marker.
-  if (/[\r\n]/.test(wrapper)) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
   const minutes = Math.max(1, Math.round(intervalSec / 60));
   const marker = `# ${cronLabel(sourceId)}`;
   const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
@@ -1202,7 +1202,7 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     let cur = '';
     try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
     }
-    const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(wrapper));
+    const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
     const lines = cur.split('\n');
     if (lines.some(l => l && matchesCronLine(l))) {
       if (!dryRun) {

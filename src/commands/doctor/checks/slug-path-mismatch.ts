@@ -63,7 +63,7 @@ async function runSlugPathMismatch(ctx: DoctorContext): Promise<Check[]> {
     const rows = await engine.executeRaw<{ source_id: string; slug: string; source_path: string }>(
       `SELECT p.source_id, p.slug, p.source_path FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
         WHERE p.deleted_at IS NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL
-          AND (CASE WHEN COALESCE(p.page_kind, 'markdown') = 'markdown' THEN p.source_path NOT IN (p.slug || '.md', p.slug || '.mdx') ELSE p.source_path <> p.slug END OR p.slug ~ $1)${scope ? ' AND p.source_id = ANY($2::text[])' : ''}
+          AND ((COALESCE(p.page_kind, 'markdown') = 'markdown' AND p.source_path NOT IN (p.slug || '.md', p.slug || '.mdx')) OR (p.page_kind = 'image' AND lower(p.source_path) <> p.slug) OR p.slug ~ $1)${scope ? ' AND p.source_id = ANY($2::text[])' : ''}
         ORDER BY p.id LIMIT ${SLUG_PATH_SCAN_LIMIT + 1}`, scope ? [CANDIDATE_PATTERN, scope] : [CANDIDATE_PATTERN]);
     const truncated = rows.length > SLUG_PATH_SCAN_LIMIT;
     const inspected = rows.slice(0, SLUG_PATH_SCAN_LIMIT);
