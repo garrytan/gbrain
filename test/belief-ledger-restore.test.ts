@@ -664,10 +664,19 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           await disposePersistenceConsumer(b.engine);
           await b.engine.disconnect();
 
-          const countBeforeBackends = async () => Number((await admin.unsafe<{ n: string }[]>(
-            `SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-            [beforeDb],
-          ))[0]?.n ?? '0');
+          // Postgres removes an exiting backend's PGPROC row asynchronously after TCP close, so poll briefly for 0 backends.
+          const waitForZeroBackends = async (dbName: string, timeoutMs = 5_000): Promise<number> => {
+            const deadline = Date.now() + timeoutMs;
+            let count = -1;
+            while (true) {
+              count = Number((await admin.unsafe<{ n: string }[]>(
+                `SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+                [dbName],
+              ))[0]?.n ?? '-1');
+              if (count === 0 || Date.now() >= deadline) return count;
+              await new Promise(resolve => setTimeout(resolve, 25));
+            }
+          };
 
           // Connect restoredCliDb WITHOUT poolSize so it owns the module singleton (exact CLI startup posture).
           await restoredSingleton.connect({ engine: 'postgres', database_url: restoredCliUrl });
@@ -678,19 +687,16 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(' ')); };
           const dry = await withEnv({ [envVar]: beforeUrl }, () =>
             replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar]));
-          const afterDryBackends = await countBeforeBackends();
+          const afterDryBackends = await waitForZeroBackends(beforeDb);
           const afterDryPages = (await restoredSingleton.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', [purgedSlug])).length;
 
           const applied = await withEnv({ [envVar]: beforeUrl }, () =>
             replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar, '--apply']));
-          const afterApplyBackends = await countBeforeBackends();
+          const afterApplyBackends = await waitForZeroBackends(beforeDb);
           // Error path: an auxiliary read error (e.g. missing tables on target pre-restore DB) must also close its pool cleanly and leave primary singleton healthy.
           const emptyErr = await withEnv({ [envVar]: emptyErrUrl }, () =>
             replayPurgesCli(restoredSingleton, ['replay-purges', '--archived-at', archivedAt, '--from-url-env', envVar])).then(() => null, (e: unknown) => e);
-          const afterErrBackends = Number((await admin.unsafe<{ n: string }[]>(
-            `SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-            [emptyErrDb],
-          ))[0]?.n ?? '-1');
+          const afterErrBackends = await waitForZeroBackends(emptyErrDb);
           console.warn = origWarn;
 
           // Primary restored module-singleton connection must still be healthy and now purged.

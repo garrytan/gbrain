@@ -17,6 +17,7 @@ import { createServer, type AddressInfo, type Socket } from 'net';
 import * as db from '../src/core/db.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { GBrainError } from '../src/core/types.ts';
+import { toAgentError } from '../src/core/agent-output.ts';
 
 function fatal(): Buffer {
   const body = Buffer.from('SFATAL\0C57P01\0Mtest endpoint refused\0\0');
@@ -28,17 +29,30 @@ function fatal(): Buffer {
 
 async function openEndpoint() {
   const held: Socket[] = [];
+  const dialWaiters: Array<() => void> = [];
   let refusing = false;
   let dials = 0;
   const server = createServer(socket => {
     dials++;
     held.push(socket);
+    for (const wake of dialWaiters.splice(0)) wake();
     socket.on('data', () => { if (refusing && !socket.writableEnded) socket.end(fatal()); });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
     url: `postgres://user@127.0.0.1:${(server.address() as AddressInfo).port}/gbrain`,
     dials: () => dials,
+    waitForDial: (target = 1, ms = 2_000) => {
+      if (dials >= target) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`timed out waiting for ${target} dial(s), saw ${dials}`)), ms);
+        const check = () => {
+          if (dials >= target) { clearTimeout(timer); resolve(); }
+          else dialWaiters.push(check);
+        };
+        dialWaiters.push(check);
+      });
+    },
     refuse() { refusing = true; for (const socket of held.splice(0)) socket.end(fatal()); },
     hold() { refusing = false; },
     close() { server.close(); },
@@ -132,10 +146,36 @@ describe('module-singleton ownership under concurrent connects', () => {
       expect(warns.filter(w => w.includes('different database_url') || w.includes('Using existing connection'))).toEqual([]);
       expect(secondEndpoint.dials()).toBe(0);
 
+      // Adversarial credential shapes in database_url_mismatch must never leak into Error.message, cause_description, or CLI/MCP/HTTP envelopes.
+      const secretCases: Array<{ candidate: string; secret: string }> = [
+        { candidate: `${urlB}?token=tok_secret_12953&apikey=key_secret_12953`, secret: 'tok_secret_12953' },
+        { candidate: `${urlB}?password=first second_secret_12953`, secret: 'second_secret_12953' },
+        { candidate: `${urlB}#frag_secret_12953`, secret: 'frag_secret_12953' },
+        { candidate: 'postgresql://postgres:trunc_secret_12953', secret: 'trunc_secret_12953' },
+        { candidate: 'postgresql://postgres:my /slash_secret_12953@127.0.0.1:5432/other_db', secret: 'slash_secret_12953' },
+        { candidate: 'postgresql://postgres:my ?q_secret_12953@127.0.0.1:5432/other_db', secret: 'q_secret_12953' },
+        { candidate: 'host=127.0.0.1 password=libpq_secret_12953 dbname=other_db', secret: 'libpq_secret_12953' },
+        { candidate: 'raw_non_url_secret_12953', secret: 'raw_non_url_secret_12953' },
+      ];
+      for (const { candidate, secret } of secretCases) {
+        const err = await db.connect({ database_url: candidate }).then(() => null, (e: unknown) => e);
+        expect(err).toBeInstanceOf(GBrainError);
+        const gErr = err as GBrainError;
+        expect(gErr.reason).toBe('database_url_mismatch');
+        expect(gErr.message).not.toContain(secret);
+        expect(gErr.cause_description).not.toContain(secret);
+        expect(gErr.message).not.toContain(secretA);
+        for (const transport of ['cli', 'stdio', 'http'] as const) {
+          const serialized = JSON.stringify(toAgentError(gErr, { transport, render: { transport, isCallable: () => false, preapproved: () => false } }));
+          expect(serialized).not.toContain(secret);
+          expect(serialized).not.toContain(secretA);
+        }
+      }
+
       // Passing poolSize opens an isolated pool to the second endpoint instead of colliding with the singleton.
       const isolated = new PostgresEngine();
       settle(isolated.connect({ database_url: urlB, poolSize: 1 }));
-      await sleep(100);
+      await secondEndpoint.waitForDial(1);
       expect(secondEndpoint.dials()).toBe(1);
       expect(db.getConnection()).toBe(livePool);
       secondEndpoint.refuse();

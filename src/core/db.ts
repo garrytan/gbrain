@@ -14,7 +14,7 @@ import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
 import { classifyPgAccessError } from './pg-access-classify.ts';
 import { isMissingSchemaObject } from './utils.ts';
-import { redactPgUrl, redactUrlsInText } from './url-redact.ts';
+import { redactDisplayDatabasePath } from './url-redact.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
@@ -569,12 +569,16 @@ export function getConnection(): ReturnType<typeof postgres> {
  *
  * Back-compat: callers that ignore the return value are unaffected.
  */
+function redactMismatchUrl(url: string): string {
+  return /^postgres(?:ql)?:\/\//i.test(url) ? redactDisplayDatabasePath(url) : '<redacted-url>';
+}
+
 export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}): Promise<boolean> {
   if (sql) {
     if (config.database_url && connectedUrl && config.database_url !== connectedUrl) {
       throw new GBrainError(
         'Database connection URL mismatch',
-        `module singleton is already connected to ${redactUrlsInText(redactPgUrl(connectedUrl))}, refusing to reuse it for ${redactUrlsInText(redactPgUrl(config.database_url))}`,
+        `module singleton is already connected to ${redactMismatchUrl(connectedUrl)}, refusing to reuse it for ${redactMismatchUrl(config.database_url)}`,
         'Pass poolSize to PostgresEngine.connect() for an isolated pool, or call db.disconnect() before connecting to a different database',
         undefined,
         'database_url_mismatch',
