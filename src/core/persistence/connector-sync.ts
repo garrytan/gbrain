@@ -1449,7 +1449,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     const installed = await ready.apply(tx);
     // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
     if (!ready.noop) {
-      await applyMovedConnectorMigration(tx, row.source_id, row.slug, moved, installed?.pageId, Boolean(snapshot && !liveSnapshot));
+      await applyMovedConnectorMigration(tx, row.source_id, row.slug, moved, installed?.pageId, Boolean(snapshot && !liveSnapshot), ready.parsedPage.tags);
       await project(tx, installed?.pageId);
       if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id);
     }

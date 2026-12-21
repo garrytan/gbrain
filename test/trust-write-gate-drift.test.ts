@@ -60,6 +60,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/repair/secret-spans.ts': 'owner repair behind a preview hash: replaces only the credential spans the secret scanner finds in a page\'s stored copies with <REDACTED:rule> markers (no new text)',
   'src/core/repair/redacted-facts.ts': 'owner repair behind a preview hash: puts back into existing fact rows the words a stored source page proves; fenced rows publish through put_page, which runs the gate',
   'src/core/repair/frontmatter.ts': 'owner repair of existing frontmatter',
+  'src/core/connectors/page-move.ts': 'same-entity connector sync slug move (#13087): re-keys already-gated brain rows (facts with preserved trust tiers, tags, timeline, links, takes, take_proposals, open_loops, rename aliases) onto the moved page and clears colliding stale target rows; writes no new claim or body text',
   'src/core/persistence/twin-merge.ts': 'owner repair or post-sync heal of verified duplicate-origin twins (#6948): moves rows the twin already stores (links, timeline, raw data, tags, aliases, facts) onto the canonical page with their tiers unchanged, then soft-deletes the twin; no new text, and a tier difference holds the file instead of merging',
   'src/core/repair/ghost-pages.ts': 'retires an owner-approved ghost page (version + soft delete, lifecycle); no new text',
   'src/core/repair/moved-pages.ts': 'owner repair behind a preview hash: folds a page whose file provably moved into the moved page (twin merge of stored rows, its versions re-pointed, then soft delete); no new text',

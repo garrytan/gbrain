@@ -145,6 +145,7 @@ export async function applyMovedConnectorMigration(
   moved: PageSnapshot | null,
   installedPageId: number | undefined,
   clearStaleTargetTags: boolean,
+  keepTargetTags: readonly string[] = [],
 ): Promise<void> {
   if (!moved) return;
   const targetPageId = installedPageId ?? (await tx.readPageSnapshot(slug, { sourceId }))?.page.id;
@@ -154,6 +155,7 @@ export async function applyMovedConnectorMigration(
       toPageId: Number(targetPageId),
       preserveSourceTags: true,
       clearStaleTargetTags,
+      keepTargetTags,
     });
   }
 }

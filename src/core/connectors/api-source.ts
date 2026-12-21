@@ -39,7 +39,8 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fe
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { folderRestricted, isDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
+import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
@@ -339,6 +340,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
+    if (await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
+      return 'unchanged';
+    }
     const existing = await engine.getPage(slug, { sourceId });
     const carryPage = existing ?? (movedFrom ? await engine.getPage(movedFrom, { sourceId }) : null);
     if (carryPage) assertInlineBody(carryPage, `${ctx.tag} staged connector publish`);
@@ -433,11 +437,18 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       await page.onStage?.('imported');
     }
   } else {
+    const rawMarkdown = markdown;
+    if (await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: rawMarkdown } }, { facts: false, pages: true })) {
+      return 'unchanged';
+    }
     const existing = await engine.getPage(slug, { sourceId });
     const carryPage = existing ?? (movedFrom ? await engine.getPage(movedFrom, { sourceId }) : null);
     markdown = carryPrivacyIntoMarkdown(carryPage, markdown);
     markdown = await carryStoredFences(sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
-    const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
+    if (markdown !== rawMarkdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
+      return 'unchanged';
+    }
+    const isPrivate = isPrivacyPrivatePage(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);

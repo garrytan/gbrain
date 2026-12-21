@@ -17,7 +17,7 @@ import { isMissingSchemaObject } from '../utils.ts';
 import { recordRenameAlias, moveSlugBindings, movePageIdReferences } from '../page-state/rename-alias.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
+import { isPrivatePage, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { withPrivateVisibility } from '../google/google-render.ts';
 
 export const CARRIED_PRIVACY_KEYS = [
@@ -31,34 +31,46 @@ export const CARRIED_PRIVACY_KEYS = [
 
 type PrivacyPageLike = { type: string; frontmatter?: unknown } | null | undefined;
 
-/** Tighten target frontmatter to carry privacy labels from a prior or moved page. */
+/** Carry privacy class and access-label frontmatter from a prior or moved page without fabricating visibility: private on readable_by-only or alias-private pages. */
 export function applyCarriedPrivacyFrontmatter(source: PrivacyPageLike, target: Record<string, unknown>): void {
   if (!source || !isPrivatePage(source)) return;
-  target.visibility = 'private';
   const fm = (source.frontmatter ?? {}) as Record<string, unknown>;
   for (const key of CARRIED_PRIVACY_KEYS) {
     if (fm[key] !== undefined && target[key] === undefined) {
       target[key] = fm[key];
     }
   }
+  if (isPrivacyPrivatePage(source) && (fm.visibility === 'private' || !isPrivacyPrivatePage({ type: source.type, frontmatter: target }))) {
+    target.visibility = 'private';
+  }
 }
 
 /**
- * Carry visibility: private and access-label frontmatter keys from source
- * into markdown without touching the body text.
+ * Carry privacy class and access-label frontmatter keys from source into
+ * markdown without touching the body text or fabricating visibility: private
+ * on readable_by-only or alias-private pages.
  */
 export function carryPrivacyIntoMarkdown(source: PrivacyPageLike, markdown: string): string {
   if (!source || !isPrivatePage(source)) return markdown;
-  const out = withPrivateVisibility(markdown);
   const fm = (source.frontmatter ?? {}) as Record<string, unknown>;
+  const carried: Record<string, unknown> = {};
+  for (const key of CARRIED_PRIVACY_KEYS) {
+    if (fm[key] !== undefined) carried[key] = fm[key];
+  }
+  const needVisibility = isPrivacyPrivatePage(source)
+    && (fm.visibility === 'private' || !isPrivacyPrivatePage({ type: source.type, frontmatter: carried }));
+  const out = needVisibility ? withPrivateVisibility(markdown) : markdown;
   const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(out);
-  if (!match) return out;
+  if (!match) {
+    if (Object.keys(carried).length === 0) return out;
+    const dumped = yamlDump(carried, { lineWidth: -1, noRefs: true }).trimEnd();
+    return `---\n${dumped}\n---\n${out}`;
+  }
   const existingBlock = match[1]!;
   const extra: Record<string, unknown> = {};
-  for (const key of CARRIED_PRIVACY_KEYS) {
-    if (fm[key] === undefined) continue;
+  for (const [key, val] of Object.entries(carried)) {
     const keyRe = new RegExp(`^${key}\\s*:`, 'm');
-    if (!keyRe.test(existingBlock)) extra[key] = fm[key];
+    if (!keyRe.test(existingBlock)) extra[key] = val;
   }
   if (Object.keys(extra).length === 0) return out;
   const dumped = yamlDump(extra, { lineWidth: -1, noRefs: true }).trimEnd();
@@ -162,7 +174,7 @@ export async function migrateMovedConnectorPage(
   sourceId: string,
   fromSlug: string,
   toSlug: string,
-  ids?: { fromPageId?: number; toPageId?: number; preserveSourceTags?: boolean; clearStaleTargetTags?: boolean },
+  ids?: { fromPageId?: number; toPageId?: number; preserveSourceTags?: boolean; clearStaleTargetTags?: boolean; keepTargetTags?: readonly string[] },
 ): Promise<void> {
   if (!fromSlug || !toSlug || fromSlug === toSlug) return;
 
@@ -205,7 +217,7 @@ export async function migrateMovedConnectorPage(
 
     await runMoveStatements(tx, [
       ...(ids?.clearStaleTargetTags
-        ? [["DELETE FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter'", [dstId]] as const]
+        ? [['DELETE FROM tags WHERE page_id = $1 AND NOT (tag = ANY($2::text[]))', [dstId, [...(ids.keepTargetTags ?? [])]]] as const]
         : []),
       [
         `INSERT INTO tags (page_id, tag, tag_source)
@@ -223,9 +235,9 @@ export async function migrateMovedConnectorPage(
         ? []
         : [["DELETE FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter'", [srcId]] as const]),
       [
-        `DELETE FROM takes s WHERE s.page_id = $1
-           AND EXISTS (SELECT 1 FROM takes o WHERE o.page_id = $2 AND o.row_num = s.row_num)`,
-        [srcId, dstId],
+        `DELETE FROM takes d WHERE d.page_id = $2
+           AND ($3::boolean OR EXISTS (SELECT 1 FROM takes s WHERE s.page_id = $1 AND s.row_num = d.row_num))`,
+        [srcId, dstId, Boolean(ids?.clearStaleTargetTags)],
       ],
       ['UPDATE takes SET page_id = $2 WHERE page_id = $1', [srcId, dstId]],
     ]);

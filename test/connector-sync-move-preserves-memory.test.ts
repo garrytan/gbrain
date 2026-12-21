@@ -33,6 +33,9 @@ import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts';
+import { assertMovedSnapshotUnchanged } from '../src/core/persistence/connector-sync-move.ts';
+import { applyCarriedPrivacyFrontmatter, carryPrivacyIntoMarkdown, migrateMovedConnectorPage } from '../src/core/connectors/page-move.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { initStrictCheckout, strictSource } from './helpers/strict-door-census.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -96,6 +99,8 @@ interface AttachedMemory {
   localTier: string;
   remoteOrigin: unknown;
   localOrigin: unknown;
+  remoteValidFrom: string | null;
+  localValidFrom: string | null;
   tag: string;
   timelineSummary: string;
   outgoingTarget: string;
@@ -193,8 +198,8 @@ async function attachBrainMemory(
     await disposePersistenceConsumer(engine);
   }
 
-  const factRows = await engine.executeRaw<{ fact: string; trust_tier: string; write_origin: unknown }>(
-    'SELECT fact, trust_tier, write_origin FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL',
+  const factRows = await engine.executeRaw<{ fact: string; trust_tier: string; write_origin: unknown; valid_from: string | null }>(
+    'SELECT fact, trust_tier, write_origin, valid_from FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL',
     [sourceId, slug],
   );
   const rf = opts.skipRemoteRemember ? undefined : factRows.find((r) => r.fact === remoteFact);
@@ -206,6 +211,7 @@ async function attachBrainMemory(
   expect(lf).toBeDefined();
   expect(lf!.trust_tier).not.toBe('external_untrusted');
 
+  const isoOrNull = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : v == null ? null : String(v));
   return {
     remoteFact: opts.skipRemoteRemember ? '' : remoteFact,
     localFact,
@@ -213,6 +219,8 @@ async function attachBrainMemory(
     localTier: lf!.trust_tier,
     remoteOrigin: rf?.write_origin ?? null,
     localOrigin: lf!.write_origin,
+    remoteValidFrom: isoOrNull(rf?.valid_from),
+    localValidFrom: isoOrNull(lf!.valid_from),
     tag,
     timelineSummary,
     outgoingTarget,
@@ -232,29 +240,33 @@ async function assertMemoryPreserved(
   expect(newPage).not.toBeNull();
   const newPageId = Number(newPage!.id);
 
-  // 1. Facts exist under newSlug, active, with exact preserved trust_tier and write_origin
+  // 1. Facts exist under newSlug, active, with exact preserved trust_tier, write_origin, and valid_from
   const facts = await engine.executeRaw<{
     fact: string;
     entity_slug: string | null;
     source_markdown_slug: string | null;
     trust_tier: string;
     write_origin: unknown;
+    valid_from: string | null;
     expired_at: string | null;
   }>(
-    'SELECT fact, entity_slug, source_markdown_slug, trust_tier, write_origin, expired_at FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL',
+    'SELECT fact, entity_slug, source_markdown_slug, trust_tier, write_origin, valid_from, expired_at FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL',
     [sourceId, newSlug],
   );
+  const iso = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : v == null ? null : String(v));
   const rf = mem.remoteFact ? facts.find((f) => f.fact === mem.remoteFact) : undefined;
   const lf = facts.find((f) => f.fact === mem.localFact);
   if (mem.remoteFact) {
     expect(rf).toBeDefined();
     expect(rf!.trust_tier).toBe(mem.remoteTier);
     expect(rf!.write_origin).toEqual(mem.remoteOrigin);
+    expect(iso(rf!.valid_from)).toBe(mem.remoteValidFrom);
     expect(rf!.source_markdown_slug).toBe(newSlug);
   }
   expect(lf).toBeDefined();
   expect(lf!.trust_tier).toBe(mem.localTier);
   expect(lf!.write_origin).toEqual(mem.localOrigin);
+  expect(iso(lf!.valid_from)).toBe(mem.localValidFrom);
   expect(lf!.source_markdown_slug).toBe(newSlug);
 
   // Zero active facts left stranded on oldSlug
@@ -908,5 +920,278 @@ for (const backend of testBackends()) {
           },
         }),
       ), 180_000);
+
+    test('strict git: readable_by-only contact preserves readable_by and Git file without fabricating visibility: private, and A -> B -> A bounce-back keeps new provider tags without drift', async () =>
+      withEnv({ CONNECTOR_TEST_TOKEN: 'local' }, () =>
+        managedBrain(async ({ engine, root }) => {
+          await strictSource(engine);
+          const cfg = parseGoogleSourceConfig(CONTACTS_CFG, root);
+          let memberName = 'Member Carol Example';
+          let bounceName = 'Bounce Dan Example';
+          let bounceGroups: Array<{ contactGroupMembership: { contactGroupResourceName: string } }> = [];
+          const fetch = withGoogleAccount(async (url: string) => {
+            const u = new URL(url);
+            if (u.pathname.endsWith('/people/me/connections')) {
+              return json({
+                connections: [
+                  contact('mem1', memberName),
+                  { ...contact('bnc1', bounceName), ...(bounceGroups.length ? { memberships: bounceGroups } : {}) },
+                ],
+                nextSyncToken: 'strict-tok-rb',
+              });
+            }
+            if (u.pathname.endsWith('/contactGroups')) {
+              return json({ contactGroups: [{ resourceName: 'contactGroups/grp-clients', name: 'clients', formattedName: 'Clients' }] });
+            }
+            throw new Error(`Unexpected strict Google fixture route: ${url}`);
+          }, ACCOUNT);
+          const sync = async () => {
+            await runGoogleSync(engine, 'default', cfg, options, fetch);
+            await settleConnectorWrites(engine, 'default');
+            await disposePersistenceConsumer(engine);
+          };
+
+          await sync();
+
+          // 1. Add readable_by ONLY (no visibility: private) on mem1
+          const gotMem = await callOp(engine, 'default', 'get_page', { slug: 'people/member-carol-example', include_content: true }, false);
+          expect(gotMem.isError).toBe(false);
+          const withReaders = String(gotMem.body.content ?? '').replace(/^---\n/, '---\nreadable_by:\n  - alice\n');
+          const putMem = await callOp(engine, 'default', 'put_page', {
+            slug: 'people/member-carol-example',
+            content: withReaders,
+            ...(gotMem.body.revision ? { expected_revision: gotMem.body.revision } : {}),
+          }, false);
+          expect(putMem.isError).toBe(false);
+          await settleConnectorWrites(engine, 'default');
+          await disposePersistenceConsumer(engine);
+          expect(existsSync(join(root, 'people/member-carol-example.md'))).toBe(true);
+
+          // In-place sync + rename must keep readable_by, NOT fabricate visibility: private, and keep the Git file
+          await sync();
+          expect(existsSync(join(root, 'people/member-carol-example.md'))).toBe(true);
+          const afterInPlace = await engine.getPage('people/member-carol-example', { sourceId: 'default' });
+          expect(afterInPlace?.frontmatter?.readable_by).toEqual(['alice']);
+          expect(afterInPlace?.frontmatter?.visibility).not.toBe('private');
+
+          memberName = 'Member Carol Example-Renamed';
+          await sync();
+          expect(existsSync(join(root, 'people/member-carol-example.md'))).toBe(false);
+          expect(existsSync(join(root, 'people/member-carol-example-renamed.md'))).toBe(true);
+          const afterMove = await engine.getPage('people/member-carol-example-renamed', { sourceId: 'default' });
+          expect(afterMove?.frontmatter?.readable_by).toEqual(['alice']);
+          expect(afterMove?.frontmatter?.visibility).not.toBe('private');
+          const remoteHidden = await callOp(engine, 'default', 'get_page', { slug: 'people/member-carol-example-renamed' }, true);
+          expect(remoteHidden.isError).toBe(true);
+
+          // 2. Bounce-back A -> B -> A with a NEW provider group tag and a stale tag left on soft-deleted tombstone A
+          const addTagRes = await callOp(engine, 'default', 'add_tag', { slug: 'people/bounce-dan-example', tag: 'bounce-manual-tag' }, false);
+          expect(addTagRes.isError).toBe(false);
+          const addStaleRes = await callOp(engine, 'default', 'add_tag', { slug: 'people/bounce-dan-example', tag: 'stale-tombstone-tag' }, false);
+          expect(addStaleRes.isError).toBe(false);
+          await settleConnectorWrites(engine, 'default');
+          await disposePersistenceConsumer(engine);
+
+          bounceName = 'Bounce Dan Example-Moved';
+          await sync();
+          expect(await engine.getPage('people/bounce-dan-example', { sourceId: 'default' })).toBeNull();
+          expect(await engine.getPage('people/bounce-dan-example-moved', { sourceId: 'default' })).not.toBeNull();
+
+          // Remove 'stale-tombstone-tag' on B so tombstone A still holds it while live B does not
+          const remStaleRes = await callOp(engine, 'default', 'remove_tag', { slug: 'people/bounce-dan-example-moved', tag: 'stale-tombstone-tag' }, false);
+          expect(remStaleRes.isError).toBe(false);
+          await settleConnectorWrites(engine, 'default');
+          await disposePersistenceConsumer(engine);
+
+          // Rename back B -> A with a NEW provider group tag ('clients')
+          bounceName = 'Bounce Dan Example';
+          bounceGroups = [{ contactGroupMembership: { contactGroupResourceName: 'contactGroups/grp-clients' } }];
+          await sync();
+
+          // A is live, B is retired (no file_database_drift!), carried manual tag survives, stale tombstone tag is gone, and new Google group is preserved
+          expect(await engine.getPage('people/bounce-dan-example-moved', { sourceId: 'default' })).toBeNull();
+          expect(existsSync(join(root, 'people/bounce-dan-example-moved.md'))).toBe(false);
+          expect(existsSync(join(root, 'people/bounce-dan-example.md'))).toBe(true);
+          const revivedA = await engine.getPage('people/bounce-dan-example', { sourceId: 'default' });
+          expect(revivedA).not.toBeNull();
+          expect(revivedA!.frontmatter?.groups).toEqual(['Clients']);
+          const aTags = await engine.executeRaw<{ tag: string; tag_source: string | null }>(
+            'SELECT tag, tag_source FROM tags WHERE page_id = $1 ORDER BY tag',
+            [Number(revivedA!.id)],
+          );
+          const tagNames = aTags.map((t) => t.tag);
+          expect(tagNames).toContain('bounce-manual-tag');
+          expect(tagNames).not.toContain('stale-tombstone-tag');
+          expect(aTags.find((t) => t.tag === 'bounce-manual-tag')?.tag_source).toBe('added');
+
+          // 3. Managed Apple Contacts bounce-back A -> B -> A with a NEW provider frontmatter tag ('clients')
+          //    verifies clearStaleTargetTags preserves ready.parsedPage.tags while clearing stale tombstone tags.
+          const stub = new ContactsStub().start();
+          try {
+            const tokenFile = join(root, '..', 'ac-bounce-token.json');
+            writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+            chmodSync(tokenFile, 0o600);
+            const rawAcCfg = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
+            await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify(rawAcCfg)]);
+            const acCfg = parseAppleContactsSourceConfig(rawAcCfg);
+            const syncApple = async () => {
+              await runAppleContactsSync(engine, 'default', acCfg, options as SyncOpts, { log() {} });
+              await settleConnectorWrites(engine, 'default');
+              await disposePersistenceConsumer(engine);
+            };
+            stub.upsert('AC-BOUNCE-1', { given_name: 'Apple', family_name: 'Bounce', emails: [{ label: 'work', value: 'abounce@example.invalid' }], groups: [] });
+            await syncApple();
+            expect((await callOp(engine, 'default', 'add_tag', { slug: 'contacts/apple/apple-bounce', tag: 'apple-manual-tag' }, false)).isError).toBe(false);
+            expect((await callOp(engine, 'default', 'add_tag', { slug: 'contacts/apple/apple-bounce', tag: 'apple-stale-tag' }, false)).isError).toBe(false);
+            await settleConnectorWrites(engine, 'default');
+            await disposePersistenceConsumer(engine);
+
+            stub.upsert('AC-BOUNCE-1', { given_name: 'Apple', family_name: 'Bounce-Moved', emails: [{ label: 'work', value: 'abounce@example.invalid' }], groups: [] });
+            await syncApple();
+            expect((await callOp(engine, 'default', 'remove_tag', { slug: 'contacts/apple/apple-bounce-moved', tag: 'apple-stale-tag' }, false)).isError).toBe(false);
+            await settleConnectorWrites(engine, 'default');
+            await disposePersistenceConsumer(engine);
+
+            stub.upsert('AC-BOUNCE-1', { given_name: 'Apple', family_name: 'Bounce', emails: [{ label: 'work', value: 'abounce@example.invalid' }], groups: ['clients'] });
+            await syncApple();
+            expect(await engine.getPage('contacts/apple/apple-bounce-moved', { sourceId: 'default' })).toBeNull();
+            const revivedApple = await engine.getPage('contacts/apple/apple-bounce', { sourceId: 'default' });
+            expect(revivedApple).not.toBeNull();
+            const appleTags = await engine.executeRaw<{ tag: string; tag_source: string | null }>(
+              'SELECT tag, tag_source FROM tags WHERE page_id = $1 ORDER BY tag',
+              [Number(revivedApple!.id)],
+            );
+            expect(appleTags.map((t) => t.tag)).toEqual(['apple-manual-tag', 'clients']);
+            expect(appleTags.find((t) => t.tag === 'apple-manual-tag')?.tag_source).toBe('added');
+          } finally {
+            stub.stop();
+          }
+        }, {
+          databaseUrl,
+          setup: async ({ engine, root }) => {
+            initStrictCheckout(root);
+            await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify(CONTACTS_CFG)]);
+          },
+        }),
+      ), 180_000);
+
+    test('review regressions: privacy alias carry, takes/take_proposals collision preservation, unmanaged Apple purge refusal, and assertMovedSnapshotUnchanged conflict', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        // 1. Unit check: readable_by-only and alias-private do not fabricate visibility: private
+        const rbTarget: Record<string, unknown> = { title: 'Readable' };
+        applyCarriedPrivacyFrontmatter({ type: 'person', frontmatter: { readable_by: ['alice'] } }, rbTarget);
+        expect(rbTarget.readable_by).toEqual(['alice']);
+        expect(rbTarget.visibility).toBeUndefined();
+
+        const rbMd = carryPrivacyIntoMarkdown({ type: 'person', frontmatter: { readable_by: ['alice'] } }, '---\ntitle: Readable\n---\n\nBody\n');
+        expect(rbMd).toContain('readable_by:');
+        expect(rbMd).not.toContain('visibility: private');
+
+        const aliasTarget: Record<string, unknown> = { title: 'Confidential' };
+        applyCarriedPrivacyFrontmatter({ type: 'person', frontmatter: { access: 'private' } }, aliasTarget);
+        expect(aliasTarget.access).toBe('private');
+        expect(aliasTarget.visibility).toBeUndefined();
+
+        // 2. Colliding takes + take_proposals migration preserves live source take over stale target take
+        const sourceId = 'takes-move-13087';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [sourceId, dir, '{}']);
+        await seedCompanionPage(engine, sourceId, 'people/takes-src', 'Takes Src', false);
+        await seedCompanionPage(engine, sourceId, 'people/takes-dst', 'Takes Dst', false);
+        const srcPage = (await engine.getPage('people/takes-src', { sourceId }))!;
+        const dstPage = (await engine.getPage('people/takes-dst', { sourceId }))!;
+
+        await engine.executeRaw(
+          `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, resolved_outcome, resolved_quality)
+           VALUES ($1, 1, 'Live moved take claim', 'bet', 'owner', 0.9, true, 'correct'),
+                  ($2, 1, 'Stale target colliding take', 'bet', 'owner', 0.2, false, 'incorrect'),
+                  ($2, 2, 'Stale target extra take', 'bet', 'owner', 0.1, false, 'incorrect')`,
+          [Number(srcPage.id), Number(dstPage.id)],
+        );
+        await engine.executeRaw(
+          `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id)
+           VALUES ($1, 'people/takes-src', 'hash-1', 'v1', 'run-1', 'Proposed moved take', 'bet', 'owner', 0.8, 'test-model')`,
+          [sourceId],
+        );
+
+        await engine.transaction(async (tx) => {
+          await migrateMovedConnectorPage(tx, sourceId, 'people/takes-src', 'people/takes-dst', {
+            fromPageId: Number(srcPage.id),
+            toPageId: Number(dstPage.id),
+            clearStaleTargetTags: true,
+          });
+        });
+
+        const movedTakes = await engine.executeRaw<{ row_num: number; claim: string; resolved_quality: string | null }>(
+          'SELECT row_num, claim, resolved_quality FROM takes WHERE page_id = $1 ORDER BY row_num',
+          [Number(dstPage.id)],
+        );
+        expect(movedTakes).toEqual([{ row_num: 1, claim: 'Live moved take claim', resolved_quality: 'correct' }]);
+        const movedProposals = await engine.executeRaw<{ page_slug: string }>(
+          'SELECT page_slug FROM take_proposals WHERE source_id = $1 AND proposal_run_id = $2',
+          [sourceId, 'run-1'],
+        );
+        expect(movedProposals).toEqual([{ page_slug: 'people/takes-dst' }]);
+
+        // 3. assertMovedSnapshotUnchanged rejects stale moved revision with revision_conflict
+        const staleSnap = await engine.readPageSnapshot('people/takes-dst', { sourceId });
+        expect(staleSnap).not.toBeNull();
+        await engine.putPage('people/takes-dst', {
+          type: 'company',
+          title: 'Takes Dst Updated',
+          compiled_truth: 'Advanced revision.',
+          timeline: '',
+          frontmatter: { title: 'Takes Dst Updated', type: 'company' },
+        } as never, { sourceId } as never);
+        await expect(
+          assertMovedSnapshotUnchanged(
+            engine,
+            { source_id: sourceId, slug: 'people/takes-new' } as never,
+            staleSnap,
+            (code, msg, _row, cause) => new OperationError(code, msg, cause),
+          ),
+        ).rejects.toMatchObject({ code: 'revision_conflict' });
+
+        // 4. Unmanaged Apple Contacts move onto a purged target slug with carried fences + privacy refuses resurrection
+        const stub = new ContactsStub().start();
+        try {
+          const tokenFile = join(root, 'ac-purge-token.json');
+          writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+          chmodSync(tokenFile, 0o600);
+          const appleId = 'apple-purge-unmanaged';
+          const appleDir = join(root, appleId);
+          mkdirSync(appleDir, { recursive: true });
+          const rawAcCfg = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
+          await engine.executeRaw(
+            'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+            [appleId, appleDir, JSON.stringify(rawAcCfg)],
+          );
+          const acCfg = parseAppleContactsSourceConfig(rawAcCfg);
+          const syncApple = () => runAppleContactsSync(engine, appleId, acCfg, options as SyncOpts, { log() {} });
+
+          // Seed AC-PURGE-1 at contacts/apple/purged-target, then purge it so its tombstone records the exact raw render hash
+          stub.upsert('AC-PURGE-1', { given_name: 'Purged', family_name: 'Target', emails: [{ label: 'work', value: 'origin@example.invalid' }] });
+          await syncApple();
+          expect(await engine.getPage('contacts/apple/purged-target', { sourceId: appleId })).not.toBeNull();
+          await purgePage(engine, appleId, 'contacts/apple/purged-target');
+
+          // Rename AC-PURGE-1 -> Origin Contact so it lands live at contacts/apple/origin-contact, then attach carried fences + privacy
+          stub.upsert('AC-PURGE-1', { given_name: 'Origin', family_name: 'Contact', emails: [{ label: 'work', value: 'origin@example.invalid' }] });
+          await syncApple();
+          expect(await engine.getPage('contacts/apple/origin-contact', { sourceId: appleId })).not.toBeNull();
+          await attachBrainMemory(engine, appleId, 'contacts/apple/origin-contact', false, 'acpu', { skipRemoteRemember: true });
+
+          // Rename AC-PURGE-1 back to Purged Target (pre-carry raw markdown matches tombstone, post-carry markdown differs because of carried fences)
+          stub.upsert('AC-PURGE-1', { given_name: 'Purged', family_name: 'Target', emails: [{ label: 'work', value: 'origin@example.invalid' }] });
+          await syncApple();
+
+          // Purged target must NOT be resurrected, and AC-PURGE-1 must stay live at contacts/apple/origin-contact
+          expect(await engine.getPage('contacts/apple/purged-target', { sourceId: appleId })).toBeNull();
+          expect(await engine.getPage('contacts/apple/origin-contact', { sourceId: appleId })).not.toBeNull();
+        } finally {
+          stub.stop();
+        }
+      }), 180_000);
   });
 }
