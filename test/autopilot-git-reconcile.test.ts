@@ -12,10 +12,10 @@ import { autopilotReconcile } from '../src/commands/autopilot-git-reconcile.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { withEnv, envForFile } from './helpers/with-env.ts';
 
-/** GST-2988: these tests pin the publish refusal, which secrets.on_push refuse keeps. */
-envForFile({ GBRAIN_SECRETS_ON_PUSH: 'refuse' });
-
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'autopilot-git-reconcile-')));
+
+/** GST-2988: these tests pin the publish refusal, which secrets.on_push refuse keeps. */
+envForFile({ GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_HOME: dir });
 const identity = { GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
   '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -30,7 +30,9 @@ beforeAll(async () => {
 afterAll(async () => { await engine.disconnect(); rmSync(dir, { recursive: true, force: true }); });
 
 function source(name: string): { root: string; remote: string } {
-  const remote = join(dir, `${name}.git`), root = join(dir, name);
+  const clonesBase = join(dir, '.gbrain', 'clones');
+  mkdirSync(clonesBase, { recursive: true });
+  const remote = join(dir, `${name}.git`), root = join(clonesBase, name);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, root], { stdio: 'ignore' });
   git(root, 'checkout', '-q', '-b', 'main');
