@@ -1099,26 +1099,27 @@ function postDashJsonMeta(argvBeforeDash: readonly string[]): { openSlots: numbe
  * variadic commands).
  */
 export function jsonRequested(argv: readonly string[]): boolean {
-  let json: boolean | undefined;
   let dashAt = -1;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--') { dashAt = i; break; }
-    const parsed = parseJsonFlagToken(argv, i, false);
-    if (parsed) { json = parsed.value; i = parsed.nextIndex; }
+    const a = argv[i];
+    if (a === '--') { dashAt = i; break; }
+    if (a === '--json' || a === '--json=true') return true;
   }
   if (dashAt >= 0) {
     const tail = argv.slice(dashAt + 1);
     if (tail.length >= 2 && tail.slice(1).some(t => t === '--json' || t === '--json=true' || t === '--json=false')) {
       const { openSlots, acceptSpaceBool } = postDashJsonMeta(argv.slice(0, dashAt));
       if (openSlots > 0 && tail.length > openSlots) {
+        let json: boolean | undefined;
         for (let i = openSlots; i < tail.length; i++) {
           const parsed = parseJsonFlagToken(tail, i, acceptSpaceBool);
           if (parsed) { json = parsed.value; i = parsed.nextIndex; }
         }
+        return json === true;
       }
     }
   }
-  return json === true;
+  return false;
 }
 
 /**

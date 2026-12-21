@@ -144,7 +144,9 @@ describe('jsonRequested recognizes trailing --json after filled positional slots
     expect(jsonRequested(['write-request', '--', HOST_UUID, '--json', 'stray-arg'])).toBe(true);
     expect(jsonRequested(['write-request', '--', HOST_UUID, '--json=true'])).toBe(true);
     expect(jsonRequested(['write-request', '--', HOST_UUID, '--json=false'])).toBe(false);
-    expect(jsonRequested(['write-request', '--json', '--', HOST_UUID, '--json=false'])).toBe(false);
+    expect(jsonRequested(['write-request', '--', HOST_UUID, '--json', 'false'])).toBe(false);
+    expect(jsonRequested(['write-request', '--', HOST_UUID, '--json', '--json=false'])).toBe(false);
+    expect(jsonRequested(['migrate', 'embeddings', '--json', '--json=false'])).toBe(true);
     expect(jsonRequested(['write-request', '--', '--json', '--json'])).toBe(true);
     expect(jsonRequested(['whois', '--', 'alice@acme-example.com', '--json'])).toBe(true);
     expect(jsonRequested(['get', '--source', 'default', '--', 'notes/alpha-example', '--json'])).toBe(true);
