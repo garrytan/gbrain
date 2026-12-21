@@ -243,6 +243,20 @@ function hasExistingLocalHostId(): boolean {
   try { return existingLocalHostId() !== null; } catch { return false; }
 }
 
+/** True only when post-refresh duplicate probing still finds every legacy root with its worktree_id and explicit scope intact. */
+export function hasVerifiedPostRefreshLegacyRoots(
+  legacyRoots: ReadonlySet<string>,
+  duplicates: readonly DuplicateOriginMatch[],
+): boolean {
+  if (!duplicates.length) return false;
+  return [...legacyRoots].every(root => {
+    const matches = duplicates.filter(m => canonicalFilesystemPath(m.root) === root);
+    return matches.length > 0 && matches.every(
+      m => Boolean(m.worktree_id) && (typeof m.relative_path === 'string' || Array.isArray(m.relative_paths)),
+    );
+  });
+}
+
 async function refreshLegacyManagedRoots(
   legacyRoots: ReadonlySet<string>,
   currentRegistered: ReadonlyArray<RegisteredManagedRootRecord>,
@@ -284,13 +298,11 @@ async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {})
         registered = refreshed;
         if (isRegisteredCanonical(registered)) return undefined;
         duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
-        if (!duplicates.length) return undefined;
-        // Guard against any legacy managed root losing its worktree_id or explicit scope during refresh.
-        const downgraded = [...legacyRoots].some(root => {
-          const match = duplicates.find(m => canonicalFilesystemPath(m.root) === root);
-          return !match || !match.worktree_id || (typeof match.relative_path !== 'string' && !Array.isArray(match.relative_paths));
-        });
-        if (!downgraded) resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+        // Guard against any legacy managed root disappearing (e.g. transient origin probe failure) or losing its
+        // worktree_id / explicit scope during refresh: empty or downgraded duplicates stay fail-closed.
+        if (hasVerifiedPostRefreshLegacyRoots(legacyRoots, duplicates)) {
+          resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+        }
       }
     }
     const { primary, subtrees } = resolved;
@@ -406,18 +418,47 @@ async function untrackPagesFor(repo: string, paths: string[]): Promise<UntrackPa
 }
 
 /** Opens this machine's brain with no migration or startup step for `fn`, then closes it; null when there is no brain or it cannot be opened in time. */
+async function installExistingDatastoreGuard(dir: string): Promise<() => void> {
+  const [{ installPgliteCreateGuard }, { pgliteLockDirFor }] = await Promise.all([
+    import('../core/pglite-create-guard.ts'),
+    import('../core/pglite-lock.ts'),
+  ]);
+  const ours = pgliteLockDirFor(dir);
+  return installPgliteCreateGuard(lockedDir => {
+    if (join(lockedDir, '.gbrain-lock') === ours && !existsSync(join(lockedDir, 'PG_VERSION'))) {
+      throw new Error('missing_pglite_datastore');
+    }
+  });
+}
+
 async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) => Promise<T>, timeoutMs = 30_000, opts?: { suppressRootRefresh?: boolean }): Promise<T | null> {
-  const { isThinClient, loadConfig, toEngineConfig } = await import('../core/config.ts');
+  const { gbrainPath, isThinClient, loadConfig, toEngineConfig } = await import('../core/config.ts');
   const { createEngine } = await import('../core/engine-factory.ts');
   const config = loadConfig();
   if (!config || (isThinClient(config) && !config.database_url)) return null;
+  const isSingleOwnerSql = isSqlEngineKind(config.engine) && capabilitiesForEngineKind(config.engine).has('single_owner');
+  let pgliteGuardDir: string | undefined;
+  if (opts?.suppressRootRefresh) {
+    if (!isSqlEngineKind(config.engine)) return null;
+    if (isSingleOwnerSql) {
+      const dir = config.database_path ?? gbrainPath('brain.pglite');
+      if (!existsSync(join(dir, 'PG_VERSION'))) return null;
+      pgliteGuardDir = dir;
+    }
+  }
   let engine: BrainEngine | null = null, timer: ReturnType<typeof setTimeout> | undefined;
   const ac = new AbortController();
   const work = (async () => {
-    const engineConfig = isSqlEngineKind(config.engine) && capabilitiesForEngineKind(config.engine).has('single_owner') ? { ...toEngineConfig(config), pglite_shared_buffers: '32MB' } : { ...toEngineConfig(config), pool_max: 1 };
-    engine = await createEngine(engineConfig);
-    if (opts?.suppressRootRefresh) suppressConnectRootRefresh(engine);
-    await engine.connect(engineConfig);
+    const releaseCreateGuard = pgliteGuardDir ? await installExistingDatastoreGuard(pgliteGuardDir) : undefined;
+    try {
+      const engineConfig = isSingleOwnerSql ? { ...toEngineConfig(config), pglite_shared_buffers: '32MB' } : { ...toEngineConfig(config), pool_max: 1 };
+      engine = await createEngine(engineConfig);
+      if (opts?.suppressRootRefresh) suppressConnectRootRefresh(engine);
+      await engine.connect(engineConfig);
+    } finally {
+      releaseCreateGuard?.();
+    }
+    if (ac.signal.aborted) return null;
     return fn(engine, ac.signal);
   })();
   let settled = false;

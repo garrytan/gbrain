@@ -44,6 +44,7 @@ import { hostIdFor } from '../src/core/persistence/identity.ts';
 import { readPersistenceBrain } from '../src/core/persistence/managed-mode.ts';
 import { canonicalFilesystemPath, canonicalManagedRoots, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
 import { findCanonicalDuplicateOriginAsync, findCanonicalDuplicateOrigins, protectedBrainSubtreesForDuplicates } from '../src/core/git/remote-origin.ts';
+import { hasVerifiedPostRefreshLegacyRoots } from '../src/commands/git.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -320,6 +321,22 @@ for (const backend of testBackends()) {
         const offlineRefused = await runCli(['git', 'commit-push', '--json', '--pull', '--path', sibling], { cwd: work, home, env: identity });
         expect(offlineRefused.exitCode).toBe(1);
         expect(JSON.parse(offlineRefused.stdout).code).toBe('checkout_not_a_source');
+
+        // 1a. Missing/unmounted PGLite database_path MUST fail closed WITHOUT creating database_path or PG_VERSION (both --dry-run and live).
+        if (backend === 'pglite') {
+          const unmountedDb = join(work, `unmounted-pglite-${randomUUID().slice(0, 8)}`);
+          writeFileSync(configPath, JSON.stringify({ ...configJson, engine: 'pglite', database_path: unmountedDb }));
+          writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const unmountedCheck = 1;\n');
+          const unmountedDry = await commitPush(work, home, '--dry-run', '--path', sibling, '--', 'scripts/helper.ts');
+          expect(unmountedDry.exitCode).toBe(1);
+          expect(JSON.parse(unmountedDry.stdout).code).toBe('checkout_not_a_source');
+          expect(existsSync(unmountedDb)).toBe(false);
+          const unmountedLive = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+          expect(unmountedLive.exitCode).toBe(1);
+          expect(JSON.parse(unmountedLive.stdout).code).toBe('checkout_not_a_source');
+          expect(existsSync(unmountedDb)).toBe(false);
+          unlinkSync(configPath);
+        }
 
         // 1b. --dry-run on a valid legacy host evaluates read-only without rewriting managed-roots/*.json.
         writeFileSync(configPath, JSON.stringify(configJson));
@@ -650,4 +667,21 @@ test('unit boundary: canonicalManagedRoots aggregates multi-source relative_path
   expect(protectedBrainSubtreesForDuplicates(unitDir, findCanonicalDuplicateOrigins(sibling, [
     { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: 'brain' },
   ])).subtrees).toBeNull();
+
+  // 7. Post-refresh legacy guard fails closed when duplicate probing returns empty, drops a legacy root,
+  //    or yields any duplicate record on that root without worktree_id / explicit scope.
+  const canonNorm = canonicalFilesystemPath(canon);
+  const legacySet = new Set([canonNorm]);
+  const verifiedDup = findCanonicalDuplicateOrigins(sibling, [
+    { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: 'brain' },
+  ]);
+  expect(hasVerifiedPostRefreshLegacyRoots(legacySet, [])).toBe(false);
+  expect(hasVerifiedPostRefreshLegacyRoots(legacySet, verifiedDup)).toBe(true);
+  expect(hasVerifiedPostRefreshLegacyRoots(legacySet, [
+    ...verifiedDup,
+    { ...verifiedDup[0]!, worktree_id: undefined },
+  ])).toBe(false);
+  expect(hasVerifiedPostRefreshLegacyRoots(legacySet, [
+    { ...verifiedDup[0]!, relative_path: undefined, relative_paths: undefined },
+  ])).toBe(false);
 });
