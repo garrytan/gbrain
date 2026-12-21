@@ -153,7 +153,7 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
     }
   }
   for (const [i, key] of cols.entries()) {
-    result[key] = preservePrivateFacts(preserveProtectedTakes(result[key], state.snapshot.page[key] ?? ''), state.snapshot.page[key] ?? '',
+    result[key] = preservePrivateFacts(preserveProtectedTakes(result[key], state.snapshot.page[key] ?? '', { takesOnly: true }), state.snapshot.page[key] ?? '',
       key === 'timeline' ? 'timeline' : 'page body', state.pins.source_id, state.pins.slug, storedFacts[1 - i]!, rowCounter, pageReferenced);
   }
   // #5567: reconcile renders from the merged database state; an operator-approved

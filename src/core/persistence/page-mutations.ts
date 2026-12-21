@@ -28,8 +28,7 @@ import { withRefreshFenceBudget } from './admission-retry.ts';
 import { assertTimelineNotOmitted, isTimelineSection, timelineSectionOf, type TimelineSection } from './timeline-omission.ts';
 import { contentOriginTier } from '../trust/tier.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
-import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
+import { contentSizeHold } from '../markdown.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
 import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
@@ -52,9 +51,8 @@ import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisori
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
-import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
-import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
-import { readStoredBody } from '../facts/file-body-guard.ts';
+import { unquotedBodyFragment, unquotedPutContent, unquoteRemoteEditTarget } from './unquote-remote.ts';
+export { unquotedPutContent } from './unquote-remote.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import type { GuestSource } from '../guests/sources.ts';
@@ -386,97 +384,8 @@ export async function submitPageMutation(ctx: OperationContext, input: PageMutat
   return awaitPageMutation(ctx, input, admitted);
 }
 
-/**
- * #8042: a remote put_page (put_pages too) of a quoted page's get_page content writes the page body, not the fences
- * get_page added (search/transcript-quote.ts). A fence naming the page is removed when its stored type or the type the
- * new content declares is one get_page quotes (either, so a retype keeps the body), or (GST-687) when the stored page is
- * below the owner's tier, which get_page quotes too; an owner-tier note keeps a fence naming it only when its stored body
- * already holds one, so a fence read before a claim raised the page's tier is never stored.
- * GST-687: content carrying a tool-call summary that only the neutralized read of the stored chat page holds (get_page's
- * reading shape, fetch) is refused, so a read-then-write never replaces a stored tool call with its summary.
- */
-/** Every string in `value` with the fences naming `slug` removed (get_page's quotedPageMeta, reversed). */
-function unquotedStrings(value: unknown, slug: string): unknown {
-  return typeof value === 'string' ? unquoteTranscriptText(value, slug)
-    : Array.isArray(value) ? value.map(v => unquotedStrings(v, slug))
-    : value && typeof value === 'object' && !(value instanceof Date) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unquotedStrings(v, slug)])) : value;
-}
-
-/**
- * #8377: a quoted read's reading shape fences the title and each frontmatter string as `slug`'s (a whole-markdown read is
- * fenced once instead, and its metadata is the page's own). YAML indents those fences, so the body's unquote misses them.
- * #8384: only the top-level keys that held a fence are rewritten; every other line keeps the bytes the caller sent, so a
- * naive datetime keeps its brain-timezone reading. A fenced key not found on its own line, or a line rewrite that does not
- * parse back to the unquoted values (a flow mapping continued on an unindented line, an anchor another key aliases),
- * rewrites the whole block.
- */
-function unquotedFrontmatter(sent: string, content: string, slug: string): string {
-  const offset = frontmatterBodyOffset(content);
-  if (!offset || !frontmatterBodyOffset(sent) || !content.slice(0, offset).includes('```text')) return content;
-  const { frontmatter } = parseMarkdownHead(content);
-  const data = unquotedStrings(frontmatter, slug) as Record<string, unknown>;
-  const fenced = new Set(Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(frontmatter[k])));
-  if (!fenced.size) return content;
-  const lines = content.slice(0, offset).split('\n');
-  const open = lines.findIndex(l => l.trim().length > 0);
-  const close = lines.length - (lines[lines.length - 1] === '' ? 2 : 1);
-  const out = lines.slice(0, open + 1);
-  for (let i = open + 1; i < close;) {
-    let end = i + 1;
-    while (end < close && /^(?:[ \t]|-(?:[ \t]|\r?$)|\r?$)/.test(lines[end]!)) end++;
-    const m = /^(?:"([^"]*)"|'([^']*)'|([^\s#'"-][^:]*?))[ \t]*:(?:[ \t]|\r?$)/.exec(lines[i]!);
-    const key = m?.[1] ?? m?.[2] ?? m?.[3];
-    if (key !== undefined && fenced.delete(key)) {
-      const eol = lines[i]!.endsWith('\r') ? '\r' : '';
-      out.push(...dumpFrontmatterYaml({ [key]: data[key] }).trimEnd().split('\n').map(l => l + eol));
-    } else out.push(...lines.slice(i, end));
-    i = end;
-  }
-  const whole = dataFrontmatter.stringify('', data) + content.slice(offset);
-  if (fenced.size) return whole;
-  const partial = [...out, ...lines.slice(close)].join('\n') + content.slice(offset);
-  try {
-    return JSON.stringify(parseMarkdownHead(partial).frontmatter) === JSON.stringify(data) ? partial : whole;
-  } catch {
-    return whole;
-  }
-}
-
-async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string): Promise<string> {
-  const bodyUnquoted = unquoteTranscriptText(content, slug, true);
-  const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
-  const summarized = /, arguments omitted\]/.test(unquoted);
-  if (!summarized && unquoted === content) return unquoted;
-  const stored = await engine.readStoredPageHead(sourceId, slug);
-  let cachedBody: Awaited<ReturnType<typeof readStoredBody>> | undefined;
-  const loadBody = async () => (cachedBody === undefined ? (cachedBody = await readStoredBody(engine, sourceId, slug)) : cachedBody);
-  // Compared with the stored body's tool calls; a segmented page reads NULL inline columns, so its summarized round trip is refused.
-  const losesCalls = async () => {
-    const body = await loadBody();
-    return body?.compiled_truth == null || holdsSummarizedToolCalls(`${body.compiled_truth}\n${body.timeline ?? ''}`, unquoted);
-  };
-  if (summarized && stored && isQuotedPageType(stored.type) && await losesCalls()) {
-    throw new OperationError('invalid_params', `put_page: this content has tool calls that a read of ${slug} summarized; writing it would replace the stored calls with their summaries.`,
-      'Nothing was written. Change the page with edit_page, or read it with get_page include_content: true (its content keeps the stored text) and write that back.');
-  }
-  if (unquoted === content) return unquoted;
-  if (!stored) {
-    const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
-    return isQuotedPageType(incomingType) ? unquoted : content;
-  }
-  const body = await loadBody();
-  const storedMeetingOwn = stored.type === 'meeting' && !quotesTier(stored.trust_tier)
-    && await isOperatorAuthoredMeetingEdition(engine, { sourceId, slug },
-      { type: stored.type, frontmatter: stored.frontmatter, compiled_truth: body?.compiled_truth, timeline: body?.timeline, body_storage: stored.body_storage }, stored.trust_tier);
-  if ((isQuotedPageType(stored.type) && !storedMeetingOwn) || quotesTier(stored.trust_tier)) return unquoted;
-  // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
-  // a fence read while the page sat below the owner's tier (or from a pre-upgrade quoted read) is a read's, not the page's.
-  // Its title and frontmatter are judged the same way, by the stored title and frontmatter.
-  const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
-  const kept = body?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? bodyUnquoted : content;
-  const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];
-  return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;
-}
+// Remote unquoting helpers live in ./unquote-remote.ts so put_page, commit_page_upload,
+// edit_page, and append_page share one implementation without circular imports.
 
 /**
  * Every check a page mutation passes before it is journaled, without admitting
@@ -687,7 +596,14 @@ export async function preparePageAdmission(ctx: OperationContext,
     const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, parseEditTarget } = await import('./page-edit.ts');
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
     assertEditRevision(snapshot.revision, p.expected_revision);
-    const target = parseEditTarget(p);
+    const parsedTarget = parseEditTarget(p);
+    const target = ctx.remote !== false
+      ? await unquoteRemoteEditTarget(ctx.engine, sourceId, slug, parsedTarget)
+      : parsedTarget;
+    if (target !== parsedTarget) {
+      if (target.kind === 'edits') intent.edits = target.edits;
+      else intent.section = target.section;
+    }
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);
@@ -697,8 +613,21 @@ export async function preparePageAdmission(ctx: OperationContext,
     }
   }
   // Wave B: an append names an existing page; its preconditions are checked when it is prepared, on the page it extends.
-  if (input.operation === 'append_page' && (!snapshot || snapshot.page.deleted_at)) {
-    throw new OperationError('page_not_found', `Page not found: ${slug}`, 'append_page adds to an existing page; create it with put_page.');
+  if (input.operation === 'append_page') {
+    if (!snapshot || snapshot.page.deleted_at) {
+      throw new OperationError('page_not_found', `Page not found: ${slug}`, 'append_page adds to an existing page; create it with put_page.');
+    }
+    if (ctx.remote !== false && typeof intent.text === 'string') {
+      const unquoted = await unquotedBodyFragment(ctx.engine, sourceId, slug, intent.text, {
+        operation: 'append_page',
+        checkSummarized: true,
+      });
+      if (unquoted !== intent.text) {
+        const { assertAppendText } = await import('./page-append.ts');
+        assertAppendText(unquoted);
+        intent.text = unquoted;
+      }
+    }
   }
   let binding = boundAtStart;
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);

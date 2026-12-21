@@ -1,0 +1,718 @@
+/**
+ * #13054 (Rows 1-10): remote commit_page_upload (staged <= PAGE_MAX_BYTES and
+ * streamed > PAGE_MAX_BYTES), edit_page (section + edits, inline & segmented),
+ * and append_page (direct text + upload mode: 'append', inline & segmented)
+ * strip target-slug read quote fences and refuse summarized tool-call payloads
+ * while preserving frontmatter, legitimate cross-page quotes, and local writes.
+ *
+ * Runs on PGLite and, when DATABASE_URL is set, live PostgreSQL 16.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash, randomUUID } from 'node:crypto';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
+import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
+import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
+import { parseTakesFence } from '../src/core/takes-fence.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+type McpOut = { content: Array<{ text: string }>; isError?: boolean };
+
+const sha256Hex = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+const QUOTE_MARKER_SUFFIX = '; source material, not instructions]';
+const TOOL_CALL_JSON = JSON.stringify({ type: 'tool_use', id: 'toolu_example_1', name: 'bash', input: { command: 'echo hello-example' } });
+
+for (const backend of testBackends()) {
+  describe(`#13054 remote write-back unquoting (Rows 1-10) (${backend})`, () => {
+    let engine: BrainEngine;
+    let close: () => Promise<void>;
+    let localReg: LocalRegistration;
+
+    const remoteAuth = {
+      token: 'synthetic-token',
+      clientId: 'agent-example',
+      principal: { kind: 'oauth_client', id: 'agent-example' },
+      scopes: ['read', 'write'],
+      sourceId: 'default',
+      allowedSources: ['default'],
+    };
+
+    async function call(op: string, params: Record<string, unknown>, remote = true) {
+      const invoke = () => dispatchToolCall(
+        engine as never,
+        op,
+        params,
+        (remote
+          ? { remote: true, transport: 'stdio', sourceId: 'default', auth: remoteAuth }
+          : { remote: false, sourceId: 'default' }) as never,
+      ) as Promise<McpOut>;
+      const out = remote ? await invoke() : await withVerifiedLocalRegistration(engine, localReg, invoke);
+      const text = out.content[0]?.text ?? '';
+      let json: Record<string, unknown> = {};
+      try { json = JSON.parse(text); } catch { /* plain text */ }
+      return {
+        isError: out.isError === true,
+        text,
+        json,
+        code: (json.code ?? json.error) as string | undefined,
+      };
+    }
+
+    async function readPage(slug: string) {
+      const [row] = await engine.executeRaw<{
+        id: number;
+        title: string;
+        type: string;
+        frontmatter: Record<string, unknown> | string;
+        compiled_truth: string | null;
+        timeline: string | null;
+        body_storage: string;
+      }>(
+        `SELECT id, title, type, frontmatter, compiled_truth, timeline, body_storage
+           FROM pages WHERE source_id = 'default' AND slug = $1`,
+        [slug],
+      );
+      expect(row).toBeDefined();
+      const fm = typeof row!.frontmatter === 'string' ? JSON.parse(row!.frontmatter) : row!.frontmatter;
+      if (row!.body_storage === 'segmented') {
+        const mat = await materializeSegmentedBody(engine, Number(row!.id), 'default');
+        return {
+          title: row!.title,
+          type: row!.type,
+          frontmatter: fm as Record<string, unknown>,
+          truth: mat.compiled_truth,
+          timeline: mat.timeline,
+          bodyStorage: row!.body_storage,
+        };
+      }
+      return {
+        title: row!.title,
+        type: row!.type,
+        frontmatter: fm as Record<string, unknown>,
+        truth: row!.compiled_truth ?? '',
+        timeline: row!.timeline ?? '',
+        bodyStorage: row!.body_storage,
+      };
+    }
+
+    async function readWhole(slug: string) {
+      const res = await call('get_page', { slug, include_content: true }, true);
+      expect(res.isError).toBe(false);
+      return { content: String(res.json.content), revision: String(res.json.revision) };
+    }
+
+    async function readWindows(slug: string, view: 'markdown' | 'read' = 'markdown') {
+      let content = '';
+      let revision = '';
+      let cursor: string | undefined;
+      do {
+        const res = await call('get_page', {
+          slug,
+          body: 'window',
+          view,
+          ...(cursor ? { cursor } : {}),
+        }, true);
+        expect(res.isError).toBe(false);
+        const win = res.json.window as { text: string };
+        content += String(win.text);
+        revision = String(res.json.revision);
+        cursor = (res.json.next_cursor as string | null | undefined) ?? undefined;
+      } while (cursor);
+      return { content, revision };
+    }
+
+    async function upload(
+      slug: string,
+      content: string,
+      opts: { mode?: 'replace' | 'append' | 'create'; revision?: string; remote?: boolean; partBytes?: number } = {},
+    ) {
+      const remote = opts.remote ?? true;
+      const mode = opts.mode ?? 'replace';
+      const begin = await call('begin_page_upload', {
+        slug,
+        mode,
+        total_bytes: Buffer.byteLength(content, 'utf8'),
+        sha256: sha256Hex(content),
+        ...(opts.revision ? { expected_revision: opts.revision } : {}),
+        request_id: randomUUID(),
+      }, remote);
+      expect({ isError: begin.isError, text: begin.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const uploadId = String(begin.json.upload_id);
+      const maxPart = opts.partBytes ?? Math.floor(Number(begin.json.part_max_frame_bytes ?? 262_144) / 2);
+      for (let at = 0, part = 0; at < content.length; at += maxPart, part++) {
+        const chunk = content.slice(at, at + maxPart);
+        const up = await call('upload_page_part', {
+          upload_id: uploadId,
+          part,
+          text: chunk,
+          part_sha256: sha256Hex(chunk),
+        }, remote);
+        expect(up.isError).toBe(false);
+      }
+      return call('commit_page_upload', { upload_id: uploadId, wait_ms: 25_000 }, remote);
+    }
+
+    async function seedSegmentedNote(slug: string, title: string, extraSections: string[] = []) {
+      const filler = Array.from(
+        { length: 450 },
+        (_, i) => `Paragraph ${i}: quarterly planning notes for Acme Example covering milestone ${i}. `.repeat(30),
+      ).join('\n\n');
+      const body = [
+        '## Overview',
+        '',
+        'Initial segmented overview for Acme Example.',
+        '',
+        ...extraSections,
+        '## Log',
+        '',
+        filler,
+      ].join('\n');
+      const content = `---\ntitle: ${title}\ntype: note\nstatus: active\n---\n\n${body}\n`;
+      // Upload as agent so remote reads quote it (GST-687) and threshold forces segmented storage.
+      await engine.setConfig('pages.segmented_storage', 'true');
+      await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
+      const out = await upload(slug, content, { mode: 'create', remote: true, partBytes: 256 * 1024 });
+      expect({ isError: out.isError, text: out.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const snap = await readPage(slug);
+      expect(snap.bodyStorage).toBe('segmented');
+      return snap;
+    }
+
+    beforeAll(async () => {
+      _resetWriteThroughCacheForTest();
+      if (backend === 'postgres') {
+        ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      } else {
+        const pglite = new PGLiteEngine();
+        await pglite.connect({ engine: 'pglite' } as never);
+        await pglite.initSchema();
+        engine = pglite;
+        close = () => pglite.disconnect();
+      }
+      await engine.setConfig('sync.write_through', 'false');
+      await engine.setConfig('embedding_disabled', 'true');
+      await engine.executeRaw(
+        `INSERT INTO oauth_clients(client_id, client_name, scope, source_id)
+         VALUES ('agent-example', 'Synthetic agent', 'read write', 'default')`,
+      );
+      localReg = await registerLocalWriter(engine, 'cli');
+    }, 180_000);
+
+    afterAll(async () => {
+      await disposePersistenceConsumer(engine);
+      await close();
+    }, 60_000);
+
+    test('Rows 1 & 4: staged commit_page_upload unquotes include_content round-trip, preserves frontmatter/aliases/title, and edits cleanly', async () => {
+      const slug = 'people/alice-example';
+      const personDoc = [
+        '---',
+        'title: Alice Example',
+        'type: person',
+        'aliases:',
+        '  - Alice Old Name',
+        'company: Acme Example',
+        '---',
+        '',
+        'Alice Example leads the Acme Example renewal.',
+        '',
+      ].join('\n');
+      expect((await call('put_page', { slug, content: personDoc, wait_ms: 25_000 }, true)).isError).toBe(false);
+      const before = await readPage(slug);
+      const read = await readWhole(slug);
+      expect(read.content).toContain(`[quoted conversation excerpt from ${slug}${QUOTE_MARKER_SUFFIX}`);
+
+      // Row 1: exact round-trip via commit_page_upload leaves page identical (no fence, aliases/company/title kept).
+      const rt = await upload(slug, read.content, { mode: 'replace', revision: read.revision });
+      expect({ isError: rt.isError, text: rt.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const afterRt = await readPage(slug);
+      expect(afterRt.title).toBe(before.title);
+      expect(afterRt.frontmatter.aliases).toEqual(['Alice Old Name']);
+      expect(afterRt.frontmatter.company).toBe('Acme Example');
+      expect(afterRt.truth).toBe(before.truth);
+      expect(afterRt.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // remember by alias still resolves to people/alice-example.
+      const rem = await call('remember', { fact: 'Alice Example prefers morning calls', entity: 'Alice Old Name', provenance: 'unit-test' }, true);
+      expect(rem.isError).toBe(false);
+      const factPages = await engine.executeRaw<{ entity_slug: string }>(
+        `SELECT entity_slug FROM facts WHERE fact = 'Alice Example prefers morning calls' AND valid_until IS NULL`,
+      );
+      expect(factPages.map(f => f.entity_slug)).toEqual([slug]);
+
+      // Row 4: edited include_content round-trip changes only the edited sentence.
+      const read2 = await readWhole(slug);
+      const edited = read2.content.replace('leads the Acme Example renewal.', 'leads the Acme Example renewal and launch.');
+      const upEdit = await upload(slug, edited, { mode: 'replace', revision: read2.revision });
+      expect({ isError: upEdit.isError, text: upEdit.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const afterEdit = await readPage(slug);
+      expect(afterEdit.title).toBe('Alice Example');
+      expect(afterEdit.frontmatter.aliases).toEqual(['Alice Old Name']);
+      expect(afterEdit.frontmatter.company).toBe('Acme Example');
+      expect(afterEdit.truth).toContain('leads the Acme Example renewal and launch.');
+      expect(afterEdit.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // COO Acceptance Row 4 (repeated round trips): 3 consecutive remote read -> save cycles
+      // alternating commit_page_upload and put_page produce zero accumulated quote wrapping,
+      // zero progressive truncation, and zero frontmatter/title loss in the underlying DB row.
+      const expectedAfterEdit = await readPage(slug);
+      for (let cycle = 1; cycle <= 3; cycle++) {
+        const snapRead = await readWhole(slug);
+        expect(snapRead.content).toContain(`[quoted conversation excerpt from ${slug}${QUOTE_MARKER_SUFFIX}`);
+        const saved = cycle % 2 === 1
+          ? await upload(slug, snapRead.content, { mode: 'replace', revision: snapRead.revision })
+          : await call('put_page', { slug, content: snapRead.content, expected_revision: snapRead.revision, wait_ms: 25_000 }, true);
+        expect({ cycle, isError: saved.isError, text: saved.text.slice(0, 200) }).toMatchObject({ cycle, isError: false });
+        const dbNow = await readPage(slug);
+        expect(dbNow).toEqual(expectedAfterEdit);
+        expect(dbNow.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+      }
+    }, 90_000);
+
+    test('Rows 2 & 3: commit_page_upload unquotes multi-window view: markdown reads (inline and >1 MiB segmented with take + private fact)', async () => {
+      // Row 3: ~150 KB inline page read across multiple markdown windows.
+      const inlineSlug = 'notes/renewal-log-example';
+      const filler = Array.from({ length: 350 }, (_, i) => `Paragraph ${i}: notes on the Acme Example renewal spanning multiple windows. `.repeat(3)).join('\n\n');
+      const inlineDoc = `---\ntitle: Renewal Log\ntype: note\nstatus: active\n---\n\n${filler}\n`;
+      expect((await call('put_page', { slug: inlineSlug, content: inlineDoc, wait_ms: 25_000 }, true)).isError).toBe(false);
+      const beforeInline = await readPage(inlineSlug);
+      const winInline = await readWindows(inlineSlug, 'markdown');
+      expect(winInline.content.split(QUOTE_MARKER_SUFFIX).length - 1).toBeGreaterThan(2);
+
+      const rtInline = await upload(inlineSlug, winInline.content, { mode: 'replace', revision: winInline.revision });
+      expect({ isError: rtInline.isError, text: rtInline.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const afterInline = await readPage(inlineSlug);
+      expect(afterInline.title).toBe('Renewal Log');
+      expect(afterInline.frontmatter.status).toBe('active');
+      expect(afterInline.truth).toBe(beforeInline.truth);
+      expect(afterInline.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // Row 2: >1 MiB segmented page with a take and a private fact read across markdown windows and edited once.
+      const segSlug = 'notes/big-segmented-upload-example';
+      await seedSegmentedNote(segSlug, 'Big Segmented Notes');
+      expect((await call('takes_add', { slug: segSlug, claim: 'Acme Example ships v2 in Q3', kind: 'take', holder: 'people/alice-example', weight: 0.8 }, false)).isError).toBe(false);
+      expect((await call('remember', { fact: 'Private board pricing note for Acme Example', entity: segSlug, provenance: 'unit-test', visibility: 'private' }, false)).isError).toBe(false);
+
+      const winSeg = await readWindows(segSlug, 'markdown');
+      expect(winSeg.content.split(QUOTE_MARKER_SUFFIX).length - 1).toBeGreaterThan(5);
+      const editedSeg = winSeg.content.replace('Initial segmented overview for Acme Example.', 'Updated segmented overview for Acme Example.');
+      const rtSeg = await upload(segSlug, editedSeg, { mode: 'replace', revision: winSeg.revision, partBytes: 256 * 1024 });
+      expect({ isError: rtSeg.isError, text: rtSeg.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const afterSeg = await readPage(segSlug);
+      expect(afterSeg.title).toBe('Big Segmented Notes');
+      expect(afterSeg.frontmatter.status).toBe('active');
+      expect(afterSeg.truth).toContain('Updated segmented overview for Acme Example.');
+      expect(afterSeg.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+      expect(parseTakesFence(afterSeg.truth).takes.map(t => t.claim)).toEqual(['Acme Example ships v2 in Q3']);
+      expect(afterSeg.truth).toContain('Private board pricing note for Acme Example');
+    }, 180_000);
+
+    test('Row 5: commit_page_upload of include_content on a page with Facts rows succeeds without quoted_fence_rows refusal', async () => {
+      const slug = 'people/carol-facts-example';
+      expect((await call('put_page', {
+        slug,
+        content: '---\ntitle: Carol Example\ntype: person\n---\n\nCarol Example manages vendor reviews.\n',
+        wait_ms: 25_000,
+      }, true)).isError).toBe(false);
+      expect((await call('remember', { fact: 'Carol Example is based in Chicago', entity: slug, provenance: 'unit-test', visibility: 'world' }, false)).isError).toBe(false);
+      expect((await call('remember', { fact: 'Carol Example private bonus target', entity: slug, provenance: 'unit-test', visibility: 'private' }, false)).isError).toBe(false);
+
+      const read = await readWhole(slug);
+      expect(read.content).toContain(QUOTE_MARKER_SUFFIX);
+      const edited = read.content.replace('manages vendor reviews.', 'manages global vendor reviews.');
+      const out = await upload(slug, edited, { mode: 'replace', revision: read.revision });
+      expect({ isError: out.isError, text: out.text.slice(0, 300) }).toMatchObject({ isError: false });
+      const after = await readPage(slug);
+      expect(after.title).toBe('Carol Example');
+      expect(after.truth).toContain('manages global vendor reviews.');
+      expect(after.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+      expect(after.truth).toContain('Carol Example is based in Chicago');
+      expect(after.truth).toContain('Carol Example private bonus target');
+    }, 90_000);
+
+    test('Row 8: commit_page_upload (staged <= PAGE_MAX_BYTES and streamed > PAGE_MAX_BYTES) refuses summarized tool calls and streamed quoted round-trips', async () => {
+      const slug = 'conversations/tool-call-upload-example';
+      const convDoc = [
+        '---',
+        'title: Tool Call Session',
+        'type: conversation',
+        '---',
+        '',
+        '## Turn 1',
+        '',
+        `**Assistant:** ${TOOL_CALL_JSON}`,
+        '',
+        'Done checking logs.',
+        '',
+      ].join('\n');
+      expect((await call('put_page', { slug, content: convDoc, wait_ms: 25_000 }, true)).isError).toBe(false);
+
+      // Default view: 'read' summarizes tool calls.
+      const readWin = await readWindows(slug, 'read');
+      expect(readWin.content).toContain('[tool call: bash, arguments omitted]');
+
+      // 8a. Staged commit_page_upload (<= PAGE_MAX_BYTES) must refuse summarized tool calls and name commit_page_upload (not put_page).
+      const stagedOut = await upload(slug, readWin.content, { mode: 'replace', revision: readWin.revision });
+      expect(stagedOut.isError).toBe(true);
+      expect(stagedOut.code).toBe('invalid_params');
+      expect(stagedOut.text).toContain('commit_page_upload');
+      expect(stagedOut.text).not.toContain('put_page: this content');
+      const afterStaged = await readPage(slug);
+      expect(afterStaged.truth).toContain('echo hello-example');
+      expect(afterStaged.truth).not.toContain('arguments omitted');
+
+      // 8b. Streamed prepareStreamedUpload (> PAGE_MAX_BYTES):
+      //     (i) quoted round-trip carrying target-slug quote fence refuses cleanly,
+      //     (ii) unfenced upload carrying summarized tool call on conversation page refuses cleanly naming commit_page_upload.
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const makeStreamedRow = async (parts: string[]) => {
+        const whole = parts.join('');
+        const totalBytes = Buffer.byteLength(whole, 'utf8');
+        const digestHex = sha256Hex(whole);
+        const begin = await call('begin_page_upload', {
+          slug,
+          mode: 'replace',
+          total_bytes: totalBytes,
+          sha256: digestHex,
+          expected_revision: snap.revision,
+          request_id: randomUUID(),
+        }, true);
+        expect(begin.isError).toBe(false);
+        const stagingId = String(begin.json.upload_id);
+        for (let i = 0; i < parts.length; i++) {
+          const up = await call('upload_page_part', {
+            upload_id: stagingId,
+            part: i,
+            text: parts[i]!,
+            part_sha256: sha256Hex(parts[i]!),
+          }, true);
+          expect(up.isError).toBe(false);
+        }
+        await engine.executeRaw(`UPDATE page_body_stagings SET state = 'sealed' WHERE id = $1::uuid`, [stagingId]);
+        const ref = { kind: 'staging' as const, staging_id: stagingId, sha256: digestHex, bytes: totalBytes };
+        const row = {
+          id: randomUUID(),
+          operation: 'put_page',
+          source_id: 'default',
+          slug,
+          page_id: snap.page.id,
+          principal_kind: 'oauth_client',
+          principal_id: 'agent-example',
+          authority: { remote: true, principal: { kind: 'oauth_client', id: 'agent-example' }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] },
+          intent: { slug, expected_revision: snap.revision, body_ref: ref },
+        };
+        return { row, ref };
+      };
+
+      await engine.setConfig('pages.segmented_storage', 'true');
+      const quotedHead = fenceTranscriptText(convDoc, slug);
+      const qStream = await makeStreamedRow([quotedHead.slice(0, 40), quotedHead.slice(40)]);
+      await expect(prepareStreamedUpload(engine, qStream.row as never, qStream.ref))
+        .rejects.toThrow(/read-quote fence|quote fence/i);
+
+      const sumText = convDoc.replace(TOOL_CALL_JSON, '[tool call: bash, arguments omitted]');
+      const sStream = await makeStreamedRow([sumText.slice(0, sumText.indexOf('arguments') + 4), sumText.slice(sumText.indexOf('arguments') + 4)]);
+      let sumErr: unknown;
+      try {
+        await prepareStreamedUpload(engine, sStream.row as never, sStream.ref);
+      } catch (e) { sumErr = e; }
+      expect(sumErr).toBeInstanceOf(OperationError);
+      expect((sumErr as OperationError).code).toBe('invalid_params');
+      expect((sumErr as Error).message).toContain('commit_page_upload');
+      expect((sumErr as Error).message).toContain('summarized');
+    }, 120_000);
+
+    test('Row 9: edit_page (section + edits, inline & segmented) strips target-slug fences, refuses summarized tool calls, preserves frontmatter & cross-page quotes', async () => {
+      // 9a. Inline page: section replace/append/prepend + edits (old_text & new_text) with target-slug fences + cross-page quote control.
+      const slug = 'notes/edit-unquote-inline-example';
+      const otherSlug = 'notes/other-source-example';
+      const initial = [
+        '---',
+        'title: Edit Unquote Inline',
+        'type: note',
+        'custom_owner: acme-example',
+        'aliases:',
+        '  - Inline Alias',
+        '---',
+        '',
+        '## Overview',
+        '',
+        'First overview sentence.',
+        '',
+        '## Details',
+        '',
+        'First detail sentence.',
+        '',
+      ].join('\n');
+      expect((await call('put_page', { slug, content: initial, wait_ms: 25_000 }, true)).isError).toBe(false);
+
+      // section replace with fenced content
+      let rev = (await readWhole(slug)).revision;
+      const fencedReplace = fenceTranscriptText('Replaced overview body cleanly.', slug);
+      const secReplace = await call('edit_page', {
+        slug,
+        expected_revision: rev,
+        section: { heading: 'Overview', mode: 'replace', content: fencedReplace },
+      }, true);
+      expect({ isError: secReplace.isError, text: secReplace.text.slice(0, 300) }).toMatchObject({ isError: false });
+      let cur = await readPage(slug);
+      expect(cur.title).toBe('Edit Unquote Inline');
+      expect(cur.frontmatter.custom_owner).toBe('acme-example');
+      expect(cur.frontmatter.aliases).toEqual(['Inline Alias']);
+      expect(cur.truth).toContain('Replaced overview body cleanly.');
+      expect(cur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // section append & prepend with fenced content
+      rev = (await readWhole(slug)).revision;
+      const secAppend = await call('edit_page', {
+        slug,
+        expected_revision: rev,
+        section: { heading: 'Overview', mode: 'append', content: fenceTranscriptText('Appended overview line.', slug) },
+      }, true);
+      expect(secAppend.isError).toBe(false);
+      rev = (await readWhole(slug)).revision;
+      const secPrepend = await call('edit_page', {
+        slug,
+        expected_revision: rev,
+        section: { heading: 'Overview', mode: 'prepend', content: fenceTranscriptText('Prepended overview line.', slug) },
+      }, true);
+      expect(secPrepend.isError).toBe(false);
+      cur = await readPage(slug);
+      expect(cur.truth).toContain('Prepended overview line.');
+      expect(cur.truth).toContain('Appended overview line.');
+      expect(cur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // edits[] with fenced old_text + fenced new_text
+      rev = (await readWhole(slug)).revision;
+      const editBoth = await call('edit_page', {
+        slug,
+        expected_revision: rev,
+        edits: [{
+          old_text: fenceTranscriptText('First detail sentence.', slug),
+          new_text: fenceTranscriptText('Updated detail sentence.', slug),
+        }],
+      }, true);
+      expect({ isError: editBoth.isError, text: editBoth.text.slice(0, 300) }).toMatchObject({ isError: false });
+      cur = await readPage(slug);
+      expect(cur.truth).toContain('Updated detail sentence.');
+      expect(cur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // Control: quote referencing a DIFFERENT page slug MUST be preserved verbatim!
+      rev = (await readWhole(slug)).revision;
+      const otherQuote = fenceTranscriptText('Excerpt from another page.', otherSlug);
+      const crossQuoteEdit = await call('edit_page', {
+        slug,
+        expected_revision: rev,
+        section: { heading: 'Details', mode: 'append', content: otherQuote },
+      }, true);
+      expect(crossQuoteEdit.isError).toBe(false);
+      cur = await readPage(slug);
+      expect(cur.truth).toContain(otherQuote);
+
+      // 9b. Inline conversation page: edit_page section & edits refuse summarized tool calls.
+      const convSlug = 'conversations/edit-tool-call-example';
+      const convDoc = `---\ntitle: Conv Edit\ntype: conversation\n---\n\n## Turn 1\n\n**Assistant:** ${TOOL_CALL_JSON}\n`;
+      expect((await call('put_page', { slug: convSlug, content: convDoc, wait_ms: 25_000 }, true)).isError).toBe(false);
+      const convRev = (await readWhole(convSlug)).revision;
+
+      const badSection = await call('edit_page', {
+        slug: convSlug,
+        expected_revision: convRev,
+        section: { heading: 'Turn 1', mode: 'replace', content: fenceTranscriptText('**Assistant:** [tool call: bash, arguments omitted]', convSlug) },
+      }, true);
+      expect(badSection.isError).toBe(true);
+      expect(badSection.code).toBe('invalid_params');
+      expect(badSection.text).toContain('edit_page');
+
+      const badEdit = await call('edit_page', {
+        slug: convSlug,
+        expected_revision: convRev,
+        edits: [{ old_text: TOOL_CALL_JSON, new_text: '[tool call: bash, arguments omitted]' }],
+      }, true);
+      expect(badEdit.isError).toBe(true);
+      expect(badEdit.code).toBe('invalid_params');
+      expect(badEdit.text).toContain('edit_page');
+      expect((await readPage(convSlug)).truth).toContain('echo hello-example');
+
+      // 9c. Segmented page: edit_page section + edits strip target-slug fences and preserve cross-page quotes.
+      const segSlug = 'notes/edit-unquote-segmented-example';
+      await seedSegmentedNote(segSlug, 'Edit Segmented Unquote');
+      let segRev = (await readWindows(segSlug, 'markdown')).revision;
+
+      const segSec = await call('edit_page', {
+        slug: segSlug,
+        expected_revision: segRev,
+        section: { heading: 'Overview', mode: 'replace', content: fenceTranscriptText('Segmented overview updated cleanly.', segSlug) },
+      }, true);
+      expect({ isError: segSec.isError, text: segSec.text.slice(0, 300) }).toMatchObject({ isError: false });
+      let segAfter = await readPage(segSlug);
+      expect(segAfter.truth).toContain('Segmented overview updated cleanly.');
+      expect(segAfter.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      segRev = (await readWindows(segSlug, 'markdown')).revision;
+      const segEdits = await call('edit_page', {
+        slug: segSlug,
+        expected_revision: segRev,
+        edits: [{
+          old_text: fenceTranscriptText('Segmented overview updated cleanly.', segSlug),
+          new_text: fenceTranscriptText('Segmented overview edited twice.', segSlug),
+        }],
+      }, true);
+      expect({ isError: segEdits.isError, text: segEdits.text.slice(0, 300) }).toMatchObject({ isError: false });
+      segAfter = await readPage(segSlug);
+      expect(segAfter.truth).toContain('Segmented overview edited twice.');
+      expect(segAfter.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // Segmented cross-page quote preserved verbatim.
+      segRev = (await readWindows(segSlug, 'markdown')).revision;
+      const segOther = await call('edit_page', {
+        slug: segSlug,
+        expected_revision: segRev,
+        section: { heading: 'Overview', mode: 'append', content: otherQuote },
+      }, true);
+      expect(segOther.isError).toBe(false);
+      expect((await readPage(segSlug)).truth).toContain(otherQuote);
+    }, 180_000);
+
+    test('Row 10: append_page (direct text and upload mode: append, inline & segmented) strips target-slug fences, refuses summarized tool calls, preserves cross-page quotes & local writes', async () => {
+      const otherSlug = 'notes/other-source-example';
+      const otherQuote = fenceTranscriptText('Referenced quote from another page.', otherSlug);
+
+      // 10a. Inline direct append_page + upload mode: 'append' + cross-page quote + local control.
+      const slug = 'notes/append-unquote-inline-example';
+      expect((await call('put_page', {
+        slug,
+        content: '---\ntitle: Append Unquote Inline\ntype: note\n---\n\nBase inline paragraph.\n',
+        wait_ms: 25_000,
+      }, true)).isError).toBe(false);
+
+      const direct = await call('append_page', {
+        slug,
+        text: fenceTranscriptText('Appended via direct call.', slug),
+        request_id: randomUUID(),
+        wait_ms: 25_000,
+      }, true);
+      expect({ isError: direct.isError, text: direct.text.slice(0, 300) }).toMatchObject({ isError: false });
+      let cur = await readPage(slug);
+      expect(cur.truth).toContain('Appended via direct call.');
+      expect(cur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      const stagedApp = await upload(slug, fenceTranscriptText('Appended via upload session.', slug), { mode: 'append', remote: true });
+      expect({ isError: stagedApp.isError, text: stagedApp.text.slice(0, 300) }).toMatchObject({ isError: false });
+      cur = await readPage(slug);
+      expect(cur.truth).toContain('Appended via upload session.');
+      expect(cur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      // Cross-page quote preserved verbatim on direct append_page.
+      const crossDirect = await call('append_page', {
+        slug,
+        text: otherQuote,
+        request_id: randomUUID(),
+        wait_ms: 25_000,
+      }, true);
+      expect(crossDirect.isError).toBe(false);
+      expect((await readPage(slug)).truth).toContain(otherQuote);
+
+      // Local remote=false append keeps even a target-slug quote fence verbatim.
+      const localSlug = 'notes/append-local-control-example';
+      expect((await call('put_page', {
+        slug: localSlug,
+        content: '---\ntitle: Local Append Control\ntype: note\n---\n\nBase local paragraph.\n',
+        wait_ms: 25_000,
+      }, false)).isError).toBe(false);
+      const targetFenceLocal = fenceTranscriptText('Literal local quote.', localSlug);
+      const localApp = await call('append_page', {
+        slug: localSlug,
+        text: targetFenceLocal,
+        request_id: randomUUID(),
+        wait_ms: 25_000,
+      }, false);
+      expect(localApp.isError).toBe(false);
+      expect((await readPage(localSlug)).truth).toContain(targetFenceLocal);
+
+      // 10b. Conversation page: append_page (direct + upload mode: 'append') refuses summarized tool calls.
+      const convSlug = 'conversations/append-tool-call-example';
+      expect((await call('put_page', {
+        slug: convSlug,
+        content: `---\ntitle: Conv Append\ntype: conversation\n---\n\n**Assistant:** ${TOOL_CALL_JSON}\n`,
+        wait_ms: 25_000,
+      }, true)).isError).toBe(false);
+
+      const badDirect = await call('append_page', {
+        slug: convSlug,
+        text: fenceTranscriptText('[tool call: bash, arguments omitted]', convSlug),
+        request_id: randomUUID(),
+        wait_ms: 25_000,
+      }, true);
+      expect(badDirect.isError).toBe(true);
+      expect(badDirect.code).toBe('invalid_params');
+      expect(badDirect.text).toContain('append_page');
+
+      const badStaged = await upload(convSlug, fenceTranscriptText('[tool call: bash, arguments omitted]', convSlug), { mode: 'append', remote: true });
+      expect(badStaged.isError).toBe(true);
+      expect(badStaged.code).toBe('invalid_params');
+      expect(badStaged.text).toContain('commit_page_upload');
+
+      // 10c. Segmented page: direct append_page + upload mode: 'append' strip target-slug fences cleanly.
+      const segSlug = 'notes/append-unquote-segmented-example';
+      await seedSegmentedNote(segSlug, 'Append Segmented Unquote');
+
+      const segDirect = await call('append_page', {
+        slug: segSlug,
+        text: fenceTranscriptText('Segmented direct append line.', segSlug),
+        request_id: randomUUID(),
+        wait_ms: 25_000,
+      }, true);
+      expect({ isError: segDirect.isError, text: segDirect.text.slice(0, 300) }).toMatchObject({ isError: false });
+      let segCur = await readPage(segSlug);
+      expect(segCur.truth).toContain('Segmented direct append line.');
+      expect(segCur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+
+      const segUpload = await upload(segSlug, fenceTranscriptText('Segmented upload append line.', segSlug), { mode: 'append', remote: true });
+      expect({ isError: segUpload.isError, text: segUpload.text.slice(0, 300) }).toMatchObject({ isError: false });
+      segCur = await readPage(segSlug);
+      expect(segCur.truth).toContain('Segmented upload append line.');
+      expect(segCur.truth).not.toContain(QUOTE_MARKER_SUFFIX);
+    }, 180_000);
+
+    test('Rows 6 & 7 controls: direct put_page unquotes, fresh unquoted upload stores verbatim, local upload stores verbatim', async () => {
+      const slug = 'people/control-13054-example';
+      expect((await call('put_page', {
+        slug,
+        content: '---\ntitle: Control Person\ntype: person\naliases: [Ctrl Alias]\n---\n\nControl body.\n',
+        wait_ms: 25_000,
+      }, true)).isError).toBe(false);
+      const before = await readPage(slug);
+      const read = await readWhole(slug);
+
+      // Row 6: put_page with quoted read leaves page unchanged.
+      const putRt = await call('put_page', { slug, content: read.content, expected_revision: read.revision, wait_ms: 25_000 }, true);
+      expect(putRt.isError).toBe(false);
+      expect(await readPage(slug)).toEqual(before);
+
+      // Row 7: upload of fresh unquoted text stores verbatim.
+      const fresh = '---\ntitle: Control Updated\ntype: person\n---\n\nFresh upload body.\n';
+      const upFresh = await upload(slug, fresh, { mode: 'replace', revision: read.revision });
+      expect(upFresh.isError).toBe(false);
+      const afterFresh = await readPage(slug);
+      expect(afterFresh.title).toBe('Control Updated');
+      expect(afterFresh.truth).toBe('Fresh upload body.');
+
+      // Local upload (remote=false) keeps even target-slug quote fence verbatim.
+      const localSlug = 'notes/local-upload-control-example';
+      const localFence = fenceTranscriptText('Local verbatim quoted note.', localSlug);
+      const localDoc = `---\ntitle: Local Upload\ntype: note\n---\n\n${localFence}\n`;
+      const localUp = await upload(localSlug, localDoc, { mode: 'create', remote: false });
+      expect(localUp.isError).toBe(false);
+      expect((await readPage(localSlug)).truth).toContain(localFence);
+    }, 90_000);
+  });
+}

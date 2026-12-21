@@ -25,11 +25,17 @@ import { pageGateTrust, stampPageTrustMarker, storedPageTier } from '../trust/pa
 import type { WriteTrust } from '../trust/tier.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
-import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
+import { protectedRegions } from '../fence-scan.ts';
+import { sanitizeText } from '../batch-rows.ts';
+import { isQuotedPageType, neutralizeToolCalls, quotesTier, transcriptQuoteMarkerLine, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
+import { parseMarkdownHead } from '../markdown.ts';
+import { summarizedToolCallsError } from './unquote-remote.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
-import { hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { bodyStagingGoneError } from '../engine-sql/page-body.ts';
@@ -57,32 +63,82 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
  * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
  * runs holding a fence marker) and one overlay read of its rows.
  */
+const PROTECTED_PAIRS = [
+  { begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END },
+  { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END },
+] as const;
+
 async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
-  const [found] = await engine.executeRaw<{ has_takes: boolean; has_timeline: boolean }>(`SELECT
+  const [found] = await engine.executeRaw<{
+    has_takes: boolean;
+    has_tail: boolean;
+    has_tail_takes: boolean;
+    truth_facts_slots: number;
+    timeline_facts_slots: number;
+    has_timeline: boolean;
+  }>(`SELECT
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
         AND m.protected_regions @> '[{"kind":"takes"}]'::jsonb) AS has_takes,
-      EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id)]);
+      EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
+        AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
+        AND m.protected_regions @> '[{"kind":"tail"}]'::jsonb) AS has_tail,
+      EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id
+        JOIN page_segment_texts t ON t.source_id = m.source_id AND t.sha256 = m.sha256
+        WHERE m.page_id = $1 AND m.staging_id IS NULL
+          AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
+          AND m.protected_regions @> '[{"kind":"tail"}]'::jsonb
+          AND position($2::bytea in t.body) > 0) AS has_tail_takes,
+      (SELECT count(DISTINCT COALESCE((s->>'open_start')::bigint, m.byte_start + (s->>'start')::bigint))::int
+         FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id,
+              jsonb_array_elements(m.facts_slots) AS s
+        WHERE m.page_id = $1 AND m.staging_id IS NULL
+          AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
+          AND m.region = 'truth') AS truth_facts_slots,
+      (SELECT count(DISTINCT COALESCE((s->>'open_start')::bigint, m.byte_start + (s->>'start')::bigint))::int
+         FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id,
+              jsonb_array_elements(m.facts_slots) AS s
+        WHERE m.page_id = $1 AND m.staging_id IS NULL
+          AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
+          AND m.region = 'timeline') AS timeline_facts_slots,
+      EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id), Buffer.from(TAKES_FENCE_BEGIN, 'utf8')]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
   let repeated: boolean;
   let fences: FactsFenceParseResult[];
+  let inlineHasTakes = false;
+  let hiddenQuotedOrTailFacts = false;
   if (inline) {
     repeated = Object.values(inline).some(hasRepeatedFactsFenceMarker);
     fences = Object.values(inline).map(region => parseFactsFenceFor(region, { slug: row.slug }));
+    for (const region of Object.values(inline)) {
+      const clean = sanitizeText(region);
+      const scanned = protectedRegions(clean, PROTECTED_PAIRS);
+      if (scanned.regions.some(r => r.pair === 1) || (scanned.truncatedAt !== -1 && clean.startsWith(TAKES_FENCE_BEGIN, scanned.truncatedAt))) {
+        inlineHasTakes = true;
+      }
+      if (scanned.regions.some(r => r.pair === 0 && !r.read) || (scanned.truncatedAt !== -1 && !clean.startsWith(TAKES_FENCE_BEGIN, scanned.truncatedAt))) {
+        hiddenQuotedOrTailFacts = true;
+      }
+    }
   } else {
     const view = await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id });
     repeated = Object.values(view.repeated).some(Boolean);
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
+    const liveBodyFacts = view.sections.body ? 1 : 0;
+    const liveTimelineFacts = Object.entries(view.sections).some(([k, v]) => k !== 'body' && Boolean(v)) ? 1 : 0;
+    hiddenQuotedOrTailFacts = Boolean(found?.has_tail)
+      || Number(found?.truth_facts_slots ?? 0) > liveBodyFacts
+      || Number(found?.timeline_facts_slots ?? 0) > liveTimelineFacts;
   }
-  let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let hiddenFacts = repeated || hiddenQuotedOrTailFacts || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
   // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
     const rows = fences.flatMap(fence => fence.facts).map(fact => ({ row_num: fact.rowNum, claim: fact.claim, visibility: fact.visibility, fp: null }));
     hiddenFacts = (await engine.readFenceOverlayRows({ sourceId: row.source_id, slug: row.slug }, rows, { hideHeld: true })).some(found => found.narrower);
   }
-  const reason = found?.has_takes || (inline && Object.values(inline).some(region => region.includes(TAKES_FENCE_BEGIN))) ? 'takes'
+  const reason = found?.has_takes || found?.has_tail_takes || inlineHasTakes ? 'takes'
     : hiddenFacts ? 'facts'
     : found?.has_timeline && p.drop_timeline !== true ? 'timeline' : null;
   if (!reason) return;
@@ -123,6 +179,27 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     const spool = await open(path, 'wx', 0o600);
     const head: Buffer[] = [];
     let headBytes = 0;
+    const targetMarker = remote ? transcriptQuoteMarkerLine(row.slug) : null;
+    const checkSummarized = remote && snapshot != null && !snapshot.page.deleted_at && isQuotedPageType(snapshot.page.type);
+    const overlapChars = Math.max(targetMarker ? targetMarker.length + 64 : 0, 256);
+    const decoder = remote ? new TextDecoder('utf-8') : null;
+    let scanCarry = '';
+    let sawTargetQuote = false;
+    let sawSummarized = false;
+    const scanWindow = (chunkText: string) => {
+      if (!chunkText) return;
+      const windowText = scanCarry + chunkText;
+      if (!sawTargetQuote && targetMarker) {
+        for (let idx = windowText.indexOf(targetMarker); idx !== -1; idx = windowText.indexOf(targetMarker, idx + 1)) {
+          const afterMarker = windowText.slice(idx + targetMarker.length);
+          if (/^\r?\n`{3,}text\r?\n/.test(afterMarker)) { sawTargetQuote = true; break; }
+        }
+      }
+      if (checkSummarized && !sawSummarized && /, arguments omitted\]/.test(windowText)) {
+        sawSummarized = true;
+      }
+      scanCarry = windowText.length > overlapChars ? windowText.slice(windowText.length - overlapChars) : windowText;
+    };
     try {
       for await (const part of stagedUploadParts(engine, ref)) {
         if (!part) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
@@ -131,10 +208,52 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
           head.push(keep);
           headBytes += keep.length;
         }
+        if (decoder && (!sawTargetQuote || (checkSummarized && !sawSummarized))) {
+          scanWindow(decoder.decode(part, { stream: true }));
+        }
         await spool.write(part);
+      }
+      if (decoder && (!sawTargetQuote || (checkSummarized && !sawSummarized))) {
+        scanWindow(decoder.decode());
       }
     } finally { await spool.close(); }
     headText = Buffer.concat(head).toString('utf8');
+    if (sawSummarized && snapshot) {
+      let losesCalls = true;
+      if (!isSegmentedPage(snapshot.page)) {
+        const storedInline = await inlineRegions(engine, Number(snapshot.page.id));
+        const storedText = Object.values(storedInline).join('\n');
+        losesCalls = neutralizeToolCalls(storedText) !== storedText;
+      }
+      if (losesCalls) throw summarizedToolCallsError('commit_page_upload', row.slug);
+    }
+    if (sawTargetQuote) {
+      let refuseQuote = false;
+      if (!snapshot || snapshot.page.deleted_at) {
+        const unquotedHead = unquoteTranscriptText(headText, row.slug, true);
+        const incomingType = String(parseMarkdownHead(unquotedHead).frontmatter.type ?? '');
+        refuseQuote = isQuotedPageType(incomingType) || headText.trimStart().startsWith(targetMarker!);
+      } else {
+        const inline = isSegmentedPage(snapshot.page) ? null : await inlineRegions(engine, Number(snapshot.page.id));
+        const [inlineTruth, inlineEntries] = inline ? Object.values(inline) : [undefined, undefined];
+        const storedMeetingOwn = snapshot.page.type === 'meeting' && !quotesTier(storedTier)
+          && await isOperatorAuthoredMeetingEdition(engine, { sourceId: row.source_id, slug: row.slug },
+            { type: snapshot.page.type, frontmatter: snapshot.page.frontmatter, compiled_truth: inlineTruth, timeline: inlineEntries, body_storage: snapshot.page.body_storage }, storedTier);
+        if ((isQuotedPageType(snapshot.page.type) && !storedMeetingOwn) || quotesTier(storedTier)) {
+          refuseQuote = true;
+        } else if (inline) {
+          const storedText = Object.values(inline).join('\n');
+          refuseQuote = unquoteTranscriptText(storedText, row.slug) === storedText;
+        } else {
+          refuseQuote = headText.trimStart().startsWith(targetMarker!);
+        }
+      }
+      if (refuseQuote) {
+        throw opError('invalid_params',
+          `commit_page_upload: this streamed upload over ${PAGE_MAX_BYTES} bytes contains a read-quote fence for ${row.slug}; storing it verbatim would overwrite the page with a quoted copy of itself and drop frontmatter keys, so nothing was written.`,
+          `Strip the read-quote fences for ${row.slug} before uploading over ${PAGE_MAX_BYTES} bytes, use edit_page or append_page for targeted changes, or upload up to ${PAGE_MAX_BYTES} bytes (which unquotes automatically).`);
+      }
+    }
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     stagedUploadWork.streamed++;

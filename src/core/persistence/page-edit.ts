@@ -17,6 +17,8 @@ import { OperationError } from '../ops/contract.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
+import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
+import { unquoteRemoteEditTarget } from './unquote-remote.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
@@ -302,29 +304,38 @@ async function assertSegmentedWithinVisible(engine: BrainEngine, page: { pageId:
   if (await hiddenBefore(engine, await openSegmentedBody(engine, page), within.byte_end, 'stored')) throw hiddenWithinError();
 }
 
+const PROTECTED_PAIRS = [
+  { begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END },
+  { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END },
+] as const;
+
 function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>): Segment[] {
   if (remote && sanitizeText(body) !== body) {
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
   }
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  const viewOpts = { ...(segmented ? SEGMENTED_REMOTE_VIEW : REMOTE_VIEW), omitRows };
   const segments: Segment[] = [];
   let cursor = 0;
-  let open: { start: number; end: string } | undefined;
-  for (const token of body.matchAll(MARKER_PATTERN)) {
-    const marker = token[0];
-    if (!open) {
-      if (marker !== FACTS_FENCE_BEGIN && marker !== TAKES_FENCE_BEGIN) continue;
-      if (token.index > cursor) segments.push(text(body.slice(cursor, token.index)));
-      open = { start: token.index, end: marker === FACTS_FENCE_BEGIN ? FACTS_FENCE_END : TAKES_FENCE_END };
-      continue;
+  for (const region of regions) {
+    if (region.start > cursor) segments.push(text(body.slice(cursor, region.start)));
+    const slice = body.slice(region.start, region.end);
+    if (!remote && !region.read) {
+      segments.push(text(slice));
+    } else {
+      segments.push({ canonical: slice, view: !remote ? slice : !region.read ? '' : sanitizeRemoteBody(slice, viewOpts), editable: false });
     }
-    if (marker !== open.end) throw unrepairedFence();
-    cursor = token.index + marker.length;
-    const fence = body.slice(open.start, cursor);
-    segments.push({ canonical: fence, view: remote ? sanitizeRemoteBody(fence, { ...(segmented ? SEGMENTED_REMOTE_VIEW : REMOTE_VIEW), omitRows }) : fence, editable: false });
-    open = undefined;
+    cursor = region.end;
   }
-  if (open) throw unrepairedFence();
+  if (truncatedAt !== -1) {
+    const tailIsQuoted = codeEndAt(scanMarkdownCode(body), truncatedAt) !== -1;
+    if (!tailIsQuoted) throw unrepairedFence();
+    if (truncatedAt > cursor) segments.push(text(body.slice(cursor, truncatedAt)));
+    const tail = body.slice(truncatedAt);
+    segments.push(remote ? { canonical: tail, view: '', editable: false } : text(tail));
+    return segments;
+  }
   if (cursor < body.length) segments.push(text(body.slice(cursor)));
   return segments;
 }
@@ -657,7 +668,7 @@ export function applyPageSectionEdit(
   });
 
   // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
-  const truthSegs = bodySegments(truth, false, false);
+  const truthSegs = bodySegments(truth, remote, false);
   const protectedRanges: Array<{ start: number; end: number }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {
@@ -1268,7 +1279,10 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  */
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
   assertEditRevision(stored.revision, row.intent?.expected_revision);
-  const target = parseEditTarget(row.intent);
+  const parsedTarget = parseEditTarget(row.intent);
+  const target = row.authority.remote
+    ? await unquoteRemoteEditTarget(engine, row.source_id, row.slug, parsedTarget)
+    : parsedTarget;
   const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
   const readsHeld = await storedWriterReadsHeld(engine, row.authority);
