@@ -601,7 +601,7 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
 export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: string; slug: string; requestId: string; removed: StoreCount;
-  blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
+  blobsTotal?: number; blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
   const { sourceId: src, slug, removed, context } = input;
   const deadline = performance.now() + probeLimits.totalMs;
   const needles = context?.needles ?? [];
@@ -732,7 +732,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   for (const path of tmp) { try { unlinkSync(path); } catch { /* reported below */ } }
   stores.push({ store: 'canonical_markdown', status: !files.length ? 'not_present' : present.length ? 'incomplete' : 'deleted', ...(present.length ? { remaining: present.length } : {}) },
     { store: 'fence_tmp_evidence', status: tmp.some(existsSync) ? 'incomplete' : tmp.length ? 'deleted' : 'not_present' },
-    { store: 'file_blobs', status: input.blobsRemaining.length ? 'incomplete' : (removed.files ? 'deleted' : 'not_present'), ...(input.blobsRemaining.length ? { items: input.blobsRemaining } : {}) });
+    { store: 'file_blobs', status: input.blobsRemaining.length ? 'incomplete' : ((input.blobsTotal ?? removed.files) ? 'deleted' : 'not_present'), ...(input.blobsRemaining.length ? { items: input.blobsRemaining } : {}) });
   const tombstones = await engine.countPagePurgeTombstones(src, slug);
   const residuals: StoreReport[] = [];
   if (localPath && context?.paths.length && needles.length) residuals.push(await gitResidualCommits(localPath, context.paths, needles[0]!));

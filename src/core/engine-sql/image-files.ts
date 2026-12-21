@@ -1,0 +1,149 @@
+/**
+ * Ownership-guarded SQL helpers for synced/imported image-page rows in `files`.
+ *
+ * Kept separate from `engine-sql/files.ts` so `BrainEngine.upsertFile` preserves
+ * its Rust-parity SQL text golden (`sql-text/files.json`) while multimodal image
+ * ingestion and managed image renames enforce ownership boundaries:
+ *   - An image import never steals a `files` row owned by another page, another
+ *     source, an uploaded backend/git attachment, or non-object legacy metadata.
+ *   - A managed image rename removes only the image page's own repo-asset row at
+ *     the old path, keeping every user-uploaded attachment intact.
+ */
+import type { BrainEngine, FileSpec } from '../engine.ts';
+import type { Page } from '../types.ts';
+import { executeRawJsonb } from '../sql-query.ts';
+
+export const IMAGE_IMPORT_STORAGE_ORIGIN = 'image_import';
+
+const RENAMED_IMAGE_PAGE = Symbol('gbrain.renamedImagePage');
+
+/** Internal side-channel passing a managed-sync rename source page to `importImageFile` without expanding the public `ImportImageOptions` surface. */
+export function attachRenamedImagePage<T extends object>(opts: T, page: Page): T {
+  Object.defineProperty(opts, RENAMED_IMAGE_PAGE, { value: page, enumerable: false });
+  return opts;
+}
+
+export function readRenamedImagePage(opts: object | undefined): Page | undefined {
+  return opts ? (opts as Record<symbol, Page | undefined>)[RENAMED_IMAGE_PAGE] : undefined;
+}
+
+export function normalizeImageStoragePath(relativePath: string): string {
+  return relativePath.replace(/[\\/]/g, '/');
+}
+
+/**
+ * True when a `files.metadata` record belongs strictly to a repository-backed
+ * file (git `upload-raw` or synced image asset) whose bytes never lived in the
+ * object storage backend. Legacy unmarked `{}` rows and explicit backend lanes
+ * (`local` / `s3` / `supabase`) return false.
+ */
+export function isRepoOnlyFileMetadata(metadata: unknown): boolean {
+  let meta = metadata;
+  if (typeof meta === 'string') {
+    try { meta = JSON.parse(meta); } catch { return false; }
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  const record = meta as Record<string, unknown>;
+  if (record.storage === 'git') return true;
+  return record.storage == null && record.storage_origin === IMAGE_IMPORT_STORAGE_ORIGIN;
+}
+
+const UPSERT_IMAGE_ASSET_FILE_SQL = `
+  INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+  ON CONFLICT (storage_path) DO UPDATE SET
+    page_slug = EXCLUDED.page_slug,
+    page_id = EXCLUDED.page_id,
+    filename = EXCLUDED.filename,
+    mime_type = EXCLUDED.mime_type,
+    size_bytes = EXCLUDED.size_bytes,
+    content_hash = EXCLUDED.content_hash,
+    metadata = EXCLUDED.metadata
+  WHERE files.source_id = EXCLUDED.source_id
+    AND jsonb_typeof(files.metadata) = 'object'
+    AND files.metadata->>'storage' IS NULL
+    AND (
+      (EXCLUDED.page_id IS NOT NULL AND files.page_id = EXCLUDED.page_id)
+      OR (
+        files.page_id IS NULL
+        AND files.page_slug = EXCLUDED.page_slug
+        AND lower(files.storage_path) = EXCLUDED.page_slug
+      )
+    )
+  RETURNING id, (xmax = 0) AS created
+`;
+
+/**
+ * Inserts or updates the repo-asset `files` row for an imported image page.
+ * Returns null when `storage_path` is already owned by another page, another
+ * source, a storage-backend or git attachment, or non-object metadata, leaving
+ * that existing row untouched.
+ */
+export async function upsertImageAssetFile(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  spec: FileSpec & { source_id: string; page_slug: string; page_id: number | null },
+): Promise<{ id: number; created: boolean } | null> {
+  const metadata = {
+    ...(spec.metadata && typeof spec.metadata === 'object' ? spec.metadata : {}),
+    storage_origin: IMAGE_IMPORT_STORAGE_ORIGIN,
+  };
+  const rows = await executeRawJsonb<{ id: number; created: boolean }>(
+    exec,
+    UPSERT_IMAGE_ASSET_FILE_SQL,
+    [
+      spec.source_id,
+      spec.page_slug,
+      spec.page_id,
+      spec.filename,
+      normalizeImageStoragePath(spec.storage_path),
+      spec.mime_type ?? null,
+      spec.size_bytes ?? null,
+      spec.content_hash,
+    ],
+    [metadata],
+  );
+  if (rows.length === 0) return null;
+  return { id: rows[0]!.id, created: !!rows[0]!.created };
+}
+
+const DELETE_RENAMED_IMAGE_ASSET_FILE_SQL = `
+  DELETE FROM files
+  WHERE source_id = $1
+    AND storage_path = ANY($3::text[])
+    AND jsonb_typeof(metadata) = 'object'
+    AND metadata->>'storage' IS NULL
+    AND (
+      page_id = $2
+      OR (
+        page_id IS NULL
+        AND page_slug = $4
+        AND lower(storage_path) = $4
+      )
+    )
+  RETURNING id
+`;
+
+/**
+ * Removes only the renamed image page's own repo-asset `files` row(s) at the
+ * old path(s). User-uploaded attachments (different `storage_path` and/or a
+ * non-null `metadata.storage` lane) and other pages' rows are never matched.
+ */
+export async function deleteRenamedImageAssetFile(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  pageId: number,
+  oldSlug: string,
+  oldPaths: readonly (string | null | undefined)[],
+): Promise<number> {
+  const paths = [...new Set(
+    oldPaths
+      .filter((p): p is string => typeof p === 'string' && p.length > 0)
+      .map(normalizeImageStoragePath),
+  )];
+  if (paths.length === 0) return 0;
+  const rows = await exec.executeRaw<{ id: number }>(
+    DELETE_RENAMED_IMAGE_ASSET_FILE_SQL,
+    [sourceId, pageId, paths, oldSlug],
+  );
+  return rows.length;
+}

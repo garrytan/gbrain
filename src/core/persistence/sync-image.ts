@@ -25,6 +25,7 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import { bindOrigin } from './origin-guard.ts';
+import { attachRenamedImagePage, deleteRenamedImageAssetFile } from '../engine-sql/image-files.ts';
 
 /** The frozen intent fields of an image entry: the bytes as base64 and their hash (`rawHash` and `content` agree on a committed, clean file). */
 export function frozenImageIntent(bytes: Buffer): { content: string; contentHash: string } {
@@ -39,8 +40,8 @@ export function sameImageBytes(bytes: Buffer | null, page: { content_hash?: stri
 export interface ManagedSyncImageContext {
   root: string;
   snapshot: PageSnapshot | null;
-  /** A Git rename: the page at this slug (the old path's) is retired when the image publishes at the new slug. */
-  renamedFrom?: { slug: string };
+  /** A Git rename: the existing image page moves in place to the new slug, preserving attachments and page-id rows. */
+  renamedFrom?: { slug: string; sourcePath?: string; pageId?: number; revision?: string };
   noEmbed: boolean;
   companyApproval: boolean;
   /** The sync-wide validation (cursor, authority, file hash, origin); runs with the import's own under the apply transaction. */
@@ -61,9 +62,9 @@ export interface ManagedSyncImageContext {
  * no-op (the same bytes, a complete index) before any provider call, OCRs and
  * embeds otherwise, and hands back the guarded apply. The text embedding of
  * the image's caption chunk is deferred to `embed --stale`, as `gbrain import`
- * defers it. A renamed image publishes as a new page at the new slug and
- * soft-deletes the old one (its single chunk and file row are rebuilt from the
- * same bytes; an image page has no history worth carrying across the move).
+ * defers it. A renamed image moves its existing page in place via `updateSlug`
+ * (preserving `pages.id`, user-uploaded attachments, page-id rows, and slug
+ * bindings across subsequent purges) and replaces only its own repo-asset row.
  */
 export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; path: string; rawHash: string | null; lineEndingOnly?: boolean },
   ctx: ManagedSyncImageContext): Promise<PreparedMutation> {
@@ -81,24 +82,53 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
   const filePath = join(ctx.root, p.path);
   if (!existsSync(filePath)) throw refuse('source_changed', 'The imported image left the working tree.',
     `${p.path} is no longer in the working tree of ${row.source_id}, so nothing was imported from it; commit the removal or restore the file, then sync again.`);
+  const source = { sourceId: row.source_id };
+  const renamedSnapshot = ctx.renamedFrom
+    ? await engine.readPageSnapshot(ctx.renamedFrom.slug, { ...source, includeDeleted: true })
+    : null;
+  if (ctx.renamedFrom && (!renamedSnapshot || renamedSnapshot.page.deleted_at != null
+    || (ctx.renamedFrom.pageId !== undefined && renamedSnapshot.page.id !== ctx.renamedFrom.pageId)
+    || (ctx.renamedFrom.revision !== undefined && renamedSnapshot.revision !== ctx.renamedFrom.revision))) {
+    throw refuse('revision_conflict', 'The renamed page changed after sync admission.',
+      `Page ${ctx.renamedFrom.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
+  }
   let prepared: Omit<PreparedContentImport, 'parsedPage'> | undefined;
   enterClaimStep(ctx.clock, 'image_import', undefined, 'db');
-  const result = await importImageFile(engine, filePath, p.sourcePath, { sourceId: row.source_id, noEmbed: ctx.noEmbed, bytes,
-    prepare: async value => { prepared = value; return value.result; } });
+  const importOpts = { sourceId: row.source_id, noEmbed: ctx.noEmbed, bytes,
+    prepare: async (value: Omit<PreparedContentImport, 'parsedPage'>) => { prepared = value; return value.result; } };
+  if (renamedSnapshot) attachRenamedImagePage(importOpts, renamedSnapshot.page);
+  const result = await importImageFile(engine, filePath, p.sourcePath, importOpts);
   if (!prepared || prepared.slug !== row.slug) throw refuse('invalid_params', result.error ?? 'The image could not be prepared.',
     `${p.sourcePath} could not be prepared as page ${row.slug}${result.error ? ` (${result.error})` : ''}; fix the file, then sync again.`);
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw refuse('revision_conflict', 'The image page changed during preparation.',
     `Page ${row.slug} changed while this sync was being prepared.`);
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, trust: await ownerImportTrust(engine, row, null, p.sourcePath),
+    ...(ctx.renamedFrom ? { additionalPageKeys: [{ sourceId: row.source_id, slug: ctx.renamedFrom.slug }] } : {}),
     validate: async tx => { await ctx.validate(tx); await ready.validate(tx); },
     noop: ready.noop && !ctx.renamedFrom, contentUnchanged: ready.noop && !ctx.renamedFrom, deferEmbedding: true, apply: async tx => {
-      if (ctx.renamedFrom) { await tx.createVersion(ctx.renamedFrom.slug, { sourceId: row.source_id }); await tx.softDeletePage(ctx.renamedFrom.slug, { sourceId: row.source_id }); }
-      await ready.apply(tx);
+      let movedPreimage: PageSnapshot | null = null;
+      if (ctx.renamedFrom) {
+        if (await tx.updateSlug(ctx.renamedFrom.slug, row.slug, source) !== 1) {
+          throw refuse('page_identity_changed', 'The renamed page could not move to its new slug.',
+            `Page ${ctx.renamedFrom.slug} could not move to ${row.slug}.`);
+        }
+        movedPreimage = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
+        if (!movedPreimage || movedPreimage.page.deleted_at != null) {
+          throw refuse('page_identity_changed', 'The renamed page could not be read at its new slug.',
+            `Page ${ctx.renamedFrom.slug} moved to ${row.slug}, but the moved row could not be read.`);
+        }
+        await deleteRenamedImageAssetFile(tx, row.source_id, movedPreimage.page.id, ctx.renamedFrom.slug, [
+          ctx.renamedFrom.sourcePath,
+          movedPreimage.page.source_path,
+          ctx.renamedFrom.slug,
+        ]);
+      }
+      await ready.apply(tx, movedPreimage);
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, liveOnly: true });
       await ctx.releaseHold(tx);
       await ctx.recordProvenance(tx);
-      mutation.postimage = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+      mutation.postimage = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
       return { status: ctx.renamedFrom ? 'renamed' : ready.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
         chunks: ready.result.chunks, noop: ready.noop && !ctx.renamedFrom, imported_file: true, ...(ctx.renamedFrom ? { renamed_from: ctx.renamedFrom.slug } : {}) };
     } };

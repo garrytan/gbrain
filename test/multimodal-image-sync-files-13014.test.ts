@@ -1,0 +1,717 @@
+/**
+ * Regression suite for two multimodal image-sync data-loss bugs:
+ *   1. #13014: importing/syncing an image at `<page_slug>/<filename>` must never
+ *      steal another page's, another source's, or a backend attachment's `files`
+ *      row, and purging the image page must never delete that attachment's blob.
+ *   2. #13009 (Row 7): renaming a synced image under managed sync with
+ *      `GBRAIN_EMBEDDING_MULTIMODAL=true` must preserve user-uploaded
+ *      attachments and page-id/slug user rows across subsequent purge while
+ *      replacing the image's own repo-asset row cleanly.
+ *
+ * Runs on both PGLite and real PostgreSQL 16 (via testBackends() +
+ * test/postgres-unit-arms.txt), covering managed sync, classic import/sync,
+ * embed --stale --images, and remote=true op callers.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { importImageFile } from '../src/core/import-file.ts';
+import { embedStaleImages } from '../src/core/embed-stale-images.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { buildChecks } from '../src/commands/doctor.ts';
+import { executeRawJsonb } from '../src/core/sql-query.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const PNG_BASE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+const pngWithTag = (tag: string) => Buffer.concat([PNG_BASE, Buffer.from(tag, 'utf8')]);
+const sha = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex');
+
+const git = (root: string, ...args: string[]) =>
+  execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+const commit = (root: string, message: string) => {
+  git(root, 'add', '-A');
+  git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', message);
+};
+
+const writeRepoFile = (root: string, relPath: string, body: string | Buffer) => {
+  mkdirSync(join(root, relPath, '..'), { recursive: true });
+  writeFileSync(join(root, relPath), body);
+};
+
+const origFetch = globalThis.fetch;
+
+for (const backend of testBackends()) {
+  describe(`multimodal image-sync attachment protection (#13014) and rename preservation (#13009 row 7) [${backend}]`, () => {
+    let engine: BrainEngine;
+    let close: () => Promise<void> = async () => {};
+    let home = '';
+    let storageDir = '';
+
+    const env = () => ({
+      GBRAIN_HOME: home,
+      GBRAIN_EMBEDDING_MULTIMODAL: 'true',
+      GBRAIN_EMBEDDING_IMAGE_OCR: 'false',
+      GBRAIN_INTERACTIVE: '0',
+      CI: '1',
+    });
+
+    const opCtx = (sourceId: string, remote = false): OperationContext => ({
+      engine,
+      config: {
+        engine: backend,
+        embedding_disabled: true,
+        storage: { backend: 'local', bucket: 'test-bucket', localPath: storageDir },
+      } as never,
+      logger: { info() {}, warn() {}, error() {} },
+      dryRun: false,
+      remote,
+      sourceId,
+    });
+
+    const callOp = (name: string, sourceId: string, params: Record<string, unknown>, remote = false) =>
+      withEnv(env(), () => operationsByName[name]!.handler(opCtx(sourceId, remote), params)) as Promise<Record<string, any>>;
+
+    const setupManagedSource = async (files: Record<string, string | Buffer>) => {
+      const sourceId = `m${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+      const root = join(home, sourceId);
+      mkdirSync(root, { recursive: true });
+      git(root, 'init', '-q');
+      for (const [rel, body] of Object.entries(files)) writeRepoFile(root, rel, body);
+      commit(root, 'initial');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [sourceId, root]);
+      await claimWorktree(engine, sourceId, root);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      return { sourceId, root };
+    };
+
+    const setupClassicSource = async () => {
+      const sourceId = `c${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+      const root = join(home, sourceId);
+      mkdirSync(root, { recursive: true });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [sourceId, root]);
+      return { sourceId, root };
+    };
+
+    beforeAll(async () => {
+      home = mkdtempSync(join(realpathSync.native(tmpdir()), `gbrain-13014-${backend}-`));
+      if (backend === 'postgres') {
+        const db = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        engine = db.engine;
+        close = db.close;
+      } else {
+        engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        close = () => engine.disconnect();
+      }
+    }, 180_000);
+
+    beforeEach(() => {
+      storageDir = mkdtempSync(join(home, 'storage-'));
+      globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
+        if (!String(url).includes('voyageai.com')) return origFetch(url as string, init as RequestInit);
+        const n = (init?.body ? JSON.parse(init.body) as { inputs?: unknown[] } : {}).inputs?.length ?? 1;
+        return new Response(
+          JSON.stringify({
+            data: Array.from({ length: n }, (_, index) => ({ embedding: Array.from({ length: 1024 }, () => 0.1), index })),
+            model: 'voyage-multimodal-3',
+            usage: { total_tokens: 10 * n },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch;
+      __setEmbedTransportForTests((async (args: { values: unknown[] }) => ({
+        embeddings: args.values.map(() => Array.from({ length: 1536 }, () => 0.1)),
+      })) as never);
+      configureGateway({
+        embedding_model: 'openai:text-embedding-3-small',
+        embedding_multimodal_model: 'voyage:voyage-multimodal-3',
+        embedding_dimensions: 1536,
+        env: { OPENAI_API_KEY: 'test-key', VOYAGE_API_KEY: 'test-key' },
+      });
+    });
+
+    afterEach(() => {
+      globalThis.fetch = origFetch;
+      __setEmbedTransportForTests(null);
+      resetGateway();
+    });
+
+    afterAll(async () => {
+      await withEnv(env(), async () => {
+        await disposePersistenceConsumer(engine);
+        await close();
+      });
+      rmSync(home, { recursive: true, force: true });
+    }, 120_000);
+
+    test('#13014 rows 1, 2, 4: managed image sync never steals an attachment row or purges its stored blob', () =>
+      withEnv(env(), async () => {
+        const personSlug = `people/alice-example-${randomUUID().slice(0, 6)}`;
+        const imageRel = `${personSlug}/photo.png`;
+        const { sourceId, root } = await setupManagedSource({
+          [`${personSlug}.md`]: '---\ntype: person\ntitle: Alice Example\n---\n# Alice Example\n\nProfile note.\n',
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+        const alice = (await engine.getPage(personSlug, { sourceId }))!;
+
+        // Upload an attachment to Alice's page (storage_path = <personSlug>/photo.png).
+        const uploadedBytes = pngWithTag('uploaded-alice-attachment');
+        const uploadPath = join(home, `upload-${randomUUID().slice(0, 6)}`, 'photo.png');
+        mkdirSync(join(uploadPath, '..'), { recursive: true });
+        writeFileSync(uploadPath, uploadedBytes);
+        const uploaded = await callOp('file_upload', sourceId, { path: uploadPath, page_slug: personSlug });
+        expect(uploaded).toMatchObject({ status: 'uploaded', storage_path: imageRel });
+        const expectedHash = sha(uploadedBytes);
+
+        // Commit a DIFFERENT image at the exact colliding repo path and sync.
+        const repoImageBytes = pngWithTag('repo-synced-image-bytes');
+        writeRepoFile(root, imageRel, repoImageBytes);
+        commit(root, 'add colliding image');
+        const synced = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(synced.status).toBe('synced');
+        expect(synced.added).toBe(1);
+
+        // Image page imported cleanly, while Alice's attachment row stayed intact.
+        const imgPage = (await engine.getPage(imageRel, { sourceId }))!;
+        expect(imgPage.type).toBe('image');
+        const aliceFiles = (await callOp('file_list', sourceId, { slug: personSlug })) as unknown as Array<Record<string, unknown>>;
+        expect(aliceFiles).toHaveLength(1);
+        expect(aliceFiles[0]).toMatchObject({
+          page_slug: personSlug,
+          filename: 'photo.png',
+          storage_path: imageRel,
+          content_hash: expectedHash,
+        });
+        const [storedRow] = await engine.executeRaw<{ source_id: string; page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT source_id, page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [imageRel],
+        );
+        expect(storedRow).toEqual({
+          source_id: sourceId,
+          page_id: alice.id,
+          page_slug: personSlug,
+          content_hash: expectedHash,
+        });
+
+        // Row 1: purging the image page must NOT delete Alice's files row or blob!
+        const imgSnapshot = await engine.readPageSnapshot(imageRel, { sourceId, includeDeleted: true });
+        const purged = await callOp('delete_page', sourceId, {
+          slug: imageRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: imgSnapshot!.revision,
+        });
+        expect(purged.status).toBe('purged');
+        expect(purged.purge.removed.files).toBe(0);
+        expect(purged.purge.blobs_deleted).toBe(0);
+        expect(existsSync(join(storageDir, imageRel))).toBe(true);
+        expect(readFileSync(join(storageDir, imageRel))).toEqual(uploadedBytes);
+        const aliceFilesAfterPurge = (await callOp('file_list', sourceId, { slug: personSlug })) as unknown as Array<Record<string, unknown>>;
+        expect(aliceFilesAfterPurge).toHaveLength(1);
+        expect(aliceFilesAfterPurge[0]!.content_hash).toBe(expectedHash);
+
+        // Row 4: second colliding attachment on Alice's page; sync colliding repo image, git rm, sync, and retention-purge.
+        const diagramRel = `${personSlug}/diagram.png`;
+        const diagramBytes = pngWithTag('uploaded-alice-diagram');
+        const diagramUploadPath = join(home, `upload-${randomUUID().slice(0, 6)}`, 'diagram.png');
+        mkdirSync(join(diagramUploadPath, '..'), { recursive: true });
+        writeFileSync(diagramUploadPath, diagramBytes);
+        const diagramUploaded = await callOp('file_upload', sourceId, { path: diagramUploadPath, page_slug: personSlug });
+        expect(diagramUploaded).toMatchObject({ status: 'uploaded', storage_path: diagramRel });
+        const diagramHash = sha(diagramBytes);
+
+        writeRepoFile(root, diagramRel, pngWithTag('repo-colliding-diagram'));
+        commit(root, 'add colliding diagram image');
+        const synced2 = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(synced2.status).toBe('synced');
+        expect(synced2.added).toBe(1);
+        git(root, 'rm', '-q', diagramRel);
+        commit(root, 'remove colliding diagram image');
+        const removed2 = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(removed2.status).toBe('synced');
+        expect(removed2.deleted).toBe(1);
+        const purgedDeleted = await purgeDeletedPagesCoordinated(engine, 0);
+        expect(purgedDeleted.count).toBeGreaterThanOrEqual(1);
+        expect(existsSync(join(storageDir, diagramRel))).toBe(true);
+        expect(readFileSync(join(storageDir, diagramRel))).toEqual(diagramBytes);
+        const [rowAfterRetention] = await engine.executeRaw<{ page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [diagramRel],
+        );
+        expect(rowAfterRetention).toEqual({ page_id: alice.id, page_slug: personSlug, content_hash: diagramHash });
+      }), 240_000);
+
+    test('#13014 row 3 & remote=true: remote file_upload survives image re-sync after modification and image purge', () =>
+      withEnv(env(), async () => {
+        const personSlug = `people/bob-example-${randomUUID().slice(0, 6)}`;
+        const imageRel = `${personSlug}/tiny.avif`;
+        const fixtureBytes = readFileSync('test/fixtures/images/tiny.avif');
+        const repoV1 = readFileSync('test/fixtures/images/tiny.avif');
+        const { sourceId, root } = await setupManagedSource({
+          [`${personSlug}.md`]: '---\ntype: person\ntitle: Bob Example\n---\n# Bob Example\n\nProfile.\n',
+          [imageRel]: repoV1,
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+        const bob = (await engine.getPage(personSlug, { sourceId }))!;
+
+        // Remote caller (remote=true) uploads test/fixtures/images/tiny.avif (inside cwd) to Bob's page.
+        const uploaded = await callOp('file_upload', sourceId, { path: 'test/fixtures/images/tiny.avif', page_slug: personSlug }, true);
+        expect(uploaded).toMatchObject({ status: 'uploaded', storage_path: imageRel });
+        const uploadedHash = sha(fixtureBytes);
+
+        // Now modify the repo image (using PNG bytes under another extension? Keep valid AVIF or edit via PNG fixture:
+        // we can test the same flow with PNG under local and AVIF under remote=true!).
+        // To modify the image at imageRel with noEmbed=true, any non-empty PNG/AVIF bytes work if we pass noEmbed.
+        // Here tiny.avif is valid AVIF; let's re-sync with noEmbed: true after appending a comment/bytes to a PNG image,
+        // and verify remote=true file_list reads Bob's attachment intact!
+        const personPngSlug = `people/carol-example-${randomUUID().slice(0, 6)}`;
+        const pngRel = `${personPngSlug}/photo.png`;
+        writeRepoFile(root, `${personPngSlug}.md`, '---\ntype: person\ntitle: Carol Example\n---\n# Carol Example\n\nProfile.\n');
+        writeRepoFile(root, pngRel, pngWithTag('repo-v1'));
+        commit(root, 'add carol and repo image v1');
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+        const carol = (await engine.getPage(personPngSlug, { sourceId }))!;
+
+        // Upload Carol's attachment over the same key (simulating pre-existing upload).
+        const carolAttachment = pngWithTag('carol-uploaded-photo');
+        const uploadPath = join(home, `carol-${randomUUID().slice(0, 6)}`, 'photo.png');
+        mkdirSync(join(uploadPath, '..'), { recursive: true });
+        writeFileSync(uploadPath, carolAttachment);
+        await callOp('file_upload', sourceId, { path: uploadPath, page_slug: personPngSlug });
+        const carolHash = sha(carolAttachment);
+
+        // Now modify the repo image and sync again (Row 3): must NOT steal Carol's attachment row back!
+        writeRepoFile(root, pngRel, pngWithTag('repo-v2-modified'));
+        commit(root, 'modify repo image v2');
+        const resynced = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(resynced.status).toBe('synced');
+        expect(resynced.modified).toBe(1);
+
+        // Both remote=true and local file_list still show Carol's attachment, and Bob's remote-uploaded attachment is intact.
+        const remoteCarol = (await callOp('file_list', sourceId, { slug: personPngSlug }, true)) as unknown as Array<Record<string, unknown>>;
+        expect(remoteCarol).toHaveLength(1);
+        expect(remoteCarol[0]).toMatchObject({ page_slug: personPngSlug, storage_path: pngRel, content_hash: carolHash });
+        const remoteBob = (await callOp('file_list', sourceId, { slug: personSlug }, true)) as unknown as Array<Record<string, unknown>>;
+        expect(remoteBob).toHaveLength(1);
+        expect(remoteBob[0]).toMatchObject({ page_slug: personSlug, storage_path: imageRel, content_hash: uploadedHash });
+        const [carolRow] = await engine.executeRaw<{ page_id: number; content_hash: string }>(
+          'SELECT page_id, content_hash FROM files WHERE storage_path = $1',
+          [pngRel],
+        );
+        expect(carolRow).toEqual({ page_id: carol.id, content_hash: carolHash });
+        const [bobRow] = await engine.executeRaw<{ page_id: number; content_hash: string }>(
+          'SELECT page_id, content_hash FROM files WHERE storage_path = $1',
+          [imageRel],
+        );
+        expect(bobRow).toEqual({ page_id: bob.id, content_hash: uploadedHash });
+
+        // Purging the image page leaves Carol's attachment & blob intact, while purging Carol removes her own attachment & blob.
+        const imgSnap = await engine.readPageSnapshot(pngRel, { sourceId, includeDeleted: true });
+        const purgedImg = await callOp('delete_page', sourceId, {
+          slug: pngRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: imgSnap!.revision,
+        });
+        expect(purgedImg.purge.blobs_deleted).toBe(0);
+        expect(readFileSync(join(storageDir, pngRel))).toEqual(carolAttachment);
+
+        const carolSnap = await engine.readPageSnapshot(personPngSlug, { sourceId, includeDeleted: true });
+        const purgedCarol = await callOp('delete_page', sourceId, {
+          slug: personPngSlug,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: carolSnap!.revision,
+        });
+        expect(purgedCarol.purge.removed.files).toBe(1);
+        expect(purgedCarol.purge.blobs_deleted).toBe(1);
+        expect(existsSync(join(storageDir, pngRel))).toBe(false);
+      }), 240_000);
+
+    test('#13014 rows 5, 6, 7 & cross-source: classic importImageFile, embedStaleImages, unbound/legacy/git rows, cross-source isolation, and control update', () =>
+      withEnv(env(), async () => {
+        const srcA = await setupClassicSource();
+        const srcB = await setupClassicSource();
+
+        // Cross-source attachment protection: srcA uploads attachment at people/cross-example/photo.png;
+        // srcB imports an image at the exact same relative path.
+        const crossSlug = `people/cross-example-${randomUUID().slice(0, 6)}`;
+        const crossPath = `${crossSlug}/photo.png`;
+        await engine.putPage(crossSlug, { type: 'person', title: 'Cross Example', compiled_truth: 'A', timeline: '' }, { sourceId: srcA.sourceId });
+        const crossPageA = (await engine.getPage(crossSlug, { sourceId: srcA.sourceId }))!;
+        const attBytes = pngWithTag('cross-source-attachment');
+        const attFile = join(home, `cross-${randomUUID().slice(0, 6)}`, 'photo.png');
+        mkdirSync(join(attFile, '..'), { recursive: true });
+        writeFileSync(attFile, attBytes);
+        await callOp('file_upload', srcA.sourceId, { path: attFile, page_slug: crossSlug });
+        const attHash = sha(attBytes);
+
+        const imgBFile = join(srcB.root, crossPath);
+        writeRepoFile(srcB.root, crossPath, pngWithTag('src-b-image'));
+        const resB = await importImageFile(engine, imgBFile, crossPath, { sourceId: srcB.sourceId, noEmbed: true });
+        expect(resB.status).toBe('imported');
+        const [crossRow] = await engine.executeRaw<{ source_id: string; page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT source_id, page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [crossPath],
+        );
+        expect(crossRow).toEqual({
+          source_id: srcA.sourceId,
+          page_id: crossPageA.id,
+          page_slug: crossSlug,
+          content_hash: attHash,
+        });
+
+        // Cross-source synced image isolation: srcA imports photos/shared.png, then srcB imports photos/shared.png.
+        const sharedRel = `photos/shared-${randomUUID().slice(0, 6)}.png`;
+        const sharedA = pngWithTag('shared-a');
+        writeRepoFile(srcA.root, sharedRel, sharedA);
+        expect((await importImageFile(engine, join(srcA.root, sharedRel), sharedRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        const sharedPageA = (await engine.getPage(sharedRel, { sourceId: srcA.sourceId }))!;
+        writeRepoFile(srcB.root, sharedRel, pngWithTag('shared-b'));
+        expect((await importImageFile(engine, join(srcB.root, sharedRel), sharedRel, { sourceId: srcB.sourceId, noEmbed: true })).status).toBe('imported');
+        const [sharedRow] = await engine.executeRaw<{ source_id: string; page_id: number; content_hash: string }>(
+          'SELECT source_id, page_id, content_hash FROM files WHERE storage_path = $1',
+          [sharedRel],
+        );
+        expect(sharedRow).toEqual({ source_id: srcA.sourceId, page_id: sharedPageA.id, content_hash: sha(sharedA) });
+
+        // Row 6 (embed --stale --images) & Row 5 (classic purgeDeletedPages): rebuilding a stale image never steals an attachment.
+        const staleSlug = `people/stale-example-${randomUUID().slice(0, 6)}`;
+        const staleRel = `${staleSlug}/photo.png`;
+        await engine.putPage(staleSlug, { type: 'person', title: 'Stale Example', compiled_truth: 'S', timeline: '' }, { sourceId: srcA.sourceId });
+        const stalePerson = (await engine.getPage(staleSlug, { sourceId: srcA.sourceId }))!;
+        const staleAttBytes = pngWithTag('stale-attachment');
+        const staleAttFile = join(home, `stale-${randomUUID().slice(0, 6)}`, 'photo.png');
+        mkdirSync(join(staleAttFile, '..'), { recursive: true });
+        writeFileSync(staleAttFile, staleAttBytes);
+        await callOp('file_upload', srcA.sourceId, { path: staleAttFile, page_slug: staleSlug });
+
+        writeRepoFile(srcA.root, staleRel, pngWithTag('stale-repo-img'));
+        expect((await importImageFile(engine, join(srcA.root, staleRel), staleRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        // Now run embedStaleImages to rebuild the vectorless image page: must still leave attachment untouched!
+        const swept = await embedStaleImages(engine, { sourceId: srcA.sourceId, dryRun: false });
+        expect(swept.rebuilt).toBeGreaterThanOrEqual(1);
+        const [staleRowAfterEmbed] = await engine.executeRaw<{ page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [staleRel],
+        );
+        expect(staleRowAfterEmbed).toEqual({ page_id: stalePerson.id, page_slug: staleSlug, content_hash: sha(staleAttBytes) });
+
+        // Row 5 (classic purgeDeletedPages): soft-deleting and purging the image page leaves the attachment bound to stalePerson!
+        await engine.softDeletePage(staleRel, { sourceId: srcA.sourceId });
+        await engine.purgeDeletedPages(0);
+        const [staleRowAfterClassicPurge] = await engine.executeRaw<{ page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [staleRel],
+        );
+        expect(staleRowAfterClassicPurge).toEqual({ page_id: stalePerson.id, page_slug: staleSlug, content_hash: sha(staleAttBytes) });
+
+        // Unbound (page_id IS NULL) legacy attachment, git-lane upload-raw row, and corrupt #2339 string-scalar metadata row are all protected.
+        const unboundSlug = `people/unbound-${randomUUID().slice(0, 6)}`;
+        const unboundRel = `${unboundSlug}/photo.png`;
+        await executeRawJsonb(
+          engine,
+          `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+           VALUES ($1, $2, NULL, 'photo.png', $3, 'image/png', 12, 'unbound-hash', $4::jsonb)`,
+          [srcA.sourceId, unboundSlug, unboundRel],
+          [{}],
+        );
+        writeRepoFile(srcA.root, unboundRel, pngWithTag('unbound-collision-img'));
+        expect((await importImageFile(engine, join(srcA.root, unboundRel), unboundRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        const [unboundRow] = await engine.executeRaw<{ page_id: number | null; page_slug: string; content_hash: string }>(
+          'SELECT page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [unboundRel],
+        );
+        expect(unboundRow).toEqual({ page_id: null, page_slug: unboundSlug, content_hash: 'unbound-hash' });
+
+        // Git-lane upload-raw attachment (metadata.storage = 'git') and #2339 string-scalar metadata row are protected.
+        const gitRawRel = `people/gitraw-${randomUUID().slice(0, 6)}/photo.png`;
+        await executeRawJsonb(
+          engine,
+          `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+           VALUES ($1, $2, NULL, 'photo.png', $2, 'image/png', 12, 'gitraw-hash', $3::jsonb)`,
+          [srcA.sourceId, gitRawRel],
+          [{ storage: 'git' }],
+        );
+        writeRepoFile(srcA.root, gitRawRel, pngWithTag('gitraw-collision-img'));
+        expect((await importImageFile(engine, join(srcA.root, gitRawRel), gitRawRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        const [gitRawRow] = await engine.executeRaw<{ page_id: number | null; content_hash: string }>(
+          'SELECT page_id, content_hash FROM files WHERE storage_path = $1',
+          [gitRawRel],
+        );
+        expect(gitRawRow).toEqual({ page_id: null, content_hash: 'gitraw-hash' });
+
+        const scalarRel = `people/scalar-${randomUUID().slice(0, 6)}/photo.png`;
+        await engine.executeRaw(
+          `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+           VALUES ($1, $2, NULL, 'photo.png', $2, 'image/png', 12, 'scalar-hash', '"{\\\"storage\\\":\\\"local\\\"}"'::jsonb)`,
+          [srcA.sourceId, scalarRel],
+        );
+        writeRepoFile(srcA.root, scalarRel, pngWithTag('scalar-collision-img'));
+        expect((await importImageFile(engine, join(srcA.root, scalarRel), scalarRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        const [scalarRow] = await engine.executeRaw<{ page_id: number | null; content_hash: string }>(
+          'SELECT page_id, content_hash FROM files WHERE storage_path = $1',
+          [scalarRel],
+        );
+        expect(scalarRow).toEqual({ page_id: null, content_hash: 'scalar-hash' });
+
+        // Row 7 (control): an uncontested image updates its own files row in place when its bytes change (including healing legacy metadata = {}).
+        const ctrlRel = `photos/control-${randomUUID().slice(0, 6)}.png`;
+        const ctrlV1 = pngWithTag('ctrl-v1');
+        const ctrlV2 = pngWithTag('ctrl-v2');
+        writeRepoFile(srcA.root, ctrlRel, ctrlV1);
+        expect((await importImageFile(engine, join(srcA.root, ctrlRel), ctrlRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        // Simulate pre-fix legacy metadata = {} on the image's own row.
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [ctrlRel], [{}]);
+        writeRepoFile(srcA.root, ctrlRel, ctrlV2);
+        expect((await importImageFile(engine, join(srcA.root, ctrlRel), ctrlRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        const ctrlFile = await engine.getFile(srcA.sourceId, ctrlRel);
+        expect(ctrlFile).not.toBeNull();
+        expect(ctrlFile!.content_hash).toBe(sha(ctrlV2));
+        expect(ctrlFile!.size_bytes).toBe(ctrlV2.length);
+      }), 240_000);
+
+    test('#13014 defense-in-depth: purging a synced image page deletes its DB files row without deleting an unrelated storage-backend object', () =>
+      withEnv(env(), async () => {
+        const soloRel = `photos/solo-${randomUUID().slice(0, 6)}.png`;
+        const { sourceId } = await setupManagedSource({
+          [soloRel]: pngWithTag('solo-repo-image'),
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+        // Place an unrelated object in the local storage backend at the same path.
+        const unrelatedBlob = Buffer.from('unrelated-storage-blob');
+        mkdirSync(join(storageDir, soloRel, '..'), { recursive: true });
+        writeFileSync(join(storageDir, soloRel), unrelatedBlob);
+
+        const snap = await engine.readPageSnapshot(soloRel, { sourceId, includeDeleted: true });
+        const purged = await callOp('delete_page', sourceId, {
+          slug: soloRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: snap!.revision,
+        });
+        expect(purged.status).toBe('purged');
+        expect(purged.purge.removed.files).toBe(1);
+        expect(purged.purge.blobs_deleted).toBe(0);
+        expect(await engine.getFile(sourceId, soloRel)).toBeNull();
+        expect(readFileSync(join(storageDir, soloRel))).toEqual(unrelatedBlob);
+      }), 180_000);
+
+    test('#13009 row 7: managed multimodal image rename preserves user attachments and page-id/slug rows across purge while updating the image row cleanly', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const oldRel = `notes/moved-${tag}.png`;
+        const newRel = `notes/archived-${tag}.png`;
+        const imgBytes = pngWithTag(`rename-img-${tag}`);
+        const { sourceId, root } = await setupManagedSource({
+          'notes/plain.md': '---\ntype: note\ntitle: Plain\n---\n# Plain\n\nLinks to image.\n',
+          [oldRel]: imgBytes,
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).added).toBe(2);
+        const oldPage = (await engine.getPage(oldRel, { sourceId }))!;
+        const plainPage = (await engine.getPage('notes/plain', { sourceId }))!;
+
+        // Attach TWO user files to the synced image page (a PDF and an image attachment).
+        const pdfBytes = Buffer.from(`pdf-attachment-bytes-${tag}`);
+        const extraPngBytes = pngWithTag(`extra-attachment-${tag}`);
+        const uploadDir = join(home, `rename-uploads-${tag}`);
+        mkdirSync(uploadDir, { recursive: true });
+        const pdfPath = join(uploadDir, 'caption.pdf');
+        const extraPngPath = join(uploadDir, 'extra.png');
+        writeFileSync(pdfPath, pdfBytes);
+        writeFileSync(extraPngPath, extraPngBytes);
+        await callOp('file_upload', sourceId, { path: pdfPath, page_slug: oldRel });
+        await callOp('file_upload', sourceId, { path: extraPngPath, page_slug: oldRel });
+
+        // Attach page-id-keyed and slug-keyed user rows to the image page.
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
+          await executeRawJsonb(
+            tx,
+            'INSERT INTO raw_data (page_id, source, data) VALUES ($1, $2, $3::jsonb)',
+            [oldPage.id, 'manual-note'],
+            [{ caption: 'preserve-me' }],
+          );
+          await tx.executeRaw(
+            "INSERT INTO takes (page_id, row_num, claim, kind, holder) VALUES ($1, 1, 'Important take on image', 'take', 'brain')",
+            [oldPage.id],
+          );
+
+          await tx.addLink('notes/plain', oldRel, 'see photo', 'related', 'manual', 'notes/plain', 'body', {
+            fromSourceId: sourceId, toSourceId: sourceId, originSourceId: sourceId,
+          });
+          await tx.executeRaw(
+            "INSERT INTO timeline_entries (page_id, date, summary, source) VALUES ($1, '2025-05-01', 'Captured at launch', 'manual')",
+            [oldPage.id],
+          );
+          await tx.executeRaw(
+            "INSERT INTO facts (source_id, entity_slug, fact, source, visibility, source_markdown_slug, confidence) VALUES ($1, $2, 'Captured on film', 'manual', 'world', $2, 0.9)",
+            [sourceId, oldRel],
+          );
+          await tx.executeRaw(
+            "INSERT INTO page_aliases (source_id, alias_norm, slug, origin) VALUES ($1, $2, $3, 'frontmatter')",
+            [sourceId, `hero photo ${tag}`, oldRel],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+
+        // Rename the image in Git and sync.
+        git(root, 'mv', oldRel, newRel);
+        commit(root, 'rename synced image');
+        const renamed = await performManagedSync(engine, { sourceId, noPull: true });
+        expect(renamed.status).toBe('synced');
+        expect(renamed.renamed).toBe(1);
+
+        // The renamed image keeps the SAME page id, and no soft-deleted page remains at the old slug.
+        const newPage = (await engine.getPage(newRel, { sourceId }))!;
+        expect(newPage).not.toBeNull();
+        expect(newPage.id).toBe(oldPage.id);
+        expect(newPage.title).toBe(`archived-${tag}.png`);
+        expect(newPage.source_path).toBe(newRel);
+        expect(await engine.getPage(oldRel, { sourceId, includeDeleted: true })).toBeNull();
+        expect(await engine.resolveSlugWithAlias(oldRel, sourceId)).toBe(newRel);
+
+        // Files: both user attachments moved to newRel, image's own row moved cleanly to newRel, and stale oldRel row is gone.
+        const pageFiles = await engine.listFilesForPage(newPage.id);
+        expect(pageFiles.map(f => [f.filename, f.page_slug, f.storage_path]).sort()).toEqual([
+          [`archived-${tag}.png`, newRel, newRel],
+          ['caption.pdf', newRel, `${oldRel}/caption.pdf`],
+          ['extra.png', newRel, `${oldRel}/extra.png`],
+        ]);
+        expect(await engine.getFile(sourceId, oldRel)).toBeNull();
+
+        // Both local and remote=true file_list see all 3 files under newRel and 0 under oldRel.
+        for (const remote of [false, true]) {
+          const listedNew = (await callOp('file_list', sourceId, { slug: newRel }, remote)) as unknown as Array<{ filename: string }>;
+          expect(listedNew.map(f => f.filename).sort()).toEqual([`archived-${tag}.png`, 'caption.pdf', 'extra.png']);
+          const listedOld = (await callOp('file_list', sourceId, { slug: oldRel }, remote)) as unknown as Array<{ filename: string }>;
+          expect(listedOld).toEqual([]);
+        }
+
+        // Subsequent coordinated purge of deleted pages deletes nothing; attachments, blobs, and all user rows survive!
+        const purged = await purgeDeletedPagesCoordinated(engine, 0);
+        expect(purged.count).toBe(0);
+        expect(readFileSync(join(storageDir, `${oldRel}/caption.pdf`))).toEqual(pdfBytes);
+        expect(readFileSync(join(storageDir, `${oldRel}/extra.png`))).toEqual(extraPngBytes);
+        expect((await engine.listFilesForPage(newPage.id)).map(f => f.filename).sort()).toEqual([
+          `archived-${tag}.png`, 'caption.pdf', 'extra.png',
+        ]);
+        expect(await engine.executeRaw('SELECT source FROM raw_data WHERE page_id = $1', [newPage.id])).toEqual([{ source: 'manual-note' }]);
+        expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [newPage.id])).toEqual([{ claim: 'Important take on image' }]);
+        expect(await engine.executeRaw('SELECT from_page_id FROM links WHERE to_page_id = $1', [newPage.id])).toEqual([{ from_page_id: plainPage.id }]);
+        expect(await engine.executeRaw('SELECT summary FROM timeline_entries WHERE page_id = $1', [newPage.id])).toEqual([{ summary: 'Captured at launch' }]);
+        expect(await engine.executeRaw('SELECT entity_slug FROM facts WHERE source_id = $1 AND fact = $2', [sourceId, 'Captured on film'])).toEqual([{ entity_slug: newRel }]);
+        expect(await engine.executeRaw('SELECT slug FROM page_aliases WHERE source_id = $1 AND alias_norm = $2', [sourceId, `hero photo ${tag}`])).toEqual([{ slug: newRel }]);
+
+        // Doctor image_assets reports no vanished image at the old path.
+        const imgCheck = (await buildChecks(engine, [])).find(c => c.name === 'image_assets')!;
+        expect(imgCheck.message).not.toContain(oldRel);
+      }), 240_000);
+
+    test('#13009 row 7 + #13014 combined: renaming an image onto a path occupied by another page\'s attachment preserves both pages\' attachments, and chained renames + legacy metadata work cleanly', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const personSlug = `people/dana-example-${tag}`;
+        const collidingRel = `${personSlug}/photo.png`;
+        const startRel = `notes/step1-${tag}.png`;
+        const midRel = `notes/step2-${tag}.png`;
+
+        const { sourceId, root } = await setupManagedSource({
+          [`${personSlug}.md`]: '---\ntype: person\ntitle: Dana Example\n---\n# Dana Example\n\nProfile.\n',
+          [startRel]: pngWithTag(`chain-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).added).toBe(2);
+        const dana = (await engine.getPage(personSlug, { sourceId }))!;
+        const imgPage = (await engine.getPage(startRel, { sourceId }))!;
+
+        // Simulate legacy pre-fix metadata = {} on the image's own repo row.
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [startRel], [{}]);
+
+        // Upload attachment to Dana (colliding key) AND attachment to startRel image.
+        const danaBytes = pngWithTag(`dana-att-${tag}`);
+        const imgAttBytes = Buffer.from(`img-att-${tag}`);
+        const uploadDir = join(home, `combo-${tag}`);
+        mkdirSync(uploadDir, { recursive: true });
+        const danaFile = join(uploadDir, 'photo.png');
+        const imgAttFile = join(uploadDir, 'notes.pdf');
+        writeFileSync(danaFile, danaBytes);
+        writeFileSync(imgAttFile, imgAttBytes);
+        await callOp('file_upload', sourceId, { path: danaFile, page_slug: personSlug });
+        await callOp('file_upload', sourceId, { path: imgAttFile, page_slug: startRel });
+
+        // Rename 1: step1 -> step2 (cleans legacy metadata={} repo row, preserves notes.pdf).
+        git(root, 'mv', startRel, midRel);
+        commit(root, 'rename step1 -> step2');
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).renamed).toBe(1);
+        expect(await engine.getFile(sourceId, startRel)).toBeNull();
+        expect((await engine.listFilesForPage(imgPage.id)).map(f => [f.filename, f.page_slug]).sort()).toEqual([
+          ['notes.pdf', midRel],
+          [`step2-${tag}.png`, midRel],
+        ]);
+
+        // Rename 2: step2 -> people/dana-example-<tag>/photo.png (collides with Dana's uploaded photo.png!).
+        mkdirSync(join(root, personSlug), { recursive: true });
+        git(root, 'mv', midRel, collidingRel);
+        commit(root, 'rename step2 -> colliding path');
+        expect((await performManagedSync(engine, { sourceId, noPull: true })).renamed).toBe(1);
+
+        // Run purge-deleted: nothing lost!
+        await purgeDeletedPagesCoordinated(engine, 0);
+
+        // Dana's photo.png row and blob are 100% untouched.
+        const [danaRow] = await engine.executeRaw<{ page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [collidingRel],
+        );
+        expect(danaRow).toEqual({ page_id: dana.id, page_slug: personSlug, content_hash: sha(danaBytes) });
+        expect(readFileSync(join(storageDir, collidingRel))).toEqual(danaBytes);
+
+        // Renamed image page keeps its page id and its notes.pdf attachment, and stale midRel row is gone.
+        const finalImg = (await engine.getPage(collidingRel, { sourceId }))!;
+        expect(finalImg.id).toBe(imgPage.id);
+        expect(await engine.getFile(sourceId, midRel)).toBeNull();
+        expect((await engine.listFilesForPage(finalImg.id)).map(f => [f.filename, f.page_slug, f.storage_path])).toEqual([
+          ['notes.pdf', collidingRel, `${startRel}/notes.pdf`],
+        ]);
+        expect(readFileSync(join(storageDir, `${startRel}/notes.pdf`))).toEqual(imgAttBytes);
+
+        // Purging the renamed colliding image removes only its own notes.pdf attachment; Dana's photo.png survives intact.
+        const finalSnap = await engine.readPageSnapshot(collidingRel, { sourceId, includeDeleted: true });
+        const purgedFinal = await callOp('delete_page', sourceId, {
+          slug: collidingRel,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: finalSnap!.revision,
+        });
+        expect(purgedFinal.status).toBe('purged');
+        expect(purgedFinal.purge.removed.files).toBe(1);
+        expect(purgedFinal.purge.blobs_deleted).toBe(1);
+        expect(existsSync(join(storageDir, `${startRel}/notes.pdf`))).toBe(false);
+        expect(readFileSync(join(storageDir, collidingRel))).toEqual(danaBytes);
+        const [danaRowAfter] = await engine.executeRaw<{ page_id: number; page_slug: string; content_hash: string }>(
+          'SELECT page_id, page_slug, content_hash FROM files WHERE storage_path = $1',
+          [collidingRel],
+        );
+        expect(danaRowAfter).toEqual({ page_id: dana.id, page_slug: personSlug, content_hash: sha(danaBytes) });
+      }), 240_000);
+  });
+}
