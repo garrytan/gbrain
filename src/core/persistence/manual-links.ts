@@ -1,7 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { opError } from '../ops/contract.ts';
+import { OperationError, opError } from '../ops/contract.ts';
+import { resolveLinkTargetWithAliases } from '../engine-sql/links-fence-targets.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -112,10 +113,23 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const snapshot = (await wholeBodySnapshot(engine, stored, row.operation))!;
   const section = linksFenceSection(snapshot.page);
   const to = String(p.to).toLowerCase();
+  const resolvedTarget = await resolveLinkTargetWithAliases(engine, row.source_id, to);
+  const canonicalTo = resolvedTarget?.slug ?? to;
+  const targetAliases = resolvedTarget?.aliases ?? [];
+  if (row.authority.remote) {
+    try {
+      await authorizePageVisibility(engine, row.authority, canonicalTo);
+    } catch (error) {
+      if (row.operation === 'remove_link' && error instanceof OperationError && error.code === 'page_not_found') {
+        return { observedRevision: snapshot.revision, noop: true, apply: async () => ({ status: 'ok', removed: 0 }) };
+      }
+      throw error;
+    }
+  }
   // GST-1158 OV3: a proposed link publishes only while its target exists and the person it was proposed for may read it,
   // so a page deleted or turned private after the owner's yes never lands in a shared Links fence.
   if (row.operation === 'add_link' && row.authority?.attestedOp === 'memory_propose'
-    && !await (await import('./memory-proposals.ts')).linkTargetReadable(engine, row.authority, row.source_id, to)) {
+    && !await (await import('./memory-proposals.ts')).linkTargetReadable(engine, row.authority, row.source_id, canonicalTo)) {
     throw opError('page_not_found', `The link target ${to} was removed or is no longer readable by the person this link was proposed for.`,
       `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing; a new proposal is needed if the link is still wanted.`);
   }
@@ -137,14 +151,14 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     }
   }
   const kept = row.operation === 'add_link' && absent ? await keptLinksFenceRows(engine, pageId) : [];
-  if (row.operation === 'remove_link' && absent) await assertRemovalAttributable(engine, pageId, { to, linkType, linkSource });
+  if (row.operation === 'remove_link' && absent) await assertRemovalAttributable(engine, pageId, { to: canonicalTo, linkType, linkSource });
   const current = kept.length ? replaceOrInsertLinksFence(snapshot.page[section] ?? '', renderLinksFence(kept)) : snapshot.page[section] ?? '';
   let body: string;
   try {
     body = row.operation === 'add_link'
-      ? upsertLinksFenceRow(current, { to, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
-        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }).body
-      : removeLinksFenceRows(snapshot.page[section] ?? '', { to, type: linkType, source: linkSource }).body;
+      ? upsertLinksFenceRow(current, { to: canonicalTo, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
+        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }, targetAliases).body
+      : removeLinksFenceRows(snapshot.page[section] ?? '', { to: canonicalTo, aliases: targetAliases, type: linkType, source: linkSource }).body;
   } catch (error) {
     if (!(error instanceof LinksFenceRewriteRefusal)) throw error;
     throw opError('invalid_params', error.message,
@@ -160,12 +174,12 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     return { ...prepared, apply: async tx => {
       const outcome = await prepared.apply(tx);
       await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL`,
-        [pageId, row.source_id, to, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual']);
+        [pageId, row.source_id, canonicalTo, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual']);
       if (fence) await projectLinksFence(tx, origin, fence);
       return { ...outcome, status: 'ok' };
     } };
   }
-  const params = [pageId, row.source_id, to, MANAGED_LINK_SOURCES, linkType ?? null, linkSource ?? null];
+  const params = [pageId, row.source_id, canonicalTo, MANAGED_LINK_SOURCES, linkType ?? null, linkSource ?? null];
   return { ...prepared, apply: async tx => {
     const count = async () => Number((await tx.executeRaw<{ n: number }>(
       `SELECT count(*)::int AS n FROM links l, pages t WHERE ${RELATIONSHIP} AND ((${DATABASE_ONLY}) OR (${FENCED}))`, params))[0]?.n ?? 0);
@@ -176,7 +190,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       WHERE ${RELATIONSHIP} AND ((${DATABASE_ONLY}) OR ($7::boolean AND ${FENCED}))
       RETURNING l.to_page_id, l.link_type, l.link_source, l.origin_field IS NOT DISTINCT FROM '${LINKS_FENCE_ORIGIN_FIELD}' AS fenced`, [...params, fence === null]);
     if (dropped.some(edge => !edge.fenced) && (!linkSource || linkSource === 'manual')) {
-      await removeManualTransitions(tx, { from: row.slug, to, linkType, sourceId: row.source_id, databaseOnly: true });
+      await removeManualTransitions(tx, { from: row.slug, to: canonicalTo, linkType, sourceId: row.source_id, databaseOnly: true });
     }
     const removedRows = dropped.filter(edge => edge.fenced);
     // A dropped fence's removed rows take their own statements; statements stored before rows had sources go only

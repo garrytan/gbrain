@@ -611,7 +611,7 @@ src/core/link-relationships.ts	execute_raw	10
 src/core/link-single-value.ts	execute_raw	2
 src/core/link-source-check-repair.ts	execute_raw	3
 src/core/link-temporal-apply.ts	execute_raw	8
-src/core/links-fence-projection.ts	execute_raw	8
+src/core/links-fence-projection.ts	execute_raw	7
 src/core/loops/loops-store.ts	execute_raw	11
 src/core/maintenance/run.ts	execute_raw	1
 src/core/maintenance/status.ts	execute_raw	1
@@ -857,7 +857,7 @@ src/core/persistence/legacy-locks.ts	execute_raw	1
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
 src/core/persistence/limits.ts	execute_raw	3
 src/core/persistence/links-extraction-holds.ts	execute_raw	2
-src/core/persistence/links-preparation.ts	execute_raw	4
+src/core/persistence/links-preparation.ts	execute_raw	3
 src/core/persistence/local-edit-adoption.ts	execute_raw	7	GST-5715 (Gap A2): mid-settle commit requeue marks intent and releases unpublished claim inside transaction
 src/core/persistence/loop-fact-retirement.ts	execute_raw	7
 src/core/persistence/maintenance.ts	execute_raw	3

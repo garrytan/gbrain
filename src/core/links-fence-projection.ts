@@ -21,8 +21,17 @@ import { refreshRelationships, type RelationshipKey } from './link-relationships
 import { loadActivePackForLocalEngine } from './schema-pack/best-effort.ts';
 import { LINKS_FENCE_ORIGIN_FIELD, readPageLinksFence, type LinksFenceRow } from './links-fence.ts';
 import { identityIndexHasSource } from './schema-migrations/v302-link-transitions-source.ts';
+import { resolveLinksFenceTargets } from './engine-sql/links-fence-targets.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
+type DesiredFenceEdge = { to_page_id: number; link_type: string; link_source: string; context: string; validFrom?: string; validUntil?: string; rank: number };
+
+/** Merge two fence rows that resolve to the same (to_page_id, link_type, link_source), preferring the lower-rank (canonical) row. */
+function mergeDesiredFenceEdge(primary: DesiredFenceEdge, secondary: DesiredFenceEdge): DesiredFenceEdge {
+  const validFrom = primary.validFrom ?? (secondary.validFrom && (!primary.validUntil || secondary.validFrom <= primary.validUntil) ? secondary.validFrom : undefined);
+  const validUntil = primary.validUntil ?? (secondary.validUntil && (!validFrom || validFrom <= secondary.validUntil) ? secondary.validUntil : undefined);
+  return { ...primary, context: primary.context || secondary.context, validFrom, validUntil };
+}
 
 /**
  * The rows a page's fence projects, or null when the page has no readable fence (absent or malformed: nothing is
@@ -41,11 +50,19 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
   rows: readonly LinksFenceRow[]): Promise<{ created: number; removed: number }> {
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
-  const targets = rows.length ? await tx.executeRaw<{ id: number; slug: string }>(
-    'SELECT id, slug FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL', [sourceId, [...new Set(rows.map(row => row.to))]]) : [];
-  const ids = new Map(targets.map(target => [target.slug, Number(target.id)]));
-  const desired = rows.flatMap(row => ids.has(row.to) ? [{ to_page_id: ids.get(row.to)!, link_type: row.type, link_source: row.source,
-    context: sanitizeForJsonb(row.context), validFrom: row.validFrom, validUntil: row.validUntil }] : []);
+  const targets = rows.length ? await resolveLinksFenceTargets(tx, sourceId, rows.map(row => row.to)) : new Map();
+  const edgeKey = (row: { to_page_id: number; link_type: string; link_source: string }) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
+  const wanted = new Map<string, DesiredFenceEdge>();
+  for (const row of rows) {
+    const target = targets.get(row.to);
+    if (!target) continue;
+    const next: DesiredFenceEdge = { to_page_id: target.id, link_type: row.type, link_source: row.source,
+      context: sanitizeForJsonb(row.context), validFrom: row.validFrom, validUntil: row.validUntil, rank: target.rank };
+    const key = edgeKey(next);
+    const prev = wanted.get(key);
+    wanted.set(key, !prev ? next : next.rank < prev.rank ? mergeDesiredFenceEdge(next, prev) : mergeDesiredFenceEdge(prev, next));
+  }
+  const desired = [...wanted.values()];
   const [existing, existingTransitions] = await Promise.all([
     tx.executeRaw<{ id: number; to_page_id: number; link_type: string; link_source: string; context: string }>(
       'SELECT id, to_page_id, link_type, link_source, context FROM links WHERE origin_page_id=$1 AND from_page_id=$1 AND origin_field=$2',
@@ -54,8 +71,6 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
       `SELECT id, to_page_id, link_type, link_source, kind, occurred_on::text AS occurred_on FROM link_transitions
         WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
   ]);
-  const edgeKey = (row: { to_page_id: number; link_type: string; link_source: string }) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
-  const wanted = new Map(desired.map(row => [edgeKey(row), row]));
   const have = new Map(existing.map(row => [edgeKey(row), row]));
   const obsolete = existing.filter(row => !wanted.has(edgeKey(row)));
   const additions = desired.filter(row => !have.has(edgeKey(row)));

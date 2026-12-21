@@ -90,6 +90,29 @@ describe('links fence', () => {
     expect(removeLinksFenceRows(body, { to: 'companies/other-example' }).body).toBe(body);
   });
 
+  test('upsert coalesces onto alias rows (and collapses duplicate alias+canonical rows) and remove clears aliases too', () => {
+    const renamed = 'companies/acme-labs-example';
+    const initial = upsertLinksFenceRow('Text.', { ...acme, validFrom: '2025-03-01', context: 'initial note' }).body;
+    const coalesced = upsertLinksFenceRow(initial, { to: renamed, type: acme.type, source: acme.source, validUntil: '2026-01-01', context: '' }, [acme.to]);
+    expect(coalesced.changed).toBe(true);
+    expect(parseLinksFence(coalesced.body).rows).toEqual([
+      { to: renamed, type: acme.type, source: acme.source, validFrom: '2025-03-01', validUntil: '2026-01-01', context: 'initial note' },
+    ]);
+    // Collapsing pre-existing duplicate alias + canonical rows keeps canonical precedence and compatible dates.
+    const dupBody = replaceOrInsertLinksFence('Text.', renderLinksFence([
+      { to: acme.to, type: acme.type, source: acme.source, validFrom: '2024-01-01', context: 'old context' },
+      { to: renamed, type: acme.type, source: acme.source, validUntil: '2026-02-01', context: 'canonical context' },
+    ]));
+    const collapsed = upsertLinksFenceRow(dupBody, { to: renamed, type: acme.type, source: acme.source, context: '' }, [acme.to]);
+    expect(collapsed.changed).toBe(true);
+    expect(parseLinksFence(collapsed.body).rows).toEqual([
+      { to: renamed, type: acme.type, source: acme.source, validFrom: '2024-01-01', validUntil: '2026-02-01', context: 'canonical context' },
+    ]);
+    const cleared = removeLinksFenceRows(initial, { to: renamed, aliases: [acme.to], type: acme.type });
+    expect(cleared.removed).toHaveLength(1);
+    expect(parseLinksFence(cleared.body).rows).toEqual([]);
+  });
+
   test('the fence is read from the timeline when only the timeline holds one', () => {
     const block = renderLinksFence([acme]);
     expect(readPageLinksFence({ compiled_truth: 'Body.', timeline: `- **2025-01-01** | Met\n\n${block}` }).rows).toEqual([acme]);

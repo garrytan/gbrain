@@ -1,4 +1,5 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
+import { refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -973,6 +974,7 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
       await tx.restorePage(row.slug, source);
+      await refreshRevivedRelationships(tx, pageId);
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
       if (complete) await sealSegmentedPage(tx, pageId);
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
@@ -989,6 +991,12 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
  * guest-source guard refuses from anyone but a listed writer, and would project rows a guest page never has. A guest
  * source is database-only, so there is no file to write.
  */
+async function refreshRevivedRelationships(tx: BrainEngine, pageId: number | string | null | undefined): Promise<void> {
+  if (pageId == null) return;
+  const keys = await relationshipKeysForPages(tx, [Number(pageId)]);
+  if (keys.length) await refreshRelationships(tx, keys);
+}
+
 async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot): Promise<PreparedMutation> {
   const source = { sourceId: row.source_id };
   const noop = snapshot.page.deleted_at == null;
@@ -998,6 +1006,7 @@ async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snaps
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
       await tx.restorePage(row.slug, source);
+      await refreshRevivedRelationships(tx, snapshot.page.id);
       await sealPageTextProjection(tx, row.slug, row.source_id);
       return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false };
     } };
@@ -1415,7 +1424,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       }
       // #6007: the page the import just wrote live is the page the projections describe; no re-read.
       if (!lean) ({ removedTimeline, contested } = projectedRows(await project?.(tx, row.operation === 'restore_page' ? undefined : applied?.pageId)));
-      autoLinks = await links?.apply(tx);
+      autoLinks = await links?.apply(tx); if (snapshot?.page.deleted_at != null && !targetDeleted) await refreshRevivedRelationships(tx, applied?.pageId ?? snapshot.page.id);
       if (lean) {
         const final = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
         const live = final && final.page.deleted_at == null ? final : null;

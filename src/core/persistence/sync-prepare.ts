@@ -28,6 +28,7 @@ import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
+import { refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
 import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -1068,7 +1069,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       if (!applied.noop) await verifyPageReadable(tx, row.slug, applied.contentHash!, row.source_id, 'managed sync', live?.page ?? null);
       // The projections, the text seal, the hold and the provenance touch separate rows; their pipelines run together.
       await pipelined(tx, [
-        async () => { if (!applied.noop || p.companyApproval) await project(tx, final?.page.id); },
+        async () => {
+          if (!applied.noop || p.companyApproval) await project(tx, final?.page.id);
+          if (snapshot?.page.deleted_at != null && live) { const keys = await relationshipKeysForPages(tx, [Number(live.page.id)]); if (keys.length) await refreshRelationships(tx, keys); }
+        },
         async () => {
           if (applied.noop) return;
           if (installed?.segmented) { if (installed.segmented.complete && live) await sealSegmentedPage(tx, Number(live.page.id)); }
