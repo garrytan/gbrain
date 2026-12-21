@@ -5,7 +5,7 @@
  *   2. security:multi-brain:shared-home-library-dir-collision
  *      (src/libraries/fs-guard.ts + catalog.ts + search-runner.ts + reopen.ts + runtime.ts + doctor/checks/libraries.ts)
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,6 +44,26 @@ const ALICE_CALLER: LibraryCallerDescriptor = {
   isOwner: false,
   restricted: true,
 };
+
+let engineA: PGLiteEngine;
+let engineB: PGLiteEngine;
+let engineC: PGLiteEngine;
+
+beforeAll(async () => {
+  engineA = new PGLiteEngine();
+  engineB = new PGLiteEngine();
+  engineC = new PGLiteEngine();
+  await Promise.all([engineA.connect({}), engineB.connect({}), engineC.connect({})]);
+  await Promise.all([engineA.initSchema(), engineB.initSchema(), engineC.initSchema()]);
+});
+
+afterAll(async () => {
+  await Promise.all([
+    engineA?.disconnect().catch(() => {}),
+    engineB?.disconnect().catch(() => {}),
+    engineC?.disconnect().catch(() => {}),
+  ]);
+});
 
 describe('PR 1 p5-ro CRITICAL security blocker regressions', () => {
   test('Blocker 1: hostile XML tool-call markup, backticks, and control chars in doc_id never escape outside quote fence', async () => {
@@ -189,15 +209,9 @@ describe('PR 1 p5-ro CRITICAL security blocker regressions', () => {
       }) + '\n',
     );
 
-    const mkEngine = async (_name: string) => {
-      const engine = new PGLiteEngine();
-      await engine.connect({});
-      await engine.initSchema();
-      return { engine, cleanup: async () => { await engine.disconnect().catch(() => {}); } };
-    };
-    const brainA = await mkEngine('brain-a');
-    const brainB = await mkEngine('brain-b');
-    const brainC = await mkEngine('brain-c');
+    const brainA = { engine: engineA };
+    const brainB = { engine: engineB };
+    const brainC = { engine: engineC };
     try {
       // Brain A attaches and indexes a private library under slug "archive", warming local cache via reopen
       const libA = await attachLibraryHost(brainA.engine, {
@@ -363,9 +377,6 @@ describe('PR 1 p5-ro CRITICAL security blocker regressions', () => {
       const docATampered = await librariesDoctorCheck(brainA.engine, sharedHome);
       expect(docATampered.status).toBe('warn');
     } finally {
-      await brainA.cleanup();
-      await brainB.cleanup();
-      await brainC.cleanup();
       rmSync(sharedHome, { recursive: true, force: true });
     }
   });
