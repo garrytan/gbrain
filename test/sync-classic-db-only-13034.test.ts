@@ -630,23 +630,114 @@ for (const backend of testBackends()) {
         expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
       }
 
-      // 6) Subdirectory with spaces ("Notes Archive") does NOT inherit sibling "notes-archive/" rule.
+      // 6) Subdirectory with spaces ("Notes Archive") in source-root mode matches "Notes Archive/meetings/" and does NOT inherit sibling "notes-archive/".
       {
         const { sourceId, repo, scopeDir, home } = await makeClassicSource('mono-spaces', 'Notes Archive');
         writeMd(scopeDir, 'people/alice-example.md', 'Alice Example');
         writeMd(scopeDir, 'meetings/m1.md', 'Meeting 1');
+        writeMd(scopeDir, 'sibling/s1.md', 'Sibling 1');
         commitAll(repo, 'seed spaced subdir');
         await runClassicSync(home, { repoPath: scopeDir, sourceId });
 
-        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - notes-archive/meetings/\n');
-        git(repo, 'rm', '-q', 'Notes Archive/meetings/m1.md');
-        commitAll(repo, 'remove spaced subdir file under sibling slugified rule');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - "Notes Archive/meetings/"\n    - notes-archive/sibling/\n');
+        git(repo, 'rm', '-q', 'Notes Archive/meetings/m1.md', 'Notes Archive/sibling/s1.md');
+        commitAll(repo, 'remove spaced subdir files');
 
         const inc = await runClassicSync(home, { repoPath: scopeDir, sourceId });
         expect(inc.deleted).toBe(1);
-        expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example']);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'people/alice-example']);
+      }
+
+      // 7) git-root mode (--src-subpath) with spaces ("Notes Archive") matches "Notes Archive/meetings/" and rejects sibling "notes-archive/".
+      {
+        const { sourceId, repo, home } = await makeClassicSource('mono-gitroot-spaces', 'Notes Archive');
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [repo, sourceId]);
+        writeMd(repo, 'Notes Archive/people/alice-example.md', 'Alice Example');
+        writeMd(repo, 'Notes Archive/meetings/m1.md', 'Meeting 1');
+        writeMd(repo, 'Notes Archive/sibling/s1.md', 'Sibling 1');
+        commitAll(repo, 'seed git-root spaced subdir');
+        await runClassicSync(home, { repoPath: repo, srcSubpath: 'Notes Archive', sourceId });
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'notes-archive/meetings/m1', 'notes-archive/people/alice-example', 'notes-archive/sibling/s1',
+        ]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - "Notes Archive/meetings/"\n    - notes-archive/sibling/\n');
+        git(repo, 'rm', '-q', 'Notes Archive/meetings/m1.md', 'Notes Archive/sibling/s1.md');
+        commitAll(repo, 'remove git-root spaced subdir files');
+
+        const inc = await runClassicSync(home, { repoPath: repo, srcSubpath: 'Notes Archive', sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['notes-archive/meetings/m1', 'notes-archive/people/alice-example']);
+
+        const full = await runClassicSync(home, { repoPath: repo, srcSubpath: 'Notes Archive', sourceId, full: true });
+        expect(full.deleted).toBe(0);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['notes-archive/meetings/m1', 'notes-archive/people/alice-example']);
+      }
+
+      // 8) git-root mode (--src-subpath notes) with source-local notes/gbrain.yml strips subpath prefix first
+      //    (so notes/gbrain.yml declaring [meetings/, notes/] protects notes/meetings/m1 & notes/notes/n1 without matching notes/people/gone-example).
+      {
+        const { sourceId, repo, home } = await makeClassicSource('mono-gitroot-localcfg', 'notes');
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [repo, sourceId]);
+        writeMd(repo, 'notes/people/alice-example.md', 'Alice Example');
+        writeMd(repo, 'notes/people/gone-example.md', 'Gone Example');
+        writeMd(repo, 'notes/meetings/m1.md', 'Meeting 1');
+        writeMd(repo, 'notes/notes/n1.md', 'Nested Note 1');
+        commitAll(repo, 'seed git-root localcfg');
+        await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId });
+
+        writeFileSync(join(repo, 'notes/gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n    - notes/\n');
+        git(repo, 'rm', '-q', 'notes/meetings/m1.md', 'notes/notes/n1.md', 'notes/people/gone-example.md');
+        commitAll(repo, 'remove under local gbrain.yml');
+
+        const inc = await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId });
+        expect(inc.deleted).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'notes/meetings/m1', 'notes/notes/n1', 'notes/people/alice-example',
+        ]);
+
+        const full = await runClassicSync(home, { repoPath: repo, srcSubpath: 'notes', sourceId, full: true });
+        expect(full.deleted).toBe(0);
+        expect(await liveSlugs(engine, sourceId)).toEqual([
+          'notes/meetings/m1', 'notes/notes/n1', 'notes/people/alice-example',
+        ]);
       }
     }, 120_000);
+
+    test('sweepUnsyncableModified keeps storage.db_only and invalid-config pages when strategy changes', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('sweep-unsyncable');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1', '', 'Version 1.');
+      writeMd(repo, 'scratch/s1.md', 'Scratch 1', '', 'Version 1.');
+      commitAll(repo, 'seed markdown strategy');
+
+      await runClassicSync(home, { repoPath: repo, sourceId, strategy: 'markdown' });
+      expect(await liveSlugs(engine, sourceId)).toEqual(['meetings/m1', 'scratch/s1']);
+
+      // 1) Valid storage.db_only: persist strategy='code' on the source and modify both .md files
+      //    (making them unsyncable-modified) — sweeps scratch/s1 while keeping meetings/m1.
+      await engine.executeRaw(`UPDATE sources SET config = '{"strategy":"code"}'::jsonb WHERE id = $1`, [sourceId]);
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1', '', 'Version 2.');
+      writeMd(repo, 'scratch/s1.md', 'Scratch 1', '', 'Version 2.');
+      commitAll(repo, 'modify markdown files under db_only');
+
+      const sweptValid = await runClassicSync(home, { repoPath: repo, sourceId, strategy: 'code' });
+      expect(sweptValid.deleted).toBe(1);
+      expect(sweptValid.storage_invalid_kept).toBeUndefined();
+      const afterValid = await liveSlugs(engine, sourceId);
+      expect(afterValid).toContain('meetings/m1');
+      expect(afterValid).not.toContain('scratch/s1');
+
+      // 2) Invalid gbrain.yml: modifying meetings/m1.md under strategy='code' holds fail-closed and reports storage_invalid_kept=1.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked: [meetings/]\n  db_only: [meetings/]\n');
+      writeMd(repo, 'meetings/m1.md', 'Meeting 1', '', 'Version 3.');
+      commitAll(repo, 'modify markdown file under invalid gbrain.yml');
+
+      const sweptInvalid = await runClassicSync(home, { repoPath: repo, sourceId, strategy: 'code' });
+      expect(sweptInvalid.deleted).toBe(0);
+      expect(sweptInvalid.storage_invalid_kept).toBe(1);
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/m1');
+    }, 90_000);
 
     test('control: undeclared untracked folder still soft-deletes, and remote=true sync_brain op respects db_only', async () => {
       const { sourceId, repo, home } = await makeClassicSource('control-remote');

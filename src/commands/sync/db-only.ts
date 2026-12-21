@@ -49,14 +49,6 @@ export function hasClassicDbOnlyConfig(scope: ClassicDbOnlyScope): boolean {
   return scope.syncScopeRoot !== scope.gitContextRoot && mayHaveGbrainYml(scope.gitContextRoot);
 }
 
-/** Candidate lowercase prefixes for a scoped subdirectory (slugified + raw, deduped, never empty). */
-function scopePrefixesFor(rel: string): string[] {
-  const raw = rel.toLowerCase();
-  const probe = resolveSlugForPath(`${rel}/x.md`);
-  const slugified = probe.endsWith('/x') ? probe.slice(0, -'/x'.length) : '';
-  return slugified && slugified !== raw ? [slugified, raw] : [raw];
-}
-
 /**
  * Evaluate whether `slug` is protected by `storage.db_only` (`true`), must be
  * held fail-closed because `gbrain.yml` is invalid/ambiguous (`'unknown'`), or
@@ -66,26 +58,38 @@ export function classicDbOnlyVerdict(scope: ClassicDbOnlyScope, slug: string): D
   const rel = gitRelativePath(scope.gitContextRoot, scope.syncScopeRoot);
   if (!rel) return sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
 
-  // 1. Source-local gbrain.yml (at syncScopeRoot).
-  let verdict: DbOnlyVerdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
+  const rawRel = rel.toLowerCase();
+  const probe = resolveSlugForPath(`${rel}/x.md`);
+  const slugifiedRel = probe.endsWith('/x') ? probe.slice(0, -'/x'.length) : '';
+
+  // 1. Source-local gbrain.yml (at syncScopeRoot). In git-root mode, strip the
+  // scope's leading prefix first so a source-local rule matching the subpath name
+  // (e.g. notes/gbrain.yml declaring "notes/") does not match every page under notes/;
+  // fall back to the raw slug only when no scope prefix matched (frontmatter override).
+  let verdict: DbOnlyVerdict;
   if (scope.slugRootMode === 'git-root') {
-    for (const prefix of scopePrefixesFor(rel)) {
-      if (slug.startsWith(`${prefix}/`)) {
-        verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.syncScopeRoot, slug.slice(prefix.length + 1)));
-      }
-    }
+    const matchedPrefix = (slugifiedRel && slug.startsWith(`${slugifiedRel}/`))
+      ? slugifiedRel
+      : slug.startsWith(`${rawRel}/`) ? rawRel : '';
+    const localSlug = matchedPrefix ? slug.slice(matchedPrefix.length + 1) : slug;
+    verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, localSlug);
+  } else {
+    verdict = sourceDbOnlyVerdict(scope.syncScopeRoot, slug);
   }
 
   // 2. Repo-root gbrain.yml (at gitContextRoot, aligned with manageGitignoreAtGitRoot).
-  // Use the actual lowercased git-relative directory spelling (not a lossy slugified
-  // alias) so a source at "Notes Archive" never inherits a sibling "notes-archive/" rule.
+  // Map slugs into repo-root coordinates using the actual lowercased git-relative
+  // directory spelling (never a lossy slugified alias) so "Notes Archive" matches
+  // "Notes Archive/meetings/" and never inherits a sibling "notes-archive/" rule.
+  let repoSlug: string;
   if (scope.slugRootMode === 'source-root') {
-    const repoPathSlug = slug ? `${rel.toLowerCase()}/${slug}` : '';
-    verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, repoPathSlug));
+    repoSlug = slug ? `${rawRel}/${slug}` : '';
+  } else if (slugifiedRel && slugifiedRel !== rawRel && slug.startsWith(`${slugifiedRel}/`)) {
+    repoSlug = `${rawRel}/${slug.slice(slugifiedRel.length + 1)}`;
   } else {
-    verdict = mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, slug));
+    repoSlug = slug;
   }
-  return verdict;
+  return mergeDbOnlyVerdict(verdict, sourceDbOnlyVerdict(scope.gitContextRoot, repoSlug));
 }
 
 export interface ClassicDbOnlyPartition<T> {
