@@ -34,6 +34,7 @@ import { queuePublicationEffects } from '../src/core/persistence/effect-journal.
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
 import { segmentPage } from './helpers/segmented-chunks-fixture.ts';
+import { KEY_BODY, PEM_BLOCK } from './helpers/segment-bodies.ts';
 import { initialEntryState } from '../src/core/page-body/entry-state.ts';
 import { segmentString, SEGMENTER_VERSION } from '../src/core/page-body/segmenter.ts';
 import { readConversationOccurrences, readOccurrenceExtractableText } from '../src/core/page-body/segment-conversation.ts';
@@ -1473,6 +1474,94 @@ for (const backend of testBackends()) {
       }
       expect(staleErr).not.toBeNull();
       expect(String((staleErr as { code?: string; message?: string }).code ?? (staleErr as Error).message)).toContain('page_projection_stale');
+
+      // 6. Active fact_withdrawals overlay shifts byte offsets on a non-stale segmented page: recompute MUST fire so withdrawn/private ## Facts rows, trailing ## Takes, and PEM keys never leak.
+      const wClaim1 = 'Withdrawn segmented claim one about Acme Example.';
+      const wClaim2 = 'Withdrawn segmented claim two about Acme Example.';
+      const wdSegDoc = [
+        'Public withdrawal intro prose.',
+        '',
+        '## Facts',
+        '',
+        FACTS_FENCE_BEGIN,
+        '| id | claim | kind | confidence | visibility | notability | valid_from | valid_until | provenance |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| 1 | ' + wClaim1 + ' | fact | 0.9 | world | high | 2026-01-01 | | note |',
+        '| 2 | ' + wClaim2 + ' | fact | 0.9 | world | high | 2026-01-01 | | note |',
+        '| 3 | ULTRA_PRIVATE_SECRET_CLAIM_LEAKED | fact | 0.9 | private | high | 2026-01-01 | | note |',
+        FACTS_FENCE_END,
+        '',
+        '## Takes',
+        TAKES_FENCE_BEGIN,
+        'TRAILING_TAKES_SECRET_AFTER_WITHDRAWAL',
+        TAKES_FENCE_END,
+        '',
+        PEM_BLOCK,
+        '',
+        'Public withdrawal outro prose.',
+      ].join('\n');
+      const wdSegs = segmentString(wdSegDoc, initialEntryState({ region: 'truth' }), {
+        byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof',
+      });
+      const pWdSeg = await insertPage(engine, { slug: 'privacy-seg-withdrawal-overlay', body: 'placeholder' });
+      const wdTotalBytes = wdSegs.reduce((n, s) => n + s.bytes.length, 0);
+      await engine.executeRaw(
+        `UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, body_bytes = $2, body_generation = 1, segmenter_version = $3, body_flags = '{"fence_trust":"trusted"}'::jsonb WHERE id = $1`,
+        [pWdSeg.id, wdTotalBytes, SEGMENTER_VERSION],
+      );
+      for (const [idx, s] of wdSegs.entries()) {
+        await engine.executeRaw(
+          "INSERT INTO page_segment_texts (source_id, sha256, byte_len, line_count, body) VALUES ('default', $1, $2, $3, $4) ON CONFLICT DO NOTHING",
+          [s.sha256, s.bytes.length, s.lineCount, Buffer.from(s.bytes)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, gen_to, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind, entry_state, protected_regions, static_proj_bytes, static_proj_lines, hash_state) VALUES ($1, $2, 1, NULL, $3, 'truth', 'default', $4, $5, $6, $7, $8, $9, $10::text::jsonb, $11::text::jsonb, $12, $13, '\\x00'::bytea)",
+          [
+            pWdSeg.id, 970 + idx, idx, s.sha256, s.byteStart, s.bytes.length, s.lineStart, s.lineCount,
+            s.cutKind, JSON.stringify(s.entryState), JSON.stringify(s.protectedRegions), s.bytes.length, s.lineCount,
+          ],
+        );
+      }
+      for (const claim of [wClaim1, wClaim2]) {
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash)
+           VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1)) ON CONFLICT DO NOTHING`,
+          [claim],
+        );
+      }
+      const { body: wdBody, occurrences: wdOccs } = await readConversationOccurrences(engine, pWdSeg.id);
+      const wdDirectParts: string[] = [];
+      for (const occ of wdOccs) {
+        wdDirectParts.push(await readOccurrenceExtractableText(engine, wdBody, occ));
+      }
+      const wdDirect = wdDirectParts.join('\n');
+      expect(wdDirect).toContain('Public withdrawal intro prose.');
+      expect(wdDirect).toContain('Public withdrawal outro prose.');
+      expect(wdDirect).not.toContain('forgotten: memory withdrawn');
+      expect(wdDirect).not.toContain('ULTRA_PRIVATE_SECRET_CLAIM_LEAKED');
+      expect(wdDirect).not.toContain(FACTS_FENCE_END);
+      expect(wdDirect).not.toContain('TRAILING_TAKES_SECRET_AFTER_WITHDRAWAL');
+      expect(wdDirect).not.toContain(KEY_BODY);
+
+      const seenWdWindows: string[] = [];
+      await runSegmentedBackstop({
+        engine,
+        page: { id: pWdSeg.id, body_storage: 'segmented' },
+        model: 'gpt-4o-mini',
+        observation: null,
+        extract: async (windowText) => {
+          seenWdWindows.push(windowText);
+          return { inserted: 0 };
+        },
+      });
+      const wdJoined = seenWdWindows.join('\n');
+      expect(wdJoined).toContain('Public withdrawal intro prose.');
+      expect(wdJoined).toContain('Public withdrawal outro prose.');
+      expect(wdJoined).not.toContain('forgotten: memory withdrawn');
+      expect(wdJoined).not.toContain('ULTRA_PRIVATE_SECRET_CLAIM_LEAKED');
+      expect(wdJoined).not.toContain(FACTS_FENCE_END);
+      expect(wdJoined).not.toContain('TRAILING_TAKES_SECRET_AFTER_WITHDRAWAL');
+      expect(wdJoined).not.toContain(KEY_BODY);
     });
   });
 }

@@ -19,6 +19,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { readEntryState } from './entry-state.ts';
 import { openSegmentedBody, readBodyRange, type BodyRow, type SegmentedBody } from './read-range.ts';
 import { readGarbageCollector, segmentedPassWork } from './segment-blocks.ts';
+import { ledgerApplies } from './segment-ledger.ts';
 import { projectionStaleError } from './segment-projection.ts';
 import { regionTrust, segmentProjectionParts, segmentString, type StoredRegion } from './segmenter.ts';
 import { sanitizeText } from '../batch-rows.ts';
@@ -178,7 +179,7 @@ export async function readOccurrenceExtractableText(
     return stripProtectedFencesForLlmExtraction(cleanRaw);
   }
   const fenceTrust = regionTrust(body.flags, row.region);
-  const recompute = body.stale || cleanRaw !== raw;
+  const recompute = body.stale || cleanRaw !== raw || ledgerApplies(body.ledger) || Buffer.byteLength(cleanRaw, 'utf8') !== row.byteLen;
   const parts = recompute
     ? segmentString(cleanRaw, entry, {
         byteStart: row.byteStart,
