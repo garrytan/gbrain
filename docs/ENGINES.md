@@ -154,6 +154,23 @@ After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s 
 
 Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size), `vector_prewarm_extension_missing` (`CREATE EXTENSION IF NOT EXISTS pg_prewarm;`), and `vector_prewarm_unsupported_engine` (PGLite).
 
+### Halfvec expression index (opt-in)
+
+<a id="vector-halfvec-index"></a>
+
+On Postgres brains running pgvector `0.7.0+`, you can optionally build an expression HNSW index `idx_chunks_embedding_halfvec` over `(embedding::halfvec(D)) halfvec_cosine_ops` while keeping `content_chunks.embedding` stored in canonical `fp32` (`vector(D)`). This reduces HNSW index footprint by ~3x at 1,024 dimensions without re-embedding or altering the column type. It is **off by default** and falls back automatically to canonical `fp32` search whenever disabled, on PGLite, on pgvector `< 0.7.0`, or when no valid matching halfvec index exists:
+
+| Command | Does |
+|---|---|
+| `gbrain embeddings halfvec status --json` | Reports pgvector version, column width, fp32 and halfvec index state/sizes, and estimated peak temporary disk (read-only) |
+| `gbrain embeddings halfvec build [--dry-run] [--drop-fp32-index]` | Builds `idx_chunks_embedding_halfvec` `CONCURRENTLY` (optional `--drop-fp32-index` drops `idx_chunks_embedding` only after the halfvec index is verified valid) |
+| `gbrain config set search.vector_halfvec_index true` | Opts Stage-1 ANN into `idx_chunks_embedding_halfvec` with bounded Stage-2 exact `fp32` reranking (override: `GBRAIN_VECTOR_HALFVEC_INDEX`; cap: `search.vector_halfvec_rerank_limit`, default `100`, range `20..500`) |
+| `gbrain embeddings halfvec drop [--dry-run] [--restore-fp32-index]` | Reverses the index: `--restore-fp32-index` rebuilds `idx_chunks_embedding` `CONCURRENTLY` from canonical `fp32` embeddings first before dropping `idx_chunks_embedding_halfvec` |
+
+During a concurrent build beside `idx_chunks_embedding`, reserve roughly 1.9x the halfvec index size for transient index + WAL coexistence (plus sufficient `/dev/shm` for `maintenance_work_mem` on Docker hosts running parallel HNSW builds). `gbrain migrate embeddings` and `gbrain reindex --vectors` preserve and rebuild the halfvec expression index across dimension transitions and interrupted builds.
+
+Refusals: `vector_halfvec_extension_unsupported` (pgvector `< 0.7.0` or missing `halfvec` type) and `vector_halfvec_unsupported_engine` (PGLite).
+
 ## Engine detection and access repair
 
 Two engine-free commands diagnose and fix connectivity even while the database is down:

@@ -16,6 +16,7 @@ import { KNOB_CONFIG_KEY, SEARCH_MODE_CONFIG_KEYS, SEARCH_MODE_KEY } from '../sr
 import { REMOTE_PRIVATE_PAGES_KEY } from '../src/core/search/private-visibility.ts';
 import { PAGE_RANK_CUT_FACTOR_KEY, PAGE_RANK_CUT_KEY } from '../src/core/search/page-rank-cut.ts';
 import { CHUNK_FTS_CANDIDATE_CAP_KEY, USE_CHUNK_FTS_KEY } from '../src/core/search/chunk-fts-config.ts';
+import { VECTOR_HALFVEC_INDEX_KEY, VECTOR_HALFVEC_RERANK_LIMIT_KEY } from '../src/core/search/vector-halfvec-index.ts';
 
 /** search.* keys read directly via engine.getConfig (not mode-bundle knobs). */
 const DIRECTLY_READ_SINGLETONS = [
@@ -37,6 +38,8 @@ const DIRECTLY_READ_SINGLETONS = [
   'search.adaptive_return_other_max',
   'search.adaptive_return_min_keep',
   'search.vector_legacy_guard',              // search/vector-legacy-guard.ts via loadConfigWithEngine
+  VECTOR_HALFVEC_INDEX_KEY,                  // search/vector-halfvec-index.ts via loadConfigWithEngine
+  VECTOR_HALFVEC_RERANK_LIMIT_KEY,           // search/vector-halfvec-index.ts via loadConfigWithEngine
   'search.hnsw_iterative_scan',              // search/hnsw-iterative-scan.ts via loadConfigWithEngine
   'search.cjk_keyword_deadline_ms',          // search/cjk-keyword-deadline.ts via loadConfigWithEngine
   'search.keyword_statement_timeout_ms',     // postgres-engine/keyword-statement-timeout.ts (engine.getConfig once per connection) + loadConfigWithEngine

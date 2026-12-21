@@ -962,6 +962,8 @@
     "value_unavailable",
     "vault_generation_changed",
     "vault_lock_busy",
+    "vector_halfvec_extension_unsupported",
+    "vector_halfvec_unsupported_engine",
     "vector_prewarm_extension_missing",
     "vector_prewarm_unsupported_engine",
     "vector_prewarm_wont_fit",

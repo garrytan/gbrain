@@ -31,7 +31,8 @@ import {
 import { tryAcquireDbLock, type DbLockHandle } from '../core/db-lock.ts';
 import { embedBackfillLockId, EMBED_BACKFILL_LOCK_TTL_MIN } from '../core/embed-backfill-lock.ts';
 import { PGVECTOR_HNSW_VECTOR_MAX_DIMS, hnswIndexExpected } from '../core/vector-index.ts';
-import { annIndexValidity, buildDeferredAnnIndexes, canonicalChunkAnnIndex, mergeDeferredAnnIndexes, parseDeferredAnnIndexes } from '../core/embedding-ann-build.ts';
+import { annIndexValidity, buildDeferredAnnIndexes, canonicalChunkAnnIndex, halfvecChunkAnnIndex, mergeDeferredAnnIndexes, parseDeferredAnnIndexes, type DeferredAnnIndex } from '../core/embedding-ann-build.ts';
+import { HALFVEC_CHUNK_INDEX_NAME, isPostgresEngineKind } from '../core/vector-index.ts';
 import { redactPgUrl } from '../core/url-redact.ts';
 import { runEmbedCore, type EmbedResult, type parsePaceArgs } from './embed.ts';
 import { parseMigrateEmbeddingsFlags } from '../core/embedding-migration-cli.ts';
@@ -880,7 +881,16 @@ export async function executeMigrationFlow(
  */
 async function buildMigrationAnnIndexes(engine: BrainEngine, targetDims: number, assertOwned: (tx?: BrainEngine) => Promise<void>): Promise<void> {
   const canonical = canonicalChunkAnnIndex();
-  const expected = hnswIndexExpected('vector', targetDims) && await annIndexValidity(engine, canonical.name) !== true ? [canonical] : [];
+  const canonicalValidity = await annIndexValidity(engine, canonical.name);
+  const isPg = isPostgresEngineKind(engine.kind);
+  const halfvecValidity = isPg ? await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME) : null;
+  const initialPending = parseDeferredAnnIndexes((await readMigrationState(engine)).state?.deferred_ann_indexes, DEFERRED_ANN_TABLES);
+  const halfvecOnly = isPg && canonicalValidity === null
+    && (initialPending.some(i => i.recipe === 'chunks_embedding_halfvec') || halfvecValidity !== null)
+    && !initialPending.some(i => i.name === canonical.name);
+  const expected: DeferredAnnIndex[] = [];
+  if (!halfvecOnly && hnswIndexExpected('vector', targetDims) && canonicalValidity !== true) expected.push(canonical);
+  if (isPg && halfvecValidity === false && hnswIndexExpected('halfvec', targetDims)) expected.push(halfvecChunkAnnIndex(targetDims));
   await buildDeferredAnnIndexes(engine, {
     targetDims,
     readPending: async () => mergeDeferredAnnIndexes(parseDeferredAnnIndexes((await readMigrationState(engine)).state?.deferred_ann_indexes, DEFERRED_ANN_TABLES), expected),

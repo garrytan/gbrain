@@ -15,14 +15,15 @@ import {
 } from './embedding-invalidation.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
-import { hnswIndexExpected } from './vector-index.ts';
+import { HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected } from './vector-index.ts';
 import { loadSearchModeConfig, resolveSearchMode } from './search/mode.ts';
 import { AUDIT_ROW_SOURCES } from './facts/audit-sources.ts';
 import { countStaleFactEmbeddings } from './facts/embedding-identity.ts';
 import { prepareEmbeddingProjections } from './embedding-readiness.ts';
 import { assertRetainedEmbeddingRebuildability } from './embedding-migration-retention.ts';
 import { withMigrationLeaseTransaction, type MigrationLeaseAssert } from './embedding-migration-budget.ts';
-import { annIndexValidity, canonicalChunkAnnIndex, mergeDeferredAnnIndexes, parseDeferredAnnIndexes, type DeferredAnnIndex } from './embedding-ann-build.ts';
+import { annIndexValidity, mergeDeferredAnnIndexes, parseDeferredAnnIndexes, partitionDependentChunkAnnIndexes, type DeferredAnnIndex } from './embedding-ann-build.ts';
+import { invalidateHalfvecCatalogCache } from './search/vector-halfvec-index.ts';
 import { SMOKE_QUERY_CHUNK_UNITS, SMOKE_QUERY_TITLE_UNITS } from './embedding-migration-worst-case.ts';
 
 export interface EnvOverrideWarning {
@@ -134,22 +135,12 @@ export async function runSchemaTransition(engine: BrainEngine, targetDim: number
     // could not do without false-matching embedding_image/_multimodal).
     const dependentIndexes = await embeddingDependentIndexes(tx, 'content_chunks');
 
-    // Text embedding column — transition to target dim.
+    // Text embedding column — transition to target dim (DROP COLUMN cascades dependent expression HNSW indexes).
     await tx.executeRaw(`DROP INDEX IF EXISTS idx_chunks_embedding`);
     await tx.executeRaw(`ALTER TABLE content_chunks DROP COLUMN IF EXISTS embedding`);
     await tx.executeRaw(`ALTER TABLE content_chunks ADD COLUMN embedding vector(${targetDim})`);
-    // #5088: HNSW indexes are built after the re-embed drain (embedding-ann-build.ts),
-    // never here; the cap policy (vector-index.ts) leaves a 2048d target without one.
-    // #4252: btree/partial dependents are dim-agnostic and the stale drain needs them now.
-    const ann: DeferredAnnIndex[] = hnswIndexExpected('vector', targetDim) ? [canonicalChunkAnnIndex()] : [];
-    for (const idx of dependentIndexes) {
-      if (idx.name === 'idx_chunks_embedding') continue;
-      if (/USING hnsw/i.test(idx.def)) {
-        if (hnswIndexExpected('vector', targetDim)) ann.push(...parseDeferredAnnIndexes([idx], DEFERRED_ANN_TABLES));
-        continue;
-      }
-      await tx.executeRaw(ifNotExists(idx.def));
-    }
+    const { deferred: ann, replayNow } = partitionDependentChunkAnnIndexes(engine.kind, targetDim, dependentIndexes, DEFERRED_ANN_TABLES);
+    for (const def of replayNow) await tx.executeRaw(ifNotExists(def));
 
     // Image/multimodal embedding column — rebuild index but preserve
     // existing dimension. Only create it if it doesn't already exist
@@ -192,6 +183,7 @@ export async function runSchemaTransition(engine: BrainEngine, targetDim: number
     }
     return recordDeferredAnnIndexes(tx, ann);
   });
+  invalidateHalfvecCatalogCache(engine);
 
   // Post-tx data hygiene: the column rebuild NULLed every vector but left
   // embedded_at stamped — stale data that used to make coverage surfaces lie.
@@ -1146,6 +1138,7 @@ export async function verifyMigrationComplete(
   const annPending = parseDeferredAnnIndexes(marker.state?.deferred_ann_indexes, DEFERRED_ANN_TABLES).map(i => i.name);
   if (annPending.length) blockers.push(`vector index(es) ${annPending.join(', ')} not built yet (built after the re-embed; search runs unindexed until done)`);
   if (await annIndexValidity(engine, 'idx_chunks_embedding') === false) blockers.push('vector index idx_chunks_embedding is INVALID (an interrupted build); a run rebuilds it');
+  if (await annIndexValidity(engine, HALFVEC_CHUNK_INDEX_NAME) === false) blockers.push(`vector index ${HALFVEC_CHUNK_INDEX_NAME} is INVALID (an interrupted build); a run rebuilds it`);
   let markerState: MigrationVerify['details']['marker'] = 'none';
   if (marker.corrupt) {
     markerState = 'corrupt';

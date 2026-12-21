@@ -31,9 +31,19 @@ import { renderCliError, type Action } from '../core/agent-output.ts';
 import { recordAgentContractEvent } from '../core/agent-contract-log.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { runVectorPrewarm, vectorPrewarmUnsupported } from '../core/vector-prewarm.ts';
+import { isPostgresEngineKind } from '../core/vector-index.ts';
+import {
+  buildHalfvecChunkIndex,
+  dropHalfvecChunkIndex,
+  inspectHalfvecChunkIndexState,
+  vectorHalfvecUnsupportedEngine,
+} from '../core/vector-halfvec-lifecycle.ts';
 
 const USAGE = `Usage: gbrain embeddings enable --embedding-model <provider:model> [--embedding-dimensions <N>] [--brain <id>] [--json]
        gbrain embeddings prewarm [--dry-run] [--brain <id>] [--json]
+       gbrain embeddings halfvec status [--brain <id>] [--json]
+       gbrain embeddings halfvec build [--dry-run] [--drop-fp32-index] [--brain <id>] [--json]
+       gbrain embeddings halfvec drop [--dry-run] [--restore-fp32-index] [--brain <id>] [--json]
 
 Turn on embeddings for the selected brain in place. Pages, facts and keyword
 search are kept; chunks and facts without vectors stay queued for
@@ -51,6 +61,15 @@ reads. Refuses before reading anything when the indexes exceed half of
 shared_buffers (effective_cache_size is reported, never used: it is a planner
 hint) or the pg_prewarm extension is missing. --dry-run prints the fit only.
 \`gbrain config set serve.vector_prewarm true\` runs it once at each serve start.
+
+halfvec (Postgres, opt-in, default off): build, inspect, or drop the expression
+HNSW index \`idx_chunks_embedding_halfvec\` over canonical fp32 vectors
+(\`content_chunks.embedding\` stays \`vector(N)\`). Search uses it only when
+\`gbrain config set search.vector_halfvec_index true\` (or GBRAIN_VECTOR_HALFVEC_INDEX=1)
+is set, with bounded Stage-2 exact fp32 reranking (\`search.vector_halfvec_rerank_limit\`,
+default 100). \`build --drop-fp32-index\` drops \`idx_chunks_embedding\` only after
+the halfvec index is verified valid; \`drop --restore-fp32-index\` rebuilds
+\`idx_chunks_embedding\` CONCURRENTLY first before dropping the halfvec index.
 `;
 
 interface EnableOpts { model: string; dims?: number; json: boolean }
@@ -179,6 +198,68 @@ async function writePrewarm(args: string[], json: boolean): Promise<void> {
   }
 }
 
+async function writeHalfvec(args: string[], json: boolean): Promise<void> {
+  const [action, ...flags] = args;
+  if (!action || (action !== 'status' && action !== 'build' && action !== 'drop')) {
+    throw opError(
+      'invalid_params',
+      action ? `Unknown embeddings halfvec action '${action}'.` : 'embeddings halfvec requires an action: status, build, or drop.',
+      'Run `gbrain embeddings --help` for the accepted halfvec subcommands.',
+    );
+  }
+  const allowed = action === 'status'
+    ? new Set(['--json'])
+    : action === 'build'
+      ? new Set(['--json', '--dry-run', '--drop-fp32-index', '--force'])
+      : new Set(['--json', '--dry-run', '--restore-fp32-index', '--force']);
+  const unknown = flags.find(a => !allowed.has(a));
+  if (unknown) {
+    throw opError('invalid_params', `Unknown option '${unknown}' for gbrain embeddings halfvec ${action}.`, 'Run `gbrain embeddings --help` for the accepted options.');
+  }
+  const host = loadConfigFileOnly();
+  if (!host) throw opError('config_error', 'No gbrain config file found.', 'Run `gbrain init` first.');
+  if (host.remote_mcp) throw opError('config_error', 'This is a thin-client install; halfvec index management runs on the brain host.', 'Run this command on the brain host.');
+  const target = targetConfig(host, resolveBrainId(getCliOptions().brain));
+  if (!isPostgresEngineKind(target.engine ?? 'pglite')) throw vectorHalfvecUnsupportedEngine();
+  const engine = await createEngine(toEngineConfig(target));
+  await engine.connect(toEngineConfig(target));
+  try {
+    const mb = (bytes: number | null) => bytes === null ? 'unknown' : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (action === 'status') {
+      const s = await inspectHalfvecChunkIndexState(engine);
+      await writeStdoutFinal(json ? `${JSON.stringify(s, null, 2)}\n`
+        : `Halfvec index status (pgvector ${s.pgvector_version ?? 'missing'}, column ${s.column_type ?? 'missing'}(${s.column_dims ?? '?'})):\n`
+          + `  fp32 index: ${s.fp32_index ? `${s.fp32_index.name} (${s.fp32_index.valid ? 'valid' : 'INVALID'}, ${mb(s.fp32_index.bytes)})` : 'absent'}\n`
+          + `  halfvec index: ${s.halfvec_index ? `${s.halfvec_index.name} (${s.halfvec_index.valid ? 'valid' : 'INVALID'}, ${s.halfvec_index.dims}d, ${mb(s.halfvec_index.bytes)})` : 'absent'}\n`
+          + `  ready for opt-in search: ${s.halfvec_ready_for_search ? 'yes' : 'no'} (est. halfvec ${mb(s.estimated_halfvec_bytes)}, est. peak temp ${mb(s.estimated_peak_temp_bytes)})\n`);
+      return;
+    }
+    if (action === 'build') {
+      const r = await buildHalfvecChunkIndex(engine, {
+        dryRun: flags.includes('--dry-run'),
+        dropFp32Index: flags.includes('--drop-fp32-index'),
+        force: flags.includes('--force'),
+      });
+      await writeStdoutFinal(json ? `${JSON.stringify(r, null, 2)}\n`
+        : r.dry_run
+          ? `Dry run: would build idx_chunks_embedding_halfvec (${r.status.column_dims}d, est. ${mb(r.status.estimated_halfvec_bytes)}, est. peak temp ${mb(r.status.estimated_peak_temp_bytes)}); nothing changed.\n`
+          : `Halfvec index ${r.already_valid ? 'already valid' : 'built'} in ${(r.elapsed_ms / 1000).toFixed(1)} s${r.dropped_fp32_index ? '; dropped fp32 HNSW index' : ''}. Canonical fp32 embeddings untouched. Opt in with \`gbrain config set search.vector_halfvec_index true\`.\n`);
+      return;
+    }
+    const r = await dropHalfvecChunkIndex(engine, {
+      dryRun: flags.includes('--dry-run'),
+      restoreFp32Index: flags.includes('--restore-fp32-index'),
+      force: flags.includes('--force'),
+    });
+    await writeStdoutFinal(json ? `${JSON.stringify(r, null, 2)}\n`
+      : r.dry_run
+        ? `Dry run: would ${flags.includes('--restore-fp32-index') ? 'restore fp32 HNSW index if absent, then ' : ''}drop idx_chunks_embedding_halfvec; nothing changed.\n`
+        : `Halfvec index ${r.dropped_halfvec_index ? 'dropped' : 'already absent'}${r.restored_fp32_index ? ' (fp32 HNSW index restored first)' : ''} in ${(r.elapsed_ms / 1000).toFixed(1)} s.\n`);
+  } finally {
+    await engine.disconnect().catch(() => {});
+  }
+}
+
 export async function runEmbeddings(args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   if (!sub || sub === '--help' || sub === '-h' || sub === 'help' || rest.includes('--help')) {
@@ -188,7 +269,8 @@ export async function runEmbeddings(args: string[]): Promise<void> {
   const json = args.includes('--json');
   try {
     if (sub === 'prewarm') return await writePrewarm(rest, json);
-    if (sub !== 'enable') throw opError('invalid_params', `Unknown embeddings subcommand '${sub}'.`, 'The subcommands are enable (`gbrain embeddings enable --embedding-model <provider:model>`) and prewarm.');
+    if (sub === 'halfvec') return await writeHalfvec(rest, json);
+    if (sub !== 'enable') throw opError('invalid_params', `Unknown embeddings subcommand '${sub}'.`, 'The subcommands are enable (`gbrain embeddings enable --embedding-model <provider:model>`), prewarm, and halfvec.');
     const result = await enable(parseEnableArgs(rest));
     const next = (result.next_command as string[]).join(' ');
     await writeStdoutFinal(json ? `${JSON.stringify(result, null, 2)}\n`

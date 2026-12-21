@@ -448,7 +448,7 @@ src/core/embed-facts.ts	execute_raw	5
 src/core/embed-stale-images.ts	execute_raw	2
 src/core/embed-stale.ts	execute_raw	3
 src/core/embed-takes.ts	execute_raw	1
-src/core/embedding-ann-build.ts	execute_raw	8
+src/core/embedding-ann-build.ts	execute_raw	9	HALFVEC-289839: Postgres pgvector extension/halfvec type probe for deferred halfvec expression ANN build
 src/core/embedding-dim-check.ts	execute_raw	2
 src/core/embedding-invalidation.ts	execute_raw	8
 src/core/embedding-migration-budget.ts	execute_raw	2
@@ -1256,6 +1256,8 @@ src/core/url-clone.ts	execute_raw	2
 src/core/url-source-origin.ts	execute_raw	4
 src/core/value/card.ts	execute_raw	6	value card (roadmap PR 3): read-only whole-brain counts for the trusted local CLI (pages by kind, links, facts by state, search_telemetry, context_volunteer_events with page_retrievals); converts with the stats domain
 src/core/vector-index.ts	execute_raw	11	dropAndRebuild sends its index swap (DROP INDEX, ALTER INDEX RENAME) through the transaction engine executeRaw instead of the driver handle (its two driver_call sites removed), so a shadowed transaction sees it
+src/core/search/vector-halfvec-index.ts	execute_raw	2	HALFVEC-289839: Postgres-only pg_index/pg_get_indexdef halfvec capability probe and opt-in DB knob read
+src/core/vector-halfvec-lifecycle.ts	execute_raw	5	HALFVEC-289839: Postgres-only CONCURRENTLY halfvec expression index catalog inspection and DDL lifecycle (mirrors vector-prewarm.ts)
 src/core/vector-prewarm.ts	execute_raw	4
 src/core/verbs/entity-card.ts	execute_raw	7
 src/core/verbs/entity-names.ts	execute_raw	1

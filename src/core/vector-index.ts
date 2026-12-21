@@ -15,6 +15,7 @@
  */
 
 import type { BrainEngine } from './engine.ts';
+import type { EngineKind } from './sql-engine-kind.ts';
 import { opError } from './ops/contract.ts';
 
 export const PGVECTOR_HNSW_VECTOR_MAX_DIMS = 2000;
@@ -154,9 +155,99 @@ export function hnswEfSearchFor(candidateLimit: number): number {
   return Math.min(Math.max(wanted, HNSW_EF_SEARCH_DEFAULT), HNSW_EF_SEARCH_MAX);
 }
 
+export function isPostgresEngineKind(kind: EngineKind): boolean {
+  switch (kind) {
+    case 'postgres': return true;
+    case 'pglite':
+    case 'rust': return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+export const HALFVEC_CHUNK_INDEX_NAME = 'idx_chunks_embedding_halfvec';
+/** pgvector release that added halfvec (facts.embedding, query_cache.embedding, halfvec expression HNSW). */
+export const MIN_VECTOR_HALFVEC_VERSION = '0.7.0';
+
+export function supportsHalfvec(extensionVersion: string | undefined): boolean {
+  const match = extensionVersion?.match(/^(\d+)\.(\d+)(?:\.|$)/);
+  return !!match && (Number(match[1]) > 0 || Number(match[2]) >= 7);
+}
+
 export function supportsHnswIterativeScan(extensionVersion: string | undefined): boolean {
   const match = extensionVersion?.match(/^(\d+)\.(\d+)(?:\.|$)/);
   return !!match && (Number(match[1]) > 0 || Number(match[2]) >= 8);
+}
+
+export interface ParsedHalfvecChunkIndexDef {
+  name: string;
+  table: 'content_chunks';
+  column: 'embedding';
+  dims: number;
+  opclass: 'halfvec_cosine_ops';
+  withClause?: string;
+  whereClause?: string;
+}
+
+const HALFVEC_CHUNK_INDEX_DEF =
+  /^CREATE INDEX (?:IF NOT EXISTS )?([a-z_][a-z0-9_]{0,62}) ON (?:ONLY )?(?:public\.)?content_chunks USING hnsw \(\s*\(\s*(?:\(embedding\)|embedding)::(?:(?:public|extensions)\.)?halfvec\((\d+)\)\s*\)\s+(?:(?:public|extensions)\.)?halfvec_cosine_ops\s*\)( WITH \([a-z_]+ ?= ?'?[0-9]+'?(?:, ?[a-z_]+ ?= ?'?[0-9]+'?)*\))?( WHERE [A-Za-z0-9_ ().,:<>=!'-]+)?$/i;
+
+/**
+ * Strictly parses an HNSW expression index definition on `content_chunks.embedding`
+ * cast to `halfvec(D)` with `halfvec_cosine_ops`, handling both hand-written SQL
+ * and PostgreSQL's `pg_get_indexdef` parenthesization (`(((embedding)::halfvec(D)) halfvec_cosine_ops)`).
+ * Rejects any arbitrary expression, other table/column, or unsafe syntax.
+ */
+export function parseHalfvecChunkIndexDef(rawDef: string): ParsedHalfvecChunkIndexDef | null {
+  if (typeof rawDef !== 'string' || rawDef.includes(';') || rawDef.includes('--') || rawDef.includes('/*')) return null;
+  const normalized = rawDef.replace(/\s+/g, ' ').trim();
+  const match = HALFVEC_CHUNK_INDEX_DEF.exec(normalized);
+  if (!match) return null;
+  const name = match[1]!;
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) return null;
+  const dims = Number(match[2]);
+  if (!Number.isInteger(dims) || dims < 1 || dims > PGVECTOR_HNSW_HALFVEC_MAX_DIMS) return null;
+  const withClause = match[3]?.trim() || undefined;
+  const whereClause = match[4]?.trim() || undefined;
+  return { name, table: 'content_chunks', column: 'embedding', dims, opclass: 'halfvec_cosine_ops', withClause, whereClause };
+}
+
+export function halfvecChunkIndexUsing(dims: number): string {
+  if (!Number.isInteger(dims) || dims < 1 || dims > PGVECTOR_HNSW_HALFVEC_MAX_DIMS) {
+    throw new Error(`halfvecChunkIndexUsing: dims must be an integer in 1..${PGVECTOR_HNSW_HALFVEC_MAX_DIMS}, got ${String(dims)}`);
+  }
+  return `hnsw (((embedding)::halfvec(${dims})) halfvec_cosine_ops)`;
+}
+
+export function halfvecChunkIndexSql(
+  dims: number,
+  opts: { concurrently?: boolean; ifNotExists?: boolean; name?: string; withClause?: string; whereClause?: string } = {},
+): string {
+  const name = opts.name ?? HALFVEC_CHUNK_INDEX_NAME;
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
+    throw new Error(`halfvecChunkIndexSql: invalid index name '${name}'`);
+  }
+  const using = halfvecChunkIndexUsing(dims);
+  const conc = opts.concurrently ? 'CONCURRENTLY ' : '';
+  const ine = opts.ifNotExists ? 'IF NOT EXISTS ' : '';
+  const withPart = opts.withClause ? ` ${opts.withClause.trim()}` : '';
+  const wherePart = opts.whereClause ? ` ${opts.whereClause.trim()}` : '';
+  if (withPart && !/^ WITH \([a-z_]+ ?= ?'?[0-9]+'?(?:, ?[a-z_]+ ?= ?'?[0-9]+'?)*\)$/i.test(withPart)) {
+    throw new Error(`halfvecChunkIndexSql: invalid WITH clause '${opts.withClause}'`);
+  }
+  if (wherePart && (wherePart.includes(';') || wherePart.includes('--') || wherePart.includes('/*') || !/^ WHERE [A-Za-z0-9_ ().,:<>=!'-]+$/i.test(wherePart))) {
+    throw new Error(`halfvecChunkIndexSql: invalid WHERE clause '${opts.whereClause}'`);
+  }
+  return `CREATE INDEX ${conc}${ine}${name} ON content_chunks USING ${using}${withPart}${wherePart}`;
+}
+
+export function halfvecChunkIndexSpec(dims: number, name: string = HALFVEC_CHUNK_INDEX_NAME): IndexSpec {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
+    throw new Error(`halfvecChunkIndexSpec: invalid index name '${name}'`);
+  }
+  return { name, table: 'content_chunks', column: 'embedding', using: halfvecChunkIndexUsing(dims) };
 }
 
 // ---------------------------------------------------------------------------

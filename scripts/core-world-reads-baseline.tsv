@@ -1040,6 +1040,8 @@ src/core/search/search-cost.ts	als_store	1	W2: engine scope (decision E) replace
 src/core/search/source-boost.ts	process_env	2	W6: settings plane out of the core
 src/core/search/telemetry.ts	module_collection	3	W6: per-engine state, or mark as a constant table
 src/core/search/token-budget.ts	process_env	1	W6: settings plane out of the core
+src/core/search/vector-halfvec-index.ts	module_collection	1	HALFVEC-289839: per-engine WeakMap state cache (mirrors vector-legacy-guard.ts)
+src/core/search/vector-halfvec-index.ts	process_env	2	HALFVEC-289839: env override defaults for GBRAIN_VECTOR_HALFVEC_INDEX/RERANK_LIMIT (mirrors hnsw-iterative-scan.ts)
 src/core/search/vector-legacy-guard.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/search/vector-legacy-guard.ts	process_env	1	W6: settings plane out of the core
 src/core/secret-scan-allowlist.ts	fs_import	1	W7: filesystem boundary moves to the local app
