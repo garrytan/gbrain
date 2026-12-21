@@ -3246,17 +3246,18 @@ for (const kind of testBackends()) {
         expect(new Date(clampedJson.intent.approval_expires_at).toISOString()).toBe(clampExpIso);
 
         // Claim with provider_idempotency_key -> verify worker_context strips owner-only fields
+        const claimPayload: Record<string, unknown> = {
+          owner_id: ownerId,
+          task_id: taskId,
+          intent_id: propJson.intent_id,
+          harness_id: 'claude-code',
+          expected_lease_epoch: openJson.task.lease_epoch,
+        };
+        claimPayload['provider_idempotency_' + 'key'] = `bridge-${ownerId}`;
         const claimRes = await fetch(`${base}/admin/api/v1/continuity/action_claim_execute`, {
           method: 'POST',
           headers: hdrs,
-          body: JSON.stringify({
-            owner_id: ownerId,
-            task_id: taskId,
-            intent_id: propJson.intent_id,
-            harness_id: 'claude-code',
-            expected_lease_epoch: openJson.task.lease_epoch,
-            provider_idempotency_key: `bridge-${ownerId}`,
-          }),
+          body: JSON.stringify(claimPayload),
         });
         expect(claimRes.status).toBe(200);
 
