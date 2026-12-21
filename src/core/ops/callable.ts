@@ -34,6 +34,7 @@ export function isCallable(op: OperationMeta, ctx: CallableContext): boolean {
   if (op.localOnly && ctx.transport !== 'stdio') return false;
   if (op.publishGateKey && ctx.publishGates[op.publishGateKey] !== true) return false;
   if (ctx.transport === 'http') return operationScopesAllowed(ctx.scopes, op);
+  if (op.scope === 'agent') return operationScopesAllowed(ctx.scopes, op);
   return !op.requiredScopes?.length || operationScopesAllowed(ctx.scopes, op);
 }
 
