@@ -1021,6 +1021,9 @@ const COLUMN_EXEMPTIONS = new Set<string>([
   // principal_private_facts): the same shape and rationale as private_pages.
   'access_tokens.private_facts',
   'oauth_clients.private_facts',
+  // access_tokens.default_read (migration token_default_read): the same shape
+  // as private_pages; a missing column reads as 'granted_sources'.
+  'access_tokens.default_read',
   // T7 — search_telemetry rank-1 drift columns (migration v111). search_telemetry
   // is created entirely by migration v57 (not in the schema blob), so the v57+v111
   // chain handles fresh + upgrade; no CREATE INDEX references these columns, so

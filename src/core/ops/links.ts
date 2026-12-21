@@ -24,7 +24,7 @@ import { invalidParam, paramUse, readFix } from './op-fix.ts';
 import {
   assertExplicitSourceLive,
   enforceClientSlugFence,
-  federatedSearchScope,
+  grantedSearchScope,
   linkReadScopeOpts,
   localFederatedScope,
   parseSourceIdParam,
@@ -288,8 +288,8 @@ const LINK_ALL_PARAM = { type: 'boolean', description: 'Local CLI only: every ro
 
 /**
  * #5827: the per-call source scope of a link read (get_links, get_backlinks,
- * traverse_graph). `federatedSearchScope` is the single trust + grant
- * resolver (#5081 explicit-read admission; an unqualified no-grant read widens
+ * traverse_graph). `grantedSearchScope` is the single trust + grant
+ * resolver, and a token's default read source does not narrow it (#5081 explicit-read admission; an unqualified no-grant read widens
  * to the transport-computed federated set; a grant never widens), the
  * liveness check runs strictly after it (an archived source the caller was
  * never granted answers permission_denied, not unknown_source), and
@@ -312,7 +312,7 @@ async function resolveLinkReadScope(
     );
   }
   const requested = p.all_sources === true ? ALL_SOURCES : sourceIdParam;
-  const scope = federatedSearchScope(ctx, requested);
+  const scope = grantedSearchScope(ctx, requested);
   await assertExplicitSourceLive(ctx, requested);
   return { requested, policy: await readPolicyOpts(ctx, linkReadScopeOpts(ctx, scope)) };
 }

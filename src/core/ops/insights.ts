@@ -17,7 +17,7 @@ import { activationSuppressionNotice, suppressionSummary } from '../eligibility/
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
-import { federatedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
+import { grantedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
@@ -248,7 +248,7 @@ const find_contradictions: Operation = {
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
     const scoped = remotePolicy || sourceFiltered || floor !== undefined;
-    const readScope = !remotePolicy && !sourceFiltered ? {} : federatedSearchScope(ctx);
+    const readScope = !remotePolicy && !sourceFiltered ? {} : grantedSearchScope(ctx);
     if (scoped && remotePolicy && readScope.sourceId === undefined && readScope.sourceIds === undefined) {
       return { contradictions: [], note: 'This connection names no readable source, so no stored contradiction findings are returned.' };
     }

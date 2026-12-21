@@ -251,6 +251,24 @@ page-search arm.
 **Say to your agent:** *"Search my brain for the acme-example renewal, but
 only in source-a."*
 
+### Keep a token's unnamed reads in one source
+
+A token granted several sources reads all of them whenever a call names none.
+When one source holds curated pages and the others hold bulk imports (mail,
+chat, calendars), that can bury the curated page and slow the search. Keep the
+grant, and make the write source the default:
+
+```bash
+gbrain auth rescope --token agent-example --sources notes,mail,chat --default-read write-source
+```
+
+`search {"query": "acme-example renewal"}` now reads `notes`. The same call
+with `source_id: "mail"` or `source_ids: ["mail", "chat"]` reads those, and
+`source_id: "__all__"` reads the whole grant. This is the HTTP token's version of a
+[bound stdio connection](#explicit-reads-from-a-bound-agent-connection). It
+never adds a source, and it is not a security boundary.
+`--default-read granted-sources` turns it off.
+
 ### A bot acting for many members
 
 A shared brain often holds one source per member or project, with one bot

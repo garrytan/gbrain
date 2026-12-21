@@ -33,6 +33,7 @@ import type { OAuthTransaction } from '../core/oauth-grants.ts';
 import { readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
 import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
+import { DEFAULT_READ_HELP, defaultReadRescopeLines } from './auth-default-read.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
 import { listClientRows } from './auth-client-rows.ts';
 import { cliRenderContext, renderAction, type RenderedAction } from '../core/agent-output.ts';
@@ -992,7 +993,7 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
     const [ppBefore, ppAfter] = [renderPrivatePages(result.before.privatePages), renderPrivatePages(result.after.privatePages)];
     console.log(`  Private pages: ${ppBefore === ppAfter ? ppAfter : `${ppBefore} -> ${ppAfter}`}`);
   }
-  for (const line of privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts)) console.log(line);
+  for (const line of [...privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts), ...defaultReadRescopeLines(result.before.defaultRead, result.after.defaultRead)]) console.log(line);
   console.log(`  Grant revision: ${result.revision.before === result.revision.after ? result.revision.after : `${result.revision.before} -> ${result.revision.after}`}`);
   for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, result.dryRun));
@@ -1367,6 +1368,7 @@ Usage:
                                                           another member's own source. Writes stay in the write
                                                           source. Needs a source (read_shared_needs_source)
 ${PRIVATE_FACTS_HELP}
+${DEFAULT_READ_HELP}
      --reset-default <sources,takes-holders,operations>   Token only: restore the auth create default for those axes
      --refresh-operations [--add <op,...>|--all-new]      Token only: preview operations added since the snapshot;
                                                           widen only by the ones --add names (or all with --all-new)

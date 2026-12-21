@@ -8,7 +8,7 @@
  */
 import type { Notice } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { federatedSearchScope } from '../ops/context.ts';
+import { grantedSearchScope } from '../ops/context.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 
@@ -39,7 +39,7 @@ function folderPolicyNotices(ctx: OperationContext): Notice[] {
   const coverage = currentCallerAccess().folderCoverage;
   if (!coverage.length) return [];
   try {
-    const scope = federatedSearchScope(ctx);
+    const scope = grantedSearchScope(ctx);
     const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : []);
     const sources = [...new Set(coverage.map(c => c.source_id))].filter(s => readable.includes(s)).sort();
     if (!sources.length) return [];

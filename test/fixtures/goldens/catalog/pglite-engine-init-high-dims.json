@@ -37,6 +37,7 @@
       "access_rules.access_rules_prefix_check": "c CHECK (((length(prefix) <= 512) AND (prefix ~ '^(([a-z0-9][a-z0-9._-]*/)+|([a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*)$'::text) AND (POSITION(('..'::text) IN (prefix)) = 0)))",
       "access_rules.access_rules_rule_id_check": "c CHECK ((rule_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text))",
       "access_rules.access_rules_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES access_policy_state(source_id) ON DELETE CASCADE",
+      "access_tokens.access_tokens_default_read_check": "c CHECK ((default_read = ANY (ARRAY['granted_sources'::text, 'write_source'::text])))",
       "access_tokens.access_tokens_min_trust_check": "c CHECK (((min_trust IS NULL) OR (min_trust = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text]))))",
       "access_tokens.access_tokens_pkey": "p PRIMARY KEY (id)",
       "access_tokens.access_tokens_private_facts_check": "c CHECK ((private_facts = ANY (ARRAY['none'::text, 'granted_sources'::text])))",
@@ -2254,7 +2255,8 @@
           "22 attest_read text/text NULL",
           "23 reads_unscoped timestamp with time zone/timestamptz NULL",
           "24 private_facts text/text NOT NULL DEFAULT 'none'::text",
-          "25 read_shared_revision integer/int4 NULL"
+          "25 read_shared_revision integer/int4 NULL",
+          "26 default_read text/text NOT NULL DEFAULT 'granted_sources'::text"
         ],
         "flags": "relkind=r rls=false force_rls=false"
       },

@@ -9,6 +9,8 @@
  *     `private_pages` only, never in the `permissions` mirror
  *   - private facts (`--private-facts granted-sources|none`, GBRA-575): stored
  *     in `private_facts` only, likewise
+ *   - default read  (`--default-read write-source|granted-sources`): what a
+ *     read that names no source covers; stored in `default_read` only, likewise
  *
  * `none` stores the explicit empty list (deny-all). An omitted flag preserves
  * the stored value. `--reset-default <axes>` restores the `auth create`
@@ -37,9 +39,9 @@ import { isUndefinedColumnError } from '../utils.ts';
 import { addedOnlyByName, requiresExplicitApproval } from '../ops/execution-prerequisites.ts';
 import {
   GrantError, LEGACY_GRANT_AXES, grantFromTokenRow, permissionsMirror, tokenGrantColumnValues, tokenGrantFromColumns,
-  tokenGrantFromPermissions, validatePrincipalGrant, TOKEN_GRANT_COLUMNS, type LegacyGrantAxis, type PrincipalGrant, type PrivateFactsGrant, type PrivatePagesGrant,
+  tokenGrantFromPermissions, validatePrincipalGrant, TOKEN_GRANT_COLUMNS, type DefaultReadGrant, type LegacyGrantAxis, type PrincipalGrant, type PrivateFactsGrant, type PrivatePagesGrant,
 } from './model.ts';
-import { parsePrivateFactsFlag, parsePrivatePagesFlag, parseReadSharedFlag } from './cli.ts';
+import { parseDefaultReadFlag, parsePrivateFactsFlag, parsePrivatePagesFlag, parseReadSharedFlag } from './cli.ts';
 
 export type { LegacyGrantAxis } from './model.ts';
 
@@ -53,6 +55,8 @@ export interface RescopeTokenArgs {
   scopes?: string[];
   privatePages?: PrivatePagesGrant;
   privateFacts?: PrivateFactsGrant;
+  /** `--default-read`: what a read that names no source covers. */
+  defaultRead?: DefaultReadGrant;
   /** GST-2898: `--read-shared on|off`, also read every shared source, now and later. */
   readShared?: boolean;
   reset: LegacyGrantAxis[];
@@ -75,6 +79,8 @@ export interface LegacyTokenGrantView {
   readShared?: true;
   /** GBRA-575: likewise. */
   privateFacts?: 'granted_sources';
+  /** Present only when set, likewise. */
+  defaultRead?: 'write_source';
 }
 
 export interface RescopeTokenResult {
@@ -144,6 +150,7 @@ export function parseRescopeTokenArgs(args: string[]): RescopeTokenArgs {
       case '--private-pages': out.privatePages = parsePrivatePagesFlag(value); break;
       case '--read-shared': out.readShared = parseReadSharedFlag(value); break;
       case '--private-facts': out.privateFacts = parsePrivateFactsFlag(value); break;
+      case '--default-read': out.defaultRead = parseDefaultReadFlag(value); break;
       case '--scopes':
         out.scopes = csvOrNone(value.replaceAll(' ', ','));
         if (out.scopes.length === 0) throw new GrantError('invalid_grant', '--scopes needs at least one scope (to cut a token off, use --sources none or gbrain auth revoke)');
@@ -175,7 +182,7 @@ export function parseRescopeTokenArgs(args: string[]): RescopeTokenArgs {
   return { target, ...out };
 }
 
-function grantView(g: TokenGrantAxes & Pick<PrincipalGrant, 'privatePages' | 'privateFacts' | 'readShared'>): LegacyTokenGrantView {
+function grantView(g: TokenGrantAxes & Pick<PrincipalGrant, 'privatePages' | 'privateFacts' | 'readShared' | 'defaultRead'>): LegacyTokenGrantView {
   const s = g.sources;
   return {
     sources: s.kind === 'default' ? 'default' : s.kind === 'none' ? [] : s.kind === 'scalar' ? [s.writeSource] : [...s.readSources],
@@ -184,6 +191,7 @@ function grantView(g: TokenGrantAxes & Pick<PrincipalGrant, 'privatePages' | 'pr
     ...(g.privatePages === 'granted_sources' ? { privatePages: g.privatePages } : {}),
     ...(g.privateFacts === 'granted_sources' ? { privateFacts: g.privateFacts } : {}),
     ...(g.readShared === true ? { readShared: true as const } : {}),
+    ...(g.defaultRead === 'write_source' ? { defaultRead: g.defaultRead } : {}),
   };
 }
 
@@ -212,7 +220,7 @@ async function assertActiveSources(engine: BrainEngine, ids: string[]): Promise<
 const SCHEMA_HINT = 'this brain predates the unified token grant columns (access_tokens.source_grant); run `gbrain apply-migrations --yes` (no user decision needed), then retry';
 
 function schemaError(error: unknown): unknown {
-  return ['source_grant', 'grant_revision', 'private_pages', 'private_facts', 'read_shared_revision', ...TOKEN_GRANT_COLUMNS].some(c => isUndefinedColumnError(error, c)) ? new GrantError('grant_schema_required', SCHEMA_HINT) : error;
+  return ['source_grant', 'grant_revision', 'private_pages', 'private_facts', 'default_read', 'read_shared_revision', ...TOKEN_GRANT_COLUMNS].some(c => isUndefinedColumnError(error, c)) ? new GrantError('grant_schema_required', SCHEMA_HINT) : error;
 }
 
 /** Write the unified columns and the `permissions` mirror in one UPDATE; returns the new revision. */
@@ -326,6 +334,14 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
 
   const privatePages = args.privatePages ?? current.privatePages;
   const privateFacts = args.privateFacts ?? current.privateFacts;
+  const defaultRead = args.defaultRead ?? current.defaultRead;
+  if (args.defaultRead === 'write_source' && (next.sources.kind === 'default' || next.sources.kind === 'none')) {
+    throw new GrantError('invalid_grant', `Token "${name}" has no source list, so --default-read write-source has no write source to keep reads in. `
+      + `Ask the user which sources the token should read, then run gbrain auth rescope --token ${name} --sources <write-source>,<other-source> --default-read write-source.`, ['default_read_needs_source']);
+  }
+  if (args.defaultRead !== undefined && !('default_read' in row)) {
+    throw new GrantError('grant_schema_required', 'this brain predates the default read scope (access_tokens.default_read); run `gbrain apply-migrations --yes` (no user decision needed), then retry');
+  }
   if (args.readShared === true && next.sources.kind === 'default') {
     throw new GrantError('invalid_grant', `Token "${name}" has no source list, so it already reads every shared source and --read-shared on has no write source to add shared reads to. `
       + `Ask the user which source the key writes to, then run gbrain auth rescope --token ${name} --sources <write-source> --read-shared on.`, ['read_shared_needs_source']);
@@ -340,10 +356,10 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     throw new GrantError('grant_schema_required', 'this brain predates the read-shared switch (access_tokens.read_shared_revision); run `gbrain apply-migrations --yes` (no user decision needed), then retry');
   }
   const edits = args.sources !== undefined || args.takesHolders !== undefined || opsEdited || args.reset.length > 0 || args.scopes !== undefined
-    || args.privatePages !== undefined || args.privateFacts !== undefined || args.readShared !== undefined;
+    || args.privatePages !== undefined || args.privateFacts !== undefined || args.readShared !== undefined || args.defaultRead !== undefined;
   if (edits && !args.adopt && current.drift.length) throw driftRefusal(name, id, current.drift);
   const before = grantView(current);
-  const after = grantView({ ...next, privatePages, privateFacts, readShared });
+  const after = grantView({ ...next, privatePages, privateFacts, readShared, defaultRead });
   const changed = JSON.stringify(before) !== JSON.stringify(after)
     || (args.scopes !== undefined && JSON.stringify(args.scopes) !== JSON.stringify(current.scopes));
   const write = !args.dryRun && (edits || Boolean(args.adopt));
@@ -356,6 +372,7 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     await (await import('../access/attest-sources.ts')).assertScopeSourceGrant(tx, { kind: 'token', id }, [], { privateFacts: privateFacts === 'granted_sources' });
     await tx.executeRaw('UPDATE access_tokens SET private_facts = $2 WHERE id = $1::uuid', [id, privateFacts]);
   }
+  if (write && defaultRead !== current.defaultRead) await tx.executeRaw('UPDATE access_tokens SET default_read = $2 WHERE id = $1::uuid', [id, defaultRead]);
   return {
     id, name, dryRun: args.dryRun, changed, before, after,
     shape: current.shape, migrated: write && current.shape === 'legacy_permissions', written: write,
