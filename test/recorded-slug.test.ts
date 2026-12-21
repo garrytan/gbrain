@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -61,4 +61,32 @@ test('renamed plain-slug file warns until stamped, while matching .mdx and code 
   expect(stamped.status).toBe('ok');
   expect(stamped.details.files.stamped).toBe(1);
   expect(stamped.details.inspected).toBe(1);
+});
+
+test('underscore path vs hyphen slug warns while matching underscore path is skipped (#12901)', async () => {
+  const meadowRoot = mkdtempSync(join(tmpdir(), 'meadow-'));
+  try {
+    await engine.executeRaw("INSERT INTO sources(id, name, local_path) VALUES ('meadow', 'Meadow', $1)", [meadowRoot]);
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['meadow'], async () => {
+      await tx.putPage('people/bob-jones', { type: 'person', title: 'Bob Jones', compiled_truth: 'Person' }, { sourceId: 'meadow' });
+      await tx.putPage('notes/release_plan', { type: 'note', title: 'Release Plan', compiled_truth: 'Plan' }, { sourceId: 'meadow' });
+    }, TEST_WRITE_ATTRIBUTION));
+    await engine.executeRaw("UPDATE pages SET source_path='people/bob_jones.md' WHERE slug='people/bob-jones' AND source_id='meadow'");
+    await engine.executeRaw("UPDATE pages SET source_path='notes/release_plan.md' WHERE slug='notes/release_plan' AND source_id='meadow'");
+
+    mkdirSync(join(meadowRoot, 'people'), { recursive: true });
+    writeFileSync(join(meadowRoot, 'people', 'bob_jones.md'), '---\ntitle: Bob Jones\n---\nPerson\n');
+
+    const res = await slugPathMismatchEntry.run({
+      engine, sourceId: 'meadow', sourceIds: ['meadow'], remote: false,
+    } as unknown as DoctorContext);
+    if (!Array.isArray(res)) throw new Error('expected Check[]');
+    const check = res[0] as Check & { details: { count: number; inspected: number; files: Record<string, number> } };
+    expect(check.status).toBe('warn');
+    expect(check.details.count).toBe(1);
+    expect(check.details.files.unstamped).toBe(1);
+    expect(check.details.inspected).toBe(1);
+  } finally {
+    rmSync(meadowRoot, { recursive: true, force: true });
+  }
 });
