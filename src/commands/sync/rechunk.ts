@@ -13,7 +13,10 @@
  *   checkout) and uncommitted `git mv` state are untouched.
  * - Held pages whose canonical DB rows are stale or unsealed are re-chunked
  *   and re-sealed from canonical DB without clearing their holds.
- * - Vectors on unchanged chunks are preserved (`preserveEmbeddings: true`).
+ * - Sealed segmented pages stay opt-in (`gbrain reindex --segmented`); only
+ *   unsealed segmented pages are sealed here.
+ * - Vectors on unchanged chunks are preserved (`preserveEmbeddings: true`),
+ *   and inline re-chunk embedding enforces `sync.cost_gate_min_usd`.
  * - `sources.chunker_version` advances only when every eligible page succeeds
  *   and the run is neither a dry run nor aborted.
  */
@@ -21,10 +24,13 @@ import { detectCodeLanguage } from '../../core/chunkers/code.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { embeddingSendBlocked } from '../../core/embedding-disabled.ts';
+import { currentEmbeddingPricePerMTok, shouldBlockSync } from '../../core/embedding.ts';
+import { estimateCostFromChars } from '../../core/embedding-pricing.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { buildSegmentedProjection } from '../../core/page-body/projection.ts';
 import {
+  embeddingWriteTarget,
   installPageProjection,
   preparePageProjection,
   readProjectionSnapshot,
@@ -34,12 +40,12 @@ import { PageRevisionConflictError } from '../../core/page-state/types.ts';
 import {
   chunkGenerationFilter,
   SAFE_FENCE_CHUNKER_VERSION,
-  SEGMENTED_CHUNKER_VERSION,
 } from '../../core/search/safe-chunks.ts';
+import { parseUsdLimit, resolveSpendPosture } from '../../core/spend-posture.ts';
 import { writeChunkerVersion } from '../../core/sync-anchor.ts';
 import { grammarOnlyDrift } from '../../core/sync-cost-gate.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
-import { formatCodeBreakdown, summarizeFailuresByCode } from '../../core/sync.ts';
+import { formatCodeBreakdown, formatFailedFileList, summarizeFailuresByCode } from '../../core/sync.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncFailedFile } from './sync-run.ts';
@@ -61,6 +67,17 @@ interface CandidatePageRow {
   knowledge_revision: string;
   source_incarnation: string;
 }
+
+export interface ChunkerUpgradeRechunkSummary {
+  readonly pagesAffected: readonly string[];
+  readonly chunksCreated: number;
+  readonly pendingChars: number;
+  readonly dryRunCandidates?: number;
+}
+
+export type ChunkerUpgradeRechunkOutcome =
+  | { readonly kind: 'done'; readonly result: SyncResult }
+  | { readonly kind: 'handoff'; readonly summary: ChunkerUpgradeRechunkSummary };
 
 export interface ChunkerUpgradeRechunkInput {
   sourceId: string;
@@ -96,11 +113,8 @@ const CANDIDATE_SQL = `
      AND p.deleted_at IS NULL
      AND p.id > $2
      AND (
-       p.page_kind = 'code'
-       OR (p.body_storage = 'segmented' AND (
-         p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
-         OR COALESCE(p.chunker_version, 0) < ${SEGMENTED_CHUNKER_VERSION}
-       ))
+       (p.page_kind = 'code' AND COALESCE(NULLIF(p.frontmatter->>'file', ''), p.source_path) IS NOT NULL)
+       OR (p.body_storage = 'segmented' AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision)
        OR (p.page_kind = 'markdown' AND p.body_storage <> 'segmented' AND (
          p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
          OR COALESCE(p.chunker_version, 0) < ${SAFE_FENCE_CHUNKER_VERSION}
@@ -113,7 +127,7 @@ const CANDIDATE_SQL = `
                 OR c.chunk_text LIKE '%\`\`\`%'
                 OR c.chunk_text LIKE '%~~~%'
               )
-              AND ${chunkGenerationFilter('p', 'c')}
+              AND ${chunkGenerationFilter('p', 'c', false)}
          )
        ))
      )
@@ -122,13 +136,15 @@ const CANDIDATE_SQL = `
 `;
 
 function matchesUpgradeScope(row: CandidatePageRow, driftLangs: ReadonlySet<string> | null): boolean {
-  if (row.page_kind !== 'code' || driftLangs === null) return true;
-  if (row.unsealed || (row.chunker_version ?? 0) < SAFE_FENCE_CHUNKER_VERSION) return true;
-  const codePath = row.fm_file ?? row.source_path ?? '';
+  if (driftLangs === null) return true;
+  if (row.unsealed) return true;
+  if (row.body_storage !== 'segmented' && (row.chunker_version ?? 0) < SAFE_FENCE_CHUNKER_VERSION) return true;
+  if (row.page_kind !== 'code') return false;
+  const codePath = (row.fm_file && row.fm_file.length > 0 ? row.fm_file : row.source_path) ?? '';
   const lang = row.fm_lang && row.fm_lang.length > 0
     ? row.fm_lang
     : (codePath ? detectCodeLanguage(codePath) : null);
-  return lang === null || driftLangs.has(lang);
+  return lang !== null && driftLangs.has(lang);
 }
 
 async function listCandidateBatch(
@@ -154,13 +170,15 @@ async function countCandidates(
   engine: BrainEngine,
   sourceId: string,
   driftLangs: ReadonlySet<string> | null,
-): Promise<number> {
+  signal?: AbortSignal,
+): Promise<{ count: number; aborted: boolean }> {
   let afterId = 0;
   let total = 0;
   for (;;) {
+    if (signal?.aborted) return { count: total, aborted: true };
     const batch = await listCandidateBatch(engine, sourceId, afterId, driftLangs);
     total += batch.rows.length;
-    if (batch.done) return total;
+    if (batch.done) return { count: total, aborted: false };
     afterId = batch.nextAfterId;
   }
 }
@@ -169,7 +187,7 @@ async function rechunkInlinePage(
   engine: BrainEngine,
   sourceId: string,
   slug: string,
-): Promise<{ chunks: number; rebuilt: boolean }> {
+): Promise<{ chunks: number; rebuilt: boolean; pendingChars: number }> {
   for (let revAttempt = 0; revAttempt < 2; revAttempt++) {
     try {
       return await retryProjectionConflict(async () => {
@@ -177,9 +195,9 @@ async function rechunkInlinePage(
           allowUnsealed: true,
           requireLiveSource: true,
         });
-        if (!prepared || prepared.snapshot.page.deleted_at) return { chunks: 0, rebuilt: false };
+        if (!prepared || prepared.snapshot.page.deleted_at) return { chunks: 0, rebuilt: false, pendingChars: 0 };
         if (prepared.pageKind !== 'markdown' && prepared.pageKind !== 'code') {
-          return { chunks: 0, rebuilt: false };
+          return { chunks: 0, rebuilt: false, pendingChars: 0 };
         }
         const projection = await preparePageProjection(prepared);
         await installPageProjection(engine, prepared, projection.chunks, {
@@ -187,65 +205,67 @@ async function rechunkInlinePage(
           preserveEmbeddings: true,
           code: projection.code,
         });
-        return { chunks: projection.chunks.length, rebuilt: true };
+        const pending = await engine.countPendingTextChunks(prepared.snapshot.page.id, prepared.embeddingColumn);
+        return { chunks: projection.chunks.length, rebuilt: true, pendingChars: pending.chars };
       });
     } catch (error) {
       if (error instanceof PageRevisionConflictError && revAttempt === 0) continue;
       throw error;
     }
   }
-  return { chunks: 0, rebuilt: false };
+  return { chunks: 0, rebuilt: false, pendingChars: 0 };
 }
 
-async function rechunkSegmentedPage(
+async function sealUnsealedSegmentedPage(
   engine: BrainEngine,
   sourceId: string,
   row: CandidatePageRow,
-): Promise<{ chunks: number; rebuilt: boolean }> {
-  let chunks = 0;
-  let rebuilt = false;
-  if (row.unsealed) {
-    const built = await buildSegmentedProjection(engine, { sourceId, slug: row.slug });
-    if (!built.sealed) {
-      const current = await engine.readPageSnapshot(row.slug, { sourceId });
-      if (!current || current.page.deleted_at) return { chunks: 0, rebuilt: false };
-      if (current.page.text_projection_revision !== current.revision) {
-        throw new Error(`Segmented projection for ${row.slug} did not seal`);
-      }
-    } else {
-      await engine.deleteProjectionJob({
-        sourceIncarnation: row.source_incarnation,
-        slug: row.slug,
-        revision: row.knowledge_revision,
-      });
-      chunks += built.chunks;
-      rebuilt = true;
+): Promise<{ chunks: number; rebuilt: boolean; pendingChars: number }> {
+  const built = await buildSegmentedProjection(engine, { sourceId, slug: row.slug });
+  if (!built.sealed) {
+    const current = await engine.readPageSnapshot(row.slug, { sourceId });
+    if (!current || current.page.deleted_at) return { chunks: 0, rebuilt: false, pendingChars: 0 };
+    if (current.page.text_projection_revision !== current.revision) {
+      throw new Error(`Segmented projection for ${row.slug} did not seal`);
     }
+    return { chunks: 0, rebuilt: false, pendingChars: 0 };
   }
-  if ((row.chunker_version ?? 0) < SEGMENTED_CHUNKER_VERSION) {
-    const { runSegmentedRechunk } = await import('../../core/page-body/rechunk.ts');
-    const receipt = await runSegmentedRechunk(engine, { sourceId, slug: row.slug, apply: true });
-    for (const page of receipt.pages) {
-      if (page.state === 'failed' || page.state === 'moved') {
-        throw new Error(page.error ?? `Segmented rechunk ${page.state} for ${row.slug}`);
-      }
-      if (page.state === 'rechunked') {
-        chunks += page.chunks_after;
-        rebuilt = true;
-      }
-    }
-  }
-  return { chunks, rebuilt };
+  await engine.deleteProjectionJob({
+    sourceIncarnation: row.source_incarnation,
+    slug: row.slug,
+    revision: row.knowledge_revision,
+  });
+  const target = await embeddingWriteTarget(engine);
+  const pending = await engine.countPendingTextChunks(row.id, target.column);
+  return { chunks: built.chunks, rebuilt: true, pendingChars: pending.chars };
 }
 
-async function embedRechunkedPages(
+export async function shouldDeferRechunkEmbedForCost(
+  engine: BrainEngine,
+  pendingChars: number,
+): Promise<boolean> {
+  if (pendingChars <= 0) return false;
+  let floorUsd = 0.5;
+  try {
+    const raw = await engine.getConfig('sync.cost_gate_min_usd');
+    floorUsd = parseUsdLimit(raw, 0.5, { allowZero: true });
+  } catch {
+    floorUsd = 0.5;
+  }
+  const posture = await resolveSpendPosture(engine);
+  const pendingCostUsd = estimateCostFromChars(pendingChars, currentEmbeddingPricePerMTok());
+  return shouldBlockSync(pendingCostUsd, floorUsd, 'inline', posture);
+}
+
+export async function embedRechunkedPages(
   engine: BrainEngine,
   sourceId: string,
   pagesAffected: readonly string[],
-  noEmbed: boolean,
+  pendingChars: number,
+  opts: Pick<SyncOpts, 'noEmbed' | 'embedDeferred' | 'costApproved' | 'signal'>,
 ): Promise<{ embedded: number; embedDeferralReason?: SyncResult['embedDeferralReason'] }> {
   if (pagesAffected.length === 0) return { embedded: 0 };
-  if (noEmbed) return { embedded: 0 };
+  if (opts.noEmbed || opts.embedDeferred || opts.signal?.aborted) return { embedded: 0 };
   if (await embeddingSendBlocked(engine)) {
     return { embedded: 0 };
   }
@@ -253,9 +273,25 @@ async function embedRechunkedPages(
     slog(`Re-chunked ${pagesAffected.length} page(s). Run 'gbrain embed --stale --source ${sourceId}' to generate embeddings.`);
     return { embedded: 0, embedDeferralReason: 'large_sync' };
   }
+  if (pendingChars <= 0) {
+    return { embedded: 0 };
+  }
+  if (!opts.costApproved && await shouldDeferRechunkEmbedForCost(engine, pendingChars)) {
+    slog(
+      `Re-chunked ${pagesAffected.length} page(s) (~${pendingChars.toLocaleString()} pending chars exceeds sync.cost_gate_min_usd). ` +
+      `Run 'gbrain embed --stale --source ${sourceId}' to generate embeddings.`,
+    );
+    return { embedded: 0, embedDeferralReason: 'large_sync' };
+  }
+  if (opts.signal?.aborted) return { embedded: 0 };
   try {
     const { runEmbedCore } = await import('../embed.ts');
-    await runEmbedCore(engine, { slugs: [...pagesAffected], sourceId });
+    await runEmbedCore(engine, {
+      slugs: [...pagesAffected],
+      sourceId,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    if (opts.signal?.aborted) return { embedded: 0 };
     return { embedded: pagesAffected.length };
   } catch (e: unknown) {
     const { EmbeddingDimMismatchError } = await import('../embed.ts');
@@ -270,41 +306,67 @@ async function embedRechunkedPages(
 
 /**
  * Re-chunk eligible canonical DB pages when `sources.chunker_version` lags
- * `chunkerStamp()` and `lastCommit === headCommit`. Returns a finished
- * `SyncResult` when this pass completes the sync, or `null` when preflight
- * should continue into the incremental delta for pending working-tree, hold,
- * or metafile work.
+ * `chunkerStamp()` and `lastCommit === headCommit`. Returns `{ kind: 'done' }`
+ * when this pass completes the sync, or `{ kind: 'handoff', summary }` when
+ * preflight should continue into the incremental delta for pending working-tree,
+ * hold, or metafile work while carrying the canonical re-chunk accounting.
  */
 export async function performChunkerUpgradeRechunk(
   engine: BrainEngine,
   input: ChunkerUpgradeRechunkInput,
-): Promise<SyncResult | null> {
+): Promise<ChunkerUpgradeRechunkOutcome> {
   const {
     sourceId, storedVersion, currentVersion, lastCommit, headCommit, opts,
     uncommittedDrift, pullFailed, importWorkingTree, workingTreeUncheckable,
     hasIncrementalWork, touchLastSyncAt,
   } = input;
   const driftLangs = grammarOnlyDrift(storedVersion, currentVersion);
+  const pagesAffected: string[] = [];
+  const failures: SyncFailedFile[] = [];
+  let chunksCreated = 0;
+  let pendingChars = 0;
+
+  const abortedPartial = (): SyncResult => buildPartialResult({
+    fromCommit: lastCommit,
+    toCommit: lastCommit,
+    filesImported: pagesAffected.length,
+    pagesAffected,
+    chunksCreated,
+    added: 0,
+    modified: pagesAffected.length,
+    deleted: 0,
+    renamed: 0,
+    reason: 'timeout',
+  });
 
   if (opts.dryRun) {
-    const candidateCount = await countCandidates(engine, sourceId, driftLangs);
+    const { count: candidateCount, aborted } = await countCandidates(engine, sourceId, driftLangs, opts.signal);
+    if (aborted) return { kind: 'done', result: abortedPartial() };
     slog(
       `[sync] chunker_version gate (dry run): stored=${storedVersion ?? 'unset'}, current=${currentVersion}. ` +
       `${candidateCount} canonical page(s) in source '${sourceId}' would be re-chunked without touching disk or page versions.`,
     );
-    if (hasIncrementalWork) return null;
+    if (hasIncrementalWork) {
+      return {
+        kind: 'handoff',
+        summary: { pagesAffected: [], chunksCreated: 0, pendingChars: 0, dryRunCandidates: candidateCount },
+      };
+    }
     return {
-      status: 'dry_run',
-      fromCommit: lastCommit,
-      toCommit: headCommit,
-      added: 0,
-      modified: candidateCount,
-      deleted: 0,
-      renamed: 0,
-      chunksCreated: 0,
-      embedded: 0,
-      pagesAffected: [],
-      ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
+      kind: 'done',
+      result: {
+        status: 'dry_run',
+        fromCommit: lastCommit,
+        toCommit: headCommit,
+        added: 0,
+        modified: candidateCount,
+        deleted: 0,
+        renamed: 0,
+        chunksCreated: 0,
+        embedded: 0,
+        pagesAffected: [],
+        ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
+      },
     };
   }
 
@@ -313,35 +375,21 @@ export async function performChunkerUpgradeRechunk(
     `Re-chunking eligible pages from canonical DB (git HEAD unchanged).`,
   );
 
-  const pagesAffected: string[] = [];
-  const failures: SyncFailedFile[] = [];
-  let chunksCreated = 0;
   let afterId = 0;
 
   for (;;) {
+    if (opts.signal?.aborted) return { kind: 'done', result: abortedPartial() };
     const batch = await listCandidateBatch(engine, sourceId, afterId, driftLangs);
     for (const row of batch.rows) {
-      if (opts.signal?.aborted) {
-        return buildPartialResult({
-          fromCommit: lastCommit,
-          toCommit: lastCommit,
-          filesImported: pagesAffected.length,
-          pagesAffected,
-          chunksCreated,
-          added: 0,
-          modified: pagesAffected.length,
-          deleted: 0,
-          renamed: 0,
-          reason: 'timeout',
-        });
-      }
+      if (opts.signal?.aborted) return { kind: 'done', result: abortedPartial() };
       try {
         const outcome = row.body_storage === 'segmented'
-          ? await rechunkSegmentedPage(engine, sourceId, row)
+          ? await sealUnsealedSegmentedPage(engine, sourceId, row)
           : await rechunkInlinePage(engine, sourceId, row.slug);
         if (outcome.rebuilt) {
           pagesAffected.push(row.slug);
           chunksCreated += outcome.chunks;
+          pendingChars += outcome.pendingChars;
           noteCommittedProgress();
         }
       } catch (error) {
@@ -358,32 +406,46 @@ export async function performChunkerUpgradeRechunk(
     afterId = batch.nextAfterId;
   }
 
+  if (opts.signal?.aborted) return { kind: 'done', result: abortedPartial() };
+
   if (failures.length > 0) {
     const failureCodes = summarizeFailuresByCode(failures);
     serr(
       `[sync] chunker_version re-chunk blocked: ${failures.length} page(s) failed (${formatCodeBreakdown(failureCodes)}); ` +
       `chunker_version stays at ${storedVersion ?? 'unset'} so the next sync retries.`,
     );
+    serr(formatFailedFileList(failures));
     return {
-      status: 'blocked_by_failures',
-      fromCommit: lastCommit,
-      toCommit: headCommit,
-      added: 0,
-      modified: pagesAffected.length,
-      deleted: 0,
-      renamed: 0,
-      chunksCreated,
-      embedded: 0,
-      pagesAffected,
-      failedFiles: failures.length,
-      failureCodes,
-      ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
+      kind: 'done',
+      result: {
+        status: 'blocked_by_failures',
+        fromCommit: lastCommit,
+        toCommit: headCommit,
+        added: 0,
+        modified: pagesAffected.length,
+        deleted: 0,
+        renamed: 0,
+        chunksCreated,
+        embedded: 0,
+        pagesAffected,
+        failedFiles: failures.length,
+        failureCodes,
+        ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
+      },
     };
   }
 
-  const embedOutcome = await embedRechunkedPages(engine, sourceId, pagesAffected, opts.noEmbed === true);
+  if (hasIncrementalWork) {
+    if (opts.signal?.aborted) return { kind: 'done', result: abortedPartial() };
+    await writeChunkerVersion(engine, opts.sourceId, currentVersion);
+    return {
+      kind: 'handoff',
+      summary: { pagesAffected, chunksCreated, pendingChars },
+    };
+  }
 
-  if (hasIncrementalWork) return null;
+  const embedOutcome = await embedRechunkedPages(engine, sourceId, pagesAffected, pendingChars, opts);
+  if (opts.signal?.aborted) return { kind: 'done', result: abortedPartial() };
 
   await writeChunkerVersion(engine, opts.sourceId, currentVersion);
   await engine.setConfig('sync.last_run', new Date().toISOString());
@@ -394,18 +456,21 @@ export async function performChunkerUpgradeRechunk(
       `[sync] git pull failed after canonical re-chunk — reporting partial; ` +
       `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
     );
-    return buildPartialResult({
-      fromCommit: lastCommit,
-      toCommit: lastCommit,
-      filesImported: pagesAffected.length,
-      pagesAffected,
-      chunksCreated,
-      added: 0,
-      modified: pagesAffected.length,
-      deleted: 0,
-      renamed: 0,
-      reason: 'pull_failed',
-    });
+    return {
+      kind: 'done',
+      result: buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: pagesAffected.length,
+        pagesAffected,
+        chunksCreated,
+        added: 0,
+        modified: pagesAffected.length,
+        deleted: 0,
+        renamed: 0,
+        reason: 'pull_failed',
+      }),
+    };
   }
 
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
@@ -413,34 +478,40 @@ export async function performChunkerUpgradeRechunk(
       `[sync] ${workingTreeUncheckable.length} working-tree path(s) could not be checked after canonical re-chunk — ` +
       `reporting partial; sync state unchanged at ${lastCommit.slice(0, 8)}.`,
     );
-    return buildPartialResult({
-      fromCommit: lastCommit,
-      toCommit: lastCommit,
-      filesImported: pagesAffected.length,
-      pagesAffected,
-      chunksCreated,
-      added: 0,
-      modified: pagesAffected.length,
-      deleted: 0,
-      renamed: 0,
-      reason: 'unreadable_paths',
-    });
+    return {
+      kind: 'done',
+      result: buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: pagesAffected.length,
+        pagesAffected,
+        chunksCreated,
+        added: 0,
+        modified: pagesAffected.length,
+        deleted: 0,
+        renamed: 0,
+        reason: 'unreadable_paths',
+      }),
+    };
   }
 
   await touchLastSyncAt();
 
   return {
-    status: 'synced',
-    fromCommit: lastCommit,
-    toCommit: headCommit,
-    added: 0,
-    modified: pagesAffected.length,
-    deleted: 0,
-    renamed: 0,
-    chunksCreated,
-    embedded: embedOutcome.embedded,
-    pagesAffected,
-    ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
-    ...(embedOutcome.embedDeferralReason ? { embedDeferralReason: embedOutcome.embedDeferralReason } : {}),
+    kind: 'done',
+    result: {
+      status: 'synced',
+      fromCommit: lastCommit,
+      toCommit: headCommit,
+      added: 0,
+      modified: pagesAffected.length,
+      deleted: 0,
+      renamed: 0,
+      chunksCreated,
+      embedded: embedOutcome.embedded,
+      pagesAffected,
+      ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
+      ...(embedOutcome.embedDeferralReason ? { embedDeferralReason: embedOutcome.embedDeferralReason } : {}),
+    },
   };
 }

@@ -504,55 +504,78 @@ for (const backend of testBackends()) {
         expect((await pageMeta(engine, 'notes/added'))?.deleted_at).toBeNull();
       }), 120_000);
 
-    test('(f) item-scoped canonical re-chunk failure keeps chunker_version stale until repaired, then succeeds on retry', () =>
+    test('(f) item-scoped canonical re-chunk failure keeps chunker_version stale until repaired, while legacy code_without_source_path skips cleanly', () =>
       withFreshBrain(async (engine) => {
         const repo = createRepo(
           {
             'notes/ok.md': noteDoc('OK Note', 'Healthy markdown page.'),
             'src/helper.ts': 'export function addNumbers(a: number, b: number): number {\n  return a + b;\n}\n',
+            'src/orphan.ts': 'export const orphanCode = 1;\n',
           },
           dirsToClean,
         );
 
         await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
         const helperSlug = resolveSlugForPath('src/helper.ts');
-        await engine.executeRaw(`UPDATE sources SET chunker_version = '6' WHERE id = 'default'`);
-        // Remove both source_path and frontmatter.file on the code page so preparePageProjection fails item-scoped
-        const cleared = await engine.executeRaw(
-          `UPDATE pages SET source_path = NULL, frontmatter = '{}'::jsonb
-            WHERE source_id = 'default' AND slug = $1 RETURNING id`,
-          [helperSlug],
-        );
-        expect(cleared).toHaveLength(1);
+        const orphanSlug = resolveSlugForPath('src/orphan.ts');
+        const helperMeta = await pageMeta(engine, helperSlug);
+        expect(helperMeta).not.toBeNull();
 
-        const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
-        expect(blocked.status).toBe('blocked_by_failures');
-        expect(blocked.failedFiles).toBe(1);
-        const stillStale = await engine.executeRaw<{ chunker_version: string | null }>(
-          `SELECT chunker_version FROM sources WHERE id = 'default'`,
-        );
-        expect(stillStale[0]?.chunker_version).toBe('6');
-
-        // Restore source_path and retry -> completes and stamps chunker_version
+        // Legacy code_without_source_path row is skipped cleanly instead of wedging sync.
         await engine.executeRaw(
-          `UPDATE pages SET source_path = 'src/helper.ts'
+          `UPDATE pages SET source_path = NULL, frontmatter = '{}'::jsonb
             WHERE source_id = 'default' AND slug = $1`,
-          [helperSlug],
+          [orphanSlug],
         );
+        await engine.executeRaw(`UPDATE sources SET chunker_version = '6' WHERE id = 'default'`);
+
+        // Inject a real item-scoped constraint failure (SQLSTATE 23514) on chunk install for src/helper.ts.
+        await engine.executeRaw(
+          `CREATE OR REPLACE FUNCTION test13056_fail_helper_chunk() RETURNS trigger AS $$
+           BEGIN
+             IF NEW.page_id = ${Number(helperMeta!.id)} THEN
+               RAISE EXCEPTION 'test13056 injected item constraint failure' USING ERRCODE = '23514';
+             END IF;
+             RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql`,
+        );
+        await engine.executeRaw(
+          `CREATE TRIGGER test13056_fail_helper_chunk_trg
+             BEFORE INSERT ON content_chunks
+             FOR EACH ROW EXECUTE FUNCTION test13056_fail_helper_chunk()`,
+        );
+        try {
+          const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
+          expect(blocked.status).toBe('blocked_by_failures');
+          expect(blocked.failedFiles).toBe(1);
+          const stillStale = await engine.executeRaw<{ chunker_version: string | null }>(
+            `SELECT chunker_version FROM sources WHERE id = 'default'`,
+          );
+          expect(stillStale[0]?.chunker_version).toBe('6');
+        } finally {
+          await engine.executeRaw(`DROP TRIGGER IF EXISTS test13056_fail_helper_chunk_trg ON content_chunks`);
+          await engine.executeRaw(`DROP FUNCTION IF EXISTS test13056_fail_helper_chunk()`);
+        }
+
+        // Retry after clearing fault succeeds and stamps chunker_version despite legacy orphan code row.
         const retry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
         expect(retry.status).toBe('synced');
+        expect(retry.pagesAffected).toContain(helperSlug);
+        expect(retry.pagesAffected).not.toContain(orphanSlug);
         const acked = await engine.executeRaw<{ chunker_version: string | null }>(
           `SELECT chunker_version FROM sources WHERE id = 'default'`,
         );
         expect(acked[0]?.chunker_version).toBe(chunkerStamp());
       }), 120_000);
 
-    test('(g) grammar-only drift scopes code re-chunking to drifted languages and skips unrelated sealed code pages', () =>
+    test('(g) grammar-only drift scopes code re-chunking to drifted languages and skips unrelated sealed code and markdown pages', () =>
       withFreshBrain(async (engine) => {
         const repo = createRepo(
           {
             'src/app.ts': 'export function runApp(): number {\n  return 42;\n}\n',
             'lib/worker.ex': 'defmodule AcmeWorker do\n  def ping, do: :pong\nend\n',
+            'notes/fenced.md': noteDoc('Fenced Guide', 'Intro prose.\n\n```ts\nexport const x = 1;\n```\n'),
           },
           dirsToClean,
         );
@@ -571,6 +594,212 @@ for (const backend of testBackends()) {
         expect(upgraded.status).toBe('synced');
         expect(upgraded.pagesAffected).toContain(exSlug);
         expect(upgraded.pagesAffected).not.toContain(tsSlug);
+        expect(upgraded.pagesAffected).not.toContain('notes/fenced');
+      }), 120_000);
+
+    test('(h) sealed v4 fenced markdown re-chunks via content_chunks fence scan preserving vectors and enforcing sync.cost_gate_min_usd', () =>
+      withFreshBrain(async (engine) => {
+        const repo = createRepo(
+          {
+            'notes/fenced.md': noteDoc(
+              'Fenced Spec',
+              'Stable prose paragraph that keeps its embedding vector.\n\n```ts\nexport const answer = 42;\n```\n',
+            ),
+            'notes/unembedded.md': noteDoc(
+              'Unembedded Fenced',
+              'Fresh prose needing an embedding.\n\n```py\ndef hello():\n    return "hi"\n```\n',
+            ),
+          },
+          dirsToClean,
+        );
+
+        await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+
+        // Keep chunker_version = 4 (sealed!) so CANDIDATE_SQL exercises its content_chunks fence scan.
+        const fencedMeta = await pageMeta(engine, 'notes/fenced');
+        expect(fencedMeta).not.toBeNull();
+        expect(fencedMeta!.chunker_version).toBe(4);
+        const chunksBefore = await engine.executeRaw<{ id: number; chunk_text: string }>(
+          `SELECT id::int AS id, chunk_text FROM content_chunks WHERE page_id = $1 ORDER BY chunk_index ASC`,
+          [fencedMeta!.id],
+        );
+        expect(chunksBefore.length).toBeGreaterThan(0);
+
+        const { acceptedEmbeddingInputHashes } = await import('../src/core/embedding-input-hash.ts');
+        const { embeddingInputContext, embeddingWriteTarget } = await import('../src/core/page-state/projections.ts');
+        const dimRaw = await engine.getConfig('embedding_dimensions');
+        const dims = Number(dimRaw) > 0 ? Number(dimRaw) : 1536;
+        const unitVec = `[${Array.from({ length: dims }, (_, i) => (i === 0 ? 1 : 0)).join(',')}]`;
+        const storedChunks = await engine.getChunks('notes/fenced', { sourceId: 'default' });
+        const [fencedCr] = await engine.executeRaw<{ contextual_retrieval_mode: string | null }>(
+          `SELECT contextual_retrieval_mode FROM pages WHERE id = $1`,
+          [fencedMeta!.id],
+        );
+        const target = await embeddingWriteTarget(engine);
+        const provenance = embeddingInputContext(target, 'Fenced Spec', null, storedChunks);
+        for (const chunk of storedChunks) {
+          const inputHash = acceptedEmbeddingInputHashes(provenance, fencedCr?.contextual_retrieval_mode ?? null, chunk)[0]!;
+          await engine.executeRaw(
+            `UPDATE content_chunks
+                SET embedding = $1::vector,
+                    embedded_at = now(),
+                    model = $2,
+                    embedded_text_hash = md5(chunk_text),
+                    embedding_input_hash = $3
+              WHERE id = $4`,
+            [unitVec, target.provenanceModel, inputHash, chunk.id],
+          );
+        }
+
+        // Enforce $0 cost gate and run with noEmbed: false -> unembedded pending chars must defer cleanly (0 inline embed calls).
+        await engine.setConfig('sync.cost_gate_min_usd', '0');
+        await engine.executeRaw(`UPDATE sources SET chunker_version = '5' WHERE id = 'default'`);
+
+        const upgraded = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, noEmbed: false });
+        expect(upgraded.status).toBe('synced');
+        expect(upgraded.pagesAffected).toContain('notes/fenced');
+        expect(upgraded.pagesAffected).toContain('notes/unembedded');
+        expect(upgraded.embedded).toBe(0);
+        expect(upgraded.embedDeferralReason).toBe('large_sync');
+
+        // Unchanged chunks on notes/fenced preserved their vectors through preserveEmbeddings: true.
+        const preserved = await engine.executeRaw<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM content_chunks WHERE page_id = $1 AND embedding IS NOT NULL`,
+          [fencedMeta!.id],
+        );
+        expect(Number(preserved[0]?.cnt ?? 0)).toBeGreaterThan(0);
+      }), 120_000);
+
+    test('(i) aborted opts.signal fails closed before batch scan and keeps chunker_version stale', () =>
+      withFreshBrain(async (engine) => {
+        const repo = createRepo(
+          { 'notes/item.md': noteDoc('Abort Probe', 'Simple note content.') },
+          dirsToClean,
+        );
+
+        await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+        await engine.executeRaw(`UPDATE sources SET chunker_version = '6' WHERE id = 'default'`);
+
+        const ac = new AbortController();
+        ac.abort();
+        const res = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, signal: ac.signal });
+        expect(res.status).toBe('partial');
+        expect(res.reason).toBe('timeout');
+        expect(res.embedded).toBe(0);
+
+        const stillStale = await engine.executeRaw<{ chunker_version: string | null }>(
+          `SELECT chunker_version FROM sources WHERE id = 'default'`,
+        );
+        expect(stillStale[0]?.chunker_version).toBe('6');
+      }), 120_000);
+
+    test('(j) hasIncrementalWork handoff preserves canonical re-chunk accounting, status, and dry-run counts', () =>
+      withFreshBrain(async (engine) => {
+        const repo = createRepo(
+          {
+            'notes/canonical.md': noteDoc('Canonical Note', 'Body to re-chunk from DB.'),
+            'notes/held.md': noteDoc('Held Note', 'Clean initial note.'),
+          },
+          dirsToClean,
+        );
+
+        await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+
+        // Commit invalid frontmatter on notes/held.md so it enters the hold table.
+        writeFileSync(join(repo, 'notes/held.md'), '---\ntitle: [still-broken\n---\nbad\n', 'utf8');
+        commitAll(repo, 'break held note');
+        await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+
+        // Force a chunker upgrade alongside holdWork (rescreen due on upgrade, importing 0 incremental files).
+        await engine.executeRaw(`UPDATE sources SET chunker_version = '5' WHERE id = 'default'`);
+        await engine.executeRaw(
+          `UPDATE pages SET chunker_version = 3 WHERE source_id = 'default' AND slug = 'notes/canonical'`,
+        );
+
+        // Dry run with holdWork must include canonical re-chunk candidates and leave chunker_version stale.
+        const dryRes = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, dryRun: true });
+        expect(dryRes.status).toBe('dry_run');
+        expect(dryRes.modified).toBeGreaterThanOrEqual(1);
+        const afterDry = await engine.executeRaw<{ chunker_version: string | null }>(
+          `SELECT chunker_version FROM sources WHERE id = 'default'`,
+        );
+        expect(afterDry[0]?.chunker_version).toBe('5');
+
+        // Real run: hold rescreen imports 0 files, yet status MUST be 'synced' (not 'up_to_date') with canonical pagesAffected!
+        const handedOff = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+        expect(handedOff.status).toBe('synced');
+        expect(handedOff.pagesAffected).toContain('notes/canonical');
+        expect(handedOff.chunksCreated).toBeGreaterThan(0);
+        expect(handedOff.modified).toBeGreaterThanOrEqual(1);
+        const stamped = await engine.executeRaw<{ chunker_version: string | null }>(
+          `SELECT chunker_version FROM sources WHERE id = 'default'`,
+        );
+        expect(stamped[0]?.chunker_version).toBe(chunkerStamp());
+
+        // Case 2: chunker upgrade + --working-tree edit merges both canonical re-chunk and dirty file.
+        writeFileSync(join(repo, 'notes/dirty-wt.md'), noteDoc('Dirty WT', 'Uncommitted working-tree addition.'), 'utf8');
+        await engine.executeRaw(`UPDATE sources SET chunker_version = '5' WHERE id = 'default'`);
+        await engine.executeRaw(
+          `UPDATE pages SET chunker_version = 3 WHERE source_id = 'default' AND slug = 'notes/canonical'`,
+        );
+        const wtRes = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, workingTree: true });
+        expect(wtRes.status).toBe('synced');
+        expect(wtRes.pagesAffected).toContain('notes/canonical');
+        expect(wtRes.pagesAffected).toContain('notes/dirty-wt');
+        expect(wtRes.added).toBe(1);
+        expect(wtRes.modified).toBeGreaterThanOrEqual(1);
+      }), 120_000);
+
+    test('(k) segmented pages: seals unsealed segmented page without auto-rechunking sealed v4 segmented pages', () =>
+      withFreshBrain(async (engine) => {
+        const { importFromContent } = await import('../src/core/import-file.ts');
+        const { conversationPage } = await import('./helpers/conversation-page.ts');
+        const repo = createRepo(
+          { 'notes/anchor.md': noteDoc('Anchor', 'Base committed note.') },
+          dirsToClean,
+        );
+
+        await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+
+        // 1. Seed real segmented pages (>1 MiB) and unseal one (simulating interrupted projection).
+        const bigBody = conversationPage(1_100_000);
+        await importFromContent(engine, 'notes/seg-unsealed', bigBody, { sourceId: 'default', noEmbed: true });
+        await importFromContent(engine, 'notes/seg-sealed-v4', bigBody, { sourceId: 'default', noEmbed: true });
+
+        const segBefore = await engine.executeRaw<{ id: number; slug: string; body_storage: string }>(
+          `SELECT id::int AS id, slug, body_storage FROM pages
+            WHERE source_id = 'default' AND slug IN ('notes/seg-unsealed', 'notes/seg-sealed-v4')`,
+        );
+        const unsealedRow = segBefore.find(r => r.slug === 'notes/seg-unsealed');
+        const sealedRow = segBefore.find(r => r.slug === 'notes/seg-sealed-v4');
+        expect(unsealedRow?.body_storage).toBe('segmented');
+        expect(sealedRow?.body_storage).toBe('segmented');
+
+        await engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE id = $1`, [unsealedRow!.id]);
+        await engine.executeRaw(`UPDATE pages SET chunker_version = 4 WHERE id = $1`, [sealedRow!.id]);
+        await engine.executeRaw(`UPDATE sources SET chunker_version = '5' WHERE id = 'default'`);
+
+        const upgraded = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+        expect(upgraded.status).toBe('synced');
+        expect(upgraded.pagesAffected).toContain('notes/seg-unsealed');
+        expect(upgraded.pagesAffected).not.toContain('notes/seg-sealed-v4');
+
+        // Unsealed segmented page is now sealed, while sealed v4 segmented page kept chunker_version = 4.
+        const segStates = await engine.executeRaw<{
+          slug: string;
+          chunker_version: number | null;
+          sealed: boolean;
+        }>(
+          `SELECT slug, chunker_version::int AS chunker_version,
+                  (text_projection_revision IS NOT DISTINCT FROM knowledge_revision) AS sealed
+             FROM pages
+            WHERE source_id = 'default' AND slug IN ('notes/seg-unsealed', 'notes/seg-sealed-v4')
+            ORDER BY slug`,
+        );
+        const bySlug = new Map(segStates.map(r => [r.slug, r]));
+        expect(bySlug.get('notes/seg-unsealed')?.sealed).toBe(true);
+        expect(bySlug.get('notes/seg-sealed-v4')?.sealed).toBe(true);
+        expect(bySlug.get('notes/seg-sealed-v4')?.chunker_version).toBe(4);
       }), 120_000);
   });
 }

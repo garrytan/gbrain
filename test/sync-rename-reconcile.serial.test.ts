@@ -2286,42 +2286,55 @@ describe('#3583 review: GATE13 — chunker_version is acknowledged only by a com
   test('a BLOCKED forced re-chunk keeps the version stale, so the retry actually re-runs', async () => {
     const { chunkerStamp } = await import('../src/core/chunkers/code.ts');
     const { performSync } = await import('../src/commands/sync.ts');
-    const { resolveSlugForPath } = await import('../src/core/sync.ts');
     const goodAlpha = personMd('Alpha', 'Alpha is a person.');
-    const repo = mkRepo({
-      'people/alpha.md': goodAlpha,
-      'src/helper.ts': 'export function greet(): string { return "hi"; }\n',
-    });
-    await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
-    const helperSlug = resolveSlugForPath('src/helper.ts');
+    const repo = mkRepo({ 'people/alpha.md': goodAlpha });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+    const [alphaRow] = await engine.executeRaw<{ id: number }>(
+      `SELECT id::int AS id FROM pages WHERE source_id = 'default' AND slug = 'people/alpha'`,
+    );
+    expect(alphaRow).toBeDefined();
     await engine.executeRaw(
       `UPDATE sources SET chunker_version = 'gate13-stale' WHERE id = 'default'`,
     );
+    await engine.executeRaw(
+      `UPDATE pages SET chunker_version = 3 WHERE id = $1`,
+      [alphaRow!.id],
+    );
     // #13056: the chunker-version gate re-chunks directly from canonical DB
-    // state rather than re-importing uncommitted working-tree files. Clear
-    // source_path and frontmatter.file on the code page so canonical
-    // projection preparation fails item-scoped and blocks the re-chunk pass.
+    // state rather than re-importing uncommitted working-tree files. Inject an
+    // item-scoped constraint failure (SQLSTATE 23514) on chunk install for
+    // people/alpha so the re-chunk pass blocks cleanly.
     await engine.executeRaw(
-      `UPDATE pages SET source_path = NULL, frontmatter = '{}'::jsonb
-        WHERE source_id = 'default' AND slug = $1`,
-      [helperSlug],
+      `CREATE OR REPLACE FUNCTION gate13_fail_alpha_chunk() RETURNS trigger AS $$
+       BEGIN
+         IF NEW.page_id = ${Number(alphaRow!.id)} THEN
+           RAISE EXCEPTION 'gate13 injected item constraint failure' USING ERRCODE = '23514';
+         END IF;
+         RETURN NEW;
+       END;
+       $$ LANGUAGE plpgsql`,
     );
-    const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
-    expect(blocked.status).toBe('blocked_by_failures');
-    const staleVersion = await engine.executeRaw<{ chunker_version: string | null }>(
-      `SELECT chunker_version FROM sources WHERE id = 'default'`,
+    await engine.executeRaw(
+      `CREATE TRIGGER gate13_fail_alpha_chunk_trg
+         BEFORE INSERT ON content_chunks
+         FOR EACH ROW EXECUTE FUNCTION gate13_fail_alpha_chunk()`,
     );
-    // The failed re-chunk must NOT be acknowledged...
-    expect(staleVersion[0]?.chunker_version).toBe('gate13-stale');
+    try {
+      const blocked = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+      expect(blocked.status).toBe('blocked_by_failures');
+      const staleVersion = await engine.executeRaw<{ chunker_version: string | null }>(
+        `SELECT chunker_version FROM sources WHERE id = 'default'`,
+      );
+      // The failed re-chunk must NOT be acknowledged...
+      expect(staleVersion[0]?.chunker_version).toBe('gate13-stale');
+    } finally {
+      await engine.executeRaw(`DROP TRIGGER IF EXISTS gate13_fail_alpha_chunk_trg ON content_chunks`);
+      await engine.executeRaw(`DROP FUNCTION IF EXISTS gate13_fail_alpha_chunk()`);
+    }
 
-    // ...so once the operator repairs the canonical metadata, the retry
-    // actually re-runs the re-chunk instead of reporting up_to_date.
-    await engine.executeRaw(
-      `UPDATE pages SET source_path = 'src/helper.ts'
-        WHERE source_id = 'default' AND slug = $1`,
-      [helperSlug],
-    );
-    const retry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'auto' });
+    // ...so once the fault clears, the retry actually re-runs the re-chunk
+    // instead of reporting up_to_date.
+    const retry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(retry.status).not.toBe('up_to_date');
     const ackedVersion = await engine.executeRaw<{ chunker_version: string | null }>(
       `SELECT chunker_version FROM sources WHERE id = 'default'`,

@@ -56,7 +56,7 @@ import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
 import { performFullSync } from './full.ts';
-import { performChunkerUpgradeRechunk } from './rechunk.ts';
+import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
@@ -252,13 +252,14 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   }
 
   const hasIncrementalWork = (importWorkingTree && hasWorkingTreeChanges) || holdWork || metafileBackfill;
+  let upgradeRechunk: ChunkerUpgradeRechunkSummary | undefined;
   if ((versionMismatch || versionNeverSet) && lastCommit === headCommit) {
     // #13056: re-chunk eligible pages from canonical DB state instead of calling
     // performFullSync, so DB-only edits, held pages, and committed pages absent
     // from the working tree are never overwritten or soft-deleted.
     // #3583 gate13: chunker_version is written only after every eligible page
     // completes with zero failures and never during --dry-run.
-    const rechunkResult = await performChunkerUpgradeRechunk(engine, {
+    const rechunkOutcome = await performChunkerUpgradeRechunk(engine, {
       sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
       storedVersion,
       currentVersion,
@@ -272,7 +273,8 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       hasIncrementalWork,
       touchLastSyncAt,
     });
-    if (rechunkResult) return { done: rechunkResult };
+    if (rechunkOutcome.kind === 'done') return { done: rechunkOutcome.result };
+    upgradeRechunk = rechunkOutcome.summary;
   }
 
   const delta = await computeFilteredDelta(engine, opts, {
@@ -298,8 +300,13 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   // Dry run
   if (opts.dryRun) {
-    return { done: { ...dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges }),
-      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)) } };
+    const baseDryRun = dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges });
+    const dryRunCandidates = upgradeRechunk?.dryRunCandidates ?? 0;
+    return { done: {
+      ...baseDryRun,
+      ...(dryRunCandidates > 0 ? { modified: baseDryRun.modified + dryRunCandidates } : {}),
+      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)),
+    } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
 
@@ -309,6 +316,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
+      ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
   };
 }
