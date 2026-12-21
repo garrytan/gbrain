@@ -259,14 +259,24 @@ function parsePositiveIntKnob(raw: unknown): number | undefined {
 function parseStringListKnob(raw: unknown): string[] | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (Array.isArray(raw)) {
-    return raw
-      .filter((v): v is string => typeof v === 'string')
-      .map((v) => v.trim())
-      .filter((v) => v.length > 0);
+    if (raw.some((v) => typeof v !== 'string')) {
+      throw opError(
+        'invalid_params',
+        'libraries.allowed_prefixes must be an array of strings.',
+        'Provide a string array such as ["archives/1906"].',
+      );
+    }
+    return raw.map((v) => v.trim()).filter((v) => v.length > 0);
   }
   if (typeof raw === 'string') {
     const t = raw.trim();
-    if (!t) return undefined;
+    if (!t) {
+      throw opError(
+        'invalid_params',
+        'libraries.allowed_prefixes cannot be blank or whitespace.',
+        'Unset libraries.allowed_prefixes to remove allowlist confinement, or provide valid prefixes such as ["archives/1906"].',
+      );
+    }
     if (t.startsWith('[')) {
       let arr: unknown;
       try {
@@ -287,9 +297,21 @@ function parseStringListKnob(raw: unknown): string[] | undefined {
       }
       return arr.map((v) => v.trim()).filter((v) => v.length > 0);
     }
-    return t.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+    const parts = t.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+    if (parts.length === 0) {
+      throw opError(
+        'invalid_params',
+        'libraries.allowed_prefixes must contain at least one non-empty prefix.',
+        'Provide a comma-separated list of prefixes or a JSON string array such as ["archives/1906"].',
+      );
+    }
+    return parts;
   }
-  return undefined;
+  throw opError(
+    'invalid_params',
+    'libraries.allowed_prefixes must be a string array or comma-separated string.',
+    'Provide a string array such as ["archives/1906"] or unset the key.',
+  );
 }
 
 export async function readLibraryRuntimeKnobs(

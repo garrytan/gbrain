@@ -15,8 +15,10 @@ import {
   attachLibraryHost,
   disconnectLibraryHost,
   indexLibraryHost,
+  readLibraryRuntimeKnobs,
   searchLibrariesHost,
 } from '../../src/libraries/runtime.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import type { LibraryCallerDescriptor } from '../../src/core/libraries/grants.ts';
 import type { LibraryEvidenceBundle } from '../../src/core/libraries/types.ts';
 
@@ -253,5 +255,65 @@ describe('PR 1 p6-ro Stage 1 blocker regressions', () => {
       gbrainHome: home,
     });
     expect(searchRes.items.length).toBe(3);
+  });
+
+  test('Blocker 4 (p7-ro): parseStringListKnob fails closed on blank DB string, empty CSV, non-array/non-string config, and non-string array entries', async () => {
+    // 1. Blank/whitespace DB libraries.allowed_prefixes shadows config.json -> MUST throw invalid_params (never fail open!)
+    const home = mkTempDir('gbrain-p7ro-allowlist-home-');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(
+      join(home, '.gbrain', 'config.json'),
+      JSON.stringify({ libraries: { allowed_prefixes: ['archives/1906'] } }),
+    );
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      await sharedEngine.setConfig('libraries.allowed_prefixes', '');
+      try {
+        await expect(readLibraryRuntimeKnobs(sharedEngine)).rejects.toMatchObject({ code: 'invalid_params' });
+        await expect(
+          attachLibraryHost(sharedEngine, {
+            librarySlug: 'p7ro-blank-allowlist',
+            title: 'Blank Allowlist Test',
+            adapterId: 'newspaper-ocr-v1',
+            backend: 's3',
+            bucketUri: 's3://synthetic-p7ro/other-prefix',
+            configuredBackupBucket: null,
+            gbrainHome: home,
+          }),
+        ).rejects.toMatchObject({ code: 'invalid_params' });
+
+        // Comma-only DB string also fails closed
+        await sharedEngine.setConfig('libraries.allowed_prefixes', ' , , ');
+        await expect(readLibraryRuntimeKnobs(sharedEngine)).rejects.toMatchObject({ code: 'invalid_params' });
+
+        // Explicit "[]" stays strict deny-all (returns [])
+        await sharedEngine.setConfig('libraries.allowed_prefixes', '[]');
+        const emptyArrKnobs = await readLibraryRuntimeKnobs(sharedEngine);
+        expect(emptyArrKnobs.allowedPrefixes).toEqual([]);
+      } finally {
+        await sharedEngine.executeRaw("DELETE FROM config WHERE key = 'libraries.allowed_prefixes'");
+      }
+
+      // 2. Non-string / non-array config.json value ({}, 123, true) MUST throw invalid_params
+      for (const badVal of [{ allow: '*' }, 123, true, ['archives/1906', 42]]) {
+        writeFileSync(
+          join(home, '.gbrain', 'config.json'),
+          JSON.stringify({ libraries: { allowed_prefixes: badVal } }),
+        );
+        await expect(readLibraryRuntimeKnobs(sharedEngine)).rejects.toMatchObject({ code: 'invalid_params' });
+      }
+
+      // 3. Explicit [] in config.json stays strict deny-all
+      writeFileSync(
+        join(home, '.gbrain', 'config.json'),
+        JSON.stringify({ libraries: { allowed_prefixes: [] } }),
+      );
+      const denyAll = await readLibraryRuntimeKnobs(sharedEngine);
+      expect(denyAll.allowedPrefixes).toEqual([]);
+
+      // 4. Absent key remains undefined (unset)
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ libraries: {} }));
+      const unset = await readLibraryRuntimeKnobs(sharedEngine);
+      expect(unset.allowedPrefixes).toBeUndefined();
+    });
   });
 });
