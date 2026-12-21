@@ -25,7 +25,9 @@ import { SOURCE_ID_RE, isValidSourceId, ALL_SOURCES } from './source-id.ts';
 import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync } from './path-confine.ts';
 import { noteResolvedSource } from './fix-routing.ts';
 import { hookSessionCwd } from './session-cwd.ts';
-import { sortSourcesById, sourceConfigText } from './source-rows.ts';
+import { sortSourcesById } from './source-rows.ts';
+import { STORAGE_ROLE } from './storage-manifest/door.ts';
+import { isConnectorSourceKind } from './persistence/connector-kinds.ts';
 import { countDefaultSourceSplit } from './engine-sql/sources.ts';
 import { isMissingSchemaObject } from './utils.ts';
 
@@ -315,8 +317,12 @@ export function resolveSourceIdEngineFree(
  *     GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE=1) so the reroute is diagnosable.
  *
  * Excludes archived sources (`archived = false`) so a soft-deleted source
- * doesn't auto-resolve, and the storage manifest (GST-1943), which only the storage verbs write. Shared by `resolveSourceId` and `resolveSourceWithTier`
- * so the heuristic can't drift between the two entry points.
+ * doesn't auto-resolve, and auxiliary/non-knowledge sources via
+ * `isAuxiliaryNonKnowledgeSourceConfig` (storage manifest, dedicated
+ * personal_skills/shared_skills sources, API connector mirrors, read-only
+ * mirrors, code-strategy repos, guest sources, and qm_scope sources). Shared
+ * by `resolveSourceId` and `resolveSourceWithTier` so the heuristic can't
+ * drift between the two entry points.
  *
  * NOTE (#2928): this tier deliberately does NOT consult config.federated —
  * `--no-federated` governs READ mixing, not write routing, and unqualified
@@ -390,6 +396,40 @@ function requestSourceRows(
   }));
 }
 
+const AUXILIARY_SKILL_SOURCE_KINDS: ReadonlySet<unknown> = new Set([
+  'personal_skills',
+  'shared_skills',
+]);
+
+/**
+ * True when a source's config marks an auxiliary or non-knowledge source that
+ * must never act as the brain's implicit `sole_non_default` target (nor crowd
+ * out a real sole knowledge source, false-trigger `sourceGuardBlocksWrite` on
+ * `seed_default`, or block ambient cwd writes):
+ *   - `role === 'storage_manifest'` (storage shelf — written only by storage verbs)
+ *   - `kind === 'personal_skills' | 'shared_skills'` (skills-only sources — hold
+ *     skill bundles, not knowledge pages; #13025)
+ *   - `isConnectorSourceKind(kind)` (external API connector mirrors)
+ *   - `mirror_read_only === true | 'true'` (read-only upstream mirrors)
+ *   - `strategy === 'code'` (code-indexed repos whose sync imports code, not pages)
+ *   - `guest === true | 'true'` (untrusted external guest sources)
+ *   - `qm_scope === true | 'true'` (isolated attestation scope sources)
+ */
+export function isAuxiliaryNonKnowledgeSourceConfig(config: unknown): boolean {
+  if (!config) return false;
+  const cfg = parseSourceConfig(config);
+  return cfg.role === STORAGE_ROLE
+    || AUXILIARY_SKILL_SOURCE_KINDS.has(cfg.kind)
+    || isConnectorSourceKind(cfg.kind)
+    || cfg.mirror_read_only === true
+    || cfg.mirror_read_only === 'true'
+    || cfg.strategy === 'code'
+    || cfg.guest === true
+    || cfg.guest === 'true'
+    || cfg.qm_scope === true
+    || cfg.qm_scope === 'true';
+}
+
 async function pickSoleNonDefaultSource(
   engine: BrainEngine,
   opts: { quiet?: boolean } = {},
@@ -399,9 +439,6 @@ async function pickSoleNonDefaultSource(
   // back to every source with a path, as the pre-v34 query did, and reads the guard from the page split.
   const pending = requestSourceRows(engine);
   let routing = pending && await pending;
-  // The snapshot rows were filtered on the parsed config; the live read filtered on `config->>'role'`, which is
-  // null for a config stored as a JSON string. Each path keeps its own filter.
-  const fromSnapshot = !!routing;
   if (!pending) {
     try {
       routing = await engine.listSourceRoutingRows();
@@ -412,9 +449,9 @@ async function pickSoleNonDefaultSource(
   }
   const rows: Array<{ id: string; config?: unknown }> = routing
     ? routing.filter(row => row.local_path !== null && row.id !== 'default' && row.archived === false
-      && (fromSnapshot ? parseSourceConfig(row.config).role : sourceConfigText(row.config, 'role')) !== 'storage_manifest')
+      && !isAuxiliaryNonKnowledgeSourceConfig(row.config))
     : (await legacySourceRows(engine)).filter(row => row.local_path !== null && row.id !== 'default' && row.archived !== true
-      && sourceConfigText(row.config, 'role') !== 'storage_manifest').map(({ id }) => ({ id }));
+      && !isAuxiliaryNonKnowledgeSourceConfig(row.config)).map(({ id, config }) => ({ id, config }));
   const listed = routing;
   const defaultHasPages = (): Promise<boolean> => listed
     ? Promise.resolve(listed.some(row => row.default_has_pages))
@@ -1169,7 +1206,9 @@ let sourcesQueryShape: 'archived' | 'legacy' | null = null;
  *  (pool blip, connection reset) must NOT poison the shape for the process
  *  lifetime (which would make archived-capable brains block forever). Errors
  *  propagate to the caller, which decides the fail-closed verdict. */
-async function otherSourceExists(engine: BrainEngine): Promise<boolean> {
+async function otherSourceExists(engine: BrainEngine, includeAuxiliary: boolean): Promise<boolean> {
+  const isOther = (row: { id: string; config?: unknown }) =>
+    row.id !== 'default' && (includeAuxiliary || !isAuxiliaryNonKnowledgeSourceConfig(row.config));
   if (sourcesQueryShape !== 'legacy') {
     try {
       const rows = await engine.listAllSources().catch(async (err: unknown) => {
@@ -1178,7 +1217,7 @@ async function otherSourceExists(engine: BrainEngine): Promise<boolean> {
         return (await engine.listSourceRoutingRows()).filter(row => row.archived === false);
       });
       sourcesQueryShape = 'archived';
-      return rows.some(row => row.id !== 'default');
+      return rows.some(isOther);
     } catch (err) {
       // Cache 'legacy' ONLY for a genuine missing-column error; re-throw
       // anything else so a transient failure doesn't permanently degrade.
@@ -1188,7 +1227,7 @@ async function otherSourceExists(engine: BrainEngine): Promise<boolean> {
       sourcesQueryShape = 'legacy';
     }
   }
-  return (await legacySourceRows(engine)).some(row => row.id !== 'default');
+  return (await legacySourceRows(engine)).some(isOther);
 }
 
 export async function sourceGuardBlocksWrite(
@@ -1197,12 +1236,13 @@ export async function sourceGuardBlocksWrite(
 ): Promise<boolean> {
   if (WRITE_SAFE_SOURCE_TIERS.has(tier)) return false;
   // local_path AND seed_default are cwd-derived / seed-fallback tiers under a
-  // plugin serve — block ONLY when the binding is genuinely ambiguous (some
-  // OTHER source exists). A sole-source brain is unambiguous even when its
-  // local_path contains the serve cwd, so it must not be blocked. Engine
-  // failure fails CLOSED.
+  // plugin serve — block ONLY when the binding is genuinely ambiguous. On
+  // seed_default (target is 'default'), auxiliary non-knowledge sources such as
+  // personal_skills/shared_skills/storage_manifest do not create knowledge-write
+  // ambiguity; on local_path (cwd may have landed inside any source's folder),
+  // any non-default source still fails closed. Engine failure fails CLOSED.
   try {
-    return await otherSourceExists(engine);
+    return await otherSourceExists(engine, tier === 'local_path');
   } catch {
     return true;
   }
@@ -1230,15 +1270,6 @@ function hasGitAncestor(startDir: string): boolean {
     if (parent === cur) return false;
     cur = parent;
   }
-}
-
-function isNonWritableCodeOrMirrorSource(config: unknown): boolean {
-  if (!config) return false;
-  const cfg = parseSourceConfig(config);
-  return cfg.mirror_read_only === true
-    || cfg.mirror_read_only === 'true'
-    || cfg.role === 'storage_manifest'
-    || cfg.strategy === 'code';
 }
 
 async function listLocalPathSourcesWithConfig(
@@ -1292,7 +1323,7 @@ export async function detectNonCanonicalDuplicateCheckout(
   const allowed = opts.allowedSourceIds ?? null;
   const allowSource = (id: string) => allowed === null || allowed.has('*') || allowed.has(id);
   const candidates: Array<{ root: string; source_id: string; isLegacySyncRepo?: boolean; isManagedClone?: boolean }> = registered
-    .filter(r => allowSource(r.id) && existsSync(r.local_path) && (mode === 'explicit_checkout' || !isNonWritableCodeOrMirrorSource(r.config)))
+    .filter(r => allowSource(r.id) && existsSync(r.local_path) && (mode === 'explicit_checkout' || !isAuxiliaryNonKnowledgeSourceConfig(r.config)))
     .map(r => ({ root: r.local_path, source_id: r.id, isManagedClone: Boolean(r.config && parseSourceConfig(r.config).managed_clone === true) }));
   try {
     const legacyRoot = await engine.getConfig('sync.repo_path');

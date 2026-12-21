@@ -75,8 +75,14 @@ still fall through to `seed_default` and require explicit `--source`.
 
 Placement AFTER `brain_default` is deliberate: a user who explicitly set
 `sources.default` via `gbrain sources default <id>` has stated intent that
-wins over the auto-route. Archived sources and the storage shelf (the `storage`
-source, which only the storage verbs write) are excluded from the count.
+wins over the auto-route. Archived sources and auxiliary non-knowledge sources
+(the `storage` shelf with `config.role === 'storage_manifest'`, `personal_skills`
+and `shared_skills` stores, connector archive sources such as `google`, `github`,
+`meetings`, `slack`, `imessage`, `apple-contacts`, and `published-works`,
+read-only mirrors, code-strategy repositories, guest sources, and `qm_scope`
+sources) are excluded from the count so unqualified writes never silently
+misroute into them. Explicit `--source <id>` targeting still works for every
+active source.
 
 **v0.37.7.0 tooling:**
 
