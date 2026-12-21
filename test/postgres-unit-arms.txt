@@ -544,6 +544,7 @@ test/git-canonical-conversion-progress.test.ts
 test/git-canonical-conversion-strict-pass-7866.test.ts
 test/git-canonical-declared-g7a.test.ts
 test/git-canonical-indexer-g3.test.ts
+test/git-commit-push-managed-dual-root.test.ts
 test/git-commit-push-untrack-db-only-paths-gst2964.test.ts
 test/git-commit-push-untrack-gst2519.test.ts
 test/git-door-index-lock-7742.test.ts
@@ -804,6 +805,7 @@ test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
+test/notifier-fair-slice-and-stall-status.serial.test.ts
 test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
 test/notifier-sync-disabled-gst2515.test.ts

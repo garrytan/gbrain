@@ -1,32 +1,44 @@
-import { hostIdFor } from './identity.ts';
+import { existingHostIdFor, hostIdFor } from './identity.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
 import type { SqlEngine } from './model.ts';
 import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
 import { viewedEngine } from './switches.ts';
-import { canonicalFilesystemPath, checkoutGitMetadata, isRootBrainId, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, supportsVerifiedForeignMarkerRead, verifiedForeignRootEvidence, type ManagedRootRecord } from './root-registry.ts';
+import { canonicalFilesystemPath, canonicalManagedRoots, checkoutGitMetadata, isRootBrainId, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, supportsVerifiedForeignMarkerRead, verifiedForeignRootEvidence, type ManagedRootRecord, type RegisteredManagedRootRecord } from './root-registry.ts';
 import type { BrainEngine } from '../engine.ts';
 
 interface FileCapability { roots: string[]; active: boolean; }
 const active = new AsyncLocalStorage<FileCapability>();
 const managedRoots = new Map<string, Map<string, string | undefined>>();
-const datastorePaths = new WeakMap<SqlEngine, string>();
+const datastoreState = new WeakMap<SqlEngine, { path?: string; suppressConnectRefresh?: boolean }>();
 /** What recording the managed roots reads: the persistence brain row, the table probe and the root bindings. */
 export type RootsEngine = SqlEngine & Pick<BrainEngine, 'hasPersistenceTable' | 'listManagedRootBindings'>;
+/** Mark an engine before connect() to skip connect-time managed-roots/*.json writes while still recording its datastore path. */
+export function suppressConnectRootRefresh(engine: SqlEngine): void {
+  const key = viewedEngine(engine);
+  const existing = datastoreState.get(key);
+  datastoreState.set(key, { ...existing, suppressConnectRefresh: true });
+}
 /** The path is recorded on the engine that connected; a read-through view (the shadow wrapper) asks for the engine it reads through. */
-export function managedFilesystemDatastorePath(engine: SqlEngine): string | undefined { return datastorePaths.get(viewedEngine(engine)); }
+export function managedFilesystemDatastorePath(engine: SqlEngine): string | undefined { return datastoreState.get(viewedEngine(engine))?.path; }
 /** Record the selected engine path, never a guessed default from ambient config. */
 export async function registerManagedFilesystemEngine(engine: RootsEngine, databasePath?: string): Promise<void> {
   if (!databasePath) return;
-  datastorePaths.set(engine, databasePath);
+  const key = viewedEngine(engine);
+  const existing = datastoreState.get(key);
+  datastoreState.set(key, { ...existing, path: databasePath });
+  if (existing?.suppressConnectRefresh) return;
   if (await engine.hasPersistenceTable('persistence_brain')) await refreshManagedFilesystemRoots(engine, databasePath);
 }
 function encloses(root: string, path: string): boolean {
   const rel = relative(canonicalFilesystemPath(root), canonicalFilesystemPath(path));
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
 }
-export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastorePaths.get(viewedEngine(engine)), signal?: AbortSignal): Promise<void> {
+function isTransactionEngine(engine: RootsEngine): boolean {
+  return Boolean((viewedEngine(engine) as { _pageTransaction?: boolean })._pageTransaction);
+}
+export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastoreState.get(viewedEngine(engine))?.path, signal?: AbortSignal, opts?: { preserveExistingScope?: boolean }): Promise<void> {
   // Mode and epoch come from one snapshot, so roots are never recorded under the epoch of a concurrent deactivation.
   const brain = await readPersistenceBrain(engine, { signal });
   if (!brain.enabled) { managedRoots.set(brain.brain_id, new Map()); return; }
@@ -37,8 +49,73 @@ export async function refreshManagedFilesystemRoots(engine: RootsEngine, databas
   // #7630: a relative local_path (a legacy ".") names whatever directory gbrain runs from; it is never a managed root.
   const owned = rows.filter(row => isAbsolute(row.local_path));
   if (databasePath) owned.push({ local_path: databasePath, datastore: true });
+  // Inside an uncommitted SQL transaction, never narrow an existing on-disk root's scope so a rollback/crash
+  // cannot leave weaker protection on disk than SQL holds; callers refresh again after COMMIT.
+  const preserveExistingScope = opts?.preserveExistingScope ?? isTransactionEngine(engine);
+  const roots = recordManagedRoots(brain.brain_id, owned, brain.mode_epoch == null ? undefined : Number(brain.mode_epoch), { preserveExistingScope });
+  managedRoots.set(brain.brain_id, new Map(roots.map(row => [row.local_path, row.source_id])));
+}
+/**
+ * Read-only-safe upgrade refresh for pre-upgrade managed-roots/*.json records lacking relative_path:
+ * never mints host.json, refuses if the existing host identity no longer owns any legacy worktree root,
+ * avoids disk writes under dryRun, and returns the verified registered root records (or null to fail closed).
+ */
+export async function refreshVerifiedLegacyManagedRoots(
+  engine: RootsEngine,
+  legacyRoots: ReadonlySet<string>,
+  currentRegistered: ReadonlyArray<RegisteredManagedRootRecord>,
+  dryRun: boolean,
+  signal?: AbortSignal,
+): Promise<RegisteredManagedRootRecord[] | null> {
+  if (!legacyRoots.size) return null;
+  const hostId = existingHostIdFor(engine);
+  if (!hostId) return null;
+  if (!(await engine.hasPersistenceTable('persistence_brain'))) return null;
+  const brain = await readPersistenceBrain(engine, { signal });
+  if (!brain.enabled) return null;
+  const rows = await engine.listManagedRootBindings(hostId, signal ? { signal } : undefined) as ManagedRootRecord[];
+  if (signal?.aborted) return null;
+  const owned = rows.filter(row => isAbsolute(row.local_path));
+  const canonical = canonicalManagedRoots(owned);
+  const byRoot = new Map(canonical.map(rec => [rec.local_path, rec]));
+  for (const root of legacyRoots) {
+    const rec = byRoot.get(root);
+    if (!rec?.worktree_id) return null;
+    if (typeof rec.relative_path !== 'string' && !Array.isArray(rec.relative_paths)) return null;
+  }
+  if (dryRun) {
+    const merged = currentRegistered.map(existing => {
+      const key = canonicalFilesystemPath(existing.root);
+      const fresh = byRoot.get(key);
+      if (!fresh) return existing;
+      return {
+        ...existing,
+        ...(fresh.source_id ? { source_id: fresh.source_id } : {}),
+        ...(fresh.worktree_id ? { worktree_id: fresh.worktree_id } : {}),
+        ...(typeof fresh.relative_path === 'string' ? { relative_path: fresh.relative_path } : {}),
+        ...(Array.isArray(fresh.relative_paths) ? { relative_paths: [...fresh.relative_paths] } : {}),
+      };
+    });
+    const seen = new Set(merged.map(r => canonicalFilesystemPath(r.root)));
+    for (const fresh of canonical) {
+      if (!seen.has(fresh.local_path)) {
+        merged.push({
+          root: fresh.local_path,
+          ...(fresh.source_id ? { source_id: fresh.source_id } : {}),
+          ...(fresh.worktree_id ? { worktree_id: fresh.worktree_id } : {}),
+          ...(typeof fresh.relative_path === 'string' ? { relative_path: fresh.relative_path } : {}),
+          ...(Array.isArray(fresh.relative_paths) ? { relative_paths: [...fresh.relative_paths] } : {}),
+        });
+      }
+    }
+    return merged;
+  }
+  if (signal?.aborted) return null;
+  const databasePath = datastoreState.get(viewedEngine(engine))?.path;
+  if (databasePath) owned.push({ local_path: databasePath, datastore: true });
   const roots = recordManagedRoots(brain.brain_id, owned, brain.mode_epoch == null ? undefined : Number(brain.mode_epoch));
   managedRoots.set(brain.brain_id, new Map(roots.map(row => [row.local_path, row.source_id])));
+  return registeredManagedRootRecords(false, true);
 }
 export function hasFilesystemPublication(path: string): boolean {
   const held = active.getStore();
