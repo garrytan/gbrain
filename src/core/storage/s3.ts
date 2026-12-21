@@ -618,6 +618,11 @@ export class S3Storage implements StorageBackend {
         );
       }
     }
+    if (opts?.maxBytes !== undefined && typeof res.ContentLength === 'number' && res.ContentLength > opts.maxBytes) {
+      await abortStreamBody(res.Body, () => ac.abort());
+      opts?.signal?.removeEventListener('abort', onExternalAbort);
+      throw new StorageObjectTooLargeError(path, opts.maxBytes, res.ContentLength);
+    }
     if (!res.Body) {
       opts?.signal?.removeEventListener('abort', onExternalAbort);
       throw new Error(`S3 downloadStream returned empty body: ${path}`);

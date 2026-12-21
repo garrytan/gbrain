@@ -27,7 +27,7 @@ import {
   trustInstalledAdapter,
 } from '../libraries/runtime.ts';
 import { getGbrainLibrariesHome, resolveLibraryDir } from '../libraries/fs-guard.ts';
-import { openLibraryCatalog } from '../libraries/catalog.ts';
+import { catalogPath, openLibraryCatalog } from '../libraries/catalog.ts';
 import { cacheStats } from '../libraries/cache.ts';
 import { existsSync } from 'node:fs';
 
@@ -273,7 +273,7 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
     }
     const dir = resolveLibraryDir(getGbrainLibrariesHome(gbrainHome), lib.library_slug);
     let cache = { entries: 0, total_bytes: 0 };
-    if (existsSync(dir)) {
+    if (existsSync(catalogPath(dir))) {
       const db = openLibraryCatalog(dir, { readonly: true });
       try {
         const usage = cacheStats(db);
@@ -365,7 +365,7 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
     }
     if (action === 'status') {
       const dir = resolveLibraryDir(getGbrainLibrariesHome(gbrainHome), slug);
-      if (!existsSync(dir)) {
+      if (!existsSync(catalogPath(dir))) {
         emit({ library_slug: slug, entries: 0, total_bytes: 0, bytes: 0 }, [`Library "${slug}" has no local cache directory.`]);
         return;
       }

@@ -206,16 +206,27 @@ export function formatLibraryEvidenceBlock(
     bodyLines.push(truncationNote);
   }
 
+  const sanitizePinForText = (pin: LibraryPinToken): LibraryPinToken => ({
+    library_slug: sanitizeLibraryMetaField(pin.library_slug, 64),
+    snapshot_id: sanitizeLibraryMetaField(pin.snapshot_id, 64),
+    object_sha256: sanitizeLibraryMetaField(pin.object_sha256, 64),
+    citation_id: sanitizeLibraryMetaField(pin.citation_id, 300),
+    ...(pin.publication_key ? { publication_key: sanitizeLibraryMetaField(pin.publication_key, 64) } : {}),
+    ...(pin.revision_id ? { revision_id: sanitizeLibraryMetaField(pin.revision_id, 64) } : {}),
+    grant_epoch: pin.grant_epoch,
+  });
+
   const finalLines = [header, ...bodyLines, ...footerLines];
-  const pinsToEmit = bundle!.items.length > 0 ? keptPins : bundle!.pins;
+  const rawPinsToEmit = bundle!.items.length > 0 ? keptPins : bundle!.pins;
+  const pinsToEmit = rawPinsToEmit.map(sanitizePinForText);
   if (pinsToEmit.length > 0) {
     const pinsLine = `library_pins: ${JSON.stringify(pinsToEmit)}`;
     if (finalLines.join('\n').length + pinsLine.length + 1 <= maxChars) {
       finalLines.push(pinsLine);
-    } else if (keptPins.length > 0) {
+    } else if (pinsToEmit.length > 0) {
       // Fit as many whole pins as fit inside remaining chars
       const subset: LibraryPinToken[] = [];
-      for (const pin of keptPins) {
+      for (const pin of pinsToEmit) {
         const cand = `library_pins: ${JSON.stringify([...subset, pin])}`;
         if (finalLines.join('\n').length + cand.length + 1 > maxChars) break;
         subset.push(pin);

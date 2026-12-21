@@ -77,7 +77,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
     if (req.ftsQuery.trim().length > 0) {
       hits = db.query(`
         SELECT d.doc_id, d.object_key, d.doc_canonical_key, d.citation_id, d.title,
-               t.body,
+               substr(t.body, 1, 1024) AS body,
                snippet(documents_fts, 1, '[', ']', '...', 24) AS snippet_text,
                d.doc_date, d.text_origin, d.evidence_kind, d.evidence_group, d.evidence_group_label,
                d.ocr_engine, d.ocr_confidence, d.ocr_status, d.scan_ref,
@@ -121,9 +121,9 @@ export async function runSearchChildSubprocess(): Promise<void> {
   const req = JSON.parse(raw.trim()) as SearchChildReq;
   try {
     const res = executeSnapshotFtsQuerySync(req);
-    process.stdout.write(JSON.stringify({ ok: true, result: res }) + '\n');
+    await Bun.write(Bun.stdout, JSON.stringify({ ok: true, result: res }) + '\n');
   } catch (err) {
-    process.stdout.write(JSON.stringify({ ok: false, error: (err as Error).message }) + '\n');
+    await Bun.write(Bun.stdout, JSON.stringify({ ok: false, error: (err as Error).message }) + '\n');
     process.exit(1);
   }
 }

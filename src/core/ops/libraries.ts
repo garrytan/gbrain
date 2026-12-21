@@ -10,6 +10,7 @@
 import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { recordLibrarySessionTaintSafe } from '../engine-sql/libraries.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { boundIdentity } from '../access/caller.ts';
@@ -187,7 +188,10 @@ export async function maybeSearchAttachedLibraries(
   const requestedSlugs = parseLibrarySlugsParam(p.libraries);
   if (!queryText && pins.length === 0) return null;
 
-  const explicitScope = Boolean((requestedSlugs && requestedSlugs.length > 0) || pins.length > 0);
+  const explicitScope = Boolean((requestedSlugs && requestedSlugs.length > 0) || pins.length > 0 || p.include_libraries === true);
+  if (!explicitScope && lacksRawSql(ctx.engine)) {
+    return null;
+  }
   const caller = await resolveCallerForOp(ctx);
 
   // Fast check: if caller has zero authorized attached libraries, return null immediately
@@ -228,13 +232,15 @@ export async function maybeSearchAttachedLibraries(
     sessionId: safeTaintSessionId(ctx, p),
   });
 
-  if (bundle.degraded && bundle.degraded.length > 0) {
+  if (explicitScope && bundle.degraded && bundle.degraded.length > 0) {
     for (const d of bundle.degraded) {
       if (ctx.remote !== false) {
         d.message = redactCredentialText(d.message.replace(/\/(?:home|Users|tmp|var|workspace|data)\/[^\s'"]+/g, '<host-path>'), []);
       }
       ctx.emitNotice?.({ code: d.reason, kind: 'degraded', why: d.message });
     }
+  } else if (!explicitScope && bundle.degraded) {
+    delete bundle.degraded;
   }
   return hasVisibleLibraryEvidence(bundle) ? bundle : null;
 }

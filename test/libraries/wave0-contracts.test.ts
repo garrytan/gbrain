@@ -325,7 +325,8 @@ describe('Wave 0: v359 DB Ledger (PGLite) & NDJSON Subprocess Adapter IPC', () =
       expect(inserted.status).toBe('attached');
       expect(Number(inserted.access_epoch)).toBe(1);
       const g = await upsertLibraryGrantRow(engine, 'sf-call-1906', 'member:alice', 'owner');
-      expect(g.accessEpoch).toBe(2);
+      expect(g).not.toBeNull();
+      expect(g!.accessEpoch).toBe(2);
       expect((await selectAttachedLibrariesForPrincipals(engine, ['member:alice'])).map((l) => l.library_slug)).toEqual(['sf-call-1906']);
       await upsertLibrarySessionTaintRow(engine, 'sess-42', 'sf-call-1906', '2026-12-21T01:00:00Z');
       expect((await selectSessionTaintsBySessionId(engine, 'sess-42'))[0]!.library_slug).toBe('sf-call-1906');

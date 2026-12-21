@@ -181,6 +181,12 @@ export function classifyLibraryCoverage(input: {
   const notices: LibraryCoverageNotice[] = [];
   const rawSince = isoDatePrefix(input.since);
   const rawUntil = isoDatePrefix(input.until);
+  // Ambient personal-brain queries (including --since/--until) with zero library matches
+  // must never inject library coverage notices or taint personal sessions.
+  if (!input.explicitScope && input.matchedItems.length === 0) {
+    return [];
+  }
+
   const hasDateWindow = rawSince !== null || rawUntil !== null;
   const effSince = rawSince ?? '0000-01-01';
   const effUntil = rawUntil ?? '9999-12-31';
@@ -212,7 +218,7 @@ export function classifyLibraryCoverage(input: {
 
   // 2. Check unknown_inventory (ONLY when undeclared / outside declared bounds)
   let hitUnknownInventory = false;
-  if (!decl.inventory_complete && (input.explicitScope || hasDateWindow || input.matchedItems.length > 0)) {
+  if (!decl.inventory_complete && (input.explicitScope || input.matchedItems.length > 0)) {
     hitUnknownInventory = true;
     notices.push({
       library_slug: input.librarySlug,
@@ -224,9 +230,11 @@ export function classifyLibraryCoverage(input: {
   } else if (hasDateWindow && decl.date_bounds) {
     const minD = isoDatePrefix(decl.date_bounds.min_date);
     const maxD = isoDatePrefix(decl.date_bounds.max_date);
+    const openEnded = (rawSince !== null && rawUntil === null) || (rawUntil !== null && rawSince === null);
     const outsideBounds = Boolean(
       minD && maxD && (
-        (rawSince !== null && (rawSince < minD || rawSince > maxD))
+        openEnded
+        || (rawSince !== null && (rawSince < minD || rawSince > maxD))
         || (rawUntil !== null && (rawUntil > maxD || rawUntil < minD))
       ),
     );
@@ -289,7 +297,7 @@ export function classifyLibraryCoverage(input: {
     && !hitMissingIssue
     && !hitUnknownInventory
     && !hitIncompleteOcr
-    && (input.explicitScope || hasDateWindow)
+    && input.explicitScope
   ) {
     notices.push({
       library_slug: input.librarySlug,

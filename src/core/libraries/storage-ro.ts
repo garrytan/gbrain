@@ -67,21 +67,20 @@ export function normalizeLibraryPrefix(raw: string | undefined | null): string {
 /**
  * Enforce prefix allowlist rule:
  * - Non-empty normalized prefixes are permitted unless an explicit allowlist restricts them.
- * - Bucket root ('') is REFUSED unless explicitly allowlisted ('' or '*') in allowedPrefixes.
+ * - Bucket root ('') is REFUSED unless explicitly allowlisted ('*' or '/') in allowedPrefixes.
  */
 export function assertLibraryPrefixAllowed(prefix: string, allowedPrefixes?: readonly string[]): string {
   const norm = normalizeLibraryPrefix(prefix);
+  const nonEmptyAllowed = (allowedPrefixes ?? []).map((p) => p.trim()).filter((p) => p.length > 0);
   if (norm === '') {
-    const allowed = (allowedPrefixes ?? []).map((p) => p.trim());
-    if (!allowed.includes('') && !allowed.includes('*') && !allowed.includes('/')) {
+    if (!nonEmptyAllowed.includes('*') && !nonEmptyAllowed.includes('/')) {
       throw opError('library_prefix_not_allowlisted', 'Attaching bucket root (empty prefix) is refused unless explicitly allowlisted in libraries.allowed_prefixes.', 'Pass a dedicated --prefix or allowlist it in libraries.allowed_prefixes.');
     }
     return '';
   }
-  if (allowedPrefixes && allowedPrefixes.length > 0) {
-    const ok = allowedPrefixes.some((raw) => {
-      const p = raw.trim();
-      if (p === '*' || p === '' || p === '/') return true;
+  if (allowedPrefixes !== undefined) {
+    const ok = nonEmptyAllowed.some((p) => {
+      if (p === '*' || p === '/') return true;
       const np = normalizeLibraryPrefix(p);
       return norm === np || norm.startsWith(`${np}/`);
     });
@@ -314,12 +313,16 @@ export class ReadOnlyLibraryStorage {
   }
 
   async downloadStream(path: string, opts?: StorageStreamOptions): Promise<StorageStreamResult> {
-    this.requests++;
-    try {
-      if (!this.backend.downloadStream) {
-        const buf = opts?.maxBytes !== undefined
-          ? await this.downloadBounded(path, opts.maxBytes)
-          : await this.backend.download(path);
+    if (!this.backend.downloadStream) {
+      try {
+        let buf: Buffer;
+        if (opts?.maxBytes !== undefined) {
+          buf = await this.downloadBounded(path, opts.maxBytes);
+        } else {
+          this.requests++;
+          buf = await this.backend.download(path);
+          this.bytesRead += buf.byteLength;
+        }
         const start = opts?.startByte ?? 0;
         const sliced = start > 0 ? buf.subarray(start) : buf;
         const stream = new ReadableStream<Uint8Array>({
@@ -329,7 +332,12 @@ export class ReadOnlyLibraryStorage {
           },
         });
         return { stream, size: sliced.byteLength };
+      } catch (err) {
+        this.wrapError(err);
       }
+    }
+    this.requests++;
+    try {
       const raw = await this.backend.downloadStream(path, opts);
       const reader = raw.stream.getReader();
       const self = this;

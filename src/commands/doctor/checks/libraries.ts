@@ -6,6 +6,7 @@
 import { existsSync } from 'node:fs';
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
+import { lacksRawSql } from '../../../core/engine-capabilities.ts';
 import { selectAllLibraries } from '../../../core/engine-sql/libraries.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { openLibraryCatalog, readCatalogState, snapshotDbPath } from '../../../libraries/catalog.ts';
@@ -17,6 +18,9 @@ const NAME = 'libraries';
 const DOCS = 'docs/guides/libraries.md#doctor';
 
 export async function librariesDoctorCheck(engine: BrainEngine, gbrainHome?: string): Promise<Check> {
+  if (lacksRawSql(engine)) {
+    return infoCheck(NAME, 'Reference libraries require raw SQL metadata tables (not applicable on this engine).', 'not_applicable', undefined, { docs: DOCS });
+  }
   try {
     let rows;
     try {

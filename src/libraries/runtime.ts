@@ -10,7 +10,7 @@
  *   cache eviction, and clean disconnect.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadConfig } from '../core/config.ts';
 import { embeddedSettingsRecord } from '../core/embedded-engine.ts';
@@ -50,6 +50,7 @@ import {
   assertLibraryPrefixAllowed,
   assertNotBackupBucket,
   BACKUP_SENTINEL_PREFIXES,
+  normalizeLibraryPrefix,
   ReadOnlyLibraryStorage,
   type BackupBucketCandidate,
 } from '../core/libraries/storage-ro.ts';
@@ -68,7 +69,7 @@ import {
 } from './adapter-ipc.ts';
 export { listInstalledAdapters, trustInstalledAdapter };
 import { clearLibraryCache } from './cache.ts';
-import { openLibraryCatalog } from './catalog.ts';
+import { catalogPath, openLibraryCatalog } from './catalog.ts';
 import { resolveLibraryCredentials, validateCredentialRef } from './creds.ts';
 import {
   assertSafeLocalLibraryPath,
@@ -124,6 +125,32 @@ function parseBucketUri(uri: string, extraPrefix?: string): {
 /**
  * Open a strictly read-only `ReadOnlyLibraryStorage` handle for an archive URI or library record.
  */
+function buildLocalForbiddenRoots(gbrainHome?: string): Array<{ path: string; label: string }> {
+  const forbiddenRoots: Array<{ path: string; label: string }> = [];
+  if (gbrainHome) {
+    forbiddenRoots.push({ path: join(gbrainHome, '.gbrain'), label: 'gbrainHome/.gbrain' });
+    if (gbrainHome.endsWith('/.gbrain') || gbrainHome.endsWith('\\.gbrain')) {
+      forbiddenRoots.push({ path: gbrainHome, label: 'gbrainHome' });
+    }
+  }
+  if (process.env.GBRAIN_HOME?.trim()) {
+    const gh = process.env.GBRAIN_HOME.trim();
+    forbiddenRoots.push({ path: join(gh, '.gbrain'), label: '$GBRAIN_HOME/.gbrain' });
+    if (gh.endsWith('/.gbrain') || gh.endsWith('\\.gbrain')) {
+      forbiddenRoots.push({ path: gh, label: '$GBRAIN_HOME' });
+    }
+  }
+  const cfg = loadConfig() as unknown as Record<string, unknown> | null;
+  const storage = (cfg?.storage ?? {}) as Record<string, unknown>;
+  if (typeof storage.localPath === 'string' && storage.localPath.trim()) {
+    forbiddenRoots.push({ path: storage.localPath.trim(), label: 'config.storage.localPath' });
+  }
+  if (typeof cfg?.database_path === 'string' && cfg.database_path.trim()) {
+    forbiddenRoots.push({ path: dirname(cfg.database_path.trim()), label: 'config.database_path' });
+  }
+  return forbiddenRoots;
+}
+
 export function openReadOnlyLibraryStorage(input: {
   backend: 's3' | 'b2' | 'local';
   bucketUri?: string;
@@ -133,6 +160,7 @@ export function openReadOnlyLibraryStorage(input: {
   endpoint?: string | null;
   region?: string | null;
   credentialRef?: string | null;
+  gbrainHome?: string;
   storageOverride?: StorageBackend;
 }): ReadOnlyLibraryStorage {
   const parsed = input.bucketUri
@@ -155,8 +183,17 @@ export function openReadOnlyLibraryStorage(input: {
     if (!parsed.localPath || !parsed.localPath.trim()) {
       throw opError('invalid_params', 'Local reference library requires a non-empty localPath.', 'Pass a dedicated local directory path.');
     }
-    const raw = new LocalStorage(parsed.localPath);
-    return new ReadOnlyLibraryStorage(parsed.prefix ? prefixedStorage(raw, parsed.prefix) : raw, {
+    const safePrefix = normalizeLibraryPrefix(parsed.prefix);
+    const canonicalLocalPath = assertSafeLocalLibraryPath(parsed.localPath, buildLocalForbiddenRoots(input.gbrainHome));
+    if (!existsSync(canonicalLocalPath) || !statSync(canonicalLocalPath).isDirectory()) {
+      throw opError(
+        'library_storage_unreachable',
+        `Local reference library directory does not exist or is not a directory: ${canonicalLocalPath}`,
+        'Verify the local archive directory is mounted and readable before running read-only library commands.',
+      );
+    }
+    const raw = new LocalStorage(canonicalLocalPath);
+    return new ReadOnlyLibraryStorage(safePrefix ? prefixedStorage(raw, safePrefix) : raw, {
       bucket: null,
     });
   }
@@ -210,20 +247,37 @@ function parsePositiveIntKnob(raw: unknown): number | undefined {
 }
 
 function parseStringListKnob(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
   if (Array.isArray(raw)) {
-    return raw.filter((v): v is string => typeof v === 'string').map((v) => v.trim());
+    return raw
+      .filter((v): v is string => typeof v === 'string')
+      .map((v) => v.trim())
+      .filter((v) => v.length > 0);
   }
-  if (typeof raw === 'string' && raw.trim()) {
+  if (typeof raw === 'string') {
     const t = raw.trim();
+    if (!t) return undefined;
     if (t.startsWith('[')) {
+      let arr: unknown;
       try {
-        const arr = JSON.parse(t);
-        if (Array.isArray(arr)) return arr.filter((v): v is string => typeof v === 'string').map((v) => v.trim());
+        arr = JSON.parse(t);
       } catch {
-        // fall through to CSV
+        throw opError(
+          'invalid_params',
+          'Malformed JSON array in libraries.allowed_prefixes.',
+          'Provide a valid JSON string array (e.g. ["archives/1906"]) or comma-separated list of prefixes.',
+        );
       }
+      if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string')) {
+        throw opError(
+          'invalid_params',
+          'libraries.allowed_prefixes JSON must be an array of strings.',
+          'Provide a JSON string array such as ["archives/1906"].',
+        );
+      }
+      return arr.map((v) => v.trim()).filter((v) => v.length > 0);
     }
-    return t.split(',').map((s) => s.trim());
+    return t.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
   }
   return undefined;
 }
@@ -232,21 +286,19 @@ export async function readLibraryRuntimeKnobs(
   engine?: Pick<BrainEngine, 'executeRaw'> & { getConfig?: (key: string) => Promise<string | null> },
 ): Promise<LibraryRuntimeKnobs> {
   let fileLibs: Record<string, unknown> = {};
-  try {
-    const cfg = loadConfig() as unknown as Record<string, unknown> | null;
-    if (cfg && typeof cfg.libraries === 'object' && cfg.libraries !== null) {
-      fileLibs = cfg.libraries as Record<string, unknown>;
-    }
-  } catch { // silent-read-ok: config file may not exist on fresh host
+  const cfg = loadConfig() as unknown as Record<string, unknown> | null;
+  if (cfg && typeof cfg.libraries === 'object' && cfg.libraries !== null) {
+    fileLibs = cfg.libraries as Record<string, unknown>;
   }
 
   const readDb = async (key: string): Promise<string | null> => {
     if (!engine?.getConfig) return null;
     try {
       return await engine.getConfig(key);
-    } catch (e) { // silent-read-ok: fallback to file config if config table absent
+    } catch (e) {
       rethrowCapabilityRefusal(e);
-      return null;
+      if (isMissingSchemaObject(e, 'table', ['config'])) return null;
+      throw e;
     }
   };
 
@@ -298,25 +350,22 @@ export function assertNotBackupBucketCollision(input: {
         });
       }
     }
-    try {
-      const cfg = loadConfig() as unknown as Record<string, unknown> | null;
-      const storage = (cfg?.storage ?? {}) as Record<string, unknown>;
-      const backup = (cfg?.backup ?? {}) as Record<string, unknown>;
-      if (typeof backup.bucket === 'string' && backup.bucket.trim()) {
-        candidates.push({
-          bucket: backup.bucket.trim(),
-          endpoint: typeof backup.endpoint === 'string' ? backup.endpoint : null,
-          sourceLabel: 'config.backup.bucket',
-        });
-      }
-      if (typeof storage.bucket === 'string' && storage.bucket.trim()) {
-        candidates.push({
-          bucket: storage.bucket.trim(),
-          endpoint: typeof storage.endpoint === 'string' ? storage.endpoint : null,
-          sourceLabel: 'config.storage.bucket',
-        });
-      }
-    } catch { // silent-read-ok: no config file on fresh machine means no backup bucket configured
+    const cfg = loadConfig() as unknown as Record<string, unknown> | null;
+    const storage = (cfg?.storage ?? {}) as Record<string, unknown>;
+    const backup = (cfg?.backup ?? {}) as Record<string, unknown>;
+    if (typeof backup.bucket === 'string' && backup.bucket.trim()) {
+      candidates.push({
+        bucket: backup.bucket.trim(),
+        endpoint: typeof backup.endpoint === 'string' ? backup.endpoint : null,
+        sourceLabel: 'config.backup.bucket',
+      });
+    }
+    if (typeof storage.bucket === 'string' && storage.bucket.trim()) {
+      candidates.push({
+        bucket: storage.bucket.trim(),
+        endpoint: typeof storage.endpoint === 'string' ? storage.endpoint : null,
+        sourceLabel: 'config.storage.bucket',
+      });
     }
     if (process.env.GBRAIN_BACKUP_BUCKET?.trim()) {
       candidates.push({ bucket: process.env.GBRAIN_BACKUP_BUCKET.trim(), sourceLabel: 'env.GBRAIN_BACKUP_BUCKET' });
@@ -444,31 +493,8 @@ export async function attachLibraryHost(
   const knobs = await readLibraryRuntimeKnobs(engine);
 
   if (parsed.backend === 'local') {
-    const forbiddenRoots: Array<{ path: string; label: string }> = [
-      { path: join(gbrainHome, '.gbrain'), label: 'gbrainHome/.gbrain' },
-    ];
-    if (gbrainHome.endsWith('/.gbrain') || gbrainHome.endsWith('\\.gbrain')) {
-      forbiddenRoots.push({ path: gbrainHome, label: 'gbrainHome' });
-    }
-    if (process.env.GBRAIN_HOME?.trim()) {
-      const gh = process.env.GBRAIN_HOME.trim();
-      forbiddenRoots.push({ path: join(gh, '.gbrain'), label: '$GBRAIN_HOME/.gbrain' });
-      if (gh.endsWith('/.gbrain') || gh.endsWith('\\.gbrain')) {
-        forbiddenRoots.push({ path: gh, label: '$GBRAIN_HOME' });
-      }
-    }
-    try {
-      const cfg = loadConfig() as unknown as Record<string, unknown> | null;
-      const storage = (cfg?.storage ?? {}) as Record<string, unknown>;
-      if (typeof storage.localPath === 'string' && storage.localPath.trim()) {
-        forbiddenRoots.push({ path: storage.localPath.trim(), label: 'config.storage.localPath' });
-      }
-      if (typeof cfg?.database_path === 'string' && cfg.database_path.trim()) {
-        forbiddenRoots.push({ path: dirname(cfg.database_path.trim()), label: 'config.database_path' });
-      }
-    } catch { // silent-read-ok: no config file on fresh host
-    }
-    assertSafeLocalLibraryPath(parsed.localPath ?? '', forbiddenRoots);
+    parsed.prefix = normalizeLibraryPrefix(parsed.prefix);
+    parsed.localPath = assertSafeLocalLibraryPath(parsed.localPath ?? '', buildLocalForbiddenRoots(gbrainHome));
   } else {
     const effectiveAllowlist = input.allowedPrefixes ?? knobs.allowedPrefixes;
     assertLibraryPrefixAllowed(parsed.prefix, effectiveAllowlist);
@@ -531,12 +557,14 @@ export async function attachLibraryHost(
       backend: 'local',
       localPath: parsed.localPath,
       prefix: '',
+      gbrainHome,
     });
     if (parsed.prefix) {
       prefixProbeStorage = openReadOnlyLibraryStorage({
         backend: 'local',
         localPath: parsed.localPath,
         prefix: parsed.prefix,
+        gbrainHome,
       });
     }
   } else if (parsed.backend !== 'local' && safeCredRef) {
@@ -589,23 +617,33 @@ export async function attachLibraryHost(
 
   mkdirSync(resolveLibrariesRoot(gbrainHome), { recursive: true, mode: 0o700 });
 
-  const row = existing
-    ? await reconnectLibraryRow(engine, {
-        libraryId: existing.library_id,
-        librarySlug: input.librarySlug,
-        title: input.title,
-        backend: parsed.backend,
-        endpoint: safeEndpoint,
-        region: input.region ?? null,
-        bucket: parsed.bucket,
-        prefix: parsed.prefix,
-        localPath: parsed.localPath,
-        credentialRef: safeCredRef,
-        adapterId: adapter.id,
-        manifestPath: input.manifestPath ?? null,
-        metadataJson: { ...(typeof existing.metadata_json === 'object' && existing.metadata_json ? existing.metadata_json as Record<string, unknown> : {}), ...metaJson },
-      })
-    : await insertLibraryRow(engine, {
+  let row;
+  if (existing) {
+    const reconnected = await reconnectLibraryRow(engine, {
+      libraryId: existing.library_id,
+      librarySlug: input.librarySlug,
+      title: input.title,
+      backend: parsed.backend,
+      endpoint: safeEndpoint,
+      region: input.region ?? null,
+      bucket: parsed.bucket,
+      prefix: parsed.prefix,
+      localPath: parsed.localPath,
+      credentialRef: safeCredRef,
+      adapterId: adapter.id,
+      manifestPath: input.manifestPath ?? null,
+      metadataJson: metaJson,
+    });
+    if (!reconnected) {
+      throw opError(
+        'library_attach_conflict',
+        `Library "${input.librarySlug}" is already attached.`,
+        'Disconnect the existing library first (gbrain library disconnect) or choose a distinct --slug.',
+      );
+    }
+    row = reconnected;
+  } else {
+    row = await insertLibraryRow(engine, {
         libraryId: `lib_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
         librarySlug: input.librarySlug,
         title: input.title,
@@ -617,9 +655,10 @@ export async function attachLibraryHost(
         localPath: parsed.localPath,
         credentialRef: safeCredRef,
         adapterId: adapter.id,
-        manifestPath: input.manifestPath ?? null,
-        metadataJson: metaJson,
-      });
+      manifestPath: input.manifestPath ?? null,
+      metadataJson: metaJson,
+    });
+  }
 
   return rowToLibraryRecord(row);
 }
@@ -658,6 +697,7 @@ export async function indexLibraryHost(
     endpoint: lib.endpoint,
     region: lib.region,
     credentialRef: lib.credential_ref,
+    gbrainHome,
     storageOverride: input.storageOverride,
   });
 
@@ -673,6 +713,7 @@ export async function indexLibraryHost(
       endpoint: lib.endpoint,
       region: lib.region,
       credentialRef: lib.credential_ref,
+      gbrainHome,
       storageOverride: input.storageOverride,
     });
     try {
@@ -717,12 +758,16 @@ export async function indexLibraryHost(
         { ...(metaPatch ?? {}), sentinel_verified: true },
       );
       if (!updated) {
+        const latest = await selectLibraryByIdOrSlug(engine, lib.library_id);
         const libDir = resolveLibraryDir(gbrainHome, lib.library_slug);
-        if (existsSync(libDir)) rmSync(libDir, { recursive: true, force: true });
+        if ((!latest || latest.status !== 'attached') && existsSync(libDir)) {
+          rmSync(libDir, { recursive: true, force: true });
+        }
         throw opError(
           'library_index_interrupted',
-          `Library "${lib.library_slug}" was disconnected during indexing; local snapshot purged.`,
-          'Re-attach the library before indexing again.',
+          `Library "${lib.library_slug}" was disconnected or reattached during indexing; publish aborted.`,
+          'Re-run gbrain library index after verifying the attached library state.',
+          { reason: 'concurrent_disconnect' },
         );
       }
     },
@@ -774,7 +819,12 @@ export async function searchLibrariesHost(
       const fresh = await resolveAuthorizedLibraries(engine, input.caller, {
         requestedSlugs: input.requestedSlugs,
       });
-      return new Set(fresh.map((l) => l.library_slug));
+      const expectedBySlug = new Map(authorized.map((l) => [l.library_slug, l.disconnect_epoch]));
+      return new Set(
+        fresh
+          .filter((l) => expectedBySlug.get(l.library_slug) === l.disconnect_epoch)
+          .map((l) => l.library_slug),
+      );
     },
   });
 
@@ -833,6 +883,7 @@ export async function reopenCitationHost(
     endpoint: lib.endpoint,
     region: lib.region,
     credentialRef: lib.credential_ref,
+    gbrainHome,
     storageOverride: input.storageOverride,
   });
 
@@ -874,8 +925,11 @@ export async function grantLibraryHost(
   if (!row || row.status !== 'attached') {
     throw opError('library_not_found', `Library "${librarySlug}" is not attached.`, 'Attach the library first.');
   }
-  const { accessEpoch } = await upsertLibraryGrantRow(engine, row.library_id, principal, grantedBy);
-  return { library_slug: row.library_slug, principal, access_epoch: accessEpoch };
+  const granted = await upsertLibraryGrantRow(engine, row.library_id, principal, grantedBy);
+  if (!granted) {
+    throw opError('library_not_found', `Library "${librarySlug}" is not attached.`, 'Attach the library first.');
+  }
+  return { library_slug: row.library_slug, principal, access_epoch: granted.accessEpoch };
 }
 
 export async function revokeLibraryHost(
@@ -908,13 +962,12 @@ export async function disconnectLibraryHost(
   let removed = false;
   if (existsSync(libDir)) {
     await withLibraryFileLock(libDir, async () => {
-      rmSync(libDir, { recursive: true, force: true });
-      removed = true;
-    }).catch(() => {
-      if (existsSync(libDir)) {
+      const fresh = row ? await selectLibraryByIdOrSlug(engine, row.library_id) : null;
+      if (!fresh || fresh.status !== 'attached') {
         rmSync(libDir, { recursive: true, force: true });
         removed = true;
       }
+    }, { timeoutMs: 250 }).catch(() => { // silent-read-ok: active indexer holds lock and cleans up after DB disconnect_epoch bump
     });
   }
   return { library_slug: librarySlug, disconnected: true, local_files_removed: removed };
@@ -927,7 +980,13 @@ export async function evictLibraryCacheHost(
   validateLibrarySlug(librarySlug);
   const gbrainHome = getGbrainLibrariesHome(opts?.gbrainHome);
   const libDir = resolveLibraryDir(gbrainHome, librarySlug);
+  if (!existsSync(catalogPath(libDir))) {
+    return { library_slug: librarySlug, removed_entries: 0, freed_bytes: 0 };
+  }
   return withLibraryFileLock(libDir, async () => {
+    if (!existsSync(catalogPath(libDir))) {
+      return { library_slug: librarySlug, removed_entries: 0, freed_bytes: 0 };
+    }
     const db = openLibraryCatalog(libDir);
     try {
       const res = clearLibraryCache(libDir, db);

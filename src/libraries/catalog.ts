@@ -129,7 +129,7 @@ export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean }
     created_at TEXT NOT NULL
   );`);
   db.run(`CREATE TABLE IF NOT EXISTS pin_records (
-    citation_id TEXT PRIMARY KEY,
+    citation_id TEXT NOT NULL,
     library_slug TEXT NOT NULL,
     snapshot_id TEXT NOT NULL,
     object_key TEXT NOT NULL,
@@ -163,8 +163,10 @@ export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean }
     inner_end INTEGER NOT NULL,
     slice_sha256 TEXT NOT NULL,
     metadata_json TEXT NOT NULL,
-    retained_at TEXT NOT NULL
+    retained_at TEXT NOT NULL,
+    PRIMARY KEY (snapshot_id, citation_id)
   );`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_pin_records_citation ON pin_records (citation_id, retained_at DESC);');
   db.run('CREATE INDEX IF NOT EXISTS idx_pin_records_snap_rev ON pin_records (snapshot_id, object_sha256, revision_id);');
   db.run(`CREATE TABLE IF NOT EXISTS cache_entries (
     cache_key TEXT PRIMARY KEY,
@@ -277,7 +279,7 @@ export function incrementCatalogInterrupts(db: Database): number {
 }
 
 export function lookupPinByCitationId(db: Database, citationId: string): PinRecordRow | null {
-  return (db.query('SELECT * FROM pin_records WHERE citation_id = ?').get(citationId) as PinRecordRow | null) ?? null;
+  return (db.query('SELECT * FROM pin_records WHERE citation_id = ? ORDER BY retained_at DESC LIMIT 1').get(citationId) as PinRecordRow | null) ?? null;
 }
 
 export function lookupPinBySnapshotAndRevision(

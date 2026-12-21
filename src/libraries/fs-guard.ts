@@ -2,6 +2,7 @@
  * Brain-Host local filesystem guard, private directory setup, redacted trace logger,
  * and heartbeated per-library writer lock (outside src/core/ to obey check:core-world-reads).
  */
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
@@ -10,6 +11,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   realpathSync,
   statSync,
   unlinkSync,
@@ -155,18 +157,36 @@ export function writeRedactedLibraryErrorLog(
  */
 function tryAcquireExclusiveLock(lockPath: string, staleMs: number): (() => void) | null {
   const tryCreate = (): (() => void) | null => {
+    const token = randomUUID();
     try {
       const fd = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
       try {
-        writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + '\n');
+        writeSync(fd, JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() }) + '\n');
       } finally {
         closeSync(fd);
       }
+      let myIno: number | null = null;
+      let myDev: number | null = null;
+      try {
+        const st = statSync(lockPath);
+        myIno = st.ino;
+        myDev = st.dev;
+      } catch {}
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        try { unlinkSync(lockPath); } catch {}
+        try {
+          if (myIno !== null && myDev !== null) {
+            const cur = statSync(lockPath);
+            if (cur.ino !== myIno || cur.dev !== myDev) return;
+          }
+          const raw = readFileSync(lockPath, 'utf8');
+          const parsed = JSON.parse(raw) as { token?: string };
+          if (parsed.token !== token) return;
+          unlinkSync(lockPath);
+        } catch { // silent-read-ok: lockfile may already be unlinked or owned by a newer holder
+        }
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;

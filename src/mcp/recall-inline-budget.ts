@@ -789,8 +789,12 @@ export function budgetMcpRecallResult(
   }
 
   // Exact UTF-8 JSON verification pass (including room_access headroom): trim tail rows until strictly <= maxBytes.
+  const libItemCount = (body: Record<string, unknown>): number => {
+    const lb = body.library_evidence as { items?: unknown[] } | undefined;
+    return Array.isArray(lb?.items) ? lb.items.length : 0;
+  };
   const fits = (body: Record<string, unknown>) =>
-    utf8JsonBytes(body) + (keptFacts.length + keptResults.length) * rowReserve <= maxBytes;
+    utf8JsonBytes(body) + (keptFacts.length + keptResults.length + libItemCount(body)) * rowReserve <= maxBytes;
 
   let out = assembleCompactedBody(budgetedBase, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
   while (!fits(out)) {

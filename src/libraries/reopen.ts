@@ -286,7 +286,7 @@ export async function reopenLibraryCitation(input: {
       } finally {
         rwDb.close();
       }
-    }).catch(() => { // silent-read-ok: best-effort local excerpt cache write after verified reopen
+    }, { timeoutMs: 0 }).catch(() => { // silent-read-ok: best-effort local excerpt cache write after verified reopen
     });
   }
 

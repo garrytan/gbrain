@@ -82,7 +82,6 @@ export const newspaperOcrAdapter: LibraryAdapter = {
     const docs: LibraryDocumentInput[] = [];
     const buf = input.bytes;
     let lineStart = 0;
-    let lineNum = 0;
 
     while (lineStart < buf.byteLength) {
       let nl = buf.indexOf(0x0a, lineStart);
@@ -92,11 +91,10 @@ export const newspaperOcrAdapter: LibraryAdapter = {
         const slice = buf.subarray(lineStart, lineEndExclusive);
         const textLine = slice.toString('utf8').trim();
         if (textLine.length > 0) {
-          lineNum++;
           const row = JSON.parse(textLine) as NewspaperJsonlRow;
           const docDate = row.issue_date ?? row.date ?? null;
           const absByteStart = (input.baseByteOffset ?? 0) + lineStart;
-          const pageStr = row.page !== undefined ? String(row.page) : String(lineNum);
+          const pageStr = row.page !== undefined ? String(row.page) : `b${absByteStart}`;
           const colStr = row.column !== undefined ? `-c${row.column}` : '';
           const pubKey = (row.publication_key ?? row.publication ?? input.librarySlug)
             .toLowerCase()

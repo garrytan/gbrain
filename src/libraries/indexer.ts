@@ -45,6 +45,7 @@ import type {
 import type { AsyncLibraryAdapter } from './adapter-ipc.ts';
 import { wrapBuiltinAdapter } from './adapter-ipc.ts';
 import {
+  catalogPath,
   incrementCatalogInterrupts,
   openLibraryCatalog,
   pruneOldSnapshotFiles,
@@ -119,7 +120,14 @@ export async function inspectLibraryTarget(input: {
   const hasInBucketManifest = allEntries.some((e) => e.key === 'library.manifest.json');
 
   let manifest: LibraryManifest | null = null;
-  if (input.localManifestPath && existsSync(input.localManifestPath)) {
+  if (input.localManifestPath) {
+    if (!existsSync(input.localManifestPath)) {
+      throw opError(
+        'invalid_params',
+        `Explicit library manifest file not found: ${input.localManifestPath}`,
+        'Check the --manifest path or omit --manifest to inspect in-bucket or manifest-free archives.',
+      );
+    }
     manifest = validateLibraryManifest(JSON.parse(readFileSync(input.localManifestPath, 'utf8')));
   } else if (hasInBucketManifest) {
     const raw = await input.storage.downloadBounded('library.manifest.json', 8 * 1024 * 1024);
@@ -572,6 +580,15 @@ async function downloadAndValidateObjectBytes(input: {
       { reason: 'egress_cap' },
     );
   }
+  const plannedRemainingBytes = Math.max(0, head.size - resumeStartByte);
+  if (plannedRemainingBytes > remainingEgress) {
+    throw opError(
+      'library_index_interrupted',
+      `Object "${target.key}" requires ${plannedRemainingBytes} bytes, exceeding remaining egress cap (${remainingEgress} bytes).`,
+      'Raise --max-egress-bytes or resume indexing in a new pass with sufficient egress budget.',
+      { reason: 'egress_cap' },
+    );
+  }
   let fullBytes: Buffer;
   try {
     const streamRes = await storage.downloadStream(target.key, {
@@ -916,7 +933,14 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
 
   let manifest: LibraryManifest | null = null;
   let manifestBytesRead = 0;
-  if (opts.localManifestPath && existsSync(opts.localManifestPath)) {
+  if (opts.localManifestPath) {
+    if (!existsSync(opts.localManifestPath)) {
+      throw opError(
+        'invalid_params',
+        `Explicit library manifest file not found: ${opts.localManifestPath}`,
+        'Check the --manifest path or re-attach with a valid manifest path.',
+      );
+    }
     manifest = validateLibraryManifest(JSON.parse(readFileSync(opts.localManifestPath, 'utf8')));
   } else if (allListed.some((e) => e.key === 'library.manifest.json')) {
     checkBreakers('', 0, 0, 1);
@@ -1072,7 +1096,12 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
       };
     } catch (err) {
       try { stagingDb.close(); } catch {}
-      if ((err as { code?: string })?.code === 'library_index_interrupted') {
+      const interruptReason = (err as { details?: { reason?: string } })?.details?.reason;
+      if (
+        (err as { code?: string })?.code === 'library_index_interrupted'
+        && interruptReason !== 'concurrent_disconnect'
+        && existsSync(catalogPath(libDir))
+      ) {
         const count = incrementCatalogInterrupts(catalogDb);
         if (count >= 3) {
           throw opError(

@@ -226,11 +226,13 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
 
       const activeSnapPath = snapshotDbPath(libDir, catState.active_snapshot_id);
       if (!existsSync(activeSnapPath)) {
-        degraded.push({
-          library_slug: lib.library_slug,
-          reason: 'library_index_unavailable',
-          message: `Active snapshot file missing for "${lib.library_slug}"; rebuild with gbrain library index ${lib.library_slug}.`,
-        });
+        if (input.explicitScope) {
+          degraded.push({
+            library_slug: lib.library_slug,
+            reason: 'library_index_unavailable',
+            message: `Active snapshot file missing for "${lib.library_slug}"; rebuild with gbrain library index ${lib.library_slug}.`,
+          });
+        }
         return;
       }
 
@@ -269,8 +271,9 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
             const pinnedSnapPath = snapshotDbPath(libDir, exactPinRow.snapshot_id);
             if (existsSync(pinnedSnapPath)) {
               try {
+                const titleFallbackFts = buildBoundedFts5Query(exactPinRow.title).sanitizedFtsQuery;
                 const pinQueryArgs = {
-                  ftsQuery: signals.sanitizedFtsQuery || `"${exactPinRow.title.split(/\s+/)[0] ?? 'ref'}"`,
+                  ftsQuery: signals.sanitizedFtsQuery || titleFallbackFts || 'ref',
                   limit: 10,
                 };
                 const pinnedRes = input.isolateSubprocess
@@ -285,7 +288,18 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
             libItems.push(pinRowToEvidenceItem(exactPinRow, lib, catState.active_snapshot_id, excerptBody, pin.snapshot_id));
           }
         }
+        const pinManifest = readCatalogManifest(catalogDb);
+        const pinDecl: LibraryCoverageDeclarations = pinManifest?.coverage_declarations ?? { inventory_complete: false };
+        const pinCov = classifyLibraryCoverage({
+          librarySlug: lib.library_slug,
+          declarations: pinDecl,
+          since: input.since ?? null,
+          until: input.until ?? null,
+          matchedItems: libItems,
+          explicitScope: true,
+        });
         allItems.push(...libItems);
+        allCoverage.push(...pinCov);
         return;
       }
 
@@ -303,14 +317,16 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
           ? await runIsolatedSnapshotFts(activeSnapPath, queryArgs, timeoutMs)
           : executeSnapshotFtsQuerySync({ snapshotDbPath: activeSnapPath, ...queryArgs });
       } catch (err) {
-        const code = (err as { code?: string })?.code === 'library_deadline_exceeded'
-          ? 'library_deadline_exceeded'
-          : 'library_index_unavailable';
-        degraded.push({
-          library_slug: lib.library_slug,
-          reason: code,
-          message: (err as Error).message,
-        });
+        if (input.explicitScope || libPins.length > 0) {
+          const code = (err as { code?: string })?.code === 'library_deadline_exceeded'
+            ? 'library_deadline_exceeded'
+            : 'library_index_unavailable';
+          degraded.push({
+            library_slug: lib.library_slug,
+            reason: code,
+            message: (err as Error).message,
+          });
+        }
         return;
       }
 

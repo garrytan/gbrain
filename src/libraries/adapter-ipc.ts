@@ -49,7 +49,7 @@ const MAX_IPC_STDERR_BYTES = 256 * 1024;
 const AdapterDetectResponseSchema = z.object({
   matched: z.boolean(),
   confidence: z.number().min(0).max(1),
-  framing: z.enum(['raw', 'gzip_members', 'bgzf', 'stream_unframed']),
+  framing: z.enum(['raw', 'gzip_members', 'bgzf', 'bz2_multistream', 'stream_unframed']),
   notes: z.string().optional(),
 });
 
@@ -61,7 +61,14 @@ const AdapterParseDocSchema = z.object({
   doc_type: z.string().min(1),
   text_origin: z.string().min(1),
   evidence_group: z.string().min(1),
+  evidence_group_label: z.string().min(1),
   evidence_kind: z.string().min(1),
+  ocr_status: z.enum(['not_applicable', 'complete', 'partial', 'missing_text_layer']),
+  frame_start: z.number().int().nonnegative(),
+  frame_end: z.number().int().nonnegative(),
+  inner_start: z.number().int().nonnegative(),
+  inner_end: z.number().int().nonnegative(),
+  slice_sha256: z.string().regex(/^[0-9a-f]{64}$/),
   locator: z.object({
     mode: z.enum(['raw_bytes', 'frame_bytes', 'stream_prefix']),
     rawStart: z.number().int().nonnegative().optional(),
@@ -409,12 +416,13 @@ export function createSubprocessAdapter(
         object_sha256: input.objectSha256,
         framing: input.framing,
         bytes_b64: input.bytes.toString('base64'),
+        base_byte_offset: input.baseByteOffset ?? 0,
         provenance_defaults: input.provenanceDefaults ?? {},
       }, opts);
       const rawDocs = z.array(AdapterParseDocSchema).parse(raw) as unknown as LibraryDocumentInput[];
       return rawDocs.map((d) => ({
         ...d,
-        locator_canonical: d.locator_canonical || formatLocatorCanonical(d.locator),
+        locator_canonical: formatLocatorCanonical(d.locator),
       }));
     },
 

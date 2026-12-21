@@ -151,29 +151,40 @@ export async function insertLibraryRow(
 export async function reconnectLibraryRow(
   exec: LibrarySqlExec,
   p: UpsertLibraryParams,
-): Promise<RawLibraryRow> {
+): Promise<RawLibraryRow | null> {
   const rows = await exec.executeRaw(
-    `UPDATE libraries
-        SET title = $3,
-            backend = $4,
-            endpoint = $5,
-            region = $6,
-            bucket = $7,
-            prefix = $8,
-            local_path = $9,
-            credential_ref = $10,
-            adapter_id = $11,
-            manifest_path = $12,
-            status = 'attached',
-            access_epoch = access_epoch + 1,
-            metadata_json = $13::text::jsonb,
-            updated_at = now(),
-            disconnected_at = NULL
-      WHERE library_id = $1 AND library_slug = $2
-      RETURNING library_id, library_slug, title, backend, endpoint, region, bucket, prefix,
-                local_path, credential_ref, adapter_id, manifest_path, status, access_epoch,
-                disconnect_epoch, active_snapshot_id, metadata_json, attached_at, updated_at,
-                disconnected_at`,
+    `WITH l AS (
+       UPDATE libraries
+          SET title = $3,
+              backend = $4,
+              endpoint = $5,
+              region = $6,
+              bucket = $7,
+              prefix = $8,
+              local_path = $9,
+              credential_ref = $10,
+              adapter_id = $11,
+              manifest_path = $12,
+              status = 'attached',
+              access_epoch = access_epoch + 1,
+              active_snapshot_id = NULL,
+              metadata_json = $13::text::jsonb,
+              updated_at = now(),
+              disconnected_at = NULL
+        WHERE library_id = $1 AND library_slug = $2 AND status = 'disconnected'
+        RETURNING library_id, library_slug, title, backend, endpoint, region, bucket, prefix,
+                  local_path, credential_ref, adapter_id, manifest_path, status, access_epoch,
+                  disconnect_epoch, active_snapshot_id, metadata_json, attached_at, updated_at,
+                  disconnected_at
+     ),
+     revoked_grants AS (
+       UPDATE library_grants
+          SET revoked_at = COALESCE(revoked_at, now()),
+              revoked_by = COALESCE(revoked_by, 'reconnect')
+        WHERE library_id IN (SELECT library_id FROM l) AND revoked_at IS NULL
+        RETURNING library_id
+     )
+     SELECT * FROM l`,
     [
       p.libraryId,
       p.librarySlug,
@@ -190,7 +201,7 @@ export async function reconnectLibraryRow(
       JSON.stringify(p.metadataJson),
     ],
   );
-  return rows[0] as unknown as RawLibraryRow;
+  return (rows[0] as unknown as RawLibraryRow | undefined) ?? null;
 }
 
 export async function updateLibraryActiveSnapshot(
@@ -256,35 +267,36 @@ export async function upsertLibraryGrantRow(
   libraryId: string,
   principal: string,
   grantedBy: string,
-): Promise<{ grant: RawLibraryGrantRow; accessEpoch: number }> {
+): Promise<{ grant: RawLibraryGrantRow; accessEpoch: number } | null> {
   const rows = await exec.executeRaw(
-    `WITH g AS (
+    `WITH l AS (
+       UPDATE libraries
+          SET access_epoch = access_epoch + 1,
+              updated_at = now()
+        WHERE library_id = $1 AND status = 'attached'
+        RETURNING library_id, access_epoch
+     ),
+     g AS (
        INSERT INTO library_grants (library_id, principal, granted_by, granted_at, revoked_at, revoked_by)
-       VALUES ($1, $2, $3, now(), NULL, NULL)
+       SELECT l.library_id, $2, $3, now(), NULL, NULL FROM l
        ON CONFLICT (library_id, principal) DO UPDATE
          SET granted_by = EXCLUDED.granted_by,
              granted_at = now(),
              revoked_at = NULL,
              revoked_by = NULL
        RETURNING library_id, principal, granted_by, granted_at, revoked_at, revoked_by
-     ),
-     l AS (
-       UPDATE libraries
-          SET access_epoch = access_epoch + 1,
-              updated_at = now()
-        WHERE library_id = $1
-        RETURNING access_epoch
      )
      SELECT g.library_id, g.principal, g.granted_by, g.granted_at, g.revoked_at, g.revoked_by,
             l.access_epoch
        FROM g
-       CROSS JOIN l`,
+       JOIN l ON l.library_id = g.library_id`,
     [libraryId, principal, grantedBy],
   );
   const row = rows[0] as unknown as (RawLibraryGrantRow & { access_epoch?: number | string }) | undefined;
+  if (!row) return null;
   return {
     grant: row as RawLibraryGrantRow,
-    accessEpoch: Number(row?.access_epoch ?? 1),
+    accessEpoch: Number(row.access_epoch ?? 1),
   };
 }
 
