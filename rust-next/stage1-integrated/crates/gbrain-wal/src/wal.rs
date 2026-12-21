@@ -7,8 +7,9 @@ use gbrain_contract::{
     CheckpointState, ContractError, CrashFailpoint, DEFAULT_GROUP_COMMIT_MAX_OPS,
     DEFAULT_MAX_WAL_RETAIN_BYTES, DEFAULT_WAL_SEGMENT_BYTES, DerivedViewKind, DowngradeToV1Receipt,
     DurableFs, Lsn, SEGMENT_MANIFEST_VERSION, STORE_FORMAT_MAGIC_V1, STORE_FORMAT_VERSION,
-    STORE_FORMAT_VERSION_V1, StoreFormatV2Meta, WAL_BATCH_HEADER_BYTES, WAL_BATCH_TRAILER_BYTES,
-    WAL_FLAG_PREALLOCATED, WAL_SEGMENT_HEADER_BYTES, WAL_VERSION, WalBatchHeader, WalConsumerKind,
+    STORE_FORMAT_VERSION_V1, StoreFormatV2Meta, WAL_BATCH_FLAG_ATOMIC_TX, WAL_BATCH_HEADER_BYTES,
+    WAL_BATCH_TRAILER_BYTES, WAL_FLAG_PREALLOCATED, WAL_SEGMENT_HEADER_BYTES, WAL_VERSION,
+    WalBatchHeader, WalConsumerKind,
     WalConsumerSlot, WalConsumerState, WalOp, WalPolicyOverride, WalSegmentHeader, WalSegmentInfo,
     WalTailMask, WalWithdrawalEntry, WriteRequestReceiptV2, WriteRequestStatus, crc32c,
     enforce_wal_retention_cap,
@@ -17,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -176,6 +177,7 @@ struct WalCore {
     idempotency: HashMap<String, WriteRequestReceiptV2>,
     consumers: Vec<WalConsumerSlot>,
     poisoned: Option<String>,
+    downgraded: bool,
     total_batches_committed: u64,
     total_ops_committed: u64,
     total_wal_bytes_written: u64,
@@ -196,8 +198,16 @@ pub struct WalEngine {
     core: Mutex<WalCore>,
     published_snap: RwLock<Arc<PublishedWalSnapshot>>,
     durable_lsn_atomic: AtomicU64,
+    downgraded_atomic: AtomicBool,
     queue: Mutex<GroupQueue>,
     queue_cv: Condvar,
+}
+
+fn downgraded_v1_error() -> WalError {
+    WalError::Contract(ContractError::UnsupportedVersion {
+        found: STORE_FORMAT_VERSION_V1,
+        expected: STORE_FORMAT_VERSION,
+    })
 }
 
 fn seg_rel_path(segment_id: u64) -> PathBuf {
@@ -278,11 +288,51 @@ fn canonical_op_payload_sha256(op: &WalOp) -> String {
         WalOp::V355Mutation { request_id, .. } => {
             *request_id = None;
         }
+        WalOp::UpdatePolicy {
+            new_policy_epoch, ..
+        } => {
+            *new_policy_epoch = 0;
+        }
+        WalOp::RevokeGrant {
+            new_caller_grant_epoch,
+            ..
+        }
+        | WalOp::GrantPrincipal {
+            new_caller_grant_epoch,
+            ..
+        } => {
+            *new_caller_grant_epoch = 0;
+        }
         _ => {}
     }
     let mut buf = Vec::with_capacity(256);
     encode_op(&normalized, &mut buf);
     hex_sha256(&buf)
+}
+
+fn canonical_tx_fingerprint(ops: &[WalOp]) -> String {
+    let mut buf = Vec::with_capacity(64 + ops.len() * 80);
+    buf.extend_from_slice(&(ops.len() as u64).to_le_bytes());
+    for (idx, op) in ops.iter().enumerate() {
+        buf.extend_from_slice(&(idx as u64).to_le_bytes());
+        if let WalOp::PutPage {
+            payload_sha256: Some(explicit),
+            ..
+        } = op
+        {
+            buf.push(1);
+            let eb = explicit.as_bytes();
+            buf.extend_from_slice(&(eb.len() as u32).to_le_bytes());
+            buf.extend_from_slice(eb);
+        } else {
+            buf.push(0);
+        }
+        let op_hash = canonical_op_payload_sha256(op);
+        let hb = op_hash.as_bytes();
+        buf.extend_from_slice(&(hb.len() as u32).to_le_bytes());
+        buf.extend_from_slice(hb);
+    }
+    format!("tx:{}", hex_sha256(&buf))
 }
 
 fn op_request_id_and_hash(op: &WalOp) -> (Option<&str>, Option<String>) {
@@ -625,6 +675,11 @@ impl WalEngine {
             meta
         };
 
+        if !cfg.read_only {
+            // Durably publish the wal/ directory entry in store root BEFORE acknowledging any WAL writes.
+            fs.sync_dir(Path::new(WAL_DIR))?;
+            fs.sync_dir(Path::new(""))?;
+        }
         let wal_entries = fs.list_dir(Path::new(WAL_DIR))?;
         if !cfg.read_only {
             let mut cleaned_tmp = false;
@@ -790,6 +845,11 @@ impl WalEngine {
                 }
 
                 let ops = decode_ops(payload, bh.op_count as usize)?;
+                let tx_fp = if (bh.flags & WAL_BATCH_FLAG_ATOMIC_TX) != 0 && ops.len() > 1 {
+                    Some(canonical_tx_fingerprint(&ops))
+                } else {
+                    None
+                };
                 if !saw_any_in_seg {
                     seg_first_lsn = bh.first_lsn;
                     saw_any_in_seg = true;
@@ -806,6 +866,7 @@ impl WalEngine {
                         }
                     let (req_id, hash) = op_request_id_and_hash(&op);
                     if let Some(rid) = req_id {
+                        let effective_hash = tx_fp.clone().or(hash);
                         idempotency.insert(
                             rid.to_string(),
                             WriteRequestReceiptV2 {
@@ -814,7 +875,7 @@ impl WalEngine {
                                 epoch: Some(op_lsn.get()),
                                 lsn: Some(op_lsn),
                                 checkpoint_state: Some(CheckpointState::WalDurable),
-                                payload_sha256: hash,
+                                payload_sha256: effective_hash,
                                 committed_at_us: Some(bh.tx_timestamp_us),
                             },
                         );
@@ -942,12 +1003,14 @@ impl WalEngine {
                 idempotency,
                 consumers,
                 poisoned: None,
+                downgraded: false,
                 total_batches_committed: 0,
                 total_ops_committed: 0,
                 total_wal_bytes_written: 0,
             }),
             published_snap: RwLock::new(initial_snap),
             durable_lsn_atomic: AtomicU64::new(durable_lsn.get()),
+            downgraded_atomic: AtomicBool::new(false),
             queue: Mutex::new(GroupQueue {
                 pending: VecDeque::new(),
                 flushing: false,
@@ -1010,6 +1073,9 @@ impl WalEngine {
     pub fn commit_ops_grouped(&self, ops: Vec<WalOp>) -> Result<CommitReceipt, WalError> {
         if self.cfg.read_only {
             return Err(WalError::InvalidOp("read_only WAL refuses writes".into()));
+        }
+        if self.downgraded_atomic.load(Ordering::Acquire) {
+            return Err(downgraded_v1_error());
         }
         if ops.is_empty() {
             return Err(WalError::InvalidOp("empty op list".into()));
@@ -1107,19 +1173,37 @@ impl WalEngine {
         if let Some(reason) = &core.poisoned {
             return Err(WalError::Poisoned(reason.clone()));
         }
+        if core.downgraded {
+            return Err(downgraded_v1_error());
+        }
 
-        // Validate idempotency across every op in the atomic batch before writing.
+        // Validate idempotency across every op (including companion ops without request_ids) before writing.
+        let tx_fp = if ops.len() > 1 {
+            Some(canonical_tx_fingerprint(&ops))
+        } else {
+            None
+        };
         let mut seen_in_atomic: HashMap<String, String> = HashMap::new();
         let mut all_req_ids = 0usize;
         let mut all_replays = 0usize;
         let mut replay_lsn = Lsn::ZERO;
         for op in &ops {
-            let (req_id, hash) = op_request_id_and_hash(op);
+            let (req_id, op_hash) = op_request_id_and_hash(op);
             if let Some(rid) = req_id {
+                let per_op_h = op_hash.unwrap_or_default();
+                let effective_h = tx_fp.clone().unwrap_or_else(|| per_op_h.clone());
+                if let Some(prev_op_h) = seen_in_atomic.get(rid) {
+                    if prev_op_h != &per_op_h {
+                        return Err(WalError::IdempotencyConflict(format!(
+                            "duplicate request_id {rid} in atomic batch with different payload"
+                        )));
+                    }
+                    continue;
+                }
+                seen_in_atomic.insert(rid.to_string(), per_op_h);
                 all_req_ids += 1;
-                let h = hash.unwrap_or_default();
                 if let Some(existing) = core.idempotency.get(rid) {
-                    if existing.payload_sha256.as_deref() == Some(h.as_str()) {
+                    if existing.payload_sha256.as_deref() == Some(effective_h.as_str()) {
                         all_replays += 1;
                         replay_lsn = replay_lsn.max(existing.lsn.unwrap_or(Lsn::ZERO));
                     } else {
@@ -1127,14 +1211,6 @@ impl WalEngine {
                             "request_id {rid} payload_sha256 mismatch"
                         )));
                     }
-                } else if let Some(prev_h) = seen_in_atomic.get(rid) {
-                    if prev_h != &h {
-                        return Err(WalError::IdempotencyConflict(format!(
-                            "duplicate request_id {rid} in atomic batch with different payload"
-                        )));
-                    }
-                } else {
-                    seen_in_atomic.insert(rid.to_string(), h);
                 }
             }
         }
@@ -1223,7 +1299,11 @@ impl WalEngine {
             caller_grant_epoch: next_grant_epoch,
             payload_len: payload.len() as u32,
             payload_crc32c: crc32c(&payload),
-            flags: 0,
+            flags: if to_write.len() > 1 {
+                WAL_BATCH_FLAG_ATOMIC_TX
+            } else {
+                0
+            },
         };
         let hdr_bytes = bh.encode()?;
         let mut frame = Vec::with_capacity(frame_bytes as usize);
@@ -1279,6 +1359,7 @@ impl WalEngine {
             apply_op_to_tail_mask(&mut core.wal_tail_mask, op_lsn, &op);
             let (req_id, hash) = op_request_id_and_hash(&op);
             if let Some(rid) = req_id {
+                let effective_hash = tx_fp.clone().or(hash);
                 core.idempotency.insert(
                     rid.to_string(),
                     WriteRequestReceiptV2 {
@@ -1287,7 +1368,7 @@ impl WalEngine {
                         epoch: Some(op_lsn.get()),
                         lsn: Some(op_lsn),
                         checkpoint_state: Some(CheckpointState::WalDurable),
-                        payload_sha256: hash,
+                        payload_sha256: effective_hash,
                         committed_at_us: Some(tx_ts),
                     },
                 );
@@ -1313,9 +1394,17 @@ impl WalEngine {
             }
             return;
         }
+        if core.downgraded {
+            for w in waiters {
+                w.complete(Err(downgraded_v1_error()));
+            }
+            return;
+        }
 
-        // Track (waiter_idx, op_count_for_waiter) so multi-op P0-full puts stay atomic inside the batch!
-        let mut to_write_waiters: Vec<(usize, usize)> = Vec::with_capacity(waiters.len());
+        // Track (waiter_idx, op_count_for_waiter, tx_fingerprint_opt) so multi-op P0-full puts stay
+        // atomic and preserve exact companion-op idempotency across replay & crash recovery!
+        let mut to_write_waiters: Vec<(usize, usize, Option<String>)> =
+            Vec::with_capacity(waiters.len());
         let mut same_batch_dups: Vec<(usize, usize)> = Vec::new();
         let mut to_write_ops: Vec<WalOp> = Vec::with_capacity(waiters.len() * 2);
         let mut pre_results: Vec<Option<Result<CommitReceipt, WalError>>> =
@@ -1326,6 +1415,11 @@ impl WalEngine {
         let mut next_grant_epoch = core.caller_grant_epoch;
 
         for (idx, w) in waiters.iter().enumerate() {
+            let tx_fp = if w.ops.len() > 1 {
+                Some(canonical_tx_fingerprint(&w.ops))
+            } else {
+                None
+            };
             let mut waiter_req_pairs: Vec<(String, String)> = Vec::new();
             let mut conflict: Option<String> = None;
             let mut existing_replays = 0usize;
@@ -1337,9 +1431,10 @@ impl WalEngine {
             for op in &w.ops {
                 let (req_id, hash) = op_request_id_and_hash(op);
                 if let Some(rid) = req_id {
-                    let h = hash.unwrap_or_default();
+                    let per_op_h = hash.unwrap_or_default();
+                    let effective_h = tx_fp.clone().unwrap_or_else(|| per_op_h.clone());
                     if let Some(prev_local) = local_seen.get(rid) {
-                        if prev_local != &h {
+                        if prev_local != &per_op_h {
                             conflict = Some(format!(
                                 "duplicate request_id {rid} within same waiter with different payload"
                             ));
@@ -1347,9 +1442,9 @@ impl WalEngine {
                         }
                         continue;
                     }
-                    local_seen.insert(rid.to_string(), h.clone());
+                    local_seen.insert(rid.to_string(), per_op_h);
                     if let Some(existing) = core.idempotency.get(rid) {
-                        if existing.payload_sha256.as_deref() == Some(h.as_str()) {
+                        if existing.payload_sha256.as_deref() == Some(effective_h.as_str()) {
                             existing_replays += 1;
                             existing_replay_lsn =
                                 existing_replay_lsn.max(existing.lsn.unwrap_or(Lsn::ZERO));
@@ -1358,7 +1453,7 @@ impl WalEngine {
                             break;
                         }
                     } else if let Some((prev_hash, primary_idx)) = batch_seen_req_ids.get(rid) {
-                        if prev_hash != &h {
+                        if prev_hash != &effective_h {
                             conflict = Some(format!(
                                 "duplicate request_id {rid} in same batch with different payload"
                             ));
@@ -1376,7 +1471,7 @@ impl WalEngine {
                             same_batch_primary = Some(*primary_idx);
                         }
                     } else {
-                        waiter_req_pairs.push((rid.to_string(), h));
+                        waiter_req_pairs.push((rid.to_string(), effective_h));
                     }
                 }
             }
@@ -1445,7 +1540,7 @@ impl WalEngine {
                 }
                 to_write_ops.push(op_cloned);
             }
-            to_write_waiters.push((idx, count));
+            to_write_waiters.push((idx, count, tx_fp));
         }
 
         for (idx, res) in pre_results.into_iter().enumerate() {
@@ -1458,10 +1553,87 @@ impl WalEngine {
             return;
         }
 
-        let payload = encode_ops(&to_write_ops);
-        let frame_bytes = WalBatchHeader::aligned_frame_bytes(payload.len() as u32) as u64;
+        // Pack frames into one contiguous buffer so one write_at + one full_sync_file commits the
+        // entire group batch, while giving each multi-op waiter its own WAL_BATCH_FLAG_ATOMIC_TX frame
+        // so crash recovery reconstructs the exact transaction-wide idempotency digest!
+        let tx_ts = now_us();
         let first_lsn = Lsn(core.durable_lsn.get() + 1);
         let last_lsn = Lsn(core.durable_lsn.get() + to_write_ops.len() as u64);
+
+        let mut frame_ranges: Vec<(usize, usize, u32)> = Vec::new();
+        let mut cursor = 0usize;
+        for &(_, count, _) in &to_write_waiters {
+            let end = cursor + count;
+            if count > 1 {
+                frame_ranges.push((cursor, end, WAL_BATCH_FLAG_ATOMIC_TX));
+            } else if let Some(last_spec) = frame_ranges.last_mut()
+                && last_spec.2 == 0
+            {
+                last_spec.1 = end;
+            } else {
+                frame_ranges.push((cursor, end, 0));
+            }
+            cursor = end;
+        }
+
+        let mut encoded_buf = Vec::new();
+        let mut cur_prev_lsn = core.durable_lsn;
+        let mut running_policy_epoch = core.policy_epoch;
+        let mut running_grant_epoch = core.caller_grant_epoch;
+        for &(start, end, flags) in &frame_ranges {
+            let slice = &to_write_ops[start..end];
+            for op in slice {
+                match op {
+                    WalOp::UpdatePolicy {
+                        new_policy_epoch, ..
+                    } => running_policy_epoch = running_policy_epoch.max(*new_policy_epoch),
+                    WalOp::RevokeGrant {
+                        new_caller_grant_epoch,
+                        ..
+                    }
+                    | WalOp::GrantPrincipal {
+                        new_caller_grant_epoch,
+                        ..
+                    } => running_grant_epoch = running_grant_epoch.max(*new_caller_grant_epoch),
+                    _ => {}
+                }
+            }
+            let f_first = Lsn(cur_prev_lsn.get() + 1);
+            let f_last = Lsn(cur_prev_lsn.get() + slice.len() as u64);
+            let payload = encode_ops(slice);
+            let aligned_len = WalBatchHeader::aligned_frame_bytes(payload.len() as u32);
+            let bh = WalBatchHeader {
+                op_count: slice.len() as u32,
+                first_lsn: f_first,
+                last_lsn: f_last,
+                prev_lsn: cur_prev_lsn,
+                tx_timestamp_us: tx_ts,
+                policy_epoch: running_policy_epoch,
+                caller_grant_epoch: running_grant_epoch,
+                payload_len: payload.len() as u32,
+                payload_crc32c: crc32c(&payload),
+                flags,
+            };
+            let hdr_bytes = match bh.encode() {
+                Ok(b) => b,
+                Err(e) => {
+                    for &(idx, _, _) in &to_write_waiters {
+                        waiters[idx].complete(Err(WalError::Contract(e.clone())));
+                    }
+                    for &(dup_idx, _) in &same_batch_dups {
+                        waiters[dup_idx].complete(Err(WalError::Contract(e.clone())));
+                    }
+                    return;
+                }
+            };
+            let base_len = encoded_buf.len();
+            encoded_buf.extend_from_slice(&hdr_bytes);
+            encoded_buf.extend_from_slice(&payload);
+            encoded_buf.extend_from_slice(&f_last.get().to_le_bytes());
+            encoded_buf.resize(base_len + aligned_len, 0);
+            cur_prev_lsn = f_last;
+        }
+        let frame_bytes = encoded_buf.len() as u64;
 
         if self.cfg.preallocate
             && core.active_offset + frame_bytes > self.cfg.segment_bytes
@@ -1476,7 +1648,7 @@ impl WalEngine {
                 new_seg_id,
                 first_lsn,
             ) {
-                for &(idx, _) in &to_write_waiters {
+                for &(idx, _, _) in &to_write_waiters {
                     waiters[idx].complete(Err(e.clone()));
                 }
                 for &(dup_idx, _) in &same_batch_dups {
@@ -1499,47 +1671,15 @@ impl WalEngine {
             });
         }
 
-        let tx_ts = now_us();
-        let bh = WalBatchHeader {
-            op_count: to_write_ops.len() as u32,
-            first_lsn,
-            last_lsn,
-            prev_lsn: core.durable_lsn,
-            tx_timestamp_us: tx_ts,
-            policy_epoch: next_policy_epoch,
-            caller_grant_epoch: next_grant_epoch,
-            payload_len: payload.len() as u32,
-            payload_crc32c: crc32c(&payload),
-            flags: 0,
-        };
-        let hdr_bytes = match bh.encode() {
-            Ok(b) => b,
-            Err(e) => {
-                for &(idx, _) in &to_write_waiters {
-                    waiters[idx].complete(Err(WalError::Contract(e.clone())));
-                }
-                for &(dup_idx, _) in &same_batch_dups {
-                    waiters[dup_idx].complete(Err(WalError::Contract(e.clone())));
-                }
-                return;
-            }
-        };
-
-        let mut frame = Vec::with_capacity(frame_bytes as usize);
-        frame.extend_from_slice(&hdr_bytes);
-        frame.extend_from_slice(&payload);
-        frame.extend_from_slice(&last_lsn.get().to_le_bytes());
-        frame.resize(frame_bytes as usize, 0);
-
         let seg_path = seg_rel_path(core.active_segment_id);
         let write_off = core.active_offset;
-        if let Err(e) = self.fs.write_at(&seg_path, write_off, &frame) {
+        if let Err(e) = self.fs.write_at(&seg_path, write_off, &encoded_buf) {
             let reason = format!("write_at failed: {e}");
             core.poisoned = Some(reason.clone());
             let _ = self
                 .fs
                 .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
-            for &(idx, _) in &to_write_waiters {
+            for &(idx, _, _) in &to_write_waiters {
                 let (rid, _) = op_request_id_and_hash(&waiters[idx].ops[0]);
                 waiters[idx].complete(Err(WalError::OutcomeUnknown {
                     request_id: rid.map(|s| s.to_string()),
@@ -1564,7 +1704,7 @@ impl WalEngine {
             let _ = self
                 .fs
                 .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
-            for &(idx, _) in &to_write_waiters {
+            for &(idx, _, _) in &to_write_waiters {
                 let (rid, _) = op_request_id_and_hash(&waiters[idx].ops[0]);
                 waiters[idx].complete(Err(WalError::OutcomeUnknown {
                     request_id: rid.map(|s| s.to_string()),
@@ -1602,7 +1742,7 @@ impl WalEngine {
         let mut op_iter = to_write_ops.into_iter();
         let mut cur_lsn_val = first_lsn.get();
         let mut completions: Vec<(usize, Lsn)> = Vec::with_capacity(to_write_waiters.len());
-        for (w_idx, count) in to_write_waiters {
+        for (w_idx, count, w_tx_fp) in to_write_waiters {
             let mut waiter_last_lsn = Lsn(cur_lsn_val);
             for _ in 0..count {
                 let op = op_iter.next().unwrap();
@@ -1612,6 +1752,7 @@ impl WalEngine {
                 apply_op_to_tail_mask(&mut core.wal_tail_mask, op_lsn, &op);
                 let (req_id, hash) = op_request_id_and_hash(&op);
                 if let Some(rid) = req_id {
+                    let effective_hash = w_tx_fp.clone().or(hash);
                     core.idempotency.insert(
                         rid.to_string(),
                         WriteRequestReceiptV2 {
@@ -1620,7 +1761,7 @@ impl WalEngine {
                             epoch: Some(op_lsn.get()),
                             lsn: Some(op_lsn),
                             checkpoint_state: Some(CheckpointState::WalDurable),
-                            payload_sha256: hash,
+                            payload_sha256: effective_hash,
                             committed_at_us: Some(tx_ts),
                         },
                     );
@@ -1761,6 +1902,12 @@ impl WalEngine {
         })?;
 
         let mut core = self.core.lock().unwrap();
+        if let Some(ref reason) = core.poisoned {
+            return Err(WalError::Poisoned(reason.clone()));
+        }
+        if core.downgraded {
+            return Err(downgraded_v1_error());
+        }
         if applied_lsn > core.checkpoint_lsn {
             core.checkpoint_lsn = applied_lsn;
         }
@@ -1825,6 +1972,21 @@ impl WalEngine {
         let mut core = self.core.lock().unwrap();
         if let Some(ref reason) = core.poisoned {
             return Err(WalError::Poisoned(reason.clone()));
+        }
+        if core.downgraded {
+            return Err(downgraded_v1_error());
+        }
+        if let Some((lsn, _)) = core
+            .tail_ops
+            .iter()
+            .find(|(lsn, op)| *lsn > checkpoint_lsn && !matches!(op, WalOp::CheckpointMarker { .. }))
+        {
+            return Err(WalError::InvalidOp(format!(
+                "cannot physically scrub WAL at checkpoint_lsn={} while uncheckpointed operation at lsn={} remains (durable_lsn={})",
+                checkpoint_lsn.get(),
+                lsn.get(),
+                core.durable_lsn.get()
+            )));
         }
         let mut old_seg_ids: Vec<u64> = core.segments.iter().map(|s| s.segment_id).collect();
         old_seg_ids.sort_unstable();
@@ -1939,24 +2101,69 @@ impl WalEngine {
         if let Some(ref reason) = core.poisoned {
             return Err(WalError::Poisoned(reason.clone()));
         }
+        if core.downgraded {
+            return Err(downgraded_v1_error());
+        }
+        if let Some((lsn, _)) = core
+            .tail_ops
+            .iter()
+            .find(|(_, op)| !matches!(op, WalOp::CheckpointMarker { .. }))
+        {
+            return Err(WalError::InvalidOp(format!(
+                "cannot downgrade_to_v1 while uncheckpointed WAL operation at lsn={} remains (checkpoint_lsn={}, durable_lsn={})",
+                lsn.get(),
+                core.checkpoint_lsn.get(),
+                core.durable_lsn.get()
+            )));
+        }
         let drained_lsn = core.durable_lsn;
         let mut v1_bytes = Vec::with_capacity(32);
         v1_bytes.extend_from_slice(STORE_FORMAT_MAGIC_V1);
         v1_bytes.extend_from_slice(&STORE_FORMAT_VERSION_V1.to_le_bytes());
         v1_bytes.extend_from_slice(&now_us().to_le_bytes());
         let tmp = Path::new("format.meta.v1.tmp");
-        self.fs.write_at(tmp, 0, &v1_bytes)?;
-        self.fs.full_sync_file(tmp)?;
-        self.fs.atomic_rename(tmp, Path::new(FORMAT_META_PATH))?;
-        self.fs.sync_dir(Path::new(""))?;
-
-        let mut removed = 0_u64;
-        for seg in &core.segments {
-            self.fs.remove_file(&seg_rel_path(seg.segment_id))?;
-            removed += 1;
+        if let Err(e) = self
+            .fs
+            .write_at(tmp, 0, &v1_bytes)
+            .and_then(|()| self.fs.full_sync_file(tmp))
+        {
+            let _ = self.fs.remove_file(tmp);
+            return Err(e.into());
         }
-        self.fs.sync_dir(Path::new(WAL_DIR))?;
+        // Establish terminal write fence BEFORE flipping format.meta to v1 so neither queued
+        // nor subsequent v2 writers can ever recreate or append to WAL segments after downgrade.
+        core.downgraded = true;
+        self.downgraded_atomic.store(true, Ordering::Release);
+
+        let finalize = (|| -> Result<u64, WalError> {
+            self.fs.atomic_rename(tmp, Path::new(FORMAT_META_PATH))?;
+            self.fs.sync_dir(Path::new(""))?;
+
+            let mut removed = 0_u64;
+            for seg in &core.segments {
+                self.fs.remove_file(&seg_rel_path(seg.segment_id))?;
+                removed += 1;
+            }
+            self.fs.sync_dir(Path::new(WAL_DIR))?;
+            Ok(removed)
+        })();
+
+        let removed = match finalize {
+            Ok(r) => r,
+            Err(e) => {
+                let reason = format!("downgrade_to_v1 failed after format fence: {e}");
+                core.poisoned = Some(reason.clone());
+                let _ = self
+                    .fs
+                    .write_atomic_0600(Path::new(POISON_MARKER_PATH), reason.as_bytes());
+                return Err(e);
+            }
+        };
+
         core.segments.clear();
+        core.tail_ops.clear();
+        core.wal_tail_mask = WalTailMask::default();
+        self.publish_snapshot(&core);
         Ok(DowngradeToV1Receipt {
             drained_through_lsn: drained_lsn,
             live_pages_materialized: live_pages,
@@ -2103,10 +2310,28 @@ mod tests {
             ..Default::default()
         };
         let (wal, _) = WalEngine::open_or_create(fs.clone(), cfg.clone(), [0x55; 16]).unwrap();
-        wal.commit_op(sample_put(0, None)).unwrap();
+        let rec = wal.commit_op(sample_put(0, None)).unwrap();
+        // Refuses while uncheckpointed ops remain
+        assert!(matches!(wal.downgrade_to_v1(1), Err(WalError::InvalidOp(_))));
+        wal.mark_checkpointed(rec.lsn, 1).unwrap();
         let receipt = wal.downgrade_to_v1(1).unwrap();
         assert_eq!(receipt.target_format_version, STORE_FORMAT_VERSION_V1);
-        assert_eq!(receipt.drained_through_lsn, Lsn(1));
+        assert!(receipt.drained_through_lsn >= Lsn(1));
+        // Terminal write fence rejects subsequent commits and maintenance calls
+        assert!(matches!(
+            wal.commit_op(sample_put(1, None)),
+            Err(WalError::Contract(ContractError::UnsupportedVersion {
+                found: 1,
+                expected: 2
+            }))
+        ));
+        assert!(matches!(
+            wal.commit_ops_atomic(vec![sample_put(2, None)]),
+            Err(WalError::Contract(ContractError::UnsupportedVersion {
+                found: 1,
+                expected: 2
+            }))
+        ));
         let err = match WalEngine::open_or_create(fs.clone(), cfg, [0x55; 16]) {
             Err(e) => e,
             Ok(_) => panic!("expected UnsupportedVersion error"),

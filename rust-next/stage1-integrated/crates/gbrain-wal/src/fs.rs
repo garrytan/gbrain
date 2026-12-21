@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use gbrain_contract::{CrashFailpoint, DurableFs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
@@ -84,9 +84,33 @@ impl OsDurableFs {
         Ok(self.root.join(rel))
     }
 
+    fn ensure_dir_durable(&self, dir_abs: &Path) -> io::Result<()> {
+        if dir_abs.exists() {
+            return Ok(());
+        }
+        let mut missing: Vec<PathBuf> = Vec::new();
+        let mut cur = dir_abs.to_path_buf();
+        while !cur.exists() {
+            missing.push(cur.clone());
+            match cur.parent() {
+                Some(p) if p.starts_with(&self.root) => cur = p.to_path_buf(),
+                _ => break,
+            }
+        }
+        let existing_parent = cur;
+        std::fs::create_dir_all(dir_abs)?;
+        for d in missing.iter().rev() {
+            sync_dir_strict(d)?;
+        }
+        if existing_parent.exists() && existing_parent.starts_with(&self.root) {
+            sync_dir_strict(&existing_parent)?;
+        }
+        Ok(())
+    }
+
     fn open_rw(&self, path: &Path) -> io::Result<File> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            self.ensure_dir_durable(parent)?;
         }
         OpenOptions::new()
             .read(true)
@@ -108,7 +132,7 @@ impl OsDurableFs {
         let tmp_rel = rel.with_file_name(tmp_name);
         let tmp_path = self.resolve(&tmp_rel)?;
         if let Some(parent) = tmp_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            self.ensure_dir_durable(parent)?;
         }
         let write_res = (|| -> io::Result<()> {
             let mut f = OpenOptions::new()
@@ -241,7 +265,7 @@ impl DurableFs for OsDurableFs {
 
     fn sync_dir(&self, rel_dir: &Path) -> io::Result<()> {
         let path = self.resolve(rel_dir)?;
-        std::fs::create_dir_all(&path)?;
+        self.ensure_dir_durable(&path)?;
         sync_dir_strict(&path)
     }
 
@@ -249,7 +273,7 @@ impl DurableFs for OsDurableFs {
         let from = self.resolve(from_rel)?;
         let to = self.resolve(to_rel)?;
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
+            self.ensure_dir_durable(parent)?;
         }
         let mut w = self.fd_cache.write().unwrap();
         w.remove(&from);
@@ -298,12 +322,74 @@ impl DurableFs for OsDurableFs {
 struct SimDiskInner {
     durable: BTreeMap<String, Vec<u8>>,
     pending: BTreeMap<String, Vec<u8>>,
+    durable_dirs: BTreeSet<String>,
+    pending_dirs: BTreeSet<String>,
     last_write: Option<(String, u64, Vec<u8>)>,
     inject_eio: bool,
     inject_enotsup: bool,
     /// Mandatory W1 positive-control switch: when true, `full_sync_file` becomes a no-op!
     skip_fsync_bug: bool,
     sync_count: u64,
+}
+
+impl SimDiskInner {
+    fn record_parent_dirs(&mut self, rel_key: &str) {
+        let mut parts = rel_key.split('/').collect::<Vec<_>>();
+        if parts.len() <= 1 {
+            return;
+        }
+        parts.pop();
+        let mut acc = String::new();
+        for p in parts {
+            if p.is_empty() {
+                continue;
+            }
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(p);
+            self.pending_dirs.insert(acc.clone());
+        }
+    }
+
+    fn record_dir_path(&mut self, dir_key: &str) {
+        if dir_key.is_empty() {
+            return;
+        }
+        let mut acc = String::new();
+        for p in dir_key.split('/') {
+            if p.is_empty() {
+                continue;
+            }
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(p);
+            self.pending_dirs.insert(acc.clone());
+        }
+    }
+
+    fn all_ancestors_durable(&self, rel_key: &str) -> bool {
+        let mut parts = rel_key.split('/').collect::<Vec<_>>();
+        if parts.len() <= 1 {
+            return true;
+        }
+        parts.pop();
+        let mut acc = String::new();
+        for p in parts {
+            if p.is_empty() {
+                continue;
+            }
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(p);
+            if !self.durable_dirs.contains(&acc) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[derive(Debug, Default)]
@@ -336,10 +422,19 @@ impl SimDiskFs {
         self.inner.lock().unwrap().sync_count
     }
 
-    /// Simulates sudden power loss dropping all unsynced dirty page-cache writes.
+    /// Simulates sudden power loss dropping all unsynced dirty page-cache writes and unsynced subdirectories.
     pub fn crash_drop_unsynced(&self) {
         let mut g = self.inner.lock().unwrap();
-        g.pending = g.durable.clone();
+        let durable_dirs = g.durable_dirs.clone();
+        let surviving: BTreeMap<String, Vec<u8>> = g
+            .durable
+            .iter()
+            .filter(|(k, _)| g.all_ancestors_durable(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        g.durable = surviving.clone();
+        g.pending = surviving;
+        g.pending_dirs = durable_dirs;
         g.last_write = None;
     }
 
@@ -387,6 +482,7 @@ impl DurableFs for SimDiskFs {
     fn preallocate_file(&self, rel_path: &Path, size_bytes: u64) -> io::Result<()> {
         let mut g = self.inner.lock().unwrap();
         let k = Self::key(rel_path);
+        g.record_parent_dirs(&k);
         let buf = vec![0_u8; size_bytes as usize];
         g.pending.insert(k.clone(), buf.clone());
         if !g.skip_fsync_bug {
@@ -398,6 +494,7 @@ impl DurableFs for SimDiskFs {
     fn write_at(&self, rel_path: &Path, offset: u64, data: &[u8]) -> io::Result<()> {
         let mut g = self.inner.lock().unwrap();
         let k = Self::key(rel_path);
+        g.record_parent_dirs(&k);
         let entry = g.pending.entry(k.clone()).or_default();
         let off = offset as usize;
         if entry.len() < off + data.len() {
@@ -478,22 +575,48 @@ impl DurableFs for SimDiskFs {
             return Ok(());
         }
         let prefix = Self::key(rel_dir);
+        g.record_dir_path(&prefix);
         let prefix_slash = if prefix.is_empty() {
             String::new()
         } else {
             format!("{prefix}/")
         };
-        // Commit directory-level creations/renames/removals inside rel_dir
+        // Commit direct subdirectory entries created under rel_dir
+        let child_dirs: Vec<String> = g
+            .pending_dirs
+            .iter()
+            .filter(|d| {
+                if prefix.is_empty() {
+                    !d.contains('/')
+                } else {
+                    d.strip_prefix(&prefix_slash)
+                        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+                }
+            })
+            .cloned()
+            .collect();
+        for cd in child_dirs {
+            g.durable_dirs.insert(cd);
+        }
+        // Commit direct file creations/renames/removals inside rel_dir
+        let is_direct_entry = |k: &str| -> bool {
+            if prefix.is_empty() {
+                !k.contains('/')
+            } else {
+                k.strip_prefix(&prefix_slash)
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+            }
+        };
         let durable_keys: Vec<String> = g.durable.keys().cloned().collect();
         for dk in durable_keys {
-            if (prefix_slash.is_empty() || dk.starts_with(&prefix_slash)) && !g.pending.contains_key(&dk) {
+            if is_direct_entry(&dk) && !g.pending.contains_key(&dk) {
                 g.durable.remove(&dk);
             }
         }
         let pending_entries: Vec<(String, Vec<u8>)> = g
             .pending
             .iter()
-            .filter(|(k, _)| prefix_slash.is_empty() || k.starts_with(&prefix_slash))
+            .filter(|(k, _)| is_direct_entry(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (k, v) in pending_entries {
@@ -506,6 +629,7 @@ impl DurableFs for SimDiskFs {
         let mut g = self.inner.lock().unwrap();
         let from_k = Self::key(from_rel);
         let to_k = Self::key(to_rel);
+        g.record_parent_dirs(&to_k);
         let data = g
             .pending
             .remove(&from_k)
@@ -557,7 +681,7 @@ mod macos_fullfsync_tests {
     #[test]
     fn macos_fullfsync_file_and_dir_durability() {
         let tmp = std::env::temp_dir().join(format!(
-            "gbrain_cond_g3_03_fullfsync_{}",
+            "gbrain_wal_fullfsync_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);

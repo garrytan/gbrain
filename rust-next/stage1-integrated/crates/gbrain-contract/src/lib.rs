@@ -59,6 +59,8 @@ pub const WAL_BATCH_TRAILER_BYTES: usize = 8;
 pub const WAL_BATCH_FRAME_MAGIC: u32 = 0x5742_4132;
 /// Segment header flag indicating physical space was preallocated (`fallocate` or zero-fill).
 pub const WAL_FLAG_PREALLOCATED: u32 = 1 << 0;
+/// Batch header flag indicating every op in this frame belongs to one multi-op atomic transaction.
+pub const WAL_BATCH_FLAG_ATOMIC_TX: u32 = 1 << 0;
 
 /// Default preallocated WAL segment size (`64 MiB`).
 pub const DEFAULT_WAL_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
