@@ -30,9 +30,11 @@ export const FIND_PAGES_REMOTE_MAX_LIMIT = 100;
 
 function parseTypes(ctx: OperationContext, p: Record<string, unknown>): string[] | undefined {
   const raw: unknown[] = [];
+  let supplied = false;
   for (const key of ['type', 'types'] as const) {
     const value = p[key];
     if (value === undefined || value === null) continue;
+    supplied = true;
     if (Array.isArray(value)) raw.push(...value);
     else if (typeof value === 'string') raw.push(...value.split(','));
     else raw.push(value);
@@ -41,7 +43,7 @@ function parseTypes(ctx: OperationContext, p: Record<string, unknown>): string[]
     throw invalidParam(ctx, 'find_pages', 'types', 'find_pages: types must be page-type strings.', { example: ctx.remote === false ? '["person","company"]' : ['person', 'company'] });
   }
   const types = [...new Set((raw as string[]).map((type) => type.trim()).filter(Boolean))];
-  if (raw.length > 0 && types.length === 0) {
+  if (supplied && types.length === 0) {
     throw invalidParam(ctx, 'find_pages', 'types', 'find_pages: an explicit type selector must include a non-empty page type.', { example: ctx.remote === false ? '["person"]' : ['person'] });
   }
   return types.length > 0 ? types : undefined;
