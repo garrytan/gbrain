@@ -27,7 +27,7 @@ export function maybeEmitChannelNotice(opts: {
   env?: string | undefined;
   write?: (line: string) => void;
 }): boolean {
-  if (MCP_COMMANDS.has(opts.command) || jsonRequested(opts.args)) return false;
+  if (MCP_COMMANDS.has(opts.command) || jsonRequested([opts.command, ...opts.args])) return false;
   if (resolveReleaseChannel(opts.cfg, null, opts.env).source !== 'default') return false;
   const path = channelNoticePath();
   try {

@@ -79,6 +79,33 @@ export function unexpectedPositionalError(
   );
 }
 
+/**
+ * Handles an extra token once all declared positional slots are filled.
+ * Accepts trailing `--json` (`--json`, `--json=true|false`, `--json true|false`)
+ * strictly after at least one post-`--` positional filled a declared slot;
+ * every other token fails closed with `unexpectedPositionalError`.
+ */
+export function parseTrailingPostDashJsonOrThrow(
+  op: OperationMeta,
+  args: readonly string[],
+  index: number,
+  params: Map<string, unknown>,
+  positional: readonly string[],
+  postDashPositionals: number,
+): number {
+  const arg = args[index]!;
+  if (postDashPositionals > 0 && (arg === '--json' || arg.startsWith('--json='))) {
+    if (arg === '--json') {
+      const hasLiteral = isBooleanLiteral(args[index + 1]);
+      params.set('json', hasLiteral ? args[index + 1] === 'true' : true);
+      return hasLiteral ? index + 1 : index;
+    }
+    params.set('json', opBooleanValue(op, 'json', arg.slice(7)));
+    return index;
+  }
+  throw unexpectedPositionalError(op, arg, positional);
+}
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
   if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
     throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);
