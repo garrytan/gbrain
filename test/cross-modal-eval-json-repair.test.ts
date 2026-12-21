@@ -361,4 +361,74 @@ describe('cross-modal-eval/json-repair', () => {
     expect(agg.dimensions.correctness!.scores).toEqual([10, 10, 10]);
     expect(agg.dimensions.directness!.scores).toEqual([8, 9, 8]);
   });
+
+  test('accepts 0, 1, and several unnumbered improvements while preserving blocking feedback', () => {
+    const zeroRaw = JSON.stringify({
+      scores: {
+        CORRECTNESS: { score: 10, feedback: 'Exact match with zero defects.' },
+        SOURCING: { score: 9, feedback: 'Every claim cites file and line.' },
+      },
+      overall: 9.5,
+      improvements: [],
+    });
+    const zero = parseModelJSON(zeroRaw, { expectedDimensions: ['CORRECTNESS', 'SOURCING'] });
+    expect(zero.improvements).toEqual([]);
+    expect(zero.scores.CORRECTNESS!.feedback).toBe('Exact match with zero defects.');
+
+    const oneRaw = JSON.stringify({
+      scores: {
+        CORRECTNESS: { score: 3, feedback: 'BLOCKING: pg_restore --clean without --if-exists aborts on fresh DB.' },
+        SOURCING: { score: 8, feedback: 'Command matches runbook line 14.' },
+      },
+      overall: 5.5,
+      improvements: ['Add --if-exists alongside --clean in the pg_restore command on line 14.'],
+    });
+    const one = parseModelJSON(oneRaw, { expectedDimensions: ['CORRECTNESS', 'SOURCING'] });
+    expect(one.improvements).toEqual(['Add --if-exists alongside --clean in the pg_restore command on line 14.']);
+    expect(one.scores.CORRECTNESS!.score).toBe(3);
+    expect(one.scores.CORRECTNESS!.feedback).toContain('BLOCKING:');
+
+    const severalRaw = JSON.stringify({
+      scores: {
+        CORRECTNESS: { score: 2, feedback: 'BLOCKING: SQL injection via string interpolation and unguarded DELETE.' },
+        SOURCING: { score: 6, feedback: 'Missing migration rollback evidence.' },
+      },
+      overall: 4,
+      improvements: [
+        'Use parameterized SQL placeholders instead of interpolating userId into WHERE clause.',
+        'Validate input rows before running DELETE so empty payload does not wipe the table.',
+        'Document the rollback procedure for failed imports.',
+      ],
+    });
+    const several = parseModelJSON(severalRaw, { expectedDimensions: ['CORRECTNESS', 'SOURCING'] });
+    expect(several.improvements).toHaveLength(3);
+    expect(several.improvements[0]).toContain('parameterized SQL');
+    expect(several.scores.CORRECTNESS!.feedback).toContain('SQL injection');
+  });
+
+  test('nuclear fallback preserves explicit empty [] and unnumbered improvements on truncated JSON', () => {
+    const truncatedEmpty =
+      '{ "scores": { "CORRECTNESS": { "score": 10, "feedback": "Exact." } }, "overall": 10, "improvements": [] ';
+    const emptyOut = parseModelJSON(truncatedEmpty, { expectedDimensions: ['CORRECTNESS'] });
+    expect(emptyOut._repaired).toBe(true);
+    expect(emptyOut.improvements).toEqual([]);
+
+    const truncatedOne =
+      '{ "scores": { "CORRECTNESS": { "score": 3, "feedback": "Missing guard." } }, "overall": 3, ' +
+      '"improvements": ["Validate payload before DELETE on line 22." ';
+    const oneOut = parseModelJSON(truncatedOne, { expectedDimensions: ['CORRECTNESS'] });
+    expect(oneOut._repaired).toBe(true);
+    expect(oneOut.improvements).toEqual(['Validate payload before DELETE on line 22.']);
+
+    const truncatedSeveral =
+      '{ "scores": { "CORRECTNESS": { "score": 2, "feedback": "Two blockers." } }, "overall": 2, ' +
+      '"improvements": ["Validate rows[0] bounds before DELETE.", "Add --if-exists to pg_restore.", "Verify row count before commit."] ';
+    const sevOut = parseModelJSON(truncatedSeveral, { expectedDimensions: ['CORRECTNESS'] });
+    expect(sevOut._repaired).toBe(true);
+    expect(sevOut.improvements).toEqual([
+      'Validate rows[0] bounds before DELETE.',
+      'Add --if-exists to pg_restore.',
+      'Verify row count before commit.',
+    ]);
+  });
 });

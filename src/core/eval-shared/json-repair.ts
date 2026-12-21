@@ -79,7 +79,11 @@ export function parseModelJSON(raw: string, opts?: ParseModelJSONOptions): Parse
   if (third.ok) return shape(third.value, opts);
 
   // Strategy 4: nuclear option — regex-extract scores + improvements.
-  const reconstructed = regexNuclearOption(obj, opts);
+  // Pass from the first '{' through the end of cleaned so trailing fields
+  // after the last '}' in a truncated outer object ("overall", "improvements")
+  // are still visible to extraction.
+  const tailFromOpen = cleaned.slice(match.index ?? 0);
+  const reconstructed = regexNuclearOption(tailFromOpen, opts);
   if (reconstructed) return reconstructed;
 
   throw new Error('parseModelJSON: all repair strategies failed');
@@ -247,6 +251,30 @@ function parseStrictBoundedScore(rawToken: string): number | null {
   return parseBoundedScore(trimmed);
 }
 
+function sliceJsonArrayBody(tail: string): { body: string; closed: boolean } {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < tail.length; i++) {
+    const ch = tail[i]!;
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ']') {
+      return { body: tail.slice(0, i), closed: true };
+    }
+  }
+  return { body: tail, closed: false };
+}
+
 function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedModelResult | null {
   const expectedSet = expectedSetFrom(opts);
   const scores: Record<string, ParsedScore> = {};
@@ -267,9 +295,34 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
   const validatedScores = validateExpectedDimensions(scores, opts?.expectedDimensions);
 
   const improvements: string[] = [];
-  const impRe = /"(\d+\.\s[^"]{10,})"/g;
-  for (const m of obj.matchAll(impRe)) {
-    improvements.push(m[1]!);
+  let explicitEmptyImprovements = false;
+  const impArrayMatches = [
+    ...obj.matchAll(/(?:^|(?<=[{,]\s*))(?:"improvements"|'improvements'|improvements)\s*:\s*\[/g),
+  ];
+  const lastImpMatch = impArrayMatches[impArrayMatches.length - 1];
+  if (lastImpMatch && lastImpMatch.index !== undefined) {
+    const rawArrayTail = obj.slice(lastImpMatch.index + lastImpMatch[0].length);
+    const { body: arrayBody, closed } = sliceJsonArrayBody(rawArrayTail);
+    if (closed && arrayBody.trim().length === 0) {
+      explicitEmptyImprovements = true;
+    } else {
+      const quotedItemRe = /"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'/g;
+      for (const m of arrayBody.matchAll(quotedItemRe)) {
+        const rawItem = m[1] ?? m[2];
+        if (!rawItem) continue;
+        try {
+          improvements.push(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : rawItem);
+        } catch {
+          improvements.push(rawItem);
+        }
+      }
+    }
+  }
+  if (!explicitEmptyImprovements && improvements.length === 0) {
+    const impRe = /"(\d+\.\s[^"]{10,})"/g;
+    for (const m of obj.matchAll(impRe)) {
+      improvements.push(m[1]!);
+    }
   }
 
   const overallMatch = obj.match(/(?:^|(?<=[{,]\s*))(?:"overall"|'overall'|overall)\s*:\s*([^,}\]]+)(?=[,}\]])/);
@@ -277,9 +330,11 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
     scores: validatedScores,
     overall: overallMatch ? (parseStrictBoundedScore(overallMatch[1]!) ?? undefined) : undefined,
     improvements:
-      improvements.length > 0
-        ? improvements
-        : ['(could not parse improvements from malformed JSON)'],
+      explicitEmptyImprovements
+        ? []
+        : improvements.length > 0
+          ? improvements
+          : ['(could not parse improvements from malformed JSON)'],
     _repaired: true,
   };
 }

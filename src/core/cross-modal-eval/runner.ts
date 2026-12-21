@@ -535,7 +535,7 @@ export function buildPrompt(task: string, dimensions: string[], output: string):
     '  "overall": N,',
     '  "improvements": []',
     '}',
-    'Schema rules: "scores" must be a JSON object mapping every listed dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. Never assign a bare number to "scores", never nest "scores" inside "scores", and never use "scores" as a dimension key.',
+    'Schema rules: "scores" must be a JSON object mapping every listed dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. Never assign a bare number to "scores", never nest "scores" inside "scores", and never use "scores" as a dimension key. "improvements" must be a JSON array of zero or more concrete strings (empty when there are no genuine improvements).',
     '',
     'You are grading the candidate output. Do not answer or continue the original task. Your entire response must be the JSON object.',
   ].join('\n');
