@@ -524,7 +524,7 @@ for (const backend of testBackends()) {
       await proposeRevision(engine, SOURCE, [
         { id: 'exact-rule', prefix: 'notes/exact-secret', readable_by: ['member:alice-example'] },
         { id: 'folder-rule', prefix: 'private/', readable_by: ['member:alice-example'] },
-      ], { origin: 'cli', store: 'db', approved: true });
+      ], { origin: 'cli', store: 'database', approved: true });
 
       const exactBefore = (await pageRow(engine, 'notes/exact-secret'))!;
       const moveABefore = (await pageRow(engine, 'notes/move-a'))!;
@@ -591,7 +591,8 @@ for (const backend of testBackends()) {
         { id: 'folder-rule', prefix: 'private/', readable_by: ['member:alice-example'] },
       ], { origin: 'cli' });
       const preview = await previewApply(engine, SOURCE);
-      await applyApproved(engine, SOURCE, { expect: preview.plan_hash, approvedBy: 'test-owner' });
+      expect(preview.plan_hash).toBeTruthy();
+      await applyApproved(engine, SOURCE, { expect: preview.plan_hash!, approvedBy: 'test-owner' });
       const afterUnblock = await performManagedSync(engine, SYNC_OPTS);
       expect(afterUnblock).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
       expect((await pageRow(engine, 'notes/exact-secret'))?.id).toBe(moveABefore.id);
@@ -738,10 +739,10 @@ for (const backend of testBackends()) {
       // Frontmatter repair (--include-ambiguous) must propose and apply the re-bound rename (NOT reject with page_deleted),
       // vacating the .mdx tombstone to notes/dest~purged-<id> and moving notes/live onto notes/dest.
       const scope = await resolveRepairScope(engine, SOURCE);
-      const plan = await frontmatterRepair.plan(engine, scope, null, { includeAmbiguous: true });
+      const plan = await frontmatterRepair.plan(engine, scope, null, { apply: false, includeAmbiguous: true });
       expect(plan.items.length).toBe(1);
       const outcome = await frontmatterRepair.apply(ctx, plan.items[0]!, { embed: false });
-      expect(outcome.outcome).toBe('repaired');
+      expect(outcome).toMatchObject({ applied: true, outcome: 'repaired' });
       expect((await pageRow(engine, 'notes/dest'))?.id).toBe(liveOrig.id);
       expect((await pageRow(engine, 'notes/live'))).toBeNull();
       expect((await pageRow(engine, `notes/dest~purged-${oldMdx.id}`))?.source_path).toBeNull();
@@ -757,7 +758,7 @@ for (const backend of testBackends()) {
       writeFileSync(join(root, 'src/live.ts'), 'export const live = 2;\n');
       writeFileSync(join(root, 'notes/check-missing.md'), note('Check Missing', 'Live note for onMissing test.'));
       await commitAll(root, 'seed code and note files');
-      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'all' })).toMatchObject({ filesImported: 3 });
+      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'auto' })).toMatchObject({ filesImported: 3 });
 
       const liveNote = (await pageRow(engine, 'notes/check-missing'))!;
       // vacateTombstoneForRename must throw onMissing when the destination is live (not soft-deleted).
@@ -772,11 +773,11 @@ for (const backend of testBackends()) {
       // Code file rename onto a code tombstone must NOT claim tombstone rename in either dry-run or live sync.
       await gitAsync(root, 'rm', '-q', 'src/dead.ts');
       await commitAll(root, 'delete dead.ts');
-      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'all' })).toMatchObject({ status: 'synced', deleted: 1 });
+      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'auto' })).toMatchObject({ status: 'synced', deleted: 1 });
       await gitAsync(root, 'mv', 'src/live.ts', 'src/dead.ts');
       await commitAll(root, 'mv live.ts onto dead.ts');
-      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'all', dryRun: true })).toMatchObject({ status: 'dry_run', renamed: 0 });
-      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'all' })).toMatchObject({ status: 'synced', renamed: 0 });
+      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'auto', dryRun: true })).toMatchObject({ status: 'dry_run', renamed: 0 });
+      expect(await performManagedSync(engine, { ...SYNC_OPTS, strategy: 'auto' })).toMatchObject({ status: 'synced', renamed: 0 });
 
       // Carried/resumed tombstone rename must record F6 against live renameFrom.pageId (NOT vacated tombstone page_id),
       // while an image rename must keep destination page_id.

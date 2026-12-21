@@ -873,14 +873,14 @@ async function readLevelReporting(engine: BrainEngine, levelInput: Parameters<ty
  * takes it (nothing to import or delete, in flight, owed or mismatched); otherwise null, and the round reads HEAD as before.
  */
 async function confirmBehind(engine: BrainEngine, levelInput: Parameters<typeof readShadowLevel>[1] & { context: ManagedSyncContext }, at: { head: string; mode: ShadowLevel['mode'] },
-  triage: Pick<Parameters<typeof triageRound>[1], 'S' | 'legacyWaived' | 'readmitted' | 'admission' | 'remote'>, round: number): Promise<{ level: ShadowLevel; seen: string } | null> {
+  triage: Pick<Parameters<typeof triageRound>[2], 'S' | 'legacyWaived' | 'readmitted' | 'admission' | 'remote'>, round: number): Promise<{ level: ShadowLevel; seen: string } | null> {
   const { sourceId, context } = levelInput;
   if (at.mode !== 'committed') return null;
   const seen = (await readLevelHead(context.gitRoot, sourceId)).head;
   if (seen === at.head) return null;
   const level = await readShadowLevel(engine, { ...levelInput, pass: { ...levelInput.pass!, at: at.head } });
   const left = level?.mode === 'committed' && level.head === at.head && !level.openWrites
-    ? await triageRound(level, { ...triage, S: new Map(triage.S), readmitted: new Set(triage.readmitted), counts: { pausedDeletes: 0 }, consumeRetry: async () => undefined }) : null;
+    ? await triageRound(engine, level, { ...triage, S: new Map(triage.S), readmitted: new Set(triage.readmitted), counts: { pausedDeletes: 0 }, consumeRetry: async () => undefined }) : null;
   const settled = !!left && Object.values(left).every(paths => !paths.length);
   await faultPoint('sync:confirm_behind', { sourceId, round, settled, ...(level ? { level: { statements: level.statements, confirm: level.confirm ?? null, shadow: level } } : {}) });
   return settled ? { level: level!, seen } : null;

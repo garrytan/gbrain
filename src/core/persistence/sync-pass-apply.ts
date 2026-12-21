@@ -153,7 +153,8 @@ function levelMeta(level: ShadowLevel, entry: ShadowPath): Partial<GitHoldMeta> 
   return { blob_oid: entry.state.level };
 }
 
-const passGitRenamesCache = new WeakMap<ShadowLevel, Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; downgrades: DowngradedRename[] }>>();
+type PassGitRenamesResult = { map: Map<string, { from: string; identityHead?: string }> | null; downgrades: DowngradedRename[] };
+const PASS_GIT_RENAMES = Symbol('passGitRenames');
 const CLEAN_TOMBSTONE_DIRTY = new Set(['clean', 'clean_eol', 'clean_lfs', 'deleted']);
 
 /**
@@ -161,8 +162,9 @@ const CLEAN_TOMBSTONE_DIRTY = new Set(['clean', 'clean_eol', 'clean_lfs', 'delet
  * so tombstone-rename promotion (`applyPassRound`) and batch pairing (`batchEntries`)
  * never invoke `confirmedSyncDelta` or `confirmRenameIdentities` twice on one round.
  */
-export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Promise<{ map: Map<string, { from: string; identityHead?: string }> | null; downgrades: DowngradedRename[] }> {
-  const cached = passGitRenamesCache.get(level);
+export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Promise<PassGitRenamesResult> {
+  const holder = level as ShadowLevel & { [PASS_GIT_RENAMES]?: Promise<PassGitRenamesResult> };
+  const cached = holder[PASS_GIT_RENAMES];
   if (cached) return cached;
   const promise = (async () => {
     const confirm = { sourceId: level.sourceId, sourcePathOf: (path: string) => passEntryPaths(level, path).sourcePath };
@@ -178,7 +180,7 @@ export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Pro
     const map = new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
     return { map, downgrades };
   })();
-  passGitRenamesCache.set(level, promise);
+  holder[PASS_GIT_RENAMES] = promise;
   return promise;
 }
 
