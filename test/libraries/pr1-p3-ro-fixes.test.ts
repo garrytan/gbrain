@@ -20,6 +20,7 @@ import {
   indexLibraryHost,
 } from '../../src/libraries/runtime.ts';
 import { operations } from '../../src/core/operations.ts';
+import { runLibrary } from '../../src/commands/library.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import type { LibraryEvidenceBundle, LibraryManifest, LibraryRecord } from '../../src/core/libraries/types.ts';
 import { writeSyntheticNewspaperCorpus } from '../fixtures/libraries/synthetic-builders.ts';
@@ -101,8 +102,9 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       const searchOp = operations.find((o) => o.name === 'search')!;
       const queryOp = operations.find((o) => o.name === 'query')!;
       const recallOp = operations.find((o) => o.name === 'recall')!;
+      const citeOp = operations.find((o) => o.name === 'library_cite')!;
 
-      // Baseline: unfloored caller gets library_evidence on search
+      // Baseline: unfloored caller gets library_evidence on search and can reopen via library_cite
       const baselineMeta: Record<string, unknown> = {};
       await searchOp.handler(
         makeCtx({ emitResponseMeta: (k, v) => { baselineMeta[k] = v; } }),
@@ -110,6 +112,9 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       );
       const baseLb = (baselineMeta.retrieval as { library_evidence?: LibraryEvidenceBundle })?.library_evidence;
       expect(baseLb?.items?.length ?? 0).toBeGreaterThan(0);
+      const baselineCitId = baseLb!.items[0]!.citation_id;
+      const baselineCite = (await citeOp.handler(makeCtx(), { citation_id: baselineCitId })) as { verified?: boolean };
+      expect(baselineCite.verified).toBe(true);
 
       // (a) Connection token floor (auth.minTrust='operator_curated'): ambient search/query/recall omit library_evidence
       for (const toolName of ['search', 'query', 'recall'] as const) {
@@ -175,7 +180,24 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
       )) as { library_evidence?: unknown };
       expect(minTrustRecall.library_evidence).toBeUndefined();
 
-      // (d) Brain trust.read_policy='filter' suppresses external_untrusted libraries across search, query, and recall
+      // (b2) Direct library_cite.handler with ctx.auth.minTrust fails closed with permission_denied
+      let directCiteErr: { code?: string } | null = null;
+      try {
+        await citeOp.handler(
+          makeCtx({
+            auth: {
+              ...baseAuth,
+              minTrust: 'operator_curated',
+            } as OperationContext['auth'],
+          }),
+          { citation_id: baselineCitId },
+        );
+      } catch (err) {
+        directCiteErr = err as { code?: string };
+      }
+      expect(directCiteErr?.code).toBe('permission_denied');
+
+      // (d) Brain trust.read_policy='filter' blocks external_untrusted libraries across search, recall, MCP library_cite, direct library_cite, and CLI library cite
       await sharedEngine.setConfig('trust.read_policy', 'filter');
       try {
         const filterSearchMeta: Record<string, unknown> = {};
@@ -190,6 +212,26 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
           { query: 'refugees', include_libraries: true },
         )) as { library_evidence?: unknown };
         expect(filterRecall.library_evidence).toBeUndefined();
+
+        const filterMcpCite = await dispatchToolCall(
+          sharedEngine,
+          'library_cite',
+          { citation_id: baselineCitId },
+          {
+            remote: true,
+            transport: 'http',
+            sourceId: 'default',
+            auth: baseAuth as OperationContext['auth'],
+          },
+        );
+        expect(filterMcpCite.isError).toBe(true);
+        const filterMcpText = (filterMcpCite.content ?? []).map((c) => ('text' in c ? c.text : '')).join('\n');
+        expect(filterMcpText).toContain('permission_denied');
+        expect(filterMcpText).not.toContain('[gbrain-library-quote');
+
+        await expect(citeOp.handler(makeCtx(), { citation_id: baselineCitId })).rejects.toMatchObject({ code: 'permission_denied' });
+        await expect(citeOp.handler(makeCtx(), { citation_id: 'cit:v1:nonexistent:0000000000000000:a:d#raw_bytes=0-1;slice=0000000000000000' })).rejects.toMatchObject({ code: 'permission_denied' });
+        await expect(runLibrary(sharedEngine, ['cite', baselineCitId, '--json'])).rejects.toMatchObject({ code: 'permission_denied' });
       } finally {
         await sharedEngine.setConfig('trust.read_policy', 'label');
       }

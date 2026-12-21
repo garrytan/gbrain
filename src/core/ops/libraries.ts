@@ -132,6 +132,15 @@ const library_cite: Operation = {
         'Pass a citation_id from library_evidence returned by query, search, or recall.',
       );
     }
+    const { floor } = await resolveReadEligibility(ctx);
+    if (floor && !admitsTrust('external_untrusted', floor)) {
+      throw opError(
+        'permission_denied',
+        `library_cite cannot satisfy the active trust floor (${trustLabel(floor)} or higher).`,
+        'Switch trust.read_policy to label or use a connection whose trust floor admits external_untrusted.',
+        { why: 'External reference libraries are untrusted archive content (external_untrusted) and cannot be reopened under a stricter trust floor.' },
+      );
+    }
     const caller = await resolveCallerForOp(ctx);
     const { reopenCitationHost } = await import('../../libraries/runtime.ts');
     return reopenCitationHost(ctx.engine, {

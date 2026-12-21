@@ -9,6 +9,8 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { opError } from '../core/ops/contract.ts';
+import { resolveReadEligibility } from '../core/eligibility/policy.ts';
+import { admitsTrust, trustLabel } from '../core/trust/tier.ts';
 import { visibilityScopeOf, type LibraryVisibilityScope } from '../core/libraries/grants.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 import {
@@ -297,6 +299,15 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
   if (sub === 'cite') {
     const citId = pos[0];
     if (!citId) throw new Error('Usage: gbrain library cite <citation_id> [--json]');
+    const { floor } = await resolveReadEligibility({ engine });
+    if (floor && !admitsTrust('external_untrusted', floor)) {
+      throw opError(
+        'permission_denied',
+        `library_cite cannot satisfy the active trust floor (${trustLabel(floor)} or higher).`,
+        'Switch trust.read_policy to label before reopening untrusted archive citations.',
+        { why: 'External reference libraries are untrusted archive content (external_untrusted) and cannot be reopened under a stricter trust floor.' },
+      );
+    }
     const res = await reopenCitationHost(engine, {
       citationId: citId,
       caller: resolveLibraryCaller({ remote: false }),
