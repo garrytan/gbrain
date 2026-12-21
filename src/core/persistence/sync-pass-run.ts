@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
 import type { DowngradedRename } from '../sync.ts';
 import { purgedSlug } from '../page-state/rename-alias.ts';
+import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -242,8 +243,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   const slugs = [...new Set([...slugOf.values()].filter(Boolean))];
   if (slugs.length) { await step.pause(); assertActive?.(); }
-  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; unbound: boolean; fm_id: string | null }>(
-    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
+  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; sync_deleted: boolean; unbound: boolean; fm_id: string | null }>(
+    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, CASE WHEN deleted_at IS NOT NULL THEN ${syncDeleteOrigin('pages')} ELSE false END AS sync_deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
     .map(page => [page.slug, page]));
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
@@ -351,7 +352,15 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
     if (holder?.deleted && isMarkdownTombstoneRenamePath(paths.sourcePath)
       && await matchTombstoneRename(winner, base, slug, Number(holder.id), holder.revision)) continue;
-    if (promotedTombstones.has(winner.path)) { unmatchedPromoted.push(winner); continue; }
+    if (promotedTombstones.has(winner.path)) {
+      if (holder?.deleted && !holder.sync_deleted) identity.push({ entry: winner, origin: null, slug, reason: 'tombstone_edited', pageId: Number(holder.id), revision: holder.revision });
+      else unmatchedPromoted.push(winner);
+      continue;
+    }
+    if (holder?.deleted && !holder.sync_deleted && !level.strict) {
+      identity.push({ entry: winner, origin: null, slug, reason: 'tombstone_edited', pageId: Number(holder.id), revision: holder.revision });
+      continue;
+    }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
       // held alone and the page keeps its slug (its origin's deletion waits with it); discovery still refuses the source.
@@ -656,10 +665,15 @@ async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: 
     if (r.settled) { settledPaths.push(entryPaths(level, entry.path).path); continue; }
     if (r.inFlight) { inFlight.push(entry); continue; }
     if (S.has(settledKey(entry.path, entry.state.level))) {
-      // A hold this pass wrote or re-screened at L, a slug collision it skipped, or the origin deletion an identity hold keeps
-      // (GBRA-130 B-4) is that path's fate here, even when its code re-screens every pass or the skipped twin still classifies as an import.
-      if (entry.state.hold?.atLevel || ['collision', 'identity_origin', 'identity_hold'].includes(S.get(settledKey(entry.path, entry.state.level))!)
-        || legacyWaived.has(settledKey(entryPaths(level, entry.path).path, entry.state.level))) continue;
+      const tag = S.get(settledKey(entry.path, entry.state.level))!;
+      // A hold this pass wrote or re-screened at L, a slug collision it skipped, or the origin deletion an identity/rename hold or paused admission keeps
+      // (GBRA-130 B-4, #13015) is that path's fate here, even when its code re-screens every pass or the skipped twin still classifies as an import.
+      if (entry.state.hold?.atLevel || ['collision', 'identity_origin', 'identity_hold', 'rename_held'].includes(tag)
+        || (tag === 'paused_deletes' && admission !== 'normal')
+        || legacyWaived.has(settledKey(entryPaths(level, entry.path).path, entry.state.level))) {
+        if (tag === 'paused_deletes' && admission !== 'normal' && r.action === 'delete') counts.pausedDeletes++;
+        continue;
+      }
       // Design §3.1: admitted at most once more per (path, level) in this pass, then counted as a settle mismatch.
       const again = settledKey(entry.path, entry.state.level);
       if (readmitted.has(again)) { mismatch.push(entry); continue; }
@@ -743,7 +757,7 @@ function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof ba
     S.set(settledKey(entry.path, entry.state.level), 'identity_hold'); handled.push(entryPaths(level, entry.path).path);
     if (origin) S.set(settledKey(origin.path, origin.state.level), 'identity_origin');
   }
-  for (const entry of built.unmatchedPromoted) unmatchedPromoted.add(settledKey(entry.path, entry.state.level));
+  for (const entry of built.unmatchedPromoted) if (entry.state.page) unmatchedPromoted.add(settledKey(entry.path, entry.state.level));
   for (const entry of [...built.skipped, ...built.collisions.flatMap(c => c.skipped.map(sourcePath => imports.find(i => entryPaths(level, i.path).sourcePath === sourcePath)!))].filter(Boolean)) {
     S.set(settledKey(entry.path, entry.state.level), 'collision'); handled.push(entryPaths(level, entry.path).path); counts.collisions++;
   }

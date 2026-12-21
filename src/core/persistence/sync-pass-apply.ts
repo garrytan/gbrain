@@ -40,11 +40,11 @@ import { admitKeepDbReconcile, driftSkippedSlugs, freezeKeepDbReconcile, release
 
 const KEEP_DB_CAPACITY_REFUSALS = new Set(['capacity', 'write_capacity_backpressure', 'queue_capacity', 'write_quota_exhausted', 'writer_busy', 'writer_pool_capacity']);
 import type { SyncProcessingOptions } from './sync-authority.ts';
-import type { SyncClassified } from './sync-classify.ts';
+import type { SyncClassified, SyncPathState } from './sync-classify.ts';
 import { readOnlySameContentScreen, type ConvergenceScreen } from './sync-convergence.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
 import { sha256 } from './digest.ts';
-import { readBlobs } from './sync-git-stream.ts';
+import { probeDirtiness, readBlobs, type GitIndexEntry, type GitTreeEntry } from './sync-git-stream.ts';
 import { faultPoint } from './fault-points.ts';
 import { RECOVERY_VERSION } from '../markdown.ts';
 import { clearGitHold, GIT_HOLD_OP, gitHoldFingerprint, readSyncImportProvenances, recordSyncImportProvenances, syncImportParserFor, writeGitHold,
@@ -60,7 +60,7 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import { decideOriginTwins, readOriginClaimants, slugPathOccupied, type OriginConflict } from './origin-twins.ts';
 import { originConflictHold } from './sync-screen.ts';
-import { incomingId, readSyncFile, type SyncDiscovery, type SyncEntry, type SyncRename } from './sync-discovery.ts';
+import { incomingId, readSyncFile, syncGitAsync, type SyncDiscovery, type SyncEntry, type SyncRename } from './sync-discovery.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity } from '../sync-rename-identity.ts';
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
 import type { DowngradedRename, SyncManifest } from '../sync.ts';
@@ -192,11 +192,33 @@ export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Pro
   return promise;
 }
 
-type TombstoneCandidate = { entry: ShadowPath; slug: string; direct: boolean };
+type TombstoneCandidate = { entry: ShadowPath; slug: string; direct: boolean; tombstoneId: number | null };
 
 function isEligibleTombstoneHold(entry: ShadowPath): boolean {
   const hold = entry.state.hold;
   return !hold?.atLevel || hold.rescreenDue || hold.retried || hold.deletionSide === true;
+}
+
+async function probeCommittedPathDirtiness(level: ShadowLevel, entry: ShadowPath): Promise<SyncPathState['dirty']> {
+  if (level.mode !== 'committed' || level.strict || entry.state.tree === null || entry.state.dirty !== 'clean' || entry.state.diskOid !== null) {
+    return entry.state.dirty;
+  }
+  const [treeOut, idxOut] = await Promise.all([
+    syncGitAsync(level.gitRoot, ['ls-tree', '-z', level.head, '--', entry.path]).catch(() => ''),
+    syncGitAsync(level.gitRoot, ['ls-files', '-s', '-z', '--', entry.path]).catch(() => ''),
+  ]);
+  const treeMatch = /^(\d{6}) (?:blob|commit) ([0-9a-f]{40,64})\t/.exec(treeOut);
+  if (!treeMatch) return (entry.state.dirty = 'unknown');
+  const treeMap = new Map<string, GitTreeEntry>([[entry.path, { mode: treeMatch[1]!, oid: treeMatch[2]! }]]);
+  const idxMap = new Map<string, GitIndexEntry>();
+  const idxMatch = /^(\d{6}) ([0-9a-f]{40,64}) (\d)\t/.exec(idxOut);
+  if (idxMatch) idxMap.set(entry.path, { mode: idxMatch[1]!, oid: idxMatch[2]!, stage: Number(idxMatch[3]!) });
+  const probed = await probeDirtiness(level.root, level.gitRoot, [entry.path], treeMap, idxMap);
+  const result = probed.get(entry.path);
+  const dp = (result?.dp ?? 'unknown') as SyncPathState['dirty'];
+  entry.state.dirty = dp;
+  if (result?.rawOid) entry.state.diskOid = result.rawOid;
+  return dp;
 }
 
 function collectTombstoneRenameInputs(
@@ -204,7 +226,7 @@ function collectTombstoneRenameInputs(
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'settled'>,
   deferredOrigins: ReadonlySet<string>,
   unmatchedPromoted: ReadonlySet<string>,
-): { candidates: TombstoneCandidate[]; leavingByPath: Map<string, ShadowPath>; inFlightLeaving: Set<string> } {
+): { directCandidates: TombstoneCandidate[]; claimlessCandidates: TombstoneCandidate[]; leavingByPath: Map<string, ShadowPath>; inFlightLeaving: Set<string> } {
   const directCandidates: TombstoneCandidate[] = [];
   const claimlessCandidates: TombstoneCandidate[] = [];
   const leavingByPath = new Map<string, ShadowPath>();
@@ -218,7 +240,8 @@ function collectTombstoneRenameInputs(
       && (entry.state.hold?.atLevel === true || priorTag === 'collision' || priorTag === 'identity_origin' || priorTag === 'identity_hold');
     if (entry.result.action === 'delete' && !entry.result.settled && entry.pageId != null) {
       const originPath = syncOriginPath(passEntryPaths(level, entry.path).sourcePath);
-      if (!deferredOrigins.has(entry.path) && !heldRenameOrigins.has(originPath) && !input.settled?.has(key)) {
+      const originTerminal = priorTag === 'identity_origin' || priorTag === 'rename_held' || entry.state.hold?.atLevel === true;
+      if (!deferredOrigins.has(entry.path) && !heldRenameOrigins.has(originPath) && !originTerminal) {
         leavingByPath.set(entry.path, entry);
         if (entry.result.inFlight || entry.state.openWork) inFlightLeaving.add(entry.path);
       }
@@ -242,13 +265,13 @@ function collectTombstoneRenameInputs(
       if (entry.state.page.live || entry.pageId == null || entry.slug !== slug) continue;
       const cls = entry.result.cls;
       if (cls === 'deleted_edited' || cls === 'deleted_same' || cls === 'import' || cls === 'dirty' || (cls === 'held' && isEligibleTombstoneHold(entry))) {
-        directCandidates.push({ entry, slug, direct: true });
+        directCandidates.push({ entry, slug, direct: true, tombstoneId: entry.pageId });
       }
     } else if (!entry.result.settled && (entry.result.action === 'import' || entry.result.cls === 'dirty')) {
-      claimlessCandidates.push({ entry, slug, direct: false });
+      claimlessCandidates.push({ entry, slug, direct: false, tombstoneId: null });
     }
   }
-  return { candidates: [...directCandidates, ...claimlessCandidates], leavingByPath, inFlightLeaving };
+  return { directCandidates, claimlessCandidates, leavingByPath, inFlightLeaving };
 }
 
 /**
@@ -257,8 +280,8 @@ function collectTombstoneRenameInputs(
  * `held` [`tombstone_access_rule` on `deleted_same`], and claims-routed `.mdx -> .md` /
  * `source_path IS NULL` tombstones) BEFORE `applyDeleteValve` and `writePassHolds`.
  * Protects in-flight tombstones (`state.openWork` / `openPageIds`) without admitting
- * writes, pauses renames safely under `sync.admission !== 'normal'`, keeps dirty
- * committed-mode destinations on the hold path with `meta.rename_from`, and registers all
+ * writes, pauses renames safely under `sync.admission !== 'normal'`, probes unprobed
+ * committed-mode dirtiness before deciding local vs remote hold, and registers all
  * confirmed origins so the delete valve never strips a rename's origin.
  */
 async function resolveTombstoneRenameTargets(
@@ -271,8 +294,14 @@ async function resolveTombstoneRenameTargets(
   const confirmedOrigins = new Set<string>();
   const promotedPaths = new Set<string>();
   let pausedRenames = 0;
-  const { candidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
-  if (!candidates.length || (!leavingByPath.size && !level.heldRenames.length)) return { confirmedOrigins, promotedPaths, pausedRenames };
+  const { directCandidates, claimlessCandidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
+  if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, promotedPaths, pausedRenames };
+  const verifiedClaimless: TombstoneCandidate[] = [];
+  for (const candidate of claimlessCandidates) {
+    const snap = await engine.readPageSnapshot(candidate.slug, { sourceId: level.sourceId, includeDeleted: true });
+    if (snap && snap.page.deleted_at != null) verifiedClaimless.push({ ...candidate, tombstoneId: snap.page.id });
+  }
+  const candidates = [...directCandidates, ...verifiedClaimless];
   const candidatePaths = new Set(candidates.map(c => c.entry.path));
   const twinsAt = new Map<string | null | undefined, number>();
   for (const entry of level.paths) {
@@ -302,13 +331,7 @@ async function resolveTombstoneRenameTargets(
   };
   const claimedOrigins = new Set<string>();
   const applyMatch = async (candidate: TombstoneCandidate, originPath?: string) => {
-    const { entry, slug, direct } = candidate;
-    let tombstoneId = direct ? entry.pageId : null;
-    if (!direct) {
-      const snap = await engine.readPageSnapshot(slug, { sourceId: level.sourceId, includeDeleted: true });
-      if (!snap || snap.page.deleted_at == null) return;
-      tombstoneId = snap.page.id;
-    }
+    const { entry, direct, tombstoneId } = candidate;
     if (originPath) claimedOrigins.add(originPath);
     const hasOpenWork = entry.result.inFlight || entry.state.openWork || (originPath != null && inFlightLeaving.has(originPath))
       || (tombstoneId != null && level.openPageIds?.has(tombstoneId) === true);
@@ -325,7 +348,8 @@ async function resolveTombstoneRenameTargets(
       pausedRenames++;
       return;
     }
-    const isDirty = level.mode === 'committed' && entry.state.dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(entry.state.dirty);
+    const dirty = await probeCommittedPathDirtiness(level, entry);
+    const isDirty = level.mode === 'committed' && !level.strict && dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(dirty);
     if (isDirty) {
       settleAs(entry, { cls: 'dirty', settled: false, action: 'hold', classAction: 'repair', state: undefined, side: undefined, restored: undefined });
       if (originPath) confirmedOrigins.add(originPath);
@@ -352,6 +376,21 @@ async function resolveTombstoneRenameTargets(
     }
     const inexact = (await readPassGitRenames(engine, level)).map?.get(entry.path);
     if (inexact && leavingByPath.has(inexact.from) && !claimedOrigins.has(inexact.from)) await applyMatch(candidate, inexact.from);
+  }
+  if (input.remote && leavingByPath.size > claimedOrigins.size) {
+    const dirtyNonTombstones = level.paths.filter(entry => !entry.result.settled && entry.result.cls === 'dirty' && !candidatePaths.has(entry.path));
+    if (dirtyNonTombstones.length) {
+      const renames = (await readPassGitRenames(engine, level)).map;
+      for (const entry of dirtyNonTombstones) {
+        const from = renames?.get(entry.path)?.from;
+        if (!from || claimedOrigins.has(from)) continue;
+        const orig = leavingByPath.get(from);
+        if (!orig) continue;
+        claimedOrigins.add(from);
+        confirmedOrigins.add(from);
+        settleAs(orig, { settled: false, action: 'hold', classAction: 'repair' });
+      }
+    }
   }
   return { confirmedOrigins, promotedPaths, pausedRenames };
 }
@@ -636,17 +675,27 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
  */
 export type PassIdentityHoldItem =
   | { entry: ShadowPath; slug: string; reason?: 'identity_differs'; ids: { page: string; file: string } }
-  | { entry: ShadowPath; slug: string; reason: 'tombstone_access_rule'; renameFrom: SyncRename };
+  | { entry: ShadowPath; slug: string; reason: 'tombstone_access_rule'; renameFrom: SyncRename }
+  | { entry: ShadowPath; slug: string; reason: 'tombstone_edited'; pageId: number; revision: string };
 
 export async function holdPassIdentities(engine: BrainEngine, level: ShadowLevel, input: Pick<PassApplyInput, 'passId' | 'observedAt'>, state: PassApplyState,
   items: ReadonlyArray<PassIdentityHoldItem>): Promise<void> {
-  await writeHolds(engine, level, input, state, items.map(item => item.reason === 'tombstone_access_rule'
-    ? { entry: item.entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug: item.slug, pageId: null,
-      meta: { reason: 'tombstone_access_rule' as const, identity_slugs: [item.slug], rename_from: item.renameFrom },
-      message: tombstoneAccessRuleMessage(level.sourceId, passEntryPaths(level, item.entry.path).path, item.slug) }
-    : { entry: item.entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug: item.slug, pageId: null,
+  await writeHolds(engine, level, input, state, items.map(item => {
+    const path = passEntryPaths(level, item.entry.path).path;
+    if (item.reason === 'tombstone_edited') {
+      return { entry: item.entry, code: 'file_drift' as const, kind: 'tombstone_edited' as const, slug: item.slug, pageId: item.pageId,
+        meta: { side: 'deleted' as const, state: 'tombstone_edited' as const, page_revision: item.revision },
+        message: `${path}: page ${item.slug} was deleted in the database, and the file changed since, so sync held the file instead of reviving the page; the rest of the source synced.` };
+    }
+    if (item.reason === 'tombstone_access_rule') {
+      return { entry: item.entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug: item.slug, pageId: null,
+        meta: { reason: 'tombstone_access_rule' as const, identity_slugs: [item.slug], rename_from: item.renameFrom },
+        message: tombstoneAccessRuleMessage(level.sourceId, path, item.slug) };
+    }
+    return { entry: item.entry, code: 'page_identity_changed' as const, kind: 'page_identity_changed' as const, slug: item.slug, pageId: null,
       meta: { reason: 'identity_differs' as const, identity_slugs: [item.slug], identity_ids: item.ids },
-      message: `${passEntryPaths(level, item.entry.path).path} maps to page ${item.slug}, whose file is gone, but its frontmatter id '${item.ids.file}' differs from the page's id '${item.ids.page}', so it is a different document; sync held it and kept the page instead of giving the file that page's facts, links and history; the rest of the source synced.` }));
+      message: `${path} maps to page ${item.slug}, whose file is gone, but its frontmatter id '${item.ids.file}' differs from the page's id '${item.ids.page}', so it is a different document; sync held it and kept the page instead of giving the file that page's facts, links and history; the rest of the source synced.` };
+  }));
 }
 
 type PendingHold = { entry: ShadowPath; code: GitHoldCode; message: string; slug: string | null; meta: Partial<GitHoldMeta>; kind: keyof PassApplyState['holds']; pageId?: number | null };

@@ -25,7 +25,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
@@ -42,6 +42,7 @@ import { tombstoneAccessRuleMessage, vacateTombstoneForRename } from '../src/cor
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { prepareManagedSyncStreamed } from '../src/core/persistence/sync-streamed.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { frontmatterRepair } from '../src/core/repair/frontmatter.ts';
@@ -1327,6 +1328,322 @@ for (const backend of testBackends()) {
       expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
       expect((await pageRow(engine, 'notes/imp-tomb'))?.id).toBe(impSrc.id);
       expect((await pageRow(engine, 'notes/imp-src'))).toBeNull();
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('Pass 2 red-team regressions: unstaged remote dirty boundary, unmatchedPromoted fault-point recovery, multi-round imports_only & after_freeze pass-over, and remote dirty non-tombstone twin', () => managedBrain(async ({ engine, ctx, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const runRemote = async () => {
+        const clientId = `remote-p2-${randomUUID()}`;
+        await engine.executeRaw(
+          `INSERT INTO oauth_clients(client_id, client_name, client_secret_hash, scope, source_id, allowed_operations)
+           VALUES($1, 'example-remote', 'test-only', 'admin', $2, ARRAY['submit_job'])`,
+          [clientId, SOURCE],
+        );
+        try {
+          const remoteCtx = { engine, remote: true, sourceId: SOURCE, auth: { clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['admin'], sourceId: SOURCE, allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+          const accepted = await prepareRemoteJob(remoteCtx, 'sync', { noPull: true });
+          const res = await withSubmissionAuthority(accepted.authority, () => performManagedSync(engine, { ...(accepted.data as Record<string, unknown>), ...SYNC_OPTS }));
+          const reqs = await engine.executeRaw<{ id: string }>('SELECT id FROM persistence_requests WHERE principal_id=$1', [clientId]);
+          return { res, reqs };
+        } finally {
+          await engine.executeRaw('DELETE FROM oauth_clients WHERE client_id=$1', [clientId]);
+        }
+      };
+
+      const twinExact = note('Remote Twin', 'Shared committed bytes for remote non-tombstone twin test.');
+      const freezeBody = note('Freeze Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nBase body.', 'freeze-src-id');
+      writeFileSync(join(root, 'notes/u-tomb.md'), note('Unstaged Tomb', 'Old user-deleted content.'));
+      writeFileSync(join(root, 'notes/u-src.md'), note('Unstaged Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLive note.', 'u-src-id'));
+      writeFileSync(join(root, 'notes/ghost-mdx.mdx'), note('Ghost MDX', 'User-deleted claimless mdx tombstone.'));
+      writeFileSync(join(root, 'notes/ghost-src.md'), note('Ghost Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nHeld rename source.', 'ghost-src-id'));
+      writeFileSync(join(root, 'notes/direct-tomb.md'), note('Direct Tomb', 'User-deleted direct tombstone for fault-point unmatchedPromoted.'));
+      writeFileSync(join(root, 'notes/direct-src.md'), note('Direct Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nDirect held rename source.', 'direct-src-id'));
+      writeFileSync(join(root, 'notes/imp2-tomb.md'), note('Imp2 Tomb', 'User-deleted direct tombstone under multi-round imports_only.'));
+      writeFileSync(join(root, 'notes/imp2-src.md'), note('Imp2 Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nImp2 direct source.', 'imp2-src-id'));
+      writeFileSync(join(root, 'notes/imp2-mdx.mdx'), note('Imp2 MDX', 'User-deleted claimless mdx under multi-round imports_only.'));
+      writeFileSync(join(root, 'notes/imp2-mdx-src.md'), note('Imp2 MDX Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nImp2 mdx source.', 'imp2-mdx-src-id'));
+      writeFileSync(join(root, 'notes/freeze-tomb.md'), note('Freeze Tomb', 'User-deleted tombstone hit by after_freeze pass-over.'));
+      writeFileSync(join(root, 'notes/freeze-src.md'), freezeBody);
+      writeFileSync(join(root, 'notes/rtwin-tomb.md'), twinExact);
+      writeFileSync(join(root, 'notes/rtwin-src.md'), twinExact);
+      await commitAll(root, 'seed Pass 2 red-team regressions');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 14 });
+
+      const uTomb = (await pageRow(engine, 'notes/u-tomb'))!;
+      const uSrc = (await pageRow(engine, 'notes/u-src'))!;
+      const ghostMdx = (await pageRow(engine, 'notes/ghost-mdx'))!;
+      const directTomb = (await pageRow(engine, 'notes/direct-tomb'))!;
+      const imp2Tomb = (await pageRow(engine, 'notes/imp2-tomb'))!;
+      const imp2Src = (await pageRow(engine, 'notes/imp2-src'))!;
+      const imp2Mdx = (await pageRow(engine, 'notes/imp2-mdx'))!;
+      const imp2MdxSrc = (await pageRow(engine, 'notes/imp2-mdx-src'))!;
+      const freezeSrc = (await pageRow(engine, 'notes/freeze-src'))!;
+      const rtwinSrc = (await pageRow(engine, 'notes/rtwin-src'))!;
+
+      for (const slug of ['notes/u-tomb', 'notes/ghost-mdx', 'notes/direct-tomb', 'notes/imp2-tomb', 'notes/imp2-mdx', 'notes/freeze-tomb', 'notes/rtwin-tomb']) {
+        const snap = await engine.readPageSnapshot(slug, { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug, expected_revision: snap!.revision, request_id: randomUUID() });
+      }
+      await settleManagedGitEffects(engine);
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced' });
+
+      // 1. Unstaged dirty edit on user-deleted tombstone under remote sync: 0 holds, 0 admitted writes, reconcile_host_required, live source preserved.
+      await gitAsync(root, 'rm', '-q', 'notes/u-src.md');
+      writeFileSync(join(root, 'notes/u-tomb.md'), note('Unstaged Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nCommitted rename.', 'u-src-id'));
+      await commitAll(root, 'edited mv u-src -> u-tomb');
+      writeFileSync(join(root, 'notes/u-tomb.md'), note('Unstaged Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nUnstaged disk edit.', 'u-src-id'));
+      const remoteDirty = await runRemote();
+      expect(remoteDirty.res).toMatchObject({ status: 'blocked_by_failures', reason: 'reconcile_host_required', renamed: 0, deleted: 0 });
+      expect(remoteDirty.reqs).toHaveLength(0);
+      expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/u-tomb.md')).toBeUndefined();
+      expect((await pageRow(engine, 'notes/u-src'))?.id).toBe(uSrc.id);
+      expect((await pageRow(engine, 'notes/u-src'))?.deleted_at).toBeNull();
+      expect((await pageRow(engine, 'notes/u-tomb'))?.id).toBe(uTomb.id);
+      expect((await pageRow(engine, 'notes/u-tomb'))?.deleted_at).not.toBeNull();
+      await gitAsync(root, 'checkout', '--', 'notes/u-tomb.md');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      expect((await pageRow(engine, 'notes/u-tomb'))?.id).toBe(uSrc.id);
+
+      // 2. Unmatched promoted claimless (.mdx -> .md) AND direct tombstones when origin vanishes at sync:batch_entries MUST hold tombstone_edited (never revive!).
+      await gitAsync(root, 'rm', '-q', 'notes/ghost-src.md', 'notes/direct-src.md');
+      writeFileSync(join(root, 'notes/ghost-mdx.md'), note('Ghost Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nHeld rename source.\nEdited move.', 'ghost-src-id'));
+      writeFileSync(join(root, 'notes/direct-tomb.md'), note('Direct Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nDirect held rename source.\nEdited move.', 'direct-src-id'));
+      await commitAll(root, 'move ghost-src and direct-src onto tombstones');
+      writeFileSync(join(root, 'notes/ghost-mdx.md'), note('Ghost Src', 'Dirty pause.', 'ghost-src-id'));
+      writeFileSync(join(root, 'notes/direct-tomb.md'), note('Direct Src', 'Dirty pause.', 'direct-src-id'));
+      await performManagedSync(engine, SYNC_OPTS);
+      const seededHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
+      expect(seededHolds.find(h => h.path === 'notes/ghost-mdx.md')?.code).toBe('worktree_dirty');
+      expect(seededHolds.find(h => h.path === 'notes/direct-tomb.md')?.code).toBe('worktree_dirty');
+      // Commit clean edited versions so HEAD moves, heldRenames re-screens, and sync:batch_entries fires!
+      writeFileSync(join(root, 'notes/ghost-mdx.md'), note('Ghost Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nHeld rename source.\nClean commit.', 'ghost-src-id'));
+      writeFileSync(join(root, 'notes/direct-tomb.md'), note('Direct Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nDirect held rename source.\nClean commit.', 'direct-src-id'));
+      await commitAll(root, 'commit clean ghost-mdx and direct-tomb');
+      let firedBatchFault = false;
+      installFaultHook(async point => {
+        if (point !== 'sync:batch_entries' || firedBatchFault) return;
+        firedBatchFault = true;
+        for (const s of ['notes/ghost-src', 'notes/direct-src']) {
+          const snap = await engine.readPageSnapshot(s, { sourceId: SOURCE, includeDeleted: true });
+          if (snap && snap.page.deleted_at == null) {
+            await engine.setConfig('sync.write_through', 'false');
+            try { await operationsByName.delete_page!.handler(ctx, { slug: s, expected_revision: snap.revision, request_id: randomUUID() }); }
+            finally { await engine.unsetConfig('sync.write_through'); }
+          }
+        }
+      });
+      try {
+        const faultRes = await performManagedSync(engine, SYNC_OPTS);
+        expect(faultRes).toMatchObject({ status: 'synced', renamed: 0 });
+      } finally {
+        installFaultHook(undefined);
+      }
+      expect(firedBatchFault).toBe(true);
+      expect((await pageRow(engine, 'notes/ghost-mdx'))?.id).toBe(ghostMdx.id);
+      expect((await pageRow(engine, 'notes/ghost-mdx'))?.deleted_at).not.toBeNull();
+      expect((await pageRow(engine, 'notes/direct-tomb'))?.id).toBe(directTomb.id);
+      expect((await pageRow(engine, 'notes/direct-tomb'))?.deleted_at).not.toBeNull();
+      const faultHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
+      expect(faultHolds.find(h => h.path === 'notes/ghost-mdx.md')).toMatchObject({ code: 'file_drift', meta: { state: 'tombstone_edited' } });
+      expect(faultHolds.find(h => h.path === 'notes/direct-tomb.md')).toMatchObject({ code: 'file_drift', meta: { state: 'tombstone_edited' } });
+
+      // 3. Multi-round sync.admission='imports_only' + max_deletes=0 alongside a normal new file import (both remote and local) MUST NOT revive claimless tombstone, write bogus holds, or trip deletes_withheld!
+      await gitAsync(root, 'rm', '-q', 'notes/imp2-src.md', 'notes/imp2-mdx-src.md');
+      writeFileSync(join(root, 'notes/imp2-tomb.md'), note('Imp2 Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nImp2 direct moved.', 'imp2-src-id'));
+      writeFileSync(join(root, 'notes/imp2-mdx.md'), note('Imp2 MDX Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nImp2 mdx moved.', 'imp2-mdx-src-id'));
+      writeFileSync(join(root, 'notes/imp2-other.md'), note('Imp2 Other', 'Normal new file forcing Round 2.'));
+      await commitAll(root, 'imports_only multi-round renames + normal import');
+      await engine.setConfig('sync.admission', 'imports_only');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const remImp = await runRemote();
+        expect(remImp.res.renamed).toBe(0);
+        expect((await pageRow(engine, 'notes/imp2-mdx'))?.id).toBe(imp2Mdx.id);
+        expect((await pageRow(engine, 'notes/imp2-mdx'))?.deleted_at).not.toBeNull();
+        expect((await pageRow(engine, 'notes/imp2-mdx-src'))?.id).toBe(imp2MdxSrc.id);
+        expect((await pageRow(engine, 'notes/imp2-mdx-src'))?.deleted_at).toBeNull();
+
+        writeFileSync(join(root, 'notes/imp2-other-local.md'), note('Imp2 Other Local', 'Forces Round 2 locally too.'));
+        await commitAll(root, 'add second normal file for local multi-round imports_only');
+        const locImp = await performManagedSync(engine, SYNC_OPTS);
+        expect(locImp.renamed).toBe(0);
+        expect(locImp.deleted).toBe(0);
+        expect(locImp.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/imp2-other-local'))?.deleted_at).toBeNull();
+        expect((await pageRow(engine, 'notes/imp2-tomb'))?.id).toBe(imp2Tomb.id);
+        expect((await pageRow(engine, 'notes/imp2-tomb'))?.deleted_at).not.toBeNull();
+        expect((await pageRow(engine, 'notes/imp2-src'))?.id).toBe(imp2Src.id);
+        expect((await pageRow(engine, 'notes/imp2-src'))?.deleted_at).toBeNull();
+        expect((await pageRow(engine, 'notes/imp2-mdx'))?.id).toBe(imp2Mdx.id);
+        expect((await pageRow(engine, 'notes/imp2-mdx'))?.deleted_at).not.toBeNull();
+        const impHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
+        expect(impHolds.find(h => h.path === 'notes/imp2-tomb.md')).toBeUndefined();
+        expect(impHolds.find(h => h.path === 'notes/imp2-mdx.md')).toBeUndefined();
+      } finally {
+        await engine.unsetConfig('sync.admission');
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 2, deleted: 0 });
+      expect((await pageRow(engine, 'notes/imp2-tomb'))?.id).toBe(imp2Src.id);
+      expect((await pageRow(engine, 'notes/imp2-mdx'))?.id).toBe(imp2MdxSrc.id);
+
+      // 4. Concurrent commit at sync:after_freeze triggering Round-1 pass-over MUST still rename cleanly in Round 2 (never soft-delete live source!).
+      await gitAsync(root, 'rm', '-q', 'notes/freeze-src.md');
+      writeFileSync(join(root, 'notes/freeze-tomb.md'), note('Freeze Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nBase body.\nFirst move.', 'freeze-src-id'));
+      await commitAll(root, 'move freeze-src -> freeze-tomb');
+      let firedFreeze = false;
+      installFaultHook(async (point, detail) => {
+        if (point !== 'sync:after_freeze' || detail.path !== 'notes/freeze-tomb.md' || firedFreeze) return;
+        firedFreeze = true;
+        writeFileSync(join(root, 'notes/freeze-tomb.md'), note('Freeze Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nBase body.\nConcurrent commit.', 'freeze-src-id'));
+        await commitAll(root, 'concurrent commit during after_freeze');
+      });
+      try {
+        const frRes = await performManagedSync(engine, SYNC_OPTS);
+        expect(frRes).toMatchObject({ status: 'synced', renamed: 1, deleted: 0 });
+      } finally {
+        installFaultHook(undefined);
+      }
+      expect(firedFreeze).toBe(true);
+      expect((await pageRow(engine, 'notes/freeze-tomb'))?.id).toBe(freezeSrc.id);
+      expect((await pageRow(engine, 'notes/freeze-tomb'))?.compiled_truth).toContain('Concurrent commit.');
+      expect(await pageRow(engine, 'notes/freeze-src')).toBeNull();
+
+      // 5. Remote sync with clean exact rename onto tombstone + unrelated dirty non-tombstone twin MUST rename cleanly (never soft-delete live source!).
+      await gitAsync(root, 'rm', '-q', 'notes/rtwin-src.md');
+      writeFileSync(join(root, 'notes/rtwin-tomb.md'), twinExact);
+      writeFileSync(join(root, 'notes/rtwin-copy.md'), twinExact);
+      await commitAll(root, 'exact mv rtwin-src -> rtwin-tomb + unrelated twin copy');
+      writeFileSync(join(root, 'notes/rtwin-copy.md'), note('Remote Twin', 'Uncommitted edit on non-tombstone copy.'));
+      const rtwinRes = await runRemote();
+      expect(rtwinRes.res.deleted).toBe(0);
+      expect((await pageRow(engine, 'notes/rtwin-tomb'))?.id).toBe(rtwinSrc.id);
+      expect((await pageRow(engine, 'notes/rtwin-tomb'))?.deleted_at).toBeNull();
+      expect(await pageRow(engine, 'notes/rtwin-src')).toBeNull();
+      await gitAsync(root, 'checkout', '--', 'notes/rtwin-copy.md');
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('state-matrix completeness: dirty local & remote holds and imports_only across deleted_same, sync_deleted, held, and claimless tombstones', () => managedBrain(async ({ engine, ctx, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const runRemote = async () => {
+        const clientId = `remote-mat-${randomUUID()}`;
+        await engine.executeRaw(
+          `INSERT INTO oauth_clients(client_id, client_name, client_secret_hash, scope, source_id, allowed_operations)
+           VALUES($1, 'example-remote', 'test-only', 'admin', $2, ARRAY['submit_job'])`,
+          [clientId, SOURCE],
+        );
+        try {
+          const remoteCtx = { engine, remote: true, sourceId: SOURCE, auth: { clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['admin'], sourceId: SOURCE, allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+          const accepted = await prepareRemoteJob(remoteCtx, 'sync', { noPull: true });
+          const res = await withSubmissionAuthority(accepted.authority, () => performManagedSync(engine, { ...(accepted.data as Record<string, unknown>), ...SYNC_OPTS }));
+          const reqs = await engine.executeRaw<{ id: string }>('SELECT id FROM persistence_requests WHERE principal_id=$1', [clientId]);
+          return { res, reqs };
+        } finally {
+          await engine.executeRaw('DELETE FROM oauth_clients WHERE client_id=$1', [clientId]);
+        }
+      };
+
+      const sameBody = note('Matrix Same', 'Exact bytes for deleted_same matrix cells.');
+      writeFileSync(join(root, 'notes/m-same-tomb.md'), sameBody);
+      writeFileSync(join(root, 'notes/m-same-src.md'), sameBody);
+      writeFileSync(join(root, 'notes/m-sd-tomb.md'), note('Matrix SyncDel', 'Will be git-rm sync-deleted.'));
+      writeFileSync(join(root, 'notes/m-sd-src.md'), note('Matrix SyncDel Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSync-deleted target.', 'm-sd-src-id'));
+      writeFileSync(join(root, 'notes/m-cl-tomb.mdx'), note('Matrix Claimless', 'Will be git-rm claimless mdx.'));
+      writeFileSync(join(root, 'notes/m-cl-src.md'), note('Matrix Claimless Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nClaimless target.', 'm-cl-src-id'));
+      const heldBody = note('Matrix Held Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nHeld target.', 'm-held-src-id');
+      writeFileSync(join(root, 'notes/m-held-tomb.md'), note('Matrix Held', 'Will have a persisted tombstone_edited hold.'));
+      writeFileSync(join(root, 'notes/m-held-src.md'), heldBody);
+      await commitAll(root, 'seed matrix completeness');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 8 });
+
+      const sameSrc = (await pageRow(engine, 'notes/m-same-src'))!;
+      const sdSrc = (await pageRow(engine, 'notes/m-sd-src'))!;
+      const clSrc = (await pageRow(engine, 'notes/m-cl-src'))!;
+      const heldSrc = (await pageRow(engine, 'notes/m-held-src'))!;
+
+      await gitAsync(root, 'rm', '-q', 'notes/m-sd-tomb.md', 'notes/m-cl-tomb.mdx');
+      await commitAll(root, 'git rm sync-deleted direct + claimless');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', deleted: 2 });
+
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        const s1 = await engine.readPageSnapshot('notes/m-same-tomb', { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug: 'notes/m-same-tomb', expected_revision: s1!.revision, request_id: randomUUID() });
+        const s2 = await engine.readPageSnapshot('notes/m-held-tomb', { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug: 'notes/m-held-tomb', expected_revision: s2!.revision, request_id: randomUUID() });
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+      writeFileSync(join(root, 'notes/m-held-tomb.md'), heldBody);
+      await commitAll(root, 'seed persisted tombstone_edited hold at exact heldBody level');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/m-held-tomb.md')?.meta.state).toBe('tombstone_edited');
+
+      await gitAsync(root, 'mv', '-f', 'notes/m-same-src.md', 'notes/m-same-tomb.md');
+      await gitAsync(root, 'rm', '-q', 'notes/m-sd-src.md', 'notes/m-cl-src.md', 'notes/m-held-src.md');
+      writeFileSync(join(root, 'notes/m-sd-tomb.md'), note('Matrix SyncDel Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSync-deleted target.\nEdited.', 'm-sd-src-id'));
+      writeFileSync(join(root, 'notes/m-cl-tomb.md'), note('Matrix Claimless Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nClaimless target.\nEdited.', 'm-cl-src-id'));
+      await commitAll(root, 'rename all 4 matrix classes onto tombstones');
+
+      // A. pause_admission (imports_only + max_deletes=0) across deleted_same + held + sync_deleted + claimless: 0 deletes_withheld, 0 renames, all sources live!
+      await engine.setConfig('sync.admission', 'imports_only');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const paused = await performManagedSync(engine, SYNC_OPTS);
+        expect(paused).toMatchObject({ renamed: 0, deleted: 0 });
+        expect(paused.deletes_withheld).toBeUndefined();
+        for (const [slug, id] of [['notes/m-same-src', sameSrc.id], ['notes/m-sd-src', sdSrc.id], ['notes/m-cl-src', clSrc.id], ['notes/m-held-src', heldSrc.id]] as const) {
+          expect((await pageRow(engine, slug))?.id).toBe(id);
+          expect((await pageRow(engine, slug))?.deleted_at).toBeNull();
+        }
+        expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds.find(h => h.path === 'notes/m-held-tomb.md')?.meta.state).toBe('tombstone_edited');
+      } finally {
+        await engine.unsetConfig('sync.admission');
+        await engine.unsetConfig('sync.max_deletes');
+      }
+
+      // B. hold_dirty_remote (unstaged edits on all 4 classes): 0 remote requests, 0 new holds, reconcile_host_required, all 4 sources alive!
+      writeFileSync(join(root, 'notes/m-same-tomb.md'), note('Matrix Same', 'Unstaged edit on deleted_same.'));
+      writeFileSync(join(root, 'notes/m-sd-tomb.md'), note('Matrix SyncDel Src', 'Unstaged edit on sync_deleted.', 'm-sd-src-id'));
+      writeFileSync(join(root, 'notes/m-cl-tomb.md'), note('Matrix Claimless Src', 'Unstaged edit on claimless.', 'm-cl-src-id'));
+      writeFileSync(join(root, 'notes/m-held-tomb.md'), note('Matrix Held Src', 'Unstaged edit on held.', 'm-held-src-id'));
+      const remMat = await runRemote();
+      expect(remMat.res).toMatchObject({ status: 'blocked_by_failures', reason: 'reconcile_host_required', renamed: 0, deleted: 0 });
+      expect(remMat.reqs).toHaveLength(0);
+      const remHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
+      expect(remHolds.map(h => h.path)).toEqual(['notes/m-held-tomb.md']);
+      for (const [slug, id] of [['notes/m-same-src', sameSrc.id], ['notes/m-sd-src', sdSrc.id], ['notes/m-cl-src', clSrc.id], ['notes/m-held-src', heldSrc.id]] as const) {
+        expect((await pageRow(engine, slug))?.id).toBe(id);
+        expect((await pageRow(engine, slug))?.deleted_at).toBeNull();
+      }
+
+      // C. hold_dirty_local (unstaged edits on all 4 classes):
+      // - edited renames (sync_deleted, claimless) write worktree_dirty holds WITH meta.rename_from and keep live sources alive;
+      // - exact-bytes renames (deleted_same, held) exact-move live page without overwriting uncommitted working-tree bytes on disk!
+      const locDirty = await performManagedSync(engine, SYNC_OPTS);
+      expect(locDirty).toMatchObject({ status: 'synced', renamed: 2, deleted: 0 });
+      expect((await pageRow(engine, 'notes/m-same-tomb'))?.id).toBe(sameSrc.id);
+      expect((await pageRow(engine, 'notes/m-held-tomb'))?.id).toBe(heldSrc.id);
+      expect(readFileSync(join(root, 'notes/m-same-tomb.md'), 'utf8')).toContain('Unstaged edit on deleted_same.');
+      expect(readFileSync(join(root, 'notes/m-held-tomb.md'), 'utf8')).toContain('Unstaged edit on held.');
+      const locHolds = (await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? [];
+      for (const [path, srcSlug, srcId] of [
+        ['notes/m-sd-tomb.md', 'notes/m-sd-src', sdSrc.id],
+        ['notes/m-cl-tomb.md', 'notes/m-cl-src', clSrc.id],
+      ] as const) {
+        const h = locHolds.find(row => row.path === path);
+        expect(h?.code).toBe('worktree_dirty');
+        expect(h?.meta.rename_from).toMatchObject({ slug: srcSlug, pageId: srcId });
+        expect((await pageRow(engine, srcSlug))?.deleted_at).toBeNull();
+      }
+
+      // Commit the dirty edits -> remaining 2 renames complete and all holds clear cleanly!
+      await gitAsync(root, 'checkout', '--', 'notes/m-same-tomb.md', 'notes/m-held-tomb.md');
+      await commitAll(root, 'commit dirty edits on sync_deleted and claimless');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'synced', renamed: 2, deleted: 0 });
+      expect((await pageRow(engine, 'notes/m-sd-tomb'))?.id).toBe(sdSrc.id);
+      expect((await pageRow(engine, 'notes/m-cl-tomb'))?.id).toBe(clSrc.id);
+      expect((await readGitSourceHolds(engine, { sourceIds: [SOURCE] }))[0]?.holds ?? []).toHaveLength(0);
     }, { setup: setupRepo, ...open() }), 240_000);
 
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
