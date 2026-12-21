@@ -961,6 +961,14 @@ function withReadMetaText(output: string): string {
   return `${JSON.stringify(withReadMeta(doc), null, indent)}${output.endsWith('\n') ? '\n' : ''}`;
 }
 
+const GLOBAL_SWITCH_FLAG_NAMES = new Set([
+  'quiet', 'progress-json', 'timings', 'explain', 'accept-pending', 'no-accept-pending',
+]);
+
+const GLOBAL_VALUE_FLAG_NAMES = new Set([
+  'brain', 'wait', 'as', 'room', 'timeout', 'progress-interval',
+]);
+
 const RECALL_VALUE_FLAG_NAMES = new Set([
   'since', 'session', 'session-id', 'entity', 'grep', 'source', 'source-id',
   'limit', 'query', 'question', 'budget-tokens', 'budget-policy',
@@ -1001,7 +1009,20 @@ function postDashJsonMeta(argvBeforeDash: readonly string[]): { openSlots: numbe
   try {
     rest = parseGlobalFlags([...argvBeforeDash]).rest;
   } catch {
-    rest = argvBeforeDash.filter(a => !a.startsWith('-'));
+    rest = [];
+    for (let i = 0; i < argvBeforeDash.length; i++) {
+      const a = argvBeforeDash[i]!;
+      if (a.startsWith('--')) {
+        const eq = a.indexOf('=');
+        const name = eq > 2 ? a.slice(2, eq) : a.slice(2);
+        if (GLOBAL_SWITCH_FLAG_NAMES.has(name)) continue;
+        if (GLOBAL_VALUE_FLAG_NAMES.has(name)) {
+          if (eq < 0 && i + 1 < argvBeforeDash.length && !argvBeforeDash[i + 1]!.startsWith('-')) i++;
+          continue;
+        }
+      }
+      rest.push(a);
+    }
   }
   const rawCommand = rest[0];
   if (!rawCommand) return { openSlots: 0, acceptSpaceBool: false };
@@ -1025,13 +1046,16 @@ function postDashJsonMeta(argvBeforeDash: readonly string[]): { openSlots: numbe
     return { openSlots: 1, acceptSpaceBool: false };
   }
   const command = rawCommand === 'ask' ? 'query' : rawCommand;
-  const op = opMetaByCommand().get(command);
+  const exactIndex = command === 'search' ? preDashArgs.findIndex(a => a.startsWith('--') && a.slice(2) === 'exact') : -1;
+  const routedCommand = exactIndex >= 0 ? 'search-exact' : command;
+  const routedArgs = exactIndex >= 0 ? preDashArgs.filter((_, idx) => idx !== exactIndex) : preDashArgs;
+  const op = opMetaByCommand().get(routedCommand);
   const positional = op?.cliHints?.positional;
   if (!op || !positional?.length) return { openSlots: 0, acceptSpaceBool: false };
   const filled = new Set<string>();
   let posIdx = 0;
-  for (let i = 0; i < preDashArgs.length; i++) {
-    const a = preDashArgs[i]!;
+  for (let i = 0; i < routedArgs.length; i++) {
+    const a = routedArgs[i]!;
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq > 2) {
@@ -1047,13 +1071,13 @@ function postDashJsonMeta(argvBeforeDash: readonly string[]): { openSlots: numbe
       const def = op.params[key];
       if (def?.type === 'boolean' || key === 'json' || key === 'dry_run') {
         if (def) filled.add(key);
-        const next = preDashArgs[i + 1];
+        const next = routedArgs[i + 1];
         if (next === 'true' || next === 'false') i++;
-      } else if (key === 'explain' || key === 'help' || (command === 'search' && key === 'exact')) {
+      } else if (key === 'explain' || key === 'help') {
         continue;
       } else if (def || key === 'source' || (op.name === 'put_page' && key === 'file') || (op.name === 'edit_page' && (key === 'edits_file' || key === 'section_file'))) {
         if (def) filled.add(key);
-        if (i + 1 < preDashArgs.length) i++;
+        if (i + 1 < routedArgs.length) i++;
       }
     } else if (posIdx < positional.length && !filled.has(positional[posIdx]!)) {
       filled.add(positional[posIdx++]!);

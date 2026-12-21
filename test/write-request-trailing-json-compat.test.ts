@@ -156,7 +156,34 @@ describe('jsonRequested recognizes trailing --json after filled positional slots
     expect(jsonRequested(['recall', '--', 'Alice', 'Example', '--json'])).toBe(true);
     expect(jsonRequested(['recall', '--json', 'false'])).toBe(true);
     expect(jsonRequested(['put', '--file', '/missing.md', '--', 'notes/a', '--json'])).toBe(true);
-    expect(maybeEmitChannelNotice({ command: 'write-request', args: ['--', HOST_UUID, '--json'], cfg: null, write: () => { throw new Error('must stay silent'); } })).toBe(false);
+    expect(jsonRequested(['search', '--exact', '--slug-prefix', 'notes/', '--', 'foo', '--json'])).toBe(true);
+    expect(jsonRequested(['search', '--exact', '--slug-prefix', 'notes/', '--', '--json'])).toBe(false);
+    expect(jsonRequested(['write-request', '--brain', 'INVALID!', '--', HOST_UUID, '--json'])).toBe(true);
+    expect(jsonRequested(['--brain', 'INVALID!', 'write-request', '--', HOST_UUID, '--json'])).toBe(true);
+    expect(jsonRequested(['write-request', '--wait', '30s', '--', HOST_UUID, '--json'])).toBe(true);
+    expect(jsonRequested(['write-request', '--brain', 'INVALID!', '--', '--json'])).toBe(false);
+
+    const noticeHome = mkdtempSync(join(tmpdir(), 'gbrain-wr-notice-'));
+    try {
+      withEnv({ GBRAIN_HOME: noticeHome, GBRAIN_RELEASE_CHANNEL: undefined }, () => {
+        expect(maybeEmitChannelNotice({
+          command: 'write-request',
+          args: ['write-request', '--', HOST_UUID, '--json'],
+          cfg: null,
+          write: () => { throw new Error('must stay silent under trailing --json'); },
+        })).toBe(false);
+        const emitted: string[] = [];
+        expect(maybeEmitChannelNotice({
+          command: 'write-request',
+          args: ['write-request', '--', HOST_UUID],
+          cfg: null,
+          write: (line) => { emitted.push(line); },
+        })).toBe(true);
+        expect(emitted.length).toBe(1);
+      });
+    } finally {
+      rmSync(noticeHome, { recursive: true, force: true });
+    }
   });
 
   test('open positional slots, 0-positional ops, and variadic commands keep --json literal (false)', () => {
@@ -320,6 +347,19 @@ describe('end-to-end CLI on real PGLite brains (host + mounted example-brain)', 
     expect(strayPlain.stdout.trim()).toBe('');
     expect(strayPlain.stderr).toContain('Error [invalid_params]');
     expect(strayPlain.stderr).toContain('unexpected-extra');
+
+    const badBrain = runCli(home, ['write-request', '--brain', 'INVALID!', '--', HOST_UUID, '--json']);
+    expect(badBrain.exitCode).toBe(1);
+    const badBrainEnv = expectV1ErrorEnvelope(badBrain.stdout, 'internal_error');
+    expect(String(badBrainEnv.message)).toContain('INVALID!');
+
+    const badWait = runCli(home, ['write-request', '--wait', '30s', '--', HOST_UUID, '--json']);
+    expect(badWait.exitCode).toBe(2);
+    expectV1ErrorEnvelope(badWait.stdout, 'invalid_params');
+
+    const exactStray = runCli(home, ['search', '--exact', '--slug-prefix', 'notes/', '--', 'foo', 'stray', '--json']);
+    expect(exactStray.exitCode).toBe(2);
+    expectV1ErrorEnvelope(exactStray.stdout, 'invalid_params');
   });
 
   test('POSIX literal preservation end-to-end: search -- --json and write-request -- --json do not enable JSON mode', () => {
