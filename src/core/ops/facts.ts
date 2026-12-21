@@ -47,7 +47,7 @@ import { isAvailable } from '../ai/gateway.ts';
 // #4209: the named entity-hints cap — surfaced in the extract_facts param
 // description and the entity_hints_used/_dropped response fields.
 import { ENTITY_HINTS_CAP } from '../facts/extract.ts';
-import { parseTtlShorthand } from '../facts/ttl-parse.ts';
+import { assertTtlAfterValidFrom, parseTtlShorthand } from '../facts/ttl-parse.ts';
 import { MEMORY_VERBS_VERSION } from '../verbs.ts';
 import type { DegradedStageEntry, SearchResult } from '../types.ts';
 import { MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../engine.ts';
@@ -1435,16 +1435,7 @@ export function parseTtlParam(raw: unknown, validFrom?: unknown): Date | null {
   // wire contract: the verbError copy below is byte-identical to the
   // pre-extraction messages.
   const parsed = parseTtlShorthand(raw);
-  if (parsed.ok) {
-    if (parsed.validUntil && typeof validFrom === 'string' && parsed.validUntil.getTime() <= new Date(validFrom).getTime()) {
-      throw verbError(
-        'invalid_params',
-        `remember: ttl ends ${parsed.validUntil.toISOString()}, on or before valid_from ${validFrom}, so the fact would never be true; nothing was saved.`,
-        'ttl counts from now ("30d" ends 30 days from today), not from valid_from. Pass the end of the fact as an absolute date after valid_from (ttl: "YYYY-MM-DD"), or omit ttl.',
-      );
-    }
-    return parsed.validUntil;
-  }
+  if (parsed.ok) return assertTtlAfterValidFrom(parsed.validUntil, validFrom, verbError);
   if (parsed.code === 'not_string') {
     throw verbError(
       'invalid_params',

@@ -11,6 +11,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { REPAIR_SOURCE_CONFIG_SQL } from '../../../core/source-config-sql.ts';
 import { checkLinkSourceCheck } from '../../../core/link-source-check-repair.ts';
 import { gbrainPath, loadConfig } from '../../../core/config.ts';
+import { readFixture } from '../../../core/whoknows-fixture.ts';
 import type { ProgressReporter } from '../../../core/progress.ts';
 import type { Check } from '../../doctor.ts';
 import { PAGE_CHILD_FK_TARGETS, orphanPredicate } from '../../../core/repair/orphan-children.ts';
@@ -111,7 +112,6 @@ export async function whoknowsHealthCheck(_engine: BrainEngine): Promise<Check> 
         message: 'whoknows eval fixture exists but is empty. The eval cannot pass without queries.',
       };
     }
-    const { readFixture } = await import('../../eval-whoknows.ts');
     const fixture = readFixture(fixturePath);
     const rows = [...new Set(fixture.filter(row =>
       row.query.trim() && (row.expected_top_3_slugs.length > 0 || row.expect_no_match),
