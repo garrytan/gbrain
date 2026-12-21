@@ -170,8 +170,13 @@ export async function validateMutationSlug(ctx: OperationContext, operation: str
   validatePageSlug(slug);
 }
 
-export function pageMutationSource(ctx: OperationContext, params: Record<string, unknown>, operation: string): string {
-  const sourceId = parseSourceIdParam(params.source_id, operation) ?? ctx.sourceId ?? 'default';
+export function pageMutationSource(
+  ctx: OperationContext,
+  params: Record<string, unknown>,
+  operation: string,
+  opts?: { rejectNull?: boolean },
+): string {
+  const sourceId = parseSourceIdParam(params.source_id, operation, opts?.rejectNull ? { rejectNull: true } : undefined) ?? ctx.sourceId ?? 'default';
   if (sourceId === '__all__') {
     throw new OperationError('invalid_params', 'A mutation must target exactly one source.',
       `Pass source_id as one source (for example ${ctx.sourceId && ctx.sourceId !== '__all__' ? ctx.sourceId : 'default'}); writes never fan out across sources.`);
