@@ -253,6 +253,7 @@ test/large-pages-skill-guidance.test.ts	large-page guidance in shipped skills	3	
 test/large-pages/segmented-writer-floor.test.ts	(file-level)	1	readFileSync
 test/libraries/pass4-review-regressions.test.ts	Pass 4 review regressions (B1-B8 + zero-library safeguard + companions)	5	readFileSync
 test/link-source-check-repair.test.ts	regex literal drift guard (#4613)	1	readFileSync
+test/lint-data-loss-13005.test.ts	#13005 classic-brain and managed-brain sync scope parity	4	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)	2	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Finding 11: article-enrichment/SKILL.md snapshot-self hash & locked compare-and-replace (<16,384 B, [0, 4096) locked)	1	readFileSync
 test/locked-skills-astra-audit-6161.test.ts	Findings 5–9: webhook-transforms/RUNNER.md & hardening.md	7	readFileSync
