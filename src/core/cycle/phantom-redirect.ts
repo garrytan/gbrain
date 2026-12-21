@@ -705,8 +705,12 @@ function unlinkVerifiedClassicStubFile(args: {
   if (!preUnlinkSafe) return phantomFileDriftToken(slug, sourceId, 'during');
 
   let current: string | null = null;
-  try { current = fs.readFileSync(targetToUnlink, 'utf-8'); } catch { /* vanished: nothing to remove */ }
-  if (current === null) return undefined;
+  try {
+    current = fs.readFileSync(targetToUnlink, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    return phantomFileDriftToken(slug, sourceId, 'during');
+  }
   if (current !== expectedFileBytes) return phantomFileDriftToken(slug, sourceId, 'during');
 
   try {
