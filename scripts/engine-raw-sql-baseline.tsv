@@ -1007,6 +1007,7 @@ src/core/published-works/lock.ts	execute_raw	4	GST-5495: published-works connect
 src/core/published-works/sync.ts	execute_raw	5	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/works-ops.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/quarantine-override.ts	execute_raw	1
+src/core/raw-file-upload.ts	execute_raw	1	#12988: the attachment-key check before an upload writes bytes; it moves behind a typed files method with the other upload lookups
 src/core/questions/auto-think-migration.ts	execute_raw	1
 src/core/questions/contradictions.ts	execute_raw	3	GST-4444: pinned-answer contradiction reads (entity names, pages changed after the watermark, newer facts); pinned questions have no typed engine methods yet
 src/core/questions/freshness.ts	execute_raw	4	GST-4444: one read of the cited pages' bodies (paragraph citations and contradiction templates); pinned questions have no typed engine methods yet

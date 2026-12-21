@@ -46,3 +46,19 @@ export async function rawUploadRefusedFor(engine: BrainEngine, pageSlug: string,
   const target = await resolvePageWriteTarget(engine, pageSlug, sourceId).catch(() => null);
   return !!target?.ok && managedFilesystemRootFor(target.filePath) !== null;
 }
+
+/**
+ * An upload stores its bytes at `<page slug>/<file name>`. A page renamed away from that slug keeps the key (its files row
+ * follows the page, the object does not move). For an upload that binds no page at that slug, the refusal when the files row
+ * there names a page and holds other bytes, before any byte is written: writing would replace that page's attachment.
+ */
+export async function attachmentKeyRefusal(engine: Pick<BrainEngine, 'executeRaw'>, storagePath: string, pageSlug: string | null, sourceId: string, sha256: string): Promise<OperationError | null> {
+  const [owner] = await engine.executeRaw<{ slug: string }>(
+    `SELECT p.slug FROM files f JOIN pages p ON p.id = f.page_id
+      WHERE f.storage_path = $1 AND regexp_replace(f.content_hash, '^sha256:', '') <> $2
+        AND NOT EXISTS (SELECT 1 FROM pages t WHERE t.source_id = $3 AND t.slug = $4 AND t.deleted_at IS NULL) LIMIT 1`,
+    [storagePath, sha256, sourceId, pageSlug]);
+  if (!owner) return null;
+  return opError('invalid_params', `${storagePath} holds the attachment of page ${owner.slug}, so nothing was uploaded.`,
+    'Upload it under another filename; an upload never replaces the attachment of a page that was renamed away from this slug.');
+}

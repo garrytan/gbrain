@@ -151,6 +151,8 @@ const file_upload: Operation = {
     }
     if (foreign) throw opError('invalid_params', `${storagePath} holds the attachment of a page in source '${owner!.source_id}', so nothing was uploaded.`,
       'Upload it under another filename; an upload never replaces another source\'s attachment.');
+    const taken = await (await import('../raw-file-upload.ts')).attachmentKeyRefusal(ctx.engine, storagePath, pageSlug ?? null, sourceId, hash);
+    if (taken) throw taken;
 
     try {
       await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined);

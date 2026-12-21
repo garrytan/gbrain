@@ -212,6 +212,9 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
     return;
   }
 
+  const taken = await (await import('../core/raw-file-upload.ts')).attachmentKeyRefusal(engine, storagePath, pageSlug, 'default', hash);
+  if (taken) throw taken;
+
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
   await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined);
@@ -397,6 +400,9 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   const bucket = (config.storage as any).bucket || 'brain-files';
   const backend = (config.storage as StorageConfig).backend;
   const reference = `${backend}://${bucket}/${storagePath}`;
+
+  const taken = await (await import('../core/raw-file-upload.ts')).attachmentKeyRefusal(engine, storagePath, pageSlug, 'default', hash);
+  if (taken) throw taken;
 
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
