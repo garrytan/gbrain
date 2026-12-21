@@ -898,9 +898,10 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (shared) prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention);
       if (verifyAbsentOverlong && !(await verifyAbsentOverlong(tx))) throw pageRefusal('revision_conflict', 'The overlong file or its claimants changed before publication, so the purge left the page alone; retry after checking the file.', row, `Page ${row.slug}'s overlong target changed in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
       if (retentionFile && !committedFile) {
-        const race = await detectRetentionPurgeFileRace(tx, { sourceId: row.source_id, slug: row.slug, pageId: Number(snapshot.page.id), sourcePath: snapshot.page.source_path, restoredFile, filePath: file?.path });
+        const race = await detectRetentionPurgeFileRace(tx, { sourceId: row.source_id, slug: row.slug, pageId: Number(snapshot.page.id), sourcePath: snapshot.page.source_path, restoredFile, keepOrigin, filePath: file?.path });
         if (race === 'committed') throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
         if (race === 'restored') throw pageRefusal('revision_conflict', 'The page\'s file was restored while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file was restored in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
+        if (race === 'hold') throw pageRefusal('revision_conflict', 'A sync hold was recorded for the page while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug} received a tombstone_edited hold in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
       }
     } } : {}),
     apply: async tx => {

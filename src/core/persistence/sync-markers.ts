@@ -230,6 +230,7 @@ async function readTombstoneDeleteState(
     operation: string | null;
     kind: string | null;
     has_recoverable_until: boolean;
+    is_deleted_revert: boolean;
     sync: boolean;
     has_tombstone_hold: boolean;
   }>(`
@@ -237,17 +238,35 @@ async function readTombstoneDeleteState(
            d.operation,
            d.intent->>'kind' AS kind,
            (d.outcome->>'recoverable_until' IS NOT NULL) AS has_recoverable_until,
+           (d.outcome->>'deleted' = 'true') AS is_deleted_revert,
            ${syncDeleteOrigin('p')} AS sync,
-           EXISTS (
+           (EXISTS (
              SELECT 1
              FROM op_checkpoints h
              WHERE h.op = 'sync-hold'
                AND (h.completed_keys->0->>'page_id') = p.id::text
                AND h.completed_keys->0->>'source_id' = $1
+               AND h.completed_keys->0->>'incarnation' = s.incarnation::text
                AND h.completed_keys->0->>'code' = 'file_drift'
                AND h.completed_keys->0->'meta'->>'state' = 'tombstone_edited'
-           ) AS has_tombstone_hold
+           ) OR (p.source_path IS NOT NULL AND EXISTS (
+             SELECT 1
+             FROM op_checkpoints h
+             WHERE h.op = 'sync-hold'
+               AND NULLIF(h.completed_keys->0->>'page_id', '') IS NULL
+               AND h.completed_keys->0->>'source_id' = $1
+               AND h.completed_keys->0->>'incarnation' = s.incarnation::text
+               AND h.completed_keys->0->>'code' = 'file_drift'
+               AND h.completed_keys->0->'meta'->>'state' = 'tombstone_edited'
+               AND (
+                 h.completed_keys->0->>'source_path' = p.source_path
+                 OR h.completed_keys->0->>'path' = p.source_path
+                 OR regexp_replace(replace(COALESCE(h.completed_keys->0->>'source_path', ''), '\\', '/'), '^\\./+', '')
+                   = regexp_replace(replace(p.source_path, '\\', '/'), '^\\./+', '')
+               )
+           ))) AS has_tombstone_hold
     FROM pages p
+    JOIN sources s ON s.id = p.source_id
     LEFT JOIN LATERAL (
       SELECT r.sequence, r.operation, r.intent, r.outcome
       FROM persistence_requests r
@@ -288,7 +307,7 @@ async function readTombstoneDeleteState(
   const hasTombstoneHold = found?.has_tombstone_hold === true;
   if (!found || !found.operation) return { writeThrough: 'none', sync, hasTombstoneHold };
   if (found.written === 'true') return { writeThrough: 'removed', sync, hasTombstoneHold };
-  if (found.written === 'false' && !sync && (found.operation === 'delete_page' || found.kind === 'managed_maintenance_phantom_delete' || found.has_recoverable_until)) {
+  if (found.written === 'false' && !sync && (found.operation === 'delete_page' || found.operation === 'revert_version' || found.kind === 'managed_maintenance_phantom_delete' || found.has_recoverable_until || found.is_deleted_revert)) {
     return { writeThrough: 'kept', sync, hasTombstoneHold };
   }
   return { writeThrough: 'none', sync, hasTombstoneHold };
@@ -324,19 +343,21 @@ export async function evaluateRetentionPurgeFile(
     if (sync && filePresentOnDisk) return { committedFile, restoredFile: false, keepFile: true, keepOrigin: true, syncCommittedRefusal: true };
     return { committedFile, restoredFile: false, keepFile: true, keepOrigin: sync, syncCommittedRefusal: false };
   }
-  return { committedFile: false, restoredFile, keepFile, keepOrigin: restoredFile && !hasTombstoneHold, syncCommittedRefusal: false };
+  return { committedFile: false, restoredFile, keepFile, keepOrigin: restoredFile && (sync || !hasTombstoneHold), syncCommittedRefusal: false };
 }
 
-/** Re-checks commit and restore races inside publication validation before a retention purge can unlink a file. */
+/** Re-checks commit, restore, and hold races inside publication validation before a retention purge commits. */
 export async function detectRetentionPurgeFileRace(
   tx: BrainEngine,
-  input: { sourceId: string; slug: string; pageId: number; sourcePath: string | null | undefined; restoredFile: boolean; filePath?: string },
-): Promise<'committed' | 'restored' | null> {
+  input: { sourceId: string; slug: string; pageId: number; sourcePath: string | null | undefined; restoredFile: boolean; keepOrigin: boolean; filePath?: string },
+): Promise<'committed' | 'restored' | 'hold' | null> {
   const committed = await originCommitted(tx, input.sourceId, input.sourcePath);
   const restoredNow = !input.restoredFile && !!input.filePath && existsSync(input.filePath);
-  if (!committed && !restoredNow) return null;
-  const { writeThrough, sync } = await readTombstoneDeleteState(tx, input.sourceId, input.slug, input.pageId);
+  const checkHoldRace = input.restoredFile && input.keepOrigin;
+  if (!committed && !restoredNow && !checkHoldRace) return null;
+  const { writeThrough, sync, hasTombstoneHold } = await readTombstoneDeleteState(tx, input.sourceId, input.slug, input.pageId);
   if (committed && writeThrough !== 'kept') return 'committed';
   if (restoredNow && (writeThrough === 'removed' || sync)) return 'restored';
+  if (checkHoldRace && !sync && hasTombstoneHold) return 'hold';
   return null;
 }

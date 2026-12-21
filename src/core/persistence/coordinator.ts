@@ -173,6 +173,13 @@ const requestFix = (row: WriteRequest): Action => row.principal_kind === 'local_
   ? readFix(`Reads request ${row.request_id}'s durable receipt: its state and recorded error, read-only.`, { argv: ['gbrain', 'write-request', '--', row.request_id] })
   : ownerStatusFix(row.source_id);
 const confinementCheck = 'Inspect the canonical owner before resubmitting anything; how to repair the checkout is the user\'s decision.';
+function isRetentionAbsentRestore(row: WriteRequest, skill: boolean, beforeHash: string | null | undefined, content: unknown): boolean {
+  return !skill && row.operation === 'delete_page' && row.intent?.purge === true && row.intent?.retention === true && content === null && beforeHash === null;
+}
+function retentionAbsentRestoreConflict(row: WriteRequest, slug: string): OperationError {
+  return new OperationError('revision_conflict', 'The page\'s file appeared on disk while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.',
+    `Page ${slug}'s file appeared in source ${row.source_id}'s checkout before publication.`);
+}
 function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string, target?: { root: string; path: string; pageId: number | null; expectedRevision: string | null }): OperationError {
   const review = skill ? `review the edited files of ${row.slug}` : `preview the difference with gbrain sources reconcile ${row.source_id} ${row.slug} --preview on the brain host and apply the resolved preview`;
   const err = opError('source_changed', message,
@@ -673,10 +680,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         if ((current?.revision ?? null) !== page.observedRevision) {
           throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
         }
-        if (!skill && row.operation === 'delete_page' && row.intent?.purge === true && row.intent?.retention === true && file.content === null && file.expectedBeforeHash === null) {
-          throw new OperationError('revision_conflict', 'The page\'s file appeared on disk while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.',
-            `Page ${page.slug}'s file appeared in source ${row.source_id}'s checkout before publication.`);
-        }
+        if (isRetentionAbsentRestore(row, skill, file.expectedBeforeHash, file.content)) throw retentionAbsentRestoreConflict(row, page.slug);
         throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision', !skill && !companions.length && built.length === 1 && page.slug === row.slug ? { root: record.root, path: record.path, pageId: current?.page.id ?? null, expectedRevision: page.observedRevision } : undefined);
       }
       for (const { record, file, page } of built) {
@@ -755,6 +759,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (recovery) {
         const records = recoveryFiles(recovery);
         for (const record of records) if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) {
+          if (isRetentionAbsentRestore(row, skill, record.beforeHash, record.afterHash)) throw retentionAbsentRestoreConflict(row, row.slug);
           throw localEditRefusal('The canonical file changed during preparation.', row, skill, 'while the write was being prepared');
         }
         await hooks.boundary?.('before_publication', row);
@@ -764,9 +769,12 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           for (let index = 0; index < files.length; index++) {
             hooks.fileBoundary?.('before_file', row, index);
             const record = records[index];
-            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) {
+              if (isRetentionAbsentRestore(row, skill, record.beforeHash, record.afterHash)) throw retentionAbsentRestoreConflict(row, row.slug);
+              throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+            }
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
-            else publishFile(files[index], record.staging?.publication?.path, () => {
+            else if (record.beforeHash !== null || files[index].content !== null) publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
             });
@@ -921,8 +929,8 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
         { fix: ownerStatusFix(current.source_id) });
       try {
         if (!isTerminal(current)) for (const record of records) {
-          const absentDelete = !isBundleRecovery(current.recovery) && !record.door && record.beforeHash === null && record.afterHash === null;
-          const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
+          const absentDelete = !isBundleRecovery(current.recovery) && record.beforeHash === null && record.afterHash === null;
+          const actual = absentDelete ? null : isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
           if (!absentDelete && actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed outside publication.', current, 'was edited outside gbrain and');
         }
         // A terminal outcome's prior-file copy is dropped unread when its canonical file still holds the prior bytes.
@@ -934,8 +942,8 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
         if (!isTerminal(current)) for (let index = 0; index < records.length; index++) {
           const record = records[index];
           hooks.fileBoundary?.('before_restore', current, index);
-          const absentDelete = !isBundleRecovery(current.recovery) && !record.door && record.beforeHash === null && record.afterHash === null;
-          const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
+          const absentDelete = !isBundleRecovery(current.recovery) && record.beforeHash === null && record.afterHash === null;
+          const actual = absentDelete ? null : isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
           if (!absentDelete && actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and');
           // G2: a strict publication whose commit landed keeps the committed file; Git holds it.
           if (!isBundleRecovery(current.recovery) && await doorCommitLanded(record)) {

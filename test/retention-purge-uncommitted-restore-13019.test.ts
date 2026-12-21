@@ -502,5 +502,178 @@ for (const backend of testBackends()) {
       expect(restoredRevBytes).toContain('Milestones and scope for Acme Example.');
       expect(await latestPurgeSkippedReason(engine, revSlug)).toBe('restored_file');
     }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    test('strict canonical:git avoids unexpected_file_bytes on publication:prepared and consumer:prepared restores', () => managedBrain(async ({ engine, ctx, root }) => {
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+      const rel = 'notes/strict-prepared.md';
+      const slug = 'notes/strict-prepared';
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, rel), ROADMAP_NOTE);
+      await commitAll(root, 'add strict-prepared note');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: snap.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      expect(existsSync(join(root, rel))).toBe(false);
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // 1) Restore at consumer:prepared (pre-recovery guard defers cleanly without wedging).
+      let firedConsumer = false;
+      installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:prepared' || detail.operation !== 'delete_page' || firedConsumer) return;
+        firedConsumer = true;
+        await restoreUncommittedFromHistory(root, rel);
+      });
+      let first: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+      try { first = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+      expect(firedConsumer).toBe(true);
+      expect(first.deferred).toBe(1);
+      expect(first.failed).toBe(0);
+      expect(existsSync(join(root, rel))).toBe(true);
+
+      // Remove uncommitted file again so next purge enters publication:prepared with an absent target under strict canonical:git.
+      rmSync(join(root, rel));
+      let firedPub = false;
+      installFaultHook(async (point, detail) => {
+        if (point !== 'publication:prepared' || detail.operation !== 'delete_page' || firedPub) return;
+        firedPub = true;
+        await restoreUncommittedFromHistory(root, rel);
+      });
+      let second: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+      try { second = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+      expect(firedPub).toBe(true);
+      expect(second.deferred).toBe(1);
+      expect(second.failed).toBe(0);
+      expect(existsSync(join(root, rel))).toBe(true);
+      const wedged = await engine.executeRaw<{ state: string; blocked_reason: string | null }>(
+        `SELECT state, blocked_reason FROM persistence_requests WHERE source_id = 'default' AND state = 'recovering'`,
+      );
+      expect(wedged).toEqual([]);
+
+      // Retry settles database-only as restored_file and preserves the file.
+      const third = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(third.slugs).toEqual([slug]);
+      expect(existsSync(join(root, rel))).toBe(true);
+      expect(await latestPurgeSkippedReason(engine, slug)).toBe('restored_file');
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    test('working-tree tombstone_edited hold raised mid-preparation defers purge and preserves LC-1 marker; stale incarnation holds are ignored', () => managedBrain(async ({ engine, ctx, root }) => {
+      await engine.setConfig('sync.include_working_tree', 'true');
+      const rel = 'notes/wt-race.md';
+      const slug = 'notes/wt-race';
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, rel), ROADMAP_NOTE);
+      await commitAll(root, 'add wt-race note');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: snap.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      await commitAll(root, 'commit wt-race deletion');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Inject a stale-incarnation tombstone_edited hold; it must NOT prevent keepOrigin=true when no current hold exists.
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+      const staleInc = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ('sync-hold', $1, $2::text::jsonb, now())`,
+        [`default:${staleInc}:${rel}`, JSON.stringify([{ version: 1, source_id: 'default', incarnation: staleInc, path: rel, source_path: rel, slug, page_id: snap.page.id, code: 'file_drift', meta: { side: 'deleted', state: 'tombstone_edited', restored: true } }])],
+      );
+
+      // User restores uncommitted; before purge prepares, there is no CURRENT-incarnation hold yet.
+      await restoreUncommittedFromHistory(root, rel);
+
+      // During consumer:prepared, a concurrent working-tree sync records a current-incarnation tombstone_edited hold (with page_id: null to verify path matching too).
+      let raced = false;
+      installFaultHook(async (point, detail) => {
+        if (point !== 'consumer:prepared' || detail.operation !== 'delete_page' || raced) return;
+        raced = true;
+        await engine.executeRaw(
+          `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ('sync-hold', $1, $2::text::jsonb, now())`,
+          [`default:${srcRow!.incarnation}:${rel}`, JSON.stringify([{ version: 1, source_id: 'default', incarnation: srcRow!.incarnation, path: rel, source_path: rel, slug, page_id: null, code: 'file_drift', meta: { side: 'deleted', state: 'tombstone_edited', restored: true } }])],
+        );
+      });
+      let first: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+      try { first = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+      expect(raced).toBe(true);
+      expect(first.deferred).toBe(1);
+      expect(first.slugs).toEqual([]);
+      expect(existsSync(join(root, rel))).toBe(true);
+
+      // Retry observes the hold, purges DB-only as restored_file, and writes the origin-deleted marker so next sync holds purged_differs.
+      const second = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(second.slugs).toEqual([slug]);
+      expect(existsSync(join(root, rel))).toBe(true);
+      expect(await latestPurgeSkippedReason(engine, slug)).toBe('restored_file');
+      expect(await originDeletedMarkers(engine, rel)).toBe(1);
+
+      // Remove the synthetic pre-purge hold and commit the restored file; next sync MUST still hold purged_differs via the origin-deleted marker (LC-1 consent gate preserved).
+      await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = 'sync-hold'`);
+      await commitAll(root, 'commit restored wt-race');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect((await syncHolds(engine))[rel]).toEqual(['file_drift', 'deleted', 'purged_differs', true]);
+      expect(await engine.getPage(slug, { sourceId: 'default' })).toBeNull();
+    }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    test('sync-deleted tombstone keeps GST-2201 auto-restore despite legacy hold, and written=false deleting revert_version cleans leftover file', () => managedBrain(async ({ engine, ctx, root }) => {
+      // 1) Sync-deleted tombstone with a pre-existing tombstone_edited hold still sets keepOrigin=true (no marker).
+      const relA = 'notes/sync-legacy-a.md';
+      const relB = 'notes/sync-legacy-b.md';
+      const slugA = 'notes/sync-legacy-a';
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, relA), ROADMAP_NOTE);
+      writeFileSync(join(root, relB), ROADMAP_NOTE);
+      await commitAll(root, 'add sync-legacy twins');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      rmSync(join(root, relA));
+      await commitAll(root, 'git rm twin A');
+      await performManagedSync(engine, SYNC_OPTS);
+      const tombA = (await engine.readPageSnapshot(slugA, { sourceId: 'default', includeDeleted: true }))!;
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+      // 2) Deleting revert_version with write_through=false leaves file on disk; retention purge cleans that leftover.
+      const revRel = 'notes/reverted-kept.md';
+      const revSlug = 'notes/reverted-kept';
+      writeFileSync(join(root, revRel), ROADMAP_NOTE + '\nDistinct note for write_through=false revert_version test.\n');
+      await commitAll(root, 'add reverted-kept note');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Now inject the legacy hold on sync-deleted slugA and restore relA uncommitted (after revRel's commitAll).
+      await engine.executeRaw(
+        `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ('sync-hold', $1, $2::text::jsonb, now())`,
+        [`default:${srcRow!.incarnation}:${relA}`, JSON.stringify([{ version: 1, source_id: 'default', incarnation: srcRow!.incarnation, path: relA, source_path: relA, slug: slugA, page_id: null, code: 'file_drift', meta: { side: 'deleted', state: 'tombstone_edited' } }])],
+      );
+      await restoreUncommittedFromHistory(root, relA);
+      const live1 = (await engine.readPageSnapshot(revSlug, { sourceId: 'default' }))!;
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: revSlug, expected_revision: live1.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const tomb1 = (await engine.readPageSnapshot(revSlug, { sourceId: 'default', includeDeleted: true }))!;
+      await submitPageMutation(ctx, { operation: 'restore_page', params: { slug: revSlug, expected_revision: tomb1.revision, request_id: randomUUID() } });
+      await settleManagedGitEffects(engine);
+      const live2 = (await engine.readPageSnapshot(revSlug, { sourceId: 'default' }))!;
+      const versions = await engine.executeRaw<{ id: number; is_deleted: boolean | null }>(
+        `SELECT id, is_deleted FROM page_versions WHERE page_id = $1 ORDER BY id DESC`,
+        [live2.page.id],
+      );
+      const deletedVersion = versions.find(v => v.is_deleted === true)!;
+      await engine.setConfig('sync.write_through', 'false');
+      await submitPageMutation(ctx, {
+        operation: 'revert_version',
+        params: { slug: revSlug, version_id: deletedVersion.id, expected_revision: live2.revision, request_id: randomUUID() },
+      });
+      await settleManagedGitEffects(engine);
+      await engine.setConfig('sync.write_through', 'true');
+      expect(existsSync(join(root, revRel))).toBe(true);
+
+      const cyclePurged = await purgeDeletedPagesForCycle(engine, 0);
+      expect(cyclePurged.slugs.sort()).toEqual([revSlug, slugA].sort());
+      // Sync-deleted tombstone preserved GST-2201 keepOrigin=true (0 origin-deleted markers) and kept restored file:
+      expect(existsSync(join(root, relA))).toBe(true);
+      expect(await latestPurgeSkippedReason(engine, slugA)).toBe('restored_file');
+      expect(await originDeletedMarkers(engine, relA)).toBe(0);
+      // Deleting revert_version with write_through=false cleaned leftover committed file:
+      expect(existsSync(join(root, revRel))).toBe(false);
+    }, { databaseUrl, setup: repoSetup }), 240_000);
   });
 }
