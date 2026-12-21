@@ -10,6 +10,7 @@ import {
   type ParseOpts,
 } from '../markdown.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
+import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { alignWithStored } from './align-stored.ts';
@@ -287,7 +288,7 @@ function buildFrontmatterDiff(
     if (!Object.hasOwn(beforeYaml, 'slug') || digest(beforeYaml.slug) !== digest(targetYaml.slug)) {
       set.slug = targetYaml.slug;
     }
-  } else if (Object.hasOwn(beforeYaml, 'slug') && typeof beforeYaml.slug === 'string' && beforeYaml.slug !== parsedTarget.slug) {
+  } else if (Object.hasOwn(beforeYaml, 'slug') && parsedBefore.slug !== parsedTarget.slug) {
     remove.push('slug');
   }
 
@@ -316,7 +317,6 @@ function verifyPreservedRoundTrip(
   filePath: string,
   parseOpts: ParseOpts | undefined,
   parsedTarget: ParsedMarkdown,
-  targetYaml: Record<string, unknown>,
   edit: FrontmatterKeyEdit,
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
@@ -325,11 +325,10 @@ function verifyPreservedRoundTrip(
   if (!checkRawYaml) return false;
   if (Object.hasOwn(edit.set, 'slug') && digest(checkRawYaml.slug) !== digest(edit.set.slug)) return false;
   const check = parseMarkdown(spliced, filePath, parseOpts);
-  const targetAlign: Pick<Page, 'type' | 'frontmatter'> = {
-    type: parsedTarget.type,
-    frontmatter: parsedTarget.frontmatter,
-  };
-  const checkType = importedFileType(check, targetAlign, inferred);
+  if (check.slug !== parsedTarget.slug) return false;
+  const checkType = stored && stored.type === parsedTarget.type
+    ? importedFileType({ ...check, frontmatter: { ...check.frontmatter } }, stored, inferred)
+    : check.type;
   const checkFm = comparableFrontmatter(check.frontmatter);
   const targetFm = comparableFrontmatter(parsedTarget.frontmatter);
   for (const key of RECONCILE_SAFETY_KEYS) {
@@ -339,9 +338,7 @@ function verifyPreservedRoundTrip(
   }
   const actual = fileCanonical({ ...check, type: checkType, frontmatter: checkFm }, check.tags);
   const expected = fileCanonical({ ...parsedTarget, frontmatter: targetFm }, parsedTarget.tags);
-  if (digest(actual) !== digest(expected)) return false;
-  if (Object.hasOwn(targetYaml, 'slug') && check.slug !== parsedTarget.slug) return false;
-  return true;
+  return digest(actual) === digest(expected);
 }
 
 /**
@@ -390,10 +387,13 @@ export function preserveMatchedFileFrontmatter(
   );
   const hasFrontmatterChanges = Object.keys(edit.set).length > 0 || edit.remove.length > 0;
   if (beforeEnv.language === 'json') {
-    if (hasFrontmatterChanges) return null;
+    if (hasFrontmatterChanges || parsedBefore.slug !== parsedTarget.slug) return null;
     const spliced = joinEnvelope(beforeEnv, beforeEnv.block, contentEnv.body);
     const check = parseMarkdown(spliced, filePath, parseOpts);
-    const checkType = importedFileType(check, { type: parsedTarget.type, frontmatter: parsedTarget.frontmatter }, inferred);
+    if (check.slug !== parsedTarget.slug) return null;
+    const checkType = stored && stored.type === parsedTarget.type
+      ? importedFileType({ ...check, frontmatter: { ...check.frontmatter } }, stored, inferred)
+      : check.type;
     return digest(fileCanonical({ ...check, type: checkType }, check.tags)) === digest(fileCanonical(parsedTarget, parsedTarget.tags))
       ? spliced
       : null;
@@ -403,7 +403,7 @@ export function preserveMatchedFileFrontmatter(
     const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
     if (nextBlock === null) return null;
     const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
-    return verifyPreservedRoundTrip(spliced, nextBlock, filePath, parseOpts, parsedTarget, targetYaml!, keyEdit, stored, inferred)
+    return verifyPreservedRoundTrip(spliced, nextBlock, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred)
       ? spliced
       : null;
   };
@@ -481,6 +481,7 @@ export async function frontmatterDriftWrite(
   const contentEnv = parseFrontmatterEnvelope(content);
   if (!contentEnv) return null;
   const spliced = joinEnvelope(fileEnv, fileEnv.block, contentEnv.body);
+  if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return null;
   const check = parseMarkdown(spliced, slug, { activePack });
   const checkType = importedFileType(check, snapshot.page, false);
   return digest(check.frontmatter) === digest(file.frontmatter)

@@ -131,6 +131,8 @@ export interface PersistenceEffect {
     commit_trailer?: string;
     /** G2 (git-door.ts): the file was committed with its publication (a strict source); the effect only pushes. */
     push_only?: boolean;
+    /** #13043 / #8896: raw on-disk frontmatter bytes were preserved; do not exempt the Git commit from pre-push secret scanning. */
+    unverified_raw_frontmatter?: boolean;
     /** #12022: page A's deleted canonical file committed ahead of walking rewritten derived target pages B. */
     deleted_target?: { relative_path: string; slug?: string; expected_hash?: string | null; head_pin?: GitHeadPin; push_only?: boolean };
     deleted_target_done?: boolean;

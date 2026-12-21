@@ -128,7 +128,7 @@ interface PreparedMutationBase {
  * A page file target; `publishMode` (Google pages) is the exact mode it publishes with, and its created directories get 0700.
  * `commit` (trusted local preparers only) rides the Git effect into the commit message.
  */
-export type PageMutationFile = MutationFile & { publishMode?: number; commit?: GitCommitNote; expectedHeadPin?: GitHeadPin };
+export type PageMutationFile = MutationFile & { publishMode?: number; commit?: GitCommitNote; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean };
 /**
  * GBRA-190 G4 (D2): another page a page publication writes in the same transaction, under the same recovery record and
  * in the same Git commit as the request's own page (a withdrawal's other pages, or the memory/unattributed row a
@@ -797,7 +797,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (door) Object.assign(outcome.persistence as object, { git_state: 'committed', git_commit: await commitThroughDoor(door.root,
         doorFiles.map((record, index) => {
           const f = files[index] as PageMutationFile | undefined;
-          return { path: record.path, planned: record.afterHash, note: f?.commit, ...(f?.expectedHeadPin ? { expectedHeadPin: f.expectedHeadPin } : {}) };
+          return { path: record.path, planned: record.afterHash, note: f?.commit, ...(f?.expectedHeadPin ? { expectedHeadPin: f.expectedHeadPin } : {}), ...(f?.unverifiedRawFrontmatter ? { unverified: true } : {}) };
         }), lock ?? undefined,
         paths => Object.assign(outcome.persistence as object, { git_index_restored: paths })) });
       // D2: a multi-page publication's Git and embedding effects walk every page it wrote (effect-targets.ts targets).

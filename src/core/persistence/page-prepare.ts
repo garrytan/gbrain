@@ -593,7 +593,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
           : null)
       : null;
     if (landedContent !== null && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null) {
-      return { path, root, content: landedContent, expectedBeforeHash: beforeHash() };
+      return { path, root, content: landedContent, expectedBeforeHash: beforeHash(), ...(landedContent !== content ? { unverifiedRawFrontmatter: true } : {}) };
     }
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
@@ -614,7 +614,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
         await observeShadowDriftReason(engine, { row, reason: 'unrecorded_source_path' });
       } else if (!adopt.length && options.deleting !== true && row.worktree_id) {
         const classified = await resolveClassifiedFileDrift(engine, { row, binding, root, path, snapshot, remote: options.remote === true, multiPageTargets: options.multiPageTargets, activePack: options.activePack, clock: options.clock, driftRefusal, computeSplice: () => typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES ? frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : Promise.resolve(null) });
-        if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash() };
+        if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash(), ...(classified.splice !== content ? { unverifiedRawFrontmatter: true } : {}) };
       }
 
       // #6693: a committed Git change sync has not imported yet (another agent's commit), on a page that records its file.
@@ -626,7 +626,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       // #8109: drift confined to ordinary frontmatter keys never blocks a write that leaves the frontmatter alone.
       const spliced = !adopt.length && options.deleting !== true && typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
         ? await frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : null;
-      if (spliced !== null) return { path, root, content: spliced, expectedBeforeHash: beforeHash() };
+      if (spliced !== null) return { path, root, content: spliced, expectedBeforeHash: beforeHash(), ...(spliced !== content ? { unverifiedRawFrontmatter: true } : {}) };
       // GST-1601: the drifted file rides the refusal, so the owner can adopt a one-sided local edit (local-edit-adoption.ts).
       throw driftRefusal(true);
     }
@@ -636,7 +636,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const preserved = matches && !options.exactContent && beforeUtf8 !== null && typeof content === 'string'
       ? preserveMatchedFileFrontmatter(beforeUtf8, content, row.slug, { activePack: options.activePack }, snapshot.page)
       : null;
-    return { path, root, content: preserved ?? content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+    const finalContent = preserved !== null && Buffer.byteLength(preserved, 'utf8') <= PUSH_SCAN_MAX_FILE_BYTES ? preserved : content;
+    const unverifiedRawFrontmatter = typeof finalContent === 'string' && typeof content === 'string' && finalContent !== content;
+    return { path, root, content: finalContent, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(unverifiedRawFrontmatter ? { unverifiedRawFrontmatter: true } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);

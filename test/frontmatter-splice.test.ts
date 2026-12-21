@@ -239,4 +239,51 @@ describe('preserveMatchedFileFrontmatter', () => {
     });
     expect(preserveMatchedFileFrontmatter(before, fmChanged, 'people/alice-example')).toBeNull();
   });
+
+  test('removes mismatched non-string YAML slug scalars and fails closed on mismatched ---json slug', () => {
+    const yamlBadSlug = '---\n# keep comment\ntitle: Doc\nslug: 123\nzip: 02134\n---\n\nOld body.\n';
+    const target = render('notes/doc', {
+      type: 'note',
+      title: 'Doc',
+      compiled_truth: 'New body.',
+      frontmatter: { zip: 2134 },
+    });
+    const out = preserveMatchedFileFrontmatter(yamlBadSlug, target, 'notes/doc');
+    expect(out).not.toBeNull();
+    expect(out).toContain('# keep comment\n');
+    expect(out).toContain('zip: 02134\n');
+    expect(out).not.toContain('slug: 123');
+    expect(parseMarkdown(out!, 'notes/doc').slug).toBe('notes/doc');
+
+    const jsonBadSlug = '---json\n{"title": "Doc", "type": "note", "slug": 123}\n---\n\nOld body.\n';
+    expect(preserveMatchedFileFrontmatter(jsonBadSlug, target, 'notes/doc')).toBeNull();
+  });
+
+  test('splices explicit type and safety keys when stored is omitted or pre-write type differs', () => {
+    const implicitType = '---\n# keep comment\ntitle: Alice Example\nzip: 02134\n---\n\nOld body.\n';
+    const targetCompany = render('people/alice-example', {
+      type: 'company',
+      title: 'Alice Example',
+      compiled_truth: 'New body.',
+      frontmatter: { zip: 2134, embed_skip: true },
+    });
+
+    // Without stored (writePageThrough): type: company and embed_skip: true are both spliced into raw frontmatter.
+    const outNoStored = preserveMatchedFileFrontmatter(implicitType, targetCompany, 'people/alice-example');
+    expect(outNoStored).not.toBeNull();
+    expect(outNoStored).toContain('# keep comment\n');
+    expect(outNoStored).toContain('zip: 02134\n');
+    expect(outNoStored).toContain('type: company\n');
+    expect(outNoStored).toContain('embed_skip: true\n');
+    expect(parseMarkdown(outNoStored!, 'people/alice-example').type).toBe('company');
+
+    // With pre-write stored (type: person): changing to company still splices type: company.
+    const outWithPreStored = preserveMatchedFileFrontmatter(implicitType, targetCompany, 'people/alice-example', undefined, {
+      type: 'person',
+      frontmatter: { zip: 2134 },
+    });
+    expect(outWithPreStored).not.toBeNull();
+    expect(outWithPreStored).toContain('type: company\n');
+    expect(parseMarkdown(outWithPreStored!, 'people/alice-example').type).toBe('company');
+  });
 });

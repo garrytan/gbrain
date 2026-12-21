@@ -11,7 +11,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -22,12 +22,20 @@ import { parseMarkdown } from '../src/core/markdown.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { prepareFileTarget } from '../src/core/persistence/page-prepare.ts';
+import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import { readLedger, resetLedgerCacheForTests } from '../src/core/git/commit-ledger.ts';
+import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/write-through.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const richFrontmatter = (title: string, extra: string[] = [], eol: '\n' | '\r\n' = '\n') => [
   '---',
@@ -394,6 +402,107 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     expect(danAfter).toContain('Strict landed append.');
   }, brainOpts()), 180_000);
 
+  test('#8896 secret-scan non-exemption: uncommitted secret in YAML comment is never exempted as verified on strict door or async Git effect', () => withEnv({ GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, () => managedBrain(async ({ engine, ctx, root }) => {
+    const samplePat = 'ghp_' + 'Zt4q'.repeat(9);
+    const expectSecretRefusal = async () => {
+      try { await pushGitRoot(root); } catch (e) { return e as { code?: string }; }
+      throw new Error('expected pushGitRoot to refuse with publish_secret_found');
+    };
+    const remoteDir = mkdtempSync(join(tmpdir(), 'gbrain-13043-remote-'));
+    try {
+      git(remoteDir, 'init', '-q', '--bare', '-b', 'main');
+      git(root, 'branch', '-M', 'main');
+      git(root, 'remote', 'add', 'origin', remoteDir);
+      mkdirSync(join(root, 'people'), { recursive: true });
+      const alicePath = join(root, 'people/alice-example.md');
+      const bobPath = join(root, 'people/bob-example.md');
+      writeFileSync(alicePath, richFrontmatter('Alice Example', [], '\n') + 'Alice Example works at Acme Example.\n');
+      writeFileSync(bobPath, richFrontmatter('Bob Example', [], '\n') + 'Bob Example works at Acme Example.\n');
+      commitAll(root, 'seed clean pages');
+      git(root, 'push', '-q', '-u', 'origin', 'main');
+      expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+
+      const seedHead = git(root, 'rev-parse', 'HEAD').trim();
+      // 1. Non-strict async Git effect: inject uncommitted secret-shaped YAML comment on disk before remember.
+      writeFileSync(alicePath, richFrontmatter('Alice Example', [`# leaked: ${samplePat}`], '\n') + 'Alice Example works at Acme Example.\n');
+      expect(await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Alice Example enjoys tea', provenance: 'test', visibility: 'world' }))
+        .toMatchObject({ state: 'committed', status: 'inserted' });
+      // Drain the async Git effect: it must commit locally with verified: false, then hold push on publish_secret_found.
+      for (let i = 0; i < 20; i++) {
+        await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+        const held = await engine.executeRaw<{ state: string; error_code: string | null }>(
+          `SELECT state, error_code FROM persistence_effects WHERE source_id='default' AND kind='git' AND error_code='publish_secret_found'`,
+        );
+        if (held.length > 0) break;
+        await Bun.sleep(50);
+      }
+      resetLedgerCacheForTests();
+      const nonStrictCommit = git(root, 'rev-parse', 'HEAD').trim();
+      expect(nonStrictCommit).not.toBe(seedHead);
+      const nonStrictEntry = readLedger(join(root, '.git')).find(r => r.e === 'commit' && r.sha === nonStrictCommit);
+      expect(nonStrictEntry).toBeDefined();
+      expect(nonStrictEntry?.verified).toBeUndefined();
+      const heldEffects = await engine.executeRaw<{ state: string; error_code: string | null }>(
+        `SELECT state, error_code FROM persistence_effects WHERE source_id='default' AND kind='git' AND state <> 'committed'`,
+      );
+      expect(heldEffects.some(r => r.error_code === 'publish_secret_found')).toBe(true);
+      expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(seedHead);
+      // Direct pushGitRoot must also scan the unverified commit and refuse push with publish_secret_found.
+      expect((await expectSecretRefusal()).code).toBe('publish_secret_found');
+      expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(seedHead);
+
+      // 2. Strict canonical Git door commit: inject uncommitted secret-shaped YAML comment on disk before remember.
+      await strict(engine);
+      writeFileSync(bobPath, richFrontmatter('Bob Example', [`# leaked: ${samplePat}`], '\n') + 'Bob Example works at Acme Example.\n');
+      const strictRes = await call(ctx, 'remember', { entity: 'people/bob-example', fact: 'Bob Example enjoys coffee', provenance: 'test', visibility: 'world' });
+      expect(strictRes).toMatchObject({ state: 'committed', status: 'inserted' });
+      resetLedgerCacheForTests();
+      const strictCommit = strictRes.persistence.git_commit as string;
+      const strictEntry = readLedger(join(root, '.git')).find(r => r.e === 'commit' && r.sha === strictCommit);
+      expect(strictEntry).toBeDefined();
+      expect(strictEntry?.verified).toBeUndefined();
+      expect((await expectSecretRefusal()).code).toBe('publish_secret_found');
+      expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(seedHead);
+    } finally {
+      resetLedgerCacheForTests();
+      rmSync(remoteDir, { recursive: true, force: true });
+    }
+  }, brainOpts())), 180_000);
+
+  test('prepareFileTarget never emits a preserved CRLF file exceeding PUSH_SCAN_MAX_FILE_BYTES', () => managedBrain(async ({ engine, root }) => {
+    mkdirSync(join(root, 'notes'), { recursive: true });
+    // Create a valid CRLF page whose body is ~1.1M short lines (~23 MiB CRLF, under PAGE_MAX_BYTES),
+    // then prepare a write whose LF render is just under 25 MiB while CRLF expansion exceeds PUSH_SCAN_MAX_FILE_BYTES.
+    const headCrlf = '---\r\n# keep: large-page comment\r\ntitle: Large CRLF\r\ntype: note\r\n---\r\n\r\n';
+    const smallBody = 'Line.\r\n'.repeat(10);
+    const filePath = join(root, 'notes/large-crlf.md');
+    writeFileSync(filePath, headCrlf + smallBody);
+    commitAll(root, 'seed large crlf');
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+
+    const snap = (await engine.readPageSnapshot('notes/large-crlf', { sourceId: 'default' }))!;
+    const binding = (await getWorktreeBinding(engine, 'default'))!;
+    // Construct an incoming LF rendered file with ~1.4M short lines: ~25.2 MB LF? Keep LF <= 25 MiB (26,214,400) while CRLF > 25 MiB.
+    // 1,350,000 lines * 19 bytes ("123456789012345678\n") = 25,650,000 bytes LF (<= 26,214,400); CRLF adds 1,350,000 bytes -> 27,000,000 bytes (> 26,214,400).
+    const bigLfBody = '123456789012345678\n'.repeat(1_350_000);
+    const incomingLf = `---\ntype: note\ntitle: Large CRLF\n---\n\n${bigLfBody}`;
+    expect(Buffer.byteLength(incomingLf, 'utf8')).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
+    expect(Buffer.byteLength(incomingLf.replace(/\n/g, '\r\n'), 'utf8')).toBeGreaterThan(PUSH_SCAN_MAX_FILE_BYTES);
+
+    const target = await prepareFileTarget(
+      engine,
+      { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/large-crlf' },
+      snap,
+      incomingLf,
+    );
+    expect(target).toBeDefined();
+    expect(typeof target!.content).toBe('string');
+    expect(Buffer.byteLength(target!.content as string, 'utf8')).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
+    // Fell back cleanly to canonical LF content rather than exceeding the 25 MiB cap.
+    expect(target!.content).toBe(incomingLf);
+    expect(target!.unverifiedRawFrontmatter).toBeUndefined();
+  }, brainOpts()), 180_000);
+
   test('frontmatterDriftWrite splices body-only writes over drifted CRLF frontmatter preserving comments, raw values, and EOL', () => managedBrain(async ({ engine, ctx, root }) => {
     mkdirSync(join(root, 'people'), { recursive: true });
     const eol = '\r\n' as const;
@@ -443,6 +552,75 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
         assertPureEol(after, eol);
         expect(after).toContain('Updated classic body line 1.');
       }
+
+      // Updating page.type on an implicit-type file and adding embed_skip must splice both keys while preserving comments & raw values.
+      const implicitSlug = 'people/classic-retype';
+      const implicitInitial = [
+        '---',
+        '# keep: implicit-type file comment',
+        'title: Classic Retype',
+        'zip: 02134',
+        '---',
+        '',
+        'Initial retype body.',
+        '',
+      ].join('\n');
+      const implicitPath = join(tmp, `${implicitSlug}.md`);
+      writeFileSync(implicitPath, implicitInitial);
+      await importFromContent(engine.engine, implicitSlug, implicitInitial, { noEmbed: true, sourceId: 'default', sourcePath: `${implicitSlug}.md` });
+      const implicitPage = (await engine.engine.getPage(implicitSlug, { sourceId: 'default' }))!;
+      await engine.engine.putPage(implicitSlug, {
+        type: 'company',
+        title: implicitPage.title,
+        compiled_truth: 'Updated retype body.',
+        timeline: '',
+        frontmatter: { ...implicitPage.frontmatter, embed_skip: true },
+        source_id: 'default',
+      });
+      // Omit expectedFileBytes to also exercise the disk-read fallback path.
+      const retypeRes = await writePageThrough(engine.engine, implicitSlug, { sourceId: 'default' });
+      expect(retypeRes.written).toBe(true);
+      const retypeAfter = readFileSync(implicitPath, 'utf8');
+      expect(retypeAfter).toContain('# keep: implicit-type file comment\n');
+      expect(retypeAfter).toContain('zip: 02134\n');
+      expect(retypeAfter).toContain('type: company\n');
+      expect(retypeAfter).toContain('embed_skip: true\n');
+      expect(parseMarkdown(retypeAfter, implicitSlug).type).toBe('company');
+      expect(parseMarkdown(retypeAfter, implicitSlug).frontmatter.embed_skip).toBe(true);
+
+      // Malformed existing YAML falls back cleanly to canonical render when expectedFileBytes is omitted.
+      const badYamlSlug = 'people/classic-bad-yaml';
+      const badYamlPath = join(tmp, `${badYamlSlug}.md`);
+      await engine.engine.putPage(badYamlSlug, {
+        type: 'person',
+        title: 'Classic Bad Yaml',
+        compiled_truth: 'Recovered body.',
+        timeline: '',
+        frontmatter: {},
+        source_id: 'default',
+      });
+      writeFileSync(badYamlPath, '---\n: broken: [yaml\n---\n\nOld\n');
+      const badYamlRes = await writePageThrough(engine.engine, badYamlSlug, { sourceId: 'default' });
+      expect(badYamlRes.written).toBe(true);
+      expect(parseMarkdown(readFileSync(badYamlPath, 'utf8'), badYamlSlug).compiled_truth).toBe('Recovered body.');
+
+      // Symlink target is skipped by lstatSync.isFile() during frontmatter pre-read and safely replaced with canonical render.
+      const symSlug = 'people/classic-symlink';
+      const symTarget = join(tmp, 'people/symlink-target-secret.md');
+      const symPath = join(tmp, `${symSlug}.md`);
+      writeFileSync(symTarget, '---\n# should-not-be-copied-from-symlink\ntitle: Classic Symlink\ntype: person\n---\n\nTarget\n');
+      symlinkSync(symTarget, symPath);
+      await engine.engine.putPage(symSlug, {
+        type: 'person',
+        title: 'Classic Symlink',
+        compiled_truth: 'Fresh canonical body.',
+        timeline: '',
+        frontmatter: {},
+        source_id: 'default',
+      });
+      const symRes = await writePageThrough(engine.engine, symSlug, { sourceId: 'default' });
+      expect(symRes.written).toBe(true);
+      expect(readFileSync(symPath, 'utf8')).not.toContain('# should-not-be-copied-from-symlink');
     } finally {
       await engine.close();
       rmSync(tmp, { recursive: true, force: true });

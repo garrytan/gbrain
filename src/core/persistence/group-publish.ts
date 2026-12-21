@@ -444,7 +444,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       if (strict && recorded.size) {
         // GBRA-217: notes are settled after every member applied, so a member a later one made private carries no reason.
         const notes = await settleGroupCommitNotes(tx, [...recorded.keys()].map(i => ({ row: rows[i]!, note: prepared[i]!.file?.commit, outcome: outcomes[i]! })));
-        const commit = await commitThroughDoor(binding.local_path!, [...recorded].map(([i, member], n) => ({ path: member.record.path, planned: member.record.afterHash, note: notes[n], ...(prepared[i]!.file?.expectedHeadPin ? { expectedHeadPin: prepared[i]!.file!.expectedHeadPin } : {}) })), lane || joined ? undefined : lock,
+        const commit = await commitThroughDoor(binding.local_path!, [...recorded].map(([i, member], n) => ({ path: member.record.path, planned: member.record.afterHash, note: notes[n], ...(prepared[i]!.file?.expectedHeadPin ? { expectedHeadPin: prepared[i]!.file!.expectedHeadPin } : {}), ...(prepared[i]!.file?.unverifiedRawFrontmatter ? { unverified: true } : {}) })), lane || joined ? undefined : lock,
           paths => {
             for (const [i, member] of recorded) {
               const rel = relative(binding.local_path!, member.record.path).split(sep).join('/');

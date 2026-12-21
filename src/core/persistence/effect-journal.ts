@@ -103,6 +103,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     const headPin = prepared.file.expectedHeadPin;
     queue('git', { relative_path: relative(ownerPath, prepared.file.path).split(sep).join('/'),
       expected_hash: prepared.file.content === null ? null : fileContentHash(prepared.file.content),
+      ...(prepared.file.unverifiedRawFrontmatter ? { unverified_raw_frontmatter: true } : {}),
       ...(headPin ? { head_pin: headPin } : {}),
       ...(opts.pushOnly ? { push_only: true } : commit ? { commit_subject: commit.subject, commit_line: commit.line, ...(commit.trailers?.length ? { commit_trailers: commit.trailers } : {}) } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
