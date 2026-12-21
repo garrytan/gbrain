@@ -33,7 +33,7 @@ interface DedicatedDdlClient {
 }
 
 interface ConnectionManagerLike {
-  openDedicatedDdlClient?: () => Promise<DedicatedDdlClient | null>;
+  openDedicatedDdlClient?: (opts?: { skipStartupWorkMem?: boolean }) => Promise<DedicatedDdlClient | null>;
   ddl?: () => Promise<DedicatedDdlPool>;
   isDualPoolActive?: () => boolean;
   hasDirectDdlRoute?: () => boolean;
@@ -85,7 +85,7 @@ export async function withSessionDdlConnection<T>(
   const cm = pg.connectionManager;
 
   if (cm && typeof cm.openDedicatedDdlClient === 'function') {
-    const dedicated = await cm.openDedicatedDdlClient();
+    const dedicated = await cm.openDedicatedDdlClient({ skipStartupWorkMem: true });
     if (!dedicated || dedicated.sql.options?.prepare === false) {
       if (dedicated) {
         await dedicated.close().catch(() => {});

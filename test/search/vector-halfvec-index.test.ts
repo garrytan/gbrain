@@ -72,6 +72,8 @@ import {
 } from '../../src/core/postgres-engine/vector-halfvec-upgrade.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { OperationError } from '../../src/core/ops/contract.ts';
+import { ConnectionManager } from '../../src/core/connection-manager.ts';
+import { createReadOnlyEngine } from '../../src/core/read-only-engine.ts';
 
 const col1024 = { name: 'embedding', type: 'vector' as const, dimensions: 1024, embeddingModel: 'voyage:voyage-4' };
 const col3072 = { name: 'embedding', type: 'vector' as const, dimensions: 3072, embeddingModel: 'openai:text-embedding-3-large' };
@@ -902,7 +904,8 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     expect(txSkipped.reason).toBe('transaction_pooler_unsupported');
     expect(txPoolDdl).toEqual([]);
 
-    // 4) checkHalfvecDsmHeadroom: 42501 on data_directory, null workers fails closed, workers=0 short-circuits, macOS local allowed, dual-pool DDL mwm enforced
+    // 4) checkHalfvecDsmHeadroom: 42501 on data_directory fails closed (even on darwin/linux loopback tunnels),
+    //    verified local data_directory allows darwin non_posix_dsm, mwm < 64 MiB passes below_remote_shm_floor, null workers fails closed
     const nonSuperPg = {
       kind: 'postgres' as const,
       executeRaw: async (sql: string) => {
@@ -911,7 +914,26 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
         return [];
       },
     };
-    const macOk = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { platform: 'darwin' });
+    const nonSuperDarwinClosed = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { platform: 'darwin' });
+    expect(nonSuperDarwinClosed.ok).toBe(false);
+    expect(nonSuperDarwinClosed.source).toBe('unverified');
+    expect(nonSuperDarwinClosed.reason).toBe('dsm_shm_unverified');
+    const nonSuperLinuxClosed = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { platform: 'linux' });
+    expect(nonSuperLinuxClosed.ok).toBe(false);
+    expect(nonSuperLinuxClosed.source).toBe('unverified');
+    expect(nonSuperLinuxClosed.reason).toBe('dsm_shm_unverified');
+    const nonSuperSmallMwm = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { platform: 'linux', maintenanceWorkMemBytes: 32 * 1024 * 1024 });
+    expect(nonSuperSmallMwm.ok).toBe(true);
+    expect(nonSuperSmallMwm.source).toBe('below_remote_shm_floor');
+    const localVerifiedMacPg = {
+      kind: 'postgres' as const,
+      executeRaw: async (sql: string) => {
+        if (sql.includes('data_directory')) return [{ data_directory: '/tmp' }];
+        if (sql.includes('AS mwm')) return [{ mwm: 64 * 1024 * 1024, workers: 2, dsm_type: 'posix', server_addr: '127.0.0.1' }];
+        return [];
+      },
+    };
+    const macOk = await checkHalfvecDsmHeadroom(localVerifiedMacPg as never, { embedded_chunks_estimate: 50_000 }, { platform: 'darwin' });
     expect(macOk.ok).toBe(true);
     expect(macOk.source).toBe('non_posix_dsm');
     const serialOk = await checkHalfvecDsmHeadroom(nonSuperPg as never, { embedded_chunks_estimate: 50_000 }, { maxParallelMaintenanceWorkers: 0, shmAvailableBytes: 1024 });
@@ -1017,8 +1039,9 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       connectionManager: { resolveDirectUrl: () => 'postgres://db.remote.example.com:5432/gbrain' },
     })).toBe(false);
 
-    // B2: short_lived dual-pool routes through openDedicatedDdlClient() and fails closed if null or prepare=false
+    // B2 + Option A: short_lived dual-pool routes through openDedicatedDdlClient({ skipStartupWorkMem: true }) and fails closed if null or prepare=false
     const dedicatedSqls: string[] = [];
+    const dedicatedClientOpts: unknown[] = [];
     let dedicatedClosed = false;
     const shortLivedEng = {
       ...mockPgLifecycle({
@@ -1031,7 +1054,9 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       connectionManager: {
         isDualPoolActive: () => true,
         hasDirectDdlRoute: () => true,
-        openDedicatedDdlClient: async () => ({
+        openDedicatedDdlClient: async (opts?: { skipStartupWorkMem?: boolean }) => {
+          dedicatedClientOpts.push(opts);
+          return ({
           sql: {
             options: { prepare: true },
             reserve: async () => ({
@@ -1045,7 +1070,8 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
             }),
           },
           close: async () => { dedicatedClosed = true; },
-        }),
+        });
+        },
       },
     };
     const lockRes = await withHalfvecBuildAdvisoryLock(shortLivedEng as never, async conn => {
@@ -1255,5 +1281,60 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     };
     expect(await checkIncompatibleHalfvecMigrationInFlight(deniedProgEng as never)).toBe('content_chunks_index_build_in_progress');
     expect(migDdl).toEqual([]);
+
+    // Option A #1: withSessionDdlConnection passes { skipStartupWorkMem: true } and ConnectionManager honors it on direct URLs
+    expect(dedicatedClientOpts).toEqual([{ skipStartupWorkMem: true }]);
+    const cm = new ConnectionManager({
+      url: 'postgresql://pooler.example.com:6543/gbrain_test',
+      directUrl: 'postgresql://db.direct.example.com:5432/gbrain_test',
+    });
+    (cm as unknown as { ddl: () => Promise<{ options: { prepare: boolean } }> }).ddl = async () => ({ options: { prepare: true } });
+    const defaultClient = await cm.openDedicatedDdlClient();
+    const skippedClient = await cm.openDedicatedDdlClient({ skipStartupWorkMem: true });
+    try {
+      expect(defaultClient).not.toBeNull();
+      expect(defaultClient!.startupWorkMem).toBe(true);
+      expect(((defaultClient!.sql.options as { connection?: Record<string, unknown> }).connection ?? {}).maintenance_work_mem).toBe('256MB');
+      expect(skippedClient).not.toBeNull();
+      expect(skippedClient!.startupWorkMem).toBe(false);
+      expect(((skippedClient!.sql.options as { connection?: Record<string, unknown> }).connection ?? {}).maintenance_work_mem).toBeUndefined();
+    } finally {
+      await defaultClient?.close().catch(() => {});
+      await skippedClient?.close().catch(() => {});
+      await cm.disconnect().catch(() => {});
+    }
+
+    // Option A #2: isClientTargetLocal reads allowlisted connectedDatabaseUrl & describeMode().direct_host on read-only proxies with zero violations
+    const violations: string[] = [];
+    const roRemote = createReadOnlyEngine({
+      kind: 'postgres' as const,
+      connectedDatabaseUrl: 'postgresql://db.remote.example.com:5432/gbrain_test',
+      connectionManager: { describeMode: () => ({ mode: 'single (non-supabase)', kill_switch_active: false, direct_pool_size: 3, direct_profile: 'short_lived' }) },
+      executeRaw: async () => [],
+    } as never, 'connect:read_only', { onViolation: err => violations.push(err.member) });
+    expect(isClientTargetLocal(roRemote)).toBe(false);
+
+    const roTunnelDirectRemote = createReadOnlyEngine({
+      kind: 'postgres' as const,
+      connectedDatabaseUrl: 'postgresql://127.0.0.1:5432/gbrain_test',
+      connectionManager: { describeMode: () => ({ mode: 'split', direct_host: 'db.remote.example.com', kill_switch_active: false, direct_pool_size: 3, direct_profile: 'short_lived' }) },
+      executeRaw: async () => [],
+    } as never, 'connect:read_only', { onViolation: err => violations.push(err.member) });
+    expect(isClientTargetLocal(roTunnelDirectRemote)).toBe(false);
+
+    const roLocal = createReadOnlyEngine({
+      kind: 'postgres' as const,
+      connectedDatabaseUrl: 'postgresql://127.0.0.1:5432/gbrain_test',
+      connectionManager: { describeMode: () => ({ mode: 'split', direct_host: '127.0.0.1', kill_switch_active: false, direct_pool_size: 3, direct_profile: 'short_lived' }) },
+      executeRaw: async () => [],
+    } as never, 'connect:read_only', { onViolation: err => violations.push(err.member) });
+    expect(isClientTargetLocal(roLocal)).toBe(true);
+
+    const roUnverified = createReadOnlyEngine({
+      kind: 'postgres' as const,
+      executeRaw: async () => [],
+    } as never, 'connect:read_only', { onViolation: err => violations.push(err.member) });
+    expect(isClientTargetLocal(roUnverified)).toBe(false);
+    expect(violations).toEqual([]);
   });
 });

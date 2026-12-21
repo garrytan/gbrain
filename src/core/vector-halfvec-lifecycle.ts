@@ -26,6 +26,7 @@ import type { BrainEngine, ReservedConnection } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { annIndexValidity } from './embedding-ann-build.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { isReadOnlyEngine } from './read-only-state.ts';
 import {
   HALFVEC_CHUNK_INDEX_NAME,
   MIN_VECTOR_HALFVEC_VERSION,
@@ -226,15 +227,38 @@ export function isClientTargetLocal(engine: unknown): boolean {
   if (!engine || typeof engine !== 'object') return true;
   const root = (engine as { [ROOT_ENGINE_SYM]?: unknown })[ROOT_ENGINE_SYM] ?? engine;
   const e = root as {
-    getDatabaseTarget?: () => { host?: string | null } | null;
-    connectionManager?: { resolveDirectUrl?: () => string | null };
+    connectedDatabaseUrl?: string | null;
+    connectionManager?: {
+      describeMode?: () => { direct_host?: string | null };
+      resolveDirectUrl?: () => string | null;
+    };
     sql?: { options?: { host?: string | string[] | null } };
   };
+  let sawLocalTarget = false;
   try {
-    const target = typeof e.getDatabaseTarget === 'function' ? e.getDatabaseTarget() : null;
-    if (target?.host && !isLocalServerAddr(target.host)) return false;
-  } catch (err) { // silent-read-ok: target host inspection is advisory; fall back to direct URL / sql options
+    const connectedUrl = e.connectedDatabaseUrl;
+    if (typeof connectedUrl === 'string' && connectedUrl.trim()) {
+      const parsedHost = new URL(connectedUrl).hostname.replace(/^\[|\]$/g, '');
+      if (parsedHost) {
+        if (!isLocalServerAddr(parsedHost)) return false;
+        sawLocalTarget = true;
+      }
+    }
+  } catch (err) { // silent-read-ok: invalid or non-URL connectedDatabaseUrl falls through to direct host / sql options check
     rethrowCapabilityRefusal(err);
+  }
+  try {
+    const directHost = e.connectionManager?.describeMode?.()?.direct_host;
+    if (typeof directHost === 'string' && directHost.trim()) {
+      const host = directHost.replace(/^\[|\]$/g, '');
+      if (!isLocalServerAddr(host)) return false;
+      sawLocalTarget = true;
+    }
+  } catch (err) { // silent-read-ok: describeMode is advisory; fall through to direct URL / sql options check
+    rethrowCapabilityRefusal(err);
+  }
+  if (isReadOnlyEngine(root)) {
+    return sawLocalTarget;
   }
   try {
     const directUrl = e.connectionManager?.resolveDirectUrl?.();
@@ -806,7 +830,8 @@ export async function checkHalfvecDsmHeadroom(
   const localPg = Boolean(
     clientLocal
     && isLocalServerAddr(serverAddr)
-    && (!dataDir || existsSync(dataDir)),
+    && dataDir
+    && existsSync(dataDir),
   );
   const hostPlatform = opts.platform ?? process.platform;
 
