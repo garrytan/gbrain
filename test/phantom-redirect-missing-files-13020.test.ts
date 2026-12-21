@@ -1388,5 +1388,74 @@ for (const backend of testBackends()) {
         }
       });
     }, 120_000);
+
+    test('classic: external or relative file:// source_uri (without source_path) preserves DB-only materialization and stub redirect', async () => {
+      const id = `ext-uri-${randomUUID().slice(0, 8)}`;
+      const runDir = mkdtempSync(join(tmpRoot, `${id}-`));
+      const brain = join(runDir, 'brain');
+      const home = join(runDir, 'home');
+      const audit = join(runDir, 'audit');
+      mkdirSync(brain, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      mkdirSync(audit, { recursive: true });
+      await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [id, brain]);
+
+      const outsideCanon = join(runDir, 'outside', 'alice-import.md');
+      const outsideStub = join(runDir, 'outside', 'stub-import.md');
+      await engine.putPage(CANONICAL_SLUG, {
+        type: 'person',
+        title: 'Alice Example',
+        compiled_truth: '# Alice Example\n\nImported from external file.\n',
+        timeline: '',
+        frontmatter: {},
+        source_uri: `file://${outsideCanon}`,
+      }, { sourceId: id });
+      await engine.putPage(STUB_SLUG, {
+        type: 'person',
+        title: 'Alice',
+        compiled_truth: `# Alice\n\n${renderFacts([`| 1 | ${CLAIM} | fact | 1.0 | world | medium | 2026-01-15 |  | chat |  |`])}`,
+        timeline: '',
+        frontmatter: {},
+        source_uri: `file://${outsideStub}`,
+      }, { sourceId: id });
+
+      const page = (await engine.getPage(STUB_SLUG, { sourceId: id }))!;
+      const res = await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, () =>
+        tryRedirectPhantom(engine, page, id, brain, false),
+      );
+      expect(res.outcome).toBe('redirected');
+      expect(existsSync(join(brain, 'people/alice-example.md'))).toBe(true);
+      expect(claimsOf(readFileSync(join(brain, 'people/alice-example.md'), 'utf-8'))).toContain(CLAIM);
+      expect(existsSync(outsideCanon)).toBe(false);
+      expect(existsSync(outsideStub)).toBe(false);
+      expect(await engine.getPage(STUB_SLUG, { sourceId: id })).toBeNull();
+
+      // Relative file:// provenance on a DB-only canonical and stub is also not a checkout file.
+      const relStubClaim = 'Bob Example graduated in 2016.';
+      await engine.putPage('people/bob-example', {
+        type: 'person',
+        title: 'Bob Example',
+        compiled_truth: '# Bob Example\n\nImported with relative file URI.\n',
+        timeline: '',
+        frontmatter: {},
+        source_uri: 'file://notes/bob-canonical.md',
+      }, { sourceId: id });
+      await engine.putPage('bob', {
+        type: 'person',
+        title: 'Bob',
+        compiled_truth: `# Bob\n\n${renderFacts([`| 1 | ${relStubClaim} | fact | 1.0 | world | medium | 2026-01-16 |  | chat |  |`])}`,
+        timeline: '',
+        frontmatter: {},
+        source_uri: 'file://notes/relative.md',
+      }, { sourceId: id });
+      const relPage = (await engine.getPage('bob', { sourceId: id }))!;
+      const relRes = await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, () =>
+        tryRedirectPhantom(engine, relPage, id, brain, false),
+      );
+      expect(relRes.outcome).toBe('redirected');
+      expect(existsSync(join(brain, 'people/bob-example.md'))).toBe(true);
+      expect(claimsOf(readFileSync(join(brain, 'people/bob-example.md'), 'utf-8'))).toContain(relStubClaim);
+      expect(await engine.getPage('bob', { sourceId: id })).toBeNull();
+    }, 120_000);
   });
 }

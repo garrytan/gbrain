@@ -255,13 +255,6 @@ async function acquireLockWithRetry(
  * holds the phantom the same way.
  * A parse-validation failure throws before any DB state has moved.
  */
-function hasRecordedCheckoutFile(origin: PageFileOrigin | null | undefined): boolean {
-  if (!origin) return false;
-  if (origin.source_path?.trim()) return true;
-  const uri = origin.source_uri?.trim().toLowerCase();
-  return Boolean(uri && uri.startsWith('file://'));
-}
-
 export function inspectRegularFile(filePath: string): 'missing' | 'not_regular' | 'regular' {
   try {
     return fs.lstatSync(filePath).isFile() ? 'regular' : 'not_regular';
@@ -303,13 +296,15 @@ async function resolveCheckoutFileTarget(
     return { ok: false, skipped: writeTarget.skipped };
   }
   const origin = await engine.readPageFileOrigin(sourceId, slug);
-  const hasRecordedFile = hasRecordedCheckoutFile(origin);
-  const recordedUri = origin?.source_uri ?? null;
-  if (writeTarget.ok) {
-    return { ok: true, filePath: writeTarget.filePath, root: writeTarget.scanRoot, hasRecordedFile, recordedUri };
-  }
+  const root = writeTarget.ok ? writeTarget.scanRoot : brainDir;
   const recordedPath = sanitizeRecordedSourcePath(origin?.source_path);
-  const uriPath = recordedPath ? null : recordedPathFromFileUri(recordedUri, brainDir);
+  const rawUri = origin?.source_uri ?? null;
+  const uriPath = recordedPathFromFileUri(rawUri, root);
+  const hasRecordedFile = Boolean(origin?.source_path?.trim() || uriPath);
+  const recordedUri = uriPath ? rawUri : null;
+  if (writeTarget.ok) {
+    return { ok: true, filePath: writeTarget.filePath, root, hasRecordedFile, recordedUri };
+  }
   const candidate = recordedPath
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- checked by isWriteTargetContained immediately below
     ? resolveSourceLocalFilePath(brainDir, recordedPath, slug) ?? path.join(brainDir, `${slug}.md`)
