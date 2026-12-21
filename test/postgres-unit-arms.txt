@@ -751,6 +751,7 @@ test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
 test/links-resolution-connection-loss.test.ts
 test/lint-data-loss-13005.test.ts
+test/lint-standalone-mount-pr2.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts

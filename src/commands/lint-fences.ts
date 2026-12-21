@@ -6,7 +6,6 @@
 
 export const LEADING_FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 const WRAPPER_FENCE_OPEN_RE = /^(`{3,}|~{3,})[ \t]*(?:markdown|md)[ \t]*$/i;
-const FENCE_OPEN_ANY_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 interface LineSpan {
@@ -79,13 +78,104 @@ export function findWrappingMarkdownFence(content: string): WrapperFenceMatch | 
   };
 }
 
+const BLOCKQUOTE_STEP_RE = /^ {0,3}> ?/;
+const LIST_MARKER_PREFIX_RE = /^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+)(.*)$/;
+const FENCE_TOKEN_RE = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_TOKEN_RE = /^(`{3,}|~{3,})[ \t]*$/;
+
+function stripBlockquotes(text: string): { bqDepth: number; rest: string } {
+  let bqDepth = 0;
+  let rest = text;
+  while (true) {
+    const m = BLOCKQUOTE_STEP_RE.exec(rest);
+    if (!m) break;
+    bqDepth++;
+    rest = rest.slice(m[0].length);
+  }
+  return { bqDepth, rest };
+}
+
+function measureLeadingIndent(text: string): { indent: number; rest: string } {
+  let col = 0;
+  let idx = 0;
+  while (idx < text.length) {
+    const ch = text[idx];
+    if (ch === ' ') {
+      col += 1;
+      idx += 1;
+    } else if (ch === '\t') {
+      col += 4 - (col % 4);
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  return { indent: col, rest: text.slice(idx) };
+}
+
+interface ActiveFence {
+  char: string;
+  len: number;
+  bqDepth: number;
+  openIndent: number;
+  /** Non-zero for list-item / 4+-space indented fences so column-0 prose terminates an unclosed example. */
+  minContentIndent: number;
+}
+
+function matchFenceOpen(line: string): ActiveFence | null {
+  const { bqDepth, rest: afterBq } = stripBlockquotes(line);
+  const top = measureLeadingIndent(afterBq);
+  let candidate = top.rest;
+  let openIndent = top.indent;
+  let minContentIndent = top.indent >= 4 ? 1 : 0;
+
+  if (top.indent <= 3) {
+    const lm = LIST_MARKER_PREFIX_RE.exec(afterBq);
+    if (lm) {
+      let markerCols = 0;
+      for (const ch of lm[1]!) {
+        markerCols += ch === '\t' ? 4 - (markerCols % 4) : 1;
+      }
+      const afterMarker = measureLeadingIndent(lm[2]!);
+      candidate = afterMarker.rest;
+      openIndent = markerCols + afterMarker.indent;
+      minContentIndent = 1;
+    }
+  }
+
+  const fm = FENCE_TOKEN_RE.exec(candidate);
+  if (!fm) return null;
+  const marker = fm[1]!;
+  const info = fm[2]!;
+  if (marker[0] === '`' && info.includes('`')) return null;
+  return {
+    char: marker[0]!,
+    len: marker.length,
+    bqDepth,
+    openIndent,
+    minContentIndent,
+  };
+}
+
+function isMatchingFenceClose(line: string, fence: ActiveFence): boolean {
+  if (fence.bqDepth === 0 && fence.minContentIndent === 0) {
+    const cm = FENCE_CLOSE_RE.exec(line);
+    return Boolean(cm && cm[1]![0] === fence.char && cm[1]!.length >= fence.len);
+  }
+  const { bqDepth, rest: afterBq } = stripBlockquotes(line);
+  if (bqDepth !== fence.bqDepth) return false;
+  const { indent, rest } = measureLeadingIndent(afterBq);
+  if (indent > fence.openIndent + 3) return false;
+  const cm = FENCE_CLOSE_TOKEN_RE.exec(rest);
+  return Boolean(cm && cm[1]![0] === fence.char && cm[1]!.length >= fence.len);
+}
+
 export function collapseBlankLinesOutsideFences(content: string): { text: string; endsInFence: boolean } {
   const fmMatch = LEADING_FRONTMATTER.exec(content);
   const prefix = fmMatch ? fmMatch[0] : '';
   const body = fmMatch ? content.slice(prefix.length) : content;
   const lines = splitLineSpans(body);
-  let openChar = '';
-  let openLen = 0;
+  let fence: ActiveFence | null = null;
   let consecutiveBlank = 0;
   const out: string[] = [prefix];
 
@@ -94,28 +184,35 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
     const raw = body.slice(span.start, span.nextStart);
     if (i === lines.length - 1 && raw === '') break;
 
-    if (openChar) {
-      out.push(raw);
-      consecutiveBlank = 0;
-      const cm = FENCE_CLOSE_RE.exec(span.text);
-      if (cm && cm[1]![0] === openChar && cm[1]!.length >= openLen) {
-        openChar = '';
-        openLen = 0;
+    if (fence) {
+      let exitedContainer = false;
+      if (fence.bqDepth > 0) {
+        const { bqDepth } = stripBlockquotes(span.text);
+        if (bqDepth < fence.bqDepth) exitedContainer = true;
+      } else if (fence.minContentIndent > 0 && span.text.trim() !== '') {
+        const { indent } = measureLeadingIndent(span.text);
+        if (indent < fence.minContentIndent && !isMatchingFenceClose(span.text, fence)) {
+          exitedContainer = true;
+        }
       }
-      continue;
-    }
-
-    const om = FENCE_OPEN_ANY_RE.exec(span.text);
-    if (om) {
-      const marker = om[1]!;
-      const info = om[2]!;
-      if (marker[0] === '~' || !info.includes('`')) {
-        openChar = marker[0]!;
-        openLen = marker.length;
-        consecutiveBlank = 0;
+      if (exitedContainer) {
+        fence = null;
+      } else {
         out.push(raw);
+        consecutiveBlank = 0;
+        if (isMatchingFenceClose(span.text, fence)) {
+          fence = null;
+        }
         continue;
       }
+    }
+
+    const opened = matchFenceOpen(span.text);
+    if (opened) {
+      fence = opened;
+      consecutiveBlank = 0;
+      out.push(raw);
+      continue;
     }
 
     if (span.text === '') {
@@ -127,5 +224,5 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
     }
   }
 
-  return { text: out.join(''), endsInFence: openChar !== '' };
+  return { text: out.join(''), endsInFence: fence !== null };
 }
