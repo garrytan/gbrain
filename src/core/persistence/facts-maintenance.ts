@@ -308,7 +308,19 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     origin = { slug: input.pageSlug, pageId: snapshot.page.id, revision: snapshot.revision };
     if (ctx.persistenceRequestId) {
       const original = (await getWriteRequestById(engine, ctx.persistenceRequestId))!;
-      if (original.outcome?.revision !== snapshot.revision) throw opError('revision_conflict', 'The original page write has been superseded.',
+      let authorizedRevisionMatches = original.outcome?.revision === snapshot.revision;
+      if (!authorizedRevisionMatches) {
+        const { readDerivedCoverageRowSql } = await import('../engine-sql/derived-coverage.ts');
+        const { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
+        const cov = await readDerivedCoverageRowSql(engine, Number(snapshot.page.id), 'facts_backstop')
+          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+        const wp = cov?.write_policy;
+        if (cov && cov.authority_request_id === ctx.persistenceRequestId && wp?.authority_revision === snapshot.revision) {
+          authorizedRevisionMatches = wp.authority_extractable_hash != null
+            && wp.authority_extractable_hash === computeExtractableContentHash(snapshot.page.compiled_truth);
+        }
+      }
+      if (!authorizedRevisionMatches) throw opError('revision_conflict', 'The original page write has been superseded.',
         `A newer write replaced page ${input.pageSlug} in source ${ctx.sourceId} after request ${original.request_id} committed, so facts are not extracted from the superseded revision. Nothing needs resubmitting: the newer revision's write runs its own extraction.`,
         { fix: pageFix(ctx.sourceId, input.pageSlug) });
     }
@@ -338,7 +350,10 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
   else if (connectorDatabase) authority.databaseOnlyReason = 'connector_database';
   else if (!binding) authority.databaseOnlyReason = 'no_repo_configured';
-  const inputDigest = digest(ctx.requestIntent ?? { text: sha256(input.turnText), source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
+  const textHash = ctx.persistenceRequestId && input.pageSlug
+    ? (await import('../facts/durable-coverage.ts')).computeExtractableContentHash(input.turnText)
+    : sha256(input.turnText);
+  const inputDigest = digest(ctx.requestIntent ?? { text: textHash, source: ctx.source, sessionId: ctx.sessionId, entityHints: ctx.entityHints ?? [],
     visibility: ctx.visibility ?? null, validFrom: ctx.validFrom?.toISOString() ?? null, sourceSlug: ctx.sourceSlug ?? null,
     model: ctx.model ?? null, filter: ctx.notabilityFilter ?? 'all' });
   const seed = ctx.persistenceRequestId ?? (ctx.requestId ? requireUuid(ctx.requestId) : inputDigest);
