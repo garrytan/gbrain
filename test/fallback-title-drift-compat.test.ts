@@ -43,14 +43,19 @@ describe('fallback title upgrade compatibility — page-prepare, reconcile/git-g
     ANTHROPIC_API_KEY: undefined,
   };
   let engine: PGLiteEngine;
+  let cbEngine: PGLiteEngine;
 
   beforeAll(async () => {
     engine = new PGLiteEngine();
     await engine.connect({});
     await engine.initSchema();
+    cbEngine = new PGLiteEngine();
+    await cbEngine.connect({});
+    await cbEngine.initSchema();
   }, 60_000);
 
   afterAll(async () => {
+    await cbEngine.disconnect();
     await engine.disconnect();
     rmSync(home, { recursive: true, force: true });
   });
@@ -164,43 +169,36 @@ describe('fallback title upgrade compatibility — page-prepare, reconcile/git-g
   });
 
   test('verifyCompanyBrain accepts untouched pre-upgrade titleless non-ASCII pages without wedging VERIFY', async () => {
-    const cbEngine = new PGLiteEngine();
-    await cbEngine.connect({});
-    await cbEngine.initSchema();
-    try {
-      await withEnv(env, async () => {
-        const repoRoot = join(home, 'cb-legacy-nonascii');
-        mkdirSync(join(repoRoot, 'notes'), { recursive: true });
-        git(repoRoot, 'init', '-q');
-        git(repoRoot, 'config', 'user.name', 'Example');
-        git(repoRoot, 'config', 'user.email', 'example@example.invalid');
-        writeFileSync(join(repoRoot, 'notes', 'øresund.md'), '---\ntype: note\n---\n\nUntouched legacy note.\n');
-        writeFileSync(join(repoRoot, 'notes', 'other.md'), '---\ntype: note\ntitle: Other\n---\n\nOther note.\n');
-        git(repoRoot, 'add', '-A');
-        git(repoRoot, 'commit', '-qm', 'initial');
+    await withEnv(env, async () => {
+      const repoRoot = join(home, 'cb-legacy-nonascii');
+      mkdirSync(join(repoRoot, 'notes'), { recursive: true });
+      git(repoRoot, 'init', '-q');
+      git(repoRoot, 'config', 'user.name', 'Example');
+      git(repoRoot, 'config', 'user.email', 'example@example.invalid');
+      writeFileSync(join(repoRoot, 'notes', 'øresund.md'), '---\ntype: note\n---\n\nUntouched legacy note.\n');
+      writeFileSync(join(repoRoot, 'notes', 'other.md'), '---\ntype: note\ntitle: Other\n---\n\nOther note.\n');
+      git(repoRoot, 'add', '-A');
+      git(repoRoot, 'commit', '-qm', 'initial');
 
-        const sourceId = 'cb-legacy-nonascii';
-        const plan = await inspectCompanyBrain({ path: repoRoot, profile: 'company-brain' });
-        expect(plan.ready).toBe(true);
-        const connected = await connectCompanyBrain(cbEngine, {
-          sourceId,
-          brainId: 'test-brain',
-          path: repoRoot,
-          plan,
-          remote: false,
-          requestId: randomUUID(),
-        });
-        expect(connected.ok).toBe(true);
-
-        // Simulate pre-upgrade stored fallback title on untouched titleless non-ASCII page
-        await cbEngine.executeRaw("UPDATE pages SET title = $1 WHERE source_id = $2 AND slug = 'notes/øresund'", ['øResund', sourceId]);
-        const pack = await loadResolvedPackByName('company-brain');
-        const verified = await verifyCompanyBrain(cbEngine, sourceId, plan, pack);
-        expect(verified.failures).toBe(0);
+      const sourceId = 'cb-legacy-nonascii';
+      const plan = await inspectCompanyBrain({ path: repoRoot, profile: 'company-brain' });
+      expect(plan.ready).toBe(true);
+      const connected = await connectCompanyBrain(cbEngine, {
+        sourceId,
+        brainId: 'test-brain',
+        path: repoRoot,
+        plan,
+        remote: false,
+        requestId: randomUUID(),
       });
-    } finally {
-      await cbEngine.disconnect();
-    }
+      expect(connected.ok).toBe(true);
+
+      // Simulate pre-upgrade stored fallback title on untouched titleless non-ASCII page
+      await cbEngine.executeRaw("UPDATE pages SET title = $1 WHERE source_id = $2 AND slug = 'notes/øresund'", ['øResund', sourceId]);
+      const pack = await loadResolvedPackByName('company-brain');
+      const verified = await verifyCompanyBrain(cbEngine, sourceId, plan, pack);
+      expect(verified.failures).toBe(0);
+    });
   });
 
   test('segmentedFileMatches exercises useSourcePath for accented and legacy .mdx segmented files while rejecting explicit or custom title mismatches', async () => {
