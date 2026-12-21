@@ -367,9 +367,13 @@ export const persistenceOperations: Operation[] = [
     cliHints: { name: 'cancel-write-request', positional: ['request_id'] },
     handler: async (ctx, params) => {
       const id = requiredRequestId(params.request_id);
-      const { principal } = await receiptAccess(ctx, 'cancel_write_request');
+      const access = await receiptAccess(ctx, 'cancel_write_request');
+      const { principal } = access;
       const { getWriteRequest, writeHealthFacts } = await import('../persistence/journal.ts');
-      const row = await getWriteRequest(ctx.engine, principal, id);
+      const own = await getWriteRequest(ctx.engine, principal, id);
+      // The brain host's operator cancels a queued write another principal owns (a remote MCP client's), as `write-request` reads it.
+      const hostRow = own ? null : await hostOperatorReceipt(ctx, access, id);
+      const row = own ?? hostRow;
       if (!row) {
         const proposal = await ownProposal(ctx, principal, id);
         if (!proposal) throw missing(callerSource(ctx));
@@ -377,14 +381,18 @@ export const persistenceOperations: Operation[] = [
         const { cancelOwnProposal, proposalReceipt } = await import('../persistence/memory-proposals.ts');
         return proposalReceipt(await cancelOwnProposal(ctx.engine, proposal));
       }
-      if (!await visible(ctx, row)) throw missing(callerSource(ctx));
+      if (!hostRow && !await visible(ctx, row)) throw missing(callerSource(ctx));
       if (ctx.dryRun) return { dry_run: true, action: 'cancel_write_request', request_id: id, state: row.state };
       const { cancelWriteRequest } = await import('../persistence/control.ts');
-      const cancelled = await cancelWriteRequest(ctx.engine, principal, id, {
+      const cancelled = await cancelWriteRequest(ctx.engine, hostRow ? { kind: hostRow.principal_kind, id: hostRow.principal_id } : principal, id, {
         authorize: async (engine, current) => {
           const lockedCtx = { ...ctx, engine };
-          await receiptAccess(lockedCtx, 'cancel_write_request', true);
-          if (!await visible(lockedCtx, current)) throw missing(callerSource(ctx));
+          const lockedAccess = await receiptAccess(lockedCtx, 'cancel_write_request', true);
+          if (hostRow) {
+            // Recheck under the lock: a request id that became ambiguous (or left the grant) since the lookup is not cancellable here.
+            const again = await hostOperatorReceipt(lockedCtx, lockedAccess, id);
+            if (!again || again.principal_kind !== current.principal_kind || again.principal_id !== current.principal_id) throw missing(callerSource(ctx));
+          } else if (!await visible(lockedCtx, current)) throw missing(callerSource(ctx));
         },
       });
       if (!cancelled) throw missing(callerSource(ctx));
