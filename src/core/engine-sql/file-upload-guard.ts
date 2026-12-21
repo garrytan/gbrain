@@ -63,11 +63,14 @@ LEFT JOIN pages slug_p
 WHERE f.storage_path = $1`;
 
 const CLAIM_UNBOUND_FILE_OWNER_SQL = `UPDATE files
-SET source_id = $2, page_id = $3
+SET source_id = $2,
+    page_id = $3,
+    page_slug = COALESCE((SELECT p.slug FROM pages p WHERE p.id = $3 AND p.deleted_at IS NULL FOR SHARE), page_slug)
 WHERE storage_path = $1
   AND page_id IS NULL
   AND page_slug IS NOT DISTINCT FROM $4
   AND filename = $5
+  AND EXISTS (SELECT 1 FROM pages p WHERE p.id = $3 AND p.deleted_at IS NULL)
   AND NOT EXISTS (
     SELECT 1 FROM pages sp
     WHERE sp.source_id = files.source_id
@@ -96,6 +99,7 @@ export const FILES_OWNERSHIP_UPSERT_WHERE_SQL = `files.filename = EXCLUDED.filen
       AND (
         (
           EXCLUDED.page_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM pages p WHERE p.id = EXCLUDED.page_id AND p.deleted_at IS NULL)
           AND NOT EXISTS (
             SELECT 1 FROM pages sp
             WHERE sp.source_id = files.source_id
@@ -134,12 +138,11 @@ export function storagePathExistsError(storagePath: string): OperationError {
   );
 }
 
-export function storagePathConcurrentClaimError(storagePath: string): OperationError {
-  return opError(
-    'invalid_params',
-    `${storagePath} was claimed by another page or source meanwhile, so nothing was recorded.`,
-    UPLOAD_CONFLICT_SUGGESTION,
-  );
+export function storagePathConcurrentClaimError(storagePath: string, opts?: { bytesReplaced?: boolean }): OperationError {
+  const detail = opts?.bytesReplaced
+    ? `${storagePath} was claimed or soft-deleted by another operation while uploading, so the database row was not updated (storage bytes may have been replaced; run \`gbrain files verify\` to inspect).`
+    : `${storagePath} was claimed by another page or source meanwhile, so nothing was recorded.`;
+  return opError('invalid_params', detail, UPLOAD_CONFLICT_SUGGESTION);
 }
 
 function fileUploadOwnerConflictError(row: FileUploadOwnerRow, target: FileUploadTarget): OperationError {
@@ -239,4 +242,20 @@ export async function claimUnboundFileOwner(
     [params.storagePath, params.sourceId, params.targetPageId, params.pageSlug, params.filename],
   );
   return rows.length > 0;
+}
+
+export async function ensureUnboundOwnerClaimed(
+  exec: RawExec,
+  ownership: FileUploadOwnership,
+  params: { storagePath: string; sourceId: string; targetPageId: number | null; pageSlug: string | null; filename: string },
+): Promise<void> {
+  if (ownership.kind !== 'owned' || ownership.row.page_id !== null || params.targetPageId === null) return;
+  const claimed = await claimUnboundFileOwner(exec, {
+    storagePath: params.storagePath,
+    sourceId: params.sourceId,
+    targetPageId: params.targetPageId,
+    pageSlug: params.pageSlug,
+    filename: params.filename,
+  });
+  if (!claimed) throw storagePathConcurrentClaimError(params.storagePath);
 }

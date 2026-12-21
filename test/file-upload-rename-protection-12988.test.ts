@@ -10,15 +10,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { S3Client } from '@aws-sdk/client-s3';
-import { DeleteObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OperationError, operationsByName } from '../src/core/operations.ts';
 import { runFiles } from '../src/commands/files.ts';
 import { LocalStorage } from '../src/core/storage/local.ts';
-import { S3Storage } from '../src/core/storage/s3.ts';
-import { SupabaseStorage } from '../src/core/storage/supabase.ts';
 import { isStorageAlreadyExistsError } from '../src/core/storage.ts';
 import { atomicCopyFileSync } from '../src/core/atomic-write.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -36,6 +32,37 @@ async function catchOpError(work: () => Promise<unknown>): Promise<OperationErro
   } catch (err) {
     if (err instanceof OperationError) return err;
     throw err;
+  }
+}
+
+async function withExecuteRawHook<T>(
+  engine: BrainEngine,
+  hook: (
+    next: BrainEngine['executeRaw'],
+    sql: string,
+    params?: unknown[],
+    opts?: { signal?: AbortSignal },
+  ) => Promise<Record<string, unknown>[]>,
+  work: () => Promise<T>,
+): Promise<T> {
+  const hadOwn = Object.prototype.hasOwnProperty.call(engine, 'executeRaw');
+  const orig = engine.executeRaw;
+  (engine as { executeRaw: BrainEngine['executeRaw'] }).executeRaw = function (
+    this: BrainEngine,
+    sql: string,
+    params?: unknown[],
+    opts?: { signal?: AbortSignal },
+  ) {
+    return hook(orig.bind(this) as BrainEngine['executeRaw'], sql, params, opts) as Promise<never>;
+  };
+  try {
+    return await work();
+  } finally {
+    if (hadOwn) {
+      (engine as { executeRaw: BrainEngine['executeRaw'] }).executeRaw = orig;
+    } else {
+      delete (engine as Partial<BrainEngine>).executeRaw;
+    }
   }
 }
 
@@ -465,10 +492,42 @@ for (const backend of testBackends()) {
       writeFileSync(f1, 'winner-candidate-one');
       writeFileSync(f2, 'winner-candidate-two');
 
-      const [res1, res2] = await Promise.allSettled([
-        operationsByName.file_upload!.handler(ctxFor(false), { path: f1, page_slug: raceSlug }),
-        operationsByName.file_upload!.handler(ctxFor(false), { path: f2, page_slug: raceSlug }),
-      ]);
+      const raceKey = `${raceSlug}/shared-${tag}.txt`;
+      // Synchronize both racers inside LocalStorage.uploadFile so both pass inspectFileUploadOwnership
+      // as unowned (exclusive:true) and race atomic exclusive creation deterministically.
+      const origUpload = LocalStorage.prototype.uploadFile;
+      const seenExclusive: boolean[] = [];
+      let arrived = 0;
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
+      LocalStorage.prototype.uploadFile = async function (
+        this: LocalStorage,
+        path: string,
+        localPath: string,
+        contentType?: string,
+        contentHash?: string,
+        options?: { exclusive?: boolean },
+      ) {
+        if (path === raceKey) {
+          seenExclusive.push(Boolean(options?.exclusive));
+          arrived += 1;
+          if (arrived === 2) releaseBarrier();
+          await barrier;
+        }
+        return origUpload.call(this, path, localPath, contentType, contentHash, options);
+      };
+      let res1: PromiseSettledResult<unknown>;
+      let res2: PromiseSettledResult<unknown>;
+      try {
+        [res1, res2] = await Promise.allSettled([
+          operationsByName.file_upload!.handler(ctxFor(false), { path: f1, page_slug: raceSlug }),
+          operationsByName.file_upload!.handler(ctxFor(false), { path: f2, page_slug: raceSlug }),
+        ]);
+      } finally {
+        releaseBarrier();
+        LocalStorage.prototype.uploadFile = origUpload;
+      }
+      expect(seenExclusive).toEqual([true, true]);
       const fulfilled = [res1, res2].filter(r => r.status === 'fulfilled');
       const rejected = [res1, res2].filter(r => r.status === 'rejected') as PromiseRejectedResult[];
       expect(fulfilled.length).toBe(1);
@@ -476,7 +535,6 @@ for (const backend of testBackends()) {
       expect(rejected[0]!.reason).toBeInstanceOf(OperationError);
       expect((rejected[0]!.reason as OperationError).code).toBe('invalid_params');
 
-      const raceKey = `${raceSlug}/shared-${tag}.txt`;
       const finalBytes = readFileSync(join(storageDir, raceKey), 'utf8');
       const finalRow = await fileRow(raceKey);
       expect(finalRow?.content_hash).toBe(sha256(finalBytes));
@@ -510,17 +568,244 @@ for (const backend of testBackends()) {
         return res;
       };
       try {
-        const err = await catchOpError(() =>
-          operationsByName.file_upload!.handler(ctxFor(false), { path: src, page_slug: slug }),
-        );
-        expect(err?.code).toBe('invalid_params');
+        try {
+          const err = await catchOpError(() =>
+            operationsByName.file_upload!.handler(ctxFor(false), { path: src, page_slug: slug }),
+          );
+          expect(err?.code).toBe('invalid_params');
+        } finally {
+          LocalStorage.prototype.uploadFile = original;
+        }
+
+        // The winning page's files row was NOT overwritten, and storage object was NOT deleted by rollback.
+        expect(await fileRow(key)).toMatchObject({ page_id: otherId, page_slug: otherSlug, content_hash: sha256('other bytes') });
+        expect(existsSync(join(storageDir, key))).toBe(true);
       } finally {
-        LocalStorage.prototype.uploadFile = original;
+        // Clean up the intentionally hash-mismatched fixture row so later verify tests stay order-independent.
+        await engine.executeRaw('DELETE FROM files WHERE storage_path = $1', [key]);
+        rmSync(join(storageDir, key), { force: true });
+      }
+    }), 60_000);
+
+    test('unbound row claim binds owner before storage write, refuses concurrent claim or soft-delete, and tracks rename', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+
+      // 1. Identical-bytes upload binds an unbound (page_id IS NULL) row to the claiming page.
+      const bindSlug = `notes/unbound-bind-${tag}`;
+      const bindFile = join(cwdFixtureDir, `legacy-${tag}.txt`);
+      writeFileSync(bindFile, 'legacy bytes');
+      await engine.putPage(bindSlug, { type: 'note', title: 'Bind', compiled_truth: 'body', timeline: '' });
+      const bindId = await pageId(bindSlug);
+      const bindKey = `${bindSlug}/legacy-${tag}.txt`;
+      mkdirSync(join(storageDir, bindSlug), { recursive: true });
+      writeFileSync(join(storageDir, bindKey), 'legacy bytes');
+      await engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, size_bytes, metadata)
+         VALUES ('default', $1, NULL, $2, $3, $4, 12, '{"storage":"local"}'::jsonb)`,
+        [bindSlug, `legacy-${tag}.txt`, bindKey, sha256('legacy bytes')],
+      );
+      const already = await operationsByName.file_upload!.handler(ctxFor(false), { path: bindFile, page_slug: bindSlug }) as Record<string, unknown>;
+      expect(already.status).toBe('already_exists');
+      expect(await fileRow(bindKey)).toMatchObject({ page_id: bindId, page_slug: bindSlug });
+
+      // 2. Different-bytes upload adopting an unbound row refuses BEFORE touching storage if target page is soft-deleted
+      //    or concurrently claimed by another page.
+      const raceSlug = `notes/unbound-race-${tag}`;
+      const raceFile = join(cwdFixtureDir, `adopt-${tag}.txt`);
+      writeFileSync(raceFile, 'new adopting bytes');
+      await engine.putPage(raceSlug, { type: 'note', title: 'Adopt', compiled_truth: 'body', timeline: '' });
+      const raceKey = `${raceSlug}/adopt-${tag}.txt`;
+      mkdirSync(join(storageDir, raceSlug), { recursive: true });
+      writeFileSync(join(storageDir, raceKey), 'untouched legacy bytes');
+      await engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, size_bytes, metadata)
+         VALUES ('default', $1, NULL, $2, $3, $4, 22, '{"storage":"local"}'::jsonb)`,
+        [raceSlug, `adopt-${tag}.txt`, raceKey, sha256('untouched legacy bytes')],
+      );
+
+      // Pause after inspectFileUploadOwnership and soft-delete raceSlug before claimUnboundFileOwner runs.
+      let softDeletedDuringClaim = false;
+      try {
+        await withExecuteRawHook(
+          engine,
+          async (next, sql, params, opts) => {
+            if (!softDeletedDuringClaim && sql.includes('UPDATE files') && sql.includes('SET source_id = $2') && params?.[0] === raceKey) {
+              softDeletedDuringClaim = true;
+              await next('UPDATE pages SET deleted_at = NOW() WHERE slug = $1', [raceSlug]);
+            }
+            return next(sql, params, opts);
+          },
+          async () => {
+            const err = await catchOpError(() =>
+              operationsByName.file_upload!.handler(ctxFor(false), { path: raceFile, page_slug: raceSlug }),
+            );
+            expect(err?.code).toBe('invalid_params');
+            // Storage bytes were never overwritten because claim failed before uploadUnchangedFile ran.
+            expect(readFileSync(join(storageDir, raceKey), 'utf8')).toBe('untouched legacy bytes');
+            expect((await fileRow(raceKey))?.page_id).toBeNull();
+          },
+        );
+      } finally {
+        await engine.executeRaw('DELETE FROM files WHERE storage_path = $1', [raceKey]);
+        rmSync(join(storageDir, raceKey), { force: true });
+      }
+      expect(softDeletedDuringClaim).toBe(true);
+
+      // 3. Concurrent rename during unbound claim refreshes files.page_slug to the renamed slug.
+      const renOld = `notes/unbound-ren-old-${tag}`;
+      const renNew = `notes/unbound-ren-new-${tag}`;
+      const renFile = join(cwdFixtureDir, `ren-${tag}.txt`);
+      writeFileSync(renFile, 'rename legacy bytes');
+      await engine.putPage(renOld, { type: 'note', title: 'RenOld', compiled_truth: 'body', timeline: '' });
+      const renId = await pageId(renOld);
+      const renKey = `${renOld}/ren-${tag}.txt`;
+      mkdirSync(join(storageDir, renOld), { recursive: true });
+      writeFileSync(join(storageDir, renKey), 'rename legacy bytes');
+      await engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, size_bytes, metadata)
+         VALUES ('default', $1, NULL, $2, $3, $4, 19, '{"storage":"local"}'::jsonb)`,
+        [renOld, `ren-${tag}.txt`, renKey, sha256('rename legacy bytes')],
+      );
+      let renamedBeforeClaim = false;
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (!renamedBeforeClaim && sql.includes('UPDATE files') && sql.includes('SET source_id = $2') && params?.[0] === renKey) {
+            renamedBeforeClaim = true;
+            await next('UPDATE pages SET slug = $1 WHERE id = $2', [renNew, renId]);
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          const res = await operationsByName.file_upload!.handler(ctxFor(false), { path: renFile, page_slug: renOld }) as Record<string, unknown>;
+          expect(res.status).toBe('already_exists');
+          expect(await fileRow(renKey)).toMatchObject({ page_id: renId, page_slug: renNew });
+        },
+      );
+      expect(renamedBeforeClaim).toBe(true);
+    }), 60_000);
+
+    test('DB-error rollback deletes newly created exclusive blobs but preserves replaced blobs on same-page error', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+      const slug = `notes/rollback-${tag}`;
+      await engine.putPage(slug, { type: 'note', title: 'Rollback', compiled_truth: 'body', timeline: '' });
+
+      // 1. Brand-new exclusive upload whose DB insert fails deletes the new storage blob.
+      const newKey = `${slug}/new-fail-${tag}.txt`;
+      const newSrc = join(cwdFixtureDir, `new-fail-${tag}.txt`);
+      writeFileSync(newSrc, 'ephemeral failed upload');
+
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (sql.includes('INSERT INTO files') && params?.includes(newKey)) {
+            throw new Error('simulated db insert failure');
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          let caught: unknown;
+          try {
+            await operationsByName.file_upload!.handler(ctxFor(false), { path: newSrc, page_slug: slug });
+          } catch (e) {
+            caught = e;
+          }
+          expect(caught).toBeInstanceOf(Error);
+          expect((caught as Error).message).toContain('simulated db insert failure');
+        },
+      );
+      expect(existsSync(join(storageDir, newKey))).toBe(false);
+      expect(await fileRow(newKey)).toBeNull();
+
+      // 2. Same-page replacement (exclusive=false) whose DB upsert fails must NOT delete the storage blob.
+      const existingKey = `${slug}/keep-existing-${tag}.txt`;
+      const existingSrc = join(cwdFixtureDir, `keep-existing-${tag}.txt`);
+      writeFileSync(existingSrc, 'v1 committed bytes');
+      await operationsByName.file_upload!.handler(ctxFor(false), { path: existingSrc, page_slug: slug });
+
+      writeFileSync(existingSrc, 'v2 replacement bytes');
+      try {
+        await withExecuteRawHook(
+          engine,
+          async (next, sql, params, opts) => {
+            if (sql.includes('INSERT INTO files') && params?.includes(existingKey)) {
+              throw new Error('simulated db upsert failure');
+            }
+            return next(sql, params, opts);
+          },
+          async () => {
+            let caught: unknown;
+            try {
+              await operationsByName.file_upload!.handler(ctxFor(false), { path: existingSrc, page_slug: slug });
+            } catch (e) {
+              caught = e;
+            }
+            expect(caught).toBeInstanceOf(Error);
+            expect((caught as Error).message).toContain('simulated db upsert failure');
+          },
+        );
+        expect(existsSync(join(storageDir, existingKey))).toBe(true);
+      } finally {
+        await engine.executeRaw('DELETE FROM files WHERE storage_path = $1', [existingKey]);
+        rmSync(join(storageDir, existingKey), { force: true });
+      }
+    }), 60_000);
+
+    test('upload-raw cloud lane refuses soft-deleted page, untracked blob, and concurrent DB conflict without writing .redirect.yaml', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+      const slug = `notes/raw-cloud-edge-${tag}`;
+      await engine.putPage(slug, { type: 'note', title: 'RawCloudEdge', compiled_truth: 'body', timeline: '' });
+
+      // 1. Untracked pre-existing object in storage: upload-raw cloud lane refuses and writes no .redirect.yaml.
+      const untrackedImg = join(workDir, `untracked-${tag}.png`);
+      writeFileSync(untrackedImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]));
+      const untrackedKey = `${slug}/untracked-${tag}.png`;
+      mkdirSync(join(storageDir, slug), { recursive: true });
+      writeFileSync(join(storageDir, untrackedKey), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xaa, 0xbb]));
+      try {
+        const err = await catchOpError(() => runFilesQuiet(engine, ['upload-raw', untrackedImg, '--page', slug]));
+        expect(err?.code).toBe('invalid_params');
+        expect(existsSync(untrackedImg + '.redirect.yaml')).toBe(false);
+        expect(Buffer.compare(readFileSync(join(storageDir, untrackedKey)), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xaa, 0xbb]))).toBe(0);
+      } finally {
+        rmSync(join(storageDir, untrackedKey), { force: true });
       }
 
-      // The winning page's files row was NOT overwritten, and storage object was NOT deleted by rollback.
-      expect(await fileRow(key)).toMatchObject({ page_id: otherId, page_slug: otherSlug, content_hash: sha256('other bytes') });
-      expect(existsSync(join(storageDir, key))).toBe(true);
+      // 2. Concurrent DB conflict mid-upload: upload-raw cloud lane refuses and writes no .redirect.yaml.
+      const otherSlug = `notes/raw-cloud-other-${tag}`;
+      await engine.putPage(otherSlug, { type: 'note', title: 'Other', compiled_truth: 'body', timeline: '' });
+      const otherId = await pageId(otherSlug);
+      const racedImg = join(workDir, `raced-${tag}.png`);
+      writeFileSync(racedImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x02]));
+      const racedKey = `${slug}/raced-${tag}.png`;
+
+      const original = LocalStorage.prototype.uploadFile;
+      let injected = false;
+      LocalStorage.prototype.uploadFile = async function (this: LocalStorage, path: string, ...rest: [string, string?, string?, { exclusive?: boolean }?]) {
+        const res = await original.call(this, path, ...rest);
+        if (!injected && path === racedKey) {
+          injected = true;
+          await engine.executeRaw(
+            `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, size_bytes, metadata)
+             VALUES ('default', $1, $2, $3, $4, $5, 6, '{"storage":"local"}'::jsonb)`,
+            [otherSlug, otherId, `raced-${tag}.png`, racedKey, sha256('winner-img')],
+          );
+        }
+        return res;
+      };
+      try {
+        try {
+          const err = await catchOpError(() => runFilesQuiet(engine, ['upload-raw', racedImg, '--page', slug]));
+          expect(err?.code).toBe('invalid_params');
+        } finally {
+          LocalStorage.prototype.uploadFile = original;
+        }
+        expect(existsSync(racedImg + '.redirect.yaml')).toBe(false);
+        expect(await fileRow(racedKey)).toMatchObject({ page_id: otherId, page_slug: otherSlug });
+      } finally {
+        await engine.executeRaw('DELETE FROM files WHERE storage_path = $1', [racedKey]);
+        rmSync(join(storageDir, racedKey), { force: true });
+      }
     }), 60_000);
   });
 }
@@ -536,68 +821,6 @@ describe('#12988 exclusive storage backend contracts (S3, Supabase, atomicCopyFi
 
   afterAll(async () => {
     await httpEngine?.disconnect();
-  });
-
-  test('S3 uploadFile with exclusive:true sends IfNoneMatch:* and maps 412 to StorageAlreadyExistsError without deleting', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gb-12988-s3-'));
-    try {
-      const src = join(dir, 'doc.txt');
-      writeFileSync(src, 's3 payload');
-      const sent: unknown[] = [];
-      const client = {
-        send: async (cmd: unknown) => {
-          sent.push(cmd);
-          if (cmd instanceof HeadObjectCommand) {
-            const err = Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
-            throw err;
-          }
-          if (cmd instanceof PutObjectCommand) {
-            const err = Object.assign(new Error('PreconditionFailed'), { name: 'PreconditionFailed', $metadata: { httpStatusCode: 412 } });
-            throw err;
-          }
-          return {};
-        },
-      } as unknown as S3Client;
-      const s3 = new S3Storage({ backend: 's3', bucket: 'test-bucket' }, client);
-      let caught: unknown;
-      try {
-        await s3.uploadFile('notes/old/doc.txt', src, 'text/plain', sha256('s3 payload'), { exclusive: true });
-      } catch (e) {
-        caught = e;
-      }
-      expect(isStorageAlreadyExistsError(caught)).toBe(true);
-      const put = sent.find((c): c is PutObjectCommand => c instanceof PutObjectCommand);
-      expect(put?.input.IfNoneMatch).toBe('*');
-      expect(sent.some(c => c instanceof DeleteObjectCommand)).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('Supabase uploadFile with exclusive:true sends x-upsert:false and maps 409 to StorageAlreadyExistsError', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gb-12988-sb-'));
-    try {
-      const src = join(dir, 'doc.txt');
-      writeFileSync(src, 'supabase payload');
-      let seenUpsert: string | undefined;
-      const sb = new SupabaseStorage(
-        { backend: 'supabase', bucket: 'brain-files', projectUrl: 'https://example.test', serviceRoleKey: 'test-key' },
-        async (_url, init) => {
-          seenUpsert = (init.headers as Record<string, string>)['x-upsert'];
-          return new Response(JSON.stringify({ statusCode: '409', error: 'Duplicate', message: 'The resource already exists' }), { status: 409 });
-        },
-      );
-      let caught: unknown;
-      try {
-        await sb.uploadFile('notes/old/doc.txt', src, 'text/plain', sha256('supabase payload'), { exclusive: true });
-      } catch (e) {
-        caught = e;
-      }
-      expect(seenUpsert).toBe('false');
-      expect(isStorageAlreadyExistsError(caught)).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 
   test('file_upload through real S3 and Supabase HTTP endpoints sends exclusive headers and refuses 412/409 as invalid_params without deleting', async () => {

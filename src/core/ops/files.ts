@@ -15,7 +15,7 @@ import { hookSessionCwd } from '../session-cwd.ts';
 import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
-  claimUnboundFileOwner,
+  ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
   normalizeFileHash,
@@ -160,20 +160,12 @@ const file_upload: Operation = {
         inBackend = await storage.exists(storagePath);
       } catch { /* probe failure → treat as absent, re-upload below */ }
       if (inBackend) {
-        if (targetPageId !== null && ownership.row.page_id === null) {
-          const claimed = await claimUnboundFileOwner(ctx.engine, {
-            storagePath,
-            sourceId,
-            targetPageId,
-            pageSlug,
-            filename,
-          });
-          if (!claimed) throw storagePathConcurrentClaimError(storagePath);
-        }
+        await ensureUnboundOwnerClaimed(ctx.engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
         return { status: 'already_exists', storage_path: storagePath };
       }
     }
 
+    await ensureUnboundOwnerClaimed(ctx.engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
     try {
       await uploadUnchangedFile(storage, storagePath, filePath, hash, mimeType || undefined, { exclusive });
@@ -220,7 +212,7 @@ const file_upload: Operation = {
       throw dbErr;
     }
     if (!written.length) {
-      throw storagePathConcurrentClaimError(storagePath);
+      throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
     }
 
     return { status: 'uploaded', storage_path: storagePath, size_bytes: stat.size };

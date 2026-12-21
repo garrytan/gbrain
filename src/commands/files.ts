@@ -8,7 +8,7 @@ import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, uploadU
 import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../core/sql-query.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import {
-  claimUnboundFileOwner,
+  ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
   normalizeFileHash,
@@ -233,21 +233,13 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
       inBackend = await storage.exists(storagePath);
     } catch { /* probe failure → treat as absent, re-upload below */ }
     if (inBackend) {
-      if (targetPageId !== null && ownership.row.page_id === null) {
-        const claimed = await claimUnboundFileOwner(engine, {
-          storagePath,
-          sourceId,
-          targetPageId,
-          pageSlug,
-          filename,
-        });
-        if (!claimed) throw storagePathConcurrentClaimError(storagePath);
-      }
+      await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
       console.log(`File already uploaded (hash match): ${storagePath}`);
       return;
     }
   }
 
+  await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
   const exclusive = ownership.kind === 'free';
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
@@ -292,7 +284,7 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
     throw dbErr;
   }
   if (!written.length) {
-    throw storagePathConcurrentClaimError(storagePath);
+    throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
   }
 
   console.log(`Uploaded: ${storagePath} (${humanSize(stat.size)})`);
@@ -403,6 +395,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     });
     if (ownership.kind === 'conflict') throw ownership.error;
 
+    await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
     let copiedExclusively = false;
     if (needsCopy) {
@@ -445,7 +438,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       throw dbErr;
     }
     if (!written.length) {
-      throw storagePathConcurrentClaimError(storagePath);
+      throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive && needsCopy });
     }
     console.log(JSON.stringify({
       success: true,
@@ -508,6 +501,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   });
   if (ownership.kind === 'conflict') throw ownership.error;
 
+  await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
   const exclusive = ownership.kind === 'free';
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
@@ -551,7 +545,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     throw dbErr;
   }
   if (!written.length) {
-    throw storagePathConcurrentClaimError(storagePath);
+    throw storagePathConcurrentClaimError(storagePath, { bytesReplaced: !exclusive });
   }
 
   // Create .redirect.yaml pointer in the brain repo
