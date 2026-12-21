@@ -226,6 +226,13 @@ function pushBounded(parts: string[], piece: string, budget: InlineByteBudget): 
   return true;
 }
 
+function mergeBranchProbe(cur: BranchProbe, sub: BranchProbe): BranchProbe {
+  if (sub === 'content' || cur === 'content') return 'content';
+  if (sub === 'suppressed' || cur === 'suppressed') return 'suppressed';
+  if (sub === 'indeterminate' || cur === 'indeterminate') return 'indeterminate';
+  return 'empty';
+}
+
 function probeBranchContent(
   node: XmlElement,
   mode: BranchMode,
@@ -245,44 +252,38 @@ function probeBranchContent(
   if (cached !== undefined) return cached;
 
   let outcome: BranchProbe = 'empty';
-  const merge = (sub: BranchProbe): boolean => {
-    if (sub === 'content') {
-      outcome = 'content';
-      return true;
-    }
-    if (sub === 'suppressed' || sub === 'indeterminate') {
-      outcome = sub === 'suppressed' ? 'suppressed' : outcome === 'suppressed' ? 'suppressed' : 'indeterminate';
-    }
-    return false;
-  };
-
   for (const child of node.children) {
     currentConversionBudget()?.check();
     if (!isXmlElement(child)) continue;
     const local = child.localName;
 
     if (SUPPRESSED_REVISION_ELEMENTS.has(local)) {
-      outcome = 'suppressed';
+      outcome = mergeBranchProbe(outcome, 'suppressed');
       continue;
     }
     if (local === 'AlternateContent') {
       const picked = resolveAlternateContent(child, mode, state, depth + 1, blockDepth, true);
       if (picked.branch) {
-        if (merge(probeBranchContent(picked.branch, mode, state, depth + 1, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(picked.branch, mode, state, depth + 1, blockDepth));
+        if (outcome === 'content') break;
       } else if (picked.indeterminate) {
-        merge('indeterminate');
+        outcome = mergeBranchProbe(outcome, 'indeterminate');
       } else if (picked.suppressed) {
-        merge('suppressed');
+        outcome = mergeBranchProbe(outcome, 'suppressed');
       }
       continue;
     }
     if (local === 'sdt') {
       const content = findChild(child, 'sdtContent');
-      if (content && merge(probeBranchContent(content, mode, state, depth + 1, blockDepth))) break;
+      if (content) {
+        outcome = mergeBranchProbe(outcome, probeBranchContent(content, mode, state, depth + 1, blockDepth));
+        if (outcome === 'content') break;
+      }
       continue;
     }
     if (local === 'txbxContent') {
-      if (merge(probeBranchContent(child, 'block', state, 0, blockDepth + 1))) break;
+      outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'block', state, 0, blockDepth + 1));
+      if (outcome === 'content') break;
       continue;
     }
 
@@ -299,37 +300,41 @@ function probeBranchContent(
           break;
         }
       } else if (local === 'drawing' || local === 'pict' || local === 'object') {
-        if (merge(probeBranchContent(child, 'textbox', state, depth + 1, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'textbox', state, depth + 1, blockDepth));
+        if (outcome === 'content') break;
       }
       continue;
     }
 
     if (mode === 'inline') {
       if (local === 'r') {
-        if (merge(probeBranchContent(child, 'run', state, depth + 1, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'run', state, depth + 1, blockDepth));
       } else if (local === 'drawing' || local === 'pict' || local === 'object') {
-        if (merge(probeBranchContent(child, 'textbox', state, depth + 1, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'textbox', state, depth + 1, blockDepth));
       } else if (local === 'hyperlink' || INLINE_TEXT_CONTAINERS.has(local)) {
-        if (merge(probeBranchContent(child, 'inline', state, depth + 1, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'inline', state, depth + 1, blockDepth));
       }
+      if (outcome === 'content') break;
       continue;
     }
 
     if (mode === 'block') {
       if (local === 'p') {
-        if (merge(probeBranchContent(child, 'inline', state, 0, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'inline', state, 0, blockDepth));
       } else if (
         BLOCK_CONTAINERS.has(local) ||
         CELL_PARAGRAPH_CONTAINERS.has(local) ||
         TABLE_DESCENDANT_CONTAINERS.has(local)
       ) {
-        if (merge(probeBranchContent(child, 'block', state, depth + 1, blockDepth))) break;
+        outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'block', state, depth + 1, blockDepth));
       }
+      if (outcome === 'content') break;
       continue;
     }
 
     if (TEXTBOX_SCAN_SKIP.has(local)) continue;
-    if (merge(probeBranchContent(child, 'textbox', state, depth + 1, blockDepth))) break;
+    outcome = mergeBranchProbe(outcome, probeBranchContent(child, 'textbox', state, depth + 1, blockDepth));
+    if (outcome === 'content') break;
   }
 
   if (outcome !== 'indeterminate') {
