@@ -627,8 +627,18 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
           expectedRevision: snap.revision,
         });
       }
-      // Allow PersistenceConsumer's idle/scan refresh_roots tick (pollMs = 250ms) to run.
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      // Wait until PersistenceConsumer's refresh_roots tick actually stamps and registers workDb
+      // so the negative hostDb assertions below prove consumer.ts guarded the target datastore.
+      const pollDeadline = Date.now() + 5_000;
+      while (
+        Date.now() < pollDeadline &&
+        !(existsSync(join(workDb, '.gbrain-managed')) && registeredManagedRootRecords().some(r => r.root === workDb))
+      ) {
+        // gstack-timing-ok: bounded poll interval waiting for PersistenceConsumer refresh_roots tick to stamp and register workDb
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(existsSync(join(workDb, '.gbrain-managed'))).toBe(true);
+      expect(registeredManagedRootRecords().some(r => r.root === workDb)).toBe(true);
       await disposePersistenceConsumer(workEngine);
       await workEngine.disconnect();
 
@@ -1059,6 +1069,188 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
       expect(roRedact.stderr).toContain('[lint] warning:');
       expect(roRedact.stderr).not.toContain('10.20.30.40');
       expect(roRedact.stderr).not.toContain(fakeCred);
+    });
+  }, 120_000);
+
+  test('p2 review security regressions: empty database_path, cross-brain symlinks from classic mount/source, unowned mount clones, and parent source enclosing child source/mount', async () => {
+    const base = mkDir('gbrain-pr2-p2-regressions-');
+    const home = join(base, 'home');
+    const plainRepo = join(base, 'plain-repo');
+    mkdirSync(plainRepo, { recursive: true });
+    writeFileSync(join(plainRepo, 'note.md'), PREAMBLE_PAGE('Plain Note'));
+
+    // 1. Explicit invalid database_path: "" or null must fail closed and never create ~/.gbrain/brain.pglite
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      for (const badVal of ['', null]) {
+        writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: badVal });
+        await expect(runLint([plainRepo, '--fix'])).rejects.toThrow();
+        const ro = await captureStderr(() => runLint([plainRepo]));
+        expect(ro.stderr).toContain('[lint] warning:');
+        expect(existsSync(join(home, '.gbrain', 'brain.pglite', 'PG_VERSION'))).toBe(false);
+        expect(readFileSync(join(plainRepo, 'note.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      }
+    });
+
+    // 2. Symlinks & symlink/.. inside a classic mount pointing into managed/strategy=code host or mount B;
+    //    and dir/file symlinks inside a classic host source pointing into managed mount under --brain / GBRAIN_BRAIN_ID
+    const hostDb = join(base, 'host-db');
+    const workADb = join(base, 'work-a-db');
+    const workBDb = join(base, 'work-b-db');
+    const hostClassicRepo = join(base, 'host-classic');
+    const hostManagedRepo = join(base, 'host-managed');
+    const workARepo = join(base, 'work-a-repo');
+    const workBRepo = join(base, 'work-b-repo');
+    for (const d of [hostClassicRepo, hostManagedRepo, workARepo, workBRepo]) initGitRepo(d);
+    mkdirSync(join(hostManagedRepo, 'nested'), { recursive: true });
+    mkdirSync(join(workBRepo, 'nested'), { recursive: true });
+    writeFileSync(join(hostManagedRepo, 'protected.md'), PREAMBLE_PAGE('Host Managed Protected'));
+    writeFileSync(join(workBRepo, 'protected.md'), PREAMBLE_PAGE('WorkB Managed Protected'));
+
+    symlinkSync(join(hostManagedRepo, 'nested'), join(workARepo, 'escape_host'));
+    symlinkSync(hostManagedRepo, join(workARepo, 'link-to-host'));
+    symlinkSync(join(workBRepo, 'nested'), join(workARepo, 'escape_workb'));
+    symlinkSync(workBRepo, join(workARepo, 'link-to-workb'));
+    symlinkSync(workBRepo, join(hostClassicRepo, 'link-to-workb'));
+    symlinkSync(join(workBRepo, 'protected.md'), join(hostClassicRepo, 'link-file.md'));
+
+    const hEng = await initPgliteDatastore(hostDb);
+    await hEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['host-classic', hostClassicRepo]);
+    await hEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['host-managed', hostManagedRepo]);
+    await hEng.setConfig('sync.write_through', 'false');
+    await seedManagedPage(hEng, 'host-managed', 'protected', PREAMBLE_PAGE('Host Managed Protected'));
+    await hEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await hEng.disconnect();
+
+    const waEng = await initPgliteDatastore(workADb);
+    await waEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['work-a-src', workARepo]);
+    await waEng.disconnect();
+
+    const wbEng = await initPgliteDatastore(workBDb);
+    await wbEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['work-b-src', workBRepo]);
+    await wbEng.setConfig('sync.write_through', 'false');
+    await seedManagedPage(wbEng, 'work-b-src', 'protected', PREAMBLE_PAGE('WorkB Managed Protected'));
+    await wbEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await wbEng.disconnect();
+
+    // Also test classic host owning hostClassicRepo for explicit --brain host / GBRAIN_BRAIN_ID=host
+    const hostClassicDb = join(base, 'host-classic-db');
+    const hcEng = await initPgliteDatastore(hostClassicDb);
+    await hcEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['host-classic', hostClassicRepo]);
+    await hcEng.disconnect();
+
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: hostDb, embedding_disabled: true });
+    writeJson(join(home, '.gbrain', 'mounts.json'), {
+      version: 1,
+      mounts: [
+        { id: 'worka', path: workARepo, engine: 'pglite', database_path: workADb, enabled: true },
+        { id: 'workb', path: workBRepo, engine: 'pglite', database_path: workBDb, enabled: true },
+      ],
+    });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await expect(runLint([`${workARepo}/escape_host/../protected.md`, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      await expect(runLint([join(workARepo, 'link-to-host'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      await expect(runLint([`${workARepo}/escape_workb/../protected.md`, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      await expect(runLint([join(workARepo, 'link-to-workb'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(hostManagedRepo, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      expect(readFileSync(join(workBRepo, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+
+      // Classic host source with directory symlink and single-file symlink into managed workb
+      writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: hostClassicDb, embedding_disabled: true });
+      await expect(runLint(['--brain', 'host', join(hostClassicRepo, 'link-to-workb'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      await expect(runLint(['--brain', 'host', join(hostClassicRepo, 'link-file.md'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      await withEnv({ GBRAIN_BRAIN_ID: 'host' }, async () => {
+        await expect(runLint([join(hostClassicRepo, 'link-to-workb'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+        await expect(runLint([join(hostClassicRepo, 'link-file.md'), '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      });
+      // Direct runLintCore on classic engine must also refuse single-file escaping symlink on --fix
+      const directClassic = await initPgliteDatastore(hostClassicDb);
+      try {
+        await expect(runLintCore({ target: join(hostClassicRepo, 'link-file.md'), fix: true, engine: directClassic })).rejects.toMatchObject({ code: 'source_changed' });
+      } finally {
+        await directClassic.disconnect();
+      }
+      expect(readFileSync(join(workBRepo, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+    });
+
+    // 3. Unowned mounted clone & host source beneath enclosing mount path prefix
+    const teamClone = join(base, 'team-clone');
+    const sharedDir = join(base, 'shared');
+    const sharedWorkKb = join(sharedDir, 'work-kb');
+    const sharedHostKb = join(sharedDir, 'host-kb');
+    mkdirSync(teamClone, { recursive: true });
+    mkdirSync(sharedWorkKb, { recursive: true });
+    mkdirSync(sharedHostKb, { recursive: true });
+    writeFileSync(join(teamClone, 'protected.md'), PREAMBLE_PAGE('Team Clone Protected'));
+    writeFileSync(join(sharedHostKb, 'protected.md'), PREAMBLE_PAGE('Shared Host KB Protected'));
+
+    const teamDb = join(base, 'team-db');
+    const tEng = await initPgliteDatastore(teamDb);
+    await tEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['team-src', '/other-host/team-clone']);
+    await tEng.setConfig('sync.write_through', 'false');
+    await tEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await tEng.disconnect();
+
+    const sharedWorkDb = join(base, 'shared-work-db');
+    const swEng = await initPgliteDatastore(sharedWorkDb);
+    await swEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['sw-src', sharedWorkKb]);
+    await swEng.disconnect();
+
+    const sharedHostDb = join(base, 'shared-host-db');
+    const shEng = await initPgliteDatastore(sharedHostDb);
+    await shEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['sh-src', sharedHostKb]);
+    await shEng.setConfig('sync.write_through', 'false');
+    await shEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    await shEng.disconnect();
+
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: sharedHostDb, embedding_disabled: true });
+    writeJson(join(home, '.gbrain', 'mounts.json'), {
+      version: 1,
+      mounts: [
+        { id: 'team', path: teamClone, engine: 'pglite', database_path: teamDb, enabled: true },
+        { id: 'shared-work', path: sharedDir, engine: 'pglite', database_path: sharedWorkDb, enabled: true },
+      ],
+    });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await expect(runLint([teamClone, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      await withEnv({ GBRAIN_BRAIN_ID: 'team' }, async () => {
+        await expect(runLint([teamClone, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      });
+      await expect(runLint([sharedHostKb, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(teamClone, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      expect(readFileSync(join(sharedHostKb, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+    });
+
+    // 4. Registered parent classic markdown source enclosing nested strategy=code source & mount without nested .git
+    const mono = join(base, 'registered-mono');
+    initGitRepo(mono);
+    const codeSub = join(mono, 'code-sub');
+    const mountSub = join(mono, 'team-kb');
+    mkdirSync(join(codeSub, 'docs'), { recursive: true });
+    mkdirSync(mountSub, { recursive: true });
+    writeFileSync(join(codeSub, 'docs', 'guide.md'), PREAMBLE_PAGE('Nested Code Guide'));
+    writeFileSync(join(mountSub, 'protected.md'), PREAMBLE_PAGE('Nested Mount Protected'));
+
+    const monoHostDb = join(base, 'mono-host-db');
+    const mhEng = await initPgliteDatastore(monoHostDb);
+    await mhEng.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['mono-root', mono]);
+    await mhEng.executeRaw(
+      'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3)',
+      ['code-sub', codeSub, JSON.stringify({ strategy: 'code' })],
+    );
+    await mhEng.disconnect();
+
+    writeJson(join(home, '.gbrain', 'config.json'), { engine: 'pglite', database_path: monoHostDb, embedding_disabled: true });
+    writeJson(join(home, '.gbrain', 'mounts.json'), {
+      version: 1,
+      mounts: [{ id: 'mono-mount', path: mountSub, engine: 'pglite', database_path: teamDb, enabled: true }],
+    });
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await expect(runLint([mono, '--fix'])).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(join(codeSub, 'docs', 'guide.md'), 'utf8')).toContain('Sure! Here is the brain page.');
+      expect(readFileSync(join(mountSub, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
     });
   }, 120_000);
 });

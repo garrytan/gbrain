@@ -32,7 +32,7 @@ import { loadOperatorLiterals } from '../core/content-sanity-literals.ts';
 import { loadConfigWithEngine, gbrainPath, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { checkStandaloneUnownedTarget, formatLintWarningReason, openStandaloneLintEngine, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
+import { assertClassicSingleFileInSource, checkStandaloneTargetGuards, formatLintWarningReason, openStandaloneLintEngine, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../core/brain-repo-durability.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -1117,6 +1117,9 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     : null;
   let pages: string[];
   if (isSingleFile) {
+    if (!managed && opts.engine && opts.fix && !opts.dryRun && owner) {
+      await assertClassicSingleFileInSource(opts.target, owner.id, (dir) => findRegisteredSourceRoot(opts.engine!, dir, opts.sourceId, false));
+    }
     pages = [opts.target];
   } else if (owner) {
     // #10442 / #13005: a registered source's directory lint (classic or managed)
@@ -1397,8 +1400,8 @@ export async function runLint(args: string[]) {
 
   if (!standaloneEngine) {
     try {
-      await checkStandaloneUnownedTarget({
-        target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, isManaged: false,
+      await checkStandaloneTargetGuards({
+        target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, isManaged: false, owner: null,
         listSourceRoots: listRegisteredSourceRoots,
         findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
         prefixCrossesGitBoundary,
@@ -1417,20 +1420,24 @@ export async function runLint(args: string[]) {
     if (standaloneEngine) {
       try {
         const isManaged = await isManagedBrain(standaloneEngine);
-        const owner = await resolveStandaloneOwner(
+        const { owner, escapedSource } = await resolveStandaloneOwner(
           target, targetIsFile, targetProbeDir,
           (dir) => findRegisteredSourceRoot(standaloneEngine, dir, undefined, isManaged),
         );
+        if (escapedSource) {
+          if (applyFixes) throw opError('source_changed', `Target "${target}" traverses a symbolic link outside source "${escapedSource.id}".`, 'Lint the canonical path inside its owning source root.');
+          console.error(`[lint] warning: target traverses a symbolic link outside source "${escapedSource.id}"; running report-only.`);
+        }
+        await checkStandaloneTargetGuards({
+          target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, standaloneEngine, isManaged, owner,
+          listSourceRoots: listRegisteredSourceRoots,
+          findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
+          prefixCrossesGitBoundary,
+        });
         if (owner) {
           scopedEngine = standaloneEngine;
           scopedSourceId = owner.id;
         } else {
-          await checkStandaloneUnownedTarget({
-            target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, standaloneEngine, isManaged,
-            listSourceRoots: listRegisteredSourceRoots,
-            findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
-            prefixCrossesGitBoundary,
-          });
           const lifted = await resolveLintContentSanity(standaloneEngine, { baseCfg: selectedBrain.baseCfg });
           liftedSanity = lifted.contentSanity;
           liftedPack = lifted.typePack;
