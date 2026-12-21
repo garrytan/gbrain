@@ -30,7 +30,7 @@ import { writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { execFileSync } from '../core/spawn.ts';
 import { gitChildEnv } from '../core/git-env.ts';
 import { GIT_ENV } from '../core/git-transport.ts';
-import { hasExistingLocalHostId, managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclosingMarker, withoutConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
+import { hasExistingLocalHostId, managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclosingMarker, suppressConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
@@ -244,10 +244,11 @@ async function refreshLegacyManagedRoots(
   dryRun: boolean,
 ): Promise<RegisteredManagedRootRecord[] | null> {
   if (!legacyRoots.size || !hasExistingLocalHostId()) return null;
-  return withoutConnectRootRefresh(() => withLocalBrain(
+  return withLocalBrain(
     (engine, signal) => refreshVerifiedLegacyManagedRoots(engine, legacyRoots, currentRegistered, dryRun, signal),
     10_000,
-  ));
+    { suppressRootRefresh: true },
+  );
 }
 
 async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
@@ -400,7 +401,7 @@ async function untrackPagesFor(repo: string, paths: string[]): Promise<UntrackPa
 }
 
 /** Opens this machine's brain with no migration or startup step for `fn`, then closes it; null when there is no brain or it cannot be opened in time. */
-async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) => Promise<T>, timeoutMs = 30_000): Promise<T | null> {
+async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) => Promise<T>, timeoutMs = 30_000, opts?: { suppressRootRefresh?: boolean }): Promise<T | null> {
   const { isThinClient, loadConfig, toEngineConfig } = await import('../core/config.ts');
   const { createEngine } = await import('../core/engine-factory.ts');
   const config = loadConfig();
@@ -410,6 +411,7 @@ async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) 
   const work = (async () => {
     const engineConfig = isSqlEngineKind(config.engine) && capabilitiesForEngineKind(config.engine).has('single_owner') ? { ...toEngineConfig(config), pglite_shared_buffers: '32MB' } : { ...toEngineConfig(config), pool_max: 1 };
     engine = await createEngine(engineConfig);
+    if (opts?.suppressRootRefresh) suppressConnectRootRefresh(engine);
     await engine.connect(engineConfig);
     return fn(engine, ac.signal);
   })();

@@ -232,9 +232,33 @@ for (const backend of testBackends()) {
         const dryOk = await commitPush(work, home, '--dry-run', '--path', sibling, '--', 'scripts/helper.ts');
         expect(dryOk.exitCode, dryOk.stdout + dryOk.stderr).toBe(0);
 
-        const pushOk = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+        // 2b. Commit BOTH a tracked file and a newly untracked sibling file alongside 26 concurrent uncommitted workspace files:
+        //     only the 2 named files commit/push, and all 26 concurrent dirty/untracked files stay intact and unstaged.
+        mkdirSync(join(sibling, 'docs', 'daily'), { recursive: true });
+        writeFileSync(join(sibling, 'docs', 'daily', '2026-12-21-example.md'), '# Daily synthetic note\n');
+        const concurrentDirty: Array<{ rel: string; body: string }> = [];
+        writeFileSync(join(sibling, 'docs', 'readme.md'), '# Uncommitted concurrent edit\n');
+        concurrentDirty.push({ rel: 'docs/readme.md', body: '# Uncommitted concurrent edit\n' });
+        for (let i = 1; i <= 26; i++) {
+          const rel = `scripts/concurrent-${String(i).padStart(2, '0')}.ts`;
+          const body = `export const concurrent = ${i};\n`;
+          writeFileSync(join(sibling, rel), body);
+          concurrentDirty.push({ rel, body });
+        }
+        const pushOk = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts', 'docs/daily/2026-12-21-example.md');
         expect(pushOk.exitCode, pushOk.stdout + pushOk.stderr).toBe(0);
-        expect(JSON.parse(pushOk.stdout)).toMatchObject({ outcome: 'pushed', paths: ['scripts/helper.ts'] });
+        expect(JSON.parse(pushOk.stdout)).toMatchObject({ outcome: 'pushed', paths: ['scripts/helper.ts', 'docs/daily/2026-12-21-example.md'] });
+        const committedFiles = git(sibling, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').filter(Boolean).sort();
+        expect(committedFiles).toEqual(['docs/daily/2026-12-21-example.md', 'scripts/helper.ts']);
+        expect(git(sibling, 'diff', '--cached', '--name-only')).toBe('');
+        for (const item of concurrentDirty) {
+          expect(readFileSync(join(sibling, item.rel), 'utf8')).toBe(item.body);
+        }
+        const remainingDirty = git(sibling, 'status', '--porcelain').split('\n').filter(Boolean);
+        expect(remainingDirty.length).toBe(concurrentDirty.length);
+        // Clean synthetic scratch files before subsequent --untrack / rename checks.
+        git(sibling, 'checkout', '--', 'docs/readme.md');
+        for (let i = 1; i <= 26; i++) unlinkSync(join(sibling, `scripts/concurrent-${String(i).padStart(2, '0')}.ts`));
 
         // 3. --untrack on a non-brain file succeeds.
         const untrackOk = await commitPush(work, home, '--untrack', '--path', sibling, '--', 'docs/readme.md');

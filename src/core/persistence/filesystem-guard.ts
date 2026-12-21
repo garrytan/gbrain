@@ -1,5 +1,4 @@
 import { existingHostIdFor, existingLocalHostId, hostIdFor } from './identity.ts';
-import { existsSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
@@ -11,26 +10,29 @@ import type { BrainEngine } from '../engine.ts';
 
 interface FileCapability { roots: string[]; active: boolean; }
 const active = new AsyncLocalStorage<FileCapability>();
-const suppressConnectRefresh = new AsyncLocalStorage<boolean>();
 const managedRoots = new Map<string, Map<string, string | undefined>>();
-const datastorePaths = new WeakMap<SqlEngine, string>();
+const datastoreState = new WeakMap<SqlEngine, { path?: string; suppressConnectRefresh?: boolean }>();
 /** What recording the managed roots reads: the persistence brain row, the table probe and the root bindings. */
 export type RootsEngine = SqlEngine & Pick<BrainEngine, 'hasPersistenceTable' | 'listManagedRootBindings'>;
 /** True when this host already holds a valid host.json identity (never mints one; returns false on missing/invalid file). */
 export function hasExistingLocalHostId(): boolean {
   try { return existingLocalHostId() !== null; } catch { return false; }
 }
-/** Run an engine-open block without auto-refreshing managed-roots/*.json during connect (datastore path is still recorded). */
-export function withoutConnectRootRefresh<T>(fn: () => Promise<T>): Promise<T> {
-  return suppressConnectRefresh.run(true, fn);
+/** Mark an engine before connect() to skip connect-time managed-roots/*.json writes while still recording its datastore path. */
+export function suppressConnectRootRefresh(engine: SqlEngine): void {
+  const key = viewedEngine(engine);
+  const existing = datastoreState.get(key);
+  datastoreState.set(key, { ...existing, suppressConnectRefresh: true });
 }
 /** The path is recorded on the engine that connected; a read-through view (the shadow wrapper) asks for the engine it reads through. */
-export function managedFilesystemDatastorePath(engine: SqlEngine): string | undefined { return datastorePaths.get(viewedEngine(engine)); }
+export function managedFilesystemDatastorePath(engine: SqlEngine): string | undefined { return datastoreState.get(viewedEngine(engine))?.path; }
 /** Record the selected engine path, never a guessed default from ambient config. */
 export async function registerManagedFilesystemEngine(engine: RootsEngine, databasePath?: string): Promise<void> {
   if (!databasePath) return;
-  datastorePaths.set(engine, databasePath);
-  if (suppressConnectRefresh.getStore()) return;
+  const key = viewedEngine(engine);
+  const existing = datastoreState.get(key);
+  datastoreState.set(key, { ...existing, path: databasePath });
+  if (existing?.suppressConnectRefresh) return;
   if (await engine.hasPersistenceTable('persistence_brain')) await refreshManagedFilesystemRoots(engine, databasePath);
 }
 function encloses(root: string, path: string): boolean {
@@ -40,7 +42,7 @@ function encloses(root: string, path: string): boolean {
 function isTransactionEngine(engine: RootsEngine): boolean {
   return Boolean((viewedEngine(engine) as { _pageTransaction?: boolean })._pageTransaction);
 }
-export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastorePaths.get(viewedEngine(engine)), signal?: AbortSignal, opts?: { preserveExistingScope?: boolean }): Promise<void> {
+export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastoreState.get(viewedEngine(engine))?.path, signal?: AbortSignal, opts?: { preserveExistingScope?: boolean }): Promise<void> {
   // Mode and epoch come from one snapshot, so roots are never recorded under the epoch of a concurrent deactivation.
   const brain = await readPersistenceBrain(engine, { signal });
   if (!brain.enabled) { managedRoots.set(brain.brain_id, new Map()); return; }
@@ -87,7 +89,7 @@ export async function refreshVerifiedLegacyManagedRoots(
   }
   if (dryRun) {
     const merged = currentRegistered.map(existing => {
-      const key = existsSync(existing.root) ? canonicalFilesystemPath(existing.root) : existing.root;
+      const key = canonicalFilesystemPath(existing.root);
       const fresh = byRoot.get(key);
       if (!fresh) return existing;
       return {
@@ -98,7 +100,7 @@ export async function refreshVerifiedLegacyManagedRoots(
         ...(Array.isArray(fresh.relative_paths) ? { relative_paths: [...fresh.relative_paths] } : {}),
       };
     });
-    const seen = new Set(merged.map(r => (existsSync(r.root) ? canonicalFilesystemPath(r.root) : r.root)));
+    const seen = new Set(merged.map(r => canonicalFilesystemPath(r.root)));
     for (const fresh of canonical) {
       if (!seen.has(fresh.local_path)) {
         merged.push({
@@ -113,7 +115,7 @@ export async function refreshVerifiedLegacyManagedRoots(
     return merged;
   }
   if (signal?.aborted) return null;
-  const databasePath = datastorePaths.get(viewedEngine(engine));
+  const databasePath = datastoreState.get(viewedEngine(engine))?.path;
   if (databasePath) owned.push({ local_path: databasePath, datastore: true });
   const roots = recordManagedRoots(brain.brain_id, owned, brain.mode_epoch == null ? undefined : Number(brain.mode_epoch));
   managedRoots.set(brain.brain_id, new Map(roots.map(row => [row.local_path, row.source_id])));

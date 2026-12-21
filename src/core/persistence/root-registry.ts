@@ -495,6 +495,7 @@ export function recordManagedRoots(brainId: string, records: ManagedRootRecord[]
   if (!canonical.length) return canonical;
   const directory = registryDirectory(); mkdirSync(directory, { recursive: true, mode: 0o700 }); ensureMode(directory, 0o700);
   let changed = false;
+  // diff-guard-ok: bounded loop over this host's canonical managed roots (typically 1-5 entries)
   for (const rawRecord of canonical) {
     const root = rawRecord.local_path;
     const key = createHash('sha256').update(root).digest('hex');
