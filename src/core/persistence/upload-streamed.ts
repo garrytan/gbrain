@@ -75,16 +75,7 @@ function bodyStartsWithTargetQuote(headText: string, targetMarker: string): bool
   return false;
 }
 
-async function storedSegmentedContainsBytes(engine: BrainEngine, pageId: number, needle: string): Promise<boolean> {
-  const [found] = await engine.executeRaw<{ hit: boolean }>(`SELECT EXISTS (
-      SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id
-      JOIN page_segment_texts t ON t.source_id = m.source_id AND t.sha256 = m.sha256
-      WHERE m.page_id = $1 AND m.staging_id IS NULL
-        AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
-        AND position($2::bytea in t.body) > 0
-    ) AS hit`, [pageId, Buffer.from(needle, 'utf8')]);
-  return Boolean(found?.hit);
-}
+
 
 /**
  * Bounded O(1)-state streaming scanner for remote uploads > PAGE_MAX_BYTES:
@@ -200,14 +191,14 @@ async function assertStreamedQuoteAllowed(
   targetMarker: string,
   sawBodyQuote: boolean,
   sawFrontmatterQuote: boolean,
+  storedHasTargetMarker: boolean,
 ): Promise<void> {
   let refuseQuote = false;
   if (!snapshot || snapshot.page.deleted_at) {
     let incomingType = '';
     try {
       incomingType = String(parseMarkdownHead(unquoteTranscriptText(headText, row.slug, true)).frontmatter.type ?? '');
-    } catch {
-      // Malformed frontmatter is handled by importStreamedMarkdownFile.
+    } catch { // silent-read-ok: malformed frontmatter is refused by importStreamedMarkdownFile
     }
     refuseQuote = isQuotedPageType(incomingType) || bodyStartsWithTargetQuote(headText, targetMarker);
   } else {
@@ -221,7 +212,7 @@ async function assertStreamedQuoteAllowed(
     } else {
       let storedFm: unknown = snapshot.page.frontmatter;
       if (typeof storedFm === 'string') {
-        try { storedFm = JSON.parse(storedFm); } catch { /* keep raw string */ }
+        try { storedFm = JSON.parse(storedFm); } catch { /* silent-read-ok: keep raw string if stored frontmatter is not JSON */ }
       }
       const frontmatterAddsQuote = sawFrontmatterQuote && !hasQuotedScalar([snapshot.page.title, storedFm], row.slug);
       if (frontmatterAddsQuote) {
@@ -231,8 +222,7 @@ async function assertStreamedQuoteAllowed(
           const storedText = Object.values(inline).join('\n');
           refuseQuote = unquoteTranscriptText(storedText, row.slug) === storedText;
         } else {
-          refuseQuote = bodyStartsWithTargetQuote(headText, targetMarker)
-            || !(await storedSegmentedContainsBytes(engine, Number(snapshot.page.id), targetMarker));
+          refuseQuote = bodyStartsWithTargetQuote(headText, targetMarker) || !storedHasTargetMarker;
         }
       }
     }
@@ -258,11 +248,12 @@ const PROTECTED_PAIRS = [
   { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END },
 ] as const;
 
-async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
+async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>, targetMarker: string): Promise<{ hasTargetMarker: boolean }> {
   const [found] = await engine.executeRaw<{
     has_takes: boolean;
     has_tail: boolean;
     has_tail_takes: boolean;
+    has_target_marker: boolean;
     truth_facts_slots: number;
     timeline_facts_slots: number;
     has_timeline: boolean;
@@ -279,6 +270,11 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
           AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
           AND m.protected_regions @> '[{"kind":"tail"}]'::jsonb
           AND position($2::bytea in t.body) > 0) AS has_tail_takes,
+      EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id
+        JOIN page_segment_texts t ON t.source_id = m.source_id AND t.sha256 = m.sha256
+        WHERE m.page_id = $1 AND m.staging_id IS NULL
+          AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
+          AND position($3::bytea in t.body) > 0) AS has_target_marker,
       (SELECT count(DISTINCT COALESCE((s->>'open_start')::bigint, m.byte_start + (s->>'start')::bigint))::int
          FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id,
               jsonb_array_elements(m.facts_slots) AS s
@@ -291,7 +287,7 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
         WHERE m.page_id = $1 AND m.staging_id IS NULL
           AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
           AND m.region = 'timeline') AS timeline_facts_slots,
-      EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id), Buffer.from(TAKES_FENCE_BEGIN, 'utf8')]);
+      EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id), Buffer.from(TAKES_FENCE_BEGIN, 'utf8'), Buffer.from(targetMarker, 'utf8')]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
   let repeated: boolean;
@@ -331,7 +327,7 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
   const reason = found?.has_takes || found?.has_tail_takes || inlineHasTakes ? 'takes'
     : hiddenFacts ? 'facts'
     : found?.has_timeline && p.drop_timeline !== true ? 'timeline' : null;
-  if (!reason) return;
+  if (!reason) return { hasTargetMarker: Boolean(found?.has_target_marker) };
   throw opError('upload_protected_content', reason === 'takes'
     ? `Page ${row.slug} holds a takes fence that remote reads hide, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot carry it over, so nothing was written.`
     : reason === 'facts'
@@ -354,7 +350,10 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
-  if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  const targetMarker = remote ? transcriptQuoteMarkerLine(row.slug) : null;
+  const storedProbe = remote && snapshot && !snapshot.page.deleted_at
+    ? await assertNothingHiddenDropped(engine, row, snapshot, p, targetMarker!)
+    : { hasTargetMarker: false };
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);
@@ -369,7 +368,6 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     const spool = await open(path, 'wx', 0o600);
     const head: Buffer[] = [];
     let headBytes = 0;
-    const targetMarker = remote ? transcriptQuoteMarkerLine(row.slug) : null;
     const checkSummarized = remote && snapshot != null && !snapshot.page.deleted_at && isQuotedPageType(snapshot.page.type);
     const decoder = remote ? new TextDecoder('utf-8') : null;
     const scanner = remote ? createStreamedQuoteScanner(targetMarker, checkSummarized) : null;
@@ -395,8 +393,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     if (remote && headText) {
       try {
         sawFrontmatterQuote = hasQuotedScalar(parseMarkdownHead(headText).frontmatter, row.slug);
-      } catch {
-        // Malformed frontmatter is handled by importStreamedMarkdownFile.
+      } catch { // silent-read-ok: malformed frontmatter is refused by importStreamedMarkdownFile
       }
     }
     if (scanner?.sawSummarized && snapshot) {
@@ -410,7 +407,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     }
     const sawBodyQuote = scanner ? scanner.sawQuoteAtOrAfter(frontmatterBodyOffset(headText)) : false;
     if (remote && targetMarker && (sawBodyQuote || sawFrontmatterQuote)) {
-      await assertStreamedQuoteAllowed(engine, row, snapshot, storedTier, headText, targetMarker, sawBodyQuote, sawFrontmatterQuote);
+      await assertStreamedQuoteAllowed(engine, row, snapshot, storedTier, headText, targetMarker, sawBodyQuote, sawFrontmatterQuote, storedProbe.hasTargetMarker);
     }
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
