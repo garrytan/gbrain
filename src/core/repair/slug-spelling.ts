@@ -74,6 +74,7 @@ const REASON_PREFIX = 'A folder prefix, not the slug of one page.';
 export const SLUG_COLUMNS_MOVED: readonly string[] = [
   'pages.slug', 'facts.entity_slug', 'facts.source_markdown_slug', 'fact_withdrawals.subject', 'page_aliases.slug', 'secret_store_occurrence.slug',
   'slug_aliases.alias_slug', 'slug_aliases.canonical_slug', 'slug_rename_history.old_slug', 'slug_rename_history.new_slug', 'files.page_slug',
+  'chronicle_page_state.slug',
   // Active guards the repair carries to the normal slug itself (`carryGuards`): purge tombstones are copied (the old rows stay).
   'fact_purges.subject', 'take_purges.subject',
 ];
@@ -82,7 +83,6 @@ export const SLUG_COLUMNS_MOVED: readonly string[] = [
 export const SLUG_COLUMNS_EXEMPT: Readonly<Record<string, string>> = {
   'belief_events.slug': REASON_HISTORY,
   'belief_page_lifetimes.slug': 'Moved by the belief batch the page move runs in (the ledger renames the page lifetime), not by the repair\'s own statements.',
-  'chronicle_page_state.slug': REASON_DERIVED,
   'chronicle_page_state.event_slugs': REASON_DERIVED,
   'context_volunteer_events.slug': REASON_HISTORY,
   'core_edit_notices.slug': REASON_HISTORY,

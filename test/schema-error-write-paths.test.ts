@@ -33,10 +33,14 @@ describe('rename write paths rethrow an unrelated schema error (1.1)', () => {
     await expect(recordRenameAlias(tx(missingTable('slug_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
   });
 
-  test('moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped', async () => {
+  test('moveSlugBindings: a missing column throws; missing facts / page_aliases / derived tables are skipped', async () => {
     await expect(moveSlugBindings(tx(unrelatedColumn('facts')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
+    await expect(moveSlugBindings(tx(unrelatedColumn('derived_generations')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
+    await expect(moveSlugBindings(tx(unrelatedColumn('chronicle_page_state')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
     await expect(moveSlugBindings(tx(missingTable('facts')), 'default', 'old', 'new')).resolves.toBeUndefined();
     await expect(moveSlugBindings(tx(missingTable('page_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
+    await expect(moveSlugBindings(tx(missingTable('derived_generations')), 'default', 'old', 'new')).resolves.toBeUndefined();
+    await expect(moveSlugBindings(tx(missingTable('chronicle_page_state')), 'default', 'old', 'new')).resolves.toBeUndefined();
   });
 });
 

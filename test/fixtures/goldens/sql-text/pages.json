@@ -2128,6 +2128,103 @@
             "lane": "tx>sp"
           },
           {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE chronicle_page_state SET slug = $1, updated_at = now() WHERE source_id = $2 AND slug <> $3 AND ( (slug = $4 AND page_id IN (SELECT id FROM pages WHERE source_id = $5 AND slug IN ($6, $7))) OR page_id IN (SELECT id FROM pages WHERE source_id = $8 AND slug = $9) )",
+            "textSha256": "ae799954d132a719614e6cae82614c5548d50edfb201ad83319e66740099b3eb"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string"
+            ],
+            "sql": "SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter, p.content_hash, p.body_storage, p.body_bytes, COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::jsonb) AS tags FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.type = 'event' AND p.frontmatter->'event'->>'depth' = $2 AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' ORDER BY p.id",
+            "textSha256": "a802a6d4a6781ae6a98d1a3fd95a74006498ed5e461922ffea307fb2dd93acf8"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "array<string>",
+              "array<string>",
+              "string"
+            ],
+            "sql": "SELECT g.id, g.kind, g.owner_key, g.state FROM derived_generations g JOIN unnest($1::text[], $2::text[]) AS m(kind, old_key) ON g.kind = m.kind AND g.owner_key = m.old_key WHERE g.source_id = $3",
+            "textSha256": "3aaac8fbae6898ddf44af92b8f5316f947f3f9d70ece620df9720bbd1020b801"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "array<string>",
+              "array<string>",
+              "array<string>",
+              "string"
+            ],
+            "sql": "UPDATE derived_generation_attempts a SET owner_key = m.new_key, updated_at = now() FROM unnest($1::text[], $2::text[], $3::text[]) AS m(kind, old_key, new_key) WHERE a.source_id = $4 AND a.kind = m.kind AND a.owner_key = m.old_key",
+            "textSha256": "dd8277bf4132d7ddc5b78e3ad0211e5fe1d827fb279b9293ca87e89fe6173b2f"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "array<string>",
+              "array<string>",
+              "array<string>",
+              "string"
+            ],
+            "sql": "UPDATE derived_generation_activations a SET owner_key = m.new_key, updated_at = now() FROM unnest($1::text[], $2::text[], $3::text[]) AS m(kind, old_key, new_key) WHERE a.source_id = $4 AND a.kind = m.kind AND a.owner_key = m.old_key",
+            "textSha256": "d5e20d5795dac53a12e06c7ecf8dc599cba130b86347b30a541ade447c711e52"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
             "lane": "tx",
             "params": [
               "array<string>",

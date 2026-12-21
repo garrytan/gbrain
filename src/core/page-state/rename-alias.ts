@@ -2,6 +2,8 @@ import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { DERIVED_RENAME_MISSING_TABLES, moveChroniclePageIdReferences, moveDerivedSlugBindings } from '../engine-sql/rename-derived-bindings.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 
@@ -100,12 +102,22 @@ export async function moveSlugBindings(
   newSlug: string,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
+  await withTrustKeep(tx, ['pages', 'facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
 }
 
 async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
+  const missingTables = ['facts', 'page_aliases', 'secret_store_occurrence', 'files', ...DERIVED_RENAME_MISSING_TABLES];
+  const runSavepoint = async <T>(fn: (savepoint: Savepoint) => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await tx.transaction(savepoint => fn(savepoint));
+    } catch (error) {
+      rethrowCapabilityRefusal(error);
+      if (!isMissingSchemaObject(error, 'table', missingTables) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      return undefined;
+    }
+  };
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
@@ -124,12 +136,9 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
   ];
   for (const statement of statements) {
-    try {
-      await tx.transaction(savepoint => statement(savepoint));
-    } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
-    }
+    await runSavepoint(statement);
   }
+  await moveDerivedSlugBindings(runSavepoint, sourceId, oldSlug, newSlug);
 }
 
 /**
@@ -170,5 +179,6 @@ export async function movePageIdReferences(
     [`UPDATE files SET page_id = $2, page_slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1`, [fromPageId, toPageId]],
   ];
   for (const [sql, params] of statements) await tx.executeRaw(sql, params);
+  await moveChroniclePageIdReferences(tx, fromPageId, toPageId);
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }

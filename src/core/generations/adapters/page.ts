@@ -5,42 +5,21 @@
  * timestamp or a retirement stamp never reads as an edit, while a person's edit always does. Preimages are bounded copies
  * kept in `derived_generation_items`; a segmented page has none (the primitive holds it instead).
  */
-import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import { importFromContent } from '../../import-file.ts';
 import { parseMarkdown, serializeMarkdown } from '../../markdown.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../../page-size-policy.ts';
-import { stableJson } from '../../persistence/digest.ts';
 import { RESERVED_RETIREMENT_KEYS } from '../../persistence/derived-retirement-hold.ts';
 import type { PageType } from '../../types.ts';
-import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../../utils.ts';
 import type { ItemRow, Preimage, ProposedItem } from '../contract.ts';
+import { IDENTITY_EXCLUDED_KEYS, pageIdentityHash, type PageIdentityInput } from './event-identity.ts';
 
-/**
- * Frontmatter keys the identity hash ignores: completion, extraction and retirement stamps, the keys the content hash
- * already treats as ephemeral, and the first-write provenance a managed writer stamps (source_kind, ingested_via).
- */
-export const IDENTITY_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['source_hash', 'extracted_at', 'extracted_by', 'source_kind', 'ingested_via',
-  ...HASH_EPHEMERAL_FRONTMATTER_KEYS, ...RESERVED_RETIREMENT_KEYS]);
+export { IDENTITY_EXCLUDED_KEYS, pageIdentityHash, type PageIdentityInput };
 
 /** The largest preimage a generation item keeps (UTF-8 bytes of its JSON); a larger page restores from no copy. */
 export const PREIMAGE_MAX_BYTES = PAGE_INLINE_MAX_BYTES;
 
-export interface PageIdentityInput {
-  type: string; title: string; compiled_truth: string | null; timeline: string | null; frontmatter: Record<string, unknown> | null; tags: readonly string[];
-}
-
 export interface PageRowData extends PageIdentityInput { slug: string; page_id: number; deleted: boolean; segmented: boolean }
-
-function normalizedFrontmatter(frontmatter: Record<string, unknown> | null): Record<string, unknown> {
-  const plain = JSON.parse(JSON.stringify(frontmatter ?? {})) as Record<string, unknown>;
-  return Object.fromEntries(Object.entries(plain).filter(([key]) => !IDENTITY_EXCLUDED_KEYS.has(key) && key !== 'type' && key !== 'title' && key !== 'tags'));
-}
-
-export function pageIdentityHash(page: PageIdentityInput): string {
-  return createHash('sha256').update(stableJson({ type: page.type, title: page.title, body: (page.compiled_truth ?? '').trim(), timeline: (page.timeline ?? '').trim(),
-    frontmatter: normalizedFrontmatter(page.frontmatter), tags: [...page.tags].sort() })).digest('hex');
-}
 
 /** A proposed page item from the markdown the producer would import. */
 export function markdownItem(slug: string, content: string): ProposedItem {

@@ -13,8 +13,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
-import { isSegmentedPage, pageBodyBytes } from '../../page-body/page-shape.ts';
-import type { BodyStorage } from '../../page-body/types.ts';
+import { pageBodyBytes } from '../../page-body/page-shape.ts';
 import { digest } from '../../persistence/digest.ts';
 import { RESERVED_RETIREMENT_KEYS, retireDerivedPagesInTransaction } from '../../persistence/derived-retirement-hold.ts';
 import { withWriteTrust } from '../../persistence/context.ts';
@@ -25,80 +24,24 @@ import { assessTimelineForGate, type WriteGateAssessment } from '../../write-gat
 import { recordWriteGateReceipt } from '../../write-gate-store.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
-import { contentHash } from '../../utils.ts';
+import {
+  CHRONICLE_EVENT_KIND,
+  EVENT_FRONTMATTER_KEYS,
+  EVENT_OBJECT_KEYS,
+  eventHashesAsWritten,
+  ownsEventPage,
+  type ChronicleEventHashable,
+} from './event-identity.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
 
-export const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
-export const EVENT_FRONTMATTER_KEYS = ['event', 'event_date', 'captured_via', 'visibility', 'chronicle_depth_hash'] as const;
-
-function inKeyOrder(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const key of keys) if (Object.hasOwn(value, key)) out[key] = value[key];
-  for (const key of Object.keys(value)) if (!Object.hasOwn(out, key)) out[key] = value[key];
-  return out;
-}
-
-export interface ChronicleEventHashable {
-  type?: string;
-  title?: string;
-  compiled_truth?: string | null;
-  timeline?: string | null;
-  body_storage?: BodyStorage | null;
-  body_bytes?: number | null;
-  segmented?: boolean;
-  frontmatter?: Record<string, unknown> | null;
-  content_hash?: string | null;
-  tags?: readonly string[];
-}
-
-export function eventHashesAsWritten(
-  page: ChronicleEventHashable,
-  tags?: readonly string[],
-  opts?: { stripRetirementStamps?: boolean },
-): string[] {
-  if (page.segmented || isSegmentedPage(page)) return [];
-  if (page.type === undefined || page.title === undefined) return [];
-  try {
-    const compiledTruth = page.compiled_truth;
-    if (compiledTruth == null) return [];
-    const stored: Record<string, unknown> = { ...(page.frontmatter ?? {}) };
-    delete stored.type;
-    if (opts?.stripRetirementStamps) {
-      for (const key of RESERVED_RETIREMENT_KEYS) delete stored[key];
-    }
-    const ev = stored.event;
-    if (ev && typeof ev === 'object' && !Array.isArray(ev)) {
-      stored.event = inKeyOrder(ev as Record<string, unknown>, EVENT_OBJECT_KEYS);
-    }
-    const ordered = inKeyOrder(stored, EVENT_FRONTMATTER_KEYS);
-    const resolvedTags = tags ?? page.tags ?? [];
-    const base = {
-      type: page.type,
-      title: page.title,
-      compiled_truth: compiledTruth,
-      timeline: page.timeline ?? '',
-      tags: [...resolvedTags],
-    };
-    return [
-      contentHash({ ...base, frontmatter: ordered }),
-      contentHash({ ...base, frontmatter: { type: page.type, ...ordered } }),
-    ];
-  } catch {
-    return [];
-  }
-}
-
-export function ownsEventPage(
-  page: ChronicleEventHashable,
-  owned: ReadonlySet<string>,
-  tags?: readonly string[],
-  opts?: { stripRetirementStamps?: boolean },
-): boolean {
-  if (owned.has(String(page.content_hash ?? ''))) return true;
-  return eventHashesAsWritten(page, tags, opts).some(hash => owned.has(hash));
-}
-
-export const CHRONICLE_EVENT_KIND = 'chronicle_event';
+export {
+  CHRONICLE_EVENT_KIND,
+  EVENT_FRONTMATTER_KEYS,
+  EVENT_OBJECT_KEYS,
+  eventHashesAsWritten,
+  ownsEventPage,
+  type ChronicleEventHashable,
+};
 export const CHRONICLE_RETIRED_BY = 'life-chronicle';
 /** Ineligibility reasons that retire a depth page's events with no model call (chronicle/ledger.ts RETIRE_REASONS). */
 export const CHRONICLE_INELIGIBLE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page'] as const;
