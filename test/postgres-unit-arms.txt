@@ -525,6 +525,7 @@ test/forecast-journal.test.ts
 test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-one-id-9738.test.ts
+test/frontmatter-preserve-body-writes-13043.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts

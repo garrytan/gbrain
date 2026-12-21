@@ -595,16 +595,17 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   // A page the mirror passed is committed only when its raw bytes are the mirror's rendering of the page as it is now: the
   // hash the mirror recorded writing at this revision, else the rendering measured now (a segmented page's from its
   // segments, unreadPageFile, never held as one string).
+  const preparedContent = typeof file.content === 'string' ? file.content : content;
   const mirrored = attempt.gate?.files.get(snapshot.page.slug);
   const rendered = verdict !== 'evidence' || snapshot.page.deleted_at ? undefined : mirrored?.revision === snapshot.revision ? mirrored.hash
-    : content === null ? (await unreadPageFile(engine, snapshot, keep)).hash : fileContentHash(content);
+    : preparedContent === null ? (await unreadPageFile(engine, snapshot, keep)).hash : fileContentHash(preparedContent);
   if (verdict === 'evidence' && (snapshot.page.deleted_at || persistenceFileHash(path) !== rendered)) {
     await skipTarget(engine, effect, snapshot, 'withdrawal_not_mirrored');
     return;
   }
   // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them.
   const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
-    : rendered ?? (content === null ? undefined : fileContentHash(content));
+    : rendered ?? (preparedContent === null ? undefined : fileContentHash(preparedContent));
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {
     const dbPins = await readFreshGitHeadPins(engine, effect.id);

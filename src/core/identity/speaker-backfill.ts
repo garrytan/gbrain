@@ -291,7 +291,7 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
       const bytes = readReviewedFile(target.path, m.source_id, item.slug);
       const content = spliceSpeakerOwnerFrontmatter(bytes, item.marker);
       if (!content || sha256(bytes) !== item.expected_file_sha || sha256(content) !== item.post_file_sha) throw drift(m.source_id, item.slug);
-      file = await prepareFileTarget(engine, row, snapshot, content);
+      file = await prepareFileTarget(engine, row, snapshot, content, undefined, { exactContent: true });
       if (!file || file.expectedBeforeHash !== item.expected_file_sha || file.content !== content) throw drift(m.source_id, item.slug);
       file.publishMode = 0o600;
     }

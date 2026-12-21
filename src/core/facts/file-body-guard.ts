@@ -38,10 +38,11 @@ export function mirroredBody(fileBytes: string, slug: string): { compiled_truth:
   return { compiled_truth: sanitizeText(parsed.compiled_truth), timeline: sanitizeText(parsed.timeline ?? '') };
 }
 
-/** Whether mirroring `fileBytes` over `stored` would replace nothing but whitespace the importer trims. */
+/** Whether mirroring `fileBytes` over `stored` would replace nothing but whitespace or CRLF/LF line endings. */
 export function fileBodyMatchesStored(fileBytes: string, slug: string, stored: StoredBody): boolean {
   const file = mirroredBody(fileBytes, slug);
-  return file.compiled_truth.trim() === (stored.compiled_truth ?? '').trim() && file.timeline.trim() === (stored.timeline ?? '').trim();
+  const lf = (s: string) => s.replace(/\r\n/g, '\n').trim();
+  return lf(file.compiled_truth) === lf(stored.compiled_truth ?? '') && lf(file.timeline) === lf(stored.timeline ?? '');
 }
 
 /** The live page's stored body, or null when there is no live page. `lock` takes the row lock (inside a transaction). */

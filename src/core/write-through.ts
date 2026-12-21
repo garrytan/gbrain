@@ -22,13 +22,14 @@ import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesyst
  * only does "row exists + repo is a real dir → render + atomic write".
  */
 
-import { existsSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
+import { existsSync, lstatSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
 import { flushDirectory } from './fs-durable.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
 import { hashFile, type StreamedFileContent } from './persistence/large-file.ts';
+import { preserveMatchedFileFrontmatter } from './persistence/frontmatter-splice.ts';
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
@@ -482,19 +483,13 @@ export async function writePageThrough(
     if (segmented && opts.frontmatterOverrides) {
       return { written: false, error: `page ${slug} is stored in segments, and its file is streamed as gbrain export writes it, without frontmatter overrides` };
     }
-    const md = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
+    const rendered = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
     // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
     const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
     const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;
     if (segmented && !overByBody && !streamed) return { written: false, skipped: 'page_not_found_after_write' };
-    // The pre-push secret scan refuses to push any file it cannot scan, so a
-    // file over its cap would block every later push of the brain repo.
-    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : streamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
-      opts.logger?.warn(`[write-through] ${slug}: the rendered file is over the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
-      return { written: false, skipped: 'over_push_scan_cap' };
-    }
 
     // #2831: two distinct DB slugs differing only by case (FOO vs foo) resolve
     // to the SAME file on a case-insensitive filesystem — the second write
@@ -518,6 +513,31 @@ export async function writePageThrough(
         );
         return { written: false, skipped: 'case_insensitive_collision' };
       }
+    }
+
+    // #13043: preserve existing raw YAML frontmatter (comments, formatting, quoting, precision, EOL) when re-rendering.
+    let existingBytes: string | null = null;
+    if (rendered !== null && opts.fileText === undefined) {
+      if (typeof opts.expectedFileBytes === 'string') {
+        existingBytes = opts.expectedFileBytes;
+      } else {
+        try {
+          const st = lstatSync(filePath);
+          if (st.isFile() && st.size <= PUSH_SCAN_MAX_FILE_BYTES) existingBytes = readFileSync(filePath, 'utf-8');
+        } catch { // silent-read-ok: absent or unreadable prior file has no frontmatter to preserve and falls back to canonical render
+          existingBytes = null;
+        }
+      }
+    }
+    const md = rendered !== null && existingBytes !== null
+      ? (preserveMatchedFileFrontmatter(existingBytes, rendered, slug, undefined, writtenPage) ?? rendered)
+      : rendered;
+
+    // The pre-push secret scan refuses to push any file it cannot scan, so a
+    // file over its cap would block every later push of the brain repo.
+    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : streamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
+      opts.logger?.warn(`[write-through] ${slug}: the rendered file is over the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+      return { written: false, skipped: 'over_push_scan_cap' };
     }
 
     // On Bun + Windows, mkdirSync(dir, { recursive: true }) can still throw
