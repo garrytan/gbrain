@@ -58,7 +58,7 @@ afterAll(async () => {
   await engine.disconnect();
 });
 
-describe('#13064 cid=7920626906: household_mark rejects future cadence-restarting on date', () => {
+describe('#13064: household_mark rejects future cadence-restarting on date', () => {
   test('refuses supply bought > tomorrow and preserves existing restock date', async () => {
     const slug = await addRecord({ kind: 'supply', title: 'Coffee beans', cadence: '30d', last_done: dayInZone(-20) });
     expect(await nextDue('Coffee beans')).toBe(dayInZone(10));

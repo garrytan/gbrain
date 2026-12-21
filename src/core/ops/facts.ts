@@ -47,7 +47,7 @@ import { isAvailable } from '../ai/gateway.ts';
 // #4209: the named entity-hints cap — surfaced in the extract_facts param
 // description and the entity_hints_used/_dropped response fields.
 import { ENTITY_HINTS_CAP } from '../facts/extract.ts';
-import { assertTtlAfterValidFrom, parseTtlShorthand } from '../facts/ttl-parse.ts';
+import { parseTtlShorthand } from '../facts/ttl-parse.ts';
 import { MEMORY_VERBS_VERSION } from '../verbs.ts';
 import type { DegradedStageEntry, SearchResult } from '../types.ts';
 import { MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../engine.ts';
@@ -1428,14 +1428,14 @@ export { parseSinceParam } from '../facts/since-parse.ts';
  * fix, not a mystery. Returns null for null/undefined/empty (= never expires).
  * Throws verbError('invalid_params') on anything unparseable.
  */
-export function parseTtlParam(raw: unknown, validFrom?: unknown): Date | null {
+export function parseTtlParam(raw: unknown): Date | null {
   // Grammar lives in the dependency-free leaf (core/facts/ttl-parse.ts — E1,
   // ambient-writeback wave) so the engine-free hook lane shares it without
   // importing this module's gateway-reaching graph. This wrapper owns the
   // wire contract: the verbError copy below is byte-identical to the
   // pre-extraction messages.
   const parsed = parseTtlShorthand(raw);
-  if (parsed.ok) return assertTtlAfterValidFrom(parsed.validUntil, validFrom, verbError);
+  if (parsed.ok) return parsed.validUntil;
   if (parsed.code === 'not_string') {
     throw verbError(
       'invalid_params',

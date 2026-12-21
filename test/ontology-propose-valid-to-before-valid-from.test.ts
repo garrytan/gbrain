@@ -62,7 +62,7 @@ afterAll(async () => {
   await engine.disconnect();
 });
 
-describe('#13064 cid=7920492153: ontology_propose rejects valid_to <= valid_from', () => {
+describe('#13064: ontology_propose rejects valid_to <= valid_from', () => {
   test('refuses valid_to before valid_from without ending current role', async () => {
     const slug = 'people/alice-example';
     await seedAdvisor(slug);
