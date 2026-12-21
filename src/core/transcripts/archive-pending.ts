@@ -7,7 +7,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
-import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
+import { isTerminalWriteState, isWriteRequestId, type WriteRequestState } from '../persistence/types.ts';
 
 const LEDGER_PREFIX = BULK_CONFIG_EXCLUDED_PREFIX;
 
@@ -139,16 +139,35 @@ export function hasLostMessages(
     : (ref.messages ?? 0) > renderedMessages;
 }
 
-export async function classifyPendingReceipt(engine: BrainEngine, pending: ArchivePendingLedger): Promise<PendingReceiptState> {
+export async function classifyPendingReceipt(engine: BrainEngine, sourceId: string, pending: ArchivePendingLedger): Promise<PendingReceiptState> {
   const reqIds = pendingRequestIds(pending);
   if (reqIds.length === 0) return pending.partial_commit ? 'partial_commit' : 'failed';
-  const states = (await engine.executeRaw<{ state: string }>(
-    'SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])',
-    [reqIds],
-  )).map(r => r.state);
-  if (states.length === reqIds.length && states.every(s => s === 'committed')) return 'committed';
-  if (states.some(s => !isTerminalWriteState(s as WriteRequestState))) return 'in_flight';
-  if (pending.partial_commit || states.some(s => s === 'committed')) return 'partial_commit';
+  const validIds = reqIds.filter(isWriteRequestId);
+  const byId = new Map<string, string[]>();
+  if (validIds.length > 0) {
+    const rows = await engine.executeRaw<{ request_id: string; state: string }>(
+      'SELECT request_id::text AS request_id, state FROM persistence_requests WHERE source_id = $1 AND request_id = ANY($2::uuid[]) ORDER BY sequence DESC',
+      [sourceId, validIds],
+    );
+    for (const r of rows) {
+      const id = r.request_id.toLowerCase();
+      const list = byId.get(id);
+      if (list) list.push(r.state);
+      else byId.set(id, [r.state]);
+    }
+  }
+  let anyInFlight = false;
+  let anyCommitted = false;
+  let allCommitted = true;
+  for (const rawId of reqIds) {
+    const states = byId.get(rawId.toLowerCase()) ?? [];
+    if (states.some(s => !isTerminalWriteState(s as WriteRequestState))) anyInFlight = true;
+    if (states.some(s => s === 'committed')) anyCommitted = true;
+    else allCommitted = false;
+  }
+  if (allCommitted && !anyInFlight) return 'committed';
+  if (anyInFlight) return 'in_flight';
+  if (pending.partial_commit || anyCommitted) return 'partial_commit';
   return 'failed';
 }
 
@@ -160,18 +179,19 @@ export async function resolvePendingDay(
 ): Promise<ResolvedPendingDay> {
   let pendingState: PendingReceiptState | null = null;
   if (before?.pending) {
-    pendingState = await classifyPendingReceipt(engine, before.pending);
-    const reqCount = pendingRequestIds(before.pending).length;
+    pendingState = await classifyPendingReceipt(engine, sourceId, before.pending);
     if (
       pendingState === 'failed'
       && !before.hash
       && !before.pending.partial_commit
-      && reqCount > 0
-      && (before.parts ?? 1) > reqCount
       && before.slug
-      && await pageExistsFn(engine, sourceId, before.slug)
     ) {
-      pendingState = 'partial_commit';
+      for (const slug of ledgerSlugs(before, [])) {
+        if (await pageExistsFn(engine, sourceId, slug)) {
+          pendingState = 'partial_commit';
+          break;
+        }
+      }
     }
   }
   const pendingSnap = before?.pending ? pendingSnapshot(before) : null;
@@ -209,6 +229,45 @@ export function computeStaleArchiveSlugs(
     ...(pendingState === 'partial_commit' ? ledgerSlugs(pendingSnap ?? undefined, []) : []),
   ]);
   return [...priorSlugs].filter(s => !renderedSlugs.has(s));
+}
+
+export function releaseSlugsForPending(
+  effectiveBefore: ArchiveLedgerEntry | undefined,
+  pendingState: PendingReceiptState | null,
+  pendingSnap: ArchivePendingSnapshot | null,
+  fallbackSlugs: string[],
+): string[] {
+  return [...new Set([
+    ...ledgerSlugs(effectiveBefore, fallbackSlugs),
+    ...(pendingState === 'partial_commit' ? ledgerSlugs(pendingSnap ?? undefined, []) : []),
+  ])];
+}
+
+export interface FlushedBatchItem {
+  outcome: { status: string; day: string };
+  parts: readonly { slug: string }[];
+  ledger?: ArchiveLedgerEntry;
+  persistedLedger?: ArchiveLedgerEntry;
+}
+
+export function applyFlushedBatchOutcomes(
+  batch: readonly FlushedBatchItem[],
+  ledger: Map<string, ArchiveLedgerEntry>,
+  touched: Set<string>,
+  embedSlugs: Set<string>,
+  embedLive: boolean,
+): void {
+  for (const w of batch) {
+    if (w.ledger && w.persistedLedger) {
+      ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.persistedLedger);
+    }
+    if ((w.outcome.status !== 'written' && w.outcome.status !== 'accepted') || !w.ledger) continue;
+    ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.persistedLedger ?? w.ledger);
+    touched.add(w.outcome.day);
+    if (embedLive && w.outcome.status === 'written') {
+      for (const part of w.parts) embedSlugs.add(part.slug);
+    }
+  }
 }
 
 export function buildAcceptedLedgerEntry(

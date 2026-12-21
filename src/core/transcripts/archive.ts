@@ -52,8 +52,8 @@ import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import {
-  buildAcceptedLedgerEntry, computeStaleArchiveSlugs, isShrunkAgainstLedger, ledgerSlugs, readArchiveLedger,
-  resolvePendingDay, writeArchiveLedger as writeLedger,
+  applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs, isShrunkAgainstLedger, ledgerSlugs,
+  readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ArchivePendingLedger,
 } from './archive-pending.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
@@ -647,6 +647,8 @@ interface DayWrite {
   pending?: string[];
   /** True when at least one part already committed inline or in a prior partial commit. */
   partialCommit?: boolean;
+  /** True when this flushWrites attempt committed or accepted at least one part before finishing or throwing. */
+  hasProgress?: boolean;
 }
 
 
@@ -844,18 +846,19 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const flushBatch = async () => {
     if (!batch.length) return;
     if (ctx.signal?.aborted) throw ctx.signal.reason;
-    await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
-    for (const w of batch) {
-      if ((w.outcome.status !== 'written' && w.outcome.status !== 'accepted') || !w.ledger) continue;
-      ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.persistedLedger ?? w.ledger);
-      touched.add(w.outcome.day);
-      if (embedLive && w.outcome.status === 'written') {
-        for (const part of w.parts) embedSlugs.add(part.slug);
-      }
+    let flushErr: unknown;
+    let hasFlushErr = false;
+    try {
+      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
+    } catch (err) { flushErr = err; hasFlushErr = true; }
+    applyFlushedBatchOutcomes(batch, ledger, touched, embedSlugs, embedLive);
+    if (!dryRun && touched.size) {
+      const save = () => engine.setConfig(pendingKey, JSON.stringify([...touched].sort()));
+      if (hasFlushErr) await save().catch(() => {});
+      else await save();
     }
-    if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify([...touched].sort()));
-    batch = [];
-    batchBytes = 0;
+    batch = []; batchBytes = 0;
+    if (hasFlushErr) throw flushErr;
   };
   try {
   const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
@@ -985,7 +988,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (isShrunkAgainstLedger(resolved, ids, rendered.messages, filteredIds, allowMutableRewrite)) {
         if (!dryRun) {
           if ((pendingState === 'committed' || pendingState === 'failed') && effectiveBefore) { await writeLedger(engine, effectiveBefore); ledger.set(dayKey, effectiveBefore); }
-          if (hold === 'release' && pendingState !== 'in_flight' && effectiveBefore?.hash) await releaseOpenDayHold(engine, sourceId, ledgerSlugs(effectiveBefore, rendered.parts.map(p => p.slug)));
+          if (hold === 'release' && pendingState !== 'in_flight' && (effectiveBefore?.hash || pendingState === 'partial_commit')) {
+            await releaseOpenDayHold(engine, sourceId, releaseSlugsForPending(effectiveBefore, pendingState, pendingSnap, rendered.parts.map(p => p.slug)));
+          }
         }
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -1210,7 +1215,16 @@ async function releaseOpenDayHold(engine: BrainEngine, sourceId: string | null, 
   const ids = pageId !== undefined ? [pageId]
     : (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs])).map(r => r.id);
   if (!ids.length) return;
-  await engine.executeRaw("UPDATE page_embedding_budget SET state = 'open', reason = NULL, updated_at = now() WHERE page_id = ANY($1::int[]) AND state = 'held' AND reason = $2", [ids, ARCHIVE_OPEN_DAY_HOLD_REASON]);
+  await engine.executeRaw(
+    `INSERT INTO page_embedding_budget (page_id, state, reason)
+     SELECT p.id, 'open', NULL FROM pages p
+     WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL
+       AND (p.frontmatter->'transcript_archive'->>'embedding_hold' = $2
+         OR EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'held' AND b.reason = $2))
+     ON CONFLICT (page_id) DO UPDATE SET state = 'open', reason = NULL, updated_at = now()
+     WHERE page_embedding_budget.state = 'held' AND page_embedding_budget.reason = $2`,
+    [ids, ARCHIVE_OPEN_DAY_HOLD_REASON],
+  );
 }
 
 /**
@@ -1230,6 +1244,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
+  let runError: unknown;
+  let hasRunError = false;
   if (writeMode === 'repo') {
     if (recheck) await recheck();
     const root = target.root!;
@@ -1269,65 +1285,82 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
       }
     };
     let submitted = 0;
-    for (const w of writes) {
-      if (writeMode === 'coordinator' && deadline !== undefined && w.harness !== 'index' && submitted && Date.now() >= deadline) break;
-      if (recheck) await recheck();
-      if (w.harness !== 'index') submitted++;
-      try {
+    try {
+      for (const w of writes) {
+        if (writeMode === 'coordinator' && deadline !== undefined && w.harness !== 'index' && submitted && Date.now() >= deadline) break;
+        if (recheck) await recheck();
+        if (w.harness !== 'index') submitted++;
         const accepted: string[] = [];
         let committedPart = false;
-        for (const part of w.parts) {
-          if (writeMode === 'coordinator') {
-            const reqIds = await coordinated(async ctx => {
-              const r = await submitTranscriptPart(ctx, engine, sourceId, part, provenance(w.harness));
-              if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
-            });
-            if (reqIds.length) accepted.push(...reqIds);
-            else committedPart = true;
-            continue;
+        try {
+          for (const part of w.parts) {
+            if (writeMode === 'coordinator') {
+              const reqIds = await coordinated(async ctx => {
+                const r = await submitTranscriptPart(ctx, engine, sourceId, part, provenance(w.harness));
+                if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
+              });
+              if (reqIds.length) accepted.push(...reqIds);
+              else committedPart = true;
+              continue;
+            }
+            const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
+            if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
+            committedPart = true;
           }
-          const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
-          if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
+          for (const stale of w.staleSlugs) {
+            if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
+            else await engine.deletePages([stale], { sourceId });
+          }
+          w.outcome.status = accepted.length ? 'accepted' : 'written';
+          if (accepted.length && w.ledger) {
+            w.pending = accepted;
+            if (committedPart) w.partialCommit = true;
+            w.hasProgress = true;
+          }
+        } catch (err) {
+          if (w.ledger && (accepted.length > 0 || committedPart)) {
+            w.pending = accepted;
+            if (committedPart) w.partialCommit = true;
+            w.hasProgress = true;
+          }
+          if (classifyItemFailure(err).scope === 'run') throw err;
+          const e = err as { code?: string; message?: string };
+          Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
         }
-        for (const stale of w.staleSlugs) {
-          if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
-          else await engine.deletePages([stale], { sourceId });
-        }
-        w.outcome.status = accepted.length ? 'accepted' : 'written';
-        if (accepted.length && w.ledger) {
-          w.pending = accepted;
-          if (committedPart) w.partialCommit = true;
-        }
-      } catch (err) {
-        if (classifyItemFailure(err).scope === 'run') throw err;
-        const e = err as { code?: string; message?: string };
-        Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
       }
+    } catch (err) {
+      runError = err;
+      hasRunError = true;
     }
   }
   for (const w of writes) {
-    if (w.outcome.status === 'accepted' && w.ledger) {
-      w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit);
-      await writeLedger(engine, w.persistedLedger);
-    }
-    if (w.outcome.status !== 'written') continue;
-    if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });
-    if (w.voiceLinks?.length) {
-      await upsertPageVoiceRefLinks(engine, { sourceId, slug: w.parts[0]!.slug, links: w.voiceLinks });
-    }
-    if (w.hold) {
-      const ids = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, w.parts.map(p => p.slug)]);
-      for (const { id } of ids) {
-        if (w.hold === 'backfill') await holdPageEmbedding(engine, id, ARCHIVE_BACKFILL_HOLD_REASON);
-        else if (w.hold === 'open') await holdPageEmbedding(engine, id, ARCHIVE_OPEN_DAY_HOLD_REASON);
-        else await releaseOpenDayHold(engine, null, [], id);
+    const persistOne = async () => {
+      if (w.ledger && w.hasProgress && w.outcome.status !== 'written') {
+        w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit);
+        await writeLedger(engine, w.persistedLedger);
       }
-    }
-    if (w.ledger) await writeLedger(engine, w.ledger);
-    if (w.voiceTurns?.length && opts.mode === 'run' && !opts.dryRun && target.shared !== true && !(target.context?.config && isThinClient(target.context.config))) {
-      await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: target.context ? target.context.remote : false, brainId: target.context?.brainId, mode: opts.mode, dryRun: opts.dryRun, shared: target.shared, sourceId, slug: w.parts[0]!.slug, harness: w.harness, voiceTurns: w.voiceTurns });
-    }
+      if (w.outcome.status !== 'written') return;
+      if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });
+      if (w.voiceLinks?.length) {
+        await upsertPageVoiceRefLinks(engine, { sourceId, slug: w.parts[0]!.slug, links: w.voiceLinks });
+      }
+      if (w.hold) {
+        const ids = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, w.parts.map(p => p.slug)]);
+        for (const { id } of ids) {
+          if (w.hold === 'backfill') await holdPageEmbedding(engine, id, ARCHIVE_BACKFILL_HOLD_REASON);
+          else if (w.hold === 'open') await holdPageEmbedding(engine, id, ARCHIVE_OPEN_DAY_HOLD_REASON);
+          else await releaseOpenDayHold(engine, null, [], id);
+        }
+      }
+      if (w.ledger) await writeLedger(engine, w.ledger);
+      if (w.voiceTurns?.length && opts.mode === 'run' && !opts.dryRun && target.shared !== true && !(target.context?.config && isThinClient(target.context.config))) {
+        await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: target.context ? target.context.remote : false, brainId: target.context?.brainId, mode: opts.mode, dryRun: opts.dryRun, shared: target.shared, sourceId, slug: w.parts[0]!.slug, harness: w.harness, voiceTurns: w.voiceTurns });
+      }
+    };
+    if (hasRunError) await persistOne().catch(() => {});
+    else await persistOne();
   }
+  if (hasRunError) throw runError;
 }
 
 // ── status ──────────────────────────────────────────────────────────────────

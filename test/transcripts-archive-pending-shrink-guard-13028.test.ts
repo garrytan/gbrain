@@ -23,12 +23,16 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readLocalWriter, registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { makeContext } from '../src/cli/main.ts';
+import { randomUUID } from 'node:crypto';
+import { planPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { classifyPendingReceipt, computeStaleArchiveSlugs } from '../src/core/transcripts/archive-pending.ts';
 import {
   ARCHIVE_TIMEZONE_KEY,
   archiveStatus,
@@ -75,7 +79,9 @@ for (const kind of testBackends()) {
     });
 
     const stallCoordinator = (): (() => void) => {
-      const cfg = kind === 'postgres' ? { engine: 'postgres' as const, database_url: pgUrl } : { engine: 'pglite' as const };
+      const cfg = kind === 'postgres'
+        ? { engine: 'postgres' as const, database_url: pgUrl, embedding_disabled: true }
+        : { engine: 'pglite' as const, embedding_disabled: true };
       const consumer = startPersistenceConsumer(engine, cfg) as unknown as { doTick(): Promise<void>; wake(now: boolean): void };
       consumer.doTick = async () => {};
       return () => {
@@ -83,6 +89,15 @@ for (const kind of testBackends()) {
         consumer.wake(true);
       };
     };
+
+    const putManagedPage = async (slug: string, title: string, body: string) => withEnv(envFor(), async () => {
+      const ctx = await makeContext(engine, { source: 'conversations', dry_run: false });
+      const res = await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug, source_id: 'conversations', request_id: randomUUID(), content: `---\ntitle: ${title}\ntype: conversation\n---\n\n${body}\n` },
+      });
+      if (res.state !== 'committed') throw new Error('expected committed put_page for ' + slug + ', got ' + res.state);
+    });
 
     const runArchive = (turns: Turn[], opts: { now?: Date; deadlineAtMs?: number; dryRun?: boolean; key?: string } = {}) =>
       withEnv(envFor(), () => runTranscriptArchive(engine, {
@@ -169,6 +184,7 @@ for (const kind of testBackends()) {
         await disposePersistenceConsumer(engine);
         await resetPgliteState(engine as PGLiteEngine);
       }
+      await engine.setConfig('embedding_disabled', 'true');
       await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
       await engine.setConfig(ARCHIVE_MAINTENANCE_FLOOR_KEY, '0');
       await setArchiveEnabled(engine, true);
@@ -625,6 +641,274 @@ for (const kind of testBackends()) {
       expect(retry.days.map(d => [d.day, d.status])).toEqual([[DAY, 'written']]);
       expect((await ledgerEntry())?.hash).toBeTruthy();
       expect((await ledgerEntry())?.pending).toBeUndefined();
+    }, 180_000);
+
+    test('(i) flushWrites persists partial-commit ledger on item-scoped stale-delete error and prior-day ledger on mid-batch run error', async () => {
+      // Part 1: item-scoped stale-delete failure after part 1 commits inline must persist partial_commit ledger
+      const seed = await runArchive([M1]);
+      expect(seed.errors).toEqual([]);
+      const baseSlug = (await conversationDayPage())!.slug;
+      const staleSlug = baseSlug + '-p2';
+      await putManagedPage(staleSlug, 'Stale Part 2', 'stale part 2 body');
+      const seededEntry = (await ledgerEntry())!;
+      const cfgKey = 'transcripts.archive.ledger.conversations.codex.' + seededEntry.conversation_key_hash + '.' + DAY;
+      // Record seeded ledger with parts: 2 so the next archive run computes staleSlugs = [staleSlug]
+      await engine.setConfig(cfgKey, JSON.stringify({
+        hash: seededEntry.hash,
+        complete: seededEntry.complete,
+        slug: baseSlug,
+        parts: 2,
+        messages: seededEntry.messages,
+        ids: seededEntry.ids,
+        source: seededEntry.source,
+        redaction: seededEntry.redaction,
+      }));
+      // Inject a real revision conflict on staleSlug only: return a stale revision once to deleteStaleTranscriptPart
+      // so the coordinator delete_page returns 'conflict' after part 1 has already committed inline.
+      const origReadSnap = engine.readPageSnapshot;
+      let bumped = false;
+      engine.readPageSnapshot = (async function (this: BrainEngine, slugArg: string, optsArg?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+        const snap = await origReadSnap.call(this, slugArg, optsArg);
+        if (!bumped && slugArg === staleSlug && snap && (new Error().stack ?? '').includes('deleteStaleTranscriptPart')) {
+          bumped = true;
+          return { ...snap, revision: randomUUID() };
+        }
+        return snap;
+      }) as typeof engine.readPageSnapshot;
+      try {
+        const partialErr = await withEnv(envFor(), () => runTranscriptArchive(engine, {
+          mode: 'run',
+          now: OPEN_NOW,
+          readers: makeReader([M1, M2]),
+          makeContext: async source => ({ ...(await makeContext(engine, { source, dry_run: false })), writeWaitMs: 500 }),
+        }));
+        expect(partialErr.days.map(d => [d.day, d.status])).toEqual([[DAY, 'error']]);
+      } finally {
+        engine.readPageSnapshot = origReadSnap;
+      }
+      // Part 1 committed M1+M2 and flushWrites persisted partial_commit pending snapshot even though status === 'error'
+      const afterPartial = await ledgerEntry();
+      expect(afterPartial?.pending?.partial_commit).toBe(true);
+      expect(afterPartial?.pending?.ids?.length).toBe(2);
+      expect((await conversationDayPage())!.body).toContain(M2[2]);
+
+      // Harness compacts to only [M1] -> shrink guard must protect M2 via partial_commit pending snapshot!
+      const keptAfterErr = await runArchive([M1]);
+      expect(keptAfterErr.errors).toEqual([]);
+      expect(keptAfterErr.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+      expect((await conversationDayPage())!.body).toContain(M2[2]);
+
+      // Unshrunk rerun [M1, M2] retries, deletes staleSlug, and clears pending cleanly
+      const recovered = await runArchive([M1, M2]);
+      expect(recovered.errors).toEqual([]);
+      expect(recovered.days.map(d => [d.day, d.status])).toEqual([[DAY, 'written']]);
+      expect((await ledgerEntry())?.pending).toBeUndefined();
+
+      // Part 2: mid-batch run-scoped error (archive_audience_changed on the 2nd day in the batch) must persist the 1st day's ledger
+      // (runTranscriptArchive processes days newest-first, so day2 writes first and DAY triggers the 2nd recheck)
+      const day2 = '2026-11-11';
+      const batchKey = KEY + '-midbatch';
+      const D1_A: Turn = ['user', '2026-11-10T08:00:00.000Z', 'midbatch-older-day-gamma-13028'];
+      const D2_A: Turn = ['user', '2026-11-11T08:00:00.000Z', 'midbatch-newest-day-alpha-13028'];
+      const D2_B: Turn = ['assistant', '2026-11-11T08:05:00.000Z', 'midbatch-newest-day-beta-13028'];
+      const origExecRaw = engine.executeRaw;
+      let recheckCalls = 0;
+      engine.executeRaw = (async function <T = Record<string, unknown>>(this: BrainEngine, sql: string, params?: unknown[]): Promise<T[]> {
+        const stack = new Error().stack ?? '';
+        if (sql.includes('FROM access_members m') && stack.includes('listMembers') && stack.includes('assertAudienceUnchanged') && !stack.includes('classifyBrainAudience')) {
+          recheckCalls++;
+          if (recheckCalls >= 2) {
+            return [
+              { id: 'alice-example', display_name: 'Alice', email: null, kind: 'person', labelled_only: false, disabled_at: null, tombstoned_at: null, created_at: '2026-01-01T00:00:00Z', groups: [] },
+              { id: 'bob-example', display_name: 'Bob', email: null, kind: 'person', labelled_only: false, disabled_at: null, tombstoned_at: null, created_at: '2026-01-01T00:00:00Z', groups: [] },
+            ] as T[];
+          }
+        }
+        return origExecRaw.call(this, sql, params) as Promise<T[]>;
+      }) as typeof engine.executeRaw;
+      let batchThrew: unknown = null;
+      try {
+        await withEnv(envFor(), () => runTranscriptArchive(engine, {
+          mode: 'run',
+          now: new Date(day2 + 'T09:00:00Z'),
+          readers: makeReader([D1_A, D2_A, D2_B], batchKey),
+          recheckAudienceEachDay: true,
+          makeContext: source => makeContext(engine, { source, dry_run: false }),
+        }));
+      } catch (err) {
+        batchThrew = err;
+      } finally {
+        engine.executeRaw = origExecRaw;
+      }
+      expect((batchThrew as { code?: string } | null)?.code).toBe('archive_audience_changed');
+      // Confirm day2 (1st in batch) actually published before DAY (2nd in batch) threw, and its ledger persisted
+      expect((await archivedPages(engine)).some(pg => pg.body.includes(D2_A[2]))).toBe(true);
+      expect((await archivedPages(engine)).some(pg => pg.body.includes(D1_A[2]))).toBe(false);
+      const afterMidBatch = await runArchive([D2_B], { key: batchKey, now: new Date(day2 + 'T09:00:00Z') });
+      expect(afterMidBatch.errors).toEqual([]);
+      expect(afterMidBatch.days.map(d => [d.day, d.status])).toEqual([[day2, 'kept']]);
+      const pages = await archivedPages(engine);
+      expect(pages.some(pg => pg.body.includes(D2_A[2]))).toBe(true);
+    }, 180_000);
+
+    test('(j) accepted-then-committed open-day first write releases hold without prior budget row and disables CI embeddings', async () => {
+      const restore = stallCoordinator();
+      try {
+        const first = await runArchive([M1, M2], { now: OPEN_NOW, deadlineAtMs: Date.now() + 1_500 });
+        expect(first.errors).toEqual([]);
+        expect(first.accepted).toBeGreaterThanOrEqual(1);
+      } finally {
+        restore();
+      }
+      await waitAllPublished();
+
+      // Wait for any queued embedding effects and verify none called live providers (settled as embedding_disabled)
+      await waitFor(async () => {
+        const rows = await engine.executeRaw<{ n: number }>(
+          "SELECT count(*)::int AS n FROM persistence_effects WHERE kind = 'embedding' AND state NOT IN ('committed', 'failed')");
+        return rows[0]!.n === 0;
+      }, { timeoutMs: 30_000, label: 'embedding effects settle under embedding_disabled' });
+      const embedEffects = await engine.executeRaw<{ slug: string; state: string; reason: string | null }>(
+        "SELECT r.slug, e.state, e.outcome->>'reason' AS reason FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.kind = 'embedding'");
+      expect(embedEffects.length).toBeGreaterThan(0);
+      for (const eff of embedEffects) {
+        expect(eff.state).toBe('committed');
+        if (eff.slug.startsWith('conversations/days/')) {
+          expect(eff.reason).toBe('embedding_disabled');
+        } else {
+          expect(['embedding_disabled', 'budget_held']).toContain(eff.reason ?? '');
+        }
+      }
+
+      // Remove any materialized budget row to simulate an accepted-then-committed open-day page whose
+      // page_embedding_budget row has not yet been materialized (only frontmatter embedding_hold='archive_open_day').
+      await engine.executeRaw('DELETE FROM page_embedding_budget');
+      expect(await dayBudget()).toEqual([]);
+      const pg = (await conversationDayPage())!;
+      expect((pg.frontmatter.transcript_archive as { embedding_hold?: string } | undefined)?.embedding_hold).toBe('archive_open_day');
+
+      // Day closes and source shrinks -> kept branch promotes ledger AND inserts open budget row so marker cannot latch hold
+      const confirm = await runArchive([M2], { now: CLOSED_NOW });
+      expect(confirm.errors).toEqual([]);
+      expect(confirm.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+      expect(await dayBudget()).toEqual([{ state: 'open', reason: null }]);
+
+      const fullPage = (await engine.getPage(pg.slug, { sourceId: 'conversations' }))!;
+      const decision = await planPageEmbedding(engine, fullPage, [{ chunk_index: 0, chunk_text: 'synthetic chunk' }]);
+      expect(decision).toEqual({ kind: 'unmetered' });
+    }, 180_000);
+
+    test('(k) classifyPendingReceipt scopes by source_id, groups multi-principal rows per request_id, and ignores non-UUIDs', async () => {
+      const r1 = randomUUID();
+      const r2 = randomUUID();
+      const r3 = randomUUID();
+      const inc = randomUUID();
+      const insertReq = (principalId: string, reqId: string, sourceId: string, state: string) => engine.executeRaw(
+        "INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state) VALUES ('local_cli', $1, $2::uuid, 'put_page', $3, $4::uuid, 'conversations/codex/2026-11-10/synthetic', 'd', '{}'::jsonb, 0, 0, $5)",
+        [principalId, reqId, sourceId, inc, state],
+      );
+      // Principal A failed + Principal B committed for r1 -> committed (not misclassified as partial_commit)
+      await insertReq('principal-a', r1, 'conversations', 'failed');
+      await insertReq('principal-b', r1, 'conversations', 'committed');
+      expect(await classifyPendingReceipt(engine, 'conversations', { requests: [r1], hash: 'h', complete: false })).toBe('committed');
+
+      // Two committed rows for r1 (principal-b + principal-c) + missing r2 -> partial_commit (never falsely committed!)
+      await insertReq('principal-c', r1, 'conversations', 'committed');
+      expect(await classifyPendingReceipt(engine, 'conversations', { requests: [r1, r2], hash: 'h', complete: false })).toBe('partial_commit');
+
+      // Row in another source_id must not satisfy 'conversations'
+      await insertReq('principal-a', r3, 'other-source', 'committed');
+      expect(await classifyPendingReceipt(engine, 'conversations', { requests: [r3], hash: 'h', complete: false })).toBe('failed');
+
+      // Non-UUID strings in requests must not throw a Postgres uuid cast error
+      expect(await classifyPendingReceipt(engine, 'conversations', { requests: ['not-a-valid-uuid'], hash: 'h', complete: false })).toBe('failed');
+      expect(await classifyPendingReceipt(engine, 'conversations', { requests: ['not-a-valid-uuid'], hash: 'h', complete: false, partial_commit: true })).toBe('partial_commit');
+    }, 180_000);
+
+    test('(l) legacy pre-fix failed 1-part update and multi-part part-2-only partial commit stay protected against shrink', async () => {
+      // Case 1: legacy pre-fix 1-part failed update (!before.hash, slug set, parts: 1, live page exists)
+      expect((await runArchive([M1, M2])).written).toBe(1);
+      const entry = (await ledgerEntry())!;
+      const baseSlug = entry.slug!;
+      const missingReq = randomUUID();
+      const cfgKey = 'transcripts.archive.ledger.conversations.codex.' + entry.conversation_key_hash + '.' + DAY;
+      await engine.setConfig(cfgKey, JSON.stringify({
+        slug: baseSlug,
+        parts: 1,
+        messages: entry.messages,
+        ids: entry.ids,
+        source: entry.source,
+        redaction: entry.redaction,
+        pending: { requests: [missingReq], hash: 'legacy-failed-update-hash', complete: false },
+      }));
+      const keptOnePart = await runArchive([M2]);
+      expect(keptOnePart.errors).toEqual([]);
+      expect(keptOnePart.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+      expect((await conversationDayPage())!.body).toContain(M1[2]);
+      // Unshrunk rerun recovers and clears pending
+      const retryOnePart = await runArchive([M1, M2]);
+      expect(retryOnePart.errors).toEqual([]);
+      expect(retryOnePart.days.map(d => [d.day, d.status])).toEqual([[DAY, 'written']]);
+      expect((await ledgerEntry())?.pending).toBeUndefined();
+
+      // Case 2: legacy pre-fix multi-part partial commit where only part 2 exists on disk and part 1 failed
+      const multiKey = KEY + '-legacy-part2';
+      const baseMultiSlug = 'conversations/codex/' + DAY + '/codex-legacy-part2-stub';
+      const part2Slug = baseMultiSlug + '-p2';
+      await putManagedPage(part2Slug, 'Legacy Part 2', M1[2]);
+      // Seed [M1, M2] briefly to grab real message ids & conversation_key_hash
+      const seedMulti = await runArchive([M1, M2], { key: multiKey });
+      expect(seedMulti.errors).toEqual([]);
+      const multiEntry = (await readArchiveLedger(engine, 'conversations')).find(e => e.harness === 'codex' && e.day === DAY && e.conversation_key_hash !== entry.conversation_key_hash)!;
+      const multiCfgKey = 'transcripts.archive.ledger.conversations.codex.' + multiEntry.conversation_key_hash + '.' + DAY;
+      await engine.setConfig(multiCfgKey, JSON.stringify({
+        slug: baseMultiSlug,
+        parts: 2,
+        messages: multiEntry.messages,
+        ids: multiEntry.ids,
+        source: multiEntry.source,
+        redaction: multiEntry.redaction,
+        pending: { requests: [randomUUID()], hash: 'legacy-part2-hash', complete: false },
+      }));
+      const keptPart2 = await runArchive([M2], { key: multiKey });
+      expect(keptPart2.errors).toEqual([]);
+      expect(keptPart2.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+    }, 180_000);
+
+    test('(m) backfill mode promotes completed days with unsettled pending receipts and computeStaleArchiveSlugs covers partial_commit parts', async () => {
+      // Create confirmed + committed pending receipt on completed DAY (< CLOSED_NOW)
+      const restore = stallCoordinator();
+      try {
+        expect((await runArchive([M1, M2], { now: CLOSED_NOW, deadlineAtMs: Date.now() + 1_500 })).accepted).toBeGreaterThanOrEqual(1);
+      } finally {
+        restore();
+      }
+      await waitAllPublished();
+      const before = (await ledgerEntry())!;
+      expect(before.pending).toBeTruthy();
+
+      // Backfill with matching source signature must NOT skip the day; it must promote & clear pending
+      const bf = await withEnv(envFor(), () => runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: DAY,
+        to: DAY,
+        now: CLOSED_NOW,
+        readers: makeReader([M1, M2]),
+        makeContext: source => makeContext(engine, { source, dry_run: false }),
+      }));
+      expect(bf.errors).toEqual([]);
+      const after = await ledgerEntry();
+      expect(after?.hash).toBeTruthy();
+      expect(after?.pending).toBeUndefined();
+
+      // computeStaleArchiveSlugs includes extra parts from pendingSnap when pendingState === 'partial_commit'
+      const stale = computeStaleArchiveSlugs(
+        [{ slug: 'conversations/codex/2026-11-10/a' }],
+        undefined,
+        'partial_commit',
+        { hash: 'h', complete: false, slug: 'conversations/codex/2026-11-10/a', parts: 3 },
+      );
+      expect(stale).toEqual(['conversations/codex/2026-11-10/a-p2', 'conversations/codex/2026-11-10/a-p3']);
     }, 180_000);
   });
 }
