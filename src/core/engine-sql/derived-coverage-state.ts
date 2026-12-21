@@ -154,7 +154,7 @@ function blankCoverageRow(pageId: number, pipeline: DerivedPipeline, pipelineVer
   };
 }
 
-function enrichWritePolicy(
+export function enrichWritePolicy(
   writePolicy: DerivedCoverageWritePolicy | null | undefined,
   extractableHash: string | null | undefined,
   bodyGeneration: number | null | undefined,
@@ -412,7 +412,10 @@ export function transitionAdvanceNonBodyWrite(
   return {
     write: {
       ...existing,
-      last_attempted_revision: existing.last_attempted_revision !== null ? input.readRevision : null,
+      last_attempted_revision:
+        existing.in_flight_attempt_id !== null
+          ? existing.last_attempted_revision
+          : (existing.last_attempted_revision !== null ? input.readRevision : null),
       write_policy: updatedPolicy,
       updated_at: clock.nowIso,
     },
@@ -444,7 +447,7 @@ export function transitionClearAuthorityOnSkip(
     input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline],
   );
 
-  if (input.preserveCovered && existing) {
+  if (input.preserveCovered && existing && (existing.outcome === null || existing.outcome === 'pending' || isContentCoveredOutcome(existing.outcome))) {
     return {
       write: {
         ...existing,
@@ -728,6 +731,8 @@ export function transitionRecordOutcome(
           in_flight_owner: null,
           in_flight_lease_expires_at: null,
           in_flight_attempt_id: null,
+          dispatched_at: input.preserveDispatchedAt ? existing.dispatched_at : null,
+          provider_batch_ref: input.clearProviderBatchRef ? null : existing.provider_batch_ref,
           updated_at: clock.nowIso,
         },
         result: { applied: false, outcome: input.outcome, reason: 'revision_changed' },

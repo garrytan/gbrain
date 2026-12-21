@@ -11,10 +11,9 @@ import { fileContentHash } from './large-file.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type EffectKind, type GitHeadPin, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { recordChronicleDecision } from '../chronicle/ledger.ts';
-import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { loadConfig } from '../config.ts';
-import { resolveDefaultVisibility } from '../facts/visibility.ts';
-import { resolvePageWriteNotabilityFilter } from '../facts/notability-filter.ts';
+import { FACTS_DEFAULT_VISIBILITY_KEY, type FactVisibility } from '../facts/visibility.ts';
+import { PAGE_WRITE_NOTABILITY_FILTER_DEFAULT, PAGE_WRITE_NOTABILITY_FILTER_KEY, parseNotabilityFilter } from '../facts/notability-filter.ts';
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
 import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
@@ -28,6 +27,16 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+
+const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
+  'add_tag', 'remove_tag', 'add_timeline_entry',
+  'add_link', 'remove_link',
+  'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
+  'remember', 'forget', 'forget_fact',
+  'loops_close', 'decide_proposal', 'trust_owner_page', 'trust_release',
+  'relink_facts', 'retire_connector_facts', 'extract_facts',
+  'restore_page', 'revert_version',
+]);
 
 /**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
@@ -116,20 +125,36 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   if (snapshot && !snapshot.page.deleted_at) {
     if (!prepared?.deferEmbedding && !prepared?.embeddingCurrent) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
     outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
+    const lockedPage = { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null };
     if ((outcome.facts_backstop as { queued?: boolean } | undefined)?.queued) {
-      if (!(await isFactsExtractionEnabled(tx))) {
+      const connector = isConnectorIntentKind(row.intent?.kind);
+      const cfgKeys = connector
+        ? ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY]
+        : ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY, PAGE_WRITE_NOTABILITY_FILTER_KEY];
+      const cfgRows = await tx.getConfigValues(cfgKeys);
+      const cfgMap = new Map(cfgRows.map(entry => [entry.key, entry.value]));
+      const enabledRaw = cfgMap.get('facts.extraction_enabled');
+      const extractionEnabled = enabledRaw == null || !['false', '0', 'no', 'off'].includes(enabledRaw.trim().toLowerCase());
+      if (!extractionEnabled) {
         outcome.facts_backstop = { skipped: 'extraction_disabled' };
-        await clearStaleFactsAuthorityOnSkipSql(tx, {
-          pageId: Number(snapshot.page.id),
-          revision: snapshot.revision,
-          reason: 'extraction_disabled',
-        }).catch(err => {
-          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
-        });
+        if (prepared?.observedRevision !== null) {
+          await clearStaleFactsAuthorityOnSkipSql(tx, {
+            pageId: Number(snapshot.page.id),
+            revision: snapshot.revision,
+            reason: 'extraction_disabled',
+            inTransaction: true,
+            lockedPage,
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+        }
       } else {
-        const visibility = await resolveDefaultVisibility(tx);
-        const connector = isConnectorIntentKind(row.intent?.kind);
-        const notabilityFilter = connector ? 'high-only' : await resolvePageWriteNotabilityFilter(tx);
+        const visRaw = cfgMap.get(FACTS_DEFAULT_VISIBILITY_KEY);
+        const visibility: FactVisibility = visRaw != null && visRaw.trim().toLowerCase() === 'world' ? 'world' : 'private';
+        const nfRaw = cfgMap.get(PAGE_WRITE_NOTABILITY_FILTER_KEY);
+        const notabilityFilter = connector
+          ? 'high-only'
+          : ((nfRaw == null ? null : parseNotabilityFilter(nfRaw)) ?? PAGE_WRITE_NOTABILITY_FILTER_DEFAULT);
         const originKind = connector ? 'sync:import' : 'mcp:put_page';
         const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
         const segmented = isSegmentedPage(snapshot.page);
@@ -141,6 +166,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           bodyGeneration: segmented ? (snapshot.bodyGeneration ?? null) : null,
           policyHash,
           authorityRequestId: row.id,
+          inTransaction: true,
+          lockedPage,
           writePolicy: {
             origin_kind: originKind,
             authority_revision: snapshot.revision,
@@ -163,20 +190,27 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           queue('facts-backstop', { visibility });
         }
       }
-    } else {
+    } else if (prepared?.observedRevision !== null) {
       const skipReason = typeof (outcome.facts_backstop as { skipped?: unknown } | undefined)?.skipped === 'string'
         ? String((outcome.facts_backstop as { skipped: string }).skipped)
         : undefined;
       if (skipReason === undefined) {
-        const seg = isSegmentedPage(snapshot.page);
-        await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
-          pageId: Number(snapshot.page.id),
-          readRevision: snapshot.revision,
-          extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
-          bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
-        }).catch(err => {
-          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
-        });
+        const isNonBodyAdvanceOp =
+          NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '')
+          || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
+        if (isNonBodyAdvanceOp) {
+          const seg = isSegmentedPage(snapshot.page);
+          await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+            pageId: Number(snapshot.page.id),
+            readRevision: snapshot.revision,
+            extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
+            bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
+            inTransaction: true,
+            lockedPage,
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+        }
       } else if (skipReason !== 'backstop_error') {
         const segSkip = isSegmentedPage(snapshot.page);
         await clearStaleFactsAuthorityOnSkipSql(tx, {
@@ -185,6 +219,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           reason: skipReason,
           preserveCovered: skipReason === 'body_unchanged',
           ...(skipReason === 'body_unchanged' && !segSkip ? { extractableHash: computeExtractableContentHash(snapshot.page.compiled_truth) } : {}),
+          inTransaction: true,
+          lockedPage,
         }).catch(err => {
           if (!isMissingDerivedCoverageSchemaError(err)) throw err;
         });

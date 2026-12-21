@@ -330,6 +330,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
             readRevision: live.revision,
             keepLeaseOnRevisionChange: false,
           }).catch(err => {
+            coverageRecorded = false;
             if (!isMissingDerivedCoverageSchemaError(err)) throw err;
           });
           return;
@@ -383,7 +384,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         },
       ).catch(refuse);
 
-      if (job.signal.aborted) {
+      if (job.signal?.aborted) {
         if (llmDispatched) {
           const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
           await recordCoverageSafe({

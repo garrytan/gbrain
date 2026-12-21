@@ -69,8 +69,12 @@ async function extractionCompletedForPage(engine: BrainEngine, pageId: number, r
   const [row] = await engine.executeRaw<{ done: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM minion_jobs
                      WHERE name = 'facts-absorb' AND status = 'completed' AND data->>'page_id' = $1
-                       AND ($2::text IS NULL OR data->>'revision' = $2::text)
-                       AND result->>'skipped' IS NULL) AS done`,
+                       AND ($2::text IS NULL OR data->>'revision' IS NULL OR data->>'revision' = $2::text)
+                       AND result->>'skipped' IS NULL
+                       AND result->>'skipped_reason' IS NULL
+                       AND result->>'segmented_stop' IS NULL
+                       AND COALESCE((result->>'fence_refused')::int, 0) = 0
+                       AND COALESCE(jsonb_array_length(result->'refused'), 0) = 0) AS done`,
     [String(pageId), revision ?? null]);
   return row?.done === true;
 }
@@ -95,7 +99,7 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
     .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
   if (durable?.exists) {
     if (durable.covered && !durable.pending) return true;
-    if (before?.revision && await extractionCompletedForPage(engine, live.id, before.revision)) {
+    if (durable.outcome === 'pending' && before?.revision && await extractionCompletedForPage(engine, live.id, before.revision)) {
       return !(await extractionPendingForPage(engine, live.id));
     }
     return false;
@@ -170,6 +174,8 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
           pageId: Number(effect.data.page_id),
           revision: effect.revision,
           reason: 'extraction_disabled',
+          inTransaction: true,
+          ...(snapshot && !snapshot.page.deleted_at ? { lockedPage: { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null } } : {}),
         }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
       }
       await completeEffect(tx, effect, { facts: 'skipped', reason: skipped });

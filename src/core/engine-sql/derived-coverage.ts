@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
+  enrichWritePolicy,
   transitionAdvanceCoveredRevisionNoop,
   transitionAdvanceNonBodyWrite,
   transitionAttachProviderBatchRef,
@@ -104,6 +105,8 @@ async function runCoverageTransition<R>(
     pipeline: DerivedPipeline;
     allowInsert: boolean;
     defaultPipelineVersion?: number;
+    inTransaction?: boolean;
+    lockedPage?: LockedPageSnapshot | null;
   },
   decide: (
     page: LockedPageSnapshot | null,
@@ -111,31 +114,39 @@ async function runCoverageTransition<R>(
     clock: TransitionClock,
   ) => TransitionDecision<R>,
 ): Promise<R> {
-  return engine.transaction(async (tx) => {
-    const [pageRaw] = await tx.executeRaw<{
-      id: number;
-      knowledge_revision: string | null;
-      deleted_at: string | Date | null;
-      db_now: string | Date;
-    }>(
-      `SELECT id, knowledge_revision::text AS knowledge_revision, deleted_at, now() AS db_now
-         FROM pages
-        WHERE id = $1::integer
-          FOR SHARE`,
-      [opts.pageId],
-    );
+  const runBody = async (tx: BrainEngine): Promise<R> => {
+    let page: LockedPageSnapshot | null;
+    let clock: TransitionClock;
+    if (opts.lockedPage !== undefined) {
+      page = opts.lockedPage;
+      const nowDate = new Date();
+      clock = { nowIso: nowDate.toISOString(), nowMs: nowDate.getTime() };
+    } else {
+      const [pageRaw] = await tx.executeRaw<{
+        id: number;
+        knowledge_revision: string | null;
+        deleted_at: string | Date | null;
+        db_now: string | Date;
+      }>(
+        `SELECT id, knowledge_revision::text AS knowledge_revision, deleted_at, now() AS db_now
+           FROM pages
+          WHERE id = $1::integer
+            FOR SHARE`,
+        [opts.pageId],
+      );
 
-    const dbNowRaw = pageRaw?.db_now ?? (await tx.executeRaw<{ db_now: string | Date }>('SELECT now() AS db_now'))[0]?.db_now;
-    const nowDate = dbNowRaw instanceof Date ? dbNowRaw : new Date(dbNowRaw ? String(dbNowRaw) : Date.now());
-    const clock: TransitionClock = { nowIso: nowDate.toISOString(), nowMs: nowDate.getTime() };
+      const dbNowRaw = pageRaw?.db_now ?? (await tx.executeRaw<{ db_now: string | Date }>('SELECT now() AS db_now'))[0]?.db_now;
+      const nowDate = dbNowRaw instanceof Date ? dbNowRaw : new Date(dbNowRaw ? String(dbNowRaw) : Date.now());
+      clock = { nowIso: nowDate.toISOString(), nowMs: nowDate.getTime() };
 
-    const page: LockedPageSnapshot | null = pageRaw
-      ? {
-          id: Number(pageRaw.id),
-          knowledgeRevision: pageRaw.knowledge_revision == null ? null : String(pageRaw.knowledge_revision),
-          deletedAt: pageRaw.deleted_at == null ? null : (pageRaw.deleted_at instanceof Date ? pageRaw.deleted_at.toISOString() : String(pageRaw.deleted_at)),
-        }
-      : null;
+      page = pageRaw
+        ? {
+            id: Number(pageRaw.id),
+            knowledgeRevision: pageRaw.knowledge_revision == null ? null : String(pageRaw.knowledge_revision),
+            deletedAt: pageRaw.deleted_at == null ? null : (pageRaw.deleted_at instanceof Date ? pageRaw.deleted_at.toISOString() : String(pageRaw.deleted_at)),
+          }
+        : null;
+    }
 
     if (!page || page.deletedAt !== null) {
       return decide(page, null, clock).result;
@@ -190,7 +201,8 @@ async function runCoverageTransition<R>(
       if (resObj.row !== null) return { ...resObj, row: saved } as R;
     }
     return decision.result;
-  });
+  };
+  return opts.inTransaction ? runBody(engine) : engine.transaction(runBody);
 }
 
 export async function markDerivedPendingSql(
@@ -205,24 +217,67 @@ export async function markDerivedPendingSql(
     policyHash: string | null;
     authorityRequestId?: string | null;
     writePolicy?: DerivedCoverageWritePolicy | null;
+    inTransaction?: boolean;
+    lockedPage?: LockedPageSnapshot;
   },
 ): Promise<MarkPendingResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';
+  if (params.inTransaction && params.lockedPage && params.lockedPage.deletedAt === null && params.lockedPage.knowledgeRevision === params.revision) {
+    const targetVer = params.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[pipeline];
+    const effectivePolicy = enrichWritePolicy(params.writePolicy, params.extractableHash, params.bodyGeneration);
+    const inserted = await engine.executeRaw<{ inserted: number }>(
+      `INSERT INTO page_extraction_state (
+         page_id, pipeline, pipeline_version, policy_hash, outcome,
+         first_pending_at, consecutive_failures, failure_budget_spent,
+         authority_request_id, write_policy, updated_at
+       ) VALUES ($1::integer, $2::text, $3::integer, $4::text, 'pending',
+                 now(), 0, 0, $5::uuid, $6::text::jsonb, now())
+       ON CONFLICT (page_id, pipeline) DO NOTHING
+       RETURNING 1 AS inserted`,
+      [
+        params.pageId,
+        pipeline,
+        targetVer,
+        params.policyHash,
+        params.authorityRequestId ?? null,
+        effectivePolicy ? JSON.stringify(effectivePolicy) : null,
+      ],
+    );
+    if (inserted.length > 0) return { noopAdvanced: false, held: false };
+  }
   return runCoverageTransition(
     engine,
-    { pageId: params.pageId, pipeline, allowInsert: true, defaultPipelineVersion: params.pipelineVersion },
+    {
+      pageId: params.pageId,
+      pipeline,
+      allowInsert: true,
+      defaultPipelineVersion: params.pipelineVersion,
+      inTransaction: params.inTransaction,
+      lockedPage: params.lockedPage,
+    },
     (page, existing, clock) => transitionMarkPending(page, existing, { ...params, pipeline }, clock),
   );
 }
 
 export async function advanceCoveredRevisionOnNonBodyWriteSql(
   engine: BrainEngine,
-  params: AdvanceNonBodyWriteInput & { pageId: number; pipeline?: DerivedPipeline },
+  params: AdvanceNonBodyWriteInput & {
+    pageId: number;
+    pipeline?: DerivedPipeline;
+    inTransaction?: boolean;
+    lockedPage?: LockedPageSnapshot;
+  },
 ): Promise<boolean> {
   const pipeline = params.pipeline ?? 'facts_backstop';
   return runCoverageTransition(
     engine,
-    { pageId: params.pageId, pipeline, allowInsert: false },
+    {
+      pageId: params.pageId,
+      pipeline,
+      allowInsert: false,
+      inTransaction: params.inTransaction,
+      lockedPage: params.lockedPage,
+    },
     (page, existing, clock) => transitionAdvanceNonBodyWrite(page, existing, params, clock),
   );
 }
@@ -236,12 +291,22 @@ export async function clearStaleFactsAuthorityOnSkipSql(
     revision: string;
     reason: string;
     preserveCovered?: boolean;
+    extractableHash?: string | null;
+    inTransaction?: boolean;
+    lockedPage?: LockedPageSnapshot;
   },
 ): Promise<boolean> {
   const pipeline = params.pipeline ?? 'facts_backstop';
   return runCoverageTransition(
     engine,
-    { pageId: params.pageId, pipeline, allowInsert: true, defaultPipelineVersion: params.pipelineVersion },
+    {
+      pageId: params.pageId,
+      pipeline,
+      allowInsert: true,
+      defaultPipelineVersion: params.pipelineVersion,
+      inTransaction: params.inTransaction,
+      lockedPage: params.lockedPage,
+    },
     (page, existing, clock) => transitionClearAuthorityOnSkip(page, existing, { ...params, pipeline }, clock),
   );
 }

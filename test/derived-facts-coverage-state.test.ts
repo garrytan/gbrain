@@ -883,6 +883,60 @@ for (const backend of testBackends()) {
 
       // 7. Shadow write-capture classifies page_extraction_state as bookkeeping so put_page transactions stay comparable.
       expect(bookkeepingStatements(['INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, updated_at) VALUES ($1, $2, 1, now())'])).toBe(true);
+
+      // 8. In-flight non-body write preserves last_attempted_revision; preserveCovered never promotes failed rows;
+      //    dead same-revision facts-absorb suppresses pending(last_attempted_revision IS NULL) until queue wipe;
+      //    inTransaction + lockedPage fast path inserts pending directly.
+      const pFast = await seedPage(engine, { slug: 'fast-path-in-tx-page' });
+      const fastRes = await engine.transaction(async (tx) =>
+        markDerivedPendingSql(tx, {
+          pageId: pFast.id,
+          revision: pFast.revision,
+          extractableHash: pFast.hash,
+          policyHash: 'pol1',
+          writePolicy: { origin_kind: 'mcp:put_page', authority_revision: pFast.revision, notability_filter: 'all', visibility: 'private', remote_write: false },
+          inTransaction: true,
+          lockedPage: { id: pFast.id, knowledgeRevision: pFast.revision, deletedAt: null },
+        }),
+      );
+      expect(fastRes).toEqual({ noopAdvanced: false, held: false });
+      const fastRow = await readDerivedCoverageRowSql(engine, pFast.id);
+      expect(fastRow!.outcome).toBe('pending');
+      expect(fastRow!.write_policy?.authority_extractable_hash).toBe(pFast.hash);
+
+      // Dead same-revision job suppresses re-enqueue while last_attempted_revision IS NULL, but queue wipe restores discovery.
+      await engine.executeRaw(
+        `INSERT INTO minion_jobs (name, queue, data, status, submission_authority)
+         VALUES ('facts-absorb', 'default', $1::text::jsonb, 'dead', '{"kind":"local_cli"}'::jsonb)`,
+        [JSON.stringify({ slug: 'fast-path-in-tx-page', sourceId: 'default', page_id: pFast.id, revision: pFast.revision })],
+      );
+      expect((await discoverDueDerivedPagesSql(engine, { limit: 100 })).some((r) => r.page_id === pFast.id)).toBe(false);
+      await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'page_id' = $1`, [String(pFast.id)]);
+      expect((await discoverDueDerivedPagesSql(engine, { limit: 100 })).some((r) => r.page_id === pFast.id)).toBe(true);
+
+      // In-flight non-body write preserves last_attempted_revision for active attempt.
+      const inFlightClaim = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pFast.id, readRevision: pFast.revision, extractableHash: pFast.hash, policyHash: 'pol1', owner: 'w-inflight',
+      });
+      expect(inFlightClaim.claimed).toBe(true);
+      const revInFlight2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [revInFlight2, pFast.id]);
+      expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pFast.id, readRevision: revInFlight2, extractableHash: pFast.hash,
+      })).toBe(true);
+      const afterAdv = await readDerivedCoverageRowSql(engine, pFast.id);
+      expect(afterAdv!.write_policy?.authority_revision).toBe(revInFlight2);
+      expect(afterAdv!.last_attempted_revision).toBe(pFast.revision);
+
+      // preserveCovered never promotes a failed row to covered_populated.
+      const pFail = await seedPage(engine, { slug: 'preserve-covered-failed-page' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pFail.id, readRevision: pFail.revision, outcome: 'failed', errorCode: 'provider_error', policyHash: 'pol1',
+      });
+      await clearStaleFactsAuthorityOnSkipSql(engine, {
+        pageId: pFail.id, revision: pFail.revision, reason: 'body_unchanged', preserveCovered: true, extractableHash: pFail.hash,
+      });
+      expect((await readDerivedCoverageRowSql(engine, pFail.id))!.outcome).toBe('skipped_policy');
     });
   });
 }

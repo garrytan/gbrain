@@ -217,6 +217,17 @@ export async function discoverDueDerivedPagesSql(
                AND mj.data->>'page_id' = p.id::text
                AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
           )
+          AND NOT (
+            s.outcome = 'pending'
+            AND s.last_attempted_revision IS NULL
+            AND EXISTS (
+              SELECT 1 FROM minion_jobs mj
+               WHERE mj.name = 'facts-absorb'
+                 AND mj.status IN ('dead', 'failed')
+                 AND mj.data->>'page_id' = p.id::text
+                 AND mj.data->>'revision' = p.knowledge_revision::text
+            )
+          )
         ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
         LIMIT $2::integer`,
       [pipeline, limit],
@@ -272,6 +283,17 @@ export async function discoverDueDerivedPagesSql(
                AND mj.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active')
                AND mj.data->>'page_id' = p.id::text
                AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
+          )
+          AND NOT (
+            s.outcome = 'pending'
+            AND s.last_attempted_revision IS NULL
+            AND EXISTS (
+              SELECT 1 FROM minion_jobs mj
+               WHERE mj.name = 'facts-absorb'
+                 AND mj.status IN ('dead', 'failed')
+                 AND mj.data->>'page_id' = p.id::text
+                 AND mj.data->>'revision' = p.knowledge_revision::text
+            )
           )
           AND (
             (

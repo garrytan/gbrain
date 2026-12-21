@@ -47,7 +47,7 @@ import {
   withFactsAbsorbHaltCooldown,
 } from '../src/core/minions/llm-halt-cooldown.ts';
 import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
-import { runFactsDrain } from '../src/core/facts/drain.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../src/core/facts/drain.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -201,6 +201,7 @@ for (const backend of testBackends()) {
     afterEach(async () => {
       failChatWith503 = false;
       installFaultHook(undefined);
+      __resetFactsDrainNoticesForTests();
       await disposePersistenceConsumer(engine);
     });
 
@@ -209,6 +210,7 @@ for (const backend of testBackends()) {
       __setEmbedTransportForTests(null);
       resetGateway();
       installFaultHook(undefined);
+      __resetFactsDrainNoticesForTests();
       await disposePersistenceConsumer(engine);
       await closeEngine();
     });

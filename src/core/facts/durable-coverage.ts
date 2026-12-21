@@ -33,6 +33,7 @@ import {
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DueDerivedPageRow,
+  type LockedPageSnapshot,
   type RecordOutcomeResult,
   type SourceFactsCoverageHealth,
 } from '../engine-sql/derived-coverage.ts';
@@ -43,7 +44,7 @@ import { protectedRegions } from '../fence-scan.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { isGuestWrite, skipsGuestNote, skipsGuestSource } from '../guests/derived.ts';
+import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -161,6 +162,8 @@ export async function markFactsPending(
     policyHash: string | null;
     authorityRequestId?: string | null;
     writePolicy?: DerivedCoverageWritePolicy | null;
+    inTransaction?: boolean;
+    lockedPage?: LockedPageSnapshot;
   },
 ): Promise<{ noopAdvanced: boolean; held: boolean }> {
   const extractableHash = !params.segmented && params.compiledTruth !== null
@@ -175,6 +178,8 @@ export async function markFactsPending(
     policyHash: params.policyHash,
     authorityRequestId: params.authorityRequestId ?? null,
     writePolicy: params.writePolicy ?? null,
+    inTransaction: params.inTransaction,
+    lockedPage: params.lockedPage,
   });
 }
 
@@ -696,13 +701,16 @@ export async function reconcileDueFactsPages(
       res.alreadyQueued++;
       continue;
     }
-    if (await skipsGuestSource(engine, 'facts_backstop', row.source_id)) {
-      await clearStaleFactsAuthorityOnSkipSql(engine, {
-        pageId: row.page_id,
-        revision: row.knowledge_revision,
-        reason: 'guest_source',
-      });
-      res.skippedPolicy++;
+    const guestSkip = await guestSourceSkip(engine, 'facts_backstop', row.source_id);
+    if (guestSkip !== null) {
+      if (guestSkip.details.reason === 'guest_source') {
+        await clearStaleFactsAuthorityOnSkipSql(engine, {
+          pageId: row.page_id,
+          revision: row.knowledge_revision,
+          reason: 'guest_source',
+        });
+        res.skippedPolicy++;
+      }
       continue;
     }
     // silent-read-ok: due page vanished or became unreadable concurrently; reconcile retries on next pass
