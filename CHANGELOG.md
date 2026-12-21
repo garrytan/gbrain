@@ -10,6 +10,49 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.875.0] - 2026-12-21
+
+**Keep paraphrased and non-lexical contradictory evidence when search tail trimming is enabled.**
+
+**Prevent multi-source commit-notifier head-of-line starvation, clear externally reconciled due states, and report stalled running syncs truthfully.**
+
+### Fixed
+- Guard `trimEvidenceTail` (`search.evidence_tail_trim`) against dropping lower-ranked conversation rows that carry zero-lexical-overlap contradictions, retractions, transitive supersession links, calibrated semantic similarity, or diverging facts anchored to higher-ranked evidence.
+- Preserve existing top-3 protection, non-conversation retention, score-threshold trimming, explicit `token_budget` / `budget_tokens` and `search.return_budget_*` caps, same-day exact verbatim echo filtering, and fail-closed non-rescue for `injection_suspected` and `instruction_like` flagged rows.
+- Expose an optional `kept_by_semantic_guard` counter on `TailTrimMeta` when the non-lexical retention guard retains rows, keeping the serialized metadata shape unchanged when zero rows are guarded.
+
+- Added cooperative fair-slice preemption (`abortSync` / `yieldSignal`) in the single-slot commit notifier so a solo-started source yields at `sliceSeconds` when another source becomes due, preserving `maxConcurrent: 1`, `lastStartAt` fairness, and committed cursor progress.
+- Passed `deadlineAtMs` and `yieldSignal` through `startVerifiedDelegatedSync`, switched background notifier syncs off `followDrainLease` so external drain holders fail fast as `drain_lease_held` instead of trapping the notifier slot, and preserved interactive drain-lease following.
+- Reconciled stale `running`, `due`, and `retry` notifier rows to `idle` when another run or takeover already satisfied `last_commit` without discarding independent `full`/`pull` markers or newer commits.
+- Updated `readNotifierBlock` to inspect live drain-lease holder progress and durable notifier progress on `state='running'` rows so genuinely stalled runs report `stalled: true` with a fix while healthy long-running jobs and sources waiting for capacity stay non-stalled.
+
+## [0.60.874.0] - 2026-12-21
+
+**Default `memory_moment.correction_mode` to `draft_only` on eligible personal brains and inject pre-budget turn-context citations.**
+
+<!-- behavior-change: memory_moment_correction_mode_default_draft_only -->
+
+**Fix cross-source identity union on local unqualified federated link reads.**
+
+**Preserve managed-persistence `relative_path` bindings so disjoint sparse-sibling `gbrain git commit-push` works on monorepo brains.**
+
+### Changed
+- Change `DEFAULT_CORRECTION_MODE` from `off` to `draft_only` so eligible personal brains on fresh and upgraded installs enforce owner-confirmed scoped corrections automatically while keeping zero-rule brains a silent no-op and honoring explicit `off` or `shadow` overrides.
+- Restrict hot-memory `rule_meta:v1` suppression to personal brains in `draft_only` mode so shared or team brains (`brain.audience`) keep existing hot-memory behavior intact.
+- Wire owner-direct turn-context citation assembly (`draft-only-citation.ts`) with pre-budget byte reservation directly beneath `TURN_CONTEXT_ENVELOPE`, zero-rule short-circuiting (`skip_tenancy_when_no_rules`), and live `ownerSession` forwarding from `assembleScopedTurn`.
+
+### Fixed
+- Allow wildcard `action_class === '*'` single-target send rules with an explicit send signal to narrow matching outbound sends in `draft-only-narrow.ts`, and forward caller `now` timestamps from `hook-serve.ts` into `resolveOwnerDirectRules`.
+- Bump OpenClaw skill-resolver plugin code version to 20 so hosts upgrade to the updated `policyGuard` (using `guardAgentIdOf` with consistent bare-`main` resolution, omitting fabricated `agent_id` on unprefixed keys, and placing conflicting `event.sessionKey` first in a 9-slot `lineage_keys` cap), reject flag-only values on `gbrain config set memory_moment.correction_mode`, and update the outdated OpenClaw plugin doctor message.
+
+- Hardened continuity action admission and admin defaults by scoping owner deny checks across combined, intent-kind, and channel classes, auto-invalidating never-dispatched approved intents on claim invariant failures to prevent effect-slot wedging, defaulting omitted HTTP admin `owner_id` values to the configured `access.owner_member` identity, and enforcing lease-epoch, claim-attempt, and stale claim-token guards when settling `uncertain_reconciling` intents.
+
+- Local unqualified federated `get_links` and `get_backlinks` reads now run `unionLinksAcrossIdentity` once across the full resolved federated source scope instead of per-source scalar reads, restoring cross-source co-member edge union when `entity_identity.union` is enabled while keeping non-federated and archived sources excluded.
+- Fail closed in `readLinkEdges`, `listEntityIdentities`, and `unionLinksAcrossIdentity` when an empty source allowlist (`allowedSources: []`) is passed without a scalar source id.
+- Include `origin_source_id`, `origin_slug`, and `origin_field` in the `unionLinksAcrossIdentity` deduplication key so distinct link origins are preserved.
+
+- **Managed-persistence dual-root monorepo support in `gbrain git commit-push`** — Propagated `relative_path` from `persistence_source_bindings` through `listManagedRootBindings()`, `canonicalManagedRoots()`, and `registeredManagedRootRecords()` (aggregating multi-source `relative_paths` fail-closed when multiple sources share one worktree root), preserved existing wider protection during uncommitted SQL transactions so rolled-back or crashed rebinds cannot narrow on-disk scope before commit, and added zero-reconfiguration upgrade compatibility that automatically refreshes legacy `managed-roots/*.json` records from the local brain once to verify the complete binding snapshot before admitting disjoint sibling operations (failing closed if the brain cannot confirm or if any whole-repo source exists). Whole-repo sources, mixed root+subdir layouts, offline/unverified legacy records, ambient working-directory runs, `--pending`, nested or enclosing clones, and every named, renamed, or unpushed touch to any protected brain subtree continue to fail closed with `checkout_not_a_source`.
+
 ## [0.60.873.0] - 2026-12-20
 
 **Add migration v358 expanding `page_extraction_state` for durable derived-state coverage and protecting uncovered write-receipt authority snapshots from compaction.**

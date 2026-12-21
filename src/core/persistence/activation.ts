@@ -221,7 +221,7 @@ export async function activatePersistence(engine: BrainEngine, opts: { confirmQu
       if (!lock) throw quiescence();
       locks.push(lock);
     }
-    return await engine.transaction(async tx => {
+    const outcome = await engine.transaction(async tx => {
       const lock = !opts.dryRun;
       if (lock) await tx.executeRaw("SELECT set_config('lock_timeout','2000ms',true),set_config('synchronous_commit','on',true)");
       await assertWriterAdminState(tx, opts.expectedState, lock);
@@ -261,5 +261,7 @@ export async function activatePersistence(engine: BrainEngine, opts: { confirmQu
       await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return { enabled: true, activated: true, filesystem_sources: bindings.length, native_lock: native, legacy_locks: legacyLocks, git_durability: gitDurabilityListing(bindings), ...await gitDurabilityWarnings(bindings), ...databaseOnlyListing };
     });
+    if (!opts.dryRun) await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});
+    return outcome;
   } finally { for (const lock of locks.reverse()) await lock.release(); }
 }
