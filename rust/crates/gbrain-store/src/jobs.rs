@@ -1641,21 +1641,7 @@ impl Store {
                     dead.push(new);
                 }
             }
-            let mut parents = BTreeSet::new();
-            for r in &dead {
-                if let Some(parent) = r.parent_job_id {
-                    parents.insert(parent);
-                    post_child_done(
-                        tx,
-                        parent,
-                        child_done(r, None, "dead", Some(MAX_STALLED_TEXT)),
-                        now,
-                    )?;
-                }
-            }
-            for parent in parents {
-                resolve_parent(tx, parent, now)?;
-            }
+            sweeps::kill_tail(tx, &dead, "dead", MAX_STALLED_TEXT, now)?;
             requeued.sort_by_key(|r| r.id);
             dead.sort_by_key(|r| r.id);
             Ok(json!({

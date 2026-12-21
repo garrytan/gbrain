@@ -50,7 +50,7 @@ fn is_live(status: &str) -> bool {
 
 /// `killJobs`: `child_done` to each live parent (in row order), then each parent that is left with
 /// no open child resolved, ascending.
-fn kill_tail(
+pub(super) fn kill_tail(
     tx: &mut dyn KvWrite,
     rows: &[JobRecord],
     outcome: &str,
@@ -62,6 +62,40 @@ fn kill_tail(
         if let Some(parent) = r.parent_job_id {
             parents.insert(parent);
             post_child_done(tx, parent, child_done(r, None, outcome, Some(error)), now)?;
+        }
+    }
+    // Apply each killed child's `on_child_fail` like `fail_job`, after every `child_done` is
+    // posted: `fail_parent` fails a `waiting-children` parent, `remove_dep` detaches the child,
+    // `ignore`/`continue` only wake the parent below.
+    let mut ordered: Vec<&JobRecord> = rows.iter().collect();
+    ordered.sort_by_key(|r| (r.parent_job_id, r.id));
+    for r in ordered {
+        let Some(parent) = r.parent_job_id else {
+            continue;
+        };
+        match r.on_child_fail.as_str() {
+            "fail_parent" => {
+                let found = load(tx, parent)?;
+                if let Some(p_old) = found.filter(|p| p.status == "waiting-children") {
+                    let mut p = p_old.clone();
+                    p.status = "failed".into();
+                    p.lock_token = None;
+                    p.lock_until = None;
+                    p.error_text = Some(format!("child job {} failed: {error}", r.id));
+                    p.finished_at = Some(now);
+                    p.updated_at = now;
+                    save(tx, Some(&p_old), &p)?;
+                }
+            }
+            "remove_dep" => {
+                if let Some(before) = load(tx, r.id)? {
+                    let mut child = before.clone();
+                    child.parent_job_id = None;
+                    child.updated_at = now;
+                    save(tx, Some(&before), &child)?;
+                }
+            }
+            _ => {}
         }
     }
     for parent in parents {
