@@ -53,8 +53,11 @@ import type { InputState, ProposedItem } from '../generations/contract.ts';
 import { originGone, type EmptySourceProof } from '../generations/proofs.ts';
 import { publishGeneration, type PublishOutcome, type PublishRequest } from '../generations/publish.ts';
 import { planManagedGeneration, recordActivation, type ActivationIntent } from '../generations/managed.ts';
+import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
+import { clearHeldGenerationRow, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { CHRONICLE_EVENT_KIND, CHRONICLE_RETIRED_BY, chronicleEventAdapter, chronicleEventItem, chronicleOwnerKey, depthInputPin, depthPinBroken,
-  eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
+  eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleEventContent, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
+import type { HeldReason } from '../generations/contract.ts';
 
 export { CHRONICLE_CAPTURED_VIA, CHRONICLE_RETIRED_BY, depthPinBroken, eventHashesAsWritten, ownedEventHashes, pinDepth, type ChronicleDepthPin };
 export const CHRONICLE_EVENT_INTENT = 'managed_maintenance_chronicle_event';
@@ -197,10 +200,13 @@ async function writtenEvents(engine: BrainEngine, sourceId: string, items: reado
  */
 async function publishManagedChronicle(engine: BrainEngine, maintenance: MaintenanceAuthority, request: PublishRequest<ChronicleGenerationContext>,
   pin: ChronicleDepthPin | null, members: Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>,
-  decisionRequestId: string | null): Promise<PublishOutcome | null> {
-  const plan = await planManagedGeneration(engine, chronicleEventAdapter, request, { scope: decisionRequestId });
+  decisionRequestId: string | null, scopeOverride?: string | null): Promise<PublishOutcome | null> {
+  const plan = await planManagedGeneration(engine, chronicleEventAdapter, request, { scope: scopeOverride !== undefined ? scopeOverride : decisionRequestId });
   if (plan.kind === 'held') return plan.outcome;
-  if (plan.kind === 'unchanged') return { state: 'unchanged', generation: null, retired: [], protected: [] };
+  if (plan.kind === 'unchanged') {
+    if (request.release) await clearHeldGenerationRow(engine.executeRaw.bind(engine), request.key, request.release.holdId);
+    return { state: 'unchanged', generation: null, retired: [], protected: [] };
+  }
   await engine.transaction(tx => recordActivation(tx, plan.intent));
   const owned = pin ? await ownedEventHashes(engine, request.key.sourceId, pin.pageId) : new Set<string>();
   const derivation = pin ? await deriveTrust(engine, [{ table: 'pages', id: pin.pageId }], { channel: 'derive:chronicle' }) : null;
@@ -305,4 +311,171 @@ async function recordProjectionFlag(tx: BrainEngine, assessment: WriteGateAssess
   if (assessment.verdict !== 'flag') return;
   const [entry] = await tx.executeRaw<{ id: number }>('SELECT id FROM timeline_entries WHERE event_page_id=$1 AND date=$2::date', [eventPageId, date]);
   if (entry) await recordWriteGateReceipt(tx, { targetTable: 'timeline_entries', targetId: Number(entry.id), sourceId, assessment, requestId });
+}
+
+interface ParsedHeldChronicleItem {
+  item: ProposedItem;
+  event: ChronicleEventContent;
+}
+
+function parseHeldChronicleProposal(
+  depthSlug: string,
+  proposal: readonly unknown[],
+  depthVisibility: Visibility,
+): { ok: true; entries: ParsedHeldChronicleItem[] } | { ok: false; reason: string } {
+  const entries: ParsedHeldChronicleItem[] = [];
+  for (const raw of proposal) {
+    const rec = raw as Partial<ProposedItem> | null;
+    if (!rec || typeof rec.key !== 'string' || typeof rec.content !== 'string' || typeof rec.identityHash !== 'string') {
+      return { ok: false, reason: 'held chronicle proposal is malformed' };
+    }
+    let parsed: ChronicleEventContent;
+    try {
+      parsed = JSON.parse(rec.content) as ChronicleEventContent;
+    } catch {
+      return { ok: false, reason: 'held chronicle proposal is malformed' };
+    }
+    if (
+      !parsed || typeof parsed !== 'object'
+      || typeof parsed.markdown !== 'string' || typeof parsed.title !== 'string'
+      || typeof parsed.compiledTruth !== 'string' || typeof parsed.when !== 'string'
+      || typeof parsed.day !== 'string' || typeof parsed.summary !== 'string'
+      || !parsed.frontmatter || typeof parsed.frontmatter !== 'object' || Array.isArray(parsed.frontmatter)
+    ) {
+      return { ok: false, reason: 'held chronicle proposal is malformed' };
+    }
+    const evObj = parsed.frontmatter.event as { depth?: unknown } | undefined;
+    if (evObj?.depth !== depthSlug) {
+      return { ok: false, reason: `held chronicle proposal targets a different depth page` };
+    }
+    if (depthVisibility === 'private' && parsed.frontmatter.visibility !== 'private') {
+      return { ok: false, reason: `depth page ${depthSlug} is private; cannot release non-private held chronicle events` };
+    }
+    entries.push({ item: { key: rec.key, content: rec.content, identityHash: rec.identityHash }, event: parsed });
+  }
+  return { ok: true, entries };
+}
+
+/**
+ * #13086: shared preview/doctor/apply check for a held chronicle_event proposal — verifies the depth page is live,
+ * the proposal parses cleanly for that depth page, and releasing it will not widen a private depth page's visibility.
+ */
+export async function chronicleProposalPrivacyRefusal(
+  engine: BrainEngine,
+  sourceId: string,
+  depthSlug: string,
+  proposal: readonly unknown[],
+): Promise<string | null> {
+  const snap = await engine.readPageSnapshot(depthSlug, { sourceId });
+  if (!snap?.page.content_hash) return `origin page ${depthSlug} is gone; the held result cannot publish`;
+  const pin = await pinDepth(engine, snap);
+  const parsed = parseHeldChronicleProposal(depthSlug, proposal, pin.visibility);
+  return parsed.ok ? null : parsed.reason;
+}
+
+export type ReleaseChronicleOutcome =
+  | { applied: true; outcome: 'released'; detail: Record<string, unknown> }
+  | { applied: false; outcome: 'refused' | 'changed_since_preview'; reason: string };
+
+/**
+ * #13086: releases one held `chronicle_event` generation on either a managed or unmanaged brain, enforcing depth
+ * liveness, privacy non-widening, and operator-edit/delete protection, then syncing `chronicle_page_state` so
+ * `ownedEventHashes` recognizes the released events.
+ */
+export async function releaseChronicleHold(
+  engine: BrainEngine,
+  opts: {
+    sourceId: string;
+    ownerKey: string;
+    holdId: string;
+    reason: HeldReason;
+    proposal: readonly ProposedItem[];
+    managed: boolean;
+  },
+): Promise<ReleaseChronicleOutcome> {
+  const refused = (reason: string): ReleaseChronicleOutcome => ({ applied: false, outcome: 'refused', reason: `${opts.ownerKey}: ${reason}` });
+  if (!opts.ownerKey.startsWith('depth:')) return refused('not a chronicle depth key');
+  const depthSlug = opts.ownerKey.slice('depth:'.length);
+  const snap = await engine.readPageSnapshot(depthSlug, { sourceId: opts.sourceId });
+  if (!snap?.page.content_hash) return refused(`origin page ${depthSlug} is gone; the held result cannot publish`);
+  const pin = await pinDepth(engine, snap);
+  const parsed = parseHeldChronicleProposal(depthSlug, opts.proposal, pin.visibility);
+  if (!parsed.ok) return refused(parsed.reason);
+
+  const key = { kind: CHRONICLE_EVENT_KIND, sourceId: opts.sourceId, ownerKey: opts.ownerKey };
+  const owned = await ownedEventHashes(engine, opts.sourceId, pin.pageId);
+  const items: ProposedItem[] = [];
+  const members = new Map<string, { event: BuiltChronicleEvent; verdict: Extract<TargetVerdict, { write: true }>; markdown: string }>();
+  for (const { item, event } of parsed.entries) {
+    const verdict = await judgeTarget(engine, opts.sourceId, await engine.readPageSnapshot(item.key, { sourceId: opts.sourceId, includeDeleted: true }), owned);
+    if (!verdict.write) continue;
+    items.push(item);
+    members.set(item.key, {
+      event: {
+        slug: item.key,
+        title: event.title,
+        compiledTruth: event.compiledTruth,
+        frontmatter: event.frontmatter,
+        when: event.when,
+        day: event.day,
+        summary: event.summary,
+      },
+      verdict,
+      markdown: event.markdown,
+    });
+  }
+
+  const context: ChronicleGenerationContext = {
+    decisionRequestId: null,
+    planned: Object.fromEntries(items.map(item => [item.key, item.identityHash])),
+  };
+  const input = await chronicleEventAdapter.readInput(engine, key, context);
+  if (!input || input.pin !== depthInputPin(pin)) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${opts.ownerKey}: depth page ${depthSlug} changed since preview` };
+  }
+  const request: PublishRequest<ChronicleGenerationContext> = {
+    key,
+    items,
+    input,
+    runId: `release:${opts.holdId}`,
+    release: { holdId: opts.holdId, reason: opts.reason },
+    note: { released: opts.reason },
+    context,
+  };
+
+  let outcome: PublishOutcome | null;
+  try {
+    if (opts.managed) {
+      const maintenance = await maintenancePreflight(engine, opts.sourceId);
+      if (!maintenance) return refused('the source is no longer managed; preview again');
+      outcome = await publishManagedChronicle(engine, maintenance, request, pin, members, null, `release:${opts.holdId}`);
+    } else {
+      outcome = await publishGeneration(engine, chronicleEventAdapter, request);
+    }
+  } catch (error) {
+    if (isSupersession(error)) {
+      return { applied: false, outcome: 'changed_since_preview', reason: `${opts.ownerKey}: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    throw error;
+  }
+
+  if (outcome?.state === 'held') return refused(`still held (${outcome.reason})`);
+  const written = await writtenEvents(engine, opts.sourceId, items);
+  await syncChroniclePageStateEvents(engine.executeRaw.bind(engine), {
+    sourceId: opts.sourceId,
+    pageId: pin.pageId,
+    slug: pin.slug,
+    contentHash: pin.contentHash,
+    extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
+    eventSlugs: written.map(e => e.slug),
+    eventHashes: written.map(e => e.hash),
+  });
+  return {
+    applied: true,
+    outcome: 'released',
+    detail: {
+      generation: outcome?.generation ?? null,
+      ...(outcome?.state === 'published' ? { retired: outcome.retired.length } : {}),
+    },
+  };
 }

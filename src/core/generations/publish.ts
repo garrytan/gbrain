@@ -326,6 +326,10 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (plan.kind === 'held') return recordHeld(tx, key, config, effectiveRequest, effectiveSetHash, plan.reason, plan.context);
       if (plan.kind === 'unchanged') {
         if (!request.partial) await adapter.completeItems?.(tx, key, itemKeys, request.context);
+        if (request.release) {
+          const { clearHeldGenerationRow } = await import('../engine-sql/generation-holds.ts');
+          await clearHeldGenerationRow(tx.executeRaw.bind(tx), key, request.release.holdId);
+        }
         return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys } satisfies PublishOutcome;
       }
       if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems, ...(request.release ? { releaseHeld: true } : {}) });
