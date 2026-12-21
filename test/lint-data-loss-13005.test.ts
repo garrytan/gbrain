@@ -443,18 +443,22 @@ describe('#13005 frontmatter fixability separation & honest total_fixed', () => 
       ].join('\n'),
     );
 
-    const first = await runPhaseLint(root, false, null);
-    expect(first.status).toBe('warn');
-    expect(first.details).toMatchObject({ fixed: 1 });
-    expect(first.summary).toMatch(/^1 fix\(es\) applied, [1-9]\d* remaining$/);
-    const afterFirst = readFileSync(file, 'utf8');
-    expect(afterFirst).not.toContain('Of course.');
-    expect(afterFirst).toContain('def a():\n    pass\n\n\ndef b():\n    pass\n```\n');
+    const isolatedHome = join(root, '.isolated-home');
+    mkdirSync(isolatedHome, { recursive: true });
+    await withEnv({ GBRAIN_HOME: isolatedHome, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const first = await runPhaseLint(root, false, null);
+      expect(first.status).toBe('warn');
+      expect(first.details).toMatchObject({ fixed: 1 });
+      expect(first.summary).toMatch(/^1 fix\(es\) applied, [1-9]\d* remaining$/);
+      const afterFirst = readFileSync(file, 'utf8');
+      expect(afterFirst).not.toContain('Of course.');
+      expect(afterFirst).toContain('def a():\n    pass\n\n\ndef b():\n    pass\n```\n');
 
-    const second = await runPhaseLint(root, false, null);
-    expect(second.status).toBe('warn');
-    expect(second.details).toMatchObject({ fixed: 0 });
-    expect(readFileSync(file, 'utf8')).toBe(afterFirst);
+      const second = await runPhaseLint(root, false, null);
+      expect(second.status).toBe('warn');
+      expect(second.details).toMatchObject({ fixed: 0 });
+      expect(readFileSync(file, 'utf8')).toBe(afterFirst);
+    });
   });
 });
 
@@ -1171,6 +1175,44 @@ describe('#13005 managed-lint safety, git hardening, and missing-brain guards', 
     }
   });
 
+  test('allowlist .gitignore at repo root never falls back to blind walk, and blank-line padded wrapper + frontmatter preamble is idempotent', async () => {
+    const base = makeTempDir('gbrain-lint-13005-allowlist-');
+    const repo = join(base, 'repo');
+    mkdirSync(join(repo, 'scratch'), { recursive: true });
+    initGitRepo(repo);
+    writeFileSync(join(repo, '.gitignore'), '*\n!allowed/\n!allowed/**\n');
+    const ignoredDoc = PREAMBLE_CODE_PAGE('Ignored In Allowlist Repo');
+    writeFileSync(join(repo, 'scratch', 'draft.md'), ignoredDoc);
+
+    const res = await runLintCore({ target: repo, fix: true, contentSanity: SANITY_OFF, typePack: null });
+    expect(res.pages_scanned).toBe(0);
+    expect(res.total_fixed).toBe(0);
+    expect(readFileSync(join(repo, 'scratch', 'draft.md'), 'utf8')).toBe(ignoredDoc);
+
+    // Blank-line-padded wrapper fence with frontmatter + inner preamble fixes cleanly in one pass
+    const padded = [
+      '```markdown',
+      '',
+      '---',
+      'title: Padded Wrapper',
+      'type: note',
+      'created: 2026-04-11',
+      '---',
+      '',
+      'Sure! Here is the page.',
+      '',
+      '# Padded Wrapper',
+      '',
+      'Body.',
+      '```',
+      '',
+    ].join('\n');
+    const once = fixContent(padded);
+    expect(once).not.toContain('Sure! Here is');
+    expect(once).not.toContain('```markdown');
+    expect(fixContent(once)).toBe(once);
+  });
+
   test('collectGitVisibleFiles, gitIgnoresDir, and runLintCore honor global core.excludesFile while keeping HARDENED_GIT_ARGS', async () => {
     const base = makeTempDir('gbrain-lint-13005-global-ignore-');
     const fakeHome = join(base, 'home');
@@ -1302,6 +1344,9 @@ describe('#13005 managed-lint safety, git hardening, and missing-brain guards', 
       writeFileSync(join(root, 'other', 'page.md'), attackerOtherPage);
       symlinkSync(join(root, 'other'), join(root, 'notes'));
       symlinkSync(root, join(root, 'loop'));
+      symlinkSync(base, join(root, 'up'));
+      const linkAlias = join(base, 'link-alias');
+      symlinkSync(root, linkAlias);
 
       try {
         await withEnv({ GBRAIN_HOME: join(base, 'home') }, async () => {
@@ -1329,9 +1374,19 @@ describe('#13005 managed-lint safety, git hardening, and missing-brain guards', 
             target: join(root, 'notes'), fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
           })).rejects.toMatchObject({ code: 'source_changed' });
 
-          // Interior symlink looping back to root itself must also reject
+          // Interior symlink looping back to root itself (directly or via outer root alias like macOS /var->/private/var) must reject
           await expect(runLintCore({
             target: join(root, 'loop', 'other', 'page.md'), fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
+          })).rejects.toMatchObject({ code: 'source_changed' });
+          await expect(runLintCore({
+            target: join(linkAlias, 'loop', 'other', 'page.md'), fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
+          })).rejects.toMatchObject({ code: 'source_changed' });
+          await expect(runLintCore({
+            target: join(linkAlias, 'loop'), fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
+          })).rejects.toMatchObject({ code: 'source_changed' });
+          // Multi-hop interior symlink to parent directory re-entering root must also reject
+          await expect(runLintCore({
+            target: join(root, 'up', 'brain', 'other', 'page.md'), fix: true, engine, sourceId, contentSanity: SANITY_OFF, typePack: null,
           })).rejects.toMatchObject({ code: 'source_changed' });
 
           const snap = (await engine.readPageSnapshot('notes/page', { sourceId }))!;

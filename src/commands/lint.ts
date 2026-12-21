@@ -114,8 +114,9 @@ function findLeadingPreamble(content: string): { start: number; end: number } | 
   const skipBlankLines = (i: number) => i + (/^(?:[ \t]*\r?\n)*/.exec(content.slice(i))?.[0].length ?? 0);
   const wrapper = findWrappingMarkdownFence(content);
   const rawAnchors: number[] = [0];
-  const topFm = LEADING_FRONTMATTER.exec(content);
-  if (topFm) rawAnchors.push(topFm[0].length);
+  const topStart = skipBlankLines(0);
+  const topFm = LEADING_FRONTMATTER.exec(content.slice(topStart));
+  if (topFm) rawAnchors.push(topStart + topFm[0].length);
   if (wrapper) {
     rawAnchors.push(wrapper.innerStart);
     const afterWrap = skipBlankLines(wrapper.innerStart);
@@ -482,7 +483,17 @@ function applyContentFixes(content: string): AppliedContentFixes {
   fixed = collapsed.text;
   if (!collapsed.endsInFence) {
     const eol = content.includes('\r\n') ? '\r\n' : '\n';
-    fixed = fixed.replace(/(?:\r?\n[ \t]*)+$/, '');
+    let end = fixed.length;
+    while (end > 0) {
+      let i = end;
+      while (i > 0 && (fixed[i - 1] === ' ' || fixed[i - 1] === '\t')) i--;
+      if (i > 0 && fixed[i - 1] === '\n') {
+        end = i > 1 && fixed[i - 2] === '\r' ? i - 2 : i - 1;
+        continue;
+      }
+      break;
+    }
+    fixed = fixed.slice(0, end);
     if (fixed.length > 0 && !fixed.endsWith('\n')) fixed += eol;
   }
 
@@ -647,12 +658,14 @@ function lstatIfPresent(fullPath: string): ReturnType<typeof lstatSync> | null {
 function collectPages(dir: string, extraExcludes: string[] = [], opts: { allowIgnoredDirFallback?: boolean } = {}): string[] {
   const extra = new Set(extraExcludes);
   const listing = gitLsFilesWithStderr(dir, ['--cached', '--others', '--exclude-standard', '-z']);
-  if (listing !== null && !(listing.stdout === '' && opts.allowIgnoredDirFallback !== false && gitIgnoresDir(dir))) {
+  if (listing !== null && !(listing.stdout === '' && opts.allowIgnoredDirFallback !== false && !isNestedGitBoundary(dir) && gitIgnoresDir(dir))) {
     const pages: string[] = [];
+    const seen = new Set<string>();
     const throughSymlink = createSymlinkAncestorGuard(dir);
     const insideSubmodule = createGitBoundaryAncestorGuard(dir);
     for (const rel of listing.stdout.split('\0')) {
-      if (!rel) continue;
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
       const normalized = rel.replace(/\\/g, '/');
       if (!normalized.endsWith('.md')) continue;
       const segments = normalized.split('/');
@@ -853,8 +866,6 @@ function resolveManagedPathInsideRoot(
     // silent-read-ok: unreachable managed root cannot be verified as symlink-free
     return null;
   }
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing caller-provided managed root and target path to walk ancestors and enforce interior symlink confinement
-  const absRoot = resolve(managedRoot);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing caller-provided target path for ancestor walk against realRoot
   const absTarget = resolve(targetPath);
   let anchor: string | null = null;
@@ -862,9 +873,22 @@ function resolveManagedPathInsideRoot(
   for (;;) {
     try {
       if (realpathSync.native(cur) === realRoot) {
-        const insideAbsRoot = cur !== absRoot && !relativeEscapesRoot(relative(absRoot, cur));
-        const insideRealRoot = cur !== realRoot && !relativeEscapesRoot(relative(realRoot, cur));
-        if ((insideAbsRoot || insideRealRoot) && lstatIfPresent(cur)?.isSymbolicLink()) return null;
+        // Reject if any strict ancestor of cur resolves inside or equal to realRoot:
+        // catches single-hop interior loops even through outer root aliases (e.g. macOS
+        // /var -> /private/var or linkA -> root) and multi-hop loops (root/up/brain),
+        // while preserving genuine external root aliases whose ancestors lie outside realRoot.
+        let anc = dirname(cur);
+        while (anc !== cur) {
+          try {
+            if (!relativeEscapesRoot(relative(realRoot, realpathSync.native(anc)))) return null;
+          } catch {
+            // silent-read-ok: unreachable ancestor fails closed on interior symlink loop check
+            return null;
+          }
+          const next = dirname(anc);
+          if (next === anc) break;
+          anc = next;
+        }
         anchor = cur;
         break;
       }
@@ -983,7 +1007,7 @@ async function findRegisteredSourceRoot(
     let explicit = false;
     if (managed) {
       const binding = await getWorktreeBinding(engine, source.id);
-      if (binding?.local_path && isAbsolute(binding.local_path)) {
+      if (binding?.state === 'active' && binding.local_path && isAbsolute(binding.local_path)) {
         // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- this host's own worktree binding row; containment is checked below with relativeEscapesRoot
         path = resolve(binding.local_path, binding.relative_path ?? '');
         explicit = true;
@@ -1069,7 +1093,9 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     if (strategy === 'code' || prefixCrossesGitBoundary(owner.root, owner.prefix)) {
       pages = [];
     } else {
-      const collected = collectPages(opts.target, opts.exclude ?? [], { allowIgnoredDirFallback: owner.prefix === '' });
+      const collected = collectPages(opts.target, opts.exclude ?? [], {
+        allowIgnoredDirFallback: owner.prefix === '' || (!isNestedGitBoundary(owner.root) && gitIgnoresDir(owner.root)),
+      });
       const exclude = await syncExcludePatterns(opts.engine!);
       const metafilePage = metafilePagePredicate(await readMetafilePagesMode(opts.engine!), diskMetafileHeads(owner.root));
       pages = collected.filter(file => {
