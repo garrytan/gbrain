@@ -414,6 +414,31 @@ describe('#13051 capture large-page, empty-overwrite, visibility, legacy-slug, q
       const env = JSON.parse(res.content[0]!.text) as { code?: string; message?: string };
       expect(env.code).toBe('invalid_params');
       expect(env.message).toContain('summarized');
+
+      // Fenced client targeting an out-of-fence conversation with summarized tool calls gets permission_denied (no hidden-page state oracle).
+      const fencedOpts = remoteDispatchOpts(f.sourceId, 'http', 'full', { boundSlugPrefixes: ['wiki/agents/fenced/'] });
+      const fenced = await dispatchToolCall(f.engine, 'capture', {
+        slug: chatSlug,
+        source_id: f.sourceId,
+        content: '---\ntype: conversation\ntitle: Chat Log\n---\n# Chat Log\n\n**alice-example**: [tool call: search, arguments omitted]\n',
+        expected_revision: rev,
+        request_id: randomUUID(),
+      }, fencedOpts);
+      expect(fenced.isError).toBe(true);
+      expect(JSON.parse(fenced.content[0]!.text).code).toBe('permission_denied');
+
+      // Hidden private conversation refuses with page_not_found from authorizePageVisibility (never leaks summarized-call state).
+      const privateChatSlug = 'projects/capture-private-chat';
+      await f.put(f.local, `---\ntype: conversation\ntitle: Private Chat\nvisibility: private\n---\n# Private Chat\n\n**alice-example**: ${callBlock}\n`, {}, privateChatSlug);
+      const privRes = await dispatchToolCall(f.engine, 'capture', {
+        slug: privateChatSlug,
+        source_id: f.sourceId,
+        content: '---\ntype: conversation\ntitle: Private Chat\n---\n# Private Chat\n\n**alice-example**: [tool call: search, arguments omitted]\n',
+        force: true,
+        request_id: randomUUID(),
+      }, remoteDispatchOpts(f.sourceId, 'http', 'full'));
+      expect(privRes.isError).toBe(true);
+      expect(JSON.parse(privRes.content[0]!.text).code).toBe('page_not_found');
     });
   }, 120_000);
 
