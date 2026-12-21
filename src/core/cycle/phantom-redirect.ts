@@ -904,17 +904,24 @@ export async function tryRedirectPhantom(
   if (phantomFile && phantomPath && phantomRoot) {
     let stat: fs.Stats | null = null;
     try { stat = fs.lstatSync(phantomPath); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        held = phantomFileDriftToken(page.slug, sourceId, 'during');
+      }
     }
     if (stat) {
+      let targetToUnlink = phantomPath;
       let preUnlinkSafe = stat.isFile()
         && isWriteTargetContained(phantomPath, phantomRoot)
         && (canonicalFilePath === null || !pathsReferToSameFile(phantomPath, canonicalFilePath));
       if (preUnlinkSafe && verifiedPhantomClaimRoot && verifiedCanonicalPhantomPath) {
         try {
+          const currentRoot = fs.realpathSync(phantomRoot);
           const relToRoot = path.relative(path.resolve(phantomRoot), path.resolve(phantomPath));
-          const recheckedNative = nativeFileTarget(verifiedPhantomClaimRoot, path.join(verifiedPhantomClaimRoot, relToRoot));
-          preUnlinkSafe = fs.realpathSync(recheckedNative) === verifiedCanonicalPhantomPath;
+          const recheckedNative = nativeFileTarget(currentRoot, path.join(currentRoot, relToRoot));
+          const currentCanonical = fs.realpathSync(recheckedNative);
+          preUnlinkSafe = currentRoot === verifiedPhantomClaimRoot
+            && currentCanonical === verifiedCanonicalPhantomPath;
+          if (preUnlinkSafe) targetToUnlink = recheckedNative;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') stat = null;
           else preUnlinkSafe = false;
@@ -926,11 +933,11 @@ export async function tryRedirectPhantom(
         held = phantomFileDriftToken(page.slug, sourceId, 'during');
       } else {
         let current: string | null = null;
-        try { current = fs.readFileSync(phantomPath, 'utf-8'); } catch { /* vanished: nothing to remove */ }
+        try { current = fs.readFileSync(targetToUnlink, 'utf-8'); } catch { /* vanished: nothing to remove */ }
         if (current !== null && current !== phantomFile.expectedFileBytes) held = phantomFileDriftToken(page.slug, sourceId, 'during');
         else if (current !== null) {
           try {
-            fs.unlinkSync(phantomPath);
+            fs.unlinkSync(targetToUnlink);
           } catch (err) {
             // ENOENT is fine (someone else got there first). Anything else
             // is logged but doesn't unwind the redirect — the next sync will

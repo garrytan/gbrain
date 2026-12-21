@@ -1257,6 +1257,37 @@ for (const backend of testBackends()) {
         expect(swapped).toBe(true);
         expect(existsSync(decoyAbs)).toBe(true);
       }
+
+      // 3. Symlinked checkout root repointed to a sibling directory holding a byte-identical stub before unlink -> held drift, new target file preserved.
+      {
+        const { id, brain, home, audit, stubAbs } = await setupClassicSynced();
+        const linkParent = mkdtempSync(join(tmpRoot, 'toctou-root-'));
+        const brainB = join(linkParent, 'brain-b');
+        const linkDir = join(linkParent, 'brain-link');
+        mkdirSync(brainB, { recursive: true });
+        const stubBytes = readFileSync(stubAbs, 'utf-8');
+        const brainBStub = writeRel(brainB, 'alice.md', stubBytes);
+        symlinkSync(brain, linkDir);
+        await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [linkDir, id]);
+        await engine.executeRaw(
+          'UPDATE pages SET source_uri = $1 WHERE source_id = $2 AND slug = $3',
+          [`file://${join(linkDir, 'alice.md')}`, id, STUB_SLUG],
+        );
+        let swapped = false;
+        const proxied = wrapBeforeSoftDelete(engine, () => {
+          swapped = true;
+          rmSync(linkDir);
+          symlinkSync(brainB, linkDir);
+        });
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: audit }, async () => {
+          const stubPage = (await engine.getPage(STUB_SLUG, { sourceId: id }))!;
+          const res = await tryRedirectPhantom(proxied, stubPage, id, linkDir, false);
+          expect(res.outcome).toBe('redirected');
+          expect(res.held).toContain('file_database_drift');
+        });
+        expect(swapped).toBe(true);
+        expect(existsSync(brainBStub)).toBe(true);
+      }
     }, 120_000);
 
     test('managed coordinator: preparePhantomMerge rejects origin twin directly and validate(tx) rejects in-tree directory swap', async () => {
