@@ -17,8 +17,17 @@ export const DEFAULT_LIBRARY_BLOCK_MAX_CHARS = 8_000;
 
 function sanitizeLibraryMetaField(raw: string | null | undefined, maxLen: number): string {
   if (!raw) return '';
-  const collapsed = neutralizeToolCalls(String(raw), false)
+  const pre = String(raw)
     .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/`+/g, "'")
+    .replace(/~+/g, '-')
+    .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const collapsed = neutralizeToolCalls(pre, false)
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/`+/g, "'")
+    .replace(/~+/g, '-')
     .replace(/\[\s*(?:gbrain|AGENT)\b/gi, '(blocked-directive ')
     .replace(/\s+/g, ' ')
     .trim();

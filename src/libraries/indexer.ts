@@ -371,15 +371,38 @@ interface IndexerBudgetState {
   reusedFragments: number;
 }
 
-function purgeEpochDriftedLocalArtifacts(libDir: string, catalogDb: ReturnType<typeof openLibraryCatalog>): void {
+function purgeEpochDriftedLocalArtifacts(
+  libDir: string,
+  catalogDb: ReturnType<typeof openLibraryCatalog>,
+  target: { libraryId: string; disconnectEpoch: number },
+): void {
   clearLibraryCache(libDir, catalogDb);
   const snapsDir = join(libDir, 'snapshots');
-  if (!existsSync(snapsDir)) return;
-  for (const name of readdirSync(snapsDir)) {
-    if (name.includes('.sqlite')) {
-      try { unlinkSync(join(snapsDir, name)); } catch {}
+  if (existsSync(snapsDir)) {
+    for (const name of readdirSync(snapsDir)) {
+      if (name.includes('.sqlite')) {
+        try { unlinkSync(join(snapsDir, name)); } catch {}
+      }
     }
   }
+  const nowIso = new Date().toISOString();
+  const resetTx = catalogDb.transaction(() => {
+    catalogDb.run('DELETE FROM pin_records');
+    catalogDb.run('DELETE FROM snapshots');
+    catalogDb.run(
+      `UPDATE catalog_state
+          SET library_id = ?,
+              active_snapshot_id = NULL,
+              observed_disconnect_epoch = ?,
+              manifest_sha256 = NULL,
+              manifest_json = NULL,
+              consecutive_interrupts = 0,
+              updated_at = ?
+        WHERE id = 1`,
+      [target.libraryId, target.disconnectEpoch, nowIso],
+    );
+  });
+  resetTx();
 }
 
 function purgeOrphanSnapshotFiles(libDir: string, keepSnapshotId: string): void {
@@ -1009,7 +1032,10 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
     const stagingKey = manifest ? computeSnapshotId(manifest.objects) : `staging_${opts.library.library_slug}`;
     const sPath = stagingDbPath(libDir, stagingKey);
     if (initialEpochDrift) {
-      purgeEpochDriftedLocalArtifacts(libDir, catalogDb);
+      purgeEpochDriftedLocalArtifacts(libDir, catalogDb, {
+        libraryId: opts.library.library_id,
+        disconnectEpoch: opts.library.disconnect_epoch,
+      });
     } else if (opts.rebuild) {
       for (const suffix of ['', '-wal', '-shm']) {
         if (existsSync(sPath + suffix)) {
