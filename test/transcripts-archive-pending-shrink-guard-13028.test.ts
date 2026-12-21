@@ -287,11 +287,24 @@ for (const kind of testBackends()) {
         const pendingBefore = (await ledgerEntry())?.pending;
         expect(pendingBefore?.requests.length).toBeGreaterThanOrEqual(1);
 
-        // Source shrinks while first write is still queued
+        // Source shrinks while first write is still queued: report accepted (not kept) so backfill stays open & receipts stay accurate
         const shrunkWhileQueued = await runArchive([M2], { deadlineAtMs: Date.now() + 1_500 });
         expect(shrunkWhileQueued.errors).toEqual([]);
-        expect(shrunkWhileQueued.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+        expect(shrunkWhileQueued.accepted).toBe(1);
+        expect(shrunkWhileQueued.days.map(d => [d.day, d.status])).toEqual([[DAY, 'accepted']]);
         expect((await ledgerEntry())?.pending?.requests).toEqual(pendingBefore!.requests);
+        // dryRun on shrunk in-flight day still reports kept (never plans a shrink)
+        const shrunkDry = await runArchive([M2], { dryRun: true });
+        expect(shrunkDry.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+        // Maintenance backfill must NOT seal backfill_state.done=true while an older day is shrunk + in_flight
+        const maintWhileQueued = await withEnv(envFor(), () => runArchiveMaintenance(engine, {
+          runner: 'test',
+          now: new Date('2026-11-15T09:00:00Z'),
+          budgetMs: 2_500,
+          readers: makeReader([M2]),
+        }));
+        expect(maintWhileQueued.record?.accepted).toBeGreaterThanOrEqual(1);
+        expect(await engine.getConfig('transcripts.archive.backfill_state')).toBeNull();
 
         // Source grows while first write is still queued: must wait (accepted), not clobber pending with a doomed conflict write
         const grownWhileQueued = await runArchive([M1, M2, M3], { deadlineAtMs: Date.now() + 1_500 });
@@ -531,10 +544,11 @@ for (const kind of testBackends()) {
           pending: { requests: p.requests, hash: p.hash, complete: p.complete },
         }));
 
-        // In-flight legacy entry + shrunk source -> kept without clobbering pending
+        // In-flight legacy entry + shrunk source -> accepted (keeps pending intact and leaves backfill open)
         const inFlightKept = await runArchive([M2], { deadlineAtMs: Date.now() + 1_500 });
         expect(inFlightKept.errors).toEqual([]);
-        expect(inFlightKept.days.map(d => [d.day, d.status])).toEqual([[DAY, 'kept']]);
+        expect(inFlightKept.accepted).toBe(1);
+        expect(inFlightKept.days.map(d => [d.day, d.status])).toEqual([[DAY, 'accepted']]);
         expect((await ledgerEntry())?.pending?.requests).toEqual(p.requests);
       } finally {
         restore();
