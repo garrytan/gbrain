@@ -1,0 +1,474 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { hybridSearch } from '../src/core/search/hybrid.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
+import type { HybridSearchMeta, VectorPoolMeta } from '../src/core/types.ts';
+import {
+  VectorFallbackAdmission,
+  createVectorCascadeState,
+  searchIndexWalk,
+  searchVectorPool,
+  vectorFallbackAdmissionFor,
+  type VectorCascadeEvent,
+  type VectorPoolAttempt,
+} from '../src/core/search/vector-pool.ts';
+
+function makeRow(pageId: number, chunkId: number, score = 0.85, candidatePool = 250): Record<string, unknown> {
+  return {
+    slug: `pages/doc-${pageId}`,
+    page_id: pageId,
+    title: `Doc ${pageId}`,
+    type: 'note',
+    source_id: 'default',
+    effective_date: null,
+    effective_date_source: null,
+    message_id: null,
+    thread_id: null,
+    source_subject: null,
+    chunk_id: chunkId,
+    chunk_index: 0,
+    chunk_text: `body ${pageId}`,
+    chunk_source: 'body',
+    score,
+    stale: false,
+    candidate_pool: candidatePool,
+    eligible_pool: candidatePool,
+  };
+}
+
+function makeFakePgEngine(
+  onAttempt: (attempt: VectorPoolAttempt) => Promise<Record<string, unknown>[]>,
+  hasMoreResult = true,
+): PostgresEngine {
+  const engine = new PostgresEngine();
+  const patch = engine as unknown as Record<string, unknown>;
+  patch._pageTransaction = false;
+  patch.vectorScope = async () => undefined;
+  patch.vectorIterativeScanSupported = async () => true;
+  patch.runVectorAttempt = async (_statementFor: unknown, attempt: VectorPoolAttempt) => onAttempt(attempt);
+  patch.withScopedReadTransaction = async (_sids: unknown, _sid: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+    fn({ unsafe: async () => [{ eligible: hasMoreResult ? 9999 : 0 }] });
+  patch.engineSqlOn = () => ({ executeRaw: async () => [] });
+  return engine;
+}
+
+const Q = Float32Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0));
+const timeout57014 = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe('FALLBACK-289975: bounded vector fallback admission, walk cooldown, and shared deadline', () => {
+  test('c=4 timed-out ANN walks bound concurrent fallbacks to <=1, arm walk-pressure cooldown on burst, block post-timeout exact scans, and stamp explicit degraded coverage when underfilled', async () => {
+    let activeFallbacks = 0;
+    let peakFallbacks = 0;
+    let poolFallbackStarts = 0;
+    let exactFallbackStarts = 0;
+    let walkStarts = 0;
+
+    const engine = makeFakePgEngine(async (attempt) => {
+      if (attempt.indexWalk) {
+        walkStarts++;
+        await delay(50);
+        throw timeout57014();
+      }
+      activeFallbacks++;
+      peakFallbacks = Math.max(peakFallbacks, activeFallbacks);
+      try {
+        if (attempt.exact) {
+          exactFallbackStarts++;
+          await delay(60);
+          return [makeRow(99, 990)];
+        }
+        poolFallbackStarts++;
+        await delay(60);
+        return [makeRow(1, 10), makeRow(2, 20)];
+      } finally {
+        activeFallbacks--;
+      }
+    });
+
+    const metas: Array<VectorPoolMeta | undefined> = [undefined, undefined, undefined, undefined];
+    const results = await Promise.all(
+      [0, 1, 2, 3].map(i =>
+        engine.searchVector(Q, {
+          limit: 10,
+          onVectorPoolMeta: m => { metas[i] = m; },
+        }),
+      ),
+    );
+
+    expect(walkStarts).toBe(4);
+    expect(peakFallbacks).toBe(1);
+    expect(poolFallbackStarts).toBe(4);
+    expect(results.every(r => r.length === 2)).toBe(true);
+    expect(exactFallbackStarts).toBe(0);
+    for (let i = 0; i < 4; i++) {
+      expect(metas[i]?.underfilled).toBe(true);
+      expect(metas[i]?.incomplete).toBe(true);
+      expect(metas[i]?.reason).toBe('deadline');
+    }
+    const snap = vectorFallbackAdmissionFor(engine).snapshot();
+    expect(snap).toEqual({
+      activePostTimeoutPool: 0,
+      queuedPostTimeoutPool: 0,
+      activeExact: 0,
+      queuedExact: 0,
+      walkBypassActive: true,
+    });
+
+    // Next query during cooldown skips the doomed speculative walk and goes straight to pool (serialized, at most 1 escalation)
+    const walkStartsBefore = walkStarts;
+    await engine.searchVector(Q, { limit: 10 });
+    expect(walkStarts).toBe(walkStartsBefore);
+    expect(poolFallbackStarts).toBeGreaterThanOrEqual(5);
+    expect(poolFallbackStarts).toBeLessThanOrEqual(6);
+  });
+
+  test('walk-pressure cooldown triggers on cancel overrun (> budget + threshold), bypasses concurrent doomed walks, and self-heals via a single probe when walks recover', async () => {
+    const admission = new VectorFallbackAdmission({
+      walkBypassCooldownMs: 60,
+      walkOverrunThresholdMs: 30,
+      walkTimeoutBurstCount: 2,
+    });
+    const stmt = { indexWalkSql: 'SELECT 1', scopeScanSql: undefined, innerLimit: 250, indexWalkOverfetch: 2 };
+    const events: VectorCascadeEvent[] = [];
+
+    // Single isolated timeout WITHOUT overrun does NOT arm cooldown
+    const t0 = performance.now();
+    expect(admission.recordWalkTimeout(1_950, 2_000, t0)).toEqual({ bypassArmed: false, overran: false });
+    expect(admission.isWalkBypassActive(t0 + 5)).toBe(false);
+
+    // Timeout WITH cancel overrun arms cooldown immediately
+    expect(admission.recordWalkTimeout(2_100, 2_000, performance.now())).toEqual({ bypassArmed: true, overran: true });
+    expect(admission.isWalkBypassActive()).toBe(true);
+
+    // During cooldown, searchIndexWalk skips indexWalkSql cleanly
+    const c1 = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission, onEvent: e => events.push(e) });
+    let walkCalls = 0;
+    const bypassed = await searchIndexWalk(stmt, 10, async () => {
+      walkCalls++;
+      return { rows: Array.from({ length: 10 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 250 };
+    }, c1);
+    expect(bypassed).toBeNull();
+    expect(c1.walkBypassed).toBe(true);
+    expect(walkCalls).toBe(0);
+    expect(events.map(e => e.kind)).toContain('walk_bypassed_pressure');
+
+    // Wait for cooldown expiry; fire 2 concurrent queries -> only ONE probes indexWalkSql, peer bypasses, and probe success clears cooldown
+    await delay(75);
+    let probeWalkCalls = 0;
+    const probeResults = await Promise.all([0, 1].map(() => {
+      const c = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission });
+      return searchIndexWalk(stmt, 10, async () => {
+        probeWalkCalls++;
+        await delay(30);
+        return { rows: Array.from({ length: 10 }, (_, i) => makeRow(i + 1, (i + 1) * 10)), candidatePool: 250 };
+      }, c);
+    }));
+    expect(probeWalkCalls).toBe(1);
+    expect(probeResults.filter(r => r !== null)).toHaveLength(1);
+    expect(probeResults.filter(r => r === null)).toHaveLength(1);
+    expect(admission.isWalkBypassActive()).toBe(false);
+  });
+
+  test('sustained fallback stall sheds queued waiters at maxQueueWaitMs and overflows past maxQueueDepth immediately while preserving partial rows and emitting degraded metadata', async () => {
+    const admission = new VectorFallbackAdmission({
+      maxPostTimeoutPool: 1,
+      maxQueueDepth: 2,
+      maxQueueWaitMs: 80,
+      minExecutionMs: 50,
+    });
+    const events: Array<{ idx: number; event: VectorCascadeEvent }> = [];
+    let activePool = 0;
+    let peakPool = 0;
+    const owner = {};
+
+    const runOne = async (idx: number) => {
+      const cascade = createVectorCascadeState(owner, {
+        totalBudgetMs: 4_000,
+        admission,
+        onEvent: event => events.push({ idx, event }),
+      });
+      cascade.walkTimedOut = true;
+      cascade.partialRows = [makeRow(idx + 1, (idx + 1) * 10)];
+      cascade.partialCandidatePool = 1;
+      let meta: VectorPoolMeta | undefined;
+      const rows = await searchVectorPool(
+        10, 250, true, true, 'postgres',
+        async () => {
+          activePool++;
+          peakPool = Math.max(peakPool, activePool);
+          try {
+            await delay(220);
+            return { rows: Array.from({ length: 10 }, (_, i) => makeRow(100 + i, 1000 + i)), candidatePool: 10 };
+          } finally {
+            activePool--;
+          }
+        },
+        async () => true,
+        m => { meta = m; },
+        true,
+        cascade,
+      );
+      return { rows, meta };
+    };
+
+    const settled = await Promise.all([0, 1, 2, 3, 4].map(runOne));
+    expect(peakPool).toBe(1);
+    expect(settled[0]!.rows).toHaveLength(10);
+    expect(settled[0]!.meta).toBeUndefined();
+
+    const sheds = events.filter(e => e.event.kind === 'pool_admission_shed');
+    expect(sheds).toHaveLength(4);
+    const reasons = sheds.map(s => (s.event as Extract<VectorCascadeEvent, { kind: 'pool_admission_shed' }>).shedReason).sort();
+    expect(reasons).toEqual(['queue_full', 'queue_full', 'queue_timeout', 'queue_timeout']);
+
+    for (let i = 1; i < 5; i++) {
+      expect(settled[i]!.rows.map(r => r.page_id)).toEqual([i + 1]);
+      expect(settled[i]!.meta).toMatchObject({ underfilled: true, incomplete: true, reason: 'deadline', exactFallback: false });
+    }
+    expect(admission.snapshot()).toEqual({
+      activePostTimeoutPool: 0, queuedPostTimeoutPool: 0, activeExact: 0, queuedExact: 0, walkBypassActive: false,
+    });
+  });
+
+  test('caller AbortSignal cancels a queued fallback waiter immediately without swallowing AbortError or leaking slots', async () => {
+    const admission = new VectorFallbackAdmission({ maxPostTimeoutPool: 1, maxQueueDepth: 2, maxQueueWaitMs: 2_000, minExecutionMs: 50 });
+    const releaseFirst = admission.tryAcquirePostTimeoutPool();
+    expect(releaseFirst).not.toBeNull();
+    const ac = new AbortController();
+    const cascade = createVectorCascadeState({}, { totalBudgetMs: 8_000, admission });
+    cascade.walkTimedOut = true;
+
+    const p = withRequestSignal(ac.signal, () =>
+      searchVectorPool(
+        10, 250, true, true, 'postgres',
+        async () => ({ rows: [], candidatePool: 0 }),
+        async () => false,
+        undefined,
+        true,
+        cascade,
+      ),
+    );
+    await delay(25);
+    expect(admission.snapshot().queuedPostTimeoutPool).toBe(1);
+    ac.abort(new DOMException('caller cancelled', 'AbortError'));
+    await expect(p).rejects.toThrow('caller cancelled');
+    expect(admission.snapshot().queuedPostTimeoutPool).toBe(0);
+    releaseFirst?.();
+    expect(admission.snapshot()).toEqual({
+      activePostTimeoutPool: 0, queuedPostTimeoutPool: 0, activeExact: 0, queuedExact: 0, walkBypassActive: false,
+    });
+  });
+
+  test('shared cumulative vector deadline deducts index-walk elapsed time from searchVectorPool budget', async () => {
+    let observedPoolRemainingMs = -1;
+    const engine = makeFakePgEngine(async (attempt) => {
+      if (attempt.indexWalk) {
+        await delay(250);
+        throw timeout57014();
+      }
+      if (observedPoolRemainingMs < 0) observedPoolRemainingMs = attempt.remainingMs;
+      return Array.from({ length: 10 }, (_, idx) => makeRow(idx + 1, (idx + 1) * 10));
+    });
+
+    const rows = await engine.searchVector(Q, { limit: 10 });
+    expect(rows).toHaveLength(10);
+    expect(observedPoolRemainingMs).toBeGreaterThan(0);
+    expect(observedPoolRemainingMs).toBeLessThanOrEqual(7_800);
+  });
+
+  test('partial rows gathered before a walk escalation timeout are preserved with explicit degraded coverage when fallback fails', async () => {
+    let walkCalls = 0;
+    const engine = makeFakePgEngine(async (attempt) => {
+      if (attempt.indexWalk) {
+        walkCalls++;
+        if (walkCalls === 1) return [makeRow(1, 10), makeRow(2, 20), makeRow(3, 30)];
+        await delay(40);
+        throw timeout57014();
+      }
+      throw timeout57014();
+    });
+
+    let meta: VectorPoolMeta | undefined;
+    const rows = await engine.searchVector(Q, {
+      limit: 10,
+      onVectorPoolMeta: m => { meta = m; },
+    });
+    expect(rows.map(r => r.page_id)).toEqual([1, 2, 3]);
+    expect(meta?.underfilled).toBe(true);
+    expect(meta?.incomplete).toBe(true);
+    expect(meta?.reason).toBe('deadline');
+  });
+
+  test('non-timeout selective exactSql remains enabled (no blanket disable), serializes to <=1, and preserves HNSW partial rows on wait-cap shed', async () => {
+    const admission = new VectorFallbackAdmission({ maxExact: 1, maxQueueDepth: 2, maxQueueWaitMs: 60, minExecutionMs: 50 });
+    let activeExact = 0;
+    let peakExact = 0;
+    let exactStarts = 0;
+    const owner = {};
+
+    const runOne = async () => {
+      const cascade = createVectorCascadeState(owner, { totalBudgetMs: 8_000, admission });
+      let meta: VectorPoolMeta | undefined;
+      const rows = await searchVectorPool(
+        10, 250, true, true, 'postgres',
+        async (attempt) => {
+          if (attempt.exact) {
+            activeExact++;
+            peakExact = Math.max(peakExact, activeExact);
+            exactStarts++;
+            try {
+              await delay(150);
+              return { rows: Array.from({ length: 10 }, (_, i) => makeRow(100 + i, 1000 + i)), candidatePool: 10, exhausted: true };
+            } finally {
+              activeExact--;
+            }
+          }
+          return { rows: [makeRow(1, 10, 0.8, 2), makeRow(2, 20, 0.7, 2)], candidatePool: 2 };
+        },
+        async () => true,
+        m => { meta = m; },
+        true,
+        cascade,
+      );
+      return { rows, meta };
+    };
+
+    const settled = await Promise.all([0, 1, 2, 3].map(runOne));
+    expect(exactStarts).toBe(1);
+    expect(peakExact).toBe(1);
+    expect(settled.filter(s => s.rows.length === 10)).toHaveLength(1);
+    const shed = settled.filter(s => s.rows.length < 10);
+    expect(shed).toHaveLength(3);
+    for (const s of shed) {
+      expect(s.rows.map(r => r.page_id)).toEqual([1, 2]);
+      expect(s.meta).toMatchObject({ underfilled: true, incomplete: true, reason: 'candidate_budget', exactFallback: false });
+    }
+    expect(admission.snapshot()).toEqual({
+      activePostTimeoutPool: 0, queuedPostTimeoutPool: 0, activeExact: 0, queuedExact: 0, walkBypassActive: false,
+    });
+  });
+
+  test('non-57014 pool error releases slot cleanly; txEngine inherits parent admission while distinct PostgresEngine instances stay isolated', async () => {
+    const engineA = makeFakePgEngine(async (attempt) => {
+      if (attempt.indexWalk) throw timeout57014();
+      throw Object.assign(new Error('connection terminated unexpectedly'), { code: '08006' });
+    });
+    await expect(engineA.searchVector(Q, { limit: 10 })).rejects.toThrow('connection terminated unexpectedly');
+    expect(vectorFallbackAdmissionFor(engineA).snapshot()).toEqual({
+      activePostTimeoutPool: 0, queuedPostTimeoutPool: 0, activeExact: 0, queuedExact: 0, walkBypassActive: false,
+    });
+
+    const txEngineA = Object.create(engineA) as PostgresEngine;
+    expect(vectorFallbackAdmissionFor(txEngineA)).toBe(vectorFallbackAdmissionFor(engineA));
+
+    const engineB = makeFakePgEngine(async (attempt) => {
+      if (attempt.indexWalk) throw timeout57014();
+      return Array.from({ length: 5 }, (_, i) => makeRow(i + 1, (i + 1) * 10));
+    });
+    expect(vectorFallbackAdmissionFor(engineB)).not.toBe(vectorFallbackAdmissionFor(engineA));
+
+    const releaseA = vectorFallbackAdmissionFor(engineA).tryAcquirePostTimeoutPool();
+    expect(releaseA).not.toBeNull();
+    try {
+      const rowsB = await engineB.searchVector(Q, { limit: 5 });
+      expect(rowsB).toHaveLength(5);
+    } finally {
+      releaseA?.();
+    }
+  });
+
+  test('shared deadline exhaustion during walk skips pool fallback cleanly with stage attribution and explicit degraded coverage', async () => {
+    const events: VectorCascadeEvent[] = [];
+    const cascade = createVectorCascadeState({}, { totalBudgetMs: 30, onEvent: e => events.push(e) });
+    const stmt = { indexWalkSql: 'SELECT 1', scopeScanSql: undefined, innerLimit: 250, indexWalkOverfetch: 2 };
+    const walked = await searchIndexWalk(stmt, 10, async () => {
+      await delay(50);
+      throw timeout57014();
+    }, cascade);
+    expect(walked).toBeNull();
+    expect(cascade.walkTimedOut).toBe(true);
+
+    let poolRan = false;
+    let meta: VectorPoolMeta | undefined;
+    const rows = await searchVectorPool(
+      10, 250, true, true, 'postgres',
+      async () => { poolRan = true; return { rows: [], candidatePool: 0 }; },
+      async () => false,
+      m => { meta = m; },
+      true,
+      cascade,
+    );
+    expect(poolRan).toBe(false);
+    expect(rows).toEqual([]);
+    expect(meta).toMatchObject({ underfilled: true, incomplete: true, reason: 'deadline', exactFallback: false });
+    expect(events.map(e => e.kind)).toContain('walk_timeout');
+  });
+
+  describe('hybridSearch degraded disclosure integration', () => {
+    let pglite: PGLiteEngine;
+
+    beforeAll(async () => {
+      pglite = new PGLiteEngine();
+      await pglite.connect({});
+      await pglite.initSchema();
+      await pglite.setConfig('search.reranker.enabled', 'false');
+      await importFromContent(
+        pglite, 'notes/cascade-alpha',
+        '---\ntitle: Cascade Alpha\ntype: note\n---\n\nCascade alpha fallback evidence note.',
+        { noEmbed: true, sourceId: 'default' },
+      );
+    }, 60_000);
+
+    afterAll(async () => {
+      await pglite?.disconnect();
+    });
+
+    test('hybridSearch preserves lexical hits and partial vector rows and explicitly discloses degraded coverage + vector_pool_underfilled on both empty and partial shed', async () => {
+      const original = pglite.searchVector;
+      try {
+        pglite.searchVector = async (_emb, opts) => {
+          opts?.onVectorPoolMeta?.({
+            underfilled: true, incomplete: true, reason: 'deadline',
+            escalations: 0, innerLimit: 250, candidatePool: 0, exactFallback: false,
+          });
+          return [];
+        };
+        let metaEmpty: HybridSearchMeta | undefined;
+        const rowsEmpty = await hybridSearch(pglite, 'cascade alpha fallback', {
+          expansion: false,
+          queryEmbedFn: () => Float32Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)),
+          onMeta: m => { metaEmpty = m; },
+        });
+        expect(rowsEmpty.map(r => r.slug)).toContain('notes/cascade-alpha');
+        expect(metaEmpty?.vector_enabled).toBe(false);
+        expect(metaEmpty?.degraded).toContainEqual({ stage: 'vector_candidates_incomplete', reason: 'timeout' });
+        expect(metaEmpty?.degraded).toContainEqual({ stage: 'vector_arm_failed', reason: 'timeout' });
+        expect(metaEmpty?.vector_pool_underfilled).toMatchObject({ incomplete: true, reason: 'deadline', exactFallback: false });
+
+        const partialRow = rowsEmpty[0]!;
+        pglite.searchVector = async (_emb, opts) => {
+          opts?.onVectorPoolMeta?.({
+            underfilled: true, incomplete: true, reason: 'deadline',
+            escalations: 0, innerLimit: 250, candidatePool: 250, exactFallback: false,
+          });
+          return [partialRow];
+        };
+        let metaPartial: HybridSearchMeta | undefined;
+        const rowsPartial = await hybridSearch(pglite, 'cascade alpha fallback', {
+          expansion: false,
+          queryEmbedFn: () => Float32Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)),
+          onMeta: m => { metaPartial = m; },
+        });
+        expect(rowsPartial.map(r => r.slug)).toContain('notes/cascade-alpha');
+        expect(metaPartial?.vector_enabled).toBe(true);
+        expect(metaPartial?.degraded).toContainEqual({ stage: 'vector_candidates_incomplete', reason: 'timeout' });
+        expect(metaPartial?.vector_pool_underfilled).toMatchObject({ incomplete: true, reason: 'deadline', exactFallback: false });
+      } finally {
+        pglite.searchVector = original;
+      }
+    }, 60_000);
+  });
+});

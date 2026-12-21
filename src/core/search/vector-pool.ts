@@ -8,6 +8,40 @@ import {
   recordSpeculativeVectorTimeout,
   recordVectorPoolUnderfilled,
 } from './outcome-telemetry.ts';
+import {
+  VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS,
+  VECTOR_TOTAL_DEADLINE_MS,
+  createVectorCascadeState,
+  emitVectorCascadeEvent,
+  vectorFallbackAdmissionFor,
+  VectorFallbackAdmission,
+  type VectorCascadeEvent,
+  type VectorCascadeState,
+  type VectorFallbackAdmissionConfig,
+} from './vector-fallback-admission.ts';
+
+export {
+  VECTOR_TOTAL_DEADLINE_MS,
+  VECTOR_POST_TIMEOUT_POOL_MAX_CONCURRENT,
+  VECTOR_EXACT_FALLBACK_MAX_CONCURRENT,
+  VECTOR_FALLBACK_MAX_QUEUE_DEPTH,
+  VECTOR_FALLBACK_MAX_QUEUE_WAIT_MS,
+  VECTOR_FALLBACK_MIN_EXECUTION_MS,
+  VECTOR_WALK_BYPASS_COOLDOWN_MS,
+  VECTOR_WALK_BYPASS_MAX_COOLDOWN_MS,
+  VECTOR_WALK_OVERRUN_THRESHOLD_MS,
+  VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS,
+  VECTOR_WALK_TIMEOUT_BURST_WINDOW_MS,
+  VECTOR_WALK_TIMEOUT_BURST_COUNT,
+  createVectorCascadeState,
+  emitVectorCascadeEvent,
+  vectorFallbackAdmissionFor,
+  VectorFallbackAdmission,
+  type VectorCascadeEvent,
+  type VectorCascadeState,
+  type VectorFallbackAdmissionConfig,
+  type VectorFallbackPermit,
+} from './vector-fallback-admission.ts';
 
 export interface VectorPoolBatch {
   rows: Record<string, unknown>[];
@@ -51,6 +85,17 @@ export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): n
   return Math.min(POOL_MAX_SCAN_TUPLES, Math.max(2_000, innerLimit * overfetch));
 }
 
+function recordPartialWalkRows(
+  cascade: VectorCascadeState | undefined,
+  batch: VectorPoolBatch,
+  innerLimit: number,
+): void {
+  if (!cascade || batch.rows.length <= cascade.partialRows.length) return;
+  cascade.partialRows = batch.rows;
+  cascade.partialCandidatePool = batch.candidatePool;
+  cascade.partialInnerLimit = innerLimit;
+}
+
 /**
  * Runs the statement's index walk, then its scope scan (each when present),
  * before the pool. Walk rows answer the search when its window is full and
@@ -58,53 +103,101 @@ export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): n
  * but whose pages fall short widens (INDEX_WALK_ESCALATIONS, up to
  * POOL_MAX_SCAN_TUPLES). Scope-scan rows answer when they fill the limit or
  * the scope ran out of eligible chunks (a short window). Otherwise, or past an
- * attempt's 2 s budget, this returns null and the caller runs the pool.
+ * attempt's 2 s budget (bounded by `cascade.deadline` when supplied), or during
+ * an active walk I/O-pressure cooldown, this returns null and the caller runs
+ * the pool.
  */
 export async function searchIndexWalk(
   stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch'>,
   limit: number,
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
+  cascade?: VectorCascadeState,
 ): Promise<Record<string, unknown>[] | null> {
+  const attemptBudget = () => {
+    if (!cascade) return INDEX_WALK_ATTEMPT_BUDGET_MS;
+    return Math.min(INDEX_WALK_ATTEMPT_BUDGET_MS, Math.max(0, Math.floor(cascade.deadline - performance.now())));
+  };
   const attempt = async (kind: { indexWalk: true } | { scopeScan: true }, innerLimit = stmt.innerLimit) => {
-    recordSearchArmAttempt('indexWalk' in kind ? 'vector_index_walk' : 'vector_scope_scan');
+    const remainingMs = attemptBudget();
+    if (remainingMs <= 0) {
+      if (cascade) {
+        cascade.walkTimedOut = true;
+        emitVectorCascadeEvent(cascade, { kind: 'walk_budget_exhausted', innerLimit });
+      }
+      return null;
+    }
+    const isWalk = 'indexWalk' in kind;
+    recordSearchArmAttempt(isWalk ? 'vector_index_walk' : 'vector_scope_scan');
+    emitVectorCascadeEvent(cascade, isWalk ? { kind: 'walk_start', innerLimit, remainingMs } : { kind: 'scope_start', innerLimit, remainingMs });
+    const startedAt = performance.now();
     try {
-      return await run({
+      const batch = await run({
         innerLimit,
         maxScanTuples: indexWalkMaxScanTuples(innerLimit, stmt.indexWalkOverfetch),
-        remainingMs: INDEX_WALK_ATTEMPT_BUDGET_MS,
+        remainingMs,
         exact: false,
         ...kind,
       });
+      const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+      if (isWalk) cascade?.admission.recordWalkSuccess();
+      emitVectorCascadeEvent(cascade, isWalk
+        ? { kind: 'walk_ok', innerLimit, rows: batch.rows.length, candidatePool: batch.candidatePool, elapsedMs }
+        : { kind: 'scope_ok', rows: batch.rows.length, candidatePool: batch.candidatePool });
+      return batch;
     } catch (error) {
       if ((error as { code?: string }).code === '57014') {
-        recordSpeculativeVectorTimeout('indexWalk' in kind ? 'index_walk' : 'scope_scan');
+        recordSpeculativeVectorTimeout(isWalk ? 'index_walk' : 'scope_scan');
+        const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+        if (cascade) {
+          cascade.walkTimedOut = true;
+          const recorded = isWalk ? cascade.admission.recordWalkTimeout(elapsedMs, remainingMs) : { bypassArmed: false, overran: false };
+          if (recorded.overran) cascade.walkOverran = true;
+          emitVectorCascadeEvent(cascade, isWalk
+            ? { kind: 'walk_timeout', innerLimit, remainingMs, elapsedMs, bypassArmed: recorded.bypassArmed }
+            : { kind: 'scope_timeout', remainingMs });
+        }
         return null;
       }
       throw error;
     }
   };
   if (stmt.indexWalkSql) {
-    for (let innerLimit = stmt.innerLimit, escalations = 0; ; escalations++) {
-      const batch = await attempt({ indexWalk: true }, innerLimit);
-      if (!batch || batch.candidatePool < innerLimit) break;
-      if (batch.rows.length >= limit) {
-        recordSearchArmSuccess('vector');
-        return batch.rows;
+    const gate = cascade?.admission.beginIndexWalkAttempt();
+    if (gate?.bypass) {
+      cascade!.walkBypassed = true;
+      emitVectorCascadeEvent(cascade, { kind: 'walk_bypassed_pressure', innerLimit: stmt.innerLimit });
+    } else {
+      try {
+        for (let innerLimit = stmt.innerLimit, escalations = 0; ; escalations++) {
+          const batch = await attempt({ indexWalk: true }, innerLimit);
+          if (!batch) break;
+          recordPartialWalkRows(cascade, batch, innerLimit);
+          if (batch.candidatePool < innerLimit) break;
+          if (batch.rows.length >= limit) {
+            recordSearchArmSuccess('vector');
+            return batch.rows;
+          }
+          const nextInnerLimit = Math.min(innerLimit * INDEX_WALK_WIDEN_FACTOR, POOL_MAX_SCAN_TUPLES);
+          if (
+            (batch.eligiblePool ?? batch.candidatePool) < limit ||
+            escalations >= INDEX_WALK_ESCALATIONS ||
+            nextInnerLimit <= innerLimit
+          ) break;
+          innerLimit = nextInnerLimit;
+        }
+      } finally {
+        gate?.finish();
       }
-      const nextInnerLimit = Math.min(innerLimit * INDEX_WALK_WIDEN_FACTOR, POOL_MAX_SCAN_TUPLES);
-      if (
-        (batch.eligiblePool ?? batch.candidatePool) < limit ||
-        escalations >= INDEX_WALK_ESCALATIONS ||
-        nextInnerLimit <= innerLimit
-      ) break;
-      innerLimit = nextInnerLimit;
     }
   }
   if (stmt.scopeScanSql) {
     const batch = await attempt({ scopeScan: true });
-    if (batch && (batch.rows.length >= limit || batch.candidatePool < stmt.innerLimit)) {
-      recordSearchArmSuccess('vector');
-      return batch.rows;
+    if (batch) {
+      recordPartialWalkRows(cascade, batch, stmt.innerLimit);
+      if (batch.rows.length >= limit || batch.candidatePool < stmt.innerLimit) {
+        recordSearchArmSuccess('vector');
+        return batch.rows;
+      }
     }
   }
   return null;
@@ -112,16 +205,6 @@ export async function searchIndexWalk(
 
 /**
  * `hnsw.max_scan_tuples` for every pooled attempt: pgvector's own default.
- * A filtered pooled attempt asks for `innerLimit` eligible chunks and is
- * accepted once they cover `limit` pages, so its scan budget decides how far
- * it can reach. At 2,000 tuples a 10% source or visibility filter found about
- * 200 eligible chunks: enough pages to be accepted, too shallow to hold the
- * true neighbours. At 20,000 the window fills down to about 1% selectivity
- * at limit 50: 10%-filter recall@50 rose from 0.52-0.63 to 0.96-0.99 on 1M and
- * 2M synthetic chunks and from 0.77 to 0.97 on 1M voyage-4 chunks under a
- * random filter, for 16 to 36 ms more p50 (docs/eval/hnsw-scale-bench.md).
- * An unfiltered scan stops at its LIMIT long before either budget, so only
- * filtered searches pay for the deeper visit.
  */
 export const POOL_MAX_SCAN_TUPLES = 20_000;
 
@@ -139,6 +222,13 @@ export function remainingVectorBudget(deadline: number): number {
  * window does not raise, so the exact fallback comes next with the rest of the
  * deadline. A non-iterative scan stops at `ef_search`, which widening raises,
  * so it keeps widening.
+ *
+ * When `cascade` is supplied (Postgres), walk/scopeScan/pool/exact share one
+ * cumulative deadline, post-timeout and walk-pressure pool fallbacks plus exact
+ * scans are bounded per engine via `cascade.admission`, full-table exact scans
+ * are skipped under walk timeout/pressure, and any partial rows gathered before
+ * failure/shedding are returned with explicit `underfilled: true, incomplete: true`
+ * metadata.
  */
 export async function searchVectorPool(
   limit: number,
@@ -150,20 +240,75 @@ export async function searchVectorPool(
   hasMore: (pool: number, remainingMs: number) => Promise<boolean>,
   onMeta: SearchOpts['onVectorPoolMeta'],
   hnswOrdered = false,
+  cascade?: VectorCascadeState,
 ): Promise<Record<string, unknown>[]> {
-  const deadline = performance.now() + 8_000;
+  const isPostgres = engine === 'postgres';
+  const postTimeout = isPostgres && cascade?.walkTimedOut === true;
+  const baseDeadline = cascade?.deadline ?? (performance.now() + VECTOR_TOTAL_DEADLINE_MS);
+  const deadline = postTimeout && cascade?.walkOverran
+    ? Math.max(baseDeadline, performance.now() + VECTOR_POST_OVERRUN_RECOVERY_FLOOR_MS)
+    : baseDeadline;
   const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
-  let batch: VectorPoolBatch = { rows: [], candidatePool: 0 };
+  const walkBypassed = isPostgres && cascade?.walkBypassed === true;
+  const underWalkPressure = postTimeout || walkBypassed;
+  let bestBatch: VectorPoolBatch = cascade?.partialRows.length
+    ? { rows: cascade.partialRows, candidatePool: cascade.partialCandidatePool }
+    : { rows: [], candidatePool: 0 };
+  let batch: VectorPoolBatch = bestBatch;
   let innerLimit = initialLimit;
   let escalations = 0;
   let exactFallback = false;
   let reason: 'candidate_budget' | 'iterative_scan_unavailable' | 'deadline' =
-    indexed && !iterative ? 'iterative_scan_unavailable' : 'candidate_budget';
+    postTimeout ? 'deadline' : indexed && !iterative ? 'iterative_scan_unavailable' : 'candidate_budget';
+  let releasePostTimeoutPool: (() => void) | null = null;
+
+  const updateBest = (candidate: VectorPoolBatch) => {
+    if (candidate.rows.length > bestBatch.rows.length) {
+      bestBatch = candidate;
+    } else if (bestBatch.rows.length === 0 && candidate.candidatePool > bestBatch.candidatePool) {
+      bestBatch = candidate;
+    }
+  };
+
+  let poolQueueWaitMs = 0;
+  if (underWalkPressure) {
+    const remBeforeQueue = remaining();
+    if (remBeforeQueue === 0) {
+      reason = 'deadline';
+      recordSearchArmStatus('vector', 'timeout');
+      recordVectorPoolUnderfilled();
+      onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit: cascade!.partialInnerLimit ?? innerLimit, candidatePool: bestBatch.candidatePool, exactFallback: false });
+      return bestBatch.rows;
+    }
+    const permit = await cascade!.admission.acquirePostTimeoutPool(remBeforeQueue);
+    if (!permit.acquired) {
+      emitVectorCascadeEvent(cascade, {
+        kind: 'pool_admission_shed',
+        remainingMs: remaining(),
+        queueWaitMs: permit.queueWaitMs,
+        shedReason: permit.shedReason,
+        partialRows: bestBatch.rows.length,
+      });
+      reason = 'deadline';
+      recordSearchArmStatus('vector', 'timeout');
+      recordVectorPoolUnderfilled();
+      onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit: cascade!.partialInnerLimit ?? innerLimit, candidatePool: bestBatch.candidatePool, exactFallback: false });
+      return bestBatch.rows;
+    }
+    releasePostTimeoutPool = permit.release;
+    poolQueueWaitMs = permit.queueWaitMs;
+  }
+
   try {
     for (;;) {
-      if (remaining() === 0) { reason = 'deadline'; break; }
+      const rem = remaining();
+      if (rem === 0) { reason = 'deadline'; break; }
       recordSearchArmAttempt('vector_pool');
-      batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: remaining(), exact: false });
+      emitVectorCascadeEvent(cascade, { kind: 'pool_start', innerLimit, remainingMs: rem, postTimeout, walkBypassed, queueWaitMs: poolQueueWaitMs });
+      poolQueueWaitMs = 0;
+      batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: false });
+      updateBest(batch);
+      emitVectorCascadeEvent(cascade, { kind: 'pool_ok', rows: batch.rows.length, candidatePool: batch.candidatePool });
       if (batch.rows.length >= limit) {
         recordSearchArmSuccess('vector');
         return batch.rows;
@@ -173,6 +318,7 @@ export async function searchVectorPool(
           recordSearchArmSuccess('vector');
           return batch.rows;
         }
+        if (postTimeout) { reason = 'deadline'; break; }
         if (remaining() === 0) { reason = 'deadline'; break; }
         if (!(await hasMore(batch.eligiblePool ?? batch.candidatePool, remaining()))) {
           recordSearchArmSuccess('vector');
@@ -180,31 +326,69 @@ export async function searchVectorPool(
         }
         if (hnswOrdered) break;
       }
+      if (postTimeout) { reason = 'deadline'; break; }
+      if (walkBypassed && (escalations >= 1 || remaining() < 2_500)) { reason = 'deadline'; break; }
       if (escalations >= 3 || (indexed && !iterative)) break;
       innerLimit = Math.min(innerLimit * 4, Math.max(initialLimit, 20_000));
       escalations++;
     }
-    if (engine === 'postgres' && indexed && remaining() > 0) {
-      exactFallback = true;
-      recordSearchArmAttempt('vector_exact');
-      batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: remaining(), exact: true });
-      if (batch.rows.length >= limit || batch.exhausted) {
-        recordSearchArmSuccess('vector');
-        return batch.rows;
+    if (isPostgres && indexed && remaining() > 0) {
+      if (underWalkPressure && cascade!.blockExactAfterWalkTimeout) {
+        emitVectorCascadeEvent(cascade, { kind: 'exact_blocked_after_walk_timeout', remainingMs: remaining(), partialRows: bestBatch.rows.length });
+        reason = 'deadline';
+      } else {
+        const exactPermit = cascade
+          ? await cascade.admission.acquireExact(remaining())
+          : ({ acquired: true as const, release: () => {}, queueWaitMs: 0 });
+        if (!exactPermit.acquired) {
+          emitVectorCascadeEvent(cascade, {
+            kind: 'exact_admission_shed',
+            remainingMs: remaining(),
+            queueWaitMs: exactPermit.queueWaitMs,
+            shedReason: exactPermit.shedReason,
+            partialRows: bestBatch.rows.length,
+          });
+          reason = underWalkPressure ? 'deadline' : 'candidate_budget';
+        } else {
+          try {
+            const rem = remaining();
+            if (rem === 0) {
+              reason = 'deadline';
+            } else {
+              exactFallback = true;
+              recordSearchArmAttempt('vector_exact');
+              emitVectorCascadeEvent(cascade, { kind: 'exact_start', remainingMs: rem, queueWaitMs: exactPermit.queueWaitMs });
+              batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: true });
+              updateBest(batch);
+              emitVectorCascadeEvent(cascade, { kind: 'exact_ok', rows: batch.rows.length });
+              if (batch.rows.length >= limit || batch.exhausted) {
+                recordSearchArmSuccess('vector');
+                return batch.rows;
+              }
+              reason = remaining() === 0 ? 'deadline' : 'candidate_budget';
+            }
+          } finally {
+            exactPermit.release();
+          }
+        }
       }
-      reason = remaining() === 0 ? 'deadline' : 'candidate_budget';
     }
   } catch (error) {
     if (engine !== 'postgres' || (error as { code?: string }).code !== '57014') {
       recordSearchArmStatus('vector', isTimeoutError(error) ? 'timeout' : 'error');
       throw error;
     }
+    emitVectorCascadeEvent(cascade, exactFallback
+      ? { kind: 'exact_timeout', partialRows: bestBatch.rows.length }
+      : { kind: 'pool_timeout', innerLimit, partialRows: bestBatch.rows.length });
     reason = 'deadline';
+  } finally {
+    releasePostTimeoutPool?.();
   }
   if (reason === 'deadline') recordSearchArmStatus('vector', 'timeout');
   recordVectorPoolUnderfilled();
-  onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit, candidatePool: batch.candidatePool, exactFallback });
-  return batch.rows;
+  onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit, candidatePool: bestBatch.candidatePool, exactFallback });
+  return bestBatch.rows;
 }
 
 export function readVectorPool(rows: Record<string, unknown>[]): VectorPoolBatch {
