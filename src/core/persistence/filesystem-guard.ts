@@ -1,4 +1,4 @@
-import { existingHostIdFor, existingLocalHostId, hostIdFor } from './identity.ts';
+import { existingHostIdFor, hostIdFor } from './identity.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
@@ -14,10 +14,6 @@ const managedRoots = new Map<string, Map<string, string | undefined>>();
 const datastoreState = new WeakMap<SqlEngine, { path?: string; suppressConnectRefresh?: boolean }>();
 /** What recording the managed roots reads: the persistence brain row, the table probe and the root bindings. */
 export type RootsEngine = SqlEngine & Pick<BrainEngine, 'hasPersistenceTable' | 'listManagedRootBindings'>;
-/** True when this host already holds a valid host.json identity (never mints one; returns false on missing/invalid file). */
-export function hasExistingLocalHostId(): boolean {
-  try { return existingLocalHostId() !== null; } catch { return false; }
-}
 /** Mark an engine before connect() to skip connect-time managed-roots/*.json writes while still recording its datastore path. */
 export function suppressConnectRootRefresh(engine: SqlEngine): void {
   const key = viewedEngine(engine);

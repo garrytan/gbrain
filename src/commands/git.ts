@@ -30,7 +30,8 @@ import { writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { execFileSync } from '../core/spawn.ts';
 import { gitChildEnv } from '../core/git-env.ts';
 import { GIT_ENV } from '../core/git-transport.ts';
-import { hasExistingLocalHostId, managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclosingMarker, suppressConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
+import { existingLocalHostId } from '../core/persistence/identity.ts';
+import { managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclosingMarker, suppressConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
@@ -236,6 +237,10 @@ function duplicateOriginCheckoutError(
         user_message: `gbrain git commit-push resolved ${repo}, which is a non-canonical${duplicate.sparse ? ' sparse' : ''} duplicate clone of ${duplicate.origin} instead of registered canonical checkout ${duplicate.root}.${suffix} Switch the command or script to pass --path ${duplicate.root}.`,
         verify: { argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', duplicate.root] },
         docs: 'docs/guides/shared-checkout-git.md#outcomes' } });
+}
+
+function hasExistingLocalHostId(): boolean {
+  try { return existingLocalHostId() !== null; } catch { return false; }
 }
 
 async function refreshLegacyManagedRoots(
