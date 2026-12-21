@@ -20,7 +20,7 @@ describe('spliceTimelineIntoFileText newest-first defaults and same-day ordering
     ]);
   });
 
-  test('a single-bullet timeline defaults newest-first instead of locking oldest-first (comment 7752071895)', () => {
+  test('a single-bullet timeline defaults newest-first instead of locking oldest-first (#11787)', () => {
     const file = [
       '# Page', '', '<!-- timeline -->', '', '## Timeline', '',
       '- **2026-12-10** | seed — initial note', '',
