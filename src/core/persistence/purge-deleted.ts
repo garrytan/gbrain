@@ -511,7 +511,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
       .filter(row => !(preview.pages ?? []).some(page => page.source_id === row.source_id && page.slug === row.slug)) : [];
     const enriched = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
     const phantomKeySet = opts.automatic ? new Set<string>() : new Set(phantomUnreviewed.map(row => `${row.source_id}\0${row.slug}`));
-    const pages = enriched.pages.map(page => phantomKeySet.has(`${page.source_id}\0${page.slug}`) ? { ...page, phantom_residue_unreviewed: true as const } : page);
+    const pages: NonNullable<PurgeSelection['pages']> = enriched.pages.map(page => phantomKeySet.has(`${page.source_id}\0${page.slug}`) ? { ...page, phantom_residue_unreviewed: true as const } : page);
     const held = kept.filter(row => row.expired);
     const phantomHeld = phantomKept.filter(row => row.expired);
     const phantomResiduePages = pages.filter(page => page.phantom_residue_unreviewed).map(({ source_id, slug }) => ({ source_id, slug }));
