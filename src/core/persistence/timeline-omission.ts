@@ -59,7 +59,8 @@ export function timelineWritePolicy(intent: Record<string, unknown>, remote: boo
 
 export function timelineOmissionRefusal(slug: string, sourceId: string, removed: TimelineRowsRemoved): OperationError {
   const rows = `${removed.count} timeline row(s) dated ${removed.earliest}${removed.latest !== removed.earliest ? ` to ${removed.latest}` : ''}`;
-  const retry: Action = { mcp: { tool: 'put_page', arguments: { slug, source_id: sourceId, drop_timeline: true } }, consent: [], actor: 'agent', requires_exclusive: false,
+  // Deleting every dated entry is the user's call: `destructive` makes this step ask_user, never run (deriveNext).
+  const retry: Action = { mcp: { tool: 'put_page', arguments: { slug, source_id: sourceId, drop_timeline: true } }, consent: ['destructive'], actor: 'agent', requires_exclusive: false,
     why: 'Only if removing every one of those dated entries is intended: the same complete content with drop_timeline: true and a new request_id deletes them and reports them in timeline_rows_removed.',
     inputs: [{ name: 'content', how: 'the same complete page content' }, { name: 'request_id', how: 'a new UUID' }] };
   return opError(TIMELINE_OMISSION_CODE, `This put_page has no Timeline section, so it would delete ${rows} from ${slug}; nothing was written.`,
