@@ -589,7 +589,16 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     let out = result;
     if (verbTodayDate && flags.since && Array.isArray(result.facts)) {
       const filtered = result.facts.filter(f => keepTodayRow(f as { valid_from?: string | null; created_at?: string | null }, verbTodayDate, flags.since!)).slice(0, flags.limit);
-      out = { ...result, facts: filtered, ...(typeof result.total === 'number' ? { total: filtered.length } : {}) };
+      const ids = new Set(filtered.map(f => f.fact_id));
+      const factsGroups = result.facts_groups
+        ? result.facts_groups.map(g => ({ ...g, fact_ids: g.fact_ids.filter(id => ids.has(id)) })).filter(g => g.fact_ids.length)
+        : undefined;
+      out = {
+        ...result,
+        facts: filtered,
+        ...(factsGroups ? { facts_groups: factsGroups } : {}),
+        ...(typeof (result as Record<string, unknown>).total === 'number' ? { total: filtered.length } : {}),
+      };
     }
     return stamp ? { ...out, degraded: stamp } : out;
   };
