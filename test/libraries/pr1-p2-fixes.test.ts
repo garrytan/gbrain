@@ -166,7 +166,7 @@ describe('PR 1 p2 review fixes (grants fail-closed, default ~/.gbrain guard, ful
     }) + '\n');
     const home = makeTempDir('gbrain-p2-histpin-home-');
 
-    await attachLibraryHost(sharedEngine, {
+    const histLib = await attachLibraryHost(sharedEngine, {
       librarySlug: 'hist-pin-lib',
       title: 'Hist Pin Lib',
       adapterId: 'wiki-revision-v1',
@@ -175,7 +175,7 @@ describe('PR 1 p2 review fixes (grants fail-closed, default ~/.gbrain guard, ful
       gbrainHome: home,
     });
     await indexLibraryHost(sharedEngine, { librarySlug: 'hist-pin-lib', gbrainHome: home });
-    const libDir = resolveLibraryDir(home, 'hist-pin-lib');
+    const libDir = resolveLibraryDir(home, histLib.library_id);
     const cdb = openLibraryCatalog(libDir);
     let snapV1 = '';
     let citId = '';
@@ -186,6 +186,7 @@ describe('PR 1 p2 review fixes (grants fail-closed, default ~/.gbrain guard, ful
       citId = pinV1.citation_id;
       objSha = pinV1.object_sha256;
       publishSnapshotInCatalog(cdb, {
+        libraryId: histLib.library_id,
         snapshotId: 'snap_v2_hist',
         manifestSha256: 'c'.repeat(64),
         manifest: readCatalogManifest(cdb)!,
@@ -331,7 +332,7 @@ describe('PR 1 p2 review fixes (grants fail-closed, default ~/.gbrain guard, ful
     writeFileSync(join(corpusDir, 'doc.jsonl'), JSON.stringify({ headline: 'News', text: 'concurrent disconnect test', issue_date: '1906-04-18', page: 1 }) + '\n');
     const home = makeTempDir('gbrain-p2-disc-home-');
 
-    await attachLibraryHost(sharedEngine, {
+    const discLib = await attachLibraryHost(sharedEngine, {
       librarySlug: 'disc-finally-lib',
       title: 'Disc Finally Lib',
       adapterId: 'newspaper-ocr-v1',
@@ -339,7 +340,7 @@ describe('PR 1 p2 review fixes (grants fail-closed, default ~/.gbrain guard, ful
       bucketUri: corpusDir,
       gbrainHome: home,
     });
-    const libDir = resolveLibraryDir(home, 'disc-finally-lib');
+    const libDir = resolveLibraryDir(home, discLib.library_id);
     const localBackend = new LocalStorage(corpusDir);
     const wrappedBackend = {
       ...localBackend,

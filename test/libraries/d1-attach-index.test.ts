@@ -153,7 +153,7 @@ describe('D1: DBA-free inspect, crash-safe indexing, resume & safety circuit bre
         mock.putObject(k, buf);
       }
 
-      await attachLibraryHost(brain.engine, {
+      const wikiLib = await attachLibraryHost(brain.engine, {
         librarySlug: 'civic-wiki-unframed',
         title: 'Civic Wiki (Unframed)',
         adapterId: 'wiki-revision-v1',
@@ -180,7 +180,7 @@ describe('D1: DBA-free inspect, crash-safe indexing, resume & safety circuit bre
       ).rejects.toThrow('SIMULATED_SIGKILL_MID_FRAGMENT');
 
       // Assert zero partial publication after crash 1
-      const libDir = resolveLibraryDir(brain.dir, 'civic-wiki-unframed');
+      const libDir = resolveLibraryDir(brain.dir, wikiLib.library_id);
       let catDb = openLibraryCatalog(libDir);
       expect(readCatalogState(catDb).active_snapshot_id).toBeNull();
       catDb.close();

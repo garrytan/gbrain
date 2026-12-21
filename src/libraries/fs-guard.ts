@@ -24,7 +24,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { opError } from '../core/ops/contract.ts';
 import { formatRedactedErrorTrace } from '../core/creds/redact.ts';
 import { relativeEscapesRoot, resolvedPrefixContained } from '../core/path-confine.ts';
-import { LIBRARY_SLUG_RE } from '../core/libraries/citation-id.ts';
+import { LIBRARY_ID_RE, LIBRARY_SLUG_RE } from '../core/libraries/citation-id.ts';
 
 const HEARTBEAT_INTERVAL_MS = 60_000;
 
@@ -94,15 +94,15 @@ export function resolveLibrariesRoot(gbrainHome: string): string {
   return join(resolve(gbrainHome), '.gbrain', 'libraries');
 }
 
-export function resolveLibraryDir(gbrainHome: string, librarySlug: string): string {
-  if (!LIBRARY_SLUG_RE.test(librarySlug)) {
-    throw opError('invalid_params', `Invalid library_slug: ${librarySlug}`, 'Check command arguments and retry.');
+export function resolveLibraryDir(gbrainHome: string, libraryId: string): string {
+  if (!LIBRARY_ID_RE.test(libraryId)) {
+    throw opError('invalid_params', `Invalid library_id: ${libraryId}`, 'Check command arguments and retry.');
   }
   const root = resolveLibrariesRoot(gbrainHome);
-  const full = resolve(root, librarySlug);
+  const full = resolve(root, libraryId);
   const rel = relative(root, full);
   if (!rel || rel === '.' || relativeEscapesRoot(rel) || isAbsolute(rel) || rel.includes(sep)) {
-    throw opError('invalid_params', `Library directory escapes libraries root: ${librarySlug}`, 'Check command arguments and retry.');
+    throw opError('invalid_params', `Library directory escapes libraries root: ${libraryId}`, 'Check command arguments and retry.');
   }
   return full;
 }
@@ -121,10 +121,10 @@ export function ensurePrivateDir(dirPath: string): void {
   }
 }
 
-export function ensurePrivateLibraryDir(gbrainHome: string, librarySlug: string): string {
+export function ensurePrivateLibraryDir(gbrainHome: string, libraryId: string): string {
   const root = resolveLibrariesRoot(gbrainHome);
   ensurePrivateDir(root);
-  const libDir = resolveLibraryDir(gbrainHome, librarySlug);
+  const libDir = resolveLibraryDir(gbrainHome, libraryId);
   ensurePrivateDir(libDir);
   ensurePrivateDir(join(libDir, 'snapshots'));
   ensurePrivateDir(join(libDir, 'cache'));

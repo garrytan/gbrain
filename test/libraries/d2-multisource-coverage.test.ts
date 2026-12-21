@@ -94,7 +94,7 @@ describe('D2: Multi-source grouped evidence, follow-up pinning, 4+1 coverage, co
         wikiMock.putObject('library.manifest.json', Buffer.from(JSON.stringify(wikiCorpus.manifest)));
         for (const [k, b] of Object.entries(wikiCorpus.objects)) wikiMock.putObject(k, b);
 
-        await attachLibraryHost(brain.engine, {
+        const newsLib = await attachLibraryHost(brain.engine, {
           librarySlug: 'sf-newspapers-1906',
           title: 'San Francisco 1906 Newspapers',
           adapterId: 'newspaper-ocr-v1',
@@ -241,7 +241,7 @@ describe('D2: Multi-source grouped evidence, follow-up pinning, 4+1 coverage, co
 
         // 5. Cold HTTP 206 cit:v1 reopen + non-206 refusal + corruption refusal + cache hit!
         const targetCit = narrowed.items[0]!.citation_id;
-        await evictLibraryCacheHost('sf-newspapers-1906', { gbrainHome: brain.dir });
+        await evictLibraryCacheHost(brain.engine, 'sf-newspapers-1906', { gbrainHome: brain.dir });
         const rangeCountBefore = newsMock.rangeCalls.length;
 
         // Cold reopen: exactly ONE HTTP 206 Range call, verified=true, fenced!
@@ -268,7 +268,7 @@ describe('D2: Multi-source grouped evidence, follow-up pinning, 4+1 coverage, co
         expect(newsMock.rangeCalls.length - rangeCountBefore).toBe(1);
 
         // Non-206 HTTP 200 full-body server response is refused!
-        await evictLibraryCacheHost('sf-newspapers-1906', { gbrainHome: brain.dir });
+        await evictLibraryCacheHost(brain.engine, 'sf-newspapers-1906', { gbrainHome: brain.dir });
         newsMock.forceStatus200OnRange = true;
         await expect(
           reopenCitationHost(brain.engine, {
@@ -297,7 +297,7 @@ describe('D2: Multi-source grouped evidence, follow-up pinning, 4+1 coverage, co
         newsMock.objects.set(objKey, origObj);
 
         // 6. Formal degraded failure (missing snapshot DB file emits library_index_unavailable, NOT silent no-match!)
-        const libDir = resolveLibraryDir(brain.dir, 'sf-newspapers-1906');
+        const libDir = resolveLibraryDir(brain.dir, newsLib.library_id);
         const cdb = openLibraryCatalog(libDir, { readonly: true });
         const snapId = readCatalogState(cdb).active_snapshot_id!;
         cdb.close();

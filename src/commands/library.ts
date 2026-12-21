@@ -29,7 +29,7 @@ import {
   trustInstalledAdapter,
 } from '../libraries/runtime.ts';
 import { getGbrainLibrariesHome, resolveLibraryDir } from '../libraries/fs-guard.ts';
-import { catalogPath, openLibraryCatalog } from '../libraries/catalog.ts';
+import { catalogPath, openLibraryCatalog, readCatalogState } from '../libraries/catalog.ts';
 import { cacheStats } from '../libraries/cache.ts';
 import { existsSync } from 'node:fs';
 
@@ -273,13 +273,15 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
     if (!lib) {
       throw opError('library_not_found', `Library "${slug}" is not attached.`, 'Run gbrain library list to see attached libraries.');
     }
-    const dir = resolveLibraryDir(getGbrainLibrariesHome(gbrainHome), lib.library_slug);
+    const dir = resolveLibraryDir(getGbrainLibrariesHome(gbrainHome), lib.library_id);
     let cache = { entries: 0, total_bytes: 0 };
     if (existsSync(catalogPath(dir))) {
       const db = openLibraryCatalog(dir, { readonly: true });
       try {
-        const usage = cacheStats(db);
-        cache = { entries: usage.entries, total_bytes: usage.bytes };
+        if (readCatalogState(db).library_id === lib.library_id) {
+          const usage = cacheStats(db);
+          cache = { entries: usage.entries, total_bytes: usage.bytes };
+        }
       } finally {
         db.close();
       }
@@ -370,18 +372,25 @@ export async function runLibrary(engine: BrainEngine | null, args: string[]): Pr
     const [action, slug] = pos;
     if (!action || !slug) throw new Error('Usage: gbrain library cache status|evict <slug>');
     if (action === 'evict') {
-      const res = await evictLibraryCacheHost(slug, { gbrainHome });
+      const res = await evictLibraryCacheHost(engine, slug, { gbrainHome });
       emit(res, [`Evicted ${res.removed_entries} cached slice(s) (${res.freed_bytes} bytes) for "${slug}".`]);
       return;
     }
     if (action === 'status') {
-      const dir = resolveLibraryDir(getGbrainLibrariesHome(gbrainHome), slug);
-      if (!existsSync(catalogPath(dir))) {
+      const libs = await listAllAttachedLibrariesHost(engine);
+      const lib = libs.find((l) => l.library_slug === slug || l.library_id === slug);
+      const dir = lib ? resolveLibraryDir(getGbrainLibrariesHome(gbrainHome), lib.library_id) : null;
+      if (!lib || !dir || !existsSync(catalogPath(dir))) {
         emit({ library_slug: slug, entries: 0, total_bytes: 0, bytes: 0 }, [`Library "${slug}" has no local cache directory.`]);
         return;
       }
       const db = openLibraryCatalog(dir, { readonly: true });
       try {
+        const state = readCatalogState(db);
+        if (state.library_id !== lib.library_id) {
+          emit({ library_slug: slug, entries: 0, total_bytes: 0, bytes: 0 }, [`Library "${slug}" has no local cache directory.`]);
+          return;
+        }
         const usage = cacheStats(db);
         emit(
           { library_slug: slug, entries: usage.entries, total_bytes: usage.bytes, bytes: usage.bytes },

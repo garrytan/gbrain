@@ -187,7 +187,7 @@ describe('Wave 0: ReadOnlyLibraryStorage, Backup Guard & SigV4 Redaction', () =>
       processRole: 'serve',
     });
     expect(creds.accessKeyId).toBe('key-id-123');
-    const libDir = ensurePrivateLibraryDir(join(workDir, 'home'), 'sf-call-1906');
+    const libDir = ensurePrivateLibraryDir(join(workDir, 'home'), 'lib_sfcall19060000');
     const logPath = writeRedactedLibraryErrorLog(libDir, new Error(rawMsg), 'library index', ['my-super-secret-value-999']);
     const logText = readFileSync(logPath, 'utf8');
     expect(logText).not.toContain('my-super-secret-value-999');
@@ -405,7 +405,7 @@ describe('Wave 0: v359 DB Ledger (PGLite) & NDJSON Subprocess Adapter IPC', () =
   });
 
   test('withLibraryFileLock serializes concurrent writers cleanly', async () => {
-    const libDir = ensurePrivateLibraryDir(join(workDir, 'lock-home'), 'lock-test');
+    const libDir = ensurePrivateLibraryDir(join(workDir, 'lock-home'), 'lib_locktest000000');
     const order: string[] = [];
     await Promise.all([
       // gstack-timing-ok: verifies concurrent lock serialization under an intentional 40ms critical section

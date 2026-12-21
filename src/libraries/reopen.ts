@@ -89,6 +89,7 @@ function mapReopenStorageError(err: unknown, objectKey: string): never {
 
 export async function reopenLibraryCitation(input: {
   gbrainHome: string;
+  libraryId: string;
   citationId: string;
   storage: ReadOnlyLibraryStorage;
   adapter?: AsyncLibraryAdapter | null;
@@ -108,7 +109,7 @@ export async function reopenLibraryCitation(input: {
     );
   }
 
-  const libDir = resolveLibraryDir(input.gbrainHome, parsed.librarySlug);
+  const libDir = resolveLibraryDir(input.gbrainHome, input.libraryId);
   let state;
   let pin;
   let cachedBytes: Buffer | null = null;
@@ -126,8 +127,10 @@ export async function reopenLibraryCitation(input: {
   try {
     state = readCatalogState(roCatalogDb);
     if (
-      input.expectedDisconnectEpoch !== undefined
-      && state.observed_disconnect_epoch !== input.expectedDisconnectEpoch
+      state.library_id !== input.libraryId
+      || !state.active_snapshot_id
+      || (input.expectedDisconnectEpoch !== undefined
+        && state.observed_disconnect_epoch !== input.expectedDisconnectEpoch)
     ) {
       throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
     }
@@ -277,8 +280,10 @@ export async function reopenLibraryCitation(input: {
       try {
         const freshState = readCatalogState(rwDb);
         if (
-          input.expectedDisconnectEpoch !== undefined
-          && freshState.observed_disconnect_epoch !== input.expectedDisconnectEpoch
+          freshState.library_id !== input.libraryId
+          || !freshState.active_snapshot_id
+          || (input.expectedDisconnectEpoch !== undefined
+            && freshState.observed_disconnect_epoch !== input.expectedDisconnectEpoch)
         ) {
           return;
         }

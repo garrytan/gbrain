@@ -283,7 +283,7 @@ describe('Pass 2 review regressions: 6 root-cause clusters', () => {
         mock.putObject(`news/${k}`, b);
       }
 
-      await attachLibraryHost(brain.engine, {
+      const c4Lib = await attachLibraryHost(brain.engine, {
         librarySlug: 'c4-snap-check',
         title: 'C4 Snapshot Check',
         adapterId: 'newspaper-ocr-v1',
@@ -301,7 +301,7 @@ describe('Pass 2 review regressions: 6 root-cause clusters', () => {
       });
       expect(idx1.status).toBe('indexed');
 
-      const libDir = resolveLibraryDir(brain.dir, 'c4-snap-check');
+      const libDir = resolveLibraryDir(brain.dir, c4Lib.library_id);
       const snapPath = snapshotDbPath(libDir, idx1.snapshot_id);
       expect(existsSync(snapPath + '-wal')).toBe(false);
       expect(existsSync(snapPath + '-shm')).toBe(false);
@@ -320,6 +320,7 @@ describe('Pass 2 review regressions: 6 root-cause clusters', () => {
 
       await expect(reopenLibraryCitation({
         gbrainHome: brain.dir,
+        libraryId: c4Lib.library_id,
         citationId: pinRow.citation_id,
         storage: new ReadOnlyLibraryStorage(mock),
         expectedDisconnectEpoch: 999,
@@ -333,6 +334,7 @@ describe('Pass 2 review regressions: 6 root-cause clusters', () => {
 
       await expect(reopenLibraryCitation({
         gbrainHome: brain.dir,
+        libraryId: c4Lib.library_id,
         citationId: pinRow.citation_id,
         storage: fakeRangeErrStorage,
       })).rejects.toMatchObject({ code: 'library_range_not_supported' });
@@ -345,6 +347,7 @@ describe('Pass 2 review regressions: 6 root-cause clusters', () => {
 
       await expect(reopenLibraryCitation({
         gbrainHome: brain.dir,
+        libraryId: c4Lib.library_id,
         citationId: pinRow.citation_id,
         storage: fakeTooLargeStorage,
       })).rejects.toMatchObject({ code: 'library_slice_too_large' });

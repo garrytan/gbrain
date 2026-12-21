@@ -50,7 +50,7 @@ describePg('Reference Libraries on real Postgres (GBLIB-289767)', () => {
     mock.putObject('library.manifest.json', Buffer.from(JSON.stringify(corpus.manifest)));
     for (const [k, b] of Object.entries(corpus.objects)) mock.putObject(k, b);
 
-    await attachLibraryHost(engine, {
+    const pgLib = await attachLibraryHost(engine, {
       librarySlug: 'pg-sf-1906',
       title: 'PG SF 1906 Archive',
       adapterId: 'newspaper-ocr-v1',
@@ -95,7 +95,7 @@ describePg('Reference Libraries on real Postgres (GBLIB-289767)', () => {
     ).rejects.toMatchObject({ code: 'library_citation_not_found' });
 
     // Cold HTTP 206 reopen works for Alice
-    await evictLibraryCacheHost('pg-sf-1906', { gbrainHome });
+    await evictLibraryCacheHost(engine, 'pg-sf-1906', { gbrainHome });
     const rangesBefore = mock.rangeCalls.length;
     const reopened = await reopenCitationHost(engine, {
       citationId: citId,
@@ -121,7 +121,7 @@ describePg('Reference Libraries on real Postgres (GBLIB-289767)', () => {
 
     // Atomic disconnect removes local index/cache and leaves personal brain tables untouched
     await disconnectLibraryHost(engine, 'pg-sf-1906', { gbrainHome });
-    expect(existsSync(resolveLibraryDir(gbrainHome, 'pg-sf-1906'))).toBe(false);
+    expect(existsSync(resolveLibraryDir(gbrainHome, pgLib.library_id))).toBe(false);
 
     const statsAfter = await engine.getStats();
     expect(statsAfter.page_count).toBe(statsBefore.page_count);

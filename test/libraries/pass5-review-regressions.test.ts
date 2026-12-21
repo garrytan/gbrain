@@ -374,6 +374,7 @@ describe('Pass 5 review regressions (P5-B1..P5-B11 + 3 one-line companions)', ()
     expect(searchRes.items.length).toBe(1);
     const reopened = await reopenLibraryCitation({
       gbrainHome: home,
+      libraryId: lib.library_id,
       citationId: searchRes.items[0]!.citation_id,
       storage: ro,
       adapter: asyncAdapter,

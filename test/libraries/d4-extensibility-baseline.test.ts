@@ -206,7 +206,7 @@ describe('D4: Zero-core-edit third-party adapter extensibility & 4-arm synthetic
       expect(res.items[0]!.timestamp_start).toBe('00:14:22');
       expect(res.items[0]!.timestamp_end).toBe('00:15:10');
 
-      await evictLibraryCacheHost('bay-oral-histories', { gbrainHome: brain.dir });
+      await evictLibraryCacheHost(brain.engine, 'bay-oral-histories', { gbrainHome: brain.dir });
       const reopened = await reopenCitationHost(brain.engine, {
         citationId: res.items[0]!.citation_id,
         caller,

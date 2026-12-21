@@ -277,7 +277,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
 
     await expect(runSizeCap()).rejects.toMatchObject({ code: 'library_index_interrupted' });
     {
-      const cat = openLibraryCatalog(resolveLibraryDir(homeA, libA.library_slug));
+      const cat = openLibraryCatalog(resolveLibraryDir(homeA, libA.library_id));
       try {
         expect(readCatalogState(cat).consecutive_interrupts).toBe(1);
       } finally {
@@ -317,7 +317,7 @@ describe('PR 1 p3-ro verified blockers (trust floor, indexer breakers, recall bu
 
     await expect(runReqCap()).rejects.toMatchObject({ code: 'library_index_interrupted' });
     {
-      const cat = openLibraryCatalog(resolveLibraryDir(homeB, 'idx-req-cap-lib'));
+      const cat = openLibraryCatalog(resolveLibraryDir(homeB, libB.library_id));
       try {
         expect(readCatalogState(cat).consecutive_interrupts).toBe(1);
       } finally {

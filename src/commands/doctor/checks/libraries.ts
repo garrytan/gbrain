@@ -41,7 +41,7 @@ export async function librariesDoctorCheck(engine: BrainEngine, gbrainHome?: str
     const epochDrift: string[] = [];
 
     for (const row of rows) {
-      const dir = resolveLibraryDir(home, row.library_slug);
+      const dir = resolveLibraryDir(home, row.library_id);
       if (!row.active_snapshot_id) {
         unindexed.push(row.library_slug);
         continue;
@@ -50,7 +50,7 @@ export async function librariesDoctorCheck(engine: BrainEngine, gbrainHome?: str
         const db = openLibraryCatalog(dir, { readonly: true });
         try {
           const state = readCatalogState(db);
-          if (state.observed_disconnect_epoch !== Number(row.disconnect_epoch)) {
+          if (state.library_id !== row.library_id || state.observed_disconnect_epoch !== Number(row.disconnect_epoch)) {
             epochDrift.push(row.library_slug);
           } else if (!state.active_snapshot_id || !existsSync(snapshotDbPath(dir, state.active_snapshot_id))) {
             missingSnapshots.push(row.library_slug);

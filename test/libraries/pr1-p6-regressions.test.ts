@@ -80,7 +80,7 @@ describe('PR 1 P6-B1, P6-B2 & Opus #2 regressions', () => {
     );
 
     // 1. Attach + index v1 on Brain Host A (epoch 0)
-    await attachLibraryHost(sharedEngine, {
+    const epochLib = await attachLibraryHost(sharedEngine, {
       librarySlug: 'epoch-reattach-lib',
       title: 'Epoch Reattach Lib',
       adapterId: 'newspaper-ocr-v1',
@@ -106,7 +106,7 @@ describe('PR 1 P6-B1, P6-B2 & Opus #2 regressions', () => {
     const oldSnapId = idx1.snapshot_id;
 
     // Seed local slice cache AND a stale staging file under epoch 0
-    const libDir = resolveLibraryDir(home, 'epoch-reattach-lib');
+    const libDir = resolveLibraryDir(home, epochLib.library_id);
     const catBefore = openLibraryCatalog(libDir);
     writeCachedSlice(libDir, catBefore, oldCitId, Buffer.from('Confidential pre-disconnect archive slice alpha.'), 1024 * 1024);
     expect(cacheStats(catBefore).entries).toBe(1);
@@ -185,6 +185,7 @@ describe('PR 1 P6-B1, P6-B2 & Opus #2 regressions', () => {
     await expect(
       reopenLibraryCitation({
         gbrainHome: home,
+        libraryId: epochLib.library_id,
         citationId: oldCitId,
         storage: new ReadOnlyLibraryStorage(new LocalStorage(corpusV2)),
       }),

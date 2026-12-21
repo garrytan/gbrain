@@ -318,12 +318,11 @@ describe('PR 1 p1 review fixes (RustEngine, fail-closed config/prefix, coverage,
     writeFileSync(join(corpusDir, 'issue.jsonl'), JSON.stringify({ headline: 'Relief Fund', text: 'earthquake relief fund arrived at Ferry Building', issue_date: '1906-04-18', page: 1 }) + '\n');
     const home = makeTempDir('gbrain-p1-cite-home-');
 
-    const ghostDir = resolveLibraryDir(home, 'never-attached-ghost');
-    const ghostRes = await evictLibraryCacheHost('never-attached-ghost', { gbrainHome: home });
+    const ghostRes = await evictLibraryCacheHost(sharedEngine, 'never-attached-ghost', { gbrainHome: home });
     expect(ghostRes.removed_entries).toBe(0);
-    expect(existsSync(ghostDir)).toBe(false);
+    expect(existsSync(join(home, '.gbrain', 'libraries'))).toBe(false);
 
-    await attachLibraryHost(sharedEngine, {
+    const lockLib = await attachLibraryHost(sharedEngine, {
       librarySlug: 'lock-cite-lib',
       title: 'Lock Cite Lib',
       adapterId: 'newspaper-ocr-v1',
@@ -343,7 +342,7 @@ describe('PR 1 p1 review fixes (RustEngine, fail-closed config/prefix, coverage,
     expect(hits.items.length).toBe(1);
     const citId = hits.items[0]!.citation_id;
 
-    const libDir = resolveLibraryDir(home, 'lock-cite-lib');
+    const libDir = resolveLibraryDir(home, lockLib.library_id);
     let releaseHold!: () => void;
     const holdReady = new Promise<void>((res) => { releaseHold = res; });
     const lockPromise = withLibraryFileLock(libDir, async () => {
@@ -367,6 +366,7 @@ describe('PR 1 p1 review fixes (RustEngine, fail-closed config/prefix, coverage,
     try {
       const basePin = lookupPinBySnapshotAndRevision(cdb, { snapshotId: readCatalogState(cdb).active_snapshot_id! })[0]!;
       publishSnapshotInCatalog(cdb, {
+        libraryId: lockLib.library_id,
         snapshotId: 'snap_v2_test',
         manifestSha256: 'b'.repeat(64),
         manifest: readCatalogManifest(cdb)!,

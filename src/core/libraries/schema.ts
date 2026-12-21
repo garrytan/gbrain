@@ -4,7 +4,7 @@
  * Strictly metadata & access-control only — zero corpus documents, chunks, or
  * autobiographical memory text live in Postgres/PGLite. Derived FTS5 indexes
  * and evictable byte-slice caches live per Brain Host under
- * $GBRAIN_HOME/.gbrain/libraries/<library_slug>/.
+ * $GBRAIN_HOME/.gbrain/libraries/<library_id>/.
  */
 
 export const LIBRARIES_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS libraries (

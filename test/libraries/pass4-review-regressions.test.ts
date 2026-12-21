@@ -286,7 +286,7 @@ describe('Pass 4 review regressions (B1-B8 + zero-library safeguard + companions
         };
       },
     };
-    await attachLibraryHost(sharedEngine, {
+    const b7Lib = await attachLibraryHost(sharedEngine, {
       librarySlug: 'b7-416-guard',
       title: 'B7 416 Guard',
       adapterId: 'newspaper-ocr-v1',
@@ -311,7 +311,7 @@ describe('Pass 4 review regressions (B1-B8 + zero-library safeguard + companions
       }),
     ).rejects.toThrow(/crash after final fragment/);
     // Ensure verified_prefix_bytes reaches exact head.size (e.g. raw object without trailing newline or gzip_members frame_end === head.size - 1)
-    const libDir = resolveLibraryDir(home, 'b7-416-guard');
+    const libDir = resolveLibraryDir(home, b7Lib.library_id);
     const sPath = stagingDbPath(libDir, snapId);
     const sDb = openStagingSnapshotDb(sPath);
     sDb.run("UPDATE staging_objects SET verified_prefix_bytes = ? WHERE object_key = 'a.jsonl'", [bodyBytes.byteLength]);
@@ -451,10 +451,12 @@ describe('Pass 4 review regressions (B1-B8 + zero-library safeguard + companions
       docCanonicalKey: 'chronicle/1906-04-18/p1-b0',
       locator: { mode: 'stream_prefix', streamByteLimit: gzBuf.byteLength, innerStart: 0, innerEnd: sliceBytes.byteLength - 1, sliceSha256_16: sliceSha.slice(0, 16) },
     });
-    const gzLibDir = resolveLibraryDir(home, 'b8-gz-stream');
+    const gzLibId = 'lib_b8gzstream0001';
+    const gzLibDir = resolveLibraryDir(home, gzLibId);
     mkdirSync(gzLibDir, { recursive: true });
-    const catDb = openLibraryCatalog(gzLibDir);
+    const catDb = openLibraryCatalog(gzLibDir, { libraryId: gzLibId });
     publishSnapshotInCatalog(catDb, {
+      libraryId: gzLibId,
       snapshotId: 'snap_gz_1',
       manifest: {
         schema_version: 1, library_slug: 'b8-gz-stream', title: 'Gz Stream', adapter_id: 'newspaper-ocr-v1', adapter_version: '1.0.0',
@@ -479,6 +481,7 @@ describe('Pass 4 review regressions (B1-B8 + zero-library safeguard + companions
     catDb.close();
     const reopened = await reopenLibraryCitation({
       gbrainHome: home,
+      libraryId: gzLibId,
       citationId: citId,
       storage: new ReadOnlyLibraryStorage(new LocalStorage(gzDir)),
     });

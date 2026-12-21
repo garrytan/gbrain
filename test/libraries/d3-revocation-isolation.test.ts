@@ -64,7 +64,7 @@ describe('D3: Revocation, zero-oracle denial, ContextEngine pre-prompt scrub, & 
       mock.putObject('library.manifest.json', Buffer.from(JSON.stringify(corpus.manifest)));
       for (const [k, b] of Object.entries(corpus.objects)) mock.putObject(k, b);
 
-      await attachLibraryHost(brain.engine, {
+      const privLib = await attachLibraryHost(brain.engine, {
         librarySlug: 'sf-private-lib',
         title: 'SF Private Library',
         adapterId: 'newspaper-ocr-v1',
@@ -156,7 +156,7 @@ describe('D3: Revocation, zero-oracle denial, ContextEngine pre-prompt scrub, & 
       ).rejects.toMatchObject({ code: 'library_citation_not_found' });
 
       // Disconnect removes local index/cache directory while leaving remote mock bucket 100% intact!
-      const libDir = resolveLibraryDir(brain.dir, 'sf-private-lib');
+      const libDir = resolveLibraryDir(brain.dir, privLib.library_id);
       expect(existsSync(libDir)).toBe(true);
       const disc = await disconnectLibraryHost(brain.engine, 'sf-private-lib', { gbrainHome: brain.dir });
       expect(disc.disconnected).toBe(true);
@@ -216,7 +216,7 @@ describe('D3: Revocation, zero-oracle denial, ContextEngine pre-prompt scrub, & 
       mock.putObject('library.manifest.json', Buffer.from(JSON.stringify(corpus.manifest)));
       for (const [k, b] of Object.entries(corpus.objects)) mock.putObject(k, b);
 
-      await attachLibraryHost(brain.engine, {
+      const parityLib = await attachLibraryHost(brain.engine, {
         librarySlug: 'sf-parity-check',
         title: 'SF Parity Check',
         adapterId: 'newspaper-ocr-v1',
@@ -236,7 +236,7 @@ describe('D3: Revocation, zero-oracle denial, ContextEngine pre-prompt scrub, & 
       });
       expect(res.items.length).toBeGreaterThanOrEqual(1);
       await disconnectLibraryHost(brain.engine, 'sf-parity-check', { gbrainHome: brain.dir });
-      expect(existsSync(resolveLibraryDir(brain.dir, 'sf-parity-check'))).toBe(false);
+      expect(existsSync(resolveLibraryDir(brain.dir, parityLib.library_id))).toBe(false);
 
       const afterCounts = await countRows();
       expect(afterCounts).toEqual(beforeCounts);

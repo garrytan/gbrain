@@ -202,8 +202,8 @@ export async function runFourArmLibraryBenchmark(): Promise<FourArmBenchmarkRepo
     const arm3QueryEgress = (newsMock.bytesSent + wikiMock.bytesSent) - queryBytesBefore;
 
     // Cold reopen verification (only pinned bytes fetched!)
-    await evictLibraryCacheHost('sf-newspapers-1906', { gbrainHome: dir });
-    await evictLibraryCacheHost('civic-wiki-1906', { gbrainHome: dir });
+    await evictLibraryCacheHost(engine, 'sf-newspapers-1906', { gbrainHome: dir });
+    await evictLibraryCacheHost(engine, 'civic-wiki-1906', { gbrainHome: dir });
     const reopenBytesBefore = newsMock.bytesSent + wikiMock.bytesSent;
     let verifiedReopens = 0;
     for (const cand of reopenCandidates) {

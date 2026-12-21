@@ -1,5 +1,5 @@
 /**
- * Per-Brain-Host library catalog (`$GBRAIN_HOME/.gbrain/libraries/<slug>/catalog.sqlite`).
+ * Per-Brain-Host library catalog (`$GBRAIN_HOME/.gbrain/libraries/<library_id>/catalog.sqlite`).
  *
  * Tracks:
  * - active_snapshot_id + observed_disconnect_epoch + stored portable manifest
@@ -14,11 +14,12 @@ import { join } from 'node:path';
 import { opError } from '../core/ops/contract.ts';
 import type { LibraryManifest, LibraryOcrStatus, LibraryObjectFraming } from '../core/libraries/types.ts';
 
-export const LIBRARY_LOCAL_SCHEMA_VERSION = 1;
+export const LIBRARY_LOCAL_SCHEMA_VERSION = 2;
 const DEFAULT_RETAIN_SNAPSHOTS = 3;
 
 export interface CatalogStateRow {
   schema_version: number;
+  library_id: string | null;
   active_snapshot_id: string | null;
   observed_disconnect_epoch: number;
   manifest_sha256: string | null;
@@ -86,7 +87,7 @@ export function stagingDbPath(libDir: string, snapshotId: string): string {
   return join(libDir, 'snapshots', `${snapshotId}.staging.sqlite`);
 }
 
-export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean }): Database {
+export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean; libraryId?: string }): Database {
   const path = catalogPath(libDir);
   if (opts?.readonly) {
     if (!existsSync(path)) {
@@ -113,6 +114,7 @@ export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean }
   db.run(`CREATE TABLE IF NOT EXISTS catalog_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     schema_version INTEGER NOT NULL,
+    library_id TEXT,
     active_snapshot_id TEXT,
     observed_disconnect_epoch INTEGER NOT NULL DEFAULT 0,
     manifest_sha256 TEXT,
@@ -178,8 +180,8 @@ export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean }
   const existing = db.query('SELECT schema_version FROM catalog_state WHERE id = 1').get() as { schema_version: number } | null;
   if (!existing) {
     db.run(
-      'INSERT INTO catalog_state (id, schema_version, active_snapshot_id, observed_disconnect_epoch, consecutive_interrupts, updated_at) VALUES (1, ?, NULL, 0, 0, ?)',
-      [LIBRARY_LOCAL_SCHEMA_VERSION, new Date().toISOString()],
+      'INSERT INTO catalog_state (id, schema_version, library_id, active_snapshot_id, observed_disconnect_epoch, consecutive_interrupts, updated_at) VALUES (1, ?, ?, NULL, 0, 0, ?)',
+      [LIBRARY_LOCAL_SCHEMA_VERSION, opts?.libraryId ?? null, new Date().toISOString()],
     );
   } else if (existing.schema_version !== LIBRARY_LOCAL_SCHEMA_VERSION) {
     db.close();
@@ -193,7 +195,7 @@ export function openLibraryCatalog(libDir: string, opts?: { readonly?: boolean }
 }
 
 export function readCatalogState(db: Database): CatalogStateRow {
-  const row = db.query('SELECT schema_version, active_snapshot_id, observed_disconnect_epoch, manifest_sha256, manifest_json, consecutive_interrupts, updated_at FROM catalog_state WHERE id = 1').get() as CatalogStateRow | null;
+  const row = db.query('SELECT schema_version, library_id, active_snapshot_id, observed_disconnect_epoch, manifest_sha256, manifest_json, consecutive_interrupts, updated_at FROM catalog_state WHERE id = 1').get() as CatalogStateRow | null;
   if (!row) {
     throw opError('library_index_upgrade_required', 'Library catalog state row missing.', 'Run gbrain library index to rebuild.');
   }
@@ -209,6 +211,7 @@ export function readCatalogManifest(db: Database): LibraryManifest | null {
 export function publishSnapshotInCatalog(
   db: Database,
   input: {
+    libraryId: string;
     snapshotId: string;
     manifest: LibraryManifest;
     manifestSha256: string;
@@ -260,14 +263,15 @@ export function publishSnapshotInCatalog(
 
     db.run(
       `UPDATE catalog_state
-          SET active_snapshot_id = ?,
+          SET library_id = ?,
+              active_snapshot_id = ?,
               observed_disconnect_epoch = ?,
               manifest_sha256 = ?,
               manifest_json = ?,
               consecutive_interrupts = 0,
               updated_at = ?
         WHERE id = 1`,
-      [input.snapshotId, input.disconnectEpoch, input.manifestSha256, JSON.stringify(input.manifest), nowIso],
+      [input.libraryId, input.snapshotId, input.disconnectEpoch, input.manifestSha256, JSON.stringify(input.manifest), nowIso],
     );
   });
   tx();

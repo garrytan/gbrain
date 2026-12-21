@@ -70,7 +70,7 @@ import {
 } from './adapter-ipc.ts';
 export { listInstalledAdapters, trustInstalledAdapter };
 import { clearLibraryCache } from './cache.ts';
-import { catalogPath, openLibraryCatalog } from './catalog.ts';
+import { catalogPath, openLibraryCatalog, readCatalogState } from './catalog.ts';
 import { resolveLibraryCredentials, validateCredentialRef } from './creds.ts';
 import {
   assertSafeLocalLibraryPath,
@@ -771,7 +771,7 @@ export async function indexLibraryHost(
       );
       if (!updated) {
         const latest = await selectLibraryByIdOrSlug(engine, lib.library_id);
-        const libDir = resolveLibraryDir(gbrainHome, lib.library_slug);
+        const libDir = resolveLibraryDir(gbrainHome, lib.library_id);
         if ((!latest || latest.status !== 'attached') && existsSync(libDir)) {
           rmSync(libDir, { recursive: true, force: true });
         }
@@ -834,10 +834,13 @@ export async function searchLibrariesHost(
       const fresh = await resolveAuthorizedLibraries(engine, input.caller, {
         requestedSlugs: input.requestedSlugs,
       });
-      const expectedBySlug = new Map(authorized.map((l) => [l.library_slug, l.disconnect_epoch]));
+      const expectedBySlug = new Map(authorized.map((l) => [l.library_slug, { libraryId: l.library_id, disconnectEpoch: l.disconnect_epoch }]));
       return new Set(
         fresh
-          .filter((l) => expectedBySlug.get(l.library_slug) === l.disconnect_epoch)
+          .filter((l) => {
+            const exp = expectedBySlug.get(l.library_slug);
+            return Boolean(exp && exp.libraryId === l.library_id && exp.disconnectEpoch === l.disconnect_epoch);
+          })
           .map((l) => l.library_slug),
       );
     },
@@ -884,7 +887,7 @@ export async function reopenCitationHost(
     requestedSlugs: [parsed.librarySlug],
   });
   const lib = authorized[0];
-  if (!lib) {
+  if (!lib || !lib.active_snapshot_id) {
     throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
   }
 
@@ -908,6 +911,7 @@ export async function reopenCitationHost(
   );
   const reopened = await reopenLibraryCitation({
     gbrainHome,
+    libraryId: lib.library_id,
     citationId: input.citationId,
     storage: ro,
     adapter,
@@ -920,7 +924,12 @@ export async function reopenCitationHost(
       const fresh = await resolveAuthorizedLibraries(engine, input.caller, {
         requestedSlugs: [lib.library_slug],
       });
-      if (fresh.length === 0 || fresh[0]!.disconnect_epoch !== lib.disconnect_epoch) {
+      if (
+        fresh.length === 0
+        || fresh[0]!.library_id !== lib.library_id
+        || !fresh[0]!.active_snapshot_id
+        || fresh[0]!.disconnect_epoch !== lib.disconnect_epoch
+      ) {
         throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
       }
     },
@@ -972,15 +981,16 @@ export async function disconnectLibraryHost(
 ): Promise<{ library_slug: string; disconnected: true; local_files_removed: boolean }> {
   validateLibrarySlug(librarySlug);
   const row = await selectLibraryByIdOrSlug(engine, librarySlug);
-  if (row) {
-    await disconnectLibraryRows(engine, row.library_id, opts?.actor ?? 'cli');
+  if (!row) {
+    return { library_slug: librarySlug, disconnected: true, local_files_removed: false };
   }
+  await disconnectLibraryRows(engine, row.library_id, opts?.actor ?? 'cli');
   const gbrainHome = getGbrainLibrariesHome(opts?.gbrainHome);
-  const libDir = resolveLibraryDir(gbrainHome, librarySlug);
+  const libDir = resolveLibraryDir(gbrainHome, row.library_id);
   let removed = false;
   if (existsSync(libDir)) {
     await withLibraryFileLock(libDir, async () => {
-      const fresh = row ? await selectLibraryByIdOrSlug(engine, row.library_id) : null;
+      const fresh = await selectLibraryByIdOrSlug(engine, row.library_id);
       if (!fresh || fresh.status !== 'attached') {
         rmSync(libDir, { recursive: true, force: true });
         removed = true;
@@ -992,12 +1002,17 @@ export async function disconnectLibraryHost(
 }
 
 export async function evictLibraryCacheHost(
+  engine: Pick<BrainEngine, 'executeRaw'>,
   librarySlug: string,
   opts?: { gbrainHome?: string },
 ): Promise<{ library_slug: string; removed_entries: number; freed_bytes: number }> {
   validateLibrarySlug(librarySlug);
+  const row = await selectLibraryByIdOrSlug(engine, librarySlug);
+  if (!row) {
+    return { library_slug: librarySlug, removed_entries: 0, freed_bytes: 0 };
+  }
   const gbrainHome = getGbrainLibrariesHome(opts?.gbrainHome);
-  const libDir = resolveLibraryDir(gbrainHome, librarySlug);
+  const libDir = resolveLibraryDir(gbrainHome, row.library_id);
   if (!existsSync(catalogPath(libDir))) {
     return { library_slug: librarySlug, removed_entries: 0, freed_bytes: 0 };
   }
@@ -1007,6 +1022,10 @@ export async function evictLibraryCacheHost(
     }
     const db = openLibraryCatalog(libDir);
     try {
+      const state = readCatalogState(db);
+      if (state.library_id !== row.library_id) {
+        return { library_slug: librarySlug, removed_entries: 0, freed_bytes: 0 };
+      }
       const res = clearLibraryCache(libDir, db);
       return { library_slug: librarySlug, removed_entries: res.clearedEntries, freed_bytes: res.clearedBytes };
     } finally {

@@ -195,7 +195,17 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
   const degraded: Array<{ library_slug: string; reason: string; message: string }> = [];
 
   await Promise.all(input.libraries.map(async (lib) => {
-    const libDir = resolveLibraryDir(input.gbrainHome, lib.library_slug);
+    if (!lib.active_snapshot_id) {
+      if (input.explicitScope) {
+        degraded.push({
+          library_slug: lib.library_slug,
+          reason: 'library_index_unavailable',
+          message: `Library "${lib.library_slug}" is not indexed on this Brain Host yet; run gbrain library index ${lib.library_slug}.`,
+        });
+      }
+      return;
+    }
+    const libDir = resolveLibraryDir(input.gbrainHome, lib.library_id);
     let catalogDb;
     try {
       catalogDb = openLibraryCatalog(libDir, { readonly: true });
@@ -213,7 +223,11 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
 
     try {
       const catState = readCatalogState(catalogDb);
-      if (catState.observed_disconnect_epoch !== lib.disconnect_epoch || !catState.active_snapshot_id) {
+      if (
+        catState.library_id !== lib.library_id
+        || catState.observed_disconnect_epoch !== lib.disconnect_epoch
+        || !catState.active_snapshot_id
+      ) {
         if (input.explicitScope) {
           degraded.push({
             library_slug: lib.library_slug,

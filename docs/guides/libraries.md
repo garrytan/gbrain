@@ -9,7 +9,7 @@ any external server or SSH tunnel.
 ## Architecture
 
 - **Portable Brain-Host execution:** every Brain Host maintains a private local directory under
-  `~/.gbrain/libraries/<slug>/` (`0700`) containing `catalog.sqlite` (active snapshot pointer,
+  `~/.gbrain/libraries/<library_id>/` (`0700`) containing `catalog.sqlite` (active snapshot pointer,
   manifest metadata, persistent `pin_records`, and bounded LRU excerpt cache metadata) plus
   isolated per-snapshot external-content SQLite FTS5 databases (`snapshots/<snapshot_id>.sqlite`).
 - **Strictly read-only storage boundary:** `ReadOnlyLibraryStorage` exposes only `listWithMeta`,

@@ -17,7 +17,10 @@ export {
 } from './envelope-markers.ts';
 
 function sanitizeHeaderField(raw: string): string {
-  return raw.replace(/[\r\n\]]+/g, ' ').trim();
+  return neutralizeToolCalls(raw, false)
+    .replace(/[\x00-\x1f\x7f\]]+/g, ' ')
+    .replace(/`+/g, "'")
+    .trim();
 }
 
 export function fenceLibraryExcerpt(input: {

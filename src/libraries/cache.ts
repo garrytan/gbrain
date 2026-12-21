@@ -1,5 +1,5 @@
 /**
- * Bounded evictable LRU byte-slice cache (`$GBRAIN_HOME/.gbrain/libraries/<slug>/cache/`).
+ * Bounded evictable LRU byte-slice cache (`$GBRAIN_HOME/.gbrain/libraries/<library_id>/cache/`).
  *
  * Invariant (D5 / COO 260578258771349504):
  * Evicting or clearing `cache/` NEVER destroys the underlying library, its originals,

@@ -15,6 +15,7 @@
 import type { LibraryLocator, ParsedCitationId } from './types.ts';
 
 export const LIBRARY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const LIBRARY_ID_RE = /^lib_[a-z0-9][a-z0-9_-]{0,59}$/;
 export const ADAPTER_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const HEX16_RE = /^[0-9a-f]{16}$/;
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -24,11 +25,14 @@ export function encodeDocKey(rawKey: string): string {
   let out = '';
   for (let i = 0; i < nfc.length; i++) {
     const ch = nfc[i]!;
+    const code = ch.charCodeAt(0);
     if (
-      ch === '%' || ch === ':' || ch === '#' || ch === ';' || ch === '='
+      code <= 0x1f || code === 0x7f
+      || ch === '%' || ch === ':' || ch === '#' || ch === ';' || ch === '='
       || ch === '(' || ch === ')' || ch === "'" || ch === '"' || ch === '[' || ch === ']'
+      || ch === '<' || ch === '>' || ch === '{' || ch === '}' || ch === '`'
     ) {
-      out += '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+      out += '%' + code.toString(16).toUpperCase().padStart(2, '0');
     } else if (/\s/.test(ch)) {
       out += encodeURIComponent(ch);
     } else {

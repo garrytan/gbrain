@@ -408,6 +408,7 @@ function checkUnchangedRerun(input: {
     opts.rebuild
     || opts.dropHistory
     || !catState.active_snapshot_id
+    || catState.library_id !== opts.library.library_id
     || catState.observed_disconnect_epoch !== opts.library.disconnect_epoch
     || opts.library.active_snapshot_id !== catState.active_snapshot_id
   ) {
@@ -927,7 +928,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
 
   await checkAttached();
 
-  const catalogDb = openLibraryCatalog(libDir);
+  const catalogDb = openLibraryCatalog(libDir, { libraryId: opts.library.library_id });
   const handleInterruptError = (err: unknown): never => {
     const interruptReason = (err as { reason?: string })?.reason;
     if (
@@ -1001,8 +1002,10 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
       };
     }
 
-    const initialDisconnectEpoch = readCatalogState(catalogDb).observed_disconnect_epoch;
-    const initialEpochDrift = initialDisconnectEpoch !== opts.library.disconnect_epoch;
+    const initialState = readCatalogState(catalogDb);
+    const initialDisconnectEpoch = initialState.observed_disconnect_epoch;
+    const initialEpochDrift = (initialState.library_id !== null && initialState.library_id !== opts.library.library_id)
+      || initialDisconnectEpoch !== opts.library.disconnect_epoch;
     const stagingKey = manifest ? computeSnapshotId(manifest.objects) : `staging_${opts.library.library_slug}`;
     const sPath = stagingDbPath(libDir, stagingKey);
     if (initialEpochDrift) {
@@ -1082,6 +1085,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         clearLibraryCache(libDir, catalogDb);
       }
       publishSnapshotInCatalog(catalogDb, {
+        libraryId: opts.library.library_id,
         snapshotId: finalSnapshotId,
         manifest: finalManifest,
         manifestSha256,
@@ -1136,6 +1140,6 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
 }
 
 export async function indexLibrary(opts: IndexLibraryOptions): Promise<IndexLibraryResult> {
-  const libDir = ensurePrivateLibraryDir(opts.gbrainHome, opts.library.library_slug);
+  const libDir = ensurePrivateLibraryDir(opts.gbrainHome, opts.library.library_id);
   return withLibraryFileLock(libDir, () => indexLibraryLocked(opts, libDir));
 }

@@ -107,7 +107,7 @@ describe('D5: 5-step cold-harness portability across LocalStorage and S3 multipa
       }
 
       // Step 3: Completely cold Brain Host B (zero files copied from Host A!) attaches & indexes from S3
-      await attachLibraryHost(engineB, {
+      const libB = await attachLibraryHost(engineB, {
         librarySlug: 'portable-1906-news',
         title: 'Portable 1906 Archive',
         adapterId: 'newspaper-ocr-v1',
@@ -137,8 +137,8 @@ describe('D5: 5-step cold-harness portability across LocalStorage and S3 multipa
       expect(citsB).toEqual(citsA);
 
       // Step 4: Cache + snapshot DB eviction resilience on Host B
-      await evictLibraryCacheHost('portable-1906-news', { gbrainHome: hostBDir });
-      const libDirB = resolveLibraryDir(hostBDir, 'portable-1906-news');
+      await evictLibraryCacheHost(engineB, 'portable-1906-news', { gbrainHome: hostBDir });
+      const libDirB = resolveLibraryDir(hostBDir, libB.library_id);
       const catDb = openLibraryCatalog(libDirB, { readonly: true });
       const snapId = readCatalogState(catDb).active_snapshot_id!;
       catDb.close();
