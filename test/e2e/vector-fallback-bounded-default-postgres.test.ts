@@ -28,7 +28,7 @@ import { hasDatabase } from './helpers.ts';
   let close: () => Promise<void>;
 
   beforeAll(async () => {
-    ({ engine, url: dbUrl, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    ({ engine, databaseUrl: dbUrl, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     await seedVectorWalkFixture(engine);
   }, 120_000);
 
@@ -48,7 +48,6 @@ import { hasDatabase } from './helpers.ts';
         limit: 10,
         embeddingColumn: column,
         excludePrivate: true,
-        sourceIds: ['side'],
       });
       expect(warmHits.length).toBeGreaterThan(0);
       expect(events.some(e => e.kind === 'walk_ok')).toBe(true);
@@ -65,7 +64,6 @@ import { hasDatabase } from './helpers.ts';
         limit: 10,
         embeddingColumn: column,
         excludePrivate: true,
-        sourceIds: ['side'],
       });
       expect(pressureHits.length).toBeGreaterThan(0);
       expect(events.map(e => e.kind)).toContain('walk_bypassed_pressure');
@@ -97,7 +95,6 @@ import { hasDatabase } from './helpers.ts';
         limit: 10,
         embeddingColumn: column,
         excludePrivate: true,
-        sourceIds: ['side'],
       });
       expect(hits.length).toBeGreaterThan(0);
       expect(events.map(e => e.kind)).toContain('walk_bypassed_pressure');
@@ -123,7 +120,6 @@ import { hasDatabase } from './helpers.ts';
         limit: 10,
         embeddingColumn: column,
         excludePrivate: true,
-        sourceIds: ['side'],
       });
       expect(optOutHits.length).toBeGreaterThan(0);
       expect(events).toEqual([]);
@@ -134,7 +130,6 @@ import { hasDatabase } from './helpers.ts';
           limit: 10,
           embeddingColumn: column,
           excludePrivate: true,
-          sourceIds: ['side'],
         }),
       );
       expect(snapHits.length).toBeGreaterThan(0);
@@ -147,7 +142,6 @@ import { hasDatabase } from './helpers.ts';
         limit: 10,
         embeddingColumn: column,
         excludePrivate: true,
-        sourceIds: ['side'],
       });
       expect(restoredHits.length).toBeGreaterThan(0);
       expect(events.map(e => e.kind)).toContain('walk_bypassed_pressure');
