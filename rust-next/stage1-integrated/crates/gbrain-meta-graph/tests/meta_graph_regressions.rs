@@ -70,6 +70,7 @@ fn acl_bare_member_normalization_non_numeric_revoke_and_tail_override() {
     input.live_pages.insert(2);
     input.live_pages.insert(3);
     input.public_pages.insert(1);
+    input.public_pages.insert(3);
     input.by_acl.entry(0).or_default().insert(1);
     input.by_acl.entry(10).or_default().insert(2);
     input.by_acl.entry(20).or_default().insert(3);
@@ -170,8 +171,10 @@ fn roaring_public_pages_arc_caching_and_type_source_removal_deltas() {
     assert!(p1.contains(1) && !p1.contains(2));
 
     // Update slot 1 in place from type 10 -> type 20 and source 100 -> source 200, plus make slot 2 public.
-    idx.apply_wal_op(&sample_put_op(1, 0, true), Some(20), Some(200));
-    idx.apply_wal_op(&sample_put_op(2, 0, true), Some(10), Some(100));
+    idx.apply_wal_op(&sample_put_op(1, 0, true), Some(20), Some(200))
+        .unwrap();
+    idx.apply_wal_op(&sample_put_op(2, 0, true), Some(10), Some(100))
+        .unwrap();
 
     let p3 = idx.public_pages_arc().unwrap();
     assert!(!Arc::ptr_eq(&p1, &p3));
@@ -194,7 +197,8 @@ fn roaring_public_pages_arc_caching_and_type_source_removal_deltas() {
         },
         None,
         None,
-    );
+    )
+    .unwrap();
     assert!(!idx.by_type(10).unwrap().contains(2));
     assert!(!idx.by_source(100).unwrap().contains(2));
 
@@ -808,7 +812,8 @@ fn acl_tail_policy_json_regrants_cache_isolation_and_roaring_invariants() {
         },
         Some(1),
         Some(1),
-    );
+    )
+    .unwrap();
     assert!(
         roaring.live_pages(&older_snap).unwrap().contains(3),
         "non-quarantined PutPage must override disk KIND_QUARANTINED_PAGES"
@@ -831,7 +836,8 @@ fn acl_tail_policy_json_regrants_cache_isolation_and_roaring_invariants() {
         },
         None,
         None,
-    );
+    )
+    .unwrap();
     assert!(
         !roaring.public_pages().unwrap().contains(4),
         "deleted disk slot 4 must not be promoted into public_pages"
@@ -1105,5 +1111,352 @@ fn csr_tail_readd_supersedes_cycle_generation_deltas_and_fail_closed_rebuild() {
     let gen_after: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("csr_gen.json")).unwrap()).unwrap();
     assert_eq!(gen_before, gen_after, "failed rebuild must not overwrite csr_gen.json");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unallocated_gap_slots_never_leak_and_default_source_does_not_hijack_id_zero() {
+    let dir = unique_tmp_dir("gap-slots-and-source-zero");
+    let store = DemandMetaStore::open_or_empty(&dir).unwrap();
+    // Intern non-default source "alpha" first so it gets numeric source_id == 0,
+    // and place it at dense_slot 5 leaving slots 0..4 as unallocated all-zero gaps.
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 500,
+        dense_slot: 5,
+        source_id: "alpha".into(),
+        slug: "shared-slug".into(),
+        title: "Alpha Page".into(),
+        page_type: "note".into(),
+        body: "alpha body".into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 100,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    store.checkpoint_flush(&sim).unwrap();
+    DemandMetaStore::rebuild_slug_hash_and_scan_authoritative(&dir, |_, _, _, _, _| {}).unwrap();
+    drop(store);
+
+    let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
+    let snap = empty_snap();
+    for gap_slot in 0..5 {
+        assert!(
+            reopened.get_page_by_slot(gap_slot, &snap).unwrap().is_none(),
+            "unallocated all-zero gap slot {gap_slot} must not read as live"
+        );
+        assert!(
+            reopened.slug_and_source_for_slot(gap_slot).unwrap().is_none(),
+            "unallocated gap slot {gap_slot} must not expose slot 0 slug"
+        );
+    }
+    assert_eq!(
+        reopened
+            .lookup_slug_in_source("alpha", "shared-slug")
+            .unwrap(),
+        Some(5)
+    );
+    assert_eq!(
+        reopened
+            .lookup_slug_in_source("default", "shared-slug")
+            .unwrap(),
+        None,
+        "unregistered default source must not match source_id 0 owned by alpha"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn checkpoint_flush_persists_purged_slots_and_bounded_lz4_rejects_bomb() {
+    let dir = unique_tmp_dir("checkpoint-purge-and-lz4-bound");
+    let store = DemandMetaStore::open_or_empty(&dir).unwrap();
+    let sim = gbrain_wal::fs::SimDiskFs::new();
+    let secret = "purge-checkpoint-secret-payload";
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 1,
+        dense_slot: 0,
+        source_id: "default".into(),
+        slug: "secret-slug".into(),
+        title: "Secret".into(),
+        page_type: "note".into(),
+        body: secret.into(),
+        acl_ref: 0,
+        is_public_world: false,
+        member_owner_id: None,
+        effective_date_us: 100,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    store.apply_wal_op(&WalOp::PutPage {
+        page_id: 2,
+        dense_slot: 1,
+        source_id: "default".into(),
+        slug: "survivor-slug".into(),
+        title: "Survivor".into(),
+        page_type: "note".into(),
+        body: "survivor content".into(),
+        acl_ref: 0,
+        is_public_world: true,
+        member_owner_id: None,
+        effective_date_us: 101,
+        revision: 1,
+        chunks: vec![],
+        edge_deltas: vec![],
+        request_id: None,
+        payload_sha256: None,
+    });
+    store.checkpoint_flush(&sim).unwrap();
+
+    // Apply PurgePage via WAL and checkpoint_flush (without calling physical_purge_slot directly).
+    store.apply_wal_op(&WalOp::PurgePage {
+        page_id: 1,
+        dense_slot: 0,
+        purged_at_us: 200,
+        request_id: None,
+    });
+    store.checkpoint_flush(&sim).unwrap();
+    drop(store);
+
+    let reopened = DemandMetaStore::open_or_empty(&dir).unwrap();
+    assert!(reopened.get_page_by_slot(0, &empty_snap()).unwrap().is_none());
+    assert!(reopened.lookup_slug("secret-slug").unwrap().is_none());
+    assert!(reopened.get_page_by_slot(1, &empty_snap()).unwrap().is_some());
+
+    // Verify bounded LZ4 decompression rejects an oversized 2 GiB uncompressed size header.
+    let gen_ptr: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta_gen.json")).unwrap()).unwrap();
+    let bodies_name = gen_ptr["bodies"].as_str().unwrap();
+    let bodies_path = dir.join(bodies_name);
+    let mut bbytes = std::fs::read(&bodies_path).unwrap();
+    assert!(bbytes.len() >= 4);
+    bbytes[0..4].copy_from_slice(&(2_u32 * 1024 * 1024 * 1024).to_le_bytes());
+    std::fs::write(&bodies_path, &bbytes).unwrap();
+
+    let err_get = reopened
+        .get_page_by_slot(1, &empty_snap())
+        .expect_err("oversized LZ4 size header must fail with InvalidData");
+    assert_eq!(err_get.kind(), std::io::ErrorKind::InvalidData);
+    let err_reb = DemandMetaStore::rebuild_slug_hash_and_scan_authoritative(&dir, |_, _, _, _, _| {})
+        .expect_err("rebuild must reject oversized LZ4 size header");
+    assert_eq!(err_reb.kind(), std::io::ErrorKind::InvalidData);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn roaring_build_clears_stale_deltas_acl_non_zero_public_isolation_and_caller_grants() {
+    let dir = unique_tmp_dir("roaring-acl-hardening");
+    let roaring0 = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    roaring0
+        .apply_wal_op(&sample_put_op(5, 0, true), Some(1), Some(1))
+        .unwrap();
+    roaring0.persist_acl_and_live_updates().unwrap();
+    assert!(dir.join("roaring_deltas.bin").exists());
+
+    // Rebuilding with empty input must remove stale roaring_deltas.bin so slot 5 cannot resurrect.
+    let rebuilt = DemandRoaringIndex::build(&dir, &RoaringBuildInput::default()).unwrap();
+    assert!(!dir.join("roaring_deltas.bin").exists());
+    assert!(!rebuilt.live_pages(&empty_snap()).unwrap().contains(5));
+    assert!(!rebuilt.public_pages().unwrap().contains(5));
+
+    // Private page (is_public_world=false) under non-zero public acl_ref=7 must NOT leak to
+    // ungranted callers after checkpoint clears wal_tail_mask, while granted callers still see it.
+    let mut input = RoaringBuildInput::default();
+    input.live_pages.insert(6);
+    input.live_pages.insert(7);
+    input.live_pages.insert(9);
+    input.public_pages.insert(7); // slot 7 is public; slot 6 is private under acl_ref=7
+    input.by_acl.entry(7).or_default().insert(6);
+    input.by_acl.entry(7).or_default().insert(7);
+    input.by_acl.entry(42).or_default().insert(9);
+    let roaring = DemandRoaringIndex::build(&dir, &input).unwrap();
+
+    let acl = Policy5AclCache::open_or_empty(&dir).unwrap();
+    acl.upsert_policy(AclPolicyRule {
+        acl_ref: 7,
+        is_public_world: true,
+        allowed_principals: BTreeSet::new(),
+    });
+    acl.grant_principal("alice-example", 7);
+    // Grant acl_ref=42 WITHOUT any explicit AclPolicyRule in st.policies.
+    acl.grant_principal("alice-example", 42);
+    acl.persist(1, 1).unwrap();
+
+    let snap = empty_snap();
+    let bob_allowed = acl.allowed_pages(Some("bob-example"), &roaring, &snap).unwrap();
+    assert!(bob_allowed.contains(7));
+    assert!(
+        !bob_allowed.contains(6),
+        "private page under non-zero public acl_ref must not leak to ungranted caller"
+    );
+    assert!(!bob_allowed.contains(9));
+
+    let alice_allowed = acl
+        .allowed_pages(Some("alice-example"), &roaring, &snap)
+        .unwrap();
+    assert!(alice_allowed.contains(6) && alice_allowed.contains(7));
+    assert!(
+        alice_allowed.contains(9),
+        "persisted caller_grants without an explicit AclPolicyRule must survive checkpoint"
+    );
+
+    // UpdatePolicy on a non-live affected_slot must still mark roaring deltas dirty so slot_acl_override persists.
+    roaring
+        .apply_wal_op(
+            &WalOp::UpdatePolicy {
+                acl_ref: 55,
+                policy_json: "{}".into(),
+                is_public_world: true,
+                affected_slots: vec![99],
+                new_policy_epoch: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(roaring.is_deltas_dirty());
+    roaring.persist_acl_and_live_updates().unwrap();
+    let roaring_reopened = DemandRoaringIndex::open_or_empty(&dir).unwrap();
+    assert!(roaring_reopened.by_acl(55).unwrap().contains(99));
+
+    // Symlinked acl_state.bin must fail closed in both open_or_empty and load_policy_public_map.
+    let sym_dir = unique_tmp_dir("acl-symlink-fail-closed");
+    let target = sym_dir.join("real.json");
+    std::fs::write(&target, b"{}").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, sym_dir.join("acl_state.bin")).unwrap();
+    #[cfg(unix)]
+    {
+        let err1 = Policy5AclCache::open_or_empty(&sym_dir).err().expect("refuse symlink");
+        assert_eq!(err1.kind(), std::io::ErrorKind::PermissionDenied);
+        let err2 = Policy5AclCache::load_policy_public_map(&sym_dir)
+            .expect_err("refuse symlink");
+        assert_eq!(err2.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    let _ = std::fs::remove_dir_all(&sym_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn csr_atomic_deltas_and_links_persist_compact_and_rebuild_without_resurrection() {
+    let dir = unique_tmp_dir("csr-atomic-deltas-links");
+    let csr = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    let l1 = LinkIdentity::new(0, 1, "wikilink", "auto").unwrap();
+    let l2 = LinkIdentity::new(0, 1, "wikilink", "manual").unwrap();
+    let l3 = LinkIdentity::new(2, 3, "relates_to", "manual").unwrap();
+    assert!(csr.add_link(l1));
+    assert!(csr.add_link(l2));
+    assert!(csr.add_link(l3));
+    csr.persist_deltas().unwrap();
+    assert!(dir.join("csr_deltas.bin").exists());
+    assert!(
+        !dir.join("csr_links.json").exists(),
+        "deltas and 2D links must commit atomically inside one generation-bound file"
+    );
+    drop(csr);
+
+    let csr2 = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    assert_eq!(csr2.provenance_refcount(0, 1, LinkKind::WikiLink), 2);
+    assert_eq!(csr2.provenance_refcount(2, 3, LinkKind::RelatesTo), 1);
+
+    // Purge slot 0 and compact: purged 2D links must not resurrect across reopen,
+    // and surviving 2D links (2 -> 3) must remain intact.
+    csr2.mark_slot_purged(0);
+    csr2.compact_contraction(4).unwrap();
+    drop(csr2);
+
+    let csr3 = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    assert!(csr3.links_between(0, 1, &LinkDeleteSelector::all_between_pair()).is_empty());
+    assert_eq!(csr3.provenance_refcount(0, 1, LinkKind::WikiLink), 0);
+    assert_eq!(csr3.provenance_refcount(2, 3, LinkKind::RelatesTo), 1);
+    assert!(!dir.join("csr_deltas.bin").exists());
+    assert!(dir.join("csr_deltas_g1.bin").exists());
+
+    // Fresh add_link(0 -> 1) after purge compaction must transition 0 -> 1 cleanly.
+    assert!(csr3.add_link(LinkIdentity::new(0, 1, "wikilink", "auto").unwrap()));
+    assert_eq!(
+        csr3.outlinks(0, Some(LinkKind::WikiLink), &empty_snap())
+            .unwrap()
+            .len(),
+        1
+    );
+    csr3.persist_deltas().unwrap();
+    drop(csr3);
+
+    // rebuild_from_authoritative must prune extra_purged from 2D links while preserving survivors.
+    let mut extra = HashSet::new();
+    extra.insert(0);
+    PackedCsrGraph::rebuild_from_authoritative(&dir, 4, &extra).unwrap();
+    let csr4 = PackedCsrGraph::open_or_empty(&dir).unwrap();
+    assert!(csr4.links_between(0, 1, &LinkDeleteSelector::all_between_pair()).is_empty());
+    assert_eq!(csr4.provenance_refcount(2, 3, LinkKind::RelatesTo), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fact_store_tracks_soft_delete_and_member_isolation_keys_on_source_slug() {
+    let dir = unique_tmp_dir("facts-soft-delete-and-member");
+    let store = FactStore::open_or_empty(&dir).unwrap();
+    store.insert_fact(
+        1,
+        "default",
+        Some("acme-example".into()),
+        Some("companies/acme-example".into()),
+        Some(5),
+        "Acme launched product X",
+        1024,
+        1,
+    );
+    store.apply_wal_op(&WalOp::DeletePage {
+        page_id: 5,
+        dense_slot: 5,
+        deleted_at_us: 100,
+        request_id: None,
+    });
+    store.persist().unwrap();
+    drop(store);
+
+    let reopened = FactStore::open_or_empty(&dir).unwrap();
+    // Even after checkpoint clears wal_tail_mask, unscoped lexical_search(..., None) suppresses slot 5.
+    assert!(reopened.lexical_search("launched", &empty_snap(), None).is_empty());
+    // Re-putting slot 5 lifts the soft-delete suppression.
+    reopened.apply_wal_op(&sample_put_op(5, 0, true));
+    assert_eq!(reopened.lexical_search("launched", &empty_snap(), None).len(), 1);
+
+    // Member isolation keys strictly on source_markdown_slug starting with "memory/members/".
+    let regular_page_fact = gbrain_meta_graph::FactRecord {
+        fact_id: 2,
+        source_id: "default".into(),
+        entity_slug: Some("memory/members/alice-example".into()),
+        source_markdown_slug: Some("notes/public-meeting".into()),
+        origin_dense_slot: Some(6),
+        claim_text: "mention".into(),
+        fingerprint_v2: [0; 32],
+        fingerprint_v1: [0; 32],
+        vector_state: gbrain_meta_graph::FactVectorState::Missing,
+        vector_space_id: 0,
+        is_v2_structured: false,
+    };
+    assert!(
+        FactStore::subject_covers_fact("*", &regular_page_fact),
+        "non-member source_markdown_slug must be covered by wildcard withdrawal"
+    );
+    let member_page_fact = gbrain_meta_graph::FactRecord {
+        source_markdown_slug: Some("memory/members/alice-example".into()),
+        entity_slug: Some("acme-example".into()),
+        ..regular_page_fact
+    };
+    assert!(!FactStore::subject_covers_fact("*", &member_page_fact));
+    assert!(FactStore::subject_covers_fact(
+        "memory/members/alice-example",
+        &member_page_fact
+    ));
     let _ = std::fs::remove_dir_all(&dir);
 }

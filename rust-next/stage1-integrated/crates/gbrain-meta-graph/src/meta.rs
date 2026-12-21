@@ -77,7 +77,9 @@ impl FixedPageMeta {
 
     #[inline]
     pub fn is_live(&self) -> bool {
-        (self.flags & (FLAG_DELETED | FLAG_PURGED)) == 0 && self.deleted_at_us == 0
+        (self.page_id != 0 || self.body_len != 0 || self.flags != 0)
+            && (self.flags & (FLAG_DELETED | FLAG_PURGED)) == 0
+            && self.deleted_at_us == 0
     }
 
     #[inline]
@@ -982,7 +984,14 @@ impl DemandMetaStore {
             }
         }
         let expected_src_id = self.lookup_source_id(source_id);
-        let is_default_src = source_id.is_empty() || source_id == "default";
+        let allow_unclaimed_default_zero = (source_id.is_empty() || source_id == "default")
+            && !self
+                .overlay
+                .read()
+                .unwrap()
+                .source_names
+                .values()
+                .any(|&id| id == 0);
         let handles = self.handles_arc();
         let cap = handles.hash_table_cap;
         if cap == 0 {
@@ -1009,7 +1018,7 @@ impl DemandMetaStore {
                         &handles,
                         dense_slot,
                         slug,
-                        Some((expected_src_id, is_default_src)),
+                        Some((expected_src_id, allow_unclaimed_default_zero)),
                     )?
                 {
                     return Ok(Some(dense_slot));
@@ -1036,7 +1045,7 @@ impl DemandMetaStore {
         let Some(fm) = self.read_fixed_meta_from(&handles, dense_slot)? else {
             return Ok(None);
         };
-        if (fm.page_id == 0 && fm.flags == 0) || (fm.flags & FLAG_PURGED) != 0 {
+        if (fm.page_id == 0 && fm.body_len == 0 && fm.flags == 0) || (fm.flags & FLAG_PURGED) != 0 {
             return Ok(None);
         }
         let slug = Self::read_disk_slug_from(&handles, fm.slug_offset)?;
@@ -1155,12 +1164,7 @@ impl DemandMetaStore {
                 let mut raw = vec![0_u8; fm.body_len as usize];
                 bf.read_exact_at(&mut raw, fm.body_offset)?;
                 let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
-                    lz4_flex::decompress_size_prepended(&raw).map_err(|e| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("corrupt LZ4 body for slot {dense_slot}: {e}"),
-                        )
-                    })?
+                    decompress_body_bounded(&raw, dense_slot)?
                 } else {
                     raw
                 };
@@ -1422,28 +1426,12 @@ impl DemandMetaStore {
             // slug_offset == 0, which points to slot 0's slug — scrubbing it would corrupt slot 0!
             let slot_has_disk_payload = (fm.flags & FLAG_PURGED) == 0
                 && (fm.page_id != 0 || fm.body_len != 0 || fm.flags != 0);
-            // 1. Overwrite body bytes with zeros on disk
-            if slot_has_disk_payload && fm.body_len > 0 && bodies_path.exists() {
-                let bf = OpenOptions::new().read(true).write(true).open(&bodies_path)?;
-                let zeros = vec![0_u8; fm.body_len as usize];
-                bf.write_all_at(&zeros, fm.body_offset)?;
-                gbrain_wal::fs::sync_file_strict(&bf)?;
-            }
-            // 2. Overwrite slug bytes with zeros on disk
-            if slot_has_disk_payload && slug_pool_path.exists() {
-                let sf = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&slug_pool_path)?;
-                let mut len_b = [0_u8; 2];
-                if sf.read_exact_at(&mut len_b, u64::from(fm.slug_offset)).is_ok() {
-                    let slen = u16::from_le_bytes(len_b) as usize;
-                    let zeros = vec![0_u8; 2 + slen];
-                    sf.write_all_at(&zeros, u64::from(fm.slug_offset))?;
-                    gbrain_wal::fs::sync_file_strict(&sf)?;
-                }
-            }
-            // 3. Persist explicit zero-offset purge tombstone so repeated purges remain safe and idempotent
+            let old_body_offset = fm.body_offset;
+            let old_body_len = fm.body_len;
+            let old_slug_offset = fm.slug_offset;
+            // 1. Persist and fsync the zero-offset purge tombstone in meta_fixed.bin FIRST so
+            //    a crash or concurrent --readonly reader NEVER observes a live FixedPageMeta
+            //    pointing at zeroed LZ4 body bytes or zeroed slug bytes.
             fm.page_id = fm.page_id.max(u64::from(dense_slot) + 1);
             fm.flags = FLAG_PURGED | FLAG_DELETED;
             fm.body_offset = 0;
@@ -1455,6 +1443,27 @@ impl DemandMetaStore {
                 u64::from(dense_slot) * FixedPageMeta::ENCODED_BYTES as u64,
             )?;
             gbrain_wal::fs::sync_file_strict(&mf)?;
+            // 2. Overwrite body bytes with zeros on disk
+            if slot_has_disk_payload && old_body_len > 0 && bodies_path.exists() {
+                let bf = OpenOptions::new().read(true).write(true).open(&bodies_path)?;
+                let zeros = vec![0_u8; old_body_len as usize];
+                bf.write_all_at(&zeros, old_body_offset)?;
+                gbrain_wal::fs::sync_file_strict(&bf)?;
+            }
+            // 3. Overwrite slug bytes with zeros on disk
+            if slot_has_disk_payload && slug_pool_path.exists() {
+                let sf = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&slug_pool_path)?;
+                let mut len_b = [0_u8; 2];
+                if sf.read_exact_at(&mut len_b, u64::from(old_slug_offset)).is_ok() {
+                    let slen = u16::from_le_bytes(len_b) as usize;
+                    let zeros = vec![0_u8; 2 + slen];
+                    sf.write_all_at(&zeros, u64::from(old_slug_offset))?;
+                    gbrain_wal::fs::sync_file_strict(&sf)?;
+                }
+            }
         }
 
         // 4. Rewrite bodies.bin, slug_pool.bin, and meta_fixed.bin atomically from ONLY surviving
@@ -1634,13 +1643,22 @@ impl DemandMetaStore {
         Ok(())
     }
 
-    /// Flushes overlay pages, slug deltas, disk deletions, and disk policy updates atomically.
+    /// Flushes overlay pages, slug deltas, disk deletions, disk purges, and disk policy updates atomically.
     pub fn checkpoint_flush(&self, _fs: &dyn DurableFs) -> io::Result<u64> {
-        let _gen_guard = self.generation_lock.lock().unwrap();
-        let (ov_snapshot, del_snapshot, pol_snapshot, slug_snap_opt, dicts_snap_opt, chunks_snap_opt) = {
+        let mut gen_guard = Some(self.generation_lock.lock().unwrap());
+        let (
+            ov_snapshot,
+            del_snapshot,
+            pol_snapshot,
+            purged_snapshot,
+            slug_snap_opt,
+            dicts_snap_opt,
+            chunks_snap_opt,
+        ) = {
             let ov = self.overlay.read().unwrap();
             if ov.pages_by_slot.is_empty()
                 && ov.deleted_disk_slots.is_empty()
+                && ov.purged_disk_slots.is_empty()
                 && ov.policy_disk_updates.is_empty()
                 && !ov.slug_deltas_dirty
                 && !ov.dicts_dirty
@@ -1656,6 +1674,8 @@ impl DemandMetaStore {
             let dels: Vec<(u32, i64)> = ov.deleted_disk_slots.iter().map(|(&k, &v)| (k, v)).collect();
             let pols: Vec<(u32, (u32, bool))> =
                 ov.policy_disk_updates.iter().map(|(&k, &v)| (k, v)).collect();
+            let mut purged: Vec<u32> = ov.purged_disk_slots.iter().copied().collect();
+            purged.sort_unstable();
             let slug_opt = if ov.slug_deltas_dirty || ov.slug_deltas_gen != ov.slug_deltas_persisted_gen {
                 Some((
                     ov.slug_deltas_gen,
@@ -1677,7 +1697,7 @@ impl DemandMetaStore {
             } else {
                 None
             };
-            (pages, dels, pols, slug_opt, dicts_opt, chunks_opt)
+            (pages, dels, pols, purged, slug_opt, dicts_opt, chunks_opt)
         };
 
         // Append newly updated bodies & slugs and patch fixed_meta in-place (zero full-corpus rewrite!)
@@ -1740,11 +1760,13 @@ impl DemandMetaStore {
         }
 
         // Patch existing disk FixedPageMeta entries for deleted slots and policy updates in place
+        let mf_len = mf.metadata()?.len();
         let mut raw_fm = [0_u8; FixedPageMeta::ENCODED_BYTES];
         for &(slot, del_ts) in &del_snapshot {
             if slot < max_slot && !ov_snapshot.contains_key(&slot) {
                 let off = u64::from(slot) * FixedPageMeta::ENCODED_BYTES as u64;
-                if mf.read_exact_at(&mut raw_fm, off).is_ok() {
+                if off + FixedPageMeta::ENCODED_BYTES as u64 <= mf_len {
+                    mf.read_exact_at(&mut raw_fm, off)?;
                     let mut fm = FixedPageMeta::decode(&raw_fm);
                     fm.deleted_at_us = del_ts;
                     fm.flags |= FLAG_DELETED;
@@ -1755,7 +1777,8 @@ impl DemandMetaStore {
         for &(slot, (acl_ref, is_pub)) in &pol_snapshot {
             if slot < max_slot && !ov_snapshot.contains_key(&slot) {
                 let off = u64::from(slot) * FixedPageMeta::ENCODED_BYTES as u64;
-                if mf.read_exact_at(&mut raw_fm, off).is_ok() {
+                if off + FixedPageMeta::ENCODED_BYTES as u64 <= mf_len {
+                    mf.read_exact_at(&mut raw_fm, off)?;
                     let mut fm = FixedPageMeta::decode(&raw_fm);
                     fm.acl_ref = acl_ref;
                     if is_pub {
@@ -1832,7 +1855,14 @@ impl DemandMetaStore {
                 ov.chunks_dirty = ov.chunks_gen != ov.chunks_persisted_gen;
             }
         }
-        Ok(u64::from(max_slot))
+        drop(gen_guard.take());
+        for slot in purged_snapshot {
+            let still_purged = self.overlay.read().unwrap().purged_disk_slots.contains(&slot);
+            if still_purged {
+                self.physical_purge_slot(slot)?;
+            }
+        }
+        Ok(u64::from(self.handles_arc().disk_slot_count.max(max_slot)))
     }
 
     /// Scans on-disk `meta_fixed.bin` to report exact `(live_pages, deleted_pages, purged_pages, purged_slots)`.
@@ -1962,12 +1992,7 @@ impl DemandMetaStore {
                 let mut raw = vec![0_u8; fm.body_len as usize];
                 if bf.read_exact_at(&mut raw, fm.body_offset).is_ok() {
                     let decomp = if (fm.flags & FLAG_COMPRESSED) != 0 {
-                        lz4_flex::decompress_size_prepended(&raw).map_err(|e| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!("corrupt LZ4 body for slot {slot} during rebuild: {e}"),
-                            )
-                        })?
+                        decompress_body_bounded(&raw, slot)?
                     } else {
                         raw
                     };
@@ -2005,6 +2030,31 @@ impl DemandMetaStore {
         }
         Ok((num_slots, purged_slots))
     }
+}
+
+const MAX_DECOMPRESSED_BODY_BYTES: usize = 128 * 1024 * 1024;
+
+fn decompress_body_bounded(raw: &[u8], slot: u32) -> io::Result<Vec<u8>> {
+    let (uncomp_len, payload) = lz4_flex::block::uncompressed_size(raw).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt LZ4 size header for slot {slot}: {e}"),
+        )
+    })?;
+    if uncomp_len > MAX_DECOMPRESSED_BODY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "LZ4 decompressed body size {uncomp_len} exceeds limit {MAX_DECOMPRESSED_BODY_BYTES} for slot {slot}"
+            ),
+        ));
+    }
+    lz4_flex::block::decompress(payload, uncomp_len).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("corrupt LZ4 body for slot {slot}: {e}"),
+        )
+    })
 }
 
 static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

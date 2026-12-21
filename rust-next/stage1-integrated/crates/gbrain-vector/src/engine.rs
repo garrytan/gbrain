@@ -17,6 +17,23 @@ pub const EXACT_FALLBACK_CHUNK_LIMIT: usize = 10_000;
 pub const EXPECTED_VECTOR_SPACE_ID: u32 = 1;
 const VECTOR_META_FILE: &str = "vector_meta.bin";
 const VECTOR_META_MAGIC: &[u8; 8] = b"GBVECM01";
+const CLEARED_CHUNKS_FILE: &str = "cleared_vector_chunks.bin";
+
+fn read_regular_optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(sym) => {
+            if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing symlink or non-regular vector file: {}", path.display()),
+                ));
+            }
+            Ok(Some(std::fs::read(path)?))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct L0VectorEntry {
@@ -125,6 +142,7 @@ pub struct VectorEngine {
     l0_persist_lock: std::sync::Mutex<()>,
     purged_slots: RwLock<HashSet<u32>>,
     cleared_disk_slots: RwLock<HashMap<u32, Lsn>>,
+    cleared_disk_chunks: RwLock<HashMap<u64, Lsn>>,
     active_searches: AtomicUsize,
     effective_vcpus: usize,
 }
@@ -138,10 +156,18 @@ impl VectorEngine {
         let root = root.as_ref().to_path_buf();
         let fp16 = NonResidentFp16Store::open_or_empty(&root, fp16_cache_mb)?;
         let ivfpq_path = root.join("ivfpq_index.bin");
-        let ivfpq = if ivfpq_path.exists() {
-            Some(PartitionedIvfPqIndex::open(&ivfpq_path, part_cache_mb)?)
-        } else {
-            None
+        let ivfpq = match std::fs::symlink_metadata(&ivfpq_path) {
+            Ok(sym) => {
+                if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "refusing symlink or non-regular ivfpq_index.bin",
+                    ));
+                }
+                Some(PartitionedIvfPqIndex::open(&ivfpq_path, part_cache_mb)?)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
         };
         let index_lsn = Self::load_index_lsn(&root.join(VECTOR_META_FILE))?;
         let l0_map = Self::load_l0_file(&root.join("l0_vectors.bin"))?;
@@ -149,6 +175,11 @@ impl VectorEngine {
             Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?
                 .into_iter()
                 .map(|s| (s, Lsn::ZERO))
+                .collect();
+        let cleared_chunks: HashMap<u64, Lsn> =
+            Self::load_cleared_chunks_file(&root.join(CLEARED_CHUNKS_FILE))?
+                .into_iter()
+                .map(|c| (c, Lsn::ZERO))
                 .collect();
         Ok(Arc::new(Self {
             root,
@@ -162,6 +193,7 @@ impl VectorEngine {
             l0_persist_lock: std::sync::Mutex::new(()),
             purged_slots: RwLock::new(HashSet::new()),
             cleared_disk_slots: RwLock::new(cleared_disk),
+            cleared_disk_chunks: RwLock::new(cleared_chunks),
             active_searches: AtomicUsize::new(0),
             effective_vcpus: crate::cpu_quota::detect_effective_vcpus(),
         }))
@@ -221,14 +253,13 @@ impl VectorEngine {
         };
         let stale_l0 = root.join("l0_vectors.bin");
         let stale_cleared = root.join("cleared_vector_slots.bin");
+        let stale_cleared_chunks = root.join(CLEARED_CHUNKS_FILE);
         let mut removed_stale = false;
-        if stale_l0.exists() {
-            std::fs::remove_file(&stale_l0)?;
-            removed_stale = true;
-        }
-        if stale_cleared.exists() {
-            std::fs::remove_file(&stale_cleared)?;
-            removed_stale = true;
+        for stale in [&stale_l0, &stale_cleared, &stale_cleared_chunks] {
+            if stale.try_exists()? {
+                std::fs::remove_file(stale)?;
+                removed_stale = true;
+            }
         }
         if removed_stale {
             crate::sync_dir_strict(root)?;
@@ -246,6 +277,7 @@ impl VectorEngine {
             l0_persist_lock: std::sync::Mutex::new(()),
             purged_slots: RwLock::new(HashSet::new()),
             cleared_disk_slots: RwLock::new(HashMap::new()),
+            cleared_disk_chunks: RwLock::new(HashMap::new()),
             active_searches: AtomicUsize::new(0),
             effective_vcpus: crate::cpu_quota::detect_effective_vcpus(),
         }))
@@ -256,15 +288,16 @@ impl VectorEngine {
         use crate::fp16_store::FP16_DIR_ENTRY_BYTES;
         let mut out = HashSet::new();
         let cleared = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
+        let cleared_chunks = Self::load_cleared_chunks_file(&root.join(CLEARED_CHUNKS_FILE))?;
         let l0 = Self::load_l0_file(&root.join("l0_vectors.bin"))?;
         let dir_path = root.join("fp16_dir.bin");
-        if dir_path.exists() {
-            let raw = std::fs::read(&dir_path)?;
+        if let Some(raw) = read_regular_optional_file(&dir_path)? {
             for chunk in raw.as_chunks::<FP16_DIR_ENTRY_BYTES>().0 {
                 let e = Fp16DirEntry::decode(chunk);
                 if e.chunk_id != 0
                     && e.emb_state == EMB_READY
                     && !cleared.contains(&e.dense_slot)
+                    && !cleared_chunks.contains(&e.chunk_id)
                     && !l0.contains_key(&e.dense_slot)
                 {
                     out.insert(e.chunk_id);
@@ -295,12 +328,17 @@ impl VectorEngine {
         let n_entries = (dir_raw.len() / FP16_DIR_ENTRY_BYTES)
             .min(vec_raw.len() / FP16_VEC_BYTES);
         let cleared = Self::load_cleared_slots_file(&root.join("cleared_vector_slots.bin"))?;
+        let cleared_chunks = Self::load_cleared_chunks_file(&root.join(CLEARED_CHUNKS_FILE))?;
         let mut ready_slots = Vec::new();
         let mut ready_orig = Vec::new();
         for vi in 0..n_entries {
             let eo = vi * FP16_DIR_ENTRY_BYTES;
             let e = Fp16DirEntry::decode(dir_raw[eo..eo + FP16_DIR_ENTRY_BYTES].try_into().unwrap());
-            if e.chunk_id != 0 && e.emb_state == EMB_READY && !cleared.contains(&e.dense_slot) {
+            if e.chunk_id != 0
+                && e.emb_state == EMB_READY
+                && !cleared.contains(&e.dense_slot)
+                && !cleared_chunks.contains(&e.chunk_id)
+            {
                 ready_slots.push(e.dense_slot);
                 ready_orig.push(vi as u32);
             }
@@ -397,10 +435,9 @@ impl VectorEngine {
     }
 
     fn load_index_lsn(path: &Path) -> io::Result<Lsn> {
-        if !path.exists() {
+        let Some(raw) = read_regular_optional_file(path)? else {
             return Ok(Lsn::ZERO);
-        }
-        let raw = std::fs::read(path)?;
+        };
         if raw.len() != 20 || &raw[0..8] != VECTOR_META_MAGIC {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -432,6 +469,7 @@ impl VectorEngine {
         }
         let Some(bytes) = vector_bytes else {
             let mut l0 = self.l0_by_slot.write().unwrap();
+            let mut cleared_chunks = self.cleared_disk_chunks.write().unwrap();
             let mut changed = false;
             if let Some(v) = l0.get_mut(&dense_slot) {
                 let before = v.len();
@@ -441,6 +479,15 @@ impl VectorEngine {
                     l0.remove(&dense_slot);
                 }
             }
+            if self.fp16.num_vectors() > 0 {
+                let prev = cleared_chunks.get(&chunk_id).copied();
+                let next_lsn = prev.map_or(lsn, |p| p.min(lsn));
+                if prev != Some(next_lsn) {
+                    cleared_chunks.insert(chunk_id, next_lsn);
+                    changed = true;
+                }
+            }
+            drop(cleared_chunks);
             drop(l0);
             if changed {
                 self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
@@ -459,6 +506,7 @@ impl VectorEngine {
         {
             let mut l0 = self.l0_by_slot.write().unwrap();
             let mut cleared = self.cleared_disk_slots.write().unwrap();
+            let mut cleared_chunks = self.cleared_disk_chunks.write().unwrap();
             let mut purged = self.purged_slots.write().unwrap();
             let vec_list = l0.entry(dense_slot).or_default();
             vec_list.retain(|e| e.chunk_id != chunk_id);
@@ -485,6 +533,7 @@ impl VectorEngine {
                     })
                     .or_insert(lsn);
             }
+            cleared_chunks.remove(&chunk_id);
             purged.remove(&dense_slot);
             self.l0_dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.l0_dirty.store(true, Ordering::Release);
@@ -518,9 +567,10 @@ impl VectorEngine {
         if !is_dirty {
             return Ok(());
         }
-        let (snap_gen, buf_opt, cleared_buf_opt): (u64, Option<Vec<u8>>, Option<Vec<u8>>) = {
+        let (snap_gen, buf_opt, cleared_buf_opt, cleared_chunks_buf_opt) = {
             let l0 = self.l0_by_slot.read().unwrap();
             let cleared = self.cleared_disk_slots.read().unwrap();
+            let cleared_chunks = self.cleared_disk_chunks.read().unwrap();
             let cur_gen = self.l0_dirty_gen.load(Ordering::Acquire);
             let total: u32 = l0.values().map(|v| v.len() as u32).sum();
             let buf = if total == 0 {
@@ -553,14 +603,27 @@ impl VectorEngine {
                 }
                 Some(cbuf)
             };
-            (cur_gen, buf, cleared_buf)
+            let cleared_chunks_buf = if cleared_chunks.is_empty() {
+                None
+            } else {
+                let mut sorted: Vec<u64> = cleared_chunks.keys().copied().collect();
+                sorted.sort_unstable();
+                let mut cbuf = Vec::with_capacity(4 + sorted.len() * 8);
+                cbuf.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+                for cid in sorted {
+                    cbuf.extend_from_slice(&cid.to_le_bytes());
+                }
+                Some(cbuf)
+            };
+            (cur_gen, buf, cleared_buf, cleared_chunks_buf)
         };
         let dst = self.root.join("l0_vectors.bin");
         let cdst = self.root.join("cleared_vector_slots.bin");
+        let ccdst = self.root.join(CLEARED_CHUNKS_FILE);
         let write_l0 = |opt: Option<&[u8]>| -> io::Result<()> {
             match opt {
                 None => {
-                    if dst.exists() {
+                    if dst.try_exists()? {
                         std::fs::remove_file(&dst)?;
                         crate::sync_dir_strict(&self.root)?;
                     }
@@ -571,20 +634,22 @@ impl VectorEngine {
             }
             Ok(())
         };
-        match cleared_buf_opt.as_deref() {
-            Some(cbuf) => {
-                // Fail-closed crash ordering: persist cleared_vector_slots.bin BEFORE updating/removing
-                // l0_vectors.bin so a crash never resurrects cleared/quarantined on-disk vectors.
-                Self::write_atomic_synced(&self.root, "cleared_vector_slots.bin", cbuf)?;
-                write_l0(buf_opt.as_deref())?;
-            }
-            None => {
-                write_l0(buf_opt.as_deref())?;
-                if cdst.exists() {
-                    std::fs::remove_file(&cdst)?;
-                    crate::sync_dir_strict(&self.root)?;
-                }
-            }
+        // Fail-closed crash ordering: persist tombstones BEFORE updating/removing l0_vectors.bin
+        // so a crash never resurrects cleared/quarantined on-disk vectors.
+        if let Some(cbuf) = cleared_buf_opt.as_deref() {
+            Self::write_atomic_synced(&self.root, "cleared_vector_slots.bin", cbuf)?;
+        }
+        if let Some(ccbuf) = cleared_chunks_buf_opt.as_deref() {
+            Self::write_atomic_synced(&self.root, CLEARED_CHUNKS_FILE, ccbuf)?;
+        }
+        write_l0(buf_opt.as_deref())?;
+        if cleared_buf_opt.is_none() && cdst.try_exists()? {
+            std::fs::remove_file(&cdst)?;
+            crate::sync_dir_strict(&self.root)?;
+        }
+        if cleared_chunks_buf_opt.is_none() && ccdst.try_exists()? {
+            std::fs::remove_file(&ccdst)?;
+            crate::sync_dir_strict(&self.root)?;
         }
         self.l0_persisted_gen.fetch_max(snap_gen, Ordering::AcqRel);
         {
@@ -596,12 +661,54 @@ impl VectorEngine {
         Ok(())
     }
 
+    fn load_cleared_chunks_file(path: &Path) -> io::Result<HashSet<u64>> {
+        let mut out = HashSet::new();
+        let Some(raw) = read_regular_optional_file(path)? else {
+            return Ok(out);
+        };
+        if raw.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated cleared_vector_chunks.bin header",
+            ));
+        }
+        let count = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
+        let expected_len = 4_usize
+            .checked_add(count.checked_mul(8).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cleared_vector_chunks.bin count overflow",
+                )
+            })?)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cleared_vector_chunks.bin size overflow",
+                )
+            })?;
+        if raw.len() != expected_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "corrupt cleared_vector_chunks.bin: len {} != expected {}",
+                    raw.len(),
+                    expected_len
+                ),
+            ));
+        }
+        out.reserve(count);
+        for i in 0..count {
+            let o = 4 + i * 8;
+            out.insert(u64::from_le_bytes(raw[o..o + 8].try_into().unwrap()));
+        }
+        Ok(out)
+    }
+
     fn load_cleared_slots_file(path: &Path) -> io::Result<HashSet<u32>> {
         let mut out = HashSet::new();
-        if !path.exists() {
+        let Some(raw) = read_regular_optional_file(path)? else {
             return Ok(out);
-        }
-        let raw = std::fs::read(path)?;
+        };
         if raw.len() < 4 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -642,10 +749,9 @@ impl VectorEngine {
 
     fn load_l0_file(path: &Path) -> io::Result<HashMap<u32, Vec<L0VectorEntry>>> {
         let mut out: HashMap<u32, Vec<L0VectorEntry>> = HashMap::new();
-        if !path.exists() {
+        let Some(raw) = read_regular_optional_file(path)? else {
             return Ok(out);
-        }
-        let raw = std::fs::read(path)?;
+        };
         if raw.len() < 4 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -772,7 +878,12 @@ impl VectorEngine {
         let idx_lsn = *self.index_lsn.read().unwrap();
         let l0_guard = self.l0_by_slot.read().unwrap();
         let cleared_disk = self.cleared_disk_slots.read().unwrap().clone();
+        let cleared_chunks_map = self.cleared_disk_chunks.read().unwrap().clone();
         let purged = self.purged_slots.read().unwrap().clone();
+        let shadowed_chunks: HashSet<u64> = cleared_chunks_map
+            .iter()
+            .filter_map(|(&cid, &clsn)| (clsn <= snap.durable_lsn).then_some(cid))
+            .collect();
 
         let mut shadowed_slots: HashSet<u32> = purged;
         for (&slot, &clear_lsn) in &cleared_disk {
@@ -825,7 +936,7 @@ impl VectorEngine {
                 let target_hits = opts.top_k.saturating_add(16);
                 for (vi, cosine) in scored {
                     let dir = self.fp16.read_dir_entry(vi)?;
-                    if dir.emb_state == EMB_QUARANTINED {
+                    if dir.chunk_id == 0 || dir.emb_state != EMB_READY {
                         continue;
                     }
                     if u32::from(dir.vector_space_id) != opts.expected_space_id {
@@ -833,6 +944,7 @@ impl VectorEngine {
                     }
                     if snap.wal_tail_mask.is_deleted_or_purged(dir.dense_slot)
                         || shadowed_slots.contains(&dir.dense_slot)
+                        || shadowed_chunks.contains(&dir.chunk_id)
                     {
                         continue;
                     }
@@ -920,10 +1032,16 @@ impl VectorEngine {
                 self.fp16.prefetch_dir_entries(&dir_prefetch);
                 for (vi, cosine) in reranked {
                     let dir = self.fp16.read_dir_entry(vi)?;
-                    if dir.emb_state == EMB_QUARANTINED {
+                    if dir.chunk_id == 0 || dir.emb_state != EMB_READY {
                         continue;
                     }
                     if u32::from(dir.vector_space_id) != opts.expected_space_id {
+                        continue;
+                    }
+                    if snap.wal_tail_mask.is_deleted_or_purged(dir.dense_slot)
+                        || shadowed_slots.contains(&dir.dense_slot)
+                        || shadowed_chunks.contains(&dir.chunk_id)
+                    {
                         continue;
                     }
                     best_by_chunk.push(VectorHit {

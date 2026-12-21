@@ -411,7 +411,8 @@ impl PartitionedIvfPqIndex {
                 dst.copy_from_slice(&s[vi * FP16_VEC_BYTES..(vi + 1) * FP16_VEC_BYTES]);
                 Ok(())
             } else if let Some(f) = fp16_file {
-                f.read_exact_at(dst, (vi as u64) * (FP16_VEC_BYTES as u64))
+                let file_vi = orig_vec_ids.map(|ids| u64::from(ids[vi])).unwrap_or(vi as u64);
+                f.read_exact_at(dst, file_vi * (FP16_VEC_BYTES as u64))
             } else {
                 unreachable!()
             }
@@ -825,9 +826,12 @@ impl PartitionedIvfPqIndex {
                                     &mut v,
                                 );
                             } else if let Some(f) = fp16_file {
+                                let file_vi = orig_vec_ids
+                                    .map(|ids| u64::from(ids[vi]))
+                                    .unwrap_or(vi as u64);
                                 if let Err(e) = f.read_exact_at(
                                     &mut rbuf,
-                                    (vi as u64) * (FP16_VEC_BYTES as u64),
+                                    file_vi * (FP16_VEC_BYTES as u64),
                                 ) {
                                     let mut guard = first_err_ref.lock().unwrap();
                                     if guard.is_none() {

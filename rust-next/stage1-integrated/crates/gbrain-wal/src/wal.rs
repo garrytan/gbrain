@@ -698,9 +698,10 @@ fn record_known_acl_policy(
     if let WalOp::UpdatePolicy {
         acl_ref,
         is_public_world,
+        affected_slots,
         ..
     } = op
-        && (*acl_ref != 0 || !*is_public_world)
+        && (*acl_ref != 0 || !*is_public_world || affected_slots.is_empty())
         && known.get(acl_ref).is_none_or(|prev| lsn >= prev.lsn)
     {
         known.insert(
@@ -732,11 +733,9 @@ fn apply_op_to_tail_mask(
             let clamped_by_tail = mask
                 .acl_policy_overrides
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let clamped_by_known = known_acl_policies
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let effective_public = *is_public_world && clamped_by_tail && clamped_by_known;
             mask.policy_overrides.insert(
@@ -766,7 +765,7 @@ fn apply_op_to_tail_mask(
             ..
         } => {
             record_known_acl_policy(known_acl_policies, lsn, op);
-            if *acl_ref != 0 || !*is_public_world {
+            if *acl_ref != 0 || !*is_public_world || affected_slots.is_empty() {
                 mask.acl_policy_overrides.insert(
                     *acl_ref,
                     WalAclPolicyOverride {
@@ -775,6 +774,8 @@ fn apply_op_to_tail_mask(
                         lsn,
                     },
                 );
+            }
+            if *acl_ref != 0 || !*is_public_world {
                 for ov in mask.policy_overrides.values_mut() {
                     if ov.acl_ref == *acl_ref {
                         ov.is_public_world = *is_public_world;
@@ -785,11 +786,9 @@ fn apply_op_to_tail_mask(
             let clamped_by_tail = mask
                 .acl_policy_overrides
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let clamped_by_known = known_acl_policies
                 .get(acl_ref)
-                .filter(|a| *acl_ref != 0 || !a.is_public_world)
                 .is_none_or(|a| a.is_public_world);
             let effective_public = *is_public_world && clamped_by_tail && clamped_by_known;
             for &slot in affected_slots {
@@ -1021,14 +1020,25 @@ impl WalEngine {
             return;
         }
         let excess = idempotency.len() - MAX_RETAINED_CHECKPOINTED_RECEIPTS;
-        let mut checkpointed: Vec<(u64, String)> = idempotency
-            .iter()
-            .filter(|(_, r)| r.checkpoint_state == Some(CheckpointState::Checkpointed))
-            .map(|(k, r)| (r.lsn.map_or(0, Lsn::get), k.clone()))
-            .collect();
-        checkpointed.sort_unstable();
-        for (_, k) in checkpointed.into_iter().take(excess) {
-            idempotency.remove(&k);
+        let mut by_tx_lsn: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (k, r) in idempotency.iter() {
+            if r.checkpoint_state == Some(CheckpointState::Checkpointed) {
+                by_tx_lsn
+                    .entry(r.lsn.map_or(0, Lsn::get))
+                    .or_default()
+                    .push(k.clone());
+            }
+        }
+        let mut removed = 0_usize;
+        for (_, keys) in by_tx_lsn {
+            if removed >= excess {
+                break;
+            }
+            for k in keys {
+                if idempotency.remove(&k).is_some() {
+                    removed += 1;
+                }
+            }
         }
     }
 
@@ -3431,5 +3441,52 @@ mod tests {
             err,
             WalError::Contract(ContractError::UnsupportedVersion { found: 1, expected: 2 })
         ));
+    }
+
+    #[test]
+    fn prune_bounded_checkpointed_receipts_evicts_whole_transactions_atomically() {
+        let mut map = HashMap::new();
+        // Insert a 3-op multi-op transaction at LSN 10 (all 3 receipts share lsn=10).
+        for idx in 0..3 {
+            map.insert(
+                format!("tx-oldest-{idx}"),
+                WriteRequestReceiptV2 {
+                    request_id: format!("tx-oldest-{idx}"),
+                    status: WriteRequestStatus::Committed,
+                    epoch: Some(10),
+                    lsn: Some(Lsn(10)),
+                    checkpoint_state: Some(CheckpointState::Checkpointed),
+                    payload_sha256: Some("fp-10".into()),
+                    committed_at_us: Some(10),
+                },
+            );
+        }
+        // Fill remaining capacity so total == MAX_RETAINED_CHECKPOINTED_RECEIPTS + 1 (excess = 1).
+        for i in 0..(MAX_RETAINED_CHECKPOINTED_RECEIPTS - 2) {
+            let lsn_v = 100 + i as u64;
+            map.insert(
+                format!("tx-{lsn_v}"),
+                WriteRequestReceiptV2 {
+                    request_id: format!("tx-{lsn_v}"),
+                    status: WriteRequestStatus::Committed,
+                    epoch: Some(lsn_v),
+                    lsn: Some(Lsn(lsn_v)),
+                    checkpoint_state: Some(CheckpointState::Checkpointed),
+                    payload_sha256: None,
+                    committed_at_us: Some(lsn_v as i64),
+                },
+            );
+        }
+        assert_eq!(map.len(), MAX_RETAINED_CHECKPOINTED_RECEIPTS + 1);
+        WalEngine::prune_bounded_checkpointed_receipts(&mut map);
+        // All 3 companion receipts from LSN 10 must be evicted together (never split mid-tx).
+        let remaining_lsn10 = (0..3)
+            .filter(|idx| map.contains_key(&format!("tx-oldest-{idx}")))
+            .count();
+        assert_eq!(
+            remaining_lsn10, 0,
+            "boundary transaction at LSN 10 must be pruned whole, never half-evicted"
+        );
+        assert_eq!(map.len(), MAX_RETAINED_CHECKPOINTED_RECEIPTS - 2);
     }
 }

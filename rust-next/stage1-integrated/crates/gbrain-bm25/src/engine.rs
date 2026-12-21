@@ -575,8 +575,19 @@ impl TieredBm25Engine {
         let current_path = self.bm25_dir.join("CURRENT");
         let mut retries = 0_u32;
         loop {
-            if !current_path.exists() {
-                return Ok(retries);
+            match std::fs::symlink_metadata(&current_path) {
+                Ok(sym) => {
+                    if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "refusing symlink or non-regular bm25 CURRENT manifest",
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(retries);
+                }
+                Err(e) => return Err(e),
             }
             let raw = match std::fs::read(&current_path) {
                 Ok(b) => b,
@@ -627,12 +638,18 @@ impl TieredBm25Engine {
             for s in m.deleted_slots {
                 del.insert(s);
             }
-            *self.seg_set.write().unwrap() = Arc::new(SegmentSet::new(
-                m.manifest_gen,
-                Lsn(m.checkpoint_lsn),
-                segs,
-                del,
-            ));
+            let new_cp = Lsn(m.checkpoint_lsn);
+            {
+                let mut seg_w = self.seg_set.write().unwrap();
+                let mut l0_w = self.l0.write().unwrap();
+                *seg_w = Arc::new(SegmentSet::new(m.manifest_gen, new_cp, segs, del));
+                l0_w.slots.retain(|_, (op_lsn, _)| *op_lsn > new_cp);
+                l0_w.deleted_slots.retain(|_, del_lsn| *del_lsn > new_cp);
+            }
+            self.dead_df_cache.write().unwrap().clear();
+            self.seg_stats_cache.write().unwrap().clear();
+            self.dead_term_acc.write().unwrap().clear();
+            self.public_df_acc.write().unwrap().clear();
             return Ok(retries);
         }
     }
@@ -1152,12 +1169,14 @@ impl TieredBm25Engine {
             return true;
         }
         if let Some(&(op_lsn, _)) = l0.slots.get(&slot)
+            && op_lsn > seg_set.checkpoint_lsn
             && op_lsn <= snap.durable_lsn
             && op_lsn > seg.header.max_lsn
         {
             return true;
         }
         if let Some(&del_lsn) = l0.deleted_slots.get(&slot)
+            && del_lsn > seg_set.checkpoint_lsn
             && del_lsn <= snap.durable_lsn
             && del_lsn > seg.header.max_lsn
         {
@@ -1226,7 +1245,8 @@ impl TieredBm25Engine {
                 dead.insert(s);
             }
             for (&s, &(op_lsn, _)) in &l0.slots {
-                if op_lsn <= snap.durable_lsn
+                if op_lsn > seg_set.checkpoint_lsn
+                    && op_lsn <= snap.durable_lsn
                     && op_lsn > seg.header.max_lsn
                     && seg.present_slots.contains(s)
                 {
@@ -1234,7 +1254,8 @@ impl TieredBm25Engine {
                 }
             }
             for (&s, &del_lsn) in &l0.deleted_slots {
-                if del_lsn <= snap.durable_lsn
+                if del_lsn > seg_set.checkpoint_lsn
+                    && del_lsn <= snap.durable_lsn
                     && del_lsn > seg.header.max_lsn
                     && seg.present_slots.contains(s)
                 {
@@ -1422,7 +1443,8 @@ impl TieredBm25Engine {
         }
 
         let l0_slot_visible = |slot: u32, op_lsn: Lsn| -> bool {
-            op_lsn <= snap.durable_lsn
+            op_lsn > seg_set.checkpoint_lsn
+                && op_lsn <= snap.durable_lsn
                 && !snap.wal_tail_mask.is_deleted_or_purged(slot)
                 && !snap
                     .wal_tail_mask
@@ -3876,6 +3898,76 @@ mod tests {
             res_null.null_vector_hits.iter().any(|h| h.chunk_id == 5000),
             "WAND must retain lower-scoring EMB_NULL chunk in null_vector_hits"
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reload_readonly_evicts_superseded_l0_and_rejects_symlink_current() {
+        let tmp = std::env::temp_dir().join(format!(
+            "gbrain-bm25-reload-l0-evict-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let writer = TieredBm25Engine::open_or_empty(&tmp).unwrap();
+        writer.apply_put_page(
+            1,
+            Lsn(10),
+            true,
+            vec![(101, 0, EMB_READY, "ephemeral secretphrase alpha".into())],
+        );
+        writer.apply_put_page(
+            2,
+            Lsn(11),
+            true,
+            vec![(201, 0, EMB_READY, "survivor document beta".into())],
+        );
+        writer.flush_and_compact_uncancellable(false, &HashSet::new()).unwrap();
+
+        let reader = TieredBm25Engine::open_or_empty(&tmp).unwrap();
+        // Simulate reader holding a stale L0 entry at LSN 15 before writer purges & compacts at LSN 20.
+        reader.apply_put_page(
+            1,
+            Lsn(15),
+            true,
+            vec![(102, 0, EMB_READY, "ephemeral secretphrase updated".into())],
+        );
+
+        let mut purged = HashSet::new();
+        purged.insert(1);
+        writer.apply_delete_or_purge_page(1, Lsn(20));
+        writer.flush_and_compact_uncancellable(true, &purged).unwrap();
+
+        reader.reload_readonly().unwrap();
+        let snap = ConsistentSnapshot {
+            checkpoint_lsn: Lsn(20),
+            durable_lsn: Lsn(20),
+            policy_epoch: 0,
+            caller_grant_epoch: 0,
+            wal_tail_mask: WalTailMask::default(),
+        };
+        let res = reader
+            .search("secretphrase", None, &snap, &Bm25SearchOptions::default())
+            .unwrap();
+        assert!(
+            res.hits.is_empty(),
+            "reload_readonly must evict superseded L0 entries so purged terms cannot resurrect"
+        );
+        let res2 = reader
+            .search("survivor", None, &snap, &Bm25SearchOptions::default())
+            .unwrap();
+        assert_eq!(res2.hits.len(), 1);
+
+        // Symlinked CURRENT must fail closed with PermissionDenied.
+        #[cfg(unix)]
+        {
+            let cur_path = tmp.join("bm25").join("CURRENT");
+            let real_copy = tmp.join("bm25").join("CURRENT.real");
+            std::fs::rename(&cur_path, &real_copy).unwrap();
+            std::os::unix::fs::symlink(&real_copy, &cur_path).unwrap();
+            let err = reader.reload_readonly().expect_err("refuse symlink CURRENT");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -146,6 +146,8 @@ struct FactStoreDisk {
     withdrawals_v1: HashSet<WithdrawalKey>,
     legacy_prefixes: HashSet<(String, String, String)>,
     purges: HashSet<WithdrawalKey>,
+    #[serde(default)]
+    deleted_slots: HashSet<u32>,
 }
 
 pub struct FactStore {
@@ -302,8 +304,17 @@ impl FactStore {
                     !(matches_v2 || matches_v1 || matches_legacy)
                 });
             }
+            WalOp::PutPage { dense_slot, .. } => {
+                mutated = st.deleted_slots.remove(dense_slot);
+            }
+            WalOp::DeletePage { dense_slot, .. } => {
+                mutated = st.deleted_slots.insert(*dense_slot);
+            }
             WalOp::PurgePage { dense_slot, .. } => {
+                let before = st.facts.len();
                 st.facts.retain(|f| f.origin_dense_slot != Some(*dense_slot));
+                let rem_del = st.deleted_slots.remove(dense_slot);
+                mutated = st.facts.len() != before || rem_del;
             }
             _ => {
                 mutated = false;
@@ -346,10 +357,8 @@ impl FactStore {
     pub fn subject_covers_fact(w_subject: &str, f: &FactRecord) -> bool {
         let src_slug = f.source_markdown_slug.as_deref().unwrap_or("");
         let ent_slug = f.entity_slug.as_deref().unwrap_or("");
-        if src_slug.starts_with("memory/members/") || ent_slug.starts_with("memory/members/") {
-            let src_match = src_slug.starts_with("memory/members/") && w_subject == src_slug;
-            let ent_match = ent_slug.starts_with("memory/members/") && w_subject == ent_slug;
-            return src_match || ent_match;
+        if src_slug.starts_with("memory/members/") {
+            return w_subject == src_slug;
         }
         if w_subject == "*" {
             return true;
@@ -370,7 +379,7 @@ impl FactStore {
         allowed_slots: Option<&roaring::RoaringBitmap>,
     ) -> bool {
         if let Some(slot) = f.origin_dense_slot {
-            if snap.wal_tail_mask.is_deleted_or_purged(slot) {
+            if st.deleted_slots.contains(&slot) || snap.wal_tail_mask.is_deleted_or_purged(slot) {
                 return true;
             }
             if let Some(allow) = allowed_slots

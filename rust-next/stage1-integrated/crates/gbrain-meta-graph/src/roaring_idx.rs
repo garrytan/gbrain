@@ -98,6 +98,22 @@ struct LiveDeltaBitmaps {
     page_chunks_overlay: HashMap<u32, PageChunkRange>,
 }
 
+fn read_regular_optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("refusing symlink or non-regular file: {}", path.display()),
+                ));
+            }
+            Ok(Some(std::fs::read(path)?))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Demand-paged Roaring bitmap index: `open()` reads ONLY the compact TOC (~8-16 KiB -> <2 ms),
 /// loading compressed Roaring bitmaps lazily via `FileExt::read_at`.
 pub struct DemandRoaringIndex {
@@ -253,6 +269,15 @@ impl DemandRoaringIndex {
             let tag_json = serde_json::to_vec(&tag_map)
                 .map_err(|e| io::Error::other(e.to_string()))?;
             write_atomic_file(root, "page_tags_auth.json", &tag_json)?;
+        } else {
+            let tags_path = root.join("page_tags_auth.json");
+            if tags_path.try_exists()? {
+                std::fs::remove_file(&tags_path)?;
+            }
+        }
+        let deltas_path = root.join("roaring_deltas.bin");
+        if deltas_path.try_exists()? {
+            std::fs::remove_file(&deltas_path)?;
         }
         sync_dir_path(root)?;
 
@@ -262,10 +287,9 @@ impl DemandRoaringIndex {
     /// Loads persisted authoritative `by_tag` mappings for derived index rebuilds.
     pub fn load_authoritative_tags(root: &Path) -> io::Result<HashMap<u32, RoaringBitmap>> {
         let p = root.join("page_tags_auth.json");
-        if !p.exists() {
+        let Some(raw) = read_regular_optional_file(&p)? else {
             return Ok(HashMap::new());
-        }
-        let raw = std::fs::read(&p)?;
+        };
         let map: BTreeMap<u32, Vec<u32>> = serde_json::from_slice(&raw).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -340,13 +364,18 @@ impl DemandRoaringIndex {
         Ok(arc)
     }
 
-    pub fn apply_wal_op(&self, op: &WalOp, type_id: Option<u16>, source_id: Option<u16>) {
+    pub fn apply_wal_op(
+        &self,
+        op: &WalOp,
+        type_id: Option<u16>,
+        source_id: Option<u16>,
+    ) -> io::Result<()> {
         let (disk_acl_bm, disk_live_bm, disk_quar_bm) =
             if let WalOp::UpdatePolicy { acl_ref, .. } = op {
                 (
-                    self.load_disk_bitmap(KIND_BY_ACL, *acl_ref).ok(),
-                    self.load_disk_bitmap(KIND_LIVE_PAGES, 0).ok(),
-                    self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0).ok(),
+                    Some(self.load_disk_bitmap(KIND_BY_ACL, *acl_ref)?),
+                    Some(self.load_disk_bitmap(KIND_LIVE_PAGES, 0)?),
+                    Some(self.load_disk_bitmap(KIND_QUARANTINED_PAGES, 0)?),
                 )
             } else {
                 (None, None, None)
@@ -505,7 +534,9 @@ impl DemandRoaringIndex {
                     }
                     bm
                 };
+                let mut acl_override_mutated = false;
                 for &slot in affected_slots {
+                    acl_override_mutated = true;
                     if let Some(old_acl) = d.slot_acl_override.insert(slot, *acl_ref)
                         && old_acl != *acl_ref
                     {
@@ -533,7 +564,7 @@ impl DemandRoaringIndex {
                     target_slots &= &live_now;
                 }
                 if target_slots.is_empty() {
-                    mutated = false;
+                    mutated = acl_override_mutated;
                 } else if *is_public_world {
                     d.removed_public -= &target_slots;
                     d.added_public |= &target_slots;
@@ -550,6 +581,7 @@ impl DemandRoaringIndex {
             self.dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.deltas_dirty.store(true, Ordering::Release);
         }
+        Ok(())
     }
 
     pub fn public_delta_bitmaps(&self) -> (RoaringBitmap, RoaringBitmap) {
@@ -791,10 +823,9 @@ impl DemandRoaringIndex {
 
     fn load_deltas_file(path: &Path) -> io::Result<LiveDeltaBitmaps> {
         let mut d = LiveDeltaBitmaps::default();
-        if !path.exists() {
+        let Some(raw) = read_regular_optional_file(path)? else {
             return Ok(d);
-        }
-        let raw = std::fs::read(path)?;
+        };
         if raw.len() < 8 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1060,8 +1091,7 @@ impl Policy5AclCache {
         let root = root.as_ref().to_path_buf();
         let path = root.join("acl_state.bin");
         let (mut policies, caller_grants, revoked_principals, policy_epoch, caller_grant_epoch) =
-            if path.exists() {
-                let raw = std::fs::read(&path)?;
+            if let Some(raw) = read_regular_optional_file(&path)? {
                 let disk: AclStateDisk = serde_json::from_slice(&raw)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
                 (
@@ -1160,8 +1190,9 @@ impl Policy5AclCache {
     }
 
     pub fn invalidate_cache(&self) {
+        let mut st = self.state.write().unwrap();
         self.slot_epoch.fetch_add(1, Ordering::AcqRel);
-        self.state.write().unwrap().cache.clear();
+        st.cache.clear();
     }
 
     pub fn policy_is_public(&self, acl_ref: u32) -> Option<bool> {
@@ -1177,6 +1208,7 @@ impl Policy5AclCache {
         let mut st = self.state.write().unwrap();
         st.policies.insert(rule.acl_ref, rule);
         st.cache.clear();
+        self.slot_epoch.fetch_add(1, Ordering::AcqRel);
         self.dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.dirty.store(true, Ordering::Release);
     }
@@ -1274,18 +1306,27 @@ impl Policy5AclCache {
                 acl_ref,
                 policy_json,
                 is_public_world,
+                affected_slots,
                 new_policy_epoch,
                 ..
             } => {
-                let allowed_principals = serde_json::from_str::<AclPolicyRule>(policy_json)
-                    .map(|r| r.allowed_principals)
-                    .unwrap_or_default();
-                self.upsert_policy(AclPolicyRule {
-                    acl_ref: *acl_ref,
-                    is_public_world: *is_public_world,
-                    allowed_principals,
-                });
-                self.slot_epoch.fetch_add(1, Ordering::AcqRel);
+                // Keep Policy5AclCache aligned with WAL policy semantics: a per-slot
+                // UpdatePolicy(acl_ref=0, is_public_world=true, affected_slots=[..])
+                // never overrides a blanket acl_ref=0 demotion (only affected_slots=[] does).
+                let is_policy_level =
+                    *acl_ref != 0 || !*is_public_world || affected_slots.is_empty();
+                if is_policy_level || self.policy_is_public(0) != Some(false) {
+                    let allowed_principals = serde_json::from_str::<AclPolicyRule>(policy_json)
+                        .map(|r| r.allowed_principals)
+                        .unwrap_or_default();
+                    self.upsert_policy(AclPolicyRule {
+                        acl_ref: *acl_ref,
+                        is_public_world: *is_public_world,
+                        allowed_principals,
+                    });
+                } else {
+                    self.invalidate_cache();
+                }
                 self.policy_epoch.fetch_max(*new_policy_epoch, Ordering::AcqRel);
             }
             WalOp::RevokeGrant {
@@ -1317,8 +1358,9 @@ impl Policy5AclCache {
                     .fetch_max(*new_caller_grant_epoch, Ordering::AcqRel);
             }
             WalOp::PutPage { .. } | WalOp::DeletePage { .. } | WalOp::PurgePage { .. } => {
+                let mut st = self.state.write().unwrap();
                 self.slot_epoch.fetch_add(1, Ordering::AcqRel);
-                self.state.write().unwrap().cache.clear();
+                st.cache.clear();
             }
             _ => {}
         }
@@ -1373,7 +1415,7 @@ impl Policy5AclCache {
         with_prefix: &str,
         snap: &ConsistentSnapshot,
         ignore_grant: bool,
-    ) -> (BTreeSet<u32>, BTreeSet<u32>, HashMap<u32, bool>) {
+    ) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>, HashMap<u32, bool>) {
         let persisted_globally_revoked = st.revoked_principals.contains(principal)
             || st.revoked_principals.contains(bare)
             || st.revoked_principals.contains(with_prefix);
@@ -1386,6 +1428,11 @@ impl Policy5AclCache {
                     .contains_key(with_prefix));
 
         let mut all_refs: BTreeSet<u32> = st.policies.keys().copied().collect();
+        for alias in [principal, bare, with_prefix] {
+            if let Some(grants) = st.caller_grants.get(alias) {
+                all_refs.extend(grants.iter().copied());
+            }
+        }
         if !ignore_grant {
             all_refs.extend(snap.wal_tail_mask.acl_policy_overrides.keys().copied());
             for (p, r) in snap.wal_tail_mask.regranted_rule_grants.keys() {
@@ -1397,6 +1444,7 @@ impl Policy5AclCache {
 
         let mut pub_refs = BTreeSet::new();
         let mut non_pub_refs = BTreeSet::new();
+        let mut granted_pub_refs = BTreeSet::new();
         let mut pub_map = HashMap::with_capacity(all_refs.len());
 
         for acl_ref in all_refs {
@@ -1421,7 +1469,6 @@ impl Policy5AclCache {
             }
             if effective_public {
                 pub_refs.insert(acl_ref);
-                continue;
             }
 
             let rule_revoked_in_tail = !ignore_grant
@@ -1432,19 +1479,14 @@ impl Policy5AclCache {
                 continue;
             }
 
-            if !ignore_grant
+            let has_explicit_grant = if !ignore_grant
                 && Self::tail_has_active_regrant(snap, principal, bare, with_prefix, acl_ref)
             {
-                non_pub_refs.insert(acl_ref);
-                continue;
-            }
-
-            if !ignore_grant && (persisted_globally_revoked || tail_globally_revoked) {
-                continue;
-            }
-
-            if let Some(ref rule) = effective_rule
-                && Self::principal_has_grant_for_rule(
+                true
+            } else if !ignore_grant && (persisted_globally_revoked || tail_globally_revoked) {
+                false
+            } else if let Some(ref rule) = effective_rule {
+                Self::principal_has_grant_for_rule(
                     st,
                     principal,
                     bare,
@@ -1452,12 +1494,30 @@ impl Policy5AclCache {
                     acl_ref,
                     rule,
                 )
-            {
-                non_pub_refs.insert(acl_ref);
+            } else {
+                st.caller_grants
+                    .get(principal)
+                    .is_some_and(|g| g.contains(&acl_ref))
+                    || st
+                        .caller_grants
+                        .get(bare)
+                        .is_some_and(|g| g.contains(&acl_ref))
+                    || st
+                        .caller_grants
+                        .get(with_prefix)
+                        .is_some_and(|g| g.contains(&acl_ref))
+            };
+
+            if has_explicit_grant {
+                if effective_public {
+                    granted_pub_refs.insert(acl_ref);
+                } else {
+                    non_pub_refs.insert(acl_ref);
+                }
             }
         }
 
-        (pub_refs, non_pub_refs, pub_map)
+        (pub_refs, non_pub_refs, granted_pub_refs, pub_map)
     }
 
     /// Returns only live pages explicitly granted to principal via a NON-public ACL rule
@@ -1470,7 +1530,7 @@ impl Policy5AclCache {
     ) -> io::Result<RoaringBitmap> {
         let (bare, with_prefix) = Self::principal_aliases(principal);
         let ignore_grant = self.bug_ignore_caller_grant_epoch.load(Ordering::SeqCst);
-        let (_, allowed_refs, effective_public_map) = {
+        let (_, allowed_refs, _, effective_public_map) = {
             let st = self.state.read().unwrap();
             Self::effective_acl_sets(&st, principal, bare, &with_prefix, snap, ignore_grant)
         };
@@ -1545,19 +1605,30 @@ impl Policy5AclCache {
         }
 
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
-        let (public_refs, non_public_refs, effective_public_map) = {
+        let (public_refs, non_public_refs, granted_pub_refs, effective_public_map) = {
             let st = self.state.read().unwrap();
             Self::effective_acl_sets(&st, principal, bare, &with_prefix, snap, ignore_grant)
         };
 
         let live = roaring.live_pages(snap)?;
+        let pub_pages = roaring.public_pages_arc()?;
         let mut allowed = RoaringBitmap::new();
         for &r in &public_refs {
-            if r == 0 {
-                allowed |= roaring.by_acl(0)? & roaring.public_pages_arc()?.as_ref();
-            } else {
+            let promoted_in_tail = !ignore_grant
+                && r != 0
+                && snap
+                    .wal_tail_mask
+                    .acl_policy_overrides
+                    .get(&r)
+                    .is_some_and(|ov| ov.is_public_world);
+            if promoted_in_tail {
                 allowed |= roaring.by_acl(r)?;
+            } else {
+                allowed |= roaring.by_acl(r)? & pub_pages.as_ref();
             }
+        }
+        for &r in &granted_pub_refs {
+            allowed |= roaring.by_acl(r)?;
         }
         for &r in &non_public_refs {
             allowed |= roaring.by_acl(r)?;
@@ -1568,7 +1639,7 @@ impl Policy5AclCache {
                 .copied()
                 .unwrap_or(ov.is_public_world);
             let can_see = if !ov.is_public_world || !effective_acl_public {
-                non_public_refs.contains(&ov.acl_ref)
+                non_public_refs.contains(&ov.acl_ref) || granted_pub_refs.contains(&ov.acl_ref)
             } else {
                 true
             };
@@ -1587,13 +1658,14 @@ impl Policy5AclCache {
         if !has_tail_acl_effects
             && snap.wal_tail_mask.deleted_or_purged_slots.is_empty()
             && epochs_caught_up
-            && self.slot_epoch.load(Ordering::Acquire) == slot_ep
         {
             let mut st = self.state.write().unwrap();
-            if st.cache.len() > 4096 {
-                st.cache.clear();
+            if self.slot_epoch.load(Ordering::Acquire) == slot_ep {
+                if st.cache.len() > 4096 {
+                    st.cache.clear();
+                }
+                st.cache.insert(cache_key, arc);
             }
-            st.cache.insert(cache_key, arc);
         }
         Ok(allowed)
     }
@@ -1608,8 +1680,7 @@ impl Policy5AclCache {
         let path = root.join("acl_state.bin");
         let mut out = HashMap::new();
         out.insert(0, true);
-        if path.exists() {
-            let raw = std::fs::read(&path)?;
+        if let Some(raw) = read_regular_optional_file(&path)? {
             let disk: AclStateDisk = serde_json::from_slice(&raw)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
             for (k, v) in disk.policies {

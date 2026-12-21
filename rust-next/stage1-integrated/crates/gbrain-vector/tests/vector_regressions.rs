@@ -460,3 +460,118 @@ fn vector_l0_snapshot_isolation_tail_shadow_and_nprobe_zero() {
         .expect("search cleared");
     assert!(r_cleared.hits.is_empty());
 }
+
+#[test]
+fn none_upsert_shadows_disk_chunk_zero_chunk_filtered_and_ivfpq_file_uses_orig_ids() {
+    let tmp = TempDir::new("vec-none-upsert-and-orig-ids");
+    let eng = build_two_slot_disk_engine(&tmp.path);
+    let snap = empty_snap(20);
+    let opts = VectorSearchOptions {
+        top_k: 5,
+        expected_space_id: 1,
+        ..Default::default()
+    };
+
+    // 1. upsert_l0_vector(..., None) must suppress existing disk chunk 101 across search, reopen, and load_embedded_chunk_ids.
+    eng.upsert_l0_vector(101, 1, gbrain_meta_graph::EMB_NULL, 1, Lsn(10), None)
+        .expect("none upsert");
+    eng.persist_l0().expect("persist cleared chunk");
+    let res_live = eng.search(&basis_vec(0), None, &snap, &opts).expect("search");
+    assert!(res_live.hits.iter().all(|h| h.chunk_id != 101));
+    assert!(res_live.hits.iter().any(|h| h.chunk_id == 201));
+
+    let embedded = VectorEngine::load_embedded_chunk_ids(&tmp.path).expect("embedded");
+    assert!(!embedded.contains(&101));
+    assert!(embedded.contains(&201));
+
+    drop(eng);
+    let reopened = VectorEngine::open_or_empty(&tmp.path, 4, 4).expect("reopen");
+    let res_reopen = reopened
+        .search(&basis_vec(0), None, &snap, &opts)
+        .expect("search reopen");
+    assert!(res_reopen.hits.iter().all(|h| h.chunk_id != 101));
+
+    // 2. Physically purging slot 2 zeros fp16_dir to chunk_id=0, vector_space_id=0;
+    //    searching with expected_space_id=0 must NOT emit ghost { chunk_id: 0, dense_slot: 0 } hits.
+    reopened.physical_purge_slot(2).expect("purge slot 2");
+    let opts_space0 = VectorSearchOptions {
+        top_k: 5,
+        expected_space_id: 0,
+        ..Default::default()
+    };
+    let res_s0 = reopened
+        .search(&basis_vec(1), None, &snap, &opts_space0)
+        .expect("search space 0");
+    assert!(
+        res_s0.hits.is_empty(),
+        "zeroed purged dir entry must never emit ghost chunk_id=0 hits"
+    );
+
+    // 3. PartitionedIvfPqIndex::build_from_fp16_file with orig_vec_ids=Some(&[1]) must read
+    //    vector index 1 from fp16_vectors.bin rather than sequential offset 0.
+    let tmp_ivf = TempDir::new("ivfpq-file-orig-ids");
+    let mut raw_fp16 = Vec::new();
+    raw_fp16.extend_from_slice(&encode_f32_slice_to_fp16(&basis_vec(0)));
+    raw_fp16.extend_from_slice(&encode_f32_slice_to_fp16(&basis_vec(7)));
+    let fp16_path = tmp_ivf.path.join("raw_fp16.bin");
+    std::fs::write(&fp16_path, &raw_fp16).unwrap();
+    let f = std::fs::File::open(&fp16_path).unwrap();
+    let cfg = IvfPqBuildConfig {
+        num_clusters: 1,
+        coarse_iters: 2,
+        pq_iters: 2,
+        max_train_samples: 16,
+        seed: 7,
+    };
+    let ivf = PartitionedIvfPqIndex::build_from_fp16_file(
+        &tmp_ivf.path,
+        &f,
+        &[2_u32],
+        Some(&[1_u32]),
+        &cfg,
+    )
+    .expect("build_from_fp16_file");
+    let (cands_match, _) = ivf
+        .search_candidates(
+            &basis_vec(7),
+            None,
+            &std::collections::BTreeSet::new(),
+            &std::collections::HashSet::new(),
+            1,
+            5,
+            1,
+        )
+        .expect("search basis 7");
+    let (cands_other, _) = ivf
+        .search_candidates(
+            &basis_vec(0),
+            None,
+            &std::collections::BTreeSet::new(),
+            &std::collections::HashSet::new(),
+            1,
+            5,
+            1,
+        )
+        .expect("search basis 0");
+    assert_eq!(cands_match.len(), 1);
+    assert_eq!(cands_match[0].0, 1);
+    assert_eq!(cands_match[0].1, 2);
+    assert!(
+        cands_match[0].2 > cands_other[0].2 + 0.5,
+        "build_from_fp16_file must index orig_vec_ids[vi] (basis 7), not sequential offset 0 (basis 0)"
+    );
+
+    // 4. Symlinked vector sidecar must fail closed with PermissionDenied.
+    #[cfg(unix)]
+    {
+        let sym_tmp = TempDir::new("vec-symlink-sidecar");
+        let real_f = sym_tmp.path.join("real.bin");
+        std::fs::write(&real_f, b"xxxx").unwrap();
+        std::os::unix::fs::symlink(&real_f, sym_tmp.path.join("cleared_vector_chunks.bin"))
+            .unwrap();
+        let err = VectorEngine::open_or_empty(&sym_tmp.path, 4, 4)
+            .err()
+            .expect("refuse symlinked sidecar");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}

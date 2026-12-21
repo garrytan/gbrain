@@ -2830,3 +2830,87 @@ fn soft_delete_and_restore_preserves_prior_tail_edge_removals() {
         "prior tail edge removal must survive soft-delete + restore in the same WAL tail"
     );
 }
+
+#[test]
+fn acl_ref_zero_policy_restore_clears_prior_demotion_without_sweeping_private_pages() {
+    let sim = Arc::new(SimDiskFs::new());
+    let cfg = WalConfig {
+        segment_bytes: 2048,
+        preallocate: false,
+        max_wal_retain_bytes: 2048,
+        ..Default::default()
+    };
+    let (wal, _) = WalEngine::open_or_create(sim.clone(), cfg.clone(), [0xF8; 16]).unwrap();
+
+    // 1. Blanket demote acl_ref=0 and checkpoint+reclaim so known_acl_policies[0] = false persists.
+    let r_demote = wal
+        .commit_op(WalOp::UpdatePolicy {
+            acl_ref: 0,
+            policy_json: r#"{"scope":"restrict-0"}"#.into(),
+            is_public_world: false,
+            affected_slots: vec![],
+            new_policy_epoch: 0,
+        })
+        .unwrap();
+    let r_pad = wal.commit_op(sample_put(1, None, 1600)).unwrap();
+    wal.commit_op(sample_put(2, None, 1600)).unwrap();
+    assert!(r_pad.lsn > r_demote.lsn);
+    wal.mark_checkpointed(r_pad.lsn, 1).unwrap();
+
+    // 2. Policy-level restore (affected_slots = []) must lift known_acl_policies[0] back to true.
+    wal.commit_op(WalOp::UpdatePolicy {
+        acl_ref: 0,
+        policy_json: r#"{"scope":"restore-0"}"#.into(),
+        is_public_world: true,
+        affected_slots: vec![],
+        new_policy_epoch: 0,
+    })
+    .unwrap();
+
+    // 3. Subsequent public PutPage on acl_ref=0 must become public, while private PutPage stays private.
+    let mut pub_put = sample_put(9, None, 32);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut pub_put
+    {
+        *acl_ref = 0;
+        *is_public_world = true;
+    }
+    let mut priv_put = sample_put(10, None, 32);
+    if let WalOp::PutPage {
+        acl_ref,
+        is_public_world,
+        ..
+    } = &mut priv_put
+    {
+        *acl_ref = 0;
+        *is_public_world = false;
+    }
+    wal.commit_op(pub_put).unwrap();
+    wal.commit_op(priv_put).unwrap();
+
+    let mask_live = wal.snapshot_with_tail_ops().4;
+    assert_eq!(
+        mask_live.resolve_policy_override(9, 0).map(|(a, p, _)| (a, p)),
+        Some((0, true))
+    );
+    assert_eq!(
+        mask_live.resolve_policy_override(10, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+    drop(wal);
+
+    // Reopen and verify restored known_acl_policies[0]=true persisted identically.
+    let (wal2, _) = WalEngine::open_or_create(sim, cfg, [0xF8; 16]).unwrap();
+    let mask_reopen = wal2.snapshot_with_tail_ops().4;
+    assert_eq!(
+        mask_reopen.resolve_policy_override(9, 0).map(|(a, p, _)| (a, p)),
+        Some((0, true))
+    );
+    assert_eq!(
+        mask_reopen.resolve_policy_override(10, 0).map(|(a, p, _)| (a, p)),
+        Some((0, false))
+    );
+}
