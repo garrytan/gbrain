@@ -1,0 +1,567 @@
+/**
+ * #13091 — legacy `runMigrateEngine` must copy and verify the `files` table
+ * in both directions (Postgres 16 <-> PGLite), report refused file rows under
+ * a dedicated heading, gate the `config.json` flip on zero file failures,
+ * include `files` in the #4350 summary, and verify `files` count parity in
+ * `verifyTarget()`.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { runMigrateEngine, verifyTarget } from '../../src/commands/migrate-engine.ts';
+import { loadConfigFileOnly } from '../../src/core/config.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { hasDatabase } from './helpers.ts';
+import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+
+const describePg = hasDatabase() ? describe : describe.skip;
+const DB_URL = process.env.DATABASE_URL ?? '';
+const LARGE_SIZE_BYTES = 5_368_709_120; // 5 GiB (> INT4 max 2^31-1)
+
+interface SeededIds {
+  alphaPageId: number;
+  betaPageId: number;
+  maxFileId: number;
+  expectedFiles: number;
+  timestamps: Map<string, string>;
+}
+
+async function seedRichFilesBrain(engine: BrainEngine): Promise<SeededIds> {
+  await engine.executeRaw(`INSERT INTO sources (id, name, config)
+    VALUES ('alpha', 'Source Alpha', '{}'::jsonb),
+           ('beta',  'Source Beta',  '{}'::jsonb)`);
+
+  await engine.putPage('people/alice-example', {
+    type: 'person', title: 'Alice Alpha', compiled_truth: 'Alpha view of Alice.', frontmatter: {},
+  }, { sourceId: 'alpha' });
+  await engine.putPage('people/alice-example', {
+    type: 'person', title: 'Alice Beta', compiled_truth: 'Beta view of Alice.', frontmatter: {},
+  }, { sourceId: 'beta' });
+  await engine.putPage('notes/deleted-example', {
+    type: 'note', title: 'Deleted Note', compiled_truth: 'Will be soft-deleted.', frontmatter: {},
+  }, { sourceId: 'default' });
+  await engine.putPage('notes/index', {
+    type: 'note', title: 'Index', compiled_truth: 'Landing page.', frontmatter: {},
+  }, { sourceId: 'default' });
+
+  const alphaPage = (await engine.getPage('people/alice-example', { sourceId: 'alpha' }))!;
+  const betaPage = (await engine.getPage('people/alice-example', { sourceId: 'beta' }))!;
+  const deletedPage = (await engine.getPage('notes/deleted-example', { sourceId: 'default' }))!;
+
+  // 1. Bound file in alpha (same slug as beta) with nested JSONB metadata + binary mime
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('alpha', 'people/alice-example', $1, 'portrait.png', 'alpha/people/alice-example/portrait.png', 'image/png', 245760, 'sha256:alpha-portrait',
+             '{"storage":"supabase","width":1920,"height":1080,"nested":{"variant":"alpha","tags":["headshot","verified"]}}'::jsonb,
+             '2025-03-10T12:34:56.123456Z'::timestamptz)`,
+    [alphaPage.id],
+  );
+  // 2. Bound file in beta (same slug collision -> must remap to beta target page_id)
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('beta', 'people/alice-example', $1, 'portrait.png', 'beta/people/alice-example/portrait.png', 'image/png', 131072, 'sha256:beta-portrait',
+             '{"storage":"git","nested":{"variant":"beta"}}'::jsonb,
+             '2025-04-11T08:15:30.654321Z'::timestamptz)`,
+    [betaPage.id],
+  );
+  // 3. Unsorted large binary (> 4 GiB BIGINT) with NULL page_slug & NULL page_id
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('default', NULL, NULL, 'dataset-2026.tar.zst', 'unsorted/dataset-2026.tar.zst', 'application/octet-stream', $1::bigint, 'sha256:large-bin',
+             '{"kind":"archive","multipart":true}'::jsonb,
+             '2025-05-01T00:00:01.000001Z'::timestamptz)`,
+    [String(LARGE_SIZE_BYTES)],
+  );
+  // 4. Unbound legacy row: page_slug set, page_id NULL, 0-byte empty file, NULL mime_type
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('default', 'notes/index', NULL, 'empty.dat', 'legacy/notes/index/empty.dat', NULL, 0, 'sha256:e3b0c44298fc',
+             '{}'::jsonb,
+             '2025-06-02T09:00:00Z'::timestamptz)`,
+  );
+  // 5. File attached to a page that gets soft-deleted on source (page_id must become NULL on target)
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('default', 'notes/deleted-example', $1, 'old-diagram.webp', 'notes/deleted-example/old-diagram.webp', 'image/webp', 4096, 'sha256:deleted-page-img',
+             '{"origin":"soft-deleted-page"}'::jsonb,
+             '2025-07-03T10:11:12Z'::timestamptz)`,
+    [deletedPage.id],
+  );
+  await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [deletedPage.id]);
+
+  // 6. Unicode / quoted filename & metadata + SQL NULL metadata edge case (dropped NOT NULL on degraded source)
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('alpha', 'people/alice-example', $1, 'café (draft) ''v2''.pdf', 'alpha/people/alice-example/café (draft) ''v2''.pdf', 'application/pdf', NULL, 'sha256:unicode-null-meta',
+             '{}'::jsonb,
+             '2025-08-04T14:15:16Z'::timestamptz)`,
+    [alphaPage.id],
+  );
+  await engine.executeRaw('ALTER TABLE files ALTER COLUMN metadata DROP NOT NULL');
+  await engine.executeRaw(`UPDATE files SET metadata = NULL WHERE content_hash = 'sha256:unicode-null-meta'`);
+
+  // 7. Row used by constraint-failure tests (harmless on normal runs)
+  await engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata, created_at)
+     VALUES ('default', 'notes/index', NULL, 'poison.bin', 'default/notes/index/poison.bin', 'application/octet-stream', 512, 'sha256:poison-bin',
+             '{"note":"clean"}'::jsonb,
+             '2025-09-05T16:17:18Z'::timestamptz)`,
+  );
+
+  const all = await engine.executeRaw<{ id: number; storage_path: string; ts: string }>(
+    'SELECT id, storage_path, created_at::text AS ts FROM files ORDER BY id',
+  );
+  const timestamps = new Map(all.map(r => [r.storage_path, r.ts]));
+  return {
+    alphaPageId: alphaPage.id,
+    betaPageId: betaPage.id,
+    maxFileId: Math.max(...all.map(r => Number(r.id))),
+    expectedFiles: all.length,
+    timestamps,
+  };
+}
+
+async function assertMigratedFilesMatch(target: BrainEngine, seeded: SeededIds): Promise<void> {
+  const rows = await target.executeRaw<{
+    id: number;
+    source_id: string;
+    page_slug: string | null;
+    page_id: number | null;
+    filename: string;
+    storage_path: string;
+    mime_type: string | null;
+    size_bytes: string | null;
+    content_hash: string;
+    metadata_type: string;
+    metadata_text: string;
+    created_at_text: string;
+  }>(`SELECT id, source_id, page_slug, page_id, filename, storage_path, mime_type,
+             size_bytes::text AS size_bytes, content_hash,
+             jsonb_typeof(metadata) AS metadata_type,
+             metadata::text AS metadata_text,
+             created_at::text AS created_at_text
+        FROM files ORDER BY id`);
+
+  expect(rows).toHaveLength(seeded.expectedFiles);
+
+  const targetAlpha = (await target.getPage('people/alice-example', { sourceId: 'alpha' }))!;
+  const targetBeta = (await target.getPage('people/alice-example', { sourceId: 'beta' }))!;
+  expect(targetAlpha.id).not.toBe(targetBeta.id);
+
+  const byPath = new Map(rows.map(r => [r.storage_path, r]));
+
+  // 1. Alpha portrait: remapped to targetAlpha.id, native JSONB object preserved
+  const alphaRow = byPath.get('alpha/people/alice-example/portrait.png')!;
+  expect(alphaRow.source_id).toBe('alpha');
+  expect(alphaRow.page_slug).toBe('people/alice-example');
+  expect(Number(alphaRow.page_id)).toBe(targetAlpha.id);
+  expect(alphaRow.mime_type).toBe('image/png');
+  expect(alphaRow.size_bytes).toBe('245760');
+  expect(alphaRow.content_hash).toBe('sha256:alpha-portrait');
+  expect(alphaRow.metadata_type).toBe('object');
+  expect(JSON.parse(alphaRow.metadata_text)).toEqual({
+    storage: 'supabase', width: 1920, height: 1080, nested: { variant: 'alpha', tags: ['headshot', 'verified'] },
+  });
+  expect(Date.parse(alphaRow.created_at_text)).toBe(Date.parse(seeded.timestamps.get(alphaRow.storage_path)!));
+
+  // 2. Beta portrait: remapped to targetBeta.id (NOT targetAlpha.id)
+  const betaRow = byPath.get('beta/people/alice-example/portrait.png')!;
+  expect(betaRow.source_id).toBe('beta');
+  expect(Number(betaRow.page_id)).toBe(targetBeta.id);
+  expect(betaRow.metadata_type).toBe('object');
+  expect(JSON.parse(betaRow.metadata_text)).toEqual({ storage: 'git', nested: { variant: 'beta' } });
+
+  // 3. Large >4GiB unsorted file
+  const largeRow = byPath.get('unsorted/dataset-2026.tar.zst')!;
+  expect(largeRow.page_slug).toBeNull();
+  expect(largeRow.page_id).toBeNull();
+  expect(largeRow.size_bytes).toBe(String(LARGE_SIZE_BYTES));
+  expect(largeRow.mime_type).toBe('application/octet-stream');
+  expect(largeRow.metadata_type).toBe('object');
+
+  // 4. Empty 0-byte unbound legacy row
+  const emptyRow = byPath.get('legacy/notes/index/empty.dat')!;
+  expect(emptyRow.page_slug).toBe('notes/index');
+  expect(emptyRow.page_id).toBeNull();
+  expect(emptyRow.size_bytes).toBe('0');
+  expect(emptyRow.mime_type).toBeNull();
+  expect(JSON.parse(emptyRow.metadata_text)).toEqual({});
+
+  // 5. Soft-deleted page attachment survived with page_id NULL
+  const deletedRow = byPath.get('notes/deleted-example/old-diagram.webp')!;
+  expect(deletedRow.page_slug).toBe('notes/deleted-example');
+  expect(deletedRow.page_id).toBeNull();
+  expect(deletedRow.size_bytes).toBe('4096');
+
+  // 6. SQL NULL metadata coalesced to '{}' JSONB object, unicode filename preserved, page_id remapped
+  const nullMetaRow = byPath.get("alpha/people/alice-example/café (draft) 'v2'.pdf")!;
+  expect(nullMetaRow.filename).toBe("café (draft) 'v2'.pdf");
+  expect(Number(nullMetaRow.page_id)).toBe(targetAlpha.id);
+  expect(nullMetaRow.size_bytes).toBeNull();
+  expect(nullMetaRow.metadata_type).toBe('object');
+  expect(JSON.parse(nullMetaRow.metadata_text)).toEqual({});
+
+  // Sequence bumped past MAX(id): post-migration upsertFile allocates a fresh id > maxFileId
+  const fresh = await target.upsertFile({
+    source_id: 'default',
+    page_slug: 'notes/index',
+    filename: 'post-migrate.txt',
+    storage_path: 'default/notes/index/post-migrate.txt',
+    mime_type: 'text/plain',
+    size_bytes: 12,
+    content_hash: 'sha256:post-migrate',
+    metadata: { after: true },
+  });
+  expect(fresh.created).toBe(true);
+  expect(fresh.id).toBeGreaterThan(seeded.maxFileId);
+}
+
+describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#13091)', () => {
+  const origEnv = {
+    DATABASE_URL: process.env.DATABASE_URL,
+    GBRAIN_DATABASE_URL: process.env.GBRAIN_DATABASE_URL,
+    GBRAIN_HOME: process.env.GBRAIN_HOME,
+  };
+  let pgTemplate: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
+
+  beforeAll(async () => {
+    configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+    pgTemplate = await persistencePostgresTemplate(DB_URL);
+  }, 150_000);
+
+  afterEach(() => {
+    _resetCliExitVerdictForTests();
+  });
+
+  afterAll(async () => {
+    await pgTemplate?.dispose();
+    resetGateway();
+    for (const [k, v] of Object.entries(origEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  function setupHome(configObj: Record<string, unknown>): { home: string; cleanup: () => void } {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-13091-'));
+    const gbrainDir = join(home, '.gbrain');
+    mkdirSync(gbrainDir, { recursive: true });
+    writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, ...configObj }, null, 2));
+    process.env.GBRAIN_HOME = home;
+    delete process.env.DATABASE_URL;
+    delete process.env.GBRAIN_DATABASE_URL;
+    return { home, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+  }
+
+  test('Postgres 16 -> PGLite copies all files rows, remaps page_id, coalesces NULL metadata, reports summary, and verifies parity', async () => {
+    const pgSource = await pgTemplate.clone();
+    const { home, cleanup } = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+    const targetPath = join(home, 'target.pglite');
+    const origLog = console.log;
+    const origWarn = console.warn;
+    let target: PGLiteEngine | null = null;
+    try {
+      const seeded = await seedRichFilesBrain(pgSource.engine);
+      const logs: string[] = [];
+      const warns: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(pgSource.engine, ['--to', 'pglite', '--path', targetPath]);
+      } finally {
+        console.log = origLog;
+        console.warn = origWarn;
+      }
+
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      const stdout = logs.join('\n');
+      expect(stdout).toMatch(/files\s+7/);
+      expect(stdout).toContain('ok  files: 7 (matches source)');
+      expect(warns.join('\n')).not.toContain('WARN files:');
+
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetPath });
+      await assertMigratedFilesMatch(target, seeded);
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+      if (target) await target.disconnect();
+      await pgSource.close();
+      cleanup();
+    }
+  }, 150_000);
+
+  test('PGLite -> Postgres 16 copies all files rows, preserves JSONB and BIGINT, reports summary, and verifies parity', async () => {
+    const pgTarget = await pgTemplate.clone();
+    const targetUrl = (() => {
+      const u = new URL(DB_URL);
+      return pgTarget.engine.executeRaw<{ db: string }>('SELECT current_database() AS db').then(([{ db }]) => {
+        u.pathname = `/${db}`;
+        return u.toString();
+      });
+    })();
+    const { home, cleanup } = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const sourcePath = join(home, 'source.pglite');
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: sourcePath }, null, 2));
+    const origLog = console.log;
+    const origWarn = console.warn;
+    let source: PGLiteEngine | null = null;
+    try {
+      const resolvedUrl = await targetUrl;
+      source = new PGLiteEngine();
+      await source.connect({ database_path: sourcePath });
+      await source.initSchema();
+      const seeded = await seedRichFilesBrain(source);
+
+      const logs: string[] = [];
+      const warns: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(source, ['--to', 'postgres', '--url', resolvedUrl]);
+      } finally {
+        console.log = origLog;
+        console.warn = origWarn;
+      }
+
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      const stdout = logs.join('\n');
+      expect(stdout).toMatch(/files\s+7/);
+      expect(stdout).toContain('ok  files: 7 (matches source)');
+      expect(warns.join('\n')).not.toContain('WARN files:');
+
+      await assertMigratedFilesMatch(pgTarget.engine, seeded);
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+      if (source) await source.disconnect();
+      await pgTarget.close();
+      cleanup();
+    }
+  }, 150_000);
+
+  test('idempotent --force re-migration PGLite -> Postgres 16 wipes stale target files and converges cleanly', async () => {
+    const pgTarget = await pgTemplate.clone();
+    const [{ db }] = await pgTarget.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+    const u = new URL(DB_URL); u.pathname = `/${db}`; const resolvedUrl = u.toString();
+    const { home, cleanup } = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const sourcePath = join(home, 'source-idem.pglite');
+    const configPath = join(home, '.gbrain', 'config.json');
+    const writePgliteCfg = () => writeFileSync(configPath, JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: sourcePath }, null, 2));
+    writePgliteCfg();
+    const origLog = console.log;
+    let source: PGLiteEngine | null = null;
+    try {
+      source = new PGLiteEngine();
+      await source.connect({ database_path: sourcePath });
+      await source.initSchema();
+      await source.putPage('notes/a', { type: 'note', title: 'A', compiled_truth: 'body', frontmatter: {} });
+      const p = (await source.getPage('notes/a'))!;
+      await source.upsertFile({
+        source_id: 'default', page_slug: 'notes/a', page_id: p.id, filename: 'keep.png',
+        storage_path: 'default/notes/a/keep.png', mime_type: 'image/png', size_bytes: 100, content_hash: 'sha256:keep', metadata: { v: 1 },
+      });
+
+      // Seed a stale file row on target before --force migration
+      await pgTarget.engine.upsertFile({
+        source_id: 'default', page_slug: 'notes/stale', filename: 'stale.png',
+        storage_path: 'default/notes/stale/stale.png', mime_type: 'image/png', size_bytes: 50, content_hash: 'sha256:stale', metadata: {},
+      });
+
+      console.log = () => {};
+      try {
+        await runMigrateEngine(source, ['--to', 'postgres', '--url', resolvedUrl, '--force']);
+        expect(currentExitCode()).toBe(0);
+        // stampLegacyMigrationReceiptAfterClose closes source after a clean pglite->postgres run; reopen and re-run --force
+        _resetCliExitVerdictForTests();
+        writePgliteCfg();
+        source = new PGLiteEngine();
+        await source.connect({ database_path: sourcePath });
+        await runMigrateEngine(source, ['--to', 'postgres', '--url', resolvedUrl, '--force']);
+        expect(currentExitCode()).toBe(0);
+      } finally {
+        console.log = origLog;
+      }
+
+      const rows = await pgTarget.engine.executeRaw<{ storage_path: string; page_id: number | null }>(
+        'SELECT storage_path, page_id FROM files ORDER BY id',
+      );
+      const targetPage = (await pgTarget.engine.getPage('notes/a'))!;
+      expect(rows).toEqual([{ storage_path: 'default/notes/a/keep.png', page_id: targetPage.id }]);
+    } finally {
+      console.log = origLog;
+      if (source) await source.disconnect();
+      await pgTarget.close();
+      cleanup();
+    }
+  }, 150_000);
+
+  test('simulated files copy failure (PGLite -> Postgres 16) prints dedicated files heading, refuses config flip, fails verifyTarget, and resumes cleanly', async () => {
+    const pgTarget = await pgTemplate.clone();
+    const [{ db }] = await pgTarget.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+    const u = new URL(DB_URL); u.pathname = `/${db}`; const resolvedUrl = u.toString();
+    const { home, cleanup } = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const sourcePath = join(home, 'source-fail.pglite');
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ ...LEGACY_EMBEDDING_CONFIG, engine: 'pglite', database_path: sourcePath }, null, 2));
+    const origLog = console.log;
+    const origErr = console.error;
+    const origWarn = console.warn;
+    let source: PGLiteEngine | null = null;
+    try {
+      source = new PGLiteEngine();
+      await source.connect({ database_path: sourcePath });
+      await source.initSchema();
+      const seeded = await seedRichFilesBrain(source);
+
+      // Simulate a target-side files copy refusal on exactly one row
+      await pgTarget.engine.executeRaw("ALTER TABLE files ADD CONSTRAINT reject_poison_file CHECK (filename <> 'poison.bin')");
+
+      const logs: string[] = [];
+      const errs: string[] = [];
+      const warns: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(source, ['--to', 'postgres', '--url', resolvedUrl]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+
+      // Refusal invariants: exit 1, dedicated files heading (NOT open-loop heading), config NOT flipped, manifest preserved
+      expect(currentExitCode()).toBe(1);
+      const stderr = errs.join('\n');
+      expect(stderr).toContain('1 file row(s) FAILED to copy:');
+      expect(stderr).toContain('reject_poison_file');
+      expect(stderr).not.toContain('open-loop row(s) FAILED to copy');
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(true);
+      expect(logs.join('\n')).toMatch(/files\s+6 \(1 FAILED\)/);
+      expect(warns.join('\n')).toContain('WARN files: 6 (source had 7)');
+
+      // verifyTarget reports false on files count mismatch
+      const prevWarn = console.warn;
+      const prevLog = console.log;
+      console.warn = () => {};
+      console.log = () => {};
+      let okMismatch = true;
+      try {
+        okMismatch = await verifyTarget(pgTarget.engine, 3, 0, seeded.expectedFiles);
+      } finally {
+        console.warn = prevWarn;
+        console.log = prevLog;
+      }
+      expect(okMismatch).toBe(false);
+
+      // Clear the constraint and resume WITHOUT --force: all 7 rows land and config flips
+      await pgTarget.engine.executeRaw('ALTER TABLE files DROP CONSTRAINT reject_poison_file');
+      _resetCliExitVerdictForTests();
+      const resumeLogs: string[] = [];
+      console.log = (...a: unknown[]) => resumeLogs.push(a.join(' '));
+      try {
+        await runMigrateEngine(source, ['--to', 'postgres', '--url', resolvedUrl]);
+      } finally {
+        console.log = origLog;
+      }
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(false);
+      expect(resumeLogs.join('\n')).toContain('ok  files: 7 (matches source)');
+      await assertMigratedFilesMatch(pgTarget.engine, seeded);
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      if (source) await source.disconnect();
+      await pgTarget.close();
+      cleanup();
+    }
+  }, 150_000);
+
+  test('simulated files copy failure (Postgres 16 -> PGLite) prints dedicated files heading, refuses config flip, and resumes cleanly', async () => {
+    const pgSource = await pgTemplate.clone();
+    const { home, cleanup } = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+    const targetPath = join(home, 'target-fail.pglite');
+    const origLog = console.log;
+    const origErr = console.error;
+    const origWarn = console.warn;
+    let target: PGLiteEngine | null = null;
+    try {
+      const seeded = await seedRichFilesBrain(pgSource.engine);
+
+      // Initialize target PGLite schema and add a target CHECK constraint refusing poison.bin
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetPath });
+      await target.initSchema();
+      await target.executeRaw("ALTER TABLE files ADD CONSTRAINT reject_poison_pglite CHECK (filename <> 'poison.bin')");
+      await target.disconnect();
+      target = null;
+
+      const logs: string[] = [];
+      const errs: string[] = [];
+      const warns: string[] = [];
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      console.error = (...a: unknown[]) => errs.push(a.join(' '));
+      console.warn = (...a: unknown[]) => warns.push(a.join(' '));
+      try {
+        await runMigrateEngine(pgSource.engine, ['--to', 'pglite', '--path', targetPath]);
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        console.warn = origWarn;
+      }
+
+      expect(currentExitCode()).toBe(1);
+      const stderr = errs.join('\n');
+      expect(stderr).toContain('1 file row(s) FAILED to copy:');
+      expect(stderr).toContain('reject_poison_pglite');
+      expect(stderr).not.toContain('open-loop row(s) FAILED to copy');
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+      expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(true);
+      expect(logs.join('\n')).toMatch(/files\s+6 \(1 FAILED\)/);
+      expect(warns.join('\n')).toContain('WARN files: 6 (source had 7)');
+
+      // Drop constraint on PGLite target and resume without --force
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetPath });
+      await target.executeRaw('ALTER TABLE files DROP CONSTRAINT reject_poison_pglite');
+      await target.disconnect();
+      target = null;
+
+      _resetCliExitVerdictForTests();
+      const resumeLogs: string[] = [];
+      console.log = (...a: unknown[]) => resumeLogs.push(a.join(' '));
+      try {
+        await runMigrateEngine(pgSource.engine, ['--to', 'pglite', '--path', targetPath]);
+      } finally {
+        console.log = origLog;
+      }
+
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(existsSync(join(home, '.gbrain', 'migrate-manifest.json'))).toBe(false);
+      expect(resumeLogs.join('\n')).toContain('ok  files: 7 (matches source)');
+
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetPath });
+      await assertMigratedFilesMatch(target, seeded);
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      console.warn = origWarn;
+      if (target) await target.disconnect();
+      await pgSource.close();
+      cleanup();
+    }
+  }, 150_000);
+});
