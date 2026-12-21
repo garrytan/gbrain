@@ -881,7 +881,10 @@ describe('live stdio serve --surface starter in fresh keyless HOME (B2 E2E)', ()
     try {
       const initial = (await client.listTools()).tools;
       const initialNames = initial.map(t => t.name).sort();
-      expect(initialNames.length).toBe(STARTER_OPS.size);
+      const stdioStarterCount = filterOpsForSurface(operations, 'starter').filter(op => op.scope !== 'agent').length;
+      expect(initialNames.length).toBe(stdioStarterCount);
+      expect(initialNames).not.toContain('submit_agent');
+      expect(initialNames).not.toContain('get_agent_job');
       for (const moved of ALL_MOVED) expect(initialNames).not.toContain(moved);
 
       const denied = await client.callTool({ name: 'household_due', arguments: {} });
