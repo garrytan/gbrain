@@ -81,7 +81,9 @@ async function keptLinksFenceRows(engine: BrainEngine, pageId: number): Promise<
  */
 async function assertRemovalAttributable(engine: BrainEngine, pageId: number, removal: { to: string; linkType?: string; linkSource?: string }) {
   const { edges, statements } = await storedFenceState(engine, pageId);
-  const removed = (edge: FencedEdge) => edge.to === removal.to && (!removal.linkType || edge.type === removal.linkType) && (!removal.linkSource || edge.source === removal.linkSource);
+  const removed = (edge: FencedEdge) => edge.to === removal.to
+    && (removal.linkType === undefined || edge.type === removal.linkType)
+    && (removal.linkSource === undefined || edge.source === removal.linkSource);
   for (const edge of edges.filter(removed)) {
     const siblings = edges.filter(other => relationship(other) === relationship(edge));
     if (siblings.some(other => !removed(other)) && statements.some(statement => statement.source === null && relationship(statement) === relationship(edge))) {
@@ -124,7 +126,20 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     throw opError('revision_conflict', `${row.slug} changed after the proposal was approved, so the proposed link was not written.`,
       `Request ${row.request_id} for ${row.slug} in source ${row.source_id} changed nothing; a new proposal is needed if the link is still wanted.`);
   }
-  const linkType = optional(p.link_type), linkSource = optional(p.link_source);
+  if (row.operation === 'remove_link') {
+    if (p.link_type !== undefined && (typeof p.link_type !== 'string' || (p.link_type.length > 0 && p.link_type.trim() === ''))) {
+      throw opError('invalid_params', 'remove_link: omit link_type for all types, pass "" for untyped edges only, or pass a non-empty link type.',
+        'Omit link_type to remove all types, pass "" for untyped edges only, or pass a non-empty link type.');
+    }
+    if (p.link_source !== undefined && (typeof p.link_source !== 'string' || p.link_source.trim() === '')) {
+      throw opError('invalid_params', 'remove_link: omit link_source for unrestricted selection or pass a non-empty value.',
+        'Omit link_source to match any provenance, or pass a non-empty provenance tag such as manual.');
+    }
+  }
+  const linkType = row.operation === 'remove_link'
+    ? (typeof p.link_type === 'string' ? p.link_type : undefined)
+    : optional(p.link_type);
+  const linkSource = optional(p.link_source);
   const validFrom = optional(p.valid_from), validUntil = optional(p.valid_until);
   const pageId = Number(stored.page.id);
   const absent = readPageLinksFence(snapshot.page).state === 'absent';
@@ -175,7 +190,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     const dropped = await tx.executeRaw<{ to_page_id: number; link_type: string; link_source: string; fenced: boolean }>(`DELETE FROM links l USING pages t
       WHERE ${RELATIONSHIP} AND ((${DATABASE_ONLY}) OR ($7::boolean AND ${FENCED}))
       RETURNING l.to_page_id, l.link_type, l.link_source, l.origin_field IS NOT DISTINCT FROM '${LINKS_FENCE_ORIGIN_FIELD}' AS fenced`, [...params, fence === null]);
-    if (dropped.some(edge => !edge.fenced) && (!linkSource || linkSource === 'manual')) {
+    if (dropped.some(edge => !edge.fenced) && (linkSource === undefined || linkSource === 'manual')) {
       await removeManualTransitions(tx, { from: row.slug, to, linkType, sourceId: row.source_id, databaseOnly: true });
     }
     const removedRows = dropped.filter(edge => edge.fenced);
