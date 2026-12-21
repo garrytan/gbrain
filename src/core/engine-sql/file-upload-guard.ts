@@ -21,6 +21,7 @@ export interface FileUploadOwnerRow {
   page_slug: string | null;
   filename: string;
   content_hash: string;
+  storage_lane: string | null;
   owner_page_slug: string | null;
   owner_page_deleted_at: unknown;
   slug_page_id: number | null;
@@ -39,7 +40,7 @@ export interface FileUploadTarget {
 
 export type FileUploadOwnership =
   | { kind: 'free' }
-  | { kind: 'owned'; row: FileUploadOwnerRow }
+  | { kind: 'owned'; row: FileUploadOwnerRow; remote: boolean }
   | { kind: 'conflict'; row: FileUploadOwnerRow; error: OperationError };
 
 const ACTIVE_PAGE_ID_SQL = 'SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL';
@@ -50,6 +51,7 @@ const FILE_UPLOAD_OWNER_SQL = `SELECT
   f.page_slug,
   f.filename,
   f.content_hash,
+  f.metadata->>'storage' AS storage_lane,
   p.slug AS owner_page_slug,
   p.deleted_at AS owner_page_deleted_at,
   slug_p.id AS slug_page_id,
@@ -71,6 +73,10 @@ WHERE storage_path = $1
   AND page_id IS NULL
   AND page_slug IS NOT DISTINCT FROM $4
   AND filename = $5
+  AND (
+    files.source_id = $2
+    OR ($6::boolean AND files.source_id = 'default' AND COALESCE(files.metadata->>'storage', '') <> 'git')
+  )
   AND EXISTS (SELECT 1 FROM pages p WHERE p.id = $3 AND p.deleted_at IS NULL)
   AND NOT EXISTS (
     SELECT 1 FROM pages sp
@@ -97,6 +103,7 @@ export const FILES_OWNERSHIP_UPSERT_WHERE_SQL = `files.filename = EXCLUDED.filen
     OR (
       files.page_id IS NULL
       AND files.page_slug IS NOT DISTINCT FROM $1
+      AND files.source_id = EXCLUDED.source_id
       AND (
         (
           EXCLUDED.page_id IS NOT NULL
@@ -204,7 +211,7 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
       && row.owner_page_deleted_at == null
       && row.filename === target.filename;
     return sameBoundPage
-      ? { kind: 'owned', row }
+      ? { kind: 'owned', row, remote: target.remote }
       : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
   }
 
@@ -216,16 +223,21 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
       && row.slug_page_deleted_at == null
       && row.filename === target.filename;
     return sameLegacyPage
-      ? { kind: 'owned', row }
+      ? { kind: 'owned', row, remote: target.remote }
       : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
   }
 
+  const legacyDefaultAdoptable =
+    !target.remote
+    && row.source_id === 'default'
+    && row.storage_lane !== 'git'
+    && target.targetPageId !== null;
   const sameUnboundTarget =
     row.page_slug === target.pageSlug
     && row.filename === target.filename
-    && (row.source_id === target.sourceId || target.targetPageId !== null);
+    && (row.source_id === target.sourceId || legacyDefaultAdoptable);
   return sameUnboundTarget
-    ? { kind: 'owned', row }
+    ? { kind: 'owned', row, remote: target.remote }
     : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
 }
 
@@ -236,11 +248,25 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
 
 export async function claimUnboundFileOwner(
   exec: RawExec,
-  params: { storagePath: string; sourceId: string; targetPageId: number; pageSlug: string | null; filename: string },
+  params: {
+    storagePath: string;
+    sourceId: string;
+    targetPageId: number;
+    pageSlug: string | null;
+    filename: string;
+    allowLegacyDefaultAdopt?: boolean;
+  },
 ): Promise<boolean> {
   const rows = await exec.executeRaw(
     CLAIM_UNBOUND_FILE_OWNER_SQL,
-    [params.storagePath, params.sourceId, params.targetPageId, params.pageSlug, params.filename],
+    [
+      params.storagePath,
+      params.sourceId,
+      params.targetPageId,
+      params.pageSlug,
+      params.filename,
+      Boolean(params.allowLegacyDefaultAdopt),
+    ],
   );
   return rows.length > 0;
 }
@@ -275,6 +301,7 @@ export async function ensureUnboundOwnerClaimed(
     targetPageId: params.targetPageId,
     pageSlug: params.pageSlug,
     filename: params.filename,
+    allowLegacyDefaultAdopt: ownership.remote === false,
   });
   if (!claimed) throw storagePathConcurrentClaimError(params.storagePath);
   return {

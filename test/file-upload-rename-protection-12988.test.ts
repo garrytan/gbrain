@@ -17,6 +17,8 @@ import { runFiles } from '../src/commands/files.ts';
 import { LocalStorage } from '../src/core/storage/local.ts';
 import { isStorageAlreadyExistsError } from '../src/core/storage.ts';
 import { atomicCopyFileSync } from '../src/core/atomic-write.ts';
+import { claimUnboundFileOwner, FILES_OWNERSHIP_UPSERT_WHERE_SQL } from '../src/core/engine-sql/file-upload-guard.ts';
+import { executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../src/core/sql-query.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -914,6 +916,139 @@ for (const backend of testBackends()) {
       expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', imgFile, '--page', imgSlug, '--source', workSource])))?.code).toBe('invalid_params');
       expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', imgFile, '--page', imgSlug])))?.code).toBe('invalid_params');
       expect(Buffer.compare(readFileSync(join(storageDir, imgKey)), imgV2)).toBe(0);
+    }), 60_000);
+
+    test('unbound files rows owned by another source cannot be hijacked or overwritten across cloud, git, remote, or SQL paths', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+      const srcA = `src-a-${tag}`;
+      const srcB = `src-b-${tag}`;
+      const repoA = join(workDir, `repo-a-${tag}`);
+      const repoB = join(workDir, `repo-b-${tag}`);
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2) ON CONFLICT (id) DO NOTHING`, [srcA, repoA]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2) ON CONFLICT (id) DO NOTHING`, [srcB, repoB]);
+
+      // 1. Explicit non-default source-a creates an unbound cloud row (before page exists in source-a).
+      const cloudSlug = `notes/xsrc-cloud-${tag}`;
+      await engine.putPage(cloudSlug, { type: 'note', title: 'SrcBCloud', compiled_truth: 'body', timeline: '' }, { sourceId: srcB });
+      const srcBCloudId = await pageId(cloudSlug, srcB);
+      const cloudFile = join(cwdFixtureDir, `plan-${tag}.txt`);
+      writeFileSync(cloudFile, 'source-a cloud secret bytes');
+      await runFilesQuiet(engine, ['upload', cloudFile, '--page', cloudSlug, '--source', srcA]);
+      const cloudKey = `${cloudSlug}/plan-${tag}.txt`;
+      expect(await fileRow(cloudKey)).toMatchObject({ source_id: srcA, page_id: null, page_slug: cloudSlug, content_hash: sha256('source-a cloud secret bytes') });
+
+      // Identical-bytes and different-bytes uploads from source-b must be refused across file_upload (local+remote), files upload, and upload-raw (cloud).
+      expect((await catchOpError(() => operationsByName.file_upload!.handler(ctxFor(false, srcB), { path: cloudFile, page_slug: cloudSlug })))?.code).toBe('invalid_params');
+      const remCloudErr = await catchOpError(() => operationsByName.file_upload!.handler(ctxFor(true, srcB), { path: cloudFile, page_slug: cloudSlug }));
+      expect(remCloudErr?.code).toBe('invalid_params');
+      expect(remCloudErr?.message).not.toContain(srcA);
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload', cloudFile, '--page', cloudSlug, '--source', srcB])))?.code).toBe('invalid_params');
+
+      writeFileSync(cloudFile, 'source-b overwrite attempt');
+      expect((await catchOpError(() => operationsByName.file_upload!.handler(ctxFor(false, srcB), { path: cloudFile, page_slug: cloudSlug })))?.code).toBe('invalid_params');
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload', cloudFile, '--page', cloudSlug, '--source', srcB])))?.code).toBe('invalid_params');
+      const cloudImg = join(workDir, `banner-${tag}.png`);
+      writeFileSync(cloudImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x41]));
+      await runFilesQuiet(engine, ['upload-raw', cloudImg, '--page', cloudSlug, '--source', srcA, '--no-pointer']);
+      const cloudImgKey = `${cloudSlug}/banner-${tag}.png`;
+      writeFileSync(cloudImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42]));
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', cloudImg, '--page', cloudSlug, '--source', srcB, '--no-pointer'])))?.code).toBe('invalid_params');
+      expect(readFileSync(join(storageDir, cloudKey), 'utf8')).toBe('source-a cloud secret bytes');
+      expect(await fileRow(cloudKey)).toMatchObject({ source_id: srcA, page_id: null, page_slug: cloudSlug });
+      expect(await fileRow(cloudImgKey)).toMatchObject({ source_id: srcA, page_id: null, page_slug: cloudSlug });
+
+      // Direct SQL backstops reject cross-source claim and upsert on source-a's unbound row.
+      expect(srcBCloudId).not.toBeNull();
+      expect(await claimUnboundFileOwner(engine, {
+        storagePath: cloudKey,
+        sourceId: srcB,
+        targetPageId: srcBCloudId!,
+        pageSlug: cloudSlug,
+        filename: `plan-${tag}.txt`,
+        allowLegacyDefaultAdopt: true,
+      })).toBe(false);
+      const stolenRows = await executeRawJsonb(
+        engine,
+        `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         ON CONFLICT (storage_path) DO UPDATE SET
+           content_hash = EXCLUDED.content_hash,
+           source_id = EXCLUDED.source_id,
+           page_id = EXCLUDED.page_id,
+           ${FILES_METADATA_MERGE_SQL}
+         WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
+         RETURNING 1`,
+        [cloudSlug, `plan-${tag}.txt`, cloudKey, 'text/plain', 26, sha256('source-b overwrite attempt'), srcB, srcBCloudId],
+        [{ storage: 'local' }],
+      );
+      expect(stolenRows).toEqual([]);
+
+      // Same-source source-a can claim its own unbound row once its page is created.
+      await engine.putPage(cloudSlug, { type: 'note', title: 'SrcACloud', compiled_truth: 'body', timeline: '' }, { sourceId: srcA });
+      const srcACloudId = await pageId(cloudSlug, srcA);
+      writeFileSync(cloudFile, 'source-a updated bytes');
+      await runFilesQuiet(engine, ['upload', cloudFile, '--page', cloudSlug, '--source', srcA]);
+      expect(await fileRow(cloudKey)).toMatchObject({ source_id: srcA, page_id: srcACloudId, content_hash: sha256('source-a updated bytes') });
+
+      // 2. Git-lane unbound rows (both non-default source-a and legacy 'default') cannot be stolen by source-b.
+      const gitSlug = `notes/xsrc-git-${tag}`;
+      await engine.putPage(gitSlug, { type: 'note', title: 'SrcBGit', compiled_truth: 'body', timeline: '' }, { sourceId: srcB });
+      const gitFile = join(workDir, `memo-${tag}.txt`);
+      writeFileSync(gitFile, 'source-a git memo');
+      const gitBanked = JSON.parse((await runFilesQuiet(engine, ['upload-raw', gitFile, '--page', gitSlug, '--source', srcA])).stdout.trim()) as { path: string; storagePath: string };
+      expect(await fileRow(gitBanked.storagePath)).toMatchObject({ source_id: srcA, page_id: null, page_slug: gitSlug });
+
+      writeFileSync(gitFile, 'source-b git hijack');
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', gitFile, '--page', gitSlug, '--source', srcB])))?.code).toBe('invalid_params');
+      expect(await fileRow(gitBanked.storagePath)).toMatchObject({ source_id: srcA, page_id: null, content_hash: `sha256:${sha256('source-a git memo')}` });
+      expect(readFileSync(gitBanked.path, 'utf8')).toBe('source-a git memo');
+
+      const defGitSlug = `notes/xsrc-defgit-${tag}`;
+      await engine.putPage(defGitSlug, { type: 'note', title: 'SrcBDefGit', compiled_truth: 'body', timeline: '' }, { sourceId: srcB });
+      const defGitFile = join(workDir, `defmemo-${tag}.txt`);
+      writeFileSync(defGitFile, 'default git memo');
+      const defGitBanked = JSON.parse((await runFilesQuiet(engine, ['upload-raw', defGitFile, '--page', defGitSlug])).stdout.trim()) as { path: string; storagePath: string };
+      expect(await fileRow(defGitBanked.storagePath)).toMatchObject({ source_id: 'default', page_id: null, page_slug: defGitSlug });
+
+      writeFileSync(defGitFile, 'source-b hijack default git');
+      expect((await catchOpError(() => runFilesQuiet(engine, ['upload-raw', defGitFile, '--page', defGitSlug, '--source', srcB])))?.code).toBe('invalid_params');
+      expect(await fileRow(defGitBanked.storagePath)).toMatchObject({ source_id: 'default', page_id: null, content_hash: `sha256:${sha256('default git memo')}` });
+
+      // 3. Legacy 'default' non-git unbound row: remote caller on source-b is refused without leaking 'default',
+      //    while trusted local caller on source-b can still adopt it.
+      const legacySlug = `notes/xsrc-legacy-${tag}`;
+      await engine.putPage(legacySlug, { type: 'note', title: 'SrcBLegacy', compiled_truth: 'body', timeline: '' }, { sourceId: srcB });
+      const srcBLegacyId = await pageId(legacySlug, srcB);
+      const legacyKey = `${legacySlug}/legacy-${tag}.txt`;
+      mkdirSync(join(storageDir, legacySlug), { recursive: true });
+      writeFileSync(join(storageDir, legacyKey), 'legacy default bytes');
+      await engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, size_bytes, metadata)
+         VALUES ('default', $1, NULL, $2, $3, $4, 20, '{"storage":"local"}'::jsonb)`,
+        [legacySlug, `legacy-${tag}.txt`, legacyKey, sha256('legacy default bytes')],
+      );
+      const legacyFile = join(cwdFixtureDir, `legacy-${tag}.txt`);
+      writeFileSync(legacyFile, 'remote source-b takeover');
+      const remLegacyErr = await catchOpError(() => operationsByName.file_upload!.handler(ctxFor(true, srcB), { path: legacyFile, page_slug: legacySlug }));
+      expect(remLegacyErr?.code).toBe('invalid_params');
+      expect(remLegacyErr?.message).not.toContain('default');
+      expect(readFileSync(join(storageDir, legacyKey), 'utf8')).toBe('legacy default bytes');
+      expect(srcBLegacyId).not.toBeNull();
+      expect(await claimUnboundFileOwner(engine, {
+        storagePath: legacyKey,
+        sourceId: srcB,
+        targetPageId: srcBLegacyId!,
+        pageSlug: legacySlug,
+        filename: `legacy-${tag}.txt`,
+        allowLegacyDefaultAdopt: false,
+      })).toBe(false);
+
+      writeFileSync(legacyFile, 'local source-b adopted bytes');
+      await operationsByName.file_upload!.handler(ctxFor(false, srcB), { path: legacyFile, page_slug: legacySlug });
+      expect(await fileRow(legacyKey)).toMatchObject({ source_id: srcB, page_id: srcBLegacyId, content_hash: sha256('local source-b adopted bytes') });
+      expect(readFileSync(join(storageDir, legacyKey), 'utf8')).toBe('local source-b adopted bytes');
     }), 60_000);
   });
 }
