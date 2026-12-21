@@ -97,6 +97,9 @@ jobs:
       - name: Clippy (-D warnings)
         working-directory: rust-next/stage1-integrated
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Verify gbrain-contract --no-default-features tests and compile-fail guards
+        working-directory: rust-next/stage1-integrated
+        run: cargo test -p gbrain-contract --no-default-features --locked
       - name: Run full release test suite (including Linux strace fsync durability proof)
         working-directory: rust-next/stage1-integrated
         run: cargo test --workspace --release --locked
@@ -153,6 +156,9 @@ jobs:
           out="$(cargo test --release --locked -p gbrain-wal --lib fs::macos_fullfsync_tests::macos_fullfsync_file_and_dir_durability -- --exact --nocapture)"
           printf '%s\n' "$out"
           grep -q 'test result: ok\. 1 passed; 0 failed' <<< "$out"
+      - name: Verify gbrain-contract --no-default-features tests on macos-26
+        working-directory: rust-next/stage1-integrated
+        run: cargo test -p gbrain-contract --no-default-features --locked
       - name: Run full release test suite on macos-26
         working-directory: rust-next/stage1-integrated
         run: cargo test --workspace --release --locked

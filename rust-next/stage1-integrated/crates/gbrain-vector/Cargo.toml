@@ -1,0 +1,17 @@
+[package]
+name = "gbrain-vector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gbrain-contract = { workspace = true }
+gbrain-meta-graph = { workspace = true }
+roaring = { workspace = true }
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
