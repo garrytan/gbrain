@@ -19,6 +19,8 @@ import { currentCallerAccess } from '../search/private-visibility.ts';
 import { resolveAuthorizedLibraries, resolveLibraryCaller, visibilityScopeOf } from '../libraries/grants.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { redactCredentialText } from '../creds/redact.ts';
+import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { admitsTrust, trustLabel, type TrustTier } from '../trust/tier.ts';
 
 const MAX_TAINT_SESSION_ID_LEN = 128;
 
@@ -180,6 +182,7 @@ export async function maybeSearchAttachedLibraries(
     since?: string | null;
     until?: string | null;
     limitPerLibrary?: number;
+    trustFloor?: TrustTier;
   },
 ): Promise<LibraryEvidenceBundle | null> {
   if (p.include_libraries === false) return null;
@@ -189,6 +192,21 @@ export async function maybeSearchAttachedLibraries(
   if (!queryText && pins.length === 0) return null;
 
   const explicitScope = Boolean((requestedSlugs && requestedSlugs.length > 0) || pins.length > 0 || p.include_libraries === true);
+  const floor = 'trustFloor' in opts
+    ? opts.trustFloor
+    : (await resolveReadEligibility(ctx, { minTrust: p.min_trust })).floor;
+  if (floor && !admitsTrust('external_untrusted', floor)) {
+    if (explicitScope && ctx.auth?.minTrust && !admitsTrust('external_untrusted', ctx.auth.minTrust)) {
+      throw opError(
+        'permission_denied',
+        `External reference libraries cannot satisfy this connection's trust floor (${trustLabel(ctx.auth.minTrust)} or higher).`,
+        'Remove explicit libraries or library_pins, or use a connection whose trust floor admits external_untrusted.',
+        { why: 'External reference libraries are untrusted archive content (external_untrusted) and cannot be read under a stricter connection trust floor.' },
+      );
+    }
+    return null;
+  }
+
   if (!explicitScope && lacksRawSql(ctx.engine)) {
     return null;
   }
@@ -258,6 +276,7 @@ export async function searchAttachedLibrariesForOp(
     since?: string | null;
     until?: string | null;
     limitPerLibrary?: number;
+    trustFloor?: TrustTier;
   },
 ): Promise<LibraryEvidenceBundle | null> {
   const explicitLibScope = Boolean(p.libraries || p.library_pins || p.include_libraries === true);
@@ -265,6 +284,7 @@ export async function searchAttachedLibrariesForOp(
     return await maybeSearchAttachedLibraries(ctx, p, opts);
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    if ((err as { code?: string })?.code === 'permission_denied') throw err;
     if (!explicitLibScope) return null;
     const rawMsg = err instanceof Error ? err.message : String(err);
     const safeMsg = ctx.remote !== false

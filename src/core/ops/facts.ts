@@ -683,7 +683,7 @@ const recall: Operation = {
         : {}),
       ...(budgetPacking ? { budget_packing: budgetPacking } : {}),
       ...(delivery && (fullMeta || shouldKeepDeliveryMeta(delivery)) ? { delivery } : {}),
-      ...((await searchAttachedLibrariesForOp(ctx, p, { queryText: queryText ?? '' }).then((lb) => (lb ? { library_evidence: lb } : {})))),
+      ...((await searchAttachedLibrariesForOp(ctx, p, { queryText: queryText ?? '', trustFloor: eligibility.floor }).then((lb) => (lb ? { library_evidence: lb } : {})))),
     };
     recordRecallOutcome(out);
     if (!pageSearchCounted) recordLookupTelemetry(ctx.engine, RECALL_TELEMETRY_MODE);

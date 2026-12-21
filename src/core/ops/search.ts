@@ -18,7 +18,7 @@ import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/
 import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
 import { factRowOutput } from '../search/facts-arm.ts';
-import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
+import { cutoffAsOfDay, resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { bindKeywordNextDateBounds, resolveSearchPagingWithDates } from '../search/keyword-date-cursor.ts';
 import { loadSearchModeConfig, parseBoolKnob, resolveSearchMode, SOURCE_BOOSTS_KEY } from '../search/mode.ts';
@@ -250,7 +250,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const { dateBounds: libDateBounds } = resolveOpDateBounds(p);
     const [responseMeta, libEvidence] = await Promise.all([
       timings.part('response', 'meta', async () => buildMeta(rows, await own)),
-      searchAttachedLibrariesForOp(ctx, p, { queryText: typeof p.query === 'string' ? p.query : '', since: libDateBounds.afterDate ?? null, until: libDateBounds.beforeDate ?? null }),
+      searchAttachedLibrariesForOp(ctx, p, { queryText: typeof p.query === 'string' ? p.query : '', since: libDateBounds.afterDate ?? null, until: cutoffAsOfDay(libDateBounds) ?? libDateBounds.beforeDate ?? null, trustFloor: scope.minTrust }),
     ]);
     attachLibraryEvidenceToMeta(responseMeta, libEvidence);
     if (onLibraryEvidence) onLibraryEvidence(Boolean(libEvidence && libEvidence.items.length > 0));

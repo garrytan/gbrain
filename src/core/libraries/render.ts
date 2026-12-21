@@ -79,45 +79,89 @@ export function hasVisibleLibraryEvidence(bundle: LibraryEvidenceBundle | null |
   );
 }
 
-/**
- * Trim a LibraryEvidenceBundle to fit within `maxChars` (for `recall max_chars` & MCP inline budget parity).
- */
-export function boundLibraryEvidenceBundle(
-  bundle: LibraryEvidenceBundle,
-  maxChars: number,
-): { bundle: LibraryEvidenceBundle; truncated: boolean } {
-  if (maxChars <= 0) {
-    return {
-      bundle: { groups: [], items: [], coverage: bundle.coverage, pins: [], ...(bundle.degraded ? { degraded: bundle.degraded } : {}) },
-      truncated: bundle.items.length > 0,
-    };
-  }
-  const keptItems: LibraryEvidenceBundle['items'] = [];
-  let used = 0;
-  for (const it of bundle.items) {
-    const cost = it.title.length + it.citation_id.length + it.excerpt.length + 96;
-    if (used + cost > maxChars) break;
-    keptItems.push(it);
-    used += cost;
-  }
-  const keptGroups = new Set(keptItems.map((i) => i.evidence_group));
-  const groups: LibraryEvidenceGroup[] = bundle.groups
+function assembleBoundedBundle(
+  sourceGroups: readonly LibraryEvidenceGroup[],
+  items: LibraryEvidenceBundle['items'],
+  coverage: LibraryEvidenceBundle['coverage'],
+  degraded: LibraryEvidenceBundle['degraded'],
+): LibraryEvidenceBundle {
+  const keptGroups = new Set(items.map((i) => i.evidence_group));
+  const groups: LibraryEvidenceGroup[] = sourceGroups
     .filter((g) => keptGroups.has(g.evidence_group))
     .map((g) => ({
       ...g,
-      item_count: keptItems.filter((i) => i.evidence_group === g.evidence_group).length,
+      item_count: items.filter((i) => i.evidence_group === g.evidence_group).length,
     }));
-  const pins = keptItems.map((i) => i.pin);
+  const pins = items.map((i) => i.pin);
   return {
-    bundle: {
-      groups,
-      items: keptItems,
-      coverage: bundle.coverage,
-      pins,
-      ...(bundle.degraded ? { degraded: bundle.degraded } : {}),
-    },
-    truncated: keptItems.length < bundle.items.length,
+    groups,
+    items,
+    coverage,
+    pins,
+    ...(degraded && degraded.length > 0 ? { degraded } : {}),
   };
+}
+
+function utf8BundleBytes(bundle: LibraryEvidenceBundle): number {
+  return Buffer.byteLength(JSON.stringify(bundle), 'utf8');
+}
+
+/**
+ * Trim a LibraryEvidenceBundle to fit strictly within `maxBytes` of serialized UTF-8 JSON
+ * across items, item.pin, top-level pins, groups, coverage, and degraded entries.
+ */
+export function boundLibraryEvidenceBundle(
+  bundle: LibraryEvidenceBundle,
+  maxBytes: number,
+): { bundle: LibraryEvidenceBundle; truncated: boolean } {
+  const empty: LibraryEvidenceBundle = { groups: [], items: [], coverage: [], pins: [] };
+  if (maxBytes <= 0 || utf8BundleBytes(empty) > maxBytes) {
+    return {
+      bundle: empty,
+      truncated: hasVisibleLibraryEvidence(bundle),
+    };
+  }
+  if (utf8BundleBytes(bundle) <= maxBytes) {
+    return { bundle, truncated: false };
+  }
+
+  const keptDegraded: NonNullable<LibraryEvidenceBundle['degraded']> = [];
+  for (const d of bundle.degraded ?? []) {
+    const next = [...keptDegraded, d];
+    if (utf8BundleBytes(assembleBoundedBundle(bundle.groups, [], [], next)) > maxBytes) break;
+    keptDegraded.push(d);
+  }
+
+  const covBudget = bundle.items.length > 0 ? Math.floor(maxBytes * 0.35) : maxBytes;
+  const keptCoverage: LibraryEvidenceBundle['coverage'] = [];
+  for (const c of bundle.coverage) {
+    const next = [...keptCoverage, c];
+    if (utf8BundleBytes(assembleBoundedBundle(bundle.groups, [], next, keptDegraded)) > covBudget) break;
+    keptCoverage.push(c);
+  }
+
+  const keptItems: LibraryEvidenceBundle['items'] = [];
+  for (const it of bundle.items) {
+    const next = [...keptItems, it];
+    if (utf8BundleBytes(assembleBoundedBundle(bundle.groups, next, keptCoverage, keptDegraded)) > maxBytes) break;
+    keptItems.push(it);
+  }
+
+  // Fill any remaining budget with additional coverage entries if they fit cleanly.
+  if (keptCoverage.length < bundle.coverage.length) {
+    for (let i = keptCoverage.length; i < bundle.coverage.length; i++) {
+      const next = [...keptCoverage, bundle.coverage[i]!];
+      if (utf8BundleBytes(assembleBoundedBundle(bundle.groups, keptItems, next, keptDegraded)) > maxBytes) break;
+      keptCoverage.push(bundle.coverage[i]!);
+    }
+  }
+
+  const out = assembleBoundedBundle(bundle.groups, keptItems, keptCoverage, keptDegraded);
+  const truncated =
+    keptItems.length < bundle.items.length
+    || keptCoverage.length < bundle.coverage.length
+    || keptDegraded.length < (bundle.degraded?.length ?? 0);
+  return { bundle: out, truncated };
 }
 
 function renderSingleItemLines(it: LibraryEvidenceBundle['items'][number]): string[] {

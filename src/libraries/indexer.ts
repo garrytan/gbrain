@@ -927,39 +927,61 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
 
   await checkAttached();
 
-  const allListed = await opts.storage.listWithMeta('', { maxPages: Math.max(1, maxRequests) });
-  const dataListed = allListed
-    .filter((e) => e.key !== 'library.manifest.json')
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const catalogDb = openLibraryCatalog(libDir);
+  const handleInterruptError = (err: unknown): never => {
+    const interruptReason = (err as { reason?: string })?.reason;
+    if (
+      (err as { code?: string })?.code === 'library_index_interrupted'
+      && interruptReason !== 'concurrent_disconnect'
+      && existsSync(catalogPath(libDir))
+    ) {
+      const count = incrementCatalogInterrupts(catalogDb);
+      if (count >= 3) {
+        throw opError(
+          'library_stream_prefix_mismatch',
+          `Library indexing stopped cleanly ${count} consecutive times (${(err as Error).message}); manual review required before retrying.`,
+          'Inspect archive limits and caps with the user before running another index pass.',
+        );
+      }
+    }
+    throw err;
+  };
+  try {
+    const allListed = await opts.storage.listWithMeta('', { maxPages: Math.max(1, maxRequests) });
+    const dataListed = allListed
+      .filter((e) => e.key !== 'library.manifest.json')
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
-  let manifest: LibraryManifest | null = null;
-  let manifestBytesRead = 0;
-  if (opts.localManifestPath) {
-    if (!existsSync(opts.localManifestPath)) {
+    let manifest: LibraryManifest | null = null;
+    let manifestBytesRead = 0;
+    if (opts.localManifestPath) {
+      if (!existsSync(opts.localManifestPath)) {
+        throw opError(
+          'invalid_params',
+          `Explicit library manifest file not found: ${opts.localManifestPath}`,
+          'Check the --manifest path or re-attach with a valid manifest path.',
+        );
+      }
+      manifest = validateLibraryManifest(JSON.parse(readFileSync(opts.localManifestPath, 'utf8')));
+    } else if (allListed.some((e) => e.key === 'library.manifest.json')) {
+      try {
+        checkBreakers('', 0, 0, 1);
+        const raw = await opts.storage.downloadBounded('library.manifest.json', Math.min(8 * 1024 * 1024, Math.max(1, maxEgressBytes)));
+        manifestBytesRead = raw.byteLength;
+        manifest = validateLibraryManifest(JSON.parse(raw.toString('utf8')));
+      } catch (err) {
+        handleInterruptError(err);
+      }
+    }
+
+    if (manifest && manifest.library_slug !== opts.library.library_slug) {
       throw opError(
-        'invalid_params',
-        `Explicit library manifest file not found: ${opts.localManifestPath}`,
-        'Check the --manifest path or re-attach with a valid manifest path.',
+        'library_id_mismatch',
+        `Manifest library_slug "${manifest.library_slug}" does not match attached library "${opts.library.library_slug}".`,
+        'Attach using the canonical manifest library_slug.',
       );
     }
-    manifest = validateLibraryManifest(JSON.parse(readFileSync(opts.localManifestPath, 'utf8')));
-  } else if (allListed.some((e) => e.key === 'library.manifest.json')) {
-    checkBreakers('', 0, 0, 1);
-    const raw = await opts.storage.downloadBounded('library.manifest.json', Math.min(8 * 1024 * 1024, Math.max(1, maxEgressBytes)));
-    manifestBytesRead = raw.byteLength;
-    manifest = validateLibraryManifest(JSON.parse(raw.toString('utf8')));
-  }
 
-  if (manifest && manifest.library_slug !== opts.library.library_slug) {
-    throw opError(
-      'library_id_mismatch',
-      `Manifest library_slug "${manifest.library_slug}" does not match attached library "${opts.library.library_slug}".`,
-      'Attach using the canonical manifest library_slug.',
-    );
-  }
-
-  const catalogDb = openLibraryCatalog(libDir);
-  try {
     const unchanged = checkUnchangedRerun({ opts, libDir, catalogDb, manifest, dataListed, startEgress });
     if (unchanged) return unchanged;
 
@@ -995,10 +1017,10 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
 
     const stagingDb = openStagingSnapshotDb(sPath);
     const state: IndexerBudgetState = { netNewBytes: manifestBytesRead, totalUncompressed: 0, objectsIndexed: 0, docsInserted: 0, reusedFragments: 0 };
-    checkBreakers(sPath, state.netNewBytes, state.totalUncompressed);
     const synthesizedObjects: LibraryManifestObject[] = [];
 
     try {
+      checkBreakers(sPath, state.netNewBytes, state.totalUncompressed);
       const targetObjects: StagingTargetObject[] = manifest
         ? manifest.objects.map((o) => ({ key: o.key, expectedSha256: o.content_sha256, expectedSize: o.size_bytes, framing: o.framing }))
         : dataListed.map((e) => ({ key: e.key, expectedSize: e.size, framing: inferObjectFraming(e.key) }));
@@ -1097,22 +1119,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
       };
     } catch (err) {
       try { stagingDb.close(); } catch {}
-      const interruptReason = (err as { reason?: string })?.reason;
-      if (
-        (err as { code?: string })?.code === 'library_index_interrupted'
-        && interruptReason !== 'concurrent_disconnect'
-        && existsSync(catalogPath(libDir))
-      ) {
-        const count = incrementCatalogInterrupts(catalogDb);
-        if (count >= 3) {
-          throw opError(
-            'library_stream_prefix_mismatch',
-            `Library indexing stopped cleanly ${count} consecutive times (${(err as Error).message}); manual review required before retrying.`,
-            'Inspect archive limits and caps with the user before running another index pass.',
-          );
-        }
-      }
-      throw err;
+      handleInterruptError(err);
     }
   } finally {
     catalogDb.close();
