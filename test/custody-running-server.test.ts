@@ -53,6 +53,40 @@ test('while gbrain serve holds the brain', async () => {
   } finally { server.kill('SIGKILL'); await new Promise(done => server.exitCode !== null || server.signalCode ? done(null) : server.once('exit', done)); }
 }, 120_000);
 
+test('a running stdio server lists a credential while the policy grants it, and gbrain call follows the same policy', async () => {
+  expect(cli('custody', 'init', '--recovery-out', join(root, 'grants.key'), '--machine-key', join(root, 'grants-machine.key')).exit).toBe(0);
+  const stored = spawnSync(process.execPath, ['--no-env-file', CLI, 'custody', 'put', 'granted', '--type', 'secret_file', '--stdin', '--source', join(root, 'native')], { env: env(), cwd: root, input: 'synthetic value for the server' });
+  expect([stored.status, String(stored.stderr)]).toEqual([0, '']);
+  const policy = join(home, '.gbrain', 'custody-policy.yaml'), all = { credentials: [{ id: 'granted', type: 'secret_file', state: 'unavailable' }] };
+  const allow = (): void => writeFileSync(policy, `version: 1\ngrants:\n  - principal: mcp-stdio\n    credentials:\n      - { id: granted, type: secret_file, source: { path: ${join(root, 'native')} } }\n    actions: [metadata]\n`, { mode: 0o600 });
+  const server = spawn(process.execPath, ['--no-env-file', CLI, 'serve'], { env: env(), cwd: root, stdio: ['pipe', 'pipe', 'ignore'] });
+  let text = '', next = 0;
+  server.stdout.on('data', chunk => { text += chunk; });
+  const ask = async (method: string, params: unknown): Promise<any> => {
+    const id = ++next; server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    for (;;) {
+      const line = text.split('\n').slice(0, -1).find(row => row.includes(`"id":${id}`) && (JSON.parse(row) as { id: number }).id === id);
+      if (line) return JSON.parse(line).result;
+      if (server.exitCode !== null) throw new Error('serve stopped');
+      await Bun.sleep(20);
+    }
+  };
+  const shown = async () => [((await ask('tools/list', {})).tools as Array<{ name: string }>).filter(tool => tool.name.startsWith('credentials_')).length, JSON.parse((await ask('tools/call', { name: 'credentials_list', arguments: {} })).content[0].text)];
+  try {
+    await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    expect(await shown()).toEqual([0, { credentials: [] }]);
+    allow(); expect(await shown()).toEqual([2, all]);
+    rmSync(policy); expect(await shown()).toEqual([0, { credentials: [] }]);
+  } finally { server.kill('SIGKILL'); await new Promise(done => server.exitCode !== null || server.signalCode ? done(null) : server.once('exit', done)); }
+  const call = (...args: string[]) => cli('call', ...args);
+  expect(JSON.parse(call('credentials_list', '{}').out)).toEqual({ credentials: [] });
+  allow();
+  expect(JSON.parse(call('credentials_list', '{}').out)).toEqual(all);
+  for (const args of [['credentials_list', '{"include_secret":true}'], ['credentials_status', '{"id":"granted","raw":true}']]) { const done = call(...args); expect([done.exit === 0, done.out.includes('invalid_params'), done.out.includes('unavailable')]).toEqual([false, true, false]); }
+  for (const name of ['credentials-list', 'credentials_list']) { const done = cli(name); expect([name, done.exit === 0, /unknown command/i.test(done.out)]).toEqual([name, false, true]); }
+  for (const left of [policy, join(home, '.gbrain', 'custody'), join(home, '.gbrain', 'creds')]) rmSync(left, { recursive: true });
+}, 180_000);
+
 test('while a process that cannot be asked holds it, only the owner can go on', async () => {
   const engine = new PGLiteEngine();
   await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });

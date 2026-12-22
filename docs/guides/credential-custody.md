@@ -186,7 +186,7 @@ refused.
 bun add github:garrytan/gbrain#stable
 ```
 
-**The npm package named `gbrain` is something else.** Don't install it.
+**The npm package named `gbrain` is something else.** Don't install it. The program has to run on [Bun](https://bun.sh); Node can't load it.
 
 ```ts
 import { openCredentials } from 'gbrain/credentials';
