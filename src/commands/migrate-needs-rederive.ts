@@ -8,9 +8,9 @@ import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.t
  * copy, so those marks are matched by the row's identity (a marked take missing from the target is seeded by
  * `(page_id, row_num)`, so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
  * source of the row it names (#10924: an older release filed a cross-source mark under the purged input's source), and a
- * `derived_id` that is not a row id never reaches a bigint cast. Returns the marks written.
+ * `derived_id` that is not a row id never reaches a bigint cast. `only` copies the marks on takes, or all the others. Returns the marks written.
  */
-export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine): Promise<number> {
+export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine, only?: 'takes' | 'others'): Promise<number> {
   let rows: Array<{
     derived_table: string; derived_id: string; source_id: string | null;
     request_id: string | null; reason: string; marked_at: string;
@@ -37,7 +37,7 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
          LEFT JOIN pages tep ON tep.id = te.page_id
          LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
-         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
+         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL${only ? ` WHERE (n.derived_table = 'takes') = ${only === 'takes'}` : ''}`,
     );
   } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
     rethrowCapabilityRefusal(err);

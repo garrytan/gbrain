@@ -11,7 +11,7 @@ import { runMigrateEngine } from '../src/commands/migrate-engine.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { loadConfigFileOnly, saveConfig } from '../src/core/config.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { seedTakes, takeRows, TAKE_PAGE } from './helpers/migrate-takes-fixture.ts';
+import { seedTakes, SYNTH_PAGE, takeRows, TAKE_PAGE } from './helpers/migrate-takes-fixture.ts';
 
 const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
 type RawFn = PGLiteEngine['executeRaw'];
@@ -140,6 +140,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
 
   test('a take keeps everything but its vector when the target sizes vectors differently', async () => {
     const { graded } = await seedTakes(source);
+    await source.executeRaw(`UPDATE takes SET write_origin = '{"embedding": null}'::jsonb WHERE id = $1`, [graded]);
     const before = await takeRows(source);
     await onTarget(async target => {
       await target.initSchema();
@@ -206,5 +207,178 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     try { await expect(migrate()).rejects.toThrow('statement timeout'); } finally { restore(); }
     expect(activeEngine()).toBe('postgres');
     expect(await onTarget(t => t.executeRaw('SELECT id, fact FROM facts'))).toEqual(kept);
+  }, 120_000);
+
+  const refuse23514 = (claim: string) => failTargetStatement((sql, params) => /INSERT INTO "?takes"?/.test(sql) && !!params?.some(p => String(p).includes(claim)),
+    Object.assign(new Error('value rejected by a check'), { code: '23514' }));
+  const pageId = async (engine: PGLiteEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+  const nonOwnerSees = async (engine: PGLiteEngine) => (await engine.listTakes({ excludePrivate: true })).map(t => t.claim).sort();
+
+  /** Everything the old brain holds, as text. */
+  async function snapshot(engine: PGLiteEngine): Promise<string> {
+    const tables = await engine.executeRaw<{ name: string }>("SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY 1");
+    const parts = [];
+    for (const { name } of tables) parts.push(`${name}: ${JSON.stringify(await engine.executeRaw(`SELECT to_jsonb(t)::text AS row FROM "${name}" t ORDER BY 1`))}`);
+    return parts.join('\n');
+  }
+
+  describe('takes whose privacy the copy cannot bring along stop the move before anything is copied', () => {
+    async function expectRefused(reason: string) {
+      const before = await snapshot(source);
+      await expect(migrate()).rejects.toMatchObject({ code: 'writer_coordinator_required', reason });
+      expect(activeEngine()).toBe('postgres');
+      expect(await snapshot(source)).toBe(before);
+      await onTarget(async target => {
+        for (const table of ['pages', 'takes', 'facts']) expect(await target.executeRaw(`SELECT 1 FROM ${table}`)).toEqual([]);
+      });
+    }
+
+    test('a folder rule', async () => {
+      await seedTakes(source);
+      await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING");
+      await source.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'people-alice', 'people/', ARRAY['member:alice-example']::text[], 1, true)");
+      await source.executeRaw('UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug)');
+      await expectRefused('takes_page_access');
+    }, 120_000);
+
+    test('a page that came from an owner-only page', async () => {
+      await source.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('private-example', 'private-example', '{"owner_only": true}'::jsonb)`);
+      const secret = await source.putPage('notes/private-example', { type: 'note', title: 'Private', compiled_truth: 'private', timeline: '', frontmatter: {} }, { sourceId: 'private-example' });
+      await seedTakes(source);
+      await source.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'private-example')", [String(await pageId(source, TAKE_PAGE)), String(secret.id)]);
+      await expectRefused('takes_page_access');
+    }, 120_000);
+
+    test('another member of the brain', async () => {
+      await seedTakes(source);
+      await source.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice')");
+      await expectRefused('takes_read_policy');
+    }, 120_000);
+
+    test('a database from before grades had a quality', async () => {
+      await seedTakes(source);
+      await source.executeRaw("UPDATE config SET value = '42' WHERE key = 'version'");
+      await expectRefused('takes_schema_behind');
+    }, 120_000);
+  });
+
+  test('a brain without takes still moves when its access rules stay behind', async () => {
+    await source.putPage('people/bob-example', { type: 'person', title: 'Bob', compiled_truth: 'Bob.', timeline: '', frontmatter: {} });
+    await source.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice')");
+    await migrate();
+    expect(activeEngine()).toBe('pglite');
+  }, 120_000);
+
+  test('a take on a private page stays private', async () => {
+    const page = await source.putPage('notes/private-example', { type: 'note', title: 'Private', compiled_truth: 'private', timeline: '', frontmatter: { visibility: 'private' } });
+    const open = await source.putPage('notes/open-example', { type: 'note', title: 'Open', compiled_truth: 'open', timeline: '', frontmatter: {} });
+    await source.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'private claim', kind: 'take', holder: 'world' }, { page_id: open.id, row_num: 1, claim: 'open claim', kind: 'take', holder: 'world' }]);
+    expect(await nonOwnerSees(source)).toEqual(['open claim']);
+    await migrate();
+    expect(activeEngine()).toBe('pglite');
+    expect(await onTarget(nonOwnerSees)).toEqual(['open claim']);
+  }, 120_000);
+
+  test('a page made private between a failed run and the next one arrives private, with its takes', async () => {
+    await seedTakes(source);
+    const restore = refuse23514('acme-example ships by June');
+    try { await migrate(); } finally { restore(); }
+    expect(currentExitCode()).toBe(1);
+    await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example (private)', compiled_truth: 'Alice note.', timeline: '', frontmatter: { visibility: 'private' } });
+    const before = await takeRows(source);
+
+    _resetCliExitVerdictForTests();
+    await migrate();
+    expect(activeEngine()).toBe('pglite');
+    await onTarget(async target => {
+      expect(await nonOwnerSees(target)).toEqual([]);
+      expect(await target.executeRaw('SELECT title FROM pages WHERE slug = $1', [TAKE_PAGE])).toEqual([{ title: 'Alice Example (private)' }]);
+      expect(await takeRows(target)).toEqual(before);
+    });
+  }, 120_000);
+
+  test('a refused take leaves the old brain as it was, and copied facts keep their holds', async () => {
+    const { factId } = await seedTakes(source);
+    await source.markNeedsRederive('facts', [String(factId)], 'default', null, 'input_purged', []);
+    const before = await snapshot(source);
+    const restore = refuse23514('acme-example ships by June');
+    try { await migrate(); } finally { restore(); }
+    expect(currentExitCode()).toBe(1);
+    expect(activeEngine()).toBe('postgres');
+    expect(await snapshot(source)).toBe(before);
+    await onTarget(async target => {
+      expect(await target.executeRaw('SELECT id FROM takes')).toEqual([]);
+      expect(await target.executeRaw('SELECT derived_table, derived_id FROM needs_rederive')).toEqual([{ derived_table: 'facts', derived_id: String(factId) }]);
+    });
+  }, 120_000);
+
+  test('a new take never gets the id of one that stayed behind', async () => {
+    await seedTakes(source);
+    const gone = await source.putPage('notes/gone-example', { type: 'note', title: 'Gone', compiled_truth: 'gone', timeline: '', frontmatter: {} });
+    await source.addTakesBatch([{ page_id: gone.id, row_num: 1, claim: 'left behind', kind: 'take', holder: 'self' }]);
+    const [left] = await source.executeRaw<{ id: number }>("SELECT id FROM takes WHERE claim = 'left behind'");
+    const fact = await source.insertFact({ fact: 'points at the take left behind', source: 'cli:remember' }, { source_id: 'default' });
+    await source.executeRaw('UPDATE facts SET consolidated_at = now(), consolidated_into = $1 WHERE id = $2', [left!.id, fact.id]);
+    await source.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'notes/gone-example'");
+    await migrate();
+    await onTarget(async target => {
+      await target.addTakesBatch([{ page_id: await pageId(target, TAKE_PAGE), row_num: 3, claim: 'added after the move', kind: 'take', holder: 'self' }]);
+      const [added] = await target.executeRaw<{ id: number }>('SELECT id FROM takes WHERE row_num = 3');
+      expect(Number(added!.id)).toBeGreaterThan(Number(left!.id));
+    });
+  }, 120_000);
+
+  test('a target with only review history is refused, and --force leaves none of its privacy marks on the new takes', async () => {
+    const { graded } = await seedTakes(source);
+    const before = await takeRows(source);
+    await onTarget(async target => {
+      await target.initSchema();
+      await target.executeRaw("INSERT INTO trust_proposals (action, source_id, target_table, target_id, before_state, after_state, proposer) VALUES ('confirm', 'default', 'facts', 1, '{}'::jsonb, '{}'::jsonb, 'agent')");
+    });
+    await migrate();
+    expect(currentExitCode()).toBe(1);
+    expect(output.join('\n')).toContain('its trust_proposals table has rows');
+
+    await onTarget(async target => {
+      await target.markNeedsRederive('takes', [String(graded)], 'default', null, 'input_purged', []);
+      await target.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('takes', $1)", [String(graded)]);
+      await target.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('takes', $1, 'facts', '999', 'default')", [String(graded)]);
+      await target.executeRaw('SELECT gbrain_owner_only_hold()');
+    });
+    _resetCliExitVerdictForTests();
+    await migrate('--force');
+    expect(currentExitCode()).toBe(0);
+    await onTarget(async target => {
+      expect(await takeRows(target)).toEqual(before);
+      expect(await target.executeRaw('SELECT * FROM owner_only_marks')).toEqual([]);
+      expect((await target.listTakes({ page_slug: TAKE_PAGE, active: true })).map(t => t.id)).toEqual([graded]);
+    });
+  }, 120_000);
+
+  test('a take is still reached from the page its fact came from', async () => {
+    const { graded, factId } = await seedTakes(source);
+    await source.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, 'default'), ('takes', $3, 'facts', $1, 'default')",
+      [String(factId), String(await pageId(source, SYNTH_PAGE)), String(graded)]);
+    await migrate();
+    await onTarget(async target => {
+      expect(await target.executeRaw(`SELECT t.derived_id AS take FROM derivation_inputs f JOIN derivation_inputs t ON t.input_table = 'facts' AND t.input_id = f.derived_id AND t.derived_table = 'takes'
+        WHERE f.derived_table = 'facts' AND f.input_table = 'pages' AND f.input_id = $1`, [String(await pageId(target, SYNTH_PAGE))])).toEqual([{ take: String(graded) }]);
+    });
+  }, 120_000);
+
+  test('hundreds of takes arrive complete, and one the target refuses is named', async () => {
+    const page = await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: {} });
+    await source.addTakesBatch(Array.from({ length: 450 }, (_, i) => ({ page_id: page.id, row_num: i + 1, claim: `claim number ${i + 1}.`, kind: 'take' as const, holder: 'self' })));
+    const before = await takeRows(source);
+    const [refused] = await source.executeRaw<{ id: number }>("SELECT id FROM takes WHERE claim = 'claim number 333.'");
+    const restore = refuse23514('claim number 333.');
+    try { await migrate(); } finally { restore(); }
+    expect(output.join('\n')).toContain(`the target refused takes id ${refused!.id} (invalid_data)`);
+    expect(activeEngine()).toBe('postgres');
+
+    _resetCliExitVerdictForTests();
+    await migrate();
+    expect(activeEngine()).toBe('pglite');
+    expect(await onTarget(takeRows)).toEqual(before);
   }, 120_000);
 });

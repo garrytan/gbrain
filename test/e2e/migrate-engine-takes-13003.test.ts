@@ -8,6 +8,7 @@ import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
 import { loadConfigFileOnly, saveConfig } from '../../src/core/config.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 import { seedTakes, takeRows } from '../helpers/migrate-takes-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -68,6 +69,30 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
       expect(await takeRows(target)).toEqual(before);
     } finally {
       await target.disconnect();
+      await source.close();
+    }
+  }, 150_000);
+
+  test('takes in a schema that is not first on the search path are copied, not skipped', async () => {
+    process.env.GBRAIN_HOME = join(base, 'search-path');
+    const source = await isolatedPersistencePostgres(DB_URL);
+    const shadowed = new PostgresEngine();
+    const target = new PGLiteEngine();
+    try {
+      await seedTakes(source.engine);
+      const before = await takeRows(source.engine);
+      await source.engine.executeRaw('CREATE SCHEMA aux_example');
+      await source.engine.executeRaw(`ALTER DATABASE ${new URL(source.databaseUrl).pathname.slice(1)} SET search_path = aux_example, public`);
+      saveConfig({ engine: 'postgres', database_url: source.databaseUrl, ...LEGACY_EMBEDDING_CONFIG });
+      await shadowed.connect({ database_url: source.databaseUrl, poolSize: 4 });
+      expect(await shadowed.executeRaw('SELECT current_schema() AS schema')).toEqual([{ schema: 'aux_example' }]);
+      await runMigrateEngine(shadowed, ['--to', 'pglite', '--path', join(base, 'search-path.pglite')]);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      await target.connect({ database_path: join(base, 'search-path.pglite') });
+      expect(await takeRows(target)).toEqual(before);
+    } finally {
+      await target.disconnect();
+      await shadowed.disconnect();
       await source.close();
     }
   }, 150_000);

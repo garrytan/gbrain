@@ -218,6 +218,7 @@
     "demo_verification_failed",
     "derived_cap_exhausted",
     "destination_not_ready",
+    "direct_database_mismatch",
     "dirty_tree",
     "doctor_alert_act",
     "doctor_alert_unknown",
