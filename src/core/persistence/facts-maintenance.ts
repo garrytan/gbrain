@@ -959,6 +959,7 @@ function withdrawalRefusal(row: WriteRequest): boolean {
  * (partial mode), only the matching refusals are followed, each admitted batch
  * is settled before the next look, and every other entity request of the batch,
  * and a matching one `readmit` left out, is carried as it stands.
+ * A sweep's part (#13438) carries the others too, so two pages refused for different reasons don't keep each other waiting.
  */
 async function followRefusals(engine: BrainEngine, session: ManagedFactsSession, stored: WriteRequest[], label: string,
   refused: (row: WriteRequest) => boolean,
@@ -972,7 +973,7 @@ async function followRefusals(engine: BrainEngine, session: ManagedFactsSession,
     const followed = uncommitted.filter(row => refused(row) && (row.intent as ManagedFactIntent | null)?.facts?.length
       && (row.intent as ManagedFactIntent).inputDigest === session.inputDigest);
     const retained = followed.map(row => row.intent as ManagedFactIntent);
-    if (!followed.length || !settle && followed.length !== uncommitted.length
+    if (!followed.length || !settle && !sweepPart(session) && followed.length !== uncommitted.length
       || retained.some(intent => !sameSignature(intent.embedding, retained[0]!.embedding))) break;
     const followUpKey = digest([session.batchKey, label, retry]);
     const followUp: ManagedFactsSession = { ...session, batchKey: followUpKey, embedding: retained[0]!.embedding ?? null,

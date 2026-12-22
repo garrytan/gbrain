@@ -226,18 +226,26 @@ describe('a sweep window refused by the canonical file check (#6048)', () => {
     });
   }, 180_000);
 
-  test('a refusal of another kind beside the file refusal admits no follow-up', async () => {
+  // #13438: each page's facts are tried again on their own, so neither refusal keeps the other's facts, or the window, waiting.
+  test('a refusal of another kind beside the file refusal is followed too, each once its own cause cleared', async () => {
     named = [COMPANY, PERSON];
-    await onEachEngine('mixed', async (engine, dir) => {
+    for (const code of ['revision_conflict', 'invalid_params', 'embedding_configuration']) await onEachEngine('mixed', async (engine, dir) => {
       const w = await refusedWindow(engine, dir, [COMPANY, PERSON], [COMPANY, PERSON]);
       expect(await w.sweep()).toBe(0);
-      await engine.executeRaw(`UPDATE persistence_requests SET error_code='revision_conflict' WHERE source_id=$1 AND slug=$2`, [w.sourceId, PERSON.slug]);
+      await engine.executeRaw(`UPDATE persistence_requests SET error_code=$3 WHERE source_id=$1 AND slug=$2`, [w.sourceId, PERSON.slug, code]);
       const before = await w.journal();
-      expect(before).toEqual([`${COMPANY.slug}:conflict:source_changed`, `${PERSON.slug}:conflict:revision_conflict`, `${COMPLETE}:conflict:revision_conflict`]);
-      w.repair(COMPANY); w.repair(PERSON);
+      expect(before).toEqual([`${COMPANY.slug}:conflict:source_changed`, `${PERSON.slug}:conflict:${code}`, `${COMPLETE}:conflict:revision_conflict`]);
+      await disposePersistenceConsumer(engine); // facts refused under an embedding setting wait for the process that refused them to stop (#8526)
+      w.repair(PERSON);
       expect(await w.sweep()).toBe(0);
-      expect(await w.journal()).toEqual(before);
-      expect(await w.facts()).toEqual([]);
+      expect(await w.facts()).toEqual([`${PERSON.slug}:world`]);
+      w.repair(COMPANY);
+      // The sweep that saves the file's facts doesn't look at the embedding refusal's follow-up; the next one finds it saved.
+      if (code === 'embedding_configuration') expect(await w.sweep()).toBe(0);
+      expect(await w.sweep()).toBe(1);
+      expect(await w.facts()).toEqual([`${COMPANY.slug}:world`, `${PERSON.slug}:world`]);
+      expect(extractions).toBe(1);
+      expect((await w.journal()).slice(0, 3)).toEqual(before);
     });
   }, 180_000);
 
