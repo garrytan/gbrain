@@ -2,12 +2,12 @@
  * #13202: writing a crontab replaces the whole table, so `gbrain sources harden` and teardown write it only after reading
  * it, and one lock keeps two gbrain processes from dropping each other's line.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installDurabilityCron, removeDurabilityCron } from '../src/core/brain-repo-durability.ts';
+import { installDurabilityCron, removeDurabilityCron, renderCronWrapper, teardownDeletedSourceDurability, unhardenBrainRepo } from '../src/core/brain-repo-durability.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'gbrain-crontab-13202-'));
@@ -29,6 +29,7 @@ beforeAll(() => {
     'cat > "' + table + '"', '',
   ].join('\n'), { mode: 0o755 });
 });
+beforeEach(() => rmSync(join(root, '.gbrain'), { recursive: true, force: true }));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const env = (extra: Record<string, string | undefined> = {}) => ({
@@ -56,9 +57,9 @@ describe('#13202 gbrain sources harden and the crontab', () => {
 
       await withEnv(env(), async () => install());
       const installed = readFileSync(table, 'utf8');
-      await withEnv(env(failure), async () => { expect(uninstall).toThrow('crontab was left unchanged'); });
+      await withEnv(env(failure), async () => { expect(uninstall).toThrow(/crontab was left unchanged.*The pull script is deleted/); });
       expect(readFileSync(table, 'utf8')).toBe(installed);
-      expect(existsSync(wrapper)).toBe(true);
+      expect(existsSync(wrapper)).toBe(false);
       await withEnv(env(), async () => { expect(uninstall()).toBe(true); });
       expect(readFileSync(table, 'utf8')).toBe(mine);
     });
@@ -141,9 +142,91 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     expect(lines.filter((l) => /# com\.gbrain\.brain-pull\.(notes|blog)$/.test(l))).toHaveLength(2);
   }, 60_000);
 
-  test('a removal that has nothing to remove does not fail on a crontab it cannot read', async () => {
+  test('without a sign of a schedule, an unreadable crontab is a note and not a failure', async () => {
     writeFileSync(table, mine);
-    await withEnv(env({ CRON_EXIT: '1', CRON_ERR: 'crontab: Permission denied' }), async () => { expect(removeDurabilityCron('never-installed', false, undefined, 'linux')).toBe(false); });
+    await withEnv(env({ CRON_EXIT: '1', CRON_ERR: 'crontab: Permission denied' }), async () => {
+      const [cron] = await unhardenBrainRepo({ repoPath: repo, sourceId: 'never-installed' });
+      expect(cron).toMatchObject({ step: 'cron', status: 'skipped' });
+      expect(cron!.detail).toContain('could not be checked');
+      expect(cron!.detail).toContain('# com.gbrain.brain-pull.never-installed');
+    });
     expect(readFileSync(table, 'utf8')).toBe(mine);
   });
+
+  test('a removal repeated after its first try deleted the script says that the crontab could not be checked', async () => {
+    const denied = env({ CRON_EXIT: '1', CRON_ERR: 'crontab: Permission denied' });
+    writeFileSync(table, mine);
+    await withEnv(env(), async () => install());
+    await withEnv(denied, async () => {
+      await expect(unhardenBrainRepo({ repoPath: repo, sourceId: 'notes' })).rejects.toThrow('crontab was left unchanged');
+      expect((await unhardenBrainRepo({ repoPath: repo, sourceId: 'notes' }))[0]!.detail).toContain('could not be checked');
+    });
+    await withEnv(env(), async () => { expect((await unhardenBrainRepo({ repoPath: repo, sourceId: 'notes' }))[0]!.status).toBe('fixed'); });
+    expect(readFileSync(table, 'utf8')).toBe(mine);
+  });
+
+  const other = join(root, 'other-notes');
+  const theirs: Record<string, [(script: string) => string, string]> = {
+    'the user changed': [(s) => s.replace('exec ', '/usr/local/bin/backup.sh\nexec '), 'not what gbrain writes'],
+    'the user added a command to the last line of': [(s) => s.trimEnd() + '; /usr/local/bin/backup.sh\n', 'not what gbrain writes'],
+    'gbrain wrote for another source': [(s) => s.replace('(notes)', '(blog)'), 'not what gbrain writes'],
+    'gbrain wrote for another folder': [(s) => s.replaceAll(repo, other), 'it pulls ' + other],
+  };
+  for (const [name, [edit, why]] of Object.entries(theirs)) {
+    test('leaves and names a script that ' + name, async () => {
+      writeFileSync(table, mine);
+      await withEnv(env(), async () => {
+        install();
+        const [script, installed] = [edit(readFileSync(wrapper, 'utf8')), readFileSync(table, 'utf8')];
+        writeFileSync(wrapper, script);
+        for (const verifyCronOwnership of [true, false]) {
+          const [cron] = await unhardenBrainRepo({ repoPath: repo, sourceId: 'notes', verifyCronOwnership });
+          expect(cron!.status).toBe('skipped');
+          expect(cron!.detail).toContain(wrapper);
+          expect(cron!.detail).toContain(why);
+        }
+        expect(readFileSync(wrapper, 'utf8')).toBe(script);
+        expect(readFileSync(table, 'utf8')).toBe(installed);
+      });
+    });
+  }
+
+  test("deletes every form of the script that gbrain has written, also for a folder with a quote in its name", async () => {
+    const quoted = join(root, "alice's notes");
+    const q = (s: string) => s.replace(/'/g, "'\\''");
+    const now = renderCronWrapper('notes', quoted, 'main', '/usr/bin/gbrain', join(root, 'push.log'));
+    const echo = (why: string) => '  echo "$(date -u +%FT%TZ) [cron] ' + why + ', skipping: ' + q(quoted) + '" >> "' + join(root, 'push.log') + '" 2>/dev/null || true';
+    const v0_45 = now.replace(/^ {2}printf [^]*?true$/m, () => echo('not a git work tree'));
+    const v0_42 = v0_45.replace(/^if ! git .*$/m, () => "if [ ! -d '" + q(quoted) + "/.git' ]; then").replace(/^ {2}echo .*$/m, () => echo('path gone'));
+    expect(new Set([now, v0_45, v0_42]).size).toBe(3);
+    writeFileSync(table, mine);
+    await withEnv(env(), async () => {
+      for (const script of [now, v0_45, v0_42]) {
+        mkdirSync(join(root, '.gbrain'), { recursive: true });
+        writeFileSync(wrapper, script);
+        expect(removeDurabilityCron('notes', false, quoted, 'linux')).toBe(true);
+        expect(existsSync(wrapper)).toBe(false);
+      }
+    });
+  });
+
+  test('deleting a source keeps the schedule that another repository installs under the same id at that moment', async () => {
+    writeFileSync(table, mine);
+    const mod = join(import.meta.dir, '..', 'src', 'core', 'brain-repo-durability.ts');
+    await withEnv(env(), async () => {
+      install();
+      const reading = join(root, 'reading');
+      writeFileSync(join(root, 'bin', 'slow-crontab'), '#!/bin/sh\n[ "$1" = -l ] && { touch "' + reading + '"; sleep 2; }\nexec "' + join(root, 'bin', 'crontab') + '" "$@"\n', { mode: 0o755 });
+      mkdirSync(join(root, 'slow'));
+      execFileSync('ln', ['-s', join(root, 'bin', 'slow-crontab'), join(root, 'slow', 'crontab')]);
+      const installing = Bun.spawn([process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + "); console.log(m.installDurabilityCron('notes', " + JSON.stringify(other) + ", 'main', 1800, false, 'linux').status)"],
+        { env: { ...process.env, PATH: join(root, 'slow') + ':' + process.env.PATH }, stdout: 'pipe', stderr: 'inherit' });
+      while (!existsSync(reading)) await Bun.sleep(10);
+      expect(readFileSync(wrapper, 'utf8')).toContain(repo);
+      await teardownDeletedSourceDurability('notes', repo);
+      expect((await new Response(installing.stdout).text()).trim()).toBe('fixed');
+    });
+    expect(readFileSync(wrapper, 'utf8')).toContain(other);
+    expect(readFileSync(table, 'utf8')).toContain('# com.gbrain.brain-pull.notes');
+  }, 60_000);
 });

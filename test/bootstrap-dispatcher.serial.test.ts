@@ -937,6 +937,36 @@ describe('uninstall --delete-brain ordering + engine-free stats', () => {
       rmSync(ws2, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test('uninstall says that a crontab it may not read was not checked, and still succeeds (#13202)', async () => {
+    const ws2 = mkdtempSync(join(tmpdir(), 'gb-dispatch-nocron-'));
+    const isoHome = join(ws2, '.gbrain');
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH };
+    process.env.HOME = join(ws2, 'home');
+    process.env.PATH = join(ws2, 'bin') + ':' + saved.PATH;
+    try {
+      mkdirSync(join(ws2, 'home'));
+      mkdirSync(join(ws2, 'bin'));
+      writeFileSync(join(ws2, 'bin', 'crontab'), '#!/bin/sh\necho "You (alice-example) are not allowed to use this program (crontab)" >&2\nexit 1\n', { mode: 0o755 });
+      mkdirSync(join(isoHome, 'brain.pglite'), { recursive: true });
+      writeFileSync(join(isoHome, 'config.json'), '{"engine":"pglite"}', 'utf8');
+      mkdirSync(join(isoHome, 'bootstrap'), { recursive: true });
+      const receipt: InstallReceipt = {
+        receipt_version: 1, workspace_dir: ws2, source_id: 'workspace', agent_name: 'Dispatch', created_at: new Date().toISOString(),
+        created_by: 'test', brain_created_by_bootstrap: false, created_paths: [], registrations: [],
+      };
+      writeFileSync(receiptPath(isoHome), JSON.stringify(receipt), 'utf8');
+      const r = await capture(() => runBootstrap(['uninstall', '--workspace', ws2, '--yes', '--home', isoHome]));
+      expect(r.result).toBe(0);
+      if (process.platform !== 'darwin') expect(r.err).toContain('note: the crontab could not be checked for a scheduled pull');
+      expect(r.err).not.toContain('durability teardown incomplete');
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = saved.HOME;
+      rmSync(ws2, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe('uninstall × harness receipt (#4043 harness-first composition)', () => {
