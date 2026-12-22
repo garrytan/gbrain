@@ -482,10 +482,14 @@ function defaultRunBinary(binary: string, argv: string[]): { code: number; stdou
   }
 }
 
-/** Mint an OAuth client by shelling to the host's `gbrain auth register-client`, on the brain this command names. */
+/** Mint an OAuth client by running `gbrain auth register-client` on the brain this command names. */
 function defaultRegisterOAuthClient(name: string, scopes: string): RegisterResult {
   const brain = selectedBrainId();
-  const r = defaultRunBinary('gbrain', [
+  // This build runs itself: another gbrain on PATH may be older and ignore --brain.
+  const entry = process.argv[1]!;
+  const self = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [] : [entry];
+  const r = defaultRunBinary(process.execPath, [
+    ...self,
     'auth', 'register-client', name,
     '--grant-types', 'client_credentials',
     '--scopes', scopes,
