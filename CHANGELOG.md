@@ -10,6 +10,41 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.881.0] - 2026-12-22
+
+**Enforce configured `mcp.inline_body_bytes` (capped at the 256 KB safety floor) in large-page write guards and align existing-page `capture` replacements with `put_page` data-loss guards.**
+
+**Apply timeline visibility filters in SQL before pagination and bind PostgreSQL RLS scope on timeline reads.**
+
+**Emit named type chunks for top-level Kotlin `typealias` declarations so they remain searchable and discoverable via `gbrain code-def`.**
+
+**Preserve active DOCX text inside tracked moves, text boxes, nested tables, simple fields, and RTL runs while excluding deleted text and enforcing traversal depth and conversion budget bounds.**
+
+**Fix twenty-three doctor, minion, serve, CLI, sync, skillpack, and guide issues across low-risk subsystems.**
+
+### Fixed
+
+- Computed the active large-page guard threshold as `min(256 KB, mcp.inline_body_bytes)` across both database and config-file settings (falling back cleanly to 256 KB on unset or invalid values) so lowering `mcp.inline_body_bytes` protects windowed pages from silent truncation while raising it never weakens the 256 KB floor (#13050). Contributed by @DaCal90.
+- Enforced the active threshold and `expected_revision` requirement before queueing across `put_page` (including mixed-case slugs and forced overwrites without `expected_revision`), `put_pages`, `commit_page_upload`, and `capture`, re-checked both rules on parsed bodies in preparation, and reported the active threshold in `page_shrink_refused` and `revision_required` refusals.
+- Aligned existing-page `capture` replacements with `put_page` replacement guards so remote `capture` enforces `timeline_rows_would_be_removed` (with `ask_user` destructive consent via `put_page` and `drop_timeline`), large-page shrink and forced-overwrite checks even when `kind` is passed, empty-body overwrite protection, submitted `readable_by` and canonical `visibility` checks, legacy slug-spelling refusal, summarized tool-call refusal, owner rewrite visibility preservation, and local unsourced cross-source fork refusal (#13051). Contributed by @DaCal90.
+
+- Applied case-insensitive diary visibility filtering inside SQL before `LIMIT` across `get_timeline`, `get_page` embedded timeline entries, `chronicle_day`, `chronicle_since`, `chronicle_on_this_day`, `chronicle_last_seen`, `volunteer_chronicle`, and `loadChronicleContext` using planner-safe `NOT ILIKE` predicates so pagination limits return visible entries without post-query truncation or query-plan regressions.
+- Promoted `getTimeline`, `getTimelineForDate`, `getSince`, `getOnThisDay`, and `getLastSeen` to `ScopedRead` and routed them and their post-query trust/quoting lookups through scoped PostgreSQL read transactions so `GBRAIN_RLS_SCOPE_BINDING=1` binds `app.scopes` under non-owner `NOBYPASSRLS` roles.
+
+- Added `type_alias` to the Kotlin top-level semantic AST node set in the code chunker so plain, visibility-modified, annotated, and generic Kotlin `typealias` declarations emit named `type` chunks alongside functions, classes, properties, and objects instead of being dropped from multi-declaration files (#12311, supersedes #12442, contributed by @DaCal90 and @Masashi-Ono0611).
+
+- Extract inline and block-level `w:moveTo` destinations, DrawingML and VML `w:txbxContent` text boxes, nested table cells, `w:fldSimple` visible results, and `w:dir` / `w:bdo` / `w:rtl` runs in `DocxConverter`, resolving `mc:AlternateContent` deterministically to a single branch without duplicating `mc:Choice` and `mc:Fallback` or resurrecting `w:del` / `w:moveFrom` / `w:delText` content, while capping traversal recursion at depth 16 and checking `currentConversionBudget()` throughout recursive walks (#13073).
+
+- Doctor checks now compare symlinked autopilot lock paths by device and inode, mark capped or unreadable cron scans and oversized-only conversation coverage as unknown health, report zero days to exhaustion on idle scopes that reached their lifetime ID limit, and record missing writer roots as skipped instead of reporting healthy.
+- Minion scheduling and job inspection now route database-backed sources without a local path into connector auto-drains, preserve newer global-maintenance verdicts across out-of-order async checks, wake capacity-limited workers immediately when a slot frees, defer explicit syncs behind active autopilot freshness runs, apply status filters in SQL for finished-since job listings, and grant extract-ner a thirty-minute default wall-clock timeout.
+- Stdio MCP serving now defers idle-timeout shutdown while RPC requests remain in flight and re-arms the full idle window after requests finish.
+- CLI and core helpers now reject capabilities probes exceeding fifty op names with invalid_params, guard config unset notes with Object.hasOwn, name configured-but-unloaded schema packs in extract explain, refuse missing configured packs in schema show with a schema list hint, match JavaScript Unicode whitespace trimming in Apple Contacts identity-review guards, and carry the total file count on interrupted initial git and plain-directory syncs.
+- Skillpack tooling now counts all catalog pages in personal skill follow checks, prints a shell-quoted scaffold rerun hint for third-party packs, and normalizes GNU tar permissions so identical checkouts pack to the same SHA-256 across umasks.
+
+### Documentation
+- Updated doctor --only help text to document that fence_integrity persists its scan cursor.
+- Clarified in the page anatomy guide that aliases do not resolve wikilinks and bare filename wikilinks require link_resolution.global_basename.
+
 ## [0.60.880.0] - 2026-12-21
 
 **Durable derived-state fact extraction core runtime that survives queue wipes, worker crashes, and managed authority checks without re-extracting grandfathered pages.**
