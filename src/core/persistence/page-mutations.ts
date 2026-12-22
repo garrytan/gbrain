@@ -30,6 +30,7 @@ import { assertLargePageSnapshotAdmission } from './large-page-guard.ts';
 import { contentOriginTier } from '../trust/tier.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
+import { validateAtomWriteAdmission } from '../atoms/index.ts';
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
@@ -705,6 +706,14 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (typeof intent.content === 'string' && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot?.revision)) {
     await assertTimelineNotOmitted(ctx.engine, { intent, remote: ctx.remote !== false, writer: typeof p.expected_revision === 'string' ? 'editing' : 'preserving',
       slug, sourceId, content: intent.content, prior: snapshot, operation: input.operation === 'capture' ? 'capture' : 'put_page' });
+    const mirrored = await validateAtomWriteAdmission(ctx.engine, {
+      sourceId,
+      slug,
+      content: intent.content,
+      priorType: snapshot?.page.deleted_at ? null : snapshot?.page.type,
+      mirrorLineage: input.managedFileImport !== true,
+    });
+    if (mirrored !== null) intent.content = mirrored;
   }
   if (guestNote) {
     if (snapshot?.page.deleted_at) throw guestPageImmutable(`put_page over the deleted guest page ${slug}`);
