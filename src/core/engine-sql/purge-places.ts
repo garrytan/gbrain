@@ -159,19 +159,19 @@ export async function readUploadPart(raw: EngineRawRead, id: string, after: numb
 /** A live fact with the purged statement about another entity; `about` is null for one that is not world-visible: a receipt gives its id only, for the owner to look up. */
 export interface SeparateFact { id: number; about: string | null }
 /**
- * Where the same statement is a separate fact the purge did not ask for: about another entity than the request's
- * tombstones name. `about` is that entity, `pages` the slugs that state it on purpose, `files` their Markdown paths. A
- * purge of every subject, or a request with no tombstone here, has none; another visibility of the same entity is not one.
+ * Where the same statement is a separate fact the purge did not ask for: about another entity, or at another visibility,
+ * than the request's tombstones name. `about` is that entity, `pages` the slugs that state it on purpose, `files` their
+ * Markdown paths. The purged fact's own page is never one of those. A request with no tombstone here has none.
  */
 export async function readSeparateFacts(raw: EngineRawRead, sourceId: string, request: string): Promise<{ about: SeparateFact[]; pages: string[]; files: string[] }> {
-  const rows = await raw<{ about: string | null; id: number; slug: string; path: string | null }>(`WITH purged AS MATERIALIZED (SELECT subject, fact_hash FROM fact_purges WHERE source_id=$1 AND request_id=$2::uuid),
+  const rows = await raw<{ about: string | null; id: number; slug: string | null; path: string | null }>(`WITH purged AS MATERIALIZED (SELECT subject, visibility, fact_hash FROM fact_purges WHERE source_id=$1 AND request_id=$2::uuid),
       separate AS MATERIALIZED (SELECT f.id, f.visibility, f.entity_slug, f.source_markdown_slug FROM facts f
         WHERE f.source_id=$1 AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) IN (SELECT fact_hash FROM purged)
-          AND f.entity_slug IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purged WHERE subject IN ('*', f.entity_slug)))
-    SELECT DISTINCT CASE WHEN s.visibility='world' THEN s.entity_slug END AS about, s.id, n.slug, p.source_path AS path FROM separate s CROSS JOIN LATERAL (VALUES (s.entity_slug), (s.source_markdown_slug)) n(slug)
-      LEFT JOIN pages p ON p.source_id=$1 AND p.slug=n.slug
-      WHERE n.slug IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purged WHERE subject=n.slug) ORDER BY 1, 2, 3`, [sourceId, request]);
-  return { about: [...new Map(rows.map(r => [Number(r.id), { id: Number(r.id), about: r.about }])).values()], pages: [...new Set(rows.map(r => r.slug))], files: [...new Set(rows.flatMap(r => [`${r.slug}.md`, ...(r.path ? [r.path] : [])]))] };
+          AND f.entity_slug IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purged WHERE subject IN ('*', f.entity_slug) AND visibility=f.visibility))
+    SELECT DISTINCT CASE WHEN s.visibility='world' THEN s.entity_slug END AS about, s.id, p.slug, p.path FROM separate s CROSS JOIN LATERAL (VALUES (s.entity_slug), (s.source_markdown_slug)) n(slug)
+      LEFT JOIN LATERAL (SELECT n.slug, (SELECT source_path FROM pages WHERE source_id=$1 AND slug=n.slug) AS path WHERE NOT EXISTS (SELECT 1 FROM purged WHERE subject=n.slug)) p ON true
+      WHERE n.slug IS NOT NULL ORDER BY 1, 2, 3`, [sourceId, request]);
+  return { about: [...new Map(rows.map(r => [Number(r.id), { id: Number(r.id), about: r.about }])).values()], pages: [...new Set(rows.flatMap(r => r.slug ?? []))], files: [...new Set(rows.flatMap(r => r.slug === null ? [] : [`${r.slug}.md`, ...(r.path ? [r.path] : [])]))] };
 }
 
 /** Reads that follow in this transaction see one snapshot, and a row a policy hides from this role is an error instead of a silent gap. Must be its first statement. */

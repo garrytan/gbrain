@@ -597,7 +597,11 @@ since, the purge deletes nothing, prints the new preview and exits 3.
 Repeating the command with the same request id returns what `--status` returns for
 it, with the same exit code, and deletes nothing more; other input with that id is
 refused.
-`--match "<text>"` lists candidate ids and never purges.
+`--match "<text>"` lists candidate ids and never purges. A purge works through its
+queued file and Git work for up to 10 seconds before it answers, with or without
+a running gbrain server; `--status` only looks. GBrain commits page files only
+where Git durability is on. Elsewhere the answer names each file (`last_commit`)
+whose last commit still holds the fact, until you commit the changed file.
 
 <a id="purge-text-elsewhere"></a>
 **A purge gives two answers.** `fact_deleted` says whether the fact is gone.
@@ -608,18 +612,26 @@ code a script can act on:
 
 | Exit | `completion` | What it means | What to do |
 |---|---|---|---|
-| 10 | `committed` | the fact is deleted; effects such as the file rewrite still run | ask `--status` again |
-| 75 | `incomplete`, `incomplete_reason: "temporary"` | an effect failed or a search was cut short | run `--status` again (with `--continue` for a stalled sweep) |
+| 10 | `committed` | the fact is deleted from the database; queued work, such as rewriting its page file, is not done. The message names the page files (`waiting`) that still hold it | run the `--status ... --continue` command the message prints, or look again later when it says a gbrain process does the work |
+| 75 | `incomplete`, `incomplete_reason: "temporary"` | an effect failed, a sweep is not done, or a `--match` search was cut short | run the same `--status` command again (with `--continue` for a stalled sweep) |
+| 19 | `incomplete`, `incomplete_reason: "search_cut_short"` | the fact is deleted; the search for other copies stopped early, and only a search with the purged text can finish it | do not retry; run the `--status ... --match` command the message prints |
 | 19 | `incomplete`, `incomplete_reason: "text_removal_not_supported"` | the fact is deleted; this version cannot remove or rule out every copy of its text | do not retry; look at the places it names |
 
 The message names the places where GBrain found the fact's words, or a mention
 of its id (`fact_id=<id>`), and the places it could not check. This helps you
 look; it proves nothing. GBrain reads its own tables and the source's Markdown
-files. It does not search Git history, backups, attachments and other files that
+files. It does not search other sources, Git history, backups, attachments and other files that
 are not Markdown, files outside the page folder, logs, or copies on other
 machines, and it recognizes other wordings only where they name the id. It never
-repeats the purged text, and withholds a file name that states it.
+repeats the purged text, and withholds a file or page name that states it. One
+exception: `--status` without `--match` shows the name of a page or file created
+after the purge, whatever it says.
 
+- A confirmed purge deletes only what its preview showed. If a linked timeline row
+  was added, moved or changed since, it deletes nothing and prints a new preview.
+- A request id names one purge. Repeating it returns that purge's result, finishes
+  only its own cleanup, and is refused with other input, also in a restored brain.
+- A `--reason` that states the fact is refused, because the reason is kept.
 - Purge deletes timeline rows linked to the fact. No later write, running
   extraction or restore files them again, also after the page is renamed. The
   entry stays in page text, saved versions and write records: edit it out of
@@ -653,7 +665,8 @@ The tombstone fingerprint of a short claim is guessable: anyone who already
 knows the claim can confirm it was purged. It never reveals what an unknown
 claim said.
 
-`gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
+`gbrain delete <slug> --purge` purges a whole page the same way (add `--force`,
+or the `--expected-revision` you read): facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
 write intents, attached file records and blobs, and the page row with its
 chunks, versions, timeline, links and raw data. It also strips derived fact rows
@@ -674,6 +687,23 @@ prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
 dropped, keeps no copy of that content in its stored write request.
 
+**When a page purge is done.** `gbrain delete <slug> --purge` says `"status":
+"purged"` and exits 0 only when the page, its file and the last commit of the
+page folder no longer have its text, no swept store does and its attached
+files are deleted from the file storage. Otherwise it says
+`purge_unfinished` with the exit codes above, and names what is left:
+
+| Exit | `incomplete_reason` | What to do |
+|---|---|---|
+| 10 | (none, `completion: "committed"`) | run the printed `--status ... --continue` command; it does the queued work and tries a failed step again, with or without a server. A running server finishes the queued work by itself, usually within a minute; the same command without `--continue` checks |
+| 75 | `temporary` | the same |
+| 19 | `last_commit_not_updated` | run the printed `git commit` command, which commits only the purged files. GBrain commits page files itself only where Git durability is on |
+| 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's |
+| 19 | `attached_file_present` | a file attached to the page could not be deleted from the file storage; set the storage up, then run the printed `--status ... --continue` command |
+
+Older commits, backups and other copies stay out of reach either way. A purge
+that kept the page (`purge_held`) exits 19 too.
+
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 
 An owner purge held to keep a derived page private (`derived_origin_parked`)
@@ -688,21 +718,31 @@ live purge. A host that runs each gbrain writer in a home directory it removes
 after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
-A replayed fact purge also deletes the fact's linked timeline entries, and finds
-the fact under the name its page had when the backup was made. The restore names
+A replayed fact purge also deletes the fact's linked timeline entries. It finds
+the fact by the id the purge recorded, or by its page, whatever name or visibility
+both had when the backup was made, and leaves another person's identical
+statement alone. A purge recorded by a version that stored neither id is found
+by name, as before. The restore names
 what the text is still in, as a live purge does. `gbrain backup restore` and
 `gbrain beliefs replay-purges --apply` exit 0 when every known purge was applied
 again. They exit 19 when a person has to look:
 
 - **The backup did not hold the fact.** GBrain cannot say that it is gone. The
   same statement about that entity is refused from then on.
+- **The backup holds the same statement, and GBrain cannot tell whose it is.** It
+  deletes nothing. Recall and search do not show that fact until you decide.
+- **The purge record is incomplete**: a line is damaged, or a purge it
+  was given is not in it. GBrain applies every whole line and names what is missing. Restore
+  again with a whole copy of the file, or purge the text again.
 - **The purge may never have finished** (the mirror holds its start and not its
   end). Nothing is deleted for it. Recall and search do not show the fact until
   you run the purge the message names. A page whose purge may not have finished
   stays readable, and the message names it.
 
-When no purge record can be read, the restore exits 0 and warns that whatever was
-purged after the backup may be back. Restoring an archive into the Rust engine
+`purge-events.last.json`, next to the record, names the last purge, so a lost or
+shortened record is noticed. When there is no record and no sign of a purge, the
+restore exits 0 and warns, with the backup's date, that whatever was purged since
+may be back. Restoring an archive into the Rust engine
 does not search for leftover text.
 
 ## Verify in the actual harness

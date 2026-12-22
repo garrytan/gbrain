@@ -11,7 +11,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactDisplayDatabasePath, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
-import { purgeLinesFromDatabase, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, replayPurges, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
+import { purgeLinesFromDatabase, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurges, type PurgeRecord, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
 import { readPgDatabaseIdentity, type PgDatabaseIdentity } from '../core/engine-sql/pg-database-identity.ts';
 
 export type { PgDatabaseIdentity };
@@ -126,10 +126,11 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
       'The purge mirror is <brain home>/.gbrain/purge-events.jsonl on the host that ran the purges; --from-url-env names an environment variable holding the pre-restore database URL.');
   }
   if (mirror && !isAbsolute(mirror)) throw opError('invalid_params', `--purge-mirror must be an absolute path (got ${mirror}).`, 'Pass the mirror file\'s absolute path.');
-  let lines;
+  let lines, record: PurgeRecord | undefined;
   if (mirror) {
-    lines = readPurgeMirror(mirror);
-    if (!lines) throw opError('invalid_params', `The purge mirror ${mirror} does not exist or cannot be read.`, 'Check the path and its permissions (the mirror is 0600, owned by the brain\'s user).');
+    record = readPurgeRecord(mirror);
+    lines = record.lines;
+    if (!readPurgeMirror(mirror)) throw opError('invalid_params', `The purge mirror ${mirror} does not exist or cannot be read.`, 'Check the path and its permissions (the mirror is 0600, owned by the brain\'s user).');
   } else {
     const url = process.env[urlEnv!];
     if (!url || !url.trim()) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
@@ -159,9 +160,10 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
     } finally { await pre.disconnect().catch(() => undefined); }
   }
   const apply = args.includes('--apply');
-  const result = await replayPurges(engine, { lines, archivedAt, apply });
+  const result = await replayPurges(engine, { lines, ...(record ? { record } : {}), archivedAt, apply });
   const applyArgv = ['gbrain', 'beliefs', 'replay-purges', '--archived-at', archivedAt, ...(mirror ? ['--purge-mirror', mirror] : ['--from-url-env', urlEnv!]), '--apply'];
   const notes = apply ? purgeReplayNotes(result) : [];
+  if (apply && result.record?.state === 'missing') notes.push(`The purge mirror ${mirror} records no purge, so GBrain cannot tell whether there were any after the backup of ${new Date(archivedAt).toISOString()}. What was purged since then may be back: purge it again.`);
   const value: ReplayPurgesReport = { ...result, ...(notes.length ? { notes } : {}), applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
   const counts = `${result.replays.length} purge(s) (${result.state}${result.ledger === 'absent' ? ', no belief ledger in the restored database' : ''})`;
   const text = apply ? `Replayed ${counts} into the restored database.${notes.map(note => `\n${note}`).join('')}`

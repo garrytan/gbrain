@@ -12,6 +12,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { REASON_TRAILER_KEY } from '../persistence/change-reason.ts';
 import type { IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { reasonScanCap, scanTrailersCarrying } from '../reason-trailers.ts';
+import { sourceArgs } from './purge-places.ts';
 import { claimNeedles, reasonNeedle } from './purge-verify.ts';
 
 const PURGE_REASON_DOCS = 'docs/guides/page-history.md#purge-and-reasons';
@@ -26,7 +27,7 @@ const scanFailed = (sourceId: string, rawId: string, detail: string, sourcePathM
     { argv: ['gbrain', 'sources', 'status', sourceId, '--json'] }) }) : opError('reason_purge_scan_failed',
   `Reading the change reasons in the Git history of source ${sourceId} failed (${detail}), so nothing was purged.`,
   'Purge reads every gbrain-reason trailer that quotes the claim before it deletes anything, so the reason can be blocked from coming back; nothing changed and retrying is safe. Wait, then run the same purge again.',
-  { docs: PURGE_REASON_DOCS, retryable: true, fix: { argv: ['gbrain', 'forget', rawId, '--purge', '--dry-run', '--json'], consent: [], actor: 'provider', requires_exclusive: false,
+  { docs: PURGE_REASON_DOCS, retryable: true, fix: { argv: ['gbrain', 'forget', rawId, '--purge', '--dry-run', '--json', ...sourceArgs(sourceId)], consent: [], actor: 'provider', requires_exclusive: false,
     why: 'Nothing was changed; once Git can be read again, the dry run confirms the plan and the same purge can be retried.' } });
 
 /**
@@ -46,7 +47,7 @@ export async function scanPurgeTrailers(engine: BrainEngine, input: { sourceId: 
   if (scan.status === 'capped') {
     throw opError('reason_purge_scan_capped', `Source ${input.sourceId} has more than ${scan.cap} commits to check for change reasons that quote this claim, so nothing was purged.`,
       'Ask the user: purge now and check only the newest commits (pass --reason-scan-limit with the number they choose; older commits are not checked, so a reason there could be mirrored again by a later re-import), or stop.',
-      { docs: PURGE_REASON_DOCS, fix: { ask_user: true, argv: ['gbrain', 'forget', input.rawId, '--purge', '--reason-scan-limit', String(scan.cap)], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
+      { docs: PURGE_REASON_DOCS, fix: { ask_user: true, argv: ['gbrain', 'forget', input.rawId, '--purge', '--reason-scan-limit', String(scan.cap), ...sourceArgs(input.sourceId)], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
         why: `Purges and tombstones the reasons found in the newest ${scan.cap} commits; older commits are not read.`,
         user_message: `This brain's Git history is longer than ${scan.cap} commits. Purge now and check only the newest commits for change reasons quoting this claim (choose how many), or stop?` } });
   }

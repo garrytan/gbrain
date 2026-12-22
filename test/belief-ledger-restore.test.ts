@@ -382,7 +382,9 @@ describe('belief ledger restore (pglite archive)', () => {
       const restored = await backupAndRestore(fb, () => fb.open(async b => {
         const ctx = { ...b.ctx, sourceId };
         const snapshot = await b.engine.readPageSnapshot(purged.slug, { sourceId, includeDeleted: true });
-        expect((await deleteOp.handler(ctx as never, { slug: purged.slug, source_id: sourceId, purge: true, expected_revision: snapshot!.revision, request_id: randomUUID() }) as { status: string }).status).toBe('purged');
+        // This brain has no file storage, so the page's attached file cannot be deleted there.
+        expect(await deleteOp.handler(ctx as never, { slug: purged.slug, source_id: sourceId, purge: true, expected_revision: snapshot!.revision, request_id: randomUUID() }))
+          .toMatchObject({ status: 'purge_unfinished', completion: 'incomplete', incomplete_reason: 'attached_file_present', exit_code: 19 });
         live = await parityStores(b.engine, purged);
       }));
       const out = { seeded, effects: effects > 0, live, replayed: await parityStores(restored.restored.engine, purged),

@@ -558,8 +558,8 @@ function captureSampling(env: CaptureEnv) {
   return { atRoot, inTransaction, scope };
 }
 
-/** A scope's `note`: each write member the transaction makes, in order, with what judge() reads of it. */
-const noteInto = (sc: Pick<Scope, 'log'>): TxScope['note'] => (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); };
+/** A scope's `note`: each write member the transaction makes, in order, with what judge() reads of it. The timeline detail refresh writes `timeline_entries` alone, which nothing compares. */
+const noteInto = (sc: Pick<Scope, 'log'>): TxScope['note'] => (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) || name === 'updateTimelineDetails' ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); };
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
 export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = [], shared: SamplerShared = {}, parent?: Set<Peer>): WriteSampler {
   const random = o.random ?? Math.random;

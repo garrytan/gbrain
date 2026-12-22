@@ -72,6 +72,7 @@ export async function runDelegatedCliOperation(
     if (output) await writeStdoutFinal(output);
     if (stderr) process.stderr.write(stderr);
     if ((delegated.result as { status?: unknown } | null)?.status === 'error') setCliExitVerdict(1);
+    if (operation === 'delete_page') (await import('../cli/cli-error.ts')).markUnfinishedPurge(delegated.result);
     if (operation === 'entity') (await import('../cli/entity-format.ts')).markEntityMiss(operation, delegated.result);
     return true;
   } catch (error) {

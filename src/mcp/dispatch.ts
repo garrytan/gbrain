@@ -233,6 +233,7 @@ export interface DispatchOpts {
    * 'http', and an unset marker is treated as non-local, fail-closed.
    */
   transport?: OperationContext['transport'];
+  /** 'cli': the caller is this host's command line behind another transport marker (the owner's socket), so it runs a fix's command itself. */ fixesFor?: 'cli';
   /** The transport's inbound frame cap (OperationContext.inboundFrameBytes). */
   inboundFrameBytes?: number;
   /** false: a read the brain host makes with a member's key to prove what it reads (gbrain household template --status), never logged as that member's read. */
@@ -661,8 +662,7 @@ export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyErro
  * call it. Preapprovals never apply over MCP (they are a CLI consent path).
  */
 export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
-  const transport = opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http';
-  const surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
+  const transport = opts.fixesFor ?? (opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http'), surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
   const byName = new Map(operations.map(op => [op.name, op]));
   // A1: CLI fixes name the served brain and the request's source (ids only; the HTTP pass strips paths).
   const brain = servedBrainId();

@@ -285,7 +285,8 @@ for (const backend of backends) describe(`[${backend}] #6511 page purge journal 
       expect(queuedRows[0]?.state).toBe('queued');
     } }, requestId);
     const purged = await purge(slug, requestId);
-    expect(purged).toMatchObject({ status: 'purged', state: 'committed' });
+    // The write still queued holds the claim, so the answer is not `purged` yet.
+    expect(purged).toMatchObject({ status: 'purge_unfinished', incomplete_reason: 'temporary', exit_code: 75, state: 'committed' });
     expect(purged.journal_sweep.tail).toBeGreaterThanOrEqual(2);
     expect(purged.journal_sweep.complete).toBe(true);
     const cancelled = await row(cancelledId);

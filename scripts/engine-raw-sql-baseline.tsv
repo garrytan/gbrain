@@ -206,7 +206,8 @@ src/commands/jobs/work.ts	execute_raw	1
 src/commands/loops.ts	execute_raw	1
 src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
-src/commands/migrate-engine.ts	execute_raw	27	#10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
+src/commands/migrate-engine.ts	execute_raw	25	#13091: tableColumns and readMigrationConfigRows moved to migrate-files.ts (-2); #10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
+src/commands/migrate-files.ts	execute_raw	10	#13091: copyMigrationFiles (6: read source files with scoped page-guards CTE, deleteAllTargetFiles, resolve live target page_id fail-closed, verify target read-guard parity fail-closed, insert row with COALESCE jsonb metadata and UTC microsecond created_at, advance files_id_seq) + tableColumns (1, moved from migrate-engine.ts) + readMigrationConfigRows (1, moved from migrate-engine.ts) + targetHasFileRows (1) + countMigrationFiles (1); sibling module keeps migrate-engine.ts under the 1500-line cap
 src/commands/migrate-needs-rederive.ts	execute_raw	6	#10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
 src/commands/migrations/v0_14_0.ts	execute_raw	2
 src/commands/migrations/v0_16_0.ts	execute_raw	1
@@ -339,7 +340,7 @@ src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
-src/core/belief/purge-mirror.ts	execute_raw	19
+src/core/belief/purge-mirror.ts	execute_raw	18
 src/core/belief/purge.ts	execute_raw	19
 src/core/belief/retier.ts	execute_raw	3
 src/core/belief/state.ts	execute_raw	4
@@ -770,7 +771,7 @@ src/core/persistence/atom-preservation.ts	execute_raw	3	GST-6951: readTranscript
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
-src/core/persistence/canonical-projections.ts	execute_raw	16
+src/core/persistence/canonical-projections.ts	execute_raw	15
 src/core/persistence/capacity-forecast.ts	execute_raw	1
 src/core/persistence/capacity-view.ts	execute_raw	1
 src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the purged page's copies from the Postgres write capture's side tables (they exist only while a shadow runs, with no migration): one catalog read for the tables and the role's privileges, then the delete and its gap rows; review pass 4 added the source removal sweep (the read of the source's captured page slugs, after the same privilege check)

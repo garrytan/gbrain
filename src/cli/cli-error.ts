@@ -12,6 +12,7 @@ import { cliRenderContext, renderCliError, renderNotice, type Action, type Agent
 import { renderCliNotices } from '../core/agent-markers.ts';
 import { isHumanStderr } from '../core/interaction.ts';
 import { jsonGuardActive, jsonRequested, noteRenderedErrorCode, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { PURGE_UNPROVEN_EXIT_CODE } from '../core/exit-codes.ts';
 import { opError, type OpErrorOpts, type OperationError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import {
@@ -198,6 +199,14 @@ export function writeFatalCliError(e: unknown, opts: { argv?: readonly string[];
   return writeCliError(e, command, { argv });
 }
 
+/** A page purge that is not finished, or that kept the page, is no success on any CLI path: its answer is on stdout and its exit code is set here. */
+export function markUnfinishedPurge(result: unknown): boolean {
+  const { status, exit_code, purge_held } = (result ?? {}) as { status?: unknown; exit_code?: unknown; purge_held?: unknown };
+  if (status !== 'purge_unfinished' && !purge_held) return false;
+  setCliExitVerdict(typeof exit_code === 'number' ? exit_code : PURGE_UNPROVEN_EXIT_CODE);
+  return true;
+}
+
 /**
  * #4488 / GST-1387: an op that reports failure in-band (`{status: 'error'}`, e.g. put_page over unparseable frontmatter
  * or a remember batch with a failed item) is echoed to stderr and exits 1 on every CLI path, never read as success.
@@ -206,6 +215,7 @@ export function writeFatalCliError(e: unknown, opts: { argv?: readonly string[];
  */
 export function reportInBandFailure(result: unknown, command: string): void {
   if (typeof result !== 'object' || result === null || Array.isArray(result)) return;
+  if (command === 'delete' && markUnfinishedPurge(result)) return;
   const status = (result as { status?: unknown }).status;
   if (status !== 'error' && !(status === 'partial' && command === 'extraction-review')) return;
   const detail = (result as { error?: unknown }).error;

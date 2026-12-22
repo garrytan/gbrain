@@ -235,7 +235,7 @@ test/hook-command.serial.test.ts	user-prompt	18	source-surface-helper
 test/hook-push-spawn-env.test.ts	spawnDetachedPush env handoff	2	readFileSync
 test/hook-push-spawn-env.test.ts	tryExecAsync env handoff	1	readFileSync
 test/imessage-owned-folder.test.ts	owned folder (${kind})	29	readFileSync
-test/imessage-source.test.ts	repo-less brain (${kind})	11	readFileSync
+test/imessage-source.test.ts	repo-less brain (${kind})	10	readFileSync
 test/import-calls.test.ts	operations filter guard	1	exec-scan
 test/import-private-hold-callers-7897.test.ts	import entry points hold a non-canonical private request (#7897)	2	readFileSync
 test/init-first-value.test.ts	gbrain init on a new brain: setup migrations and the first-run memory check	8	readFileSync
@@ -328,6 +328,8 @@ test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines th
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the shared-skill membership census line (Part 8)	2	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
+test/purge-replay-identity-and-record.test.ts	fact purge by identity (${kind})	14	readFileSync
+test/purge-replay-identity-and-record.test.ts	the purge record on disk	4	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
 test/readers-noncanonical.test.ts	the readers_noncanonical fix text says what the rename does and how to check it	4	readFileSync

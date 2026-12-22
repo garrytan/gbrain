@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362900,
-    "stdoutSha256": "3312c479efd4f80ba9bc6131cb533ba87cc81880b63e31ee9dcc8115e853c99c",
+    "stdoutBytes": 363070,
+    "stdoutSha256": "da0359a13596385d44fee524510119f433043ecd418557a1f15e29e230a83352",
     "toolNames": [
       "remember",
       "entity",
@@ -829,7 +829,7 @@
               "type": "boolean"
             },
             "purge": {
-              "description": "Hard-delete after coordinated artifact removal (no 72h recovery; status purged). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.",
+              "description": "Hard-delete after coordinated artifact removal (no 72h recovery; status purged once the page, its file and the last commit no longer have the text, else purge_unfinished with what is left and what finishes it). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path.",
               "type": "boolean"
             },
             "request_id": {
@@ -8970,7 +8970,7 @@
               "type": "string"
             },
             "continue": {
-              "description": "With status: first continue the purge's sweep of stored derivation results (derivation_sweep pending or stalled), then report.",
+              "description": "With status: first continue the purge's sweep of stored derivation results (derivation_sweep pending or stalled) and finish its queued file and Git work, then report.",
               "type": "boolean"
             },
             "dry_run": {

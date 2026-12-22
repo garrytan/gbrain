@@ -926,7 +926,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       const window = noop ? await tombstoneWindow(tx, Number(snapshot.page.id), retentionHours) : null;
       const until = !window ? `now + ${retentionHours}h` : window.past ? `the next purge (its ${retentionHours}h window ended ${window.until})` : window.until;
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop,
-        recoverable_until: `${until} via restore_page (remove immediately instead: gbrain delete <slug> --purge, local CLI only)` };
+        recoverable_until: `${until} via restore_page (remove immediately instead: gbrain delete <slug> --purge --force, local CLI only)` };
     } };
   return prepared;
 }

@@ -62,7 +62,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rewrittenContentHash } from '../page-body/segment-rewrite.ts';
 import { stagingNeedsTextSql } from '../page-body/schema.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms } from '../fence-shared.ts';
-import type { PagePurgeContext } from '../facts/purge-verify.ts';
+import type { PagePurgeContext, StoreReport } from '../facts/purge-verify.ts';
 import { pageChangeReasons, requestsRecordingReasons, stripPageGitNotes } from '../facts/purge-reasons.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { clearOwedPurges, recordOwedPurge } from './derived-origin-hold.ts';
@@ -664,8 +664,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (derivedScrub.versionsRedacted) removed.derived_page_versions = derivedScrub.versionsRedacted;
   if (derivedScrub.chunksRemoved) removed.derived_content_chunks = derivedScrub.chunksRemoved;
   if (derivedScrub.tombstonedFacts.length) removed.derived_fact_tombstones = derivedScrub.tombstonedFacts.length;
+  const files = paths.filter(path => !path.startsWith('/'));
   const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
-    purge: { content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed,
+    purge: { content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed, ...(retention ? {} : { files }),
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },
@@ -699,30 +700,40 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
  * After commit: delete the purged page's stored blobs (any that remain are listed by storage path), then build the
  * store-by-store receipt the fact purge returns: residuals first, every swept inventory store with a status.
  */
+/** Deletes a purged page's attached files from the file storage and records which are left, for `--status`; `--continue` tries those again. */
+export async function deletePurgedFiles(ctx: Pick<OperationContext, 'engine' | 'config'>, request: string | null, paths: string[]): Promise<string[]> {
+  if (!paths.length) return [];
+  const remaining: string[] = [];
+  try {
+    const { createStorage, settingsStorage } = await import('../storage.ts');
+    const embedded = isEmbeddedEngine(ctx.engine);
+    const storage = embedded ? await settingsStorage(ctx.engine)
+      : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
+    if (!storage) throw new Error('This engine was opened with no settings.storage.');
+    for (const path of paths) {
+      try {
+        if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
+        await storage.delete(path);
+      } catch { remaining.push(path); }
+    }
+  } catch { remaining.push(...paths); }
+  if (request) await (await import('../facts/purge-verify.ts')).saveAttachedFilesLeft(ctx.engine, request, remaining);
+  return remaining;
+}
 export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'config'>, result: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (result.status !== 'purged') return result;
+  const { PAGE_PURGE_RECEIPT_NOTE, purgeCompletion, verifyPagePurge } = await import('../facts/purge-verify.ts'), { queuedWorkFinisher } = await import('../facts/purge.ts');
   const sourceId = String(result.source_id), slug = String(result.slug), key = `${sourceId}:${String(result.request_id)}`;
   // A same-id replay in this process returns what the purge call returned (blobs and verification are not re-run).
   const finished = purgeReceipts.get(key);
-  if (finished) return { ...result, ...finished };
-  const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number> };
-  const remaining: string[] = [];
-  if (purge.blobs?.length) {
-    try {
-      const { createStorage, settingsStorage } = await import('../storage.ts');
-      const embedded = isEmbeddedEngine(ctx.engine);
-      const storage = embedded ? await settingsStorage(ctx.engine)
-        : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
-      if (!storage) throw new Error('This engine was opened with no settings.storage.');
-      for (const path of purge.blobs) {
-        try {
-          if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
-          await storage.delete(path);
-        } catch { remaining.push(path); }
-      }
-    } catch { remaining.push(...purge.blobs); }
+  if (finished) {
+    const row = await ctx.engine.readDeletePageRequest(sourceId, String(result.request_id));
+    return withPurgeAnswer({ ...result, ...finished }, row && await purgeCompletion(ctx.engine, row, { stores: finished.receipt.stores as StoreReport[] }));
   }
-  const { verifyPagePurge } = await import('../facts/purge-verify.ts');
+  const request = (await ctx.engine.readDeletePageRequest(sourceId, String(result.request_id)))?.id ?? null;
+  await queuedWorkFinisher(ctx, false)(sourceId, request);
+  const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number> };
+  const remaining = await deletePurgedFiles(ctx, request, purge.blobs ?? []);
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
     blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
   purgeContext.delete(key);
@@ -730,7 +741,15 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   const extra = { receipt, purge: { ...purge, blobs_deleted: (purge.blobs?.length ?? 0) - remaining.length, blobs_remaining: remaining } };
   purgeReceipts.set(key, extra);
   while (purgeReceipts.size > PURGE_CONTEXT_LIMIT) purgeReceipts.delete(purgeReceipts.keys().next().value!);
-  return { ...result, ...extra };
+  return withPurgeAnswer({ ...result, ...extra }, { ...receipt, next: (receipt.next as string[]).filter(step => step !== PAGE_PURGE_RECEIPT_NOTE) });
+}
+
+/** `purged` is said only when the page, its file and the last commit are clean; otherwise the answer is `purge_unfinished`, with what is left, what finishes it and the exit code of `--status`. */
+function withPurgeAnswer(result: Record<string, unknown>, answer: Record<string, unknown> | null): Record<string, unknown> {
+  if (!answer || answer.completion === undefined) return result;
+  const own = answer.next as string[] | undefined ?? [];
+  return { ...result, status: answer.completion === 'complete' ? 'purged' : 'purge_unfinished', completion: answer.completion, exit_code: answer.exit_code, message: answer.message,
+    ...Object.fromEntries(['incomplete_reason', 'waiting', 'last_commit'].filter(key => answer[key] !== undefined).map(key => [key, answer[key]])), ...(own.length ? { next: own } : {}) };
 }
 
 export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';

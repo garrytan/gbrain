@@ -299,7 +299,8 @@ test('purge replay caller preserves the recorded request and hash in its typed r
     { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: '00000000-0000-4000-8000-000000000001', scope: 'page', recorded_at: '2026-01-02T00:00:00.000Z', purge_epoch: 1, slug: 'notes/replayed', content_hashes: ['hash-a'], facts: [], takes: [], lifetimes: [] },
     { kind: 'committed', request, recorded_at: '2026-01-02T00:00:00.000Z' },
   ] });
-  expectOutputBytes(result, `{"state":"partial","replays":[{"request":"${request}","request_id":"${request}","scope":"page","outcome":"partial"}],"ledger":"absent"}`, 'f5b685a30bf33cf4dca9c63785fe3f6384173ab88561c66920803305b92bcc71');
+  // A page the backup does not hold is named, so its owner can look for it.
+  expectOutputBytes(result, `{"state":"partial","replays":[{"request":"${request}","request_id":"${request}","scope":"page","outcome":"partial","source_id":"default","slug":"notes/replayed","absent":true}],"ledger":"absent"}`, 'ce50ff0298c4f9fa5c5a3b675854f6d9411f5607ce49811e6130aab219450ba8');
   expect(calls).toEqual([{ source_id: 'default', content_hashes: ['hash-a'], slug: 'notes/replayed', request }]);
   expect(JSON.stringify(calls)).toBe(FIXTURE_REPLAY_PAYLOAD_JSON);
   expect(jsonSha256(calls)).toBe('9d6dfaf93a51337a113befccb05299f61b2c51fe4583dfe661184bb1e4b39c8d');

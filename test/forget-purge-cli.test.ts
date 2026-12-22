@@ -61,7 +61,7 @@ describe('gbrain forget --purge', () => {
     const done = await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--json'], { interactive: () => true,
       readToken: async p => { prompt = p; return /Type ([0-9a-f]{8})/.exec(p)![1]!; } }));
     expect(prompt).toContain(`purge fact ${factId}`);
-    expect([0, 10]).toContain(done.code);
+    expect([10, 19]).toContain(done.code);
     expect(await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1', [factId])).toHaveLength(0);
   }, 60_000);
 
@@ -73,7 +73,7 @@ describe('gbrain forget --purge', () => {
     const done = await capture(() => runForgetPurge(engine, [String(factId), '--purge', '--yes', '--request-id', requestId, '--json'], { interactive: () => false }));
     const receipt = JSON.parse(done.out);
     expect(receipt.request_id).toBe(requestId);
-    expect(['committed', 'complete']).toContain(receipt.completion);
+    expect([10, 19]).toContain(receipt.exit_code);
     const status = await capture(() => runForgetPurge(engine, ['--purge', '--status', '--request-id', requestId, '--json'], { interactive: () => false }));
     expect(JSON.parse(status.out)).toMatchObject({ request_id: requestId, state: 'committed', fingerprint_probe: { facts: 0, takes: 0 } });
   }, 60_000);

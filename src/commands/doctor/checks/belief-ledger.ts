@@ -22,10 +22,10 @@ import {
   DRIFT_SAMPLE_PAGES, coverageIntervals, coveredSources, fillCommitMarks, orphanLifetimes, reconcileBeliefDrift, scanBeliefDrift, unmarkedPublications,
 } from '../../../core/belief/coverage-report.ts';
 import { preimageGaps } from '../../../core/belief/preimages.ts';
-import { readPendingPurgeReplays } from '../../../core/belief/purge-mirror.ts';
+import { listPartialReplays, readPendingPurgeReplays } from '../../../core/belief/purge-mirror.ts';
 
 const DOCS = 'docs/designs/BELIEF_LEDGER.md#73-the-doctor-coverage-check';
-const UNSAFE_REPLAY = new Set(['unavailable', 'partial', 'unverified']);
+const UNSAFE_REPLAY = new Set(['unavailable', 'incomplete', 'partial', 'unverified']);
 
 async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
@@ -58,6 +58,16 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
     }
     const sources = (await coveredSources(engine)).filter(id => !scope || scope.includes(id));
     if (!sources.length) {
+      const partial = await listPartialReplays(engine);
+      if (partial.length) {
+        checks.push({ name: 'belief_ledger_coverage', status: 'warn', details: { partial_purge_replays: partial, docs: DOCS },
+          message: `This brain was restored from a backup, and GBrain could not confirm every purge made after it: ${partial.join(', ')}. What they purged may be readable again.`,
+          fix: { argv: ['gbrain', 'beliefs', 'status', '--json'], consent: [], actor: 'user', ask_user: true, requires_exclusive: false, docs: DOCS,
+            why: 'Only the user knows what those purges removed, and can look for it in this brain.',
+            user_message: `Your restored brain may contain content you purged after the backup was made (purge ${partial.join(', ')}). Do you want to look for that text and purge it again?`,
+            verify: doctorVerify('belief_ledger_coverage') } });
+        return checks;
+      }
       checks.push(infoCheck('belief_ledger_coverage', 'The belief ledger is off: no source records what this brain had recorded, and when.', 'disabled_by_choice',
         { argv: ['gbrain', 'beliefs', 'enable', '--source', scope?.[0] ?? 'default'], consent: [], actor: 'agent', ask_user: true, requires_exclusive: false, docs: DOCS,
           why: 'Enabling baselines every page of the source and records each later change; only a managed source is certified.',

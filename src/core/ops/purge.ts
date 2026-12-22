@@ -23,7 +23,7 @@ const purge_fact: Operation = {
     expected_revision: { type: 'string', description: 'The expected_revision from the dry run; refuses when the target set changed since. Required when the purge would delete linked timeline entries.' },
     match: { type: 'string', description: 'List candidate fact ids whose text contains this; never purges. With status: the purged fact\'s whole text, to search for it again (it is not stored).' },
     status: { type: 'boolean', description: 'Report the stored receipt and completion of the purge named by request_id.' },
-    continue: { type: 'boolean', description: 'With status: first continue the purge\'s sweep of stored derivation results (derivation_sweep pending or stalled), then report.' },
+    continue: { type: 'boolean', description: 'With status: first continue the purge\'s sweep of stored derivation results (derivation_sweep pending or stalled) and finish its queued file and Git work, then report.' },
     vacuum: { type: 'boolean', description: 'PGLite only: VACUUM the touched tables after the purge.' },
     source_id: { type: 'string', description: 'Source holding the fact (default: the routed source).' },
     reason_scan_limit: { type: 'number', description: 'Check only the newest N commits for change reasons quoting the claim (after a reason_purge_scan_capped refusal, with the user\'s choice); older commits are not tombstoned.' },

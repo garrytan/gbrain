@@ -239,12 +239,15 @@ for (const kind of testBackends()) {
         if (done) {
           expect({ name, left: left(done), exit: done.effects.some((x: Outcome) => x.state !== 'committed') ? done.exit_code : 10 }).toEqual({ name, left: reason, exit: 10 });
           expect(done.message).toContain('GBrain could not check ');
+          expect({ name, exit: [10, 19].includes(done.exit_code) }).toEqual({ name, exit: true });
         }
         __setPurgePlaceBudgetForTests(null);
         installFaultHook(undefined);
         brain.engine.setConfig = save;
         const later = await settled(brain.engine, status);
-        expect({ name, exit: later.exit_code, left: left(later), told: later.next.at(-1).includes(`--request-id ${request_id} --match`) }).toEqual({ name, exit: 19, left: reason, told: true });
+        expect({ name, exit: later.exit_code, why: later.incomplete_reason, left: left(later), told: later.next.at(-1).includes(`--request-id ${request_id} --match`) }).toEqual({ name, exit: 19, why: name === 'permission' ? 'text_removal_not_supported' : 'search_cut_short', left: reason, told: true });
+        const again = await call(brain.engine, 'purge_fact', { id, confirm: dry.confirm_token, request_id });
+        expect({ name, exit: again.exit_code, why: again.incomplete_reason, untrue: name !== 'permission' && again.message.includes('trying again does not change it') }).toEqual({ name, exit: later.exit_code, why: later.incomplete_reason, untrue: false });
         await expect(status('Something else entirely.')).rejects.toMatchObject({ code: 'invalid_params' });
         __setPurgePlaceBudgetForTests(name === 'budget' ? 0 : null);
         if (name === 'budget') expect(await status(fact)).toMatchObject({ exit_code: 75, incomplete_reason: 'temporary' });

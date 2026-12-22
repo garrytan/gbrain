@@ -606,8 +606,11 @@ export function registerDerivationPurgeBatchingCases(kind: 'pglite' | 'postgres'
         __setDerivationSweepLimitsForTests(null);
         const replay = await h.brain.call('purge_fact', a);
         expect({ replayed: replay.body.replayed, sweep: replay.body.derivation_sweep, recorded: await sweepsRecorded() })
-          .toEqual({ replayed: true, sweep: undefined, recorded: 0 });
+          .toEqual({ replayed: true, sweep: undefined, recorded: 1 });
         expect(await exactHolders(h.brain.engine, rows, claimA)).toEqual([]);
+        // A repeated request finishes its own sweep only; the other purge's repeat finishes that one's.
+        await h.brain.call('purge_fact', { status: true, continue: true, request_id: b.request_id });
+        expect(await sweepsRecorded()).toBe(0);
       } finally {
         __setDerivationSweepLimitsForTests(null);
         __setDerivationSweepWorkForTests(false);

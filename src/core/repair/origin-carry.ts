@@ -164,8 +164,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
   if (!origin || !block) {
     if (origin) await clearDerivedOriginParks(ctx.engine, [origin.id]);
     await faultPoint('purge:after_carry', { sourceId, slug: origin?.slug });
-    const result = await finishPagePurge(ctx, await submitDelete(p));
-    if (origin && result.status === 'purged') await clearDerivedOriginParks(ctx.engine, [origin.id]);
+    const done = await submitDelete(p), result = await finishPagePurge(ctx, done);
+    if (origin && done.status === 'purged') await clearDerivedOriginParks(ctx.engine, [origin.id]);
     return result;
   }
   await parkDerivedOrigin(ctx.engine, { ...parked(origin, block), held_request_id: String(p.request_id) });

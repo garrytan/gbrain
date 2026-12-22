@@ -1,4 +1,3 @@
-import { renderFragment, sqlFragment, trustedSql } from '../engine-sql/fragment.ts';
 import { notPurgedMirrorSql } from '../engine-sql/timeline.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -614,12 +613,6 @@ function insertCanonicalTimeline(tx: BrainEngine, pageId: number, entries: Extra
     ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`, [pageId, rows]);
 }
 
-function refreshTimelineDetails(tx: BrainEngine, pageId: number, rows: readonly object[]) {
-  const { text, params } = renderFragment(sqlFragment`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) AS r(id integer,detail text,next text), pages p
-        WHERE p.id=${pageId} AND t.page_id=p.id AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail AND ${trustedSql(notPurgedMirrorSql('r.next', 'p.source_id'))}`);
-  return tx.executeRaw(text, params);
-}
-
 /** The page body's own entry for one timeline row (same date, source and summary), inserted when the page carries it. */
 export async function reprojectTimelineRow(tx: BrainEngine, pageId: number, body: CanonicalBody, slug: string,
   row: { date: string; source: string | null; summary: string }): Promise<boolean> {
@@ -819,7 +812,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [id, deletions])
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
-      () => refreshTimelineDetails(tx, id, refreshes),
+      () => tx.updateTimelineDetails(id, refreshes),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];

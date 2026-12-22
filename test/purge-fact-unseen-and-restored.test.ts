@@ -14,12 +14,14 @@
  * 3. PGLite always, with a real backup file; PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runForgetPurge } from '../src/commands/forget-purge.ts';
+import { join, resolve } from 'node:path';
+import { runForgetPurge, type PurgeCliIo } from '../src/commands/forget-purge.ts';
+import { copyMigrationConfig, copyMigrationFacts, copyMigrationPages, copyMigrationSources } from '../src/commands/migrate-engine.ts';
+import { copyMigrationEventTimeline } from '../src/commands/migrate-needs-rederive.ts';
 import { extractTimelineFromDB } from '../src/commands/extract-timeline-db.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { purgeLinesFromDatabase, PURGE_MIRROR_FILE, purgeReplayExitCode, purgeReplayNotes, replayPurges, replayPurgesFromDatabase, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
@@ -75,14 +77,14 @@ async function linesOf(engine: BrainEngine, done: Outcome): Promise<PurgeMirrorL
   const [{ id }] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests WHERE request_id=$1::uuid', [done.request_id]) as [{ id: string }];
   return (await purgeLinesFromDatabase(engine)).filter(l => l.request === id);
 }
-async function cli(engine: BrainEngine, args: string[]): Promise<{ out: string; err: string; code: number }> {
+async function cli(engine: BrainEngine, args: string[], io: PurgeCliIo = { interactive: () => false }): Promise<{ out: string; err: string; code: number }> {
   const out: string[] = [], err: string[] = [], write = process.stdout.write.bind(process.stdout), error = process.stderr.write.bind(process.stderr), log = console.log, complain = console.error;
   const keep = ((chunk: string, a?: unknown, b?: unknown) => { out.push(String(chunk)); const done = typeof a === 'function' ? a : b; if (typeof done === 'function') done(); return true; }) as typeof process.stdout.write;
   console.log = (...said: unknown[]) => { out.push(`${said.join(' ')}\n`); };
   console.error = (...said: unknown[]) => { err.push(said.join(' ')); };
   process.stdout.write = keep; process.stderr.write = ((chunk: string) => { err.push(String(chunk)); return true; }) as typeof process.stderr.write;
   _resetCliExitVerdictForTests();
-  try { await runForgetPurge(engine, args, { interactive: () => false }); return { out: out.join(''), err: err.join(''), code: currentExitCode() }; } finally { console.log = log; console.error = complain; process.stdout.write = write; process.stderr.write = error; _resetCliExitVerdictForTests(); }
+  try { await runForgetPurge(engine, args, io); return { out: out.join(''), err: err.join(''), code: currentExitCode() }; } finally { console.log = log; console.error = complain; process.stdout.write = write; process.stderr.write = error; _resetCliExitVerdictForTests(); }
 }
 /** What a user can still get of a fact in this brain. */
 async function shown(engine: BrainEngine, token: string, sourceId = 'default'): Promise<string[]> {
@@ -129,6 +131,20 @@ for (const kind of testBackends()) {
       expect(await factRows(engine, alone)).toBe(0);
     }), 120_000);
 
+    test('an entry filed while the user reads the preview at a terminal stops the purge: exit 3 and the new preview', () => withEnv(env, async () => {
+      const { engine } = brain, fact = 'Acme Example booked a theater.', id = await remember(engine, fact);
+      await mirror(engine, 'notes/one', 'Shown THEATERTOKEN', `fact_id=${id}`);
+      await published(engine);
+      const { confirm_token } = await call(engine, 'purge_fact', { id, dry_run: true });
+      const said = await cli(engine, [String(id), '--purge'], { interactive: () => true, readToken: async () => {
+        await mirror(engine, 'notes/two', 'Filed later THEATERTOKEN', `fact_id=${id}`);
+        return confirm_token;
+      } });
+      expect({ code: said.code, facts: await factRows(engine, fact), entries: await summaries(engine, 'THEATERTOKEN') }).toEqual({ code: 3, facts: 1, entries: ['Filed later THEATERTOKEN', 'Shown THEATERTOKEN'] });
+      expect(said.out.slice(said.out.lastIndexOf('Purge dry run'))).toContain('notes/two');
+      await purge(engine, id);
+    }), 60_000);
+
     test('the same --yes command again answers for the purge it already ran: the --status result and exit code, and nothing more deleted', () => withEnv(env, async () => {
       const { engine } = brain, fact = 'Acme Example wound a clock.', id = await remember(engine, fact), request = randomUUID();
       await mirror(engine, 'notes/one', 'Clock reworded CLOCKTOKEN', `fact_id=${id}`);
@@ -166,7 +182,7 @@ for (const kind of testBackends()) {
       expect(await linked()).toEqual([]);
       const [row] = await engine.executeRaw<{ id: number; page_id: number; detail: string }>("SELECT id, page_id, detail FROM timeline_entries WHERE summary LIKE '%CRANETOKEN%'");
       if (row) { await engine.updateTimelineDetails(Number(row.page_id), [{ id: Number(row.id), detail: row.detail, next: `fact_id=${id}` }]); expect(await linked()).toEqual([]); }
-      for (const [n, blank] of ['\t', '\n', '\u00a0', '\ufeff', '\u2003', ' \r\n '].entries()) {
+      for (const [n, blank] of ['\t', '\n', '\u00a0', '\ufeff', '\u2003', '\u1680', '\u202f', '\u205f', ' \r\n '].entries()) {
         await mirror(engine, 'notes/one', `Padded ${n} CRANETOKEN`, `${blank}fact_id=${id}${blank}`);
         expect({ n, linked: await linked() }).toEqual({ n, linked: [] });
       }
@@ -177,8 +193,8 @@ for (const kind of testBackends()) {
 
     test('a padded linked entry is previewed and deleted', () => withEnv(env, async () => {
       const { engine } = brain, id = await remember(engine, 'Acme Example fixed a roof.');
-      for (const [n, blank] of ['\t', '\n', '\u00a0', '\ufeff'].entries()) await mirror(engine, 'notes/one', `Padded ${n} ROOFTOKEN`, `${blank}fact_id=${id}${blank}`);
-      expect((await call(engine, 'purge_fact', { id, dry_run: true })).stores.find((s: Outcome) => s.store === 'mirrored_timeline_entries').removed).toBe(4);
+      for (const [n, blank] of ['\t', '\n', '\u00a0', '\ufeff', '\u1680', '\u202f', '\u205f'].entries()) await mirror(engine, 'notes/one', `Padded ${n} ROOFTOKEN`, `${blank}fact_id=${id}${blank}`);
+      expect((await call(engine, 'purge_fact', { id, dry_run: true })).stores.find((s: Outcome) => s.store === 'mirrored_timeline_entries').removed).toBe(7);
       await purge(engine, id);
       expect(await summaries(engine, 'ROOFTOKEN')).toEqual([]);
     }), 60_000);
@@ -276,6 +292,83 @@ for (const kind of testBackends()) {
       expect(await factRows(restored, fact)).toBe(0);
     }), 120_000);
 
+    test('a purge that may never have finished is hidden on restore also when its linked entry is on a page whose search index was never built', () => withEnv(env, async () => {
+      const { engine } = brain, fact = 'Acme Example painted a BUOYTOKEN.', id = await remember(engine, fact);
+      await inline(engine, 'notes/unbuilt');
+      await mirror(engine, 'notes/unbuilt', 'Buoy reworded BUOYENTRY', `fact_id=${id}`);
+      await published(engine);
+      await engine.executeRaw("UPDATE pages SET text_projection_revision=NULL WHERE slug='notes/unbuilt'");
+      await engine.executeRaw("DELETE FROM page_projection_jobs WHERE slug='notes/unbuilt'");
+      const archivedAt = new Date().toISOString(), restored = await brain.copy(), now = brain.engine;
+      const lines = await linesOf(now, await purge(now, id));
+      const replay = await replayPurges(restored, { lines: lines.filter(l => l.kind === 'intent'), archivedAt, apply: true });
+      expect({ state: replay.state, exit: purgeReplayExitCode(replay), shown: [...await shown(restored, 'BUOYTOKEN'), ...await shown(restored, 'BUOYENTRY')] }).toEqual({ state: 'unverified', exit: 19, shown: [] });
+    }), 120_000);
+
+    test('a page purge is replayed as complete whether or not its page states a fact; one that may not have finished names a command that finishes it', () => withEnv(env, async () => {
+      const { engine } = brain;
+      await engine.executeRaw("INSERT INTO sources(id,name) VALUES('pages-src','Pages') ON CONFLICT DO NOTHING");
+      for (const slug of ['notes/plain-page', 'notes/plain-open']) await inline(engine, slug, `PLAINTOKEN ${slug}.`, 'pages-src');
+      await published(engine);
+      const archivedAt = new Date().toISOString(), restored = await brain.copy(), now = brain.engine;
+      const drop = async (slug: string) => {
+        const { revision } = await call(now, 'get_page', { slug }, 'pages-src');
+        return linesOf(now, await call(now, 'delete_page', { slug, purge: true, expected_revision: revision, request_id: randomUUID() }, 'pages-src'));
+      };
+      const lines = [...await drop('notes/plain-page'), ...(await drop('notes/plain-open')).filter(l => l.kind === 'intent')];
+      await inline(now, 'notes/plain-later', 'PLAINTOKEN later.', 'pages-src');
+      const later = await drop('notes/plain-later');
+      const replay = await replayPurges(restored, { lines: [...lines, ...later], archivedAt, apply: true });
+      expect(replay.replays.map(r => [r.outcome, r.slug, r.absent])).toEqual([['complete', undefined, undefined], ['unverified', 'notes/plain-open', undefined], ['partial', 'notes/plain-later', true]]);
+      expect(purgeReplayExitCode(replay)).toBe(19);
+      const notes = purgeReplayNotes(replay);
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toContain('To finish it, run gbrain delete notes/plain-open --source pages-src --purge --force.');
+      expect(notes[1]).toContain('did not find page notes/plain-later');
+      expect(await call(restored, 'delete_page', { slug: 'notes/plain-open', source_id: 'pages-src', purge: true, force: true, request_id: randomUUID() }, 'pages-src')).toMatchObject({ status: 'purged' });
+      expect(await restored.executeRaw("SELECT slug FROM pages WHERE source_id='pages-src'")).toEqual([]);
+    }), 120_000);
+
+    test('an engine migration copies no timeline entry linked to a purged fact', () => withEnv(env, async () => {
+      const { engine } = brain, target = await openCopyableBrain(kind, root);
+      try {
+        const id = await remember(engine, 'Acme Example docked a KAYAK.');
+        await purge(engine, id);
+        await inline(engine, 'events/kayak');
+        for (const event of ["(SELECT id FROM pages WHERE slug='events/kayak')", 'NULL::integer']) for (const n of [id, `${id}0`]) {
+          await engine.executeRaw(`INSERT INTO timeline_entries(page_id,date,source,summary,detail,event_page_id) SELECT id,$3::date,'event_fact',$1,$2,${event} FROM pages WHERE slug='notes/one'`,
+            [`KAYAKTOKEN ${event === 'NULL::integer' ? 'plain' : 'event'} ${n === id ? 'purged' : 'kept'}`, `fact_id=${n}`, n === id ? '2026-12-21' : '2026-12-20']);
+        }
+        await copyMigrationSources(engine, target.engine);
+        await copyMigrationPages(engine, target.engine, await engine.listAllPageRefs(), { markCompleted() {}, save() {}, completedCount: 0 } as never, { chunks: 0, tags: 0, timeline_entries: 0, raw_data: 0 }, { tick() {} } as never);
+        await copyMigrationEventTimeline(engine, target.engine, new Set());
+        await copyMigrationFacts(engine, target.engine);
+        await copyMigrationConfig(engine, target.engine);
+        expect(await summaries(target.engine, 'KAYAKTOKEN')).toEqual(['KAYAKTOKEN event kept', 'KAYAKTOKEN plain kept']);
+      } finally {
+        await engine.executeRaw("DELETE FROM timeline_entries WHERE summary LIKE 'KAYAKTOKEN%'");
+        await target.close();
+      }
+    }), 180_000);
+
+    test('a folder that states the fact is withheld from --status too, which has only the ids', () => withEnv(env, async () => {
+      const { engine } = brain, fact = 'Acme Example hid the sapphire.', id = await remember(engine, fact), slug = 'acme-example-hid-the-sapphire/memo', files = join(root, `folders-${kind}`, 'acme-example-hid-the-sapphire');
+      await inline(engine, slug, bullet('Gem reworded', `fact_id=${id}`));
+      await remember(engine, fact, { entity: slug });
+      mkdirSync(join(files, 'acme-example-hid-the-sapphire'), { recursive: true });
+      writeFileSync(join(files, 'acme-example-hid-the-sapphire', 'note.md'), `fact_id=${id}\n${fact}\n`);
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [files]);
+      try {
+        const done = await purge(engine, id);
+        rmSync(files, { recursive: true });
+        for (const said of [done, await call(engine, 'purge_fact', { status: true, request_id: done.request_id }), await call(engine, 'purge_fact', { status: true, request_id: done.request_id, match: fact })]) {
+          expect(said.places.map((p: Outcome) => p.place)).toContain('pages');
+          expect(JSON.stringify([said.places, said.separate_facts, said.message, said.next]).toLowerCase()).not.toContain('sapphire');
+        }
+        expect((await engine.executeRaw<{ said: string }>("SELECT value AS said FROM config WHERE key LIKE 'purge_fact.check.%'")).map(r => r.said).join('').toLowerCase()).not.toContain('sapphire');
+      } finally { await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'"); await engine.executeRaw('DELETE FROM pages WHERE slug=$1', [slug]); }
+    }), 60_000);
+
     test('no receipt states the fact through a file name, or names a private record about someone else; a remote caller gets neither', () => withEnv(env, async () => {
       const { engine } = brain, fact = 'Acme Example mislaid the ledger.', files = join(root, `files-${kind}`);
       await inline(engine, 'people/private-example');
@@ -353,5 +446,31 @@ test('a real PGLite backup file from before a Git rename and sync, restored afte
       expect(result.reconnect_required.join('\n')).toContain(`gbrain forget ${id} --purge`);
       expect({ facts: await factRows(engine, fact), shown: [...await shown(engine, 'FILETOKEN', source), ...await shown(engine, 'FILEENTRY', source)] }).toEqual({ facts: 1, shown: [] });
     });
+  });
+}, 300_000);
+
+test('a real PGLite backup file: a purged page that states no fact is replayed as complete, and the command for an unfinished one works in the restored brain', async () => {
+  const source = 'unseen-pages', slug = 'notes/plain-page';
+  await withFileBeliefBrain(source, async fb => {
+    const archive = join(fb.home, 'before.gbrain-backup');
+    await fb.open(b => b.put(slug, page(slug, 'PLAINFILE words.')));
+    await createPgliteBackup({ root: fb.home, output: archive });
+    await fb.open(async b => {
+      const { revision } = await call(b.engine, 'get_page', { slug }, source);
+      await call(b.engine, 'delete_page', { slug, purge: true, expected_revision: revision, request_id: randomUUID() }, source);
+    });
+    const done = await restorePgliteBackup({ archive, into: join(fb.home, 'restored') });
+    expect({ state: done.purge_replay.state, exit: purgeReplayExitCode(done.purge_replay), notes: purgeReplayNotes(done.purge_replay) }).toEqual({ state: 'complete', exit: 0, notes: [] });
+    const mirrorFile = join(fb.home, '.gbrain', PURGE_MIRROR_FILE), lines = readFileSync(mirrorFile, 'utf8').trimEnd().split('\n');
+    writeFileSync(mirrorFile, `${lines.filter(l => JSON.parse(l).kind === 'intent').join('\n')}\n`, { mode: 0o600 });
+    const into = join(fb.home, 'unproven'), open = await restorePgliteBackup({ archive, into });
+    expect({ state: open.purge_replay.state, exit: purgeReplayExitCode(open.purge_replay) }).toEqual({ state: 'unverified', exit: 19 });
+    const command = /run gbrain (delete .* --force)\./.exec(open.reconnect_required.join('\n'))![1]!.split(' ');
+    const child = { ...process.env, HOME: into, GBRAIN_HOME: into };
+    for (const name of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'OPENAI_API_KEY', 'VOYAGE_API_KEY', 'ANTHROPIC_API_KEY'] as const) delete (child as Record<string, string | undefined>)[name];
+    const ran = spawnSync(process.execPath, [resolve('src/cli.ts'), ...command], { env: child, encoding: 'utf8', timeout: 120_000 });
+    expect({ code: ran.status, said: ran.status ? `${ran.stdout}\n${ran.stderr}` : '' }).toEqual({ code: 0, said: '' });
+    const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), source, join(into, 'content'));
+    try { expect(await brain.engine.executeRaw('SELECT 1 FROM pages WHERE slug=$1', [slug])).toEqual([]); } finally { await close(); }
   });
 }, 300_000);

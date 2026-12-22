@@ -190,7 +190,7 @@ describe('managed purge of a sync-excluded tombstone (#6368)', () => {
       if (edited) writeFileSync(file, 'A local edit the user keeps.');
       const bytes = readFileSync(file, 'utf8');
       const result = await purge();
-      expect(result).toMatchObject({ status: 'purged', state: 'committed', write_through: { written: false, skipped: 'sync_excluded' } });
+      expect(result).toMatchObject({ status: 'purge_unfinished', incomplete_reason: 'page_file_present', exit_code: 19, state: 'committed', write_through: { written: false, skipped: 'sync_excluded' } });
       expect(await rowState()).toBe('absent');
       expect(existsSync(file)).toBe(true);
       expect(readFileSync(file, 'utf8')).toBe(bytes);
@@ -200,7 +200,7 @@ describe('managed purge of a sync-excluded tombstone (#6368)', () => {
     const file = await seedPageWithFile();
     await engine.softDeletePage(SLUG, { sourceId: 'default' });
     await engine.setConfig('sync.exclude', 'other/**, **/leaked-*.md');
-    expect((await purge())).toMatchObject({ status: 'purged', write_through: { skipped: 'sync_excluded' } });
+    expect((await purge())).toMatchObject({ status: 'purge_unfinished', incomplete_reason: 'page_file_present', exit_code: 19, write_through: { skipped: 'sync_excluded' } });
     expect(existsSync(file)).toBe(true);
   });
   test('a non-excluded tombstone with an edited file still refuses', async () => {

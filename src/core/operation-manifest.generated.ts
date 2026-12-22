@@ -603,7 +603,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "purge": {
         "type": "boolean",
-        "description": "Hard-delete after coordinated artifact removal (no 72h recovery; status purged). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path."
+        "description": "Hard-delete after coordinated artifact removal (no 72h recovery; status purged once the page, its file and the last commit no longer have the text, else purge_unfinished with what is left and what finishes it). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path."
       },
       "approval_id": {
         "type": "string",
@@ -8263,7 +8263,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "continue": {
         "type": "boolean",
-        "description": "With status: first continue the purge's sweep of stored derivation results (derivation_sweep pending or stalled), then report."
+        "description": "With status: first continue the purge's sweep of stored derivation results (derivation_sweep pending or stalled) and finish its queued file and Git work, then report."
       },
       "vacuum": {
         "type": "boolean",

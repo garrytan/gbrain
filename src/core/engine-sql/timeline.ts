@@ -29,10 +29,12 @@ export const PURGED_FACT_IDS_KEY = 'purge_fact.ids.';
  * False for an entry linked to a purged fact (its detail is `fact_id=<id>`): page text can still carry the entry after the
  * purge, and no write or extraction of that page may file it again. Every statement that files page text as timeline rows uses it.
  */
-export const notPurgedMirrorSql = (detail: string, source: string) => `(strpos(COALESCE(${detail},''),'fact_id=')=0 OR ${mirrorDetailSql(detail)} !~ '^fact_id=[0-9]+$' OR NOT EXISTS (
+export const notPurgedMirrorSql = (detail: string, source: string) => `(strpos(COALESCE(${detail},''),'fact_id=')=0 OR ${mirrorDetailSql(detail)} !~ '^fact_id=[0-9]+$' OR (${READS_LATEST_SQL}) AND NOT EXISTS (
          SELECT 1 FROM config pf WHERE pf.key='${PURGED_FACT_IDS_KEY}'||${source} AND strpos(pf.value,','||substr(${mirrorDetailSql(detail)},9)||',')>0))`;
+/** A transaction that keeps one older snapshot cannot see a purge that ended since, so it may not file a linked entry: the cast fails and names the reason. */
+const READS_LATEST_SQL = `CASE WHEN current_setting('transaction_isolation') LIKE 'read %' THEN true ELSE (current_setting('transaction_isolation')||': a timeline entry linked to a fact needs read committed isolation')::boolean END`;
 /** An entry's detail without the blanks around it, whichever they are: SQL's own trim takes only spaces. */
-export const mirrorDetailSql = (detail: string) => `regexp_replace(COALESCE(${detail},''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g')`;
+export const mirrorDetailSql = (detail: string) => `regexp_replace(COALESCE(${detail},''),'^[\\s\\u00a0\\ufeff\\u1680\\u2000-\\u200b\\u2028\\u2029\\u202f\\u205f\\u3000]+|[\\s\\u00a0\\ufeff\\u1680\\u2000-\\u200b\\u2028\\u2029\\u202f\\u205f\\u3000]+$','','g')`;
 
 export async function addTimelineEntry(
   exec: SqlExecutor,
