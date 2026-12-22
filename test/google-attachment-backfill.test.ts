@@ -154,7 +154,8 @@ test('an edit during Gmail fetch is preserved, while delete/recreate cannot reta
     try {
       if (change === 'delete-recreate') {
         await submitPageMutation(ctx(engine, f.id), { operation: 'delete_page', params: { slug: slug(1), purge: true, expected_revision: before.revision } });
-        await submitPageMutation(ctx(engine, f.id), { operation: 'put_page', params: { slug: slug(1), content: content(1) } });
+        // The purged thread itself cannot be saved again (page_purges.item_keys); another page can take its name.
+        await submitPageMutation(ctx(engine, f.id), { operation: 'put_page', params: { slug: slug(1), content: content(1).replace('thread_id: thread1', 'thread_id: another-thread') } });
       } else {
         await submitPageMutation(ctx(engine, f.id), { operation: 'put_page', params: { slug: slug(1), expected_revision: before.revision,
           content: serializePageToMarkdown({ ...before.page, compiled_truth: before.page.compiled_truth + '\nConcurrent editor text.\n' }, before.tags) } });
