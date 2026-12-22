@@ -22,6 +22,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
+import { sourceAtomPolicySkip } from '../src/core/cycle/source-atom-policy.ts';
 import { settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
@@ -29,7 +30,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { brainDir, makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
+import { brainDir, CONNECTOR, makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 const REPO = resolve(import.meta.dir, '..');
 const OWNER = 'owner-example', MEMBER = 'bob-example';
@@ -113,8 +114,9 @@ function expectDetached(state: SourceState): void {
   for (const id of Object.keys(GUARDED)) {
     expect(state[id]!.local_path).toBeNull();
     expect(Object.keys(state[id]!.config).filter(k => !['federated', 'owner_only', 'extract_atoms', 'syncEnabled', 'restore_detached'].includes(k))).toEqual([]);
-    expect(state[id]!.config.syncEnabled).toBe(false);
+    expect(state[id]!.config).toMatchObject({ owner_only: true, syncEnabled: false });
   }
+  expect(state['src-checkout']!.config.extract_atoms).toBe(false);
 }
 
 describe('a restore through the CLI keeps the settings of a detached source', () => {
@@ -132,6 +134,7 @@ describe('a restore through the CLI keeps the settings of a detached source', ()
       const state = await sourceState(engine);
       expectDetached(state);
       for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
+      expect(await sourceAtomPolicySkip(engine, 'src-checkout')).toMatchObject({ details: { reason: 'source_extract_atoms_off' } });
       expect(state[OPEN]!.config).toEqual({ federated: true });
     });
   }, 180_000);
@@ -157,6 +160,7 @@ for (const kind of testBackends()) {
       });
       const after = await sourceState(engine);
       expectDetached(after);
+      expect(await sourceAtomPolicySkip(engine, 'src-checkout')).toMatchObject({ details: { reason: 'source_extract_atoms_off' } });
       for (const id of Object.keys(GUARDED)) expect({ id, ...settingsKeptOnRestore(after[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(before[id]!.config) });
       expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
       expect(JSON.parse((await engine.getConfig('restore.restore-1.detached_execution'))!).settings_kept).toBe(true);
@@ -173,7 +177,11 @@ test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a
   const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   const root = join(temporary, 'rust-home'), into = join(temporary, 'rust-restored');
   makeHome(root);
-  await seedBrain(addon, root, async b => { for (const [id, { config, path }] of Object.entries(GUARDED)) await b.upsertSource({ id, name: id, local_path: path ?? null, config }); });
+  await seedBrain(addon, root, async b => {
+    for (const [id, { config, path }] of Object.entries(GUARDED)) await b.upsertSource({ id, name: id, local_path: path ?? null, config });
+    // An integer JavaScript numbers cannot hold: the restore record must keep it as it is.
+    await b.upsertSource({ id: 'ext', name: 'ext', local_path: '/somewhere/else', config: { ...CONNECTOR, cursor: 9007199254740993n } });
+  });
   await createBackup({ output: `${root}.gbrain-backup`, root, addon });
   await restoreBackup({ archive: `${root}.gbrain-backup`, into, addon });
   const store = await openRustStore(addon, brainDir(into));
@@ -182,6 +190,10 @@ test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a
     expectDetached(state);
     for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
     expect(settingsKeptOnRestore(state.ext!.config)).toEqual({});
+    const { inventory_key } = JSON.parse(readFileSync(join(into, '.gbrain', 'restore-detached.json'), 'utf8'));
+    const record = (await store.brain.getConfig(inventory_key))!;
+    expect(record).toContain('"cursor":9007199254740993');
+    expect(JSON.parse(record)).toMatchObject({ settings_kept: true, sources: expect.arrayContaining([expect.objectContaining({ id: 'ext' })]) });
   } finally { await store.close(); }
   expect(JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')).state).toBe('ready');
 }, 120_000);

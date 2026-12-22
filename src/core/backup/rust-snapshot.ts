@@ -382,8 +382,9 @@ export async function restoreRustBackup(options: { archive: string; into: string
       }
       // As in quarantine.ts: tells this restore from the earlier ones that dropped these settings.
       if (keptSettings) {
-        const record = JSON.parse((await store.brain.getConfig(quarantine.inventory_key))!) as Record<string, unknown>;
-        await store.brain.setConfig(quarantine.inventory_key, JSON.stringify({ ...record, settings_kept: true }));
+        // Added to the text: parsing the record would round an integer of a source config that JavaScript cannot hold.
+        const record = (await store.brain.getConfig(quarantine.inventory_key))!;
+        await store.brain.setConfig(quarantine.inventory_key, `{"settings_kept":true,${record.slice(1)}`);
       }
     } finally { await store.close(); }
     // A read-only look at the closed store: it refuses a file that was not closed cleanly.
