@@ -291,24 +291,26 @@ function shellCommands(text: string): string[][] {
 }
 
 /**
- * Programs and shell words that run the command after their own options:
- * `values` are the options that take the next word, `operands` the words before
- * the command, `script` marks a `-c` whose value is shell text, and `lookup`
- * matches the options that only look the command up or check its syntax.
+ * Programs and shell words that run the command after their own options.
+ * `values` matches the options that take the next word (without their dashes:
+ * the flag registry would harvest those as gbrain's own flags), `operands`
+ * counts the words before the command, `script` marks a `-c` whose value is
+ * shell text, and `lookup` matches the options that only look the command up
+ * or check its syntax.
  */
-const COMMAND_LAUNCHERS = new Map<string, { values?: string[]; operands?: number; script?: boolean; lookup?: RegExp }>([
+const COMMAND_LAUNCHERS = new Map<string, { values?: RegExp; operands?: number; script?: boolean; lookup?: RegExp }>([
   ['command', { lookup: /^-p?[vV]/ }],
   ...['nohup', 'setsid', 'chronic', 'cronic', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
-  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { values: ['-o', '+o'], script: true, lookup: /^-[a-z]*n/ }] as const),
-  ['env', { values: ['-u', '--unset', '-C', '--chdir'] }],
-  ['exec', { values: ['-a'] }],
-  ['nice', { values: ['-n', '--adjustment'] }],
-  ['ionice', { values: ['-c', '--class', '-n', '--classdata'] }],
-  ['time', { values: ['-f', '--format', '-o', '--output'] }],
-  ['timeout', { values: ['-k', '--kill-after', '-s', '--signal'], operands: 1 }],
-  ['flock', { values: ['-w', '--timeout', '-E', '--conflict-exit-code'], operands: 1, script: true }],
-  ['sudo', { values: ['-u', '--user', '-g', '--group', '-D', '--chdir'] }],
-  ['su', { values: ['-s', '--shell', '-g', '--group'], operands: Infinity, script: true }],
+  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { values: /^[a-z]*o$/, script: true, lookup: /^-[a-z]*n/ }] as const),
+  ['env', { values: /^(?:u|unset|C|chdir)$/ }],
+  ['exec', { values: /^(?:a)$/ }],
+  ['nice', { values: /^(?:n|adjustment)$/ }],
+  ['ionice', { values: /^(?:c|class|n|classdata)$/ }],
+  ['time', { values: /^(?:f|format|o|output)$/ }],
+  ['timeout', { values: /^(?:k|kill-after|s|signal)$/, operands: 1 }],
+  ['flock', { values: /^(?:w|timeout|E|conflict-exit-code)$/, operands: 1, script: true }],
+  ['sudo', { values: /^(?:u|user|g|group|D|chdir)$/ }],
+  ['su', { values: /^(?:s|shell|g|group)$/, operands: Infinity, script: true }],
 ]);
 
 function commandRunsDaemon(command: string[]): boolean {
@@ -324,8 +326,8 @@ function commandRunsDaemon(command: string[]): boolean {
   for (let i = 1; i < words.length; i++) {
     const word = words[i]!;
     if (launcher.lookup?.test(word)) return false;
-    if (launcher.script && /^(?:-[a-z]*c[a-z]*|--command)$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
-    if (launcher.values?.includes(word)) i++;
+    if (launcher.script && /^-(?:[a-z]*c[a-z]*|-command)$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
+    if (word.startsWith('-') && launcher.values?.test(word.replace(/^--?/, ''))) i++;
     else if (!word.startsWith('-') && operands-- <= 0) return commandRunsDaemon(words.slice(i));
   }
   return false;

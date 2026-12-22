@@ -50,6 +50,7 @@ const DAEMON_LINES = [
   "*/5 * * * * bash -lc 'source ~/.env && gbrain autopilot --repo /data/brain'",
   '*/5 * * * * env -u FOO BAR=1 nice -n 10 timeout -k 5 1h gbrain autopilot --repo /data/brain',
   '*/5 * * * * bash -l /home/alice-example/.gbrain/autopilot-run.sh',
+  "*/5 * * * * bash -euo pipefail -c 'gbrain autopilot --repo /data/brain'",
   "@reboot su - alice-example -c 'gbrain autopilot --repo /data/brain'",
   "*/5 * * * * flock -n /tmp/ap.lock -c 'gbrain autopilot --repo /data/brain'",
   "*/5 * * * * flock -n /tmp/ap.lock --command 'gbrain autopilot --repo /data/brain'",
