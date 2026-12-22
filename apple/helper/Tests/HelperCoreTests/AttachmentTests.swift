@@ -300,7 +300,8 @@ let group = "chat900001"
                                                          NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: gray, green: gray, blue: gray, alpha: 1)]
         context.textPosition = CGPoint(x: 60, y: 180)
         CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Boarding gate fourteen", attributes: attributes)), context)
-        let image = try #require(SelfTest.encode([try #require(context.makeImage())], as: .png))
+        let picture = try #require(context.makeImage())
+        let image = try #require(SelfTest.encode([picture], as: .png))
         let result = try Extractor(executable: workerPath, limits: patientLimits()).extract(image, page: 1, maxPages: 1)
         #expect(result.pages.first?.text == "Boarding gate fourteen")
     }
