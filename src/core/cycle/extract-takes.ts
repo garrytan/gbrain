@@ -278,37 +278,43 @@ export async function extractTakesFromFs(
     if (slugFilter && !slugFilter.has(slug)) continue;
     result.pagesScanned++;
 
-    let sections: ReturnType<typeof parseMarkdown> & { id: number; slug: string; source_id: string };
-    try {
-      sections = { ...parseMarkdown(readFileSync(path, 'utf-8')), id: 0, slug, source_id: sourceId };
-    } catch (e) {
-      result.warnings.push(`TAKES_FILE_READ_FAILED: ${relPath}: ${(e as Error).message}`);
-      continue;
-    }
-
-    const { parsed, hasBegin } = joinTakesSections(await takesSections(engine, sections)), { takes, warnings } = parsed;
-    if (warnings.length) {
+    const read = async () => {
+      let sections: ReturnType<typeof parseMarkdown> & { id: number; slug: string; source_id: string };
+      try {
+        sections = { ...parseMarkdown(readFileSync(path, 'utf-8')), id: 0, slug, source_id: sourceId };
+      } catch (e) {
+        result.warnings.push(`TAKES_FILE_READ_FAILED: ${relPath}: ${(e as Error).message}`);
+        return null;
+      }
+      const listed = joinTakesSections(await takesSections(engine, sections));
+      return { ...listed, fence: readFenceBlocks(sections, 'takes'), empty: !listed.parsed.takes.length && !listed.hasBegin };
+    };
+    const reportWarnings = (warnings: string[]) => {
       for (const w of warnings) {
         result.warnings.push(`${slug}: ${w}`);
         if (w.startsWith('TAKES_HOLDER_INVALID')) {
           result.failedFiles.push({ path: relPath, error: w });
         }
       }
-    }
-    if (takes.length === 0 && !hasBegin) continue;
-
-    const page = await getPageIdForSlug(engine, slug, sourceId);
-    if (page === null) {
-      if (takes.length > 0) result.warnings.push(`TAKES_PAGE_NOT_IN_DB: slug=${slug} has takes fence but no page row; run 'gbrain sync' first`);
+    };
+    const found = await read();
+    if (!found) continue;
+    const page = found.empty ? null : await getPageIdForSlug(engine, slug, sourceId);
+    // #6259: the stored page decides (the gate stamps quarantine on it); a quarantined page projects no takes, also when it was quarantined just before the lock.
+    if (page === null || page.quarantined) {
+      reportWarnings(found.parsed.warnings);
+      if (page === null && found.parsed.takes.length > 0) result.warnings.push(`TAKES_PAGE_NOT_IN_DB: slug=${slug} has takes fence but no page row; run 'gbrain sync' first`);
       continue;
     }
-    // #6259: the stored page decides (the gate stamps quarantine on it); a quarantined page projects no takes, also when it was quarantined just before the lock.
-    if (page.quarantined) continue;
-    const target = { id: page.id, slug, source_id: sourceId }, read = readFenceBlocks(sections, 'takes');
     const count = await inPageTransaction(engine, dryRun, async tx => {
       if (!dryRun) await lockPage(tx, page.id);
+      // Read again under the lock (#13283): the file-first takes writers hold it while they write the file and store the take.
+      const file = dryRun ? found : await read();
+      if (!file) return null;
+      reportWarnings(file.parsed.warnings);
       const current = dryRun ? page : await getPageIdForSlug(tx, slug, sourceId);
-      return current?.id === page.id && !current.quarantined ? writePageTakes(tx, target, read, parsed, opts.rebuild === true, dryRun, hasBegin, result) : null;
+      return !file.empty && current?.id === page.id && !current.quarantined
+        ? writePageTakes(tx, { id: page.id, slug, source_id: sourceId }, file.fence, file.parsed, opts.rebuild === true, dryRun, file.hasBegin, result) : null;
     });
     if (count === null) continue;
     result.pagesWithTakes++;

@@ -5,6 +5,7 @@
  *   - `repair moved-pages` folds it on proof read from Git (the old path's last committed content is what the new path took
  *     at the move, or its first commit, and the old page still holds it): alias, links in every role, timeline and saved
  *     versions carried, the hold cleared, the old page soft-deleted and restorable, a receipt per page, no file written;
+ *   - a take stored only for the page it moved to is not mistaken for one the old page's versions list;
  *   - kept, with the reason: two candidates, a near-equal body, a first commit that differs, a database edit after the
  *     move, a frontmatter id alone, a shallow history;
  *   - gbrain's own database-only artefacts are derived, not a page-side edit: a file naming the type gbrain-base 1.0.0 gave
@@ -28,6 +29,7 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { fileMatchesSnapshot } from '../src/core/persistence/page-prepare.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
+import { renderTakesFence } from '../src/core/takes-fence.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -161,6 +163,26 @@ for (const backend of testBackends()) {
     await performManagedSync(engine, SYNC);
     await raw(engine, 'DELETE FROM pages WHERE id=$1', [old.id]);
     expect(await stored()).toEqual([{ ...before, page_id: moved.id }]);
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: folding a moved page keeps a take stored only for the page it moved to, though the old page's versions list one like it`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const section = (rows: Parameters<typeof renderTakesFence>[0]) => `${ALPHA}\n## Takes\n\n${renderTakesFence(rows)}\n`;
+    const take = { rowNum: 1, claim: 'Alice Example prefers async meetings', kind: 'fact', holder: 'self', weight: 0.5, active: true } as const;
+    writeFileSync(join(root, 'notes/alpha.md'), section([take])); git(root, 'commit', '-qam', 'a take');
+    await movedAway(engine, root, () => { mv(root, 'notes/archive/alpha.md')();
+      writeFileSync(join(root, 'notes/archive/alpha.md'), section([])); git(root, 'commit', '-qam', 'the take is taken out after the move'); });
+    const moved = (await page(engine, 'notes/archive/alpha'))!;
+    const stored = () => engine.executeRaw<{ id: number; row_num: number; claim: string }>('SELECT id, row_num, claim FROM takes WHERE page_id=$1 ORDER BY row_num', [moved.id]);
+    // As consolidate stores one: in the table, not in the page.
+    await raw(engine, "INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, active) VALUES ($1, 1, $2, 'fact', 'self', 0.5, true)", [moved.id, take.claim]);
+    const before = await stored();
+    expect(before).toHaveLength(1);
+    const preview = await runner(engine, 'moved-pages', {});
+    expect((await runner(engine, 'moved-pages', { expect: preview.preview_hash })).outcomes).toEqual({ folded: 1 });
+    await cli(engine, () => operationsByName.takes_rebuild!.handler(ctx, { slug: 'notes/archive/alpha' }));
+    // #12746: the old page's own take moves too, under a number of its own, and neither replaces the other.
+    const [oldTake] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE id <> $1', [before[0]!.id]);
+    expect(await stored()).toEqual([...before, { id: oldTake!.id, row_num: 100001, claim: take.claim }]);
   }, opts(backend)), 240_000);
 
   test(`${backend}: an equal body moved to another top folder under another file name, and then edited there, still folds`, () => managedBrain(async ({ engine, root }) => {

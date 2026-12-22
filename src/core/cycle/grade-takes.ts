@@ -54,6 +54,8 @@ import type { BrainEngine, Take, TakeResolution } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { parseTakesFence } from '../takes-fence.ts';
+import { takeRowIdentity } from '../generations/fence.ts';
+import { fenceTakeIdentity } from '../generations/fence-evidence.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
@@ -669,7 +671,9 @@ async function recordJudgedVerdict(engine: BrainEngine, take: Take, key: readonl
          ON CONFLICT (take_id, prompt_version, judge_model_id, evidence_signature) DO NOTHING`,
         [...key, verdict.verdict, verdict.confidence, applied, take.claim],
       );
-      if (!(await takeStillEligible(tx, take))) throw new JudgedTakeChanged();
+      // #13283: the grade is written by page and number, which can belong to another take by now.
+      if (!page || !(await takeStillEligible(tx, take)) || !(await tx.executeRaw('SELECT 1 FROM takes WHERE id=$1 AND page_id=$2 AND row_num=$3 AND kind=$4',
+        [take.id, take.page_id, take.row_num, take.kind])).length) throw new JudgedTakeChanged();
       if (resolution) await tx.resolveTake(take.page_id, take.row_num, resolution);
     });
     return true;
@@ -686,10 +690,10 @@ async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: 
   if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
   // The resolution publishes against this exact revision, so the judged
-  // claim must be the row this revision's fence holds, and still not a fact. Its holder and date are checked on the row,
+  // take must be the row this revision's fence holds, and still not a fact. Its holder and date are checked on the row,
   // which the revision projects: the fence can write the same date another way.
   const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
-  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.kind === 'fact' || !(await takeStillEligible(engine, take))) {
+  if (!snapshot || snapshot.page.id !== take.page_id || !fenced || fenceTakeIdentity(fenced) !== takeRowIdentity(take) || fenced.kind === 'fact' || !(await takeStillEligible(engine, take))) {
     throw new Error('the judged page changed during grading; it is graded again next run');
   }
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,

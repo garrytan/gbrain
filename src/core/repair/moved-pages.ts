@@ -208,6 +208,8 @@ export async function pairLocked(tx: BrainEngine, pair: MovedPair): Promise<stri
 async function applyFold(tx: BrainEngine, pair: MovedPair, incarnation: string): Promise<Record<string, unknown>> {
   const merged = await mergeTwinInto(tx, { sourceId: pair.source_id, incarnation, survivor: { page_id: pair.survivor.page_id, slug: pair.survivor.slug },
     twin: { page_id: pair.old.page_id, slug: pair.old.slug } });
+  // #13283: the versions that move here never held the survivor's takes; takesFenceHeld reads only versions newer than a take's last write.
+  await tx.executeRaw('UPDATE takes SET updated_at = clock_timestamp() WHERE page_id = $2 AND EXISTS (SELECT 1 FROM page_versions WHERE page_id = $1)', [pair.old.page_id, pair.survivor.page_id]);
   const versions = await tx.executeRaw('UPDATE page_versions SET page_id=$2 WHERE page_id=$1 RETURNING id', [pair.old.page_id, pair.survivor.page_id]);
   const holdCleared = await clearGitHold(tx, { sourceId: pair.source_id, incarnation, path: pair.old.path, observedAt: pair.observed_at });
   const restore = ['gbrain', 'restore', pair.old.slug, '--source-id', pair.source_id];

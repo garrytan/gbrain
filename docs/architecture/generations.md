@@ -98,7 +98,9 @@ without a new generation. A take that the stored body's own write added, and tha
 row, so one whose claim drifted is restored from the fence. Any other take, such as one `consolidate` promoted, is stored
 in the database only, and no writer deletes, replaces, renumbers or grades it. The page projection, the takes reconcile
 (`gbrain takes rebuild`, `extractTakes`), the takes operations, the file-first takes writers (`takes-write.ts`), the
-unmanaged grading writeback and an accepted held removal each decide this while they hold the page row.
+unmanaged grading writeback and an accepted held removal each decide this while they hold the page row; managed grading
+decides it at the page revision it publishes against. A writer that moves page versions to another page first sets
+`updated_at` on that page's takes, so the moved versions prove nothing about them.
 
 A section row that has the number of such a take is not stored. A row superseded by it points at no take. The result names
 the row with a number above `highestTakeNumber` (`takesNotStored`, `takes_not_stored`), and the page's `take_fence`
