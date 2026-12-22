@@ -13,9 +13,12 @@
  * pasted lines cannot make another pattern win the parser's scoring. Nothing run-specific is rendered, so an
  * unchanged day renders byte-identical and publishes nothing. The message count is in the frontmatter only: the body
  * keeps the same beginning as the day grows, so fact extraction reads on from where it stopped (extraction-watermark.ts).
+ * A day stored in segments prints it in the body too: every update retires such a day's facts, and only the windows
+ * whose text changed are read again, so the count is what brings the facts of the first one back.
  */
 import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
+import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, SlackUser } from './types.ts';
@@ -120,6 +123,8 @@ export interface SlackDayInput {
   users: Readonly<Record<string, SlackUser>>;
   privateOnly: boolean;
   skip: readonly SlackSkippable[];
+  /** The page is stored in segments and stays so; a page over 1 MiB always is. */
+  segmented?: boolean;
 }
 
 /** Whether a message is left out of the page (T11 skips; Slack's own thread-join noise is never a turn). */
@@ -192,9 +197,10 @@ export function renderSlackDay(input: SlackDayInput): string {
     messages: count,
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
-  const lines = [`# #${inline(channel.name)} ${day}`, '',
-    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone})`, '', ...body];
-  const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
+  const render = (counted: string) => `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${[`# #${inline(channel.name)} ${day}`, '',
+    `**Channel:** #${inline(channel.name)} (${channel.id}) · **Day:** ${day} (${input.timezone})${counted}`, '', ...body].join('\n')}\n`;
+  let page = render('');
+  if (input.segmented || Buffer.byteLength(page, 'utf8') > PAGE_INLINE_MAX_BYTES) page = render(` · **Messages:** ${count}`);
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);
   return page;

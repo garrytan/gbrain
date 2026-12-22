@@ -12,6 +12,7 @@
 - A reply in an earlier thread of a long day sends the messages after it to the model again, in at most two calls.
 - A day whose earlier text was not fully read, for example after a sync with `--no-extract`, is read again whole at its next message, in at most 16 calls.
 - A day first imported at more than 8,000 characters is read at its start only.
+- A day over 1 MiB works as before. Each update retires its facts and reads part of the day again.
 - An edited day over about 128,000 characters is read at its start and its newest part.
 - A Slack day written before this release counts as edited at its first update, so it is read again once.
 - On a managed brain, an edited message can still leave its old fact next to the new one (#13133).

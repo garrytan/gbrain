@@ -900,6 +900,24 @@ for (const kind of testBackends()) describe(`a busy Slack day (${kind})`, () => 
     expect(await active()).toEqual(expect.arrayContaining([CORRECTED, LATE, LAST, HIRED]));
   });
 
+  for (const kept of [54, 34]) scenario(`managed: a new message on a day stored in segments, of ${kept === 54 ? 'more' : 'less'} than 1 MiB, does not lose what was said first`, async () => {
+    const { id, channel, sync, active } = await slackBrain(true, { entityPage: true });
+    const long = 'The usual weekly numbers were read out. '.repeat(500);
+    channel.messages.push(say(0, EARLY), ...talk(1, 41), ...Array.from({ length: 54 }, (_, i) => say(i + 41, `${i}: ${long}`)), say(95, LATE));
+    await sync();
+    if (kept < 54) {
+      channel.messages.splice(41, 54 - kept);
+      await sync();
+    }
+    const [page] = await engine.executeRaw<{ storage: string; bytes: string }>(`SELECT body_storage AS storage,body_bytes AS bytes FROM pages WHERE source_id=$1 AND type='slack'`, [id]);
+    expect(page!.storage).toBe('segmented');
+    expect(Number(page!.bytes) > 1024 ** 2).toBe(kept === 54);
+    expect(await active()).toContain(EARLY);
+    channel.messages.push(say(96, HIRED));
+    await sync();
+    expect(await active()).toEqual(expect.arrayContaining([EARLY, HIRED]));
+  });
+
   scenario('managed: a deleted day that comes back unchanged gets its facts back', async () => {
     const { channel, sync, active } = await slackBrain(true, { entityPage: true });
     channel.messages.push(say(0, EARLY), ...talk(1, 5));

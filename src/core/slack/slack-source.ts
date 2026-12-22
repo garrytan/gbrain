@@ -32,7 +32,8 @@ import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, wr
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { SEGMENTED_DEMOTE_AT_OR_BELOW_BYTES } from '../page-body/limits.ts';
+import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped, settleKeptDays,
@@ -215,10 +216,15 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     await ensureUsers([...messages, ...[...replies.values()].flat()]);
     const relPath = slackPagePath(info.id, day);
+    const render = (segmented: boolean) => renderSlackDay({ channel: info, day, timezone: cfg.timezone, account, messages, replies, users: state.users, privateOnly: cfg.privateOnly, skip: cfg.skip, segmented });
+    let page = render(false);
+    if (Buffer.byteLength(page, 'utf8') > SEGMENTED_DEMOTE_AT_OR_BELOW_BYTES) {
+      const stored = await engine.getPage(slugifyPath(relPath), { sourceId });
+      if (stored && isSegmentedPage(stored)) page = render(true);
+    }
     await publishConnectorPage(ctx, {
       relPath,
-      markdown: connectorRender(renderSlackDay({ channel: info, day, timezone: cfg.timezone, account, messages, replies, users: state.users, privateOnly: cfg.privateOnly, skip: cfg.skip }),
-        { path: relPath, slack_channel_id: info.id }),
+      markdown: connectorRender(page, { path: relPath, slack_channel_id: info.id }),
       commitMessage: `slack(${sourceId}): #${info.name.replace(/\s+/g, ' ').slice(0, 60)} ${day}\n\nslack_channel_id: ${info.id}\nslack_team_id: ${account.teamId}`,
       privateMessage: `slack(${sourceId}): ${info.id} ${day} is private; database only`,
       retireReason: 'the Slack day changed upstream',
