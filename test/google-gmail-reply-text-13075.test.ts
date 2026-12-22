@@ -73,18 +73,11 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     expect(trimQuotedReply(`${HEADER}\n\n>50% at risk?\nNo, less.`)).toBe('No, less.');
     expect(trimQuotedReply(`>50% of revenue.\n\n${HEADER}\n>1. What share?`)).toBe('>50% of revenue.');
     expect(trimQuotedReply(`>50% of revenue.\n\n${HEADER}\n>What share?`)).toBe('>50% of revenue.');
+    expect(trimQuotedReply(`${HEADER}\n>50% of revenue.\n\n> What share?`)).toBe('>50% of revenue.');
+    expect(trimQuotedReply(`${HEADER}\n> What share?\n>50% of revenue.`)).toBe('>50% of revenue.');
+    expect(trimQuotedReply(`${HEADER}\n>1. What share?\n\n>50% of revenue.\n\n> 2. By when?\nMonday.`)).toMatch(/>50% of revenue\.\n\nMonday\.$/);
     const report = 'On page 3 the auditor wrote:\n>50% of revenue is at risk.';
     expect(trimQuotedReply(report)).toBe(report);
-  });
-
-  test('a header with a weekday and a date but no time still marks the question above an answer', () => {
-    expect(trimQuotedReply('Yes.\nOn Mon, Dec 21, 2026, Alice Example wrote:\n> Can you sign?\nI signed today.')).toBe('Yes.\n\nI signed today.');
-    expect(trimQuotedReply('Yes.\nOn Mon, 21 Dec 2026, Alice Example wrote:\n> Can you sign?\nI signed today.')).toBe('Yes.\n\nI signed today.');
-    for (const prose of [
-      'On Monday, Dec 21, 2026, the board wrote:\n> We approve.\n\nI disagree.',
-      'On Friday we reviewed what the board in 2026 wrote:\n> We approve.\n\nI disagree.',
-      'On Monday, Dec 21, 2026, Alice wrote:\nWe approve.\n\nI disagree.',
-    ]) expect(trimQuotedReply(prose)).toBe(prose);
   });
 
   test.each([
@@ -92,6 +85,8 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     'Two points.\n\nOn 5 May 2026 the board wrote:\nWe approve.\n\nI disagree, we should reopen it.',
     'Two points.\n\nOn page 3 the auditor wrote:\n> Accounts are fine.\n\nI disagree, we should reopen it.',
     'Two points.\n\nOn 5 May 2026 the board wrote:\n> We approve.\n\nI disagree, we should reopen it.',
+    'On Monday, Dec 21, 2026, I wrote:\n> I approve.\n\nI withdraw that approval.',
+    'On Friday we reviewed what the board in 2026 wrote:\n> We approve.\n\nI disagree.',
   ])('a sentence that only looks like a reply header cuts nothing: %#', (text) => {
     expect(trimQuotedReply(text)).toBe(text);
   });

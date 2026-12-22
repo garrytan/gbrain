@@ -234,9 +234,6 @@ const HEADER_PARTS = [
   /\d:\d{2}/, /\S@\S/,
 ];
 const namesSender = (line: string): boolean => HEADER_PARTS.filter((part) => part.test(line)).length >= 2;
-/** A header with a date but no time: "On Mon, Dec 21, 2026, Alice Example wrote:". It counts only right above a marked quote. */
-const NAMES_DAY = /^On (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? (?:\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|(?:\d{1,2}\.? )?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?(?: \d{1,2})?,?(?: \d{4})?), (?![a-z\d])/;
-const opensQuote = (line: string): boolean => REPLY_HEADER.test(line) && (namesSender(line) || NAMES_DAY.test(line));
 const ORIGINAL_MESSAGE = /^-{2,}\s*Original Message\s*-{2,}$/i;
 /** RFC 3676: the line a mail client puts above a signature. HTML loses its trailing space. */
 const SIGNATURE_LINE = /^-- ?\r?$/;
@@ -245,14 +242,23 @@ const QUOTE_BLOCK_ATTRS = /gmail_quote|\btype\s*=\s*["']?cite|\bcite\s*=/i;
 /** The bar other clients draw beside a quote. */
 const QUOTE_BAR = /border(?:-left)?\s*:(?!\s*(?:none|0))/i;
 
-/** Marks '>' lines. ">50%" is the sender's own figure, except right under a reply header and from the first quote written ">text" on. */
+/**
+ * Marks '>' lines. ">50%" is the sender's own figure, unless its run of '>'
+ * lines holds ">text", or it opens the only quote under a reply header.
+ */
 function markPlainQuotes(text: string): string {
   const lines = text.split('\n');
   const quoted = (l: string | undefined): boolean => l?.trimStart().startsWith('>') === true;
-  const figure = /^\s*>[\d.$€£=]/;
-  let compactFrom = lines.findIndex((l, i) => /^\s*>[^\s>]/.test(l) && (!figure.test(l) || opensQuote((lines[i - 1]?.trim() || lines[i - 2] || '').trim())));
-  while (compactFrom > 0 && quoted(lines[compactFrom - 1])) compactFrom--;
-  return lines.map((l, i) => quoted(l) && (!figure.test(l) || (compactFrom >= 0 && i >= compactFrom)) ? QUOTED + l : l).join('\n');
+  const figure = (l: string): boolean => /^\s*>[\d.$€£=]/.test(l);
+  const onlyFigures = !lines.some((l) => quoted(l) && !figure(l) && /[^\s>]/.test(l));
+  for (let from = 0, to; from < lines.length; from = to + 1) {
+    for (to = from; quoted(lines[to]);) to++;
+    if (to === from) continue;
+    const above = (lines[from - 1]?.trim() || lines[from - 2] || '').trim();
+    const isQuote = lines.slice(from, to).some((l) => /^\s*>[^\s>]/.test(l) && !figure(l)) || (onlyFigures && REPLY_HEADER.test(above) && namesSender(above));
+    for (let i = from; i < to; i++) if (isQuote || !figure(lines[i]!)) lines[i] = QUOTED + lines[i];
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -350,7 +356,7 @@ function withoutReplyQuote(text: string): string {
     if (ORIGINAL_MESSAGE.test(l)) { cut = i; break; }
     if (!REPLY_HEADER.test(l)) continue;
     const onlyQuoteFollows = nextQuoted[i]! < nextOwn[i]! && (nextOwn[i] === Infinity || SIGNATURE_LINE.test(lines[nextOwn[i]!]!));
-    if (!onlyQuoteFollows && !namesSender(l) && !(NAMES_DAY.test(l) && nextQuoted[i]! < nextOwn[i]!)) continue;
+    if (!onlyQuoteFollows && !namesSender(l)) continue;
     cut = i;
     hasMarkedQuote = nextQuoted[i] !== Infinity || isQuoted(lines[i]!);
     break;
