@@ -127,7 +127,7 @@ function matchFenceOpen(line: string): ActiveFence | null {
   const top = measureLeadingIndent(afterBq);
   let candidate = top.rest;
   let openIndent = top.indent;
-  let minContentIndent = top.indent >= 4 ? 1 : 0;
+  let minContentIndent = top.indent >= 4 ? top.indent : 0;
 
   while (true) {
     const lm = LIST_MARKER_PREFIX_RE.exec(candidate);
@@ -139,7 +139,7 @@ function matchFenceOpen(line: string): ActiveFence | null {
     const afterMarker = measureLeadingIndent(lm[2]!);
     candidate = afterMarker.rest;
     openIndent = markerCols + afterMarker.indent;
-    minContentIndent = 1;
+    minContentIndent = openIndent;
   }
 
   const fm = FENCE_TOKEN_RE.exec(candidate);
@@ -170,6 +170,74 @@ function isMatchingFenceClose(line: string, fence: ActiveFence): boolean {
   return Boolean(cm && cm[1]![0] === fence.char && cm[1]!.length >= fence.len);
 }
 
+interface BunMarkdownGlobal {
+  Bun?: {
+    markdown?: {
+      render?: (
+        md: string,
+        callbacks: { code?: (children: string, meta?: { language?: string }) => string },
+      ) => string;
+    };
+  };
+}
+
+function extractCommonMarkCodeBlocks(md: string): string[] | null {
+  const render = (globalThis as unknown as BunMarkdownGlobal).Bun?.markdown?.render;
+  if (typeof render !== 'function') return null;
+  const blocks: string[] = [];
+  render(md, {
+    code(children, meta) {
+      blocks.push(`${meta?.language ?? ''}\0${children}`);
+      return '';
+    },
+  });
+  return blocks;
+}
+
+function codeBlocksEqual(a: string[] | null, b: string[] | null): boolean {
+  if (!a || !b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function stripTrailingBlankLines(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    let i = end;
+    while (i > 0 && (text[i - 1] === ' ' || text[i - 1] === '\t')) i--;
+    if (i > 0 && text[i - 1] === '\n') {
+      end = i > 1 && text[i - 2] === '\r' ? i - 2 : i - 1;
+      continue;
+    }
+    break;
+  }
+  const trimmed = text.slice(0, end);
+  if (trimmed.length === 0 || trimmed.endsWith('\n')) return trimmed;
+  return trimmed + (text.includes('\r\n') ? '\r\n' : '\n');
+}
+
+function blankLineBetweenIndentedCode(lines: LineSpan[], idx: number): boolean {
+  let prevIndent = 0;
+  for (let p = idx - 1; p >= 0; p--) {
+    const text = lines[p]!.text;
+    if (text.trim() !== '') {
+      prevIndent = measureLeadingIndent(stripBlockquotes(text).rest).indent;
+      break;
+    }
+  }
+  if (prevIndent < 4) return false;
+  for (let n = idx + 1; n < lines.length; n++) {
+    const text = lines[n]!.text;
+    if (text.trim() !== '') {
+      return measureLeadingIndent(stripBlockquotes(text).rest).indent >= 4;
+    }
+  }
+  return false;
+}
+
 export function collapseBlankLinesOutsideFences(content: string): { text: string; endsInFence: boolean } {
   const fmMatch = LEADING_FRONTMATTER.exec(content);
   const prefix = fmMatch ? fmMatch[0] : '';
@@ -177,7 +245,8 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
   const lines = splitLineSpans(body);
   let fence: ActiveFence | null = null;
   let consecutiveBlank = 0;
-  const out: string[] = [prefix];
+  let bailed = false;
+  const bodyOut: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const span = lines[i]!;
@@ -186,19 +255,23 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
 
     if (fence) {
       let exitedContainer = false;
-      if (fence.bqDepth > 0) {
-        const { bqDepth } = stripBlockquotes(span.text);
-        if (bqDepth < fence.bqDepth) exitedContainer = true;
-      } else if (fence.minContentIndent > 0 && span.text.trim() !== '') {
-        const { indent } = measureLeadingIndent(span.text);
-        if (indent < fence.minContentIndent && !isMatchingFenceClose(span.text, fence)) {
+      const { bqDepth, rest: afterBq } = stripBlockquotes(span.text);
+      if (fence.bqDepth > 0 && bqDepth < fence.bqDepth) {
+        exitedContainer = true;
+      } else if (fence.minContentIndent > 0 && afterBq.trim() !== '') {
+        const { indent } = measureLeadingIndent(afterBq);
+        if (indent === 0) {
           exitedContainer = true;
+        } else if (indent < fence.minContentIndent) {
+          bodyOut.push(body.slice(span.start));
+          bailed = true;
+          break;
         }
       }
       if (exitedContainer) {
         fence = null;
       } else {
-        out.push(raw);
+        bodyOut.push(raw);
         consecutiveBlank = 0;
         if (isMatchingFenceClose(span.text, fence)) {
           fence = null;
@@ -211,18 +284,47 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
     if (opened) {
       fence = opened;
       consecutiveBlank = 0;
-      out.push(raw);
+      bodyOut.push(raw);
       continue;
     }
 
     if (span.text === '') {
-      consecutiveBlank++;
-      if (consecutiveBlank <= 1) out.push(raw);
+      if (blankLineBetweenIndentedCode(lines, i)) {
+        bodyOut.push(raw);
+      } else {
+        consecutiveBlank++;
+        if (consecutiveBlank <= 1) bodyOut.push(raw);
+      }
     } else {
       consecutiveBlank = 0;
-      out.push(raw);
+      bodyOut.push(raw);
     }
   }
 
-  return { text: out.join(''), endsInFence: fence !== null };
+  const candidateBody = bodyOut.join('');
+  let endsInFence = bailed || fence !== null;
+  let finalBody = candidateBody;
+  let origBlocks: string[] | null | undefined;
+  let finalBlocks: string[] | null | undefined;
+
+  if (candidateBody !== body) {
+    origBlocks = extractCommonMarkCodeBlocks(body);
+    finalBlocks = extractCommonMarkCodeBlocks(candidateBody);
+    if (!codeBlocksEqual(origBlocks, finalBlocks)) {
+      return { text: content, endsInFence: true };
+    }
+  }
+
+  if (!endsInFence) {
+    const trimmed = stripTrailingBlankLines(finalBody);
+    if (trimmed !== finalBody) {
+      const currentBlocks = finalBlocks !== undefined ? finalBlocks : extractCommonMarkCodeBlocks(finalBody);
+      const trimmedBlocks = extractCommonMarkCodeBlocks(trimmed);
+      if (!codeBlocksEqual(currentBlocks, trimmedBlocks)) {
+        endsInFence = true;
+      }
+    }
+  }
+
+  return { text: prefix + finalBody, endsInFence };
 }

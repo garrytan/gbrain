@@ -330,6 +330,43 @@ describe('PR 1 p3 follow-ups: gitIgnoresDir, list/blockquote fences, parseSource
       text: unclosedIndentedBeforeTopFence,
       endsInFence: false,
     });
+
+    // p5 red-team & outside-voice regressions: 1-3 column fences after deeper unclosed examples,
+    // plus 4-space indented code blocks and unclosed trailing blank lines at EOF
+    const redTeamOneSpace = 'Sure! Here is a nested list example.\n\n    - ```sh\n\n ```\nx\n\n\n\ny\n ```\n';
+    expect(fixContent(redTeamOneSpace)).toContain(' ```\nx\n\n\n\ny\n ```\n');
+
+    const outsideCaseA = [
+      'Sure! Here is the page.',
+      '',
+      '1. Start a block:',
+      '',
+      '       ```',
+      '',
+      '   Then write the body:',
+      '',
+      '   ```',
+      '   x',
+      '',
+      '',
+      '',
+      '   y',
+      '   ```',
+      '',
+    ].join('\n');
+    expect(fixContent(outsideCaseA)).toContain('   ```\n   x\n\n\n\n   y\n   ```');
+
+    const outsideCaseB = 'Sure! Here is the page.\n\n    ```\n\n  ```\n  x\n\n\n\n  y\n  ```\n';
+    expect(fixContent(outsideCaseB)).toContain('  ```\n  x\n\n\n\n  y\n  ```');
+
+    const outsideCaseC = 'Sure! Here is the page.\n\n  - ```sh\n\n  ```\n  x\n\n\n\n  y\n  ```\n';
+    expect(fixContent(outsideCaseC)).toContain('  ```\n  x\n\n\n\n  y\n  ```');
+
+    const indentedCodeBlock = 'Sure! Here is code.\n\n    def a():\n        pass\n\n\n    def b():\n        pass\n';
+    expect(fixContent(indentedCodeBlock)).toContain('        pass\n\n\n    def b():');
+
+    const unclosedNestedListTrailingBlanks = 'Sure! Here is a draft.\n\n- item\n   ```sh\n   foo\n\n\n';
+    expect(fixContent(unclosedNestedListTrailingBlanks)).toEndWith('   foo\n\n\n');
   });
 
   test('double-encoded JSON string source config still enforces strategy=code via shared parseSourceConfig', async () => {
