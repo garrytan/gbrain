@@ -266,16 +266,27 @@ export function jsonReplyText(raw: string, depth = 0): string {
     return rest ? jsonReplyText(rest, depth + 1) : '';
   }
 
-  if (isEmptyJsonValue(trimmed) || trimmed.startsWith('{')) {
+  if (trimmed === '[]') {
+    const rest = text.slice(first.fenceEnd).trim();
+    if (rest && hasNonEmptyStructuredJson(rest, true)) return '';
+    return trimmed;
+  }
+  if (trimmed.startsWith('{')) {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest) {
       const later = jsonReplyText(rest, depth + 1);
-      if (later && hasNonEmptyStructuredJson(later, trimmed.startsWith('{'))) return later;
+      if (later && hasNonEmptyStructuredJson(later, true)) return later;
     }
     const before = stripReasoningBlocks(text.slice(0, first.fenceStart)).trim();
     if (before && hasNonEmptyStructuredJson(before, true)) return before;
   }
   return trimmed;
+}
+
+const LEADING_REASONING_RE = /^[^[{`]*<(?:think|thinking)>/i;
+
+export function hasLeadingReasoningBlock(raw: string): boolean {
+  return LEADING_REASONING_RE.test(raw);
 }
 
 function isEmptyParsedShape(value: unknown, opts: { array?: boolean }): boolean {
@@ -285,13 +296,15 @@ function isEmptyParsedShape(value: unknown, opts: { array?: boolean }): boolean 
 
 export function parseLlmJson<T>(raw: string, opts: { array?: boolean } = {}): T | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
+  if (hasLeadingReasoningBlock(raw)) {
+    const stripped = stripReasoningBlocks(raw);
+    return stripped ? parseLlmJsonInner<T>(stripped, opts) : null;
+  }
   const direct = parseLlmJsonInner<T>(raw, opts);
   if (direct !== null && !isEmptyParsedShape(direct, opts)) return direct;
-  // A fallback LADDER, not a pre-filter: the raw text is parsed first, so every
-  // existing call site behaves byte-for-byte as before and a payload that
-  // legitimately contains "<think>"/"<thinking>" is unaffected. When raw failed
-  // or returned an empty draft while a reasoning block precedes other text,
-  // trust the reasoning-stripped answer (including a refusal, #13394).
+  // A fallback LADDER, not a pre-filter: when no reasoning block precedes JSON,
+  // raw text is parsed first so a payload that legitimately contains "<think>"
+  // inside a JSON string is unaffected.
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseLlmJsonInner<T>(stripped, opts);
@@ -339,7 +352,10 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
       return rest ? parseLlmJsonInner<T>(rest, opts, depth + 1) : null;
     }
 
-    if (isEmptyJsonValue(bodyTrim) || (opts.array && bodyTrim.startsWith('{'))) {
+    if (isEmptyJsonValue(bodyTrim)) {
+      const rest = raw.slice(first.fenceEnd).trim();
+      if (rest && hasNonEmptyStructuredJson(rest, Boolean(opts.array))) return null;
+    } else if (opts.array && bodyTrim.startsWith('{')) {
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest) {
         const later = parseLlmJsonInner<T>(rest, opts, depth + 1);

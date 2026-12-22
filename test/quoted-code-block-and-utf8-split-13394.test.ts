@@ -273,6 +273,60 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(thinkDraftEventThenEmpty)).toEqual([]);
   });
 
+  test('Red Team 1: leading <think> draft quoting a code block never replaces the final answer', () => {
+    const draftEvent = {
+      when: '2026-12-10',
+      who: [],
+      what: `Draft: ${TICKS}ts\nconst x = 1;\n${TICKS}`,
+      kind: 'decision' as const,
+    };
+    const finalEvent = {
+      when: '2026-12-10',
+      who: [],
+      what: 'Confirmed release',
+      kind: 'decision' as const,
+    };
+    const eventReply = `<think>draft ${JSON.stringify([draftEvent])}</think>\n${JSON.stringify([finalEvent])}`;
+    expect(parseJudgeJson(eventReply)).toEqual([finalEvent]);
+
+    const draftAtom = { ...ATOM_ORDINARY_CODE, title: 'Draft atom inside think' };
+    const finalAtom = { ...ATOM_ORDINARY_CODE, title: 'Confirmed final atom', source_quote: 'Plain quote' };
+    const atomReply = `<think>draft ${JSON.stringify([draftAtom])}</think>\n${JSON.stringify([finalAtom])}`;
+    const atomOut = parseAtomsOutcome(atomReply);
+    expect(atomOut.ok).toBe(true);
+    if (atomOut.ok) expect(atomOut.atoms.map((a) => a.title)).toEqual(['Confirmed final atom']);
+
+    const draftMsg = [{ speaker: 'Draft', timestamp: '2026-12-10T00:00:00Z', text: `${TICKS}ts\nconst x = 1;\n${TICKS}` }];
+    const finalMsg = [{ speaker: 'Alice Example', timestamp: '2026-12-10T00:00:00Z', text: 'Confirmed' }];
+    const msgReply = `<think>draft ${JSON.stringify(draftMsg)}</think>\n${JSON.stringify(finalMsg)}`;
+    expect(parseLlmJson<unknown[]>(msgReply, { array: true })).toEqual(finalMsg);
+
+    // Even when the real answer after </think> is empty [], never publish the draft inside <think>
+    const draftThenEmptyAtom = `<think>draft ${JSON.stringify([draftAtom])}</think>\n[]`;
+    expect(parseAtomsOutcome(draftThenEmptyAtom)).toEqual({ ok: true, atoms: [] });
+    const draftThenEmptyEvent = `<think>draft ${JSON.stringify([draftEvent])}</think>\n[]`;
+    expect(parseJudgeJson(draftThenEmptyEvent)).toEqual([]);
+  });
+
+  test('Red Team 2: excluded hypothetical example after explicit fenced [] is rejected, never published', () => {
+    const hypotheticalEvent = [{
+      when: '2026-12-10',
+      who: [],
+      what: 'Hypothetical release',
+      kind: 'decision' as const,
+    }];
+    const eventReply = `${fence('[]')}\nThe following example from the source was excluded as hypothetical:\n${fence(JSON.stringify(hypotheticalEvent))}`;
+    expect(parseJudgeJson(eventReply)).toBeNull();
+
+    const hypotheticalAtom = [{ ...ATOM_ORDINARY_CODE, title: 'Hypothetical atom', source_quote: 'Plain' }];
+    const atomReply = `${fence('[]')}\nThe following example was excluded as hypothetical:\n${fence(JSON.stringify(hypotheticalAtom))}`;
+    expect(parseAtomsOutcome(atomReply).ok).toBe(false);
+
+    const hypotheticalMsg = [{ speaker: 'Alice Example', timestamp: '2026-12-10T00:00:00Z', text: 'Hypothetical' }];
+    const msgReply = `${fence('[]')}\nThe following example was excluded:\n${fence(JSON.stringify(hypotheticalMsg))}`;
+    expect(parseLlmJson<unknown[]>(msgReply, { array: true })).toBeNull();
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;

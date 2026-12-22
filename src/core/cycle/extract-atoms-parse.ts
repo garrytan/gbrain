@@ -3,7 +3,7 @@
  * anchor scan and the atom shape gate. Peeled out of extract-atoms.ts, which
  * re-exports the public names.
  */
-import { jsonReplyText, matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
+import { hasLeadingReasoningBlock, jsonReplyText, matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
 import { ATOM_TYPES } from './extract-atoms-schema.ts';
 
 export interface ExtractedAtom {
@@ -70,11 +70,17 @@ function guardEmptyAtoms(raw: string, outcome: AtomsParseOutcome): AtomsParseOut
 }
 
 function parseAtomsText(raw: string): AtomsParseOutcome {
+  if (hasLeadingReasoningBlock(raw)) {
+    const stripped = stripReasoningBlocks(raw);
+    const retry = stripped ? parseAtomsOutcomeInner(stripped) : { ok: false as const, reason: 'no JSON array in response' };
+    if (retry.ok) return guardEmptyAtoms(raw, retry);
+    // Preserve the raw failure reason only when raw also fails (never return a
+    // draft array parsed from inside <think>).
+    const direct = parseAtomsOutcomeInner(raw);
+    return direct.ok ? retry : direct;
+  }
   const direct = parseAtomsOutcomeInner(raw);
   if (direct.ok && direct.atoms.length > 0) return direct;
-  // Same reasoning-block hazard as the facts extractor: a bracket or fenced `[]`
-  // inside <think> can either fail the parse or shadow real atoms after </think>.
-  // Ladder, not a pre-filter: raw first, stripped on failure or empty result.
   const stripped = stripReasoningBlocks(raw);
   if (stripped && stripped !== raw.trim()) {
     const retry = parseAtomsOutcomeInner(stripped);

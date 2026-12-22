@@ -10,7 +10,7 @@
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
 import type { BrainEngine } from '../engine.ts';
-import { jsonReplyText, matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
+import { hasLeadingReasoningBlock, jsonReplyText, matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -445,6 +445,10 @@ function guardEmptyEvents(text: string, result: ChronicleEventProposal[] | null)
 
 export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   if (!text) return null;
+  if (hasLeadingReasoningBlock(text)) {
+    const stripped = stripReasoningBlocks(text);
+    return stripped ? guardEmptyEvents(text, parseJudgeJsonInner(stripped)) : null;
+  }
   const direct = parseJudgeJsonInner(text);
   if (direct !== null && direct.length > 0) return direct;
   const stripped = stripReasoningBlocks(text);
