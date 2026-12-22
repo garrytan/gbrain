@@ -334,6 +334,8 @@ src/core/facts/purge.ts	rewritePageBodies	field	SEGW	segmented page: getter thro
 src/core/facts/purge.ts	rewritePageBodies	sql	SEGW	refuses a segmented target with page_body_segmented before rewriting (segment purge in PR 2)
 src/core/facts/purge.ts	rewriteVersionBodies	field	SEGW	lane 1e: segmented versions carry no body
 src/core/facts/purge.ts	rewriteVersionBodies	sql	SEGW	lane 1e: segmented versions carry no body
+src/core/facts/purge.ts	unstoredTableRows	field	INLINE	the purge preview's table rows: SQL returns a body for inline pages only, and a segmented page is read fence by fence through rewriteLiveSegmentedFences
+src/core/facts/purge.ts	unstoredTableRows	sql	INLINE	the purge preview's table rows: SQL returns a body for inline pages only, and a segmented page is read fence by fence through rewriteLiveSegmentedFences
 src/core/facts/reconcile-watermark.ts	readFactsReconcileBacklog	sql	STREAM	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	call:serializePageToMarkdown	SEGW	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	field	SEGW	

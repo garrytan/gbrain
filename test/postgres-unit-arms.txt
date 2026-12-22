@@ -1038,6 +1038,7 @@ test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
 test/purge-pending-not-failed-9742.test.ts
+test/purge-preview-binding.test.ts
 test/purge-read-surfaces.test.ts
 test/purge-rederive-concept-hold-9653.test.ts
 test/purge-root-metafile-7613.test.ts
