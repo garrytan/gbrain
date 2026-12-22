@@ -322,7 +322,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       const prev = toks[i - 1]?.lower ?? '';
       const startsCandidateRun = i === 0 || used[i - 1] || WH.has(prev) || POLITE.has(prev) || DETERMINERS.has(prev)
         || HEAD_LEAD.has(prev) || OTHER_MARKERS.has(prev) || GENERIC_HEADS.has(prev) || AUX.has(prev) || RELATIVE.has(prev)
-        || TENSE[prev] !== undefined;
+        || PREPS.has(prev) || TENSE[prev] !== undefined;
       const zeroRelativeType = startsCandidateRun && toks[i].text === l;
       if (!leading && !followedByRelative && !followedByRelation && !zeroRelativeType) {
         leftover.push(i);

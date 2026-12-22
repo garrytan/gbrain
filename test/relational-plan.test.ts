@@ -183,6 +183,17 @@ describe('type nouns and entity names', () => {
     expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'alex partner example' } });
   });
 
+  test('a type noun after a preposition still introduces a zero-relative chain', () => {
+    const r = parseRelationalPlan('Investors in companies Alice Example founded');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['founded'], toward: 'object' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
   test('irregular endpoint plurals classify the answer head', () => {
     const linkTypes = [
       { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
