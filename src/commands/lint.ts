@@ -63,7 +63,7 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { ERROR_CATALOGUE } from '../core/error-catalogue.ts';
 import { cliRenderContext, docsUrl, renderAction, toAgentError, type RenderedAction } from '../core/agent-output.ts';
 import type { ParseOpts } from '../core/markdown.ts';
-import { LEADING_FRONTMATTER, findWrappingMarkdownFence, collapseBlankLinesOutsideFences } from './lint-fences.ts';
+import { matchLeadingFrontmatter, findWrappingMarkdownFence, collapseBlankLinesOutsideFences, commonMarkCodeBlocksMatch, stripTrailingBlankLines } from './lint-fences.ts';
 
 export interface LintIssue {
   file: string;
@@ -121,13 +121,13 @@ function findLeadingPreamble(content: string): { start: number; end: number } | 
   const wrapper = findWrappingMarkdownFence(content);
   const rawAnchors: number[] = [0];
   const topStart = skipBlankLines(0);
-  const topFm = LEADING_FRONTMATTER.exec(content.slice(topStart));
-  if (topFm) rawAnchors.push(topStart + topFm[0].length);
+  const topFm = matchLeadingFrontmatter(content.slice(topStart));
+  if (topFm) rawAnchors.push(topStart + topFm.length);
   if (wrapper) {
     rawAnchors.push(wrapper.innerStart);
     const afterWrap = skipBlankLines(wrapper.innerStart);
-    const innerFm = LEADING_FRONTMATTER.exec(content.slice(afterWrap));
-    if (innerFm) rawAnchors.push(afterWrap + innerFm[0].length);
+    const innerFm = matchLeadingFrontmatter(content.slice(afterWrap));
+    if (innerFm) rawAnchors.push(afterWrap + innerFm.length);
   }
   const anchors = [...new Set(rawAnchors.map(skipBlankLines))];
   for (const start of anchors) {
@@ -450,6 +450,7 @@ interface AppliedContentFixes {
 }
 
 function applyContentFixes(content: string): AppliedContentFixes {
+  let baseline = content;
   let fixed = content;
   let strippedPreamble = false;
   let unwrappedFence = false;
@@ -457,6 +458,7 @@ function applyContentFixes(content: string): AppliedContentFixes {
   const leadingWrapper = findWrappingMarkdownFence(fixed);
   if (leadingWrapper) {
     fixed = fixed.slice(leadingWrapper.innerStart, leadingWrapper.innerEnd);
+    baseline = fixed;
     unwrappedFence = true;
   }
 
@@ -471,6 +473,7 @@ function applyContentFixes(content: string): AppliedContentFixes {
     const trailingWrapper = findWrappingMarkdownFence(fixed);
     if (trailingWrapper) {
       fixed = fixed.slice(trailingWrapper.innerStart, trailingWrapper.innerEnd);
+      baseline = fixed;
       unwrappedFence = true;
       const innerPreamble = findLeadingPreamble(fixed);
       if (innerPreamble) {
@@ -488,19 +491,10 @@ function applyContentFixes(content: string): AppliedContentFixes {
   const collapsed = collapseBlankLinesOutsideFences(fixed);
   fixed = collapsed.text;
   if (!collapsed.endsInFence) {
-    const eol = content.includes('\r\n') ? '\r\n' : '\n';
-    let end = fixed.length;
-    while (end > 0) {
-      let i = end;
-      while (i > 0 && (fixed[i - 1] === ' ' || fixed[i - 1] === '\t')) i--;
-      if (i > 0 && fixed[i - 1] === '\n') {
-        end = i > 1 && fixed[i - 2] === '\r' ? i - 2 : i - 1;
-        continue;
-      }
-      break;
-    }
-    fixed = fixed.slice(0, end);
-    if (fixed.length > 0 && !fixed.endsWith('\n')) fixed += eol;
+    fixed = stripTrailingBlankLines(fixed, content.includes('\r\n') ? '\r\n' : '\n');
+  }
+  if (!commonMarkCodeBlocksMatch(baseline, fixed)) {
+    return { content, strippedPreamble: false, unwrappedFence: false };
   }
 
   return { content: fixed, strippedPreamble, unwrappedFence };

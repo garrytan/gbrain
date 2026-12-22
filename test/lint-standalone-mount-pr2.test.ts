@@ -367,6 +367,30 @@ describe('PR 1 p3 follow-ups: gitIgnoresDir, list/blockquote fences, parseSource
 
     const unclosedNestedListTrailingBlanks = 'Sure! Here is a draft.\n\n- item\n   ```sh\n   foo\n\n\n';
     expect(fixContent(unclosedNestedListTrailingBlanks)).toEndWith('   foo\n\n\n');
+
+    // p6 red-team regressions: empty frontmatter (---\n---) or leading thematic break (---\n\n)
+    // before a fenced YAML block containing `---` must not swallow the code opener or corrupt its body
+    const emptyFmYaml = 'Sure! Here is a draft.\n\n---\n---\n\n```yaml\n---\nfoo: |\n  x\n\n\n\n  y\n```\n';
+    expect(fixContent(emptyFmYaml)).toBe('---\n---\n\n```yaml\n---\nfoo: |\n  x\n\n\n\n  y\n```\n');
+
+    const emptyFmYamlLiteralPreamble = '---\n---\n\n```yaml\n---\nSure! Here is your page.\n\nfoo: hello\n```\n';
+    expect(fixContent(emptyFmYamlLiteralPreamble)).toBe(emptyFmYamlLiteralPreamble);
+
+    const thematicBreakYaml = 'Sure! Here is a draft.\n\n---\n\n```yaml\n---\nfoo: |\n  x\n\n\n\n  y\n```\n';
+    expect(fixContent(thematicBreakYaml)).toBe('---\n\n```yaml\n---\nfoo: |\n  x\n\n\n\n  y\n```\n');
+
+    const thematicBreakYamlLiteralPreamble = '---\n\n```yaml\n---\nSure! Here is your page.\n\nfoo: hello\n```\n';
+    expect(fixContent(thematicBreakYamlLiteralPreamble)).toBe(thematicBreakYamlLiteralPreamble);
+
+    const thematicBreakListYaml = 'Sure! Here is a draft.\n\n---\n\n- ```yaml\n  ---\n  foo: |\n    x\n\n\n\n    y\n  ```\n\n---\nSure! Here is a quoted line.\n';
+    expect(fixContent(thematicBreakListYaml)).toContain('    x\n\n\n\n    y');
+    expect(fixContent(thematicBreakListYaml)).toContain('Sure! Here is a quoted line.');
+
+    const listFenceWithGreaterThan = 'Sure! Here is a draft.\n\n- ```python\n  > line\n\n\n\n  y\n  ```\n';
+    expect(fixContent(listFenceWithGreaterThan)).toContain('  > line\n\n\n\n  y');
+
+    const bqListFenceWithGreaterThan = 'Sure! Here is a draft.\n\n> - ```python\n>   > line\n>\n>\n>\n>   y\n>   ```\n';
+    expect(fixContent(bqListFenceWithGreaterThan)).toContain('>   > line\n>\n>\n>\n>   y');
   });
 
   test('double-encoded JSON string source config still enforces strategy=code via shared parseSourceConfig', async () => {
