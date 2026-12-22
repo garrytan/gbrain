@@ -70,7 +70,7 @@ function escapeAttributeValues(html: string): string {
     for (ATTRIBUTE_RE.lastIndex = at; ATTRIBUTE_RE.test(html);) at = ATTRIBUTE_RE.lastIndex;
     TAG_END_RE.lastIndex = at;
     if (at === TAG_NAME_RE.lastIndex || !TAG_END_RE.test(html)) continue;
-    out += html.slice(done, m.index + 1) + html.slice(m.index + 1, at).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    out += html.slice(done, m.index + 1) + html.slice(m.index + 1, at).replace(/[<>]/g, c => (c === '<' ? '&lt;' : '&gt;'));
     TAG_NAME_RE.lastIndex = done = at;
   }
   return out + html.slice(done);

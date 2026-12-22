@@ -136,7 +136,9 @@ describe('#13206: a "<" shown as text keeps the words after it', () => {
     const key = (guid: string) => parseItem(`<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><item><guid>${guid}</guid><title>x</title></item></channel></rss>`).work_key;
     expect(key('<![CDATA[tag:a&b<c>]]>')).not.toBe(key('tag:a&amp;b&lt;c&gt;'));
     expect(KNOWN_KEYS).toEqual([key('<![CDATA[tag:a&b<c>]]>'), key('tag:a&amp;b')]);
-    expect(key('opaque\uFDD0value')).not.toBe(key('<![CDATA[opaque&value]]>'));
+    const odd = ['\uFDD0', '\uFDD0\uFDD0', '\uFDD0\uFDD1', '\uFDD0\uFDD1\uFDD0', '\uFDD1'].map(c => key(`opaque${c}value`));
+    expect(new Set([...odd, key('<![CDATA[opaque&value]]>')]).size).toBe(6);
+    expect(odd[3]).toBe(KNOWN_ODD_KEY);
     const link = parseItem('<rss><channel><title>T</title><item><link>https://widget-co-example.com/p?a=1&#x26;amp;b=2</link><title>x</title></item></channel></rss>');
     expect(KNOWN_REF_KEYS).toEqual([key('opaque&#x000026;value'), link.work_key]);
     expect(link.display_url).toBe('https://widget-co-example.com/p?a=1&b=2');
@@ -144,6 +146,7 @@ describe('#13206: a "<" shown as text keeps the words after it', () => {
 });
 /** As master computes them for these two guids: a changed key would publish the work a second time. */
 const KNOWN_KEYS = ['feed:feed_test:a3c0f570ec1702bd', 'feed:feed_test:06ac804d950ec436'];
+const KNOWN_ODD_KEY = 'feed:feed_test:098c65f881eea59e';
 const KNOWN_REF_KEYS = ['feed:feed_test:b35a2d9a56e5cb09', 'url:1a8483152b94b649'];
 
 for (const backend of testBackends()) describe(`[${backend}] #13206: the synced page`, () => {
@@ -201,6 +204,8 @@ for (const backend of testBackends()) describe(`[${backend}] #13206: the synced 
     const feedItem = (n: string) => `<podcast:transcript url="${SITE}/transcript" type="text/plain"/><podcast:transcript url="${SITE}/${n}" type="application/json"/>`;
     const work = await publish('podcastFeed', feedItem('missing.json'), { body: 'Guest: I sold my shares.', type: 'text/plain' });
     expect((await work.page()).compiled_truth).toContain('Guest: I sold my shares.');
+    const twoVtt = `<podcast:transcript url="${SITE}/missing.vtt" type="text/vtt"/><podcast:transcript url="${SITE}/transcript" type="text/vtt"/>`;
+    expect((await (await publish('podcastFeed', twoVtt, { body: NAMED, type: 'text/vtt' })).page()).compiled_truth).toContain(NAMED_TEXT.join('\n\n'));
     const subrip = `<podcast:transcript url="${SITE}/missing.srt" type="application/x-subrip"/><podcast:transcript url="${SITE}/transcript" type="text/plain"/>`;
     expect((await (await publish('podcastFeed', subrip, { body: 'Guest: I sold my shares.', type: 'text/plain' })).page()).compiled_truth).toContain('Guest: I sold my shares.');
   });

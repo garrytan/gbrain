@@ -26,13 +26,14 @@ const xmlParser = new XMLParser({
 });
 
 /**
- * CDATA is literal text: its markup characters are held as runs of noncharacters, which no feed holds, until the entities around it are
- * decoded. So a node with both is decoded once throughout.
+ * CDATA is literal text: its markup characters are held as pairs of noncharacters until the entities around it are decoded, so
+ * a node with both is decoded once throughout. A noncharacter the feed itself holds is doubled, so it is never read as a pair.
  */
-const CDATA_CHARS: ReadonlyArray<readonly [string, string]> = [['&', '\uFDD0\uFDD1\uFDD0'], ['<', '\uFDD0\uFDD2\uFDD0'], ['>', '\uFDD0\uFDD3\uFDD0']];
-const holdCdata = (xml: string): string => replaceSpans(xml, /<!\[CDATA\[/g, /\]\]>/g,
-  text => CDATA_CHARS.reduce((t, [char, held]) => t.replaceAll(char, held), text));
-const releaseCdata = (text: string): string => CDATA_CHARS.reduce((t, [char, held]) => t.replaceAll(held, char), text);
+const HELD = '\uFDD0';
+const HELD_CHARS: Readonly<Record<string, string>> = { [HELD]: HELD, '\uFDD1': '&', '\uFDD2': '<', '\uFDD3': '>' };
+const holdCdata = (xml: string): string => replaceSpans(xml.replaceAll(HELD, HELD + HELD), /<!\[CDATA\[/g, /\]\]>/g,
+  text => text.replaceAll('&', HELD + '\uFDD1').replaceAll('<', HELD + '\uFDD2').replaceAll('>', HELD + '\uFDD3'));
+const releaseCdata = (text: string): string => text.replace(/\uFDD0([\uFDD0-\uFDD3])/g, (_m, held: string) => HELD_CHARS[held]!);
 
 const LOCAL_MD_LINK_RE = /\[([^\]]+)\]\(((?!https?:\/\/|mailto:)[^)\s]+)\)/gi;
 
@@ -133,18 +134,19 @@ function extractPodcastPeople(item: Record<string, unknown>): StructuredPerson[]
  * releases before #13206 passed over it.
  */
 function podcastTranscripts(item: Record<string, unknown>): Pick<NormalizedWorkItem, 'transcript_url' | 'transcript_fallback_url'> {
-  const best: Array<string | undefined> = [undefined, undefined, undefined];
+  const tiers: [string[], string[], string[]] = [[], [], []];
   for (const node of asArray(item['podcast:transcript'])) {
     if (!node || typeof node !== 'object') continue;
     const obj = node as Record<string, unknown>;
     const url = typeof obj['@_url'] === 'string' ? obj['@_url'].trim() : '';
     const type = String(obj['@_type'] ?? '').toLowerCase();
     if (!url) continue;
-    if (!type || type.includes('vtt') || type.includes('text/html') || type.includes('json')) best[0] ??= url;
-    else if (type.includes('srt') || type.includes('text/plain')) best[1] ??= url;
-    else if (type.includes('subrip')) best[2] ??= url;
+    if (!type || type.includes('vtt') || type.includes('text/html') || type.includes('json')) tiers[0].push(url);
+    else if (type.includes('srt') || type.includes('text/plain')) tiers[1].push(url);
+    else if (type.includes('subrip')) tiers[2].push(url);
   }
-  const [url, fallback] = best.filter(u => u !== undefined);
+  const [best, next] = tiers.filter(t => t.length);
+  const url = best?.[0], fallback = next?.[0] ?? best?.[1];
   return { transcript_url: url ?? null, ...(fallback ? { transcript_fallback_url: fallback } : {}) };
 }
 
