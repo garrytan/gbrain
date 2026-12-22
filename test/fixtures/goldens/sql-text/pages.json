@@ -2128,6 +2128,23 @@
             "lane": "tx>sp"
           },
           {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string"
+            ],
+            "sql": "UPDATE derived_generations SET state = 'superseded', updated_at = now() WHERE source_id = $1 AND kind = 'take_fence' AND owner_key = 'page:' || $2::text AND state = 'live'",
+            "textSha256": "4771d0aff5b68bc1c8c9def3a58cf63d7f0fa36cf4094ee66f55e1b272360a6d"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
             "lane": "tx",
             "params": [
               "array<string>",
