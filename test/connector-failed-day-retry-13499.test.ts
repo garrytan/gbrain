@@ -7,9 +7,10 @@
  * re-fetching or rewriting an old day that already has a page.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../src/core/connectors/db-cursor.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -59,11 +60,11 @@ function registerSuite(backend: TestBackend) {
       rmSync(home, { recursive: true, force: true });
     });
 
-    async function makeSource(config: Record<string, unknown>): Promise<string> {
+    async function makeSource(config: Record<string, unknown>, localPath: string | null = null): Promise<string> {
       const id = `failed13499-${++seq}`;
       await engine.executeRaw(
-        'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)',
-        [id, JSON.stringify(config)],
+        'INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+        [id, localPath, JSON.stringify(config)],
       );
       return id;
     }
@@ -328,6 +329,246 @@ function registerSuite(backend: TestBackend) {
         expect(afterLegacy.deleted).toBe(0);
         expect(await liveSlugs(id2)).toEqual([slug(20), slug(1)].sort());
         expect((await readCursor<IMessageState>(id2, 'imessage'))?.chats[chatKey]?.retry_days).toBeUndefined();
+      });
+
+      test('RT-2 (iMessage): held out-of-window day never deletes a restored page whose messages aged off the Mac', async () => {
+        const CHAT = 'chat000000000000000099';
+        const chatKey = imessageChatKey(CHAT);
+        const slug20 = slugifyPath(imessagePagePath(chatKey, dayOf(20)));
+        const oldMsg = { rowid: 2, at: at(20, 9), text: 'Restored note.', from: 'Alice Example' };
+        const recent = { rowid: 3, at: at(1, 9), text: 'Recent.', from: 'Alice Example' };
+        const mac: FakeHelper = {
+          token: HELPER_TEST_TOKEN,
+          calls: [],
+          chats: [{ threadId: CHAT, displayName: 'Harbor Hold', participants: ['alice@example.invalid'], isGroup: true, messages: [oldMsg, recent] }],
+        };
+        const config = { kind: 'imessage', federated: false };
+        const id = await makeSource(config);
+        const sync = (nowMs: number, full = false) => runIMessageSync(
+          engine,
+          id,
+          parseIMessageSourceConfig(config),
+          { ...options, ...(full ? { full: true } : {}) },
+          { now: () => nowMs, helper: imessageHelper({ sourceId: 'test', port: 47001, token: HELPER_TEST_TOKEN, fetchImpl: helperFetch(mac) }) },
+        );
+        await sync(NOW);
+        expect(await liveSlugs(id)).toContain(slug20);
+        await engine.executeRaw('UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug=$2', [id, slug20]);
+        mac.chats[0]!.messages = [{ ...oldMsg, text: 'x'.repeat(2_200_000) }, recent];
+        await sync(NOW + DAY, true);
+        await sync(NOW + DAY + 1000);
+        const r3 = await sync(NOW + DAY + 2000);
+        expect(r3.connectorHolds?.held ?? 0).toBeGreaterThanOrEqual(1);
+        // User restores the page while upstream messages aged off the Mac.
+        await engine.executeRaw('UPDATE pages SET deleted_at=NULL WHERE source_id=$1 AND slug=$2', [id, slug20]);
+        mac.chats[0]!.messages = [recent];
+        const r4 = await sync(NOW + 2 * DAY, true);
+        expect(r4.deleted).toBe(0);
+        expect(await liveSlugs(id)).toContain(slug20);
+      });
+
+      test('iMessage tolerates malformed retry_days in cursor and preserves retry_days when helper listing is incomplete', async () => {
+        const CHAT = 'chat000000000000000088';
+        const chatKey = imessageChatKey(CHAT);
+        const recent = { rowid: 3, at: at(1, 9), text: 'Recent.', from: 'Alice Example' };
+        const mac: FakeHelper = {
+          token: HELPER_TEST_TOKEN,
+          calls: [],
+          chats: [{ threadId: CHAT, displayName: 'Partial', participants: ['alice@example.invalid'], isGroup: true, messages: [recent] }],
+        };
+        const config = { kind: 'imessage', federated: false };
+        const id = await makeSource(config);
+        const sync = (nowMs: number, fetchImpl = helperFetch(mac)) => runIMessageSync(
+          engine,
+          id,
+          parseIMessageSourceConfig(config),
+          { ...options },
+          { now: () => nowMs, helper: imessageHelper({ sourceId: 'test', port: 47001, token: HELPER_TEST_TOKEN, fetchImpl }) },
+        );
+        await sync(NOW);
+        const c = (await readCursor<IMessageState>(id, 'imessage'))!;
+        c.chats[chatKey]!.retry_days = ['9999-99-99', 'not-a-date', dayOf(20)];
+        await writeCursor(id, 'imessage', c);
+        // Simulate legacy helper returning active_since_applied: false (complete: false) without listing CHAT
+        const incompleteFetch = async (url: string, init?: RequestInit) => {
+          if (url.includes('/threads')) return json({ data: [], active_since_applied: false });
+          return helperFetch(mac)(url, init ?? {});
+        };
+        const r = await sync(NOW + DAY, incompleteFetch);
+        expect(r.failedFiles ?? 0).toBe(0);
+        expect((await readCursor<IMessageState>(id, 'imessage'))?.chats[chatKey]?.retry_days).toEqual([dayOf(20)]);
+      });
+    });
+
+    describe('B1/RT-1 & RT-2 safety guards (Slack)', () => {
+      const CH = 'CGITSAFE01';
+      const initRepo = (dir: string) => {
+        mkdirSync(dir, { recursive: true });
+        for (const args of [['init', '-q'], ['config', 'user.email', 'test@example.invalid'], ['config', 'user.name', 'Test'], ['commit', '-q', '--allow-empty', '-m', 'init']]) {
+          const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+          if (res.status !== 0) throw new Error(res.stderr);
+        }
+      };
+
+      for (const isPrivate of [false, true]) {
+        test(`B1/RT-1: unmanaged Git retry never overwrites or deletes uncommitted local file (private=${isPrivate})`, async () => {
+          const dir = join(home, `git-safe-${isPrivate ? 'priv' : 'pub'}-${++seq}`);
+          initRepo(dir);
+          const fake: FakeSlack = {
+            teamId: 'TACME00001',
+            users: { UALICE0001: { name: 'Alice Example' } },
+            calls: [],
+            channels: [{
+              id: CH,
+              name: isPrivate ? 'priv-safe' : 'pub-safe',
+              isPrivate,
+              messages: [
+                { ts: slackTs(at(12, 9)), user: 'UALICE0001', text: 'Old day.', replies: [{ ts: slackTs(at(12, 10)), user: 'UALICE0001', text: 'r' }] },
+                { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Recent day.' },
+              ],
+            }],
+          };
+          const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+          const id = await makeSource(config, dir);
+          let down = true;
+          const baseFetch = slackFetch(fake);
+          const sync = (nowMs: number) => runSlackSync(
+            engine,
+            id,
+            parseSlackSourceConfig(config, ''),
+            { ...options },
+            {
+              now: () => nowMs,
+              api: slackApi({
+                token: slackTestToken(),
+                userAgent: 'gbrain-test',
+                minDelayMs: 0,
+                sleep: async () => {},
+                now: () => nowMs,
+                fetchImpl: async (url, init) => (String(url).includes('conversations.replies') && down ? json({ ok: false }, 503) : baseFetch(url, init ?? {})),
+              }),
+            },
+          );
+          await sync(NOW);
+          const relPath = slackPagePath(CH, dayOf(12));
+          const filePath = join(dir, relPath);
+          mkdirSync(dirname(filePath), { recursive: true });
+          writeFileSync(filePath, 'MY UNCOMMITTED LOCAL NOTES\n');
+
+          down = false;
+          const r2 = await sync(NOW + DAY);
+          expect(r2.status).toBe('partial');
+          expect(existsSync(filePath)).toBe(true);
+          expect(readFileSync(filePath, 'utf8')).toBe('MY UNCOMMITTED LOCAL NOTES\n');
+        });
+      }
+
+      test('B1/RT-1 control: unmanaged Git retry succeeds when working-tree file is connector-own HEAD commit without DB row', async () => {
+        const dir = join(home, `git-safe-ctrl-${++seq}`);
+        initRepo(dir);
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [{
+            id: CH,
+            name: 'ctrl-safe',
+            messages: [
+              { ts: slackTs(at(12, 9)), user: 'UALICE0001', text: 'Old day.', replies: [{ ts: slackTs(at(12, 10)), user: 'UALICE0001', text: 'r' }] },
+              { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Recent day.' },
+            ],
+          }],
+        };
+        const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        let down = true;
+        const baseFetch = slackFetch(fake);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          {
+            now: () => nowMs,
+            api: slackApi({
+              token: slackTestToken(),
+              userAgent: 'gbrain-test',
+              minDelayMs: 0,
+              sleep: async () => {},
+              now: () => nowMs,
+              fetchImpl: async (url, init) => (String(url).includes('conversations.replies') && down ? json({ ok: false }, 503) : baseFetch(url, init ?? {})),
+            }),
+          },
+        );
+        await sync(NOW);
+        // Emulate a prior connector commit that landed before DB import crashed (committed blob with slack(<id>): prefix).
+        const relPath = slackPagePath(CH, dayOf(12));
+        const filePath = join(dir, relPath);
+        mkdirSync(dirname(filePath), { recursive: true });
+        writeFileSync(filePath, '# Connector prior render\n');
+        spawnSync('git', ['add', relPath], { cwd: dir, encoding: 'utf8' });
+        spawnSync('git', ['commit', '-q', '-m', `slack(${id}): ${CH} ${dayOf(12)}`], { cwd: dir, encoding: 'utf8' });
+
+        down = false;
+        const r2 = await sync(NOW + DAY);
+        expect(r2.status).toBe('synced');
+        expect(await liveSlugs(id)).toContain(slugifyPath(relPath));
+      });
+
+      test('RT-2 (Slack): held out-of-window day never deletes a restored page whose messages aged out upstream', async () => {
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [{
+            id: CH,
+            name: 'general',
+            messages: [
+              { ts: slackTs(at(12, 9)), user: 'UALICE0001', text: 'Old.', replies: [{ ts: slackTs(at(12, 10)), user: 'UALICE0001', text: 'r' }] },
+              { ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Recent.' },
+            ],
+          }],
+        };
+        const config = { kind: 'slack', s_channels: CH, s_record: 'database', federated: false };
+        const id = await makeSource(config);
+        const slug12 = slugifyPath(slackPagePath(CH, dayOf(12)));
+        let down = false;
+        const baseFetch = slackFetch(fake);
+        const sync = (nowMs: number, full = false) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options, ...(full ? { full: true } : {}) },
+          {
+            now: () => nowMs,
+            api: slackApi({
+              token: slackTestToken(),
+              userAgent: 'gbrain-test',
+              minDelayMs: 0,
+              sleep: async () => {},
+              now: () => nowMs,
+              fetchImpl: async (url, init) => (String(url).includes('conversations.replies') && down ? json({ ok: false }, 503) : baseFetch(url, init ?? {})),
+            }),
+          },
+        );
+        await sync(NOW);
+        expect(await liveSlugs(id)).toContain(slug12);
+        await engine.executeRaw('UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug=$2', [id, slug12]);
+        down = true;
+        await sync(NOW + DAY, true);
+        await sync(NOW + DAY + 1000);
+        const r3 = await sync(NOW + DAY + 2000);
+        expect(r3.connectorHolds?.held ?? 0).toBeGreaterThanOrEqual(1);
+        await engine.executeRaw('UPDATE pages SET deleted_at=NULL WHERE source_id=$1 AND slug=$2', [id, slug12]);
+        fake.channels[0]!.messages = fake.channels[0]!.messages.slice(1);
+        down = false;
+        await engine.executeRaw(
+          `UPDATE op_checkpoints SET completed_keys=regexp_replace(completed_keys::text,'"next_attempt_at": "[^"]*"','"next_attempt_at": "2020-01-01T00:00:00.000Z"','g')::jsonb WHERE completed_keys::text LIKE '%next_attempt_at%' AND completed_keys::text LIKE $1`,
+          [`%${CH}/${dayOf(12)}%`],
+        );
+        const r4 = await sync(NOW + 2 * DAY);
+        expect(r4.deleted).toBe(0);
+        expect(await liveSlugs(id)).toContain(slug12);
       });
     });
   });

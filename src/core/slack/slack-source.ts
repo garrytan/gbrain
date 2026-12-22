@@ -259,12 +259,16 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
   };
 
+  const isValidIsoDay = (day: unknown): day is string =>
+    typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`))
+    && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
+
   /** One day read again on its own (a held day, a day that failed before it had a page, or a private channel day). */
   const rebuildDay = async (info: SlackChannelInfo, day: string) => {
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
     if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
-    else if (state.channels[info.id]!.days[day] || await pageExists(slugifyPath(slackPagePath(info.id, day)))) await deleteDay(info.id, day);
+    else if (state.channels[info.id]!.days[day]) await deleteDay(info.id, day);
   };
 
   const pageExists = async (slug: string) =>
@@ -300,9 +304,10 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     // Days held by an earlier run, or failed before having a page, and now outside the window are read again on their own.
     const dueDays = new Set(holds.dueHeldKeys().flatMap(key => key.startsWith(`${channelId}/`) ? [key.slice(channelId.length + 1)] : []));
-    for (const day of [...new Set([...dueDays, ...(ch.retry_days ?? [])])].sort()) {
+    const savedRetries = Array.isArray(ch.retry_days) ? ch.retry_days : [];
+    for (const day of [...new Set([...dueDays, ...savedRetries])].sort()) {
       const key = `${channelId}/${day}`;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day) || !holds.shouldAttempt(key)) continue;
+      if (!isValidIsoDay(day) || byDay.has(day) || !holds.shouldAttempt(key)) continue;
       const slug = slugifyPath(slackPagePath(channelId, day));
       if (!dueDays.has(day) && (ch.days[day] || await pageExists(slug))) continue;
       if (!await handle(key, () => rebuildDay(info, day), slug)) failedDays.add(day);
