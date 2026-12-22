@@ -191,9 +191,12 @@ carry a credential: slug, source, hit count per pattern and line numbers,
 never the text. The doctor check `transcript_secret_exposure` reads the
 audit's cached summary (it never scans pages itself) and says when no audit
 has run or what the last one found and how long ago. Review, edit and
-removal are separate steps: `gbrain get <slug>`, then `gbrain put <slug> <
+removal are separate steps: `gbrain get <slug>`, then `gbrain repair
+secret-spans --source <id> --slug <slug>` to replace the credential with a
+marker ([Secret spans](../reference/repair-runbook.md#secret-spans)), `gbrain put <slug> <
 edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
-asking the user. Rotate any real credential that reached a page (see
+asking the user. Replace any real credential that reached a page where it was
+issued first: redacting the page does not make it safe (see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
 then re-run the audit.
 

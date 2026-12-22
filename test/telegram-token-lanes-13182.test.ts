@@ -1,12 +1,14 @@
 /**
  * #13182 end to end: a Telegram bot token pasted into a Hermes chat.
  *
- * 1. `gbrain transcripts ingest` of a Hermes state.db stores
- *    `<REDACTED:telegram_bot_token>`, in the page, its raw data and its chunks.
- * 2. A conversation page imported before the rule is listed by
- *    `gbrain transcripts audit-secrets`, never with the value.
- * 3. `gbrain repair secret-spans` previews that page as `redact` (it reported
- *    `clean`), the apply removes the token, and the next preview is clean.
+ * 1. `gbrain transcripts ingest` of a Hermes state.db leaves the token in no
+ *    table, and search, get_page and recall (agent and local callers) return
+ *    `<REDACTED:telegram_bot_token>`.
+ * 2. A page stored before the rule, with the token in its body, chunks, search
+ *    vectors, a page version, a fact and raw data, is listed by
+ *    `gbrain transcripts audit-secrets` without the value.
+ * 3. `gbrain repair secret-spans` clears every one of those copies, warns about
+ *    the ones it does not rewrite, and the next audit and preview are clean.
  *
  * Runs on PGLite, and on Postgres when DATABASE_URL is set. The token is
  * synthetic and assembled at runtime.
@@ -17,11 +19,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { auditTranscriptSecrets } from '../src/core/transcripts/secret-audit.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { buildHermesFixture } from './fixtures/transcripts/hermes-fixture-builder.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { FAKE_TELEGRAM_TOKEN as TOKEN, TELEGRAM_RULE } from './helpers/telegram-tokens.ts';
@@ -30,6 +34,7 @@ import { withEnv } from './helpers/with-env.ts';
 
 const MARKER = `<REDACTED:${TELEGRAM_RULE}>`;
 const API = ['https:', '', 'api.telegram.org', ''].join('/');
+const ENTITY = 'projects/acme-example-bot';
 const OLD_SLUG = 'conversations/sessions/2026-01-02-hermes-aaaaaaaaaaaa';
 const OLD_BODY = ['**alice-example:** the bot token is', TOKEN, '', `**assistant:** calling ${API}bot${TOKEN}/getMe`, '', 'Nothing else changes at 2026-01-02T10:11:12Z.'].join('\n');
 const OLD_REDACTED = OLD_BODY.replaceAll(TOKEN, MARKER);
@@ -70,31 +75,65 @@ function hermesStore(): string {
   return path;
 }
 
+/** Tables whose rows still hold the token, whole or as the lowercase lexeme a search vector keeps. */
+async function tablesHolding(engine: BrainEngine): Promise<string[]> {
+  const tables = await engine.executeRaw<{ name: string }>(
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1`);
+  expect(tables.length).toBeGreaterThan(50);
+  const holding: string[] = [];
+  for (const { name } of tables) {
+    const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM "${name}" t WHERE position($1 IN lower(t::text)) > 0`, [TOKEN.split(':')[1]!.toLowerCase()]);
+    if (row!.n) holding.push(name);
+  }
+  return holding;
+}
+
+/** What agents and the local CLI get back from search, get_page and recall for this page and entity. */
+async function readBack(engine: BrainEngine, slug: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const remote of [true, false]) {
+    for (const [op, params] of [['search', { query: 'acme-example bot token' }], ['search', { query: TOKEN.split(':')[1]! }], ['get_page', { slug }], ['recall', { entity: ENTITY }]] as const) {
+      out[`${op} ${JSON.stringify(params).length} remote=${remote}`] = JSON.stringify(await dispatchToolCall(engine, op, { ...params }, { remote, sourceId: 'default' }));
+    }
+  }
+  return out;
+}
+
+function expectNoToken(name: string, reads: Record<string, string>): void {
+  for (const [read, text] of Object.entries(reads)) expect({ name, read, leaked: text.includes(TOKEN.split(':')[1]!), error: text.includes('"isError":true') }).toEqual({ name, read, leaked: false, error: false });
+}
+
 describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
-  test('transcripts ingest stores the marker, never the token', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('transcripts ingest: no table stores the token, and search, get_page and recall return the marker', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
       const result = await runTranscriptsIngest(engine, { paths: [hermesStore()], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt' });
       expect({ name, imported: result.pages.imported, redactions: result.redactions }).toEqual({ name, imported: 3, redactions: 3 });
-      const stored = await engine.executeRaw<{ slug: string; title: string; compiled_truth: string }>(
-        `SELECT slug,title,compiled_truth FROM pages WHERE compiled_truth LIKE '%acme-example bot%'`);
+      const stored = await engine.executeRaw<{ slug: string; compiled_truth: string }>(`SELECT slug,compiled_truth FROM pages WHERE compiled_truth LIKE '%acme-example bot%'`);
       expect(stored.length, name).toBe(1);
       expect(stored[0]!.compiled_truth).toContain(`the token is ${MARKER}`);
       expect(stored[0]!.compiled_truth).toContain(`${API}bot${MARKER}/getMe and wrote {"botToken":"${MARKER}"}.`);
-      for (const table of ['pages', 'raw_data', 'content_chunks', 'page_versions']) {
-        const hits = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} t WHERE t::text LIKE '%' || $1 || '%'`, [TOKEN]);
-        expect({ name, table, hits: hits[0]!.n }).toEqual({ name, table, hits: 0 });
-      }
+      expect(await tablesHolding(engine), name).toEqual([]);
+      const reads = await readBack(engine, stored[0]!.slug);
+      expectNoToken(name, reads);
+      for (const read of Object.keys(reads).filter((key) => key.startsWith('get_page'))) expect(reads[read]).toContain(MARKER);
+      expect(Object.entries(reads).some(([read, text]) => read.startsWith('search') && text.includes(stored[0]!.slug)), name).toBe(true);
     }
   }), 120_000);
 
-  test('a page imported before the rule: audit-secrets lists it, repair secret-spans redacts it', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('a page imported before the rule: the audit lists it, the repair clears every live copy and says what stays', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
-      await engine.putPage(OLD_SLUG, {
-        type: 'conversation', title: 'bot setup', compiled_truth: OLD_BODY,
-        frontmatter: { transcript_import: { harness: 'hermes', session_id: 'old-13182' } },
-      });
+      await importFromContent(engine, OLD_SLUG, `---\ntype: conversation\ntitle: bot setup\ntranscript_import:\n  harness: hermes\n  session_id: old-13182\n---\n\n${OLD_BODY}\n`, { noEmbed: true, sourceId: 'default' });
+      await engine.createVersion(OLD_SLUG, { sourceId: 'default' });
+      await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,source_markdown_slug,fact,context,source,kind) VALUES ('default',$1,$2,$3,$4,'test','fact')`,
+        [ENTITY, OLD_SLUG, `The bot token is ${TOKEN}`, `pasted as ${API}bot${TOKEN}/getMe`]);
+      await engine.executeRaw(`INSERT INTO raw_data(page_id,source,data) SELECT id,'transcript:hermes',$2::text::jsonb FROM pages WHERE source_id='default' AND slug=$1`,
+        [OLD_SLUG, JSON.stringify({ botToken: TOKEN })]);
+      expect(await tablesHolding(engine), name).toEqual(expect.arrayContaining(['content_chunks', 'facts', 'page_versions', 'pages', 'raw_data']));
+      // get_page and a local recall return stored text as written, for every credential kind; search and agent recall redact.
+      expectNoToken(name, Object.fromEntries(Object.entries(await readBack(engine, OLD_SLUG)).filter(([read]) => read.startsWith('search') || (read.startsWith('recall') && read.endsWith('remote=true')))));
+
       const audit = await auditTranscriptSecrets(engine);
-      expect(audit.pages, name).toEqual([{ slug: OLD_SLUG, source_id: 'default', hits: { [TELEGRAM_RULE]: 2 }, lines: [2, 4] }]);
+      expect(audit.pages.map((page) => [page.slug, page.hits]), name).toEqual([[OLD_SLUG, { [TELEGRAM_RULE]: 2 }]]);
       expect(JSON.stringify(audit)).not.toContain(TOKEN);
 
       const scope = await resolveRepairScope(engine, 'default');
@@ -102,12 +141,20 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
         .then((runner) => runner.run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [OLD_SLUG], ...(expectHash ? { expect: expectHash } : {}) }));
       const preview = await run(false);
       expect(preview.listing!.map((entry) => [entry.class, entry.item.split(' ')[0]]), name).toEqual([['redact', `default:${OLD_SLUG}`]]);
-      expect(JSON.stringify(preview)).not.toContain(TOKEN);
-      await run(true, preview.preview_hash);
+      const applied = await run(true, preview.preview_hash);
+      for (const result of [preview, applied]) {
+        expect(JSON.stringify(result)).not.toContain(TOKEN);
+        expect(result.warnings!.join('\n')).toContain('Replace each real credential where it was issued');
+        expect(result.warnings!.join('\n')).toContain('Git history, database backups and exports');
+      }
 
+      expect(await tablesHolding(engine), name).toEqual([]);
       const page = (await engine.getPage(OLD_SLUG, { sourceId: 'default' }))!;
-      expect(page.compiled_truth.replace(/:ss_[0-9a-f]{12}>/g, '>'), name).toBe(OLD_REDACTED);
-      expect((await run(false)).residuals, name).toMatchObject({ pages_to_redact: 0, clean: 1 });
+      expect(page.compiled_truth.trim().replace(/:ss_[0-9a-f]{12}>/g, '>'), name).toBe(OLD_REDACTED);
+      expectNoToken(name, await readBack(engine, OLD_SLUG));
+      const again = await run(false);
+      expect(again.residuals, name).toMatchObject({ pages_to_redact: 0, clean: 1 });
+      expect(again.warnings, name).toBeUndefined();
       expect((await auditTranscriptSecrets(engine)).pages, name).toEqual([]);
     }
   }), 120_000);

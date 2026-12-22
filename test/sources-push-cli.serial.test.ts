@@ -26,6 +26,7 @@ import { acquirePushLock, resolveWorkspaceRoot, PUSH_STREAM_SCAN_MAX_BYTES } fro
 import { SCAN_ALLOW_FILENAME, patternSince } from '../src/core/secret-scan.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PROVIDER_KEY_SHAPES } from './helpers/provider-keys.ts';
+import { FAKE_TELEGRAM_TOKEN, TELEGRAM_RULE } from './helpers/telegram-tokens.ts';
 
 const T = 60_000; // explicit per-test timeout — bun ignores bunfig.toml's key
 const OPENAI = 'sk-' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4';
@@ -312,6 +313,20 @@ describe('--json output', () => {
 });
 
 // ── refusal guidance (security wave DX-3/ENG-11/CEO-21) ─────────────────────
+
+describe('a Telegram bot token (#13182) blocks the push', () => {
+  test('bare and inside an API URL: refused under telegram_bot_token, never printed, nothing pushed', async () => {
+    writeFileSync(join(work, 'chat.md'), `the bot token is ${FAKE_TELEGRAM_TOKEN}\ncalled https://api.telegram.org/bot${FAKE_TELEGRAM_TOKEN}/getMe\nat 2026-12-22T07:12:55Z\n`);
+    const r = await runPushCli(untouchableEngine, ['--path', work, '--allow-unverified-remote', '--json']);
+    expect(r.exitCode).toBe(5);
+    const res = JSON.parse(r.stdout[0]!);
+    expect(res.status).toBe('blocked_secrets');
+    expect(res.findings.map((f: { file: string; line: number; pattern: string; since: string }) => [f.file, f.line, f.pattern, f.since])).toEqual(
+      [1, 2].map((line) => ['chat.md', line, TELEGRAM_RULE, patternSince(TELEGRAM_RULE)]));
+    expect([...r.stdout, ...r.stderr].join('\n')).not.toContain(FAKE_TELEGRAM_TOKEN);
+    expect(originHead(bare)).toBe(git(work, 'rev-parse', 'origin/main'));
+  }, T);
+});
 
 describe('AI-provider keys (#7959) block the push', () => {
   test('each bare key is one finding under its own rule with its since; no key reaches stdout or stderr', async () => {

@@ -12,7 +12,9 @@ brain's database with a key that stays on the brain's machine. Nothing is rotate
 reached the brain, its owner still rotates it.
 
 What redacts into the store today: `gbrain repair secret-spans`, which replaces credentials in the database copies of
-the pages you name (its retained page versions get the same markers, so the store is the only place the value stays),
+the pages you name (inline retained page versions get the same markers; Git history, earlier backups and exports, write
+receipts and older versions of a segmented page are not rewritten,
+[Secret spans](../reference/repair-runbook.md#secret-spans)),
 and every publish of a brain checkout, which replaces them in commits that have not been pushed yet
 ([Publishing](#publishing)).
 

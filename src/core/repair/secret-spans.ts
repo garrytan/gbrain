@@ -15,9 +15,11 @@
  * rows that hold a value are deleted and the projection is rebuilt from the
  * redacted body (vectors of unchanged chunk texts are kept); derivation rows and
  * view digests that may hold one are deleted. Fact and take vectors of a
- * rewritten row are cleared. History is kept: page versions, retained segmented
- * generations, write receipts and Git are not rewritten, and the preview counts
- * the retained versions.
+ * rewritten row are cleared. Inline retained versions get the same markers for
+ * the values found on the live page. Retained segmented generations, write
+ * receipts, page files and Git are not rewritten, and the preview counts the
+ * retained versions. `REMAINING_COPIES_WARNING` says so on every preview and
+ * apply that has a page to redact.
  *
  * Nothing is published: no journal admission, no Git effect, no file write, and
  * a sync hold on the page stays as it is, so a held page is redacted where it is
@@ -60,6 +62,9 @@ import { allowedMatcher, markerOf, recordOccurrence, seal } from '../secret-stor
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 
 const DOCS = 'docs/guides/repair.md#secret-spans';
+const REPLACE_WARNING = 'Replace each real credential where it was issued. It was stored in readable form, so redacting it here does not make it safe to keep using.';
+const REMAINING_COPIES_WARNING = 'This redacts the live copies in the database. These can still hold the credential: page files and Git history, database backups and exports made earlier, write receipts, '
+  + 'older versions of a large (segmented) page, and an older version whose credential is no longer on the live page.';
 export const SECRET_SPANS_RECEIPT_OP = 'secret-spans-receipt';
 
 type Json = Record<string, unknown>;
@@ -594,6 +599,7 @@ export const secretSpansRepair: RepairHandler = {
       const hash = await hashOf(engine, scope, selection, planned);
       if (planned.length) await saveApprovedSet<PlannedPage & { selection: Selection }>(engine, { command: 'secret-spans', hash }, planned.map(page => ({ ...page, selection })));
       return { items: planned.map((page, index) => item(page, hash, selection.rules, index === planned.length - 1)), preview_hash: hash, residuals, listing,
+        ...(planned.length ? { warnings: [REPLACE_WARNING, REMAINING_COPIES_WARNING] } : {}),
         details: { rules: selection.rules, pages: planned } };
     }
     if (!opts.expect) {
@@ -613,7 +619,7 @@ export const secretSpansRepair: RepairHandler = {
       if (typeof read === 'string' || read.page.id !== page.id || planPage(read, rules, await allowedMatcher(engine, page.source_id)).digest !== page.digest) throw previewChangedError(expect, command);
     }
     return { items: pages.map((page, index) => item(page, expect, selection.rules, index === pages.length - 1)).filter(entry => afterCursor(entry.cursor, after)),
-      preview_hash: expect, residuals: {} };
+      preview_hash: expect, residuals: {}, ...(pages.length ? { warnings: [REPLACE_WARNING, REMAINING_COPIES_WARNING] } : {}) };
   },
   async apply(ctx, entry, opts): Promise<RepairItemOutcome> {
     if (ctx.remote !== false) throw trustedCliRequired('gbrain repair secret-spans runs only from the trusted local CLI on the brain host.');

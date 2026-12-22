@@ -1532,8 +1532,8 @@ preview of an applied page is empty.
 
 The preview lists each page with its spans per rule and, for each changed
 field, the first 64 bits of its old and new SHA-256 and a hash of the span
-offsets. It never prints a value. It also counts the retained page versions,
-which are kept as history and not rewritten. A page is `refused`, and nothing
+offsets. It never prints a value. It also counts the retained page versions;
+the apply gives the ones stored inline the same markers. A page is `refused`, and nothing
 on it changes, when it does not exist, is a code or image page, has a segmented
 body over 24 MiB, when the planned spans and the scanner's own redaction of the
 text disagree (`proof_failed`), when an ontology fact's resolved value holds a
@@ -1554,8 +1554,16 @@ with the write, where a resumed apply finds it for the next 7 days, and
 appended to the `secret-spans` audit log, and the apply re-scans each
 page and reports any match left (`residual`, expected 0).
 
-There is no undo: the old value is gone from the live copies. Page versions,
-write receipts and Git history are kept and still hold it. On a brain with a
+**Replace a real credential where it was issued first** (a Telegram bot token
+with BotFather, an API key in the provider's console). It was stored in readable
+form, so redacting it here does not make it safe to keep using.
+
+The originals leave the live copies and stay, encrypted, in the
+[secret store](../guides/secret-store.md). The repair does not rewrite these,
+and each can still hold the value: the page file and Git history, database
+backups and exports made earlier, write receipts, older versions of a segmented
+page, and an older version whose credential is no longer on the live page. The
+preview and the apply print this as a warning. On a brain with a
 repository, redact the file too: a later import of the unredacted file (a full
 sync, `gbrain repair file-drift --prefer file`, an edit) writes the value back
 into the database. It runs only from
