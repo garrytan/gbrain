@@ -206,5 +206,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/skillpack/preconditions.ts', expr: 'key', why: 'skillpack precondition config:<key>: the skill names the key' },
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/core/think/pages-budget.ts', expr: 'key', why: P },
+  { file: 'src/core/vector-halfvec-lifecycle.ts', expr: 'key', why: P },
   { file: 'src/mcp/publish-gates.ts', expr: 'key', why: P },
 ];
