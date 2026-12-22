@@ -520,6 +520,7 @@ test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
+test/file-upload-guard-gaps-13149.test.ts
 test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
 test/first-session-suggestion.test.ts
@@ -1291,6 +1292,7 @@ test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
 test/take-vector-resize-resume-12857.test.ts
 test/takes-append-past-stored-rows-12365.test.ts
+test/takes-rebuild-keeps-promoted.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts
