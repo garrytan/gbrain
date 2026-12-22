@@ -206,15 +206,49 @@ async function assertReplaceableWorkingFile(
   );
 }
 
-/** The `keepLocalEdits` check: an indexed page's file may be replaced when HEAD holds its bytes; see `assertReplaceableWorkingFile` for a file with no page. */
-async function assertNoLocalEdits(ctx: ConnectorPublishCtx, root: string, relPath: string, filePath: string, incoming: string, indexed: boolean): Promise<void> {
-  const { git } = await import('../git/git-run.ts');
-  const disk = readWorkingFile(filePath);
-  if (!disk || disk.text === incoming) return;
-  if (!indexed) return assertReplaceableWorkingFile(ctx, root, relPath, disk, incoming, null, false);
-  if (isCommittedBlob(git, root, checkoutPath(root, ctx.dir!, relPath))) return;
-  throw new OperationError('revision_conflict', `Working-tree file ${relPath} does not match the last commit, so it may hold local edits; it was left as it is.`,
-    `Commit or discard the edits to ${relPath}, then run gbrain sources retry-held ${ctx.sourceId} and gbrain sync --source ${ctx.sourceId}.`);
+/** Whether the source's checkout has a file at this path, committed or not. */
+export function connectorFileExists(ctx: ConnectorPublishCtx, relPath: string): boolean {
+  return !!ctx.dir && existsSync(join(ctx.dir, relPath));
+}
+
+/** What a write or removal must not lose in the checkout, checked under the commit lock right before it happens. */
+export interface LocalEditGuard {
+  /** Refuse `revision_conflict` (detail `local_uncommitted_edit`) when the working-tree file may hold bytes that are not in HEAD. */
+  keep: boolean;
+  /** Hash of the file an earlier attempt of ours wrote and could not commit: that file may be replaced. */
+  ownSha?: string | null;
+  /** Told the hash of the file as soon as it is written, before the commit. */
+  onWritten?: (sha: string) => void;
+}
+
+const sha256 = (data: string) => createHash('sha256').update(data).digest('hex');
+const isLocalEditRefusal = (error: unknown): boolean => error instanceof OperationError && error.detail === 'local_uncommitted_edit';
+
+/**
+ * Throws unless the file can be reproduced without anyone's help: it is absent, the incoming render, our own failed
+ * attempt, or what a checkout of HEAD writes there, and nothing different is staged for it. Contents are compared as they are on disk,
+ * never through a clean filter, which can drop an edit. A committed file with no page must also be this connector's
+ * own commit. The file is hashed again after the Git reads, so a save made during them is seen.
+ */
+function assertNoLocalEdits(git: GitRunner, ctx: ConnectorPublishCtx, root: string, relPath: string, incoming: string | null, indexed: boolean, guard: LocalEditGuard): void {
+  const filePath = join(ctx.dir!, relPath);
+  const sha = sha256FileIfExists(filePath);
+  if (sha === null) return;
+  const path = checkoutPath(root, ctx.dir!, relPath);
+  const inHead = () => ['blob', '--filters'].some(form => {
+    const head = git(root, ['cat-file', form, `HEAD:${path}`]);
+    return head.code === 0 && sha256(head.stdout) === sha;
+  }) && (indexed || lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`));
+  const nothingElseStaged = () => [['--cached', 'HEAD'], []].some(which => git(root, ['diff', '--quiet', ...which, '--', ...literalPathspecs([path])]).code === 0);
+  if (((incoming !== null && sha === sha256(incoming)) || sha === guard.ownSha || inHead()) && nothingElseStaged()) {
+    const now = sha256FileIfExists(filePath);
+    if (now === sha || now === null) return;
+  }
+  throw Object.assign(new OperationError('revision_conflict',
+    indexed ? `Working-tree file ${relPath} may hold local edits that are not in the last commit; it was left as it is.`
+      : `A file that gbrain did not write is already at ${relPath}; it was left as it is.`,
+    `${indexed ? `Commit or discard the edits to ${relPath}` : `Move or remove ${relPath}`}, then run gbrain sources retry-held ${ctx.sourceId} and gbrain sync --source ${ctx.sourceId}.`),
+  { detail: 'local_uncommitted_edit' });
 }
 
 export interface StagedConnectorRemoval {
@@ -254,10 +288,8 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
-  /** Unmanaged Git record: refuse `revision_conflict` instead of replacing a working-tree file whose bytes are not in HEAD. */
-  keepLocalEdits?: boolean;
-  /** Unmanaged Git record: when the commit of a new page fails, remove the file this publish created, so any file found at a retry is someone's own. */
-  undoFailedCreate?: boolean;
+  /** Unmanaged Git record: change the checkout under the commit lock, never outside it, and keep local edits as asked. */
+  localEdits?: LocalEditGuard;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
@@ -344,6 +376,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
+  let keptFile: unknown = null;
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -452,18 +485,27 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const { commitPathsLocked } = await import('../git/commit-push.ts');
-      if (page.keepLocalEdits) await assertNoLocalEdits(ctx, root, relPath, filePath, markdown, !!existing);
+      const { git } = await import('../git/git-run.ts');
+      const paths = [checkoutPath(root, ctx.dir, relPath)];
+      const guard = page.localEdits;
+      const check = () => { if (guard?.keep) assertNoLocalEdits(git, ctx, root, relPath, isPrivate ? null : markdown, !!existing, guard); };
       if (isPrivate) {
-        if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
-      } else {
-        const undo = page.undoFailedCreate && !existing && !existsSync(filePath);
-        mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-        atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-        try { commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 }); } catch (error) {
-          const { git } = await import('../git/git-run.ts');
-          if (undo && readWorkingFile(filePath)?.text === markdown && !isCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath))) rmSync(filePath);
-          throw error;
+        if (existsSync(filePath)) {
+          if (guard) {
+            // The page turns private in the database either way; a file with local edits stays, and the item fails below.
+            try { commitPathsLocked(ctx.dir, paths, page.privateMessage, { lockWaitMs: 30_000, ledger: false, beforeCommit: () => { check(); rmSync(filePath, { force: true }); } }); } catch (error) {
+              if (!isLocalEditRefusal(error)) throw error;
+              keptFile = error;
+            }
+          } else { rmSync(filePath); commitPathsLocked(ctx.dir, paths, page.privateMessage, { lockWaitMs: 30_000 }); }
         }
+      } else {
+        const write = () => {
+          mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
+          atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+        };
+        if (!guard) write();
+        commitPathsLocked(ctx.dir, paths, page.commitMessage, { lockWaitMs: 30_000, ...(guard ? { ledger: false, beforeCommit: () => { check(); write(); guard.onWritten?.(sha256(markdown)); } } : {}) });
       }
     }
     const { importFromContent } = await import('../import-file.ts');
@@ -475,12 +517,20 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     created = !existing;
     summary.chunksCreated += result.chunks;
   }
-  if (status !== 'imported') return 'unchanged';
+  if (status !== 'imported') {
+    if (keptFile) throw keptFile;
+    return 'unchanged';
+  }
   summary.pagesAffected.push(slug);
-  if (created) { summary.added++; return 'added'; }
+  if (created) {
+    summary.added++;
+    if (keptFile) throw keptFile;
+    return 'added';
+  }
   summary.modified++;
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
+  if (keptFile) throw keptFile;
   return 'modified';
 }
 
@@ -591,9 +641,16 @@ export async function flushStagedConnectorGit(
  * Deletes one page whose item was deleted upstream, after retiring its facts. `soft` (apple-contacts) soft-deletes the
  * database row, so `gbrain restore` brings it back within the purge window; the default removes it.
  */
-export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
+export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean; localEdits?: LocalEditGuard } = {}): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
+  const guard = managed ? undefined : opts.localEdits;
+  const { git } = await import('../git/git-run.ts');
+  const check = (root: string) => { if (guard?.keep) assertNoLocalEdits(git, ctx, root, relPath, null, true, guard); };
+  if (guard && ctx.record === 'git') {
+    const root = await gitCheckoutOf(ctx.dir);
+    if (root) check(root);
+  }
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   if (managed) {
@@ -605,9 +662,10 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     const root = await gitCheckoutOf(ctx.dir);
     if (!root) throw connectorBindingMissing(ctx.label, sourceId);
     if (isWriteTargetContained(filePath, ctx.dir) && existsSync(filePath)) {
-      rmSync(filePath);
       const { commitPathsLocked } = await import('../git/commit-push.ts');
-      commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
+      if (!guard) rmSync(filePath);
+      commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000,
+        ...(guard ? { ledger: false, beforeCommit: () => { check(root); rmSync(filePath, { force: true }); } } : {}) });
     }
   }
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);

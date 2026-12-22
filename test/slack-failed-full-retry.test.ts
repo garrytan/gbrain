@@ -8,7 +8,7 @@
  *
  * PGLite here; PostgreSQL 16 through test/e2e/slack-failed-full-retry-postgres.test.ts.
  */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { slackApi } from '../src/core/slack/client.ts';
 import { slackPagePath } from '../src/core/slack/render.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
+import { slugifyPath } from '../src/core/sync.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { createConnectorFixture, json, options, settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
@@ -42,6 +43,7 @@ function initGit(dir: string): void {
   git(dir, 'commit', '-q', '--allow-empty', '-m', 'init');
 }
 
+type SlackMessages = FakeSlack['channels'][number]['messages'];
 type Mode = 'unmanaged-git' | 'unmanaged-database' | 'managed-git';
 let n = 0;
 
@@ -86,7 +88,8 @@ async function dayToImport(engine: BrainEngine, mode: Mode, daysAgo: number) {
   };
   const pages = () => engine.executeRaw<{ source_path: string; compiled_truth: string }>(
     'SELECT source_path, compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
-  return { id, dir, sync, pages, page: async () => (await pages())[0]!, messages: fake.channels[0]!.messages };
+  return { id, dir, sync, pages, page: async () => (await pages())[0]!, messages: fake.channels[0]!.messages, channel: fake.channels[0]!,
+    visibility: async () => (await engine.executeRaw<{ v: string | null }>("SELECT frontmatter->>'visibility' AS v FROM pages WHERE source_id=$1 AND deleted_at IS NULL", [id])).map(row => row.v) };
 }
 
 /** `dayToImport`, already imported by an ordinary sync. */
@@ -177,13 +180,17 @@ for (const [daysAgo, changed] of [[2, true], [2, false], [20, true], [20, false]
   }), 180_000);
 }
 
-test('unmanaged, recorded in Git: a held day whose requested retry fails is read again by the next ordinary sync, then left as it is', async () => withEnv(env, async () => {
+test('unmanaged, recorded in Git: a held day whose requested retry fails waits for the next request, recovers, and is then left as it is', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const { id, sync, file } = await importedDay(engine, 'unmanaged-git', 20);
     for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
     expect((await retryHeld(engine, id)).items).toHaveLength(1);
     expect((await sync({ failReplies: true })).failed).toBe(1);
+    expect(await sync()).toEqual({ status: 'up_to_date', failed: 0, replyReads: 0 });
+    expect(await heldKeys(engine, id)).toHaveLength(1);
+    expect((await retryHeld(engine, id)).items).toHaveLength(1);
     expect(await sync()).toMatchObject({ failed: 0, replyReads: 1 });
+    expect(await heldKeys(engine, id)).toEqual([]);
     appendFileSync(file, LOCAL_LINES);
     const bytes = readFileSync(file, 'utf8');
     for (let i = 0; i < 3; i++) expect(await sync()).toEqual({ status: 'up_to_date', failed: 0, replyReads: 0 });
@@ -253,6 +260,150 @@ for (const daysAgo of [0, 20]) {
     }
   }), 180_000);
 }
+
+for (const [what, change] of [
+  ['another --full', () => {}],
+  ['a change in Slack', (messages: SlackMessages) => { messages.push({ ts: slackTs(NOON - 2 * DAY + 2 * HOUR), user: 'UALICE0001', text: 'Moved to room three.' }); }],
+  ['its removal in Slack', (messages: SlackMessages) => { messages.length = 0; }],
+] as const) {
+  test(`unmanaged, recorded in Git: uncommitted lines in an imported day that failed once survive ${what}`, async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { id, dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', 2);
+      expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+      appendFileSync(file, LOCAL_LINES);
+      change(messages);
+      const before = { bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() };
+      for (let i = 0; i < 2; i++) expect((await sync({ full: true })).failed).toBe(1);
+      expect({ bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() }).toEqual(before);
+      expect(await heldKeys(engine, id)).toHaveLength(1);
+    }
+  }), 180_000);
+}
+
+test('unmanaged, recorded in Git: an edit a clean filter would drop, or one that is only staged, still counts as an edit', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    for (const edit of ['filtered', 'staged'] as const) {
+      const { dir, sync, file } = await importedDay(engine, 'unmanaged-git', 2);
+      expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+      const committed = readFileSync(file, 'utf8');
+      if (edit === 'filtered') {
+        git(dir, 'config', 'filter.drop.clean', 'grep -v LOCAL-ONLY');
+        writeFileSync(join(dir, '.git', 'info', 'attributes'), '*.md filter=drop\n');
+        appendFileSync(file, 'LOCAL-ONLY\n');
+        expect(git(dir, 'hash-object', file)).toBe(git(dir, 'rev-parse', `HEAD:${relative(dir, file)}`));
+      } else {
+        appendFileSync(file, LOCAL_LINES);
+        git(dir, 'add', file);
+        writeFileSync(file, committed);
+      }
+      const before = { bytes: readFileSync(file, 'utf8'), staged: git(dir, 'show', `:${relative(dir, file)}`) };
+      expect((await sync({ full: true })).failed).toBe(1);
+      expect({ bytes: readFileSync(file, 'utf8'), staged: git(dir, 'show', `:${relative(dir, file)}`) }).toEqual(before);
+    }
+  }
+}), 180_000);
+
+for (const edited of [true, false]) {
+  test(`unmanaged, recorded in Git: the file of a held day ${edited ? 'with local lines is kept until they are committed' : 'is removed'} when its channel turns private`, async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      for (const gone of [false, true]) {
+        const { id, dir, sync, file, messages, channel, visibility } = await importedDay(engine, 'unmanaged-git', 2);
+        for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+        if (edited) appendFileSync(file, LOCAL_LINES);
+        if (gone) messages.length = 0;
+        channel.isPrivate = true;
+        const bytes = readFileSync(file, 'utf8');
+        await sync();
+        expect(await visibility()).toEqual(['private']);
+        expect(existsSync(file)).toBe(edited);
+        if (!edited) { expect(git(dir, 'ls-files')).toBe(''); continue; }
+        expect(readFileSync(file, 'utf8')).toBe(bytes);
+        expect(await heldKeys(engine, id)).toHaveLength(1);
+        git(dir, 'commit', '-q', '-a', '-m', 'local lines');
+        await sync({ full: true });
+        expect(existsSync(file)).toBe(false);
+        expect(git(dir, 'ls-files')).toBe('');
+        expect(await visibility()).toEqual(['private']);
+      }
+    }
+  }), 180_000);
+}
+
+test('unmanaged, recorded in Git: a file kept when a channel turned private is held and named even if the day was never held', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const { id, sync, file, channel, visibility } = await importedDay(engine, 'unmanaged-git', 2);
+    expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+    appendFileSync(file, LOCAL_LINES);
+    channel.isPrivate = true;
+    const bytes = readFileSync(file, 'utf8');
+    for (let i = 0; i < 3 && !(await heldKeys(engine, id)).length; i++) expect((await sync()).failed).toBeGreaterThan(0);
+    expect(await heldKeys(engine, id)).toHaveLength(1);
+    expect(readFileSync(file, 'utf8')).toBe(bytes);
+    expect(await visibility()).toEqual(['private']);
+  }
+}), 180_000);
+
+test('unmanaged, recorded in Git: a held day Slack no longer returns is released once its page and file are deleted', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const { id, dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', 2);
+    for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
+    messages.length = 0;
+    await engine.deletePages([slugifyPath((await page()).source_path)], { sourceId: id });
+    git(dir, 'rm', '-q', file);
+    git(dir, 'commit', '-q', '-m', 'remove the day');
+    expect((await retryHeld(engine, id)).items).toHaveLength(1);
+    expect((await sync()).failed).toBe(0);
+    expect(await heldKeys(engine, id)).toEqual([]);
+    expect((await sync({ full: true })).failed).toBe(0);
+  }
+}), 180_000);
+
+test('unmanaged, recorded in Git: a file whose commit a hook rejected is replaced by the next sync, unless it was edited', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    for (const edited of [false, true]) {
+      const { dir, sync, pages, file, messages } = await firstImport(engine, 0);
+      const hook = join(dir, '.git', 'hooks', 'pre-commit');
+      mkdirSync(dirname(hook), { recursive: true });
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      expect((await sync()).failed).toBe(1);
+      expect(existsSync(file)).toBe(true);
+      rmSync(hook);
+      if (edited) appendFileSync(file, LOCAL_LINES);
+      const bytes = readFileSync(file, 'utf8');
+      messages.push({ ts: slackTs(NOON + 1.5 * HOUR), user: 'UALICE0001', text: 'Moved to room three.' },
+        { ts: slackTs(NOON - DAY), user: 'UALICE0001', text: 'An earlier day that commits first.' });
+      expect((await sync()).failed).toBe(edited ? 1 : 0);
+      expect(await pages()).toHaveLength(edited ? 1 : 2);
+      expect(git(dir, 'status', '--porcelain') === '').toBe(!edited);
+      if (edited) expect(readFileSync(file, 'utf8')).toBe(bytes);
+      else expect(readFileSync(file, 'utf8')).toContain('Moved to room three.');
+    }
+  }
+}), 180_000);
+
+test('unmanaged, recorded in Git: a file committed for a day that was never imported is not replaced, and the sync says what to do', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const { id, dir, sync, pages, file } = await firstImport(engine, 2);
+    expect((await sync({ failReplies: true })).failed).toBe(1);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, LOCAL_LINES);
+    git(dir, 'add', file);
+    git(dir, 'commit', '-q', '-m', 'my notes');
+    const stderr = spyOn(process.stderr, 'write');
+    let printed = '';
+    try {
+      expect((await sync()).failed).toBe(1);
+      printed = stderr.mock.calls.map(call => String(call[0])).join('');
+    } finally { stderr.mockRestore(); }
+    expect(printed).toContain(`[slack] ${id}: item CGENERAL01/${new Date(NOON - 2 * DAY).toISOString().slice(0, 10)} failed: A file that gbrain did not write is already at ${relative(dir, file)}`);
+    expect(readFileSync(file, 'utf8')).toBe(LOCAL_LINES);
+    expect((await sync()).failed).toBe(1);
+    git(dir, 'mv', file, join(dir, 'my-notes.md'));
+    expect((await retryHeld(engine, id)).items).toHaveLength(1);
+    expect((await sync()).failed).toBe(0);
+    expect(await pages()).toHaveLength(1);
+  }
+}), 180_000);
 
 for (const mode of ['managed-git', 'unmanaged-database'] as const) {
   for (const daysAgo of [2, 20]) {
