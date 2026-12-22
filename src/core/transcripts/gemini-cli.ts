@@ -402,7 +402,8 @@ const saysMore = (msg: GeminiMessage, than: GeminiMessage | undefined) => saidBy
 
 const isSummaryAck = (msg: GeminiMessage | undefined) => msg?.type === 'gemini' && extractMessageText(msg) === SUMMARY_ACK;
 const holdsSnapshot = (msg: GeminiMessage | undefined) => msg?.type === 'user' && extractMessageText(msg).includes('<state_snapshot>');
-const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => holdsSnapshot(msg) || (msg?.type === 'user' && isSummaryAck(after));
+/** Gemini CLI writes the two together. A user message that only mentions a snapshot is a turn. */
+const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => msg?.type === 'user' && isSummaryAck(after);
 
 /**
  * The messages of one Gemini CLI log, in the order they were said (#13408). The log records two things alike: what was
@@ -505,7 +506,7 @@ class GeminiLog {
     const ids = (list: unknown) => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
     const gone = new Set(ids(patchObj.removeIds));
     const order = ids(patchObj.orderIds).filter((id) => this.sent.includes(id));
-    const removed = new Set([...gone].map((id) => this.standIns.get(id) ?? id));
+    const removed = new Set([...this.sent.filter((id) => gone.has(id)), ...gone].map((id) => this.standIns.get(id) ?? id));
     const left = this.sent.filter((id) => !gone.has(id));
     const added = this.addedInPlaceOf(removed, left);
     this.sent = [...left.filter((id) => !order.includes(id)), ...order.filter((id) => !gone.has(id))];
@@ -522,22 +523,26 @@ class GeminiLog {
     const sent = new Set(left);
     const later = ids.slice(end).filter((id) => sent.has(id));
     const summary = later.findLastIndex((id, i) => isSummary(this.messages.get(id), this.messages.get(later[i + 1] ?? '')));
-    if (summary >= 0) return later.slice(summary);
-    const said = (list: string[]) => list.map((id) => this.shortened.get(id) ?? saidBy(this.messages.get(id))).filter(Boolean);
-    const before = said(ids.filter((id) => removed.has(id)));
+    const said = (list: string[]) => list.map((id) => this.sentText(id)).filter(Boolean);
+    const before = said([...removed]);
+    // One message is what a cancelled request takes out, so then the summary has to look like one too.
+    if (summary >= 0 && (before.length > 1 || holdsSnapshot(this.messages.get(later[summary]!)))) return later.slice(summary);
     return before.length > 1 && !ids.slice(0, end).some((id) => sent.has(id)) && said(later).join('\n') === before.join('\n') ? later : [];
+  }
+
+  /** What the model is sent for a turn, a summary or its acknowledgement. */
+  private sentText(id: string): string {
+    return this.shortened.get(id) ?? saidBy(this.messages.get(id) ?? (this.standIns.get(id) === null ? this.last.get(id) : undefined));
   }
 
   /** The model is no longer sent `ids`; of the messages `added` in their place, those that stand in for them go. */
   private replaceSent(ids: Iterable<string>, added: string[]): void {
-    const said = new Map<string, string[]>();
-    let replaced = false;
+    const said = new Map<string, Array<string | null>>();
     for (const id of ids) {
-      const what = this.shortened.get(id) ?? saidBy(this.messages.get(id));
-      if (what) said.set(what, [...(said.get(what) ?? []), id]);
-      replaced ||= !!what || this.standIns.has(id);
+      const what = this.sentText(id);
+      if (what) said.set(what, [...(said.get(what) ?? []), this.standIns.has(id) ? null : id]);
     }
-    if (!replaced) return;
+    if (!said.size) return;
     const news = added.map((id) => this.messages.get(id));
     const found = new Map<string, string | null>();
     // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
@@ -589,7 +594,7 @@ class GeminiLog {
   /** With the turns it replaced no longer in the log, a summary is all that is left of them: kept, but not as the user's words. */
   loneSummaries(): Set<GeminiMessage> {
     const all = [...this.messages.values()];
-    return new Set(all.filter((msg, i) => holdsSnapshot(msg) && isSummaryAck(all[i + 1])));
+    return new Set(all.filter((msg, i) => holdsSnapshot(msg) && isSummary(msg, all[i + 1])));
   }
 }
 

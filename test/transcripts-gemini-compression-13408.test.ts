@@ -125,6 +125,15 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns([...log, { $patch: { updates: [{ id: 'c6', content: [{ text: 'Moved to March. Bob confirmed.' }] }] } }])).toEqual(said([...early.slice(0, 5), say('m6', 6, 'gemini', 'Moved to March. Bob confirmed.')]));
   });
 
+  test('a message that mentions a snapshot, or is answered like one, survives a cancelled request before it', async () => {
+    const asked = say('m7', 7, 'user', 'Draft the announcement.');
+    for (const later of [[say('m8', 8, 'user', 'Explain the <state_snapshot> tag in this log.')], [say('m8', 8, 'user', 'We ship on Mondays.'), ack('m9', 9)]])
+      for (const cancel of [{ $patch: { removeIds: ['m7'] } }, { $set: { messages: [...early, ...later] } }]) {
+        const log = [...live([...early, asked, ...later]), cancel];
+        expect(await turns(log)).toEqual(said([...early, asked, ...later]));
+      }
+  });
+
   test('the rest of an answer that reaches the log under its copy\'s id completes the turn, once', async () => {
     const whole = say('c6', 20, 'gemini', 'Moved to March. Bob confirmed.');
     const cut = say('c6', 20, 'gemini', 'Moved');
@@ -149,11 +158,11 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns([...live(early), ...compression, notice, ...live(again), { $patch: { removeIds: ['i1'] } }])).toEqual(said([...early, ...again]));
     // The older turns leave the model's history while later ones stay in it under their own ids.
     const kept = [...early, say('m7', 7, 'user', 'Who owns it?'), say('m8', 8, 'gemini', 'Alice owns it.')];
-    const partial = [...live(kept), summary('s1', 20), { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'], orderIds: ['s1', 'm5', 'm6', 'm7', 'm8'] } }];
+    const partial = [...live(kept), summary('s1', 20), ack('a1', 20), { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'], orderIds: ['s1', 'a1', 'm5', 'm6', 'm7', 'm8'] } }];
     expect(await turns(partial)).toEqual(said(kept));
     // The same when each message of the new history is recorded like a turn, with and without copies in it.
     const gone = { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'] } };
-    expect(await turns([...live(kept), ...live([summary('s1', 20)]), gone, tick(20)])).toEqual(said(kept));
+    expect(await turns([...live(kept), ...live([summary('s1', 20), ack('a1', 20)]), gone, tick(20)])).toEqual(said(kept));
     const copies = [summary('s1', 20), ack('a1', 20), say('c3', 20, 'user', 'Who owns it?'), say('c4', 20, 'gemini', 'Alice owns it.')];
     const log = [...live(kept), ...live(copies), gone, tick(20), ...live(next)];
     expect(await turns(log)).toEqual(said([...kept, ...next]));
