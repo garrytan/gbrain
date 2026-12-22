@@ -2098,10 +2098,12 @@ fn derived_origin_private(
 ) -> Result<bool> {
     let source = page.source_id.as_str();
     if page.page_type == "atom" {
-        return atom_origin_private(read, page);
+        let slug = page.frontmatter.field_text("source_slug");
+        return lineage_private(read, source, slug.into_iter().collect(), honor_aliases);
     }
     if derived_page(page) {
-        return concept_inputs_private(read, page);
+        return Ok(concept_inputs_private(read, page)?
+            || lineage_private(read, source, input_slugs(read, page)?, honor_aliases)?);
     }
     if page.page_type == "event" && life_chronicle(page) {
         let Some(depth) = chronicle_depth(page) else {
@@ -2159,17 +2161,35 @@ fn concept_inputs_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> 
 /// `LINEAGE_NAME_LIMIT`: the names a lineage may lead through before the page is private.
 const LINEAGE_NAME_LIMIT: usize = 10_000;
 
-/// `declaredLineagePrivateSql`: a page the lineage leads to is private: by its own fields, by an input (a synthesized
-/// concept or question), or by a missing meeting page (a Life Chronicle event). The walk starts at the `derived_from`
-/// names and follows each to the pages a rename moved it to, then to that page's own origins. A name is read once, so
-/// a loop ends; a lineage past [`LINEAGE_NAME_LIMIT`] names is private.
+/// `declaredLineagePrivateSql`: a page `derived_from` names has a private lineage.
 fn declared_lineage_private(
     read: &dyn KvRead,
     page: &PageRecord,
     honor_aliases: bool,
 ) -> Result<bool> {
-    let source = page.source_id.as_str();
-    let mut next = declared_slugs(&page.frontmatter).unwrap_or_default();
+    let start = declared_slugs(&page.frontmatter).unwrap_or_default();
+    lineage_private(read, &page.source_id, start, honor_aliases)
+}
+
+/// `conceptInputSlugsSql`: the slugs of the page's inputs in its own source.
+fn input_slugs(read: &dyn KvRead, page: &PageRecord) -> Result<Vec<String>> {
+    Ok(concept_inputs(read, page)?
+        .into_iter()
+        .filter(|input| input.source_id == page.source_id)
+        .map(|input| input.slug)
+        .collect())
+}
+
+/// `lineageWalkSql`: a page the names in `next` lead to is private: by its own fields, by an input (a synthesized
+/// concept or question), or by a missing meeting page (a Life Chronicle event). The walk follows each name to the pages
+/// a rename moved it to, then to that page's own origins. A name is read once, so a loop ends; a lineage past
+/// [`LINEAGE_NAME_LIMIT`] names is private.
+fn lineage_private(
+    read: &dyn KvRead,
+    source: &str,
+    mut next: Vec<String>,
+    honor_aliases: bool,
+) -> Result<bool> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some(slug) = next.pop() {
         if !seen.insert(slug.clone()) {
@@ -2192,6 +2212,9 @@ fn declared_lineage_private(
             }
             if origin.page_type == "atom" {
                 next.extend(origin.frontmatter.field_text("source_slug"));
+            }
+            if derived_page(&origin) {
+                next.extend(input_slugs(read, &origin)?);
             }
             next.extend(declared_slugs(&origin.frontmatter).unwrap_or_default());
         }

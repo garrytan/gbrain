@@ -535,6 +535,22 @@ AS \$function\$
             AND moved_to.frontmatter->>'visibility' = 'private')))
 \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_concept_lineage_private(p_id integer, p_honor_aliases boolean)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE PARALLEL SAFE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+ SET jit TO 'off'
+ SET plan_cache_mode TO 'force_generic_plan'
+AS \$function\$
+BEGIN
+  RETURN gbrain_concept_inputs_private(p_id) OR COALESCE((SELECT gbrain_declared_lineage_private(concept.source_id, (SELECT jsonb_agg(input_page.slug) FROM links input_link
+      JOIN pages input_page ON input_page.id = input_link.to_page_id AND input_page.source_id = concept.source_id
+      WHERE input_link.from_page_id = concept.id AND input_link.link_source = 'concept-provenance' AND input_link.link_type = 'synthesized_from'), p_honor_aliases)
+    FROM pages concept WHERE concept.id = p_id), false);
+END
+\$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_count_git_canonical_sources()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -593,7 +609,9 @@ BEGIN
     CASE jsonb_typeof(lineage_page.frontmatter->'derived_from') WHEN 'array' THEN lineage_page.frontmatter->'derived_from'
       WHEN 'string' THEN jsonb_build_array(lineage_page.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)
             UNION ALL SELECT lineage_page.frontmatter->>'source_slug' WHERE lineage_page.type = 'atom'
-            UNION ALL SELECT lineage_page.frontmatter->'event'->>'depth' WHERE (lineage_page.type = 'event' AND lineage_page.frontmatter->>'captured_via' LIKE 'life-chronicle:%')) origin
+            UNION ALL SELECT lineage_page.frontmatter->'event'->>'depth' WHERE (lineage_page.type = 'event' AND lineage_page.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
+            UNION ALL SELECT inputs.slug FROM (SELECT input_page.slug FROM links input_link JOIN pages input_page ON input_page.id = input_link.to_page_id AND input_page.source_id = lineage_page.source_id
+    WHERE input_link.from_page_id = lineage_page.id AND input_link.link_source = 'concept-provenance' AND input_link.link_type = 'synthesized_from') inputs WHERE (lineage_page.type IN ('atom', 'question') OR (lineage_page.type = 'concept' AND lineage_page.frontmatter->>'synthesized_by' IS NOT NULL))) origin
           WHERE lineage_page.source_id = p_source_id AND lineage_page.slug = lineage.slug) step
         WHERE step.slug IS NOT NULL)
     SELECT 1 FROM (SELECT lineage.slug, row_number() OVER () AS n FROM lineage) named

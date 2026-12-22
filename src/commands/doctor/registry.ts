@@ -182,6 +182,7 @@ import { ghostPagesEntry } from './checks/ghost-pages.ts';
 import { memberAccessEntry } from './checks/member-access.ts';
 import { folderAccessEntry } from './checks/folder-access.ts';
 import { unlabeledPeopleFoldersEntry } from './checks/unlabeled-people-folders.ts';
+import { derivedPagesOwnerOnlyEntry } from './checks/derived-pages-owner-only.ts';
 import { openSharedPagesEntry } from './checks/open-shared-pages.ts';
 import { unscopedSharedReadsEntry } from './checks/unscoped-shared-reads.ts';
 import { sharedStdioBindingEntry } from './checks/shared-stdio-binding.ts';
@@ -294,6 +295,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   folderAccessEntry,
   unlabeledPeopleFoldersEntry,
   openSharedPagesEntry,
+  derivedPagesOwnerOnlyEntry,
   unscopedSharedReadsEntry,
   sharedStdioBindingEntry,
   sharedAgentAccessEntry,

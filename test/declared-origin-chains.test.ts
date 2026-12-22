@@ -130,6 +130,31 @@ for (const backend of testBackends()) {
       await hidden(s, 'notes/open-week');
     }, 120_000);
 
+    test('an atom follows the page it was extracted from, and a synthesized concept its atoms, any number of steps back', async () => {
+      const atom = (slug: string) => ['visibility: world', `source_slug: ${slug}`], concept = ['visibility: world', 'synthesized_by: test'];
+      const s = await seed(['notes/plan', PRIVATE], ['notes/day', from('notes/plan')], ['notes/label', ['access: private']], ['notes/open', []], ['notes/open-day', from('notes/open')],
+        ['atoms/day', atom('notes/day'), 'atom'], ['atoms/label', atom('notes/label'), 'atom'], ['atoms/open', atom('notes/open'), 'atom'], ['atoms/open-day', atom('notes/open-day'), 'atom'],
+        ['atoms/gone', atom('notes/never-written'), 'atom'], ['concepts/day', concept, 'concept'], ['concepts/open', concept, 'concept'], ['atoms/concept', atom('concepts/day'), 'atom']);
+      const link = async (page: string, ...inputs: string[]) => {
+        for (const input of inputs) await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')`, [(await pageOf(s, page)).id, (await pageOf(s, input)).id]);
+      };
+      await link('concepts/day', 'atoms/open', 'atoms/day');
+      await link('concepts/open', 'atoms/open', 'atoms/open-day');
+      const kept = ['atoms/day', 'atoms/label', 'concepts/day', 'atoms/concept'], shown = ['atoms/open', 'atoms/open-day', 'atoms/gone', 'concepts/open'];
+      for (const slug of kept) await hidden(s, slug);
+      for (const slug of shown) await open(s, slug);
+      const day = await pageOf(s, 'atoms/day');
+      expect(await privacyClass(engine, s, { id: day.id, slug: 'atoms/day', type: day.type, frontmatter: day.frontmatter })).toBe('lineage_private');
+      await move(s, 'notes/day', 'archive/day');
+      await move(s, 'notes/open-day', 'archive/open-day');
+      for (const slug of kept) await hidden(s, slug);
+      for (const slug of shown) await open(s, slug);
+      await call(false, 'delete_page', { slug: 'archive/day', purge: true, expected_revision: (await pageOf(s, 'archive/day')).revision }, s);
+      expect(await pageOf(s, 'archive/day')).toBeUndefined();
+      for (const slug of kept) await hidden(s, slug);
+      expect((await pageOf(s, 'atoms/day')).frontmatter.visibility).toBe('private');
+    }, 120_000);
+
     test('gbrain access derived lists each page only the owner reads for this reason, with the way to the private page', async () => {
       const s = await seed(['notes/plan', PRIVATE], ['notes/direct', from('notes/plan', 'notes/open')], ['notes/open', []], ['notes/open-digest', from('notes/open')],
         ['notes/label', ['access: private']], ['notes/from-label', from('notes/label')], ['notes/moved', PRIVATE], ['notes/from-moved', from('notes/moved')], ['notes/week', from('notes/from-moved')],
@@ -142,14 +167,14 @@ for (const backend of testBackends()) {
         try { await runAccess(engine, ['derived', '--source', s, ...args]); } finally { spy.mockRestore(); }
         return lines.join('\n');
       };
-      const page = (slug: string, direct: boolean, reason: string, ...path: string[]) => ({ source_id: s, slug, direct, reason, path });
+      const page = (slug: string, newly_hidden: boolean, reason: string, ...path: string[]) => ({ source_id: s, slug, newly_hidden, reason, path });
       const all = [
-        page('events/call', false, 'private', 'notes/week', 'notes/from-moved', 'notes/moved', 'archive/moved'), page('notes/direct', true, 'private', 'notes/plan'),
-        page('notes/from-label', false, 'privacy_label', 'notes/label'), page('notes/from-moved', false, 'private', 'notes/moved', 'archive/moved'),
-        page('notes/week', false, 'private', 'notes/from-moved', 'notes/moved', 'archive/moved')];
-      expect(JSON.parse(await run('--json'))).toEqual({ total: 5, pages: all, truncated: false });
-      expect(JSON.parse(await run('--json', '--limit', '2'))).toEqual({ total: 5, pages: all.slice(0, 2), truncated: true });
-      expect(await run()).toContain(`${s}:notes/from-moved  <- notes/moved <- archive/moved  (visibility: private)`);
+        page('events/call', true, 'private', 'notes/week', 'notes/from-moved', 'notes/moved', 'archive/moved'), page('notes/direct', false, 'private', 'notes/plan'),
+        page('notes/from-label', true, 'privacy_label', 'notes/label'), page('notes/from-moved', true, 'private', 'notes/moved', 'archive/moved'),
+        page('notes/week', true, 'private', 'notes/from-moved', 'notes/moved', 'archive/moved')];
+      expect(JSON.parse(await run('--json'))).toEqual({ total: 5, newly_hidden: 4, pages: all, truncated: false });
+      expect(JSON.parse(await run('--json', '--limit', '2'))).toEqual({ total: 5, newly_hidden: 4, pages: all.slice(0, 2), truncated: true });
+      expect(await run()).toContain(`${s}:notes/from-moved  <- notes/moved <- archive/moved  (visibility: private)  new`);
     }, 120_000);
 
     test('the SQL function (v360) and the inline form hide the same pages', async () => {
@@ -158,7 +183,9 @@ for (const backend of testBackends()) {
         ['event', ['captured_via: life-chronicle:test', 'event: { depth: base/0 }']], ['event', ['captured_via: life-chronicle:test', 'event: { depth: base/none }']]];
       const cases = types.flatMap(([type, fm], t) => labels.map((label, l) => ({ slug: `base/k${t}-${l}`, type, fm: [...fm, ...label] })));
       const s = await seed(['base/0', []], ['base/1', PRIVATE], ...cases.map(c => [c.slug, c.fm, c.type] as [string, string[], string]),
-        ...cases.map((c, i) => [`up/${i}`, from(c.slug)] as [string, string[]]), ...cases.map((_, i) => [`top/${i}`, from(`up/${i}`, 'base/0')] as [string, string[]]));
+        ...cases.map((c, i) => [`up/${i}`, from(c.slug)] as [string, string[]]), ...cases.map((_, i) => [`top/${i}`, from(`up/${i}`, 'base/0')] as [string, string[]]),
+        ...cases.map((_, i) => [`of/${i}`, ['visibility: world', `source_slug: up/${i}`], 'atom'] as [string, string[], string]), ...cases.map((_, i) => [`syn/${i}`, ['visibility: world', 'synthesized_by: test'], 'concept'] as [string, string[], string]));
+      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) SELECT c.id, a.id, 'synthesized_from', 'concept-provenance' FROM pages c JOIN pages a ON a.source_id = c.source_id AND a.slug = replace(c.slug, 'syn/', 'of/') WHERE c.source_id = $1 AND c.slug LIKE 'syn/%'`, [s]);
       for (let i = 0; i < cases.length; i += 3) await move(s, `up/${i}`, `moved/${i}`);
       expect(DECLARED_LINEAGE_PRIVATE_SINCE).toBe(v360.version);
       for (const honor of ['true', 'false']) {
@@ -168,6 +195,7 @@ for (const backend of testBackends()) {
         expect([inline.includes('gbrain_declared_lineage_private('), fn.includes('gbrain_declared_lineage_private(')]).toEqual([false, true]);
         const rows = await engine.executeRaw<{ slug: string; inline: boolean; fn: boolean }>(`SELECT p.slug, ${inline} AS inline, ${fn} AS fn FROM pages p WHERE p.source_id = $1`, [s]);
         expect(rows.filter(r => r.inline !== r.fn)).toEqual([]);
+        expect(rows.filter(r => r.slug.startsWith('of/') && !r.fn).length).toBeGreaterThan(10);
         expect(rows.filter(r => r.slug.startsWith('top/') && r.fn).length).toBeGreaterThan(5);
         expect(rows.filter(r => r.slug.startsWith('top/') && !r.fn).length).toBeGreaterThan(20);
       }

@@ -108,6 +108,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'unlabeled_people_folders',
   // GST-2670: pages every member's key reads on a brain that serves several people (doctor/checks/open-shared-pages.ts).
   'open_shared_pages',
+  // GST-7149: pages only the owner reads because of a page they were derived from (doctor/checks/derived-pages-owner-only.ts).
+  'derived_pages_owner_only',
   // GST-363: credentials bound to nobody on a brain that serves several people (doctor/checks/unscoped-shared-reads.ts).
   'unscoped_shared_reads',
   // GST-363: config mcp.stdio_member set on a host where OpenClaw or Hermes is installed (doctor/checks/shared-stdio-binding.ts).
