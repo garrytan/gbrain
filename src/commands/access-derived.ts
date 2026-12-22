@@ -12,6 +12,7 @@ import { readHonorAliases, withoutCallerAccess } from '../core/search/private-vi
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
+const BOUNDED = { timeoutMs: 120_000 };
 
 const REASONS = {
   private: 'visibility: private', privacy_label: 'an access or confidentiality label', pinned_question: 'a pinned question',
@@ -35,8 +36,9 @@ async function nearestPrivateOrigin(engine: BrainEngine, sourceId: string, named
   const reach = (from: Name | null, names: Name[]): Name[] => names.filter(name => !via.has(keyOf(name)) && via.set(keyOf(name), { name, from }));
   const asNames = (pairs: Array<[string, string]>): Name[] => pairs.map(([source_id, slug]) => ({ source_id, slug }));
   const pathTo = (name: Name): string[] => {
-    const from = via.get(keyOf(name))!.from;
-    return [...(from ? pathTo(from) : []), name.source_id === sourceId ? name.slug : `${name.source_id}:${name.slug}`];
+    const path: string[] = [];
+    for (let at: Name | null = name; at; at = via.get(keyOf(at))!.from) path.unshift(at.source_id === sourceId ? at.slug : `${at.source_id}:${at.slug}`);
+    return path;
   };
   /** A name that ends in `.md` also stands for the slug without it, reached from the same page. */
   const withoutMd = (names: Name[]): Name[] => names.flatMap(name => name.slug.endsWith('.md')
@@ -45,14 +47,14 @@ async function nearestPrivateOrigin(engine: BrainEngine, sourceId: string, named
     const at = [level.map(name => name.source_id), level.map(name => name.slug)];
     const pages = await engine.executeRaw<Name & { reason: Reason | null; origins: Array<[string, string]> }>(
       `SELECT o.source_id, o.slug, ${originPrivateReasonSql('o')} AS reason, ${originsSql('o')} AS origins FROM unnest($1::text[], $2::text[]) AS n(source_id, slug)
-         JOIN pages o ON o.source_id = n.source_id AND o.slug = n.slug ORDER BY o.source_id <> $3, o.source_id, o.slug`, [...at, sourceId]);
+         JOIN pages o ON o.source_id = n.source_id AND o.slug = n.slug ORDER BY o.source_id <> $3, o.source_id, o.slug`, [...at, sourceId], BOUNDED);
     const found = pages.find(p => p.reason === 'private') ?? pages.find(p => p.reason);
     if (found) return { reason: found.reason!, path: pathTo(found) };
     const moves = await engine.executeRaw<Name & { to_slug: string }>(
       `SELECT a.source_id, a.alias_slug AS slug, a.canonical_slug AS to_slug FROM unnest($1::text[], $2::text[]) AS n(source_id, slug)
          JOIN slug_aliases a ON a.source_id = n.source_id AND a.alias_slug = n.slug AND a.notes = 'rename'
        UNION SELECT m.source_id, m.old_slug, m.new_slug FROM unnest($1::text[], $2::text[]) AS n(source_id, slug)
-         JOIN slug_rename_history m ON m.source_id = n.source_id AND m.old_slug = n.slug`, at);
+         JOIN slug_rename_history m ON m.source_id = n.source_id AND m.old_slug = n.slug`, at, BOUNDED);
     level = withoutMd([...moves.flatMap(m => reach(m, [{ source_id: m.source_id, slug: m.to_slug }])), ...pages.flatMap(p => reach(p, asNames(p.origins)))]);
   }
   return { reason: 'too_many_origins', path: [] };
@@ -77,13 +79,13 @@ export async function readDerivedHidden(engine: BrainEngine, opts: { source?: st
     const rows = await engine.executeRaw<{ source_id: string; slug: string; type: string; origins: Array<[string, string]>; newly_hidden: boolean }>(
       `SELECT p.source_id, p.slug, p.type, ${originsSql('p')} AS origins, NOT ${hiddenBeforeLineageWalkSql('p')} AS newly_hidden FROM pages p
        WHERE p.deleted_at IS NULL${opts.source ? ' AND p.source_id = $2' : ''} AND ${hiddenByLineageSql('p')} ORDER BY p.source_id, p.slug LIMIT $1`,
-      opts.source ? [limit, opts.source] : [limit]);
+      opts.source ? [limit, opts.source] : [limit], BOUNDED);
     const pages: DerivedHiddenPage[] = [];
     for (const row of rows) {
       const origin = await nearestPrivateOrigin(engine, row.source_id, row.origins);
       pages.push({ source_id: row.source_id, slug: row.slug, newly_hidden: row.newly_hidden, ...origin });
     }
-    const { total, newly_hidden } = rows.length ? await countDerivedHidden(engine, opts.source ? [opts.source] : undefined) : { total: 0, newly_hidden: 0 };
+    const { total, newly_hidden } = rows.length ? await countDerivedHidden(engine, opts.source ? [opts.source] : undefined, BOUNDED.timeoutMs) : { total: 0, newly_hidden: 0 };
     return { total, newly_hidden, pages, truncated: total > pages.length };
   }));
 }

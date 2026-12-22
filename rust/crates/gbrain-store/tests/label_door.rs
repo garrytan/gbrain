@@ -208,6 +208,84 @@ fn dependents_are_the_pages_hidden_now_and_visible_once_the_origin_goes() {
     );
 }
 
+/// A page made directly from the removed page is returned while only another origin's lineage still hides it; one that names
+/// another page labelled private is not, and a soft-deleted one only for a page private by its own fields.
+#[test]
+fn dependents_include_a_page_only_the_lineage_of_another_origin_still_hides() {
+    let (_dir, store) = brain("label-door-lineage-kept");
+    let private = json!({ "visibility": "private" });
+    let plan = put(&store, "default", "notes/plan", "note", private.clone());
+    put(&store, "default", "notes/board", "note", private);
+    let week = put(
+        &store,
+        "default",
+        "notes/week",
+        "note",
+        json!({ "derived_from": "notes/board" }),
+    );
+    put(
+        &store,
+        "default",
+        "notes/digest",
+        "note",
+        json!({ "derived_from": ["notes/plan", "notes/week"] }),
+    );
+    put(
+        &store,
+        "default",
+        "notes/both",
+        "note",
+        json!({ "derived_from": ["notes/plan", "notes/board"] }),
+    );
+    // A note's source_slug is no origin.
+    put(
+        &store,
+        "default",
+        "notes/slug",
+        "note",
+        json!({ "source_slug": "notes/plan", "derived_from": "notes/week" }),
+    );
+    put(
+        &store,
+        "default",
+        "notes/month",
+        "note",
+        json!({ "derived_from": ["notes/week", "notes/other"] }),
+    );
+    put(
+        &store,
+        "default",
+        "notes/other",
+        "note",
+        json!({ "derived_from": "notes/board" }),
+    );
+    let of = |id: u64, slug: &str| -> Vec<(String, bool)> {
+        store
+            .list_origin_dependents(&[origin(id, "default", slug)], false)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.slug, r.deleted))
+            .collect()
+    };
+    let row = |slug: &str, deleted: bool| (slug.to_string(), deleted);
+    assert_eq!(of(plan, "notes/plan"), [row("notes/digest", false)]);
+    let mut from_week = of(week, "notes/week");
+    from_week.sort();
+    assert_eq!(
+        from_week,
+        [row("notes/month", false), row("notes/slug", false)],
+        "the digest names the plan, which is labelled private"
+    );
+    store
+        .soft_delete_page("notes/digest", Some("default"))
+        .unwrap();
+    store
+        .soft_delete_page("notes/month", Some("default"))
+        .unwrap();
+    assert_eq!(of(plan, "notes/plan"), [row("notes/digest", true)]);
+    assert_eq!(of(week, "notes/week"), [row("notes/slug", false)]);
+}
+
 #[test]
 fn a_renamed_source_slug_ties_the_dependent_to_the_moved_origin() {
     let (_dir, store) = brain("label-door-rename");

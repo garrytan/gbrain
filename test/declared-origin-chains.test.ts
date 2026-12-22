@@ -5,7 +5,8 @@
  *    to that caller: after the origin was renamed (once, twice, onto a slug since reused, or deleted and restored),
  *    when the origin is private by an alias (`access`, `confidentiality`), and through other derived pages, atoms,
  *    Life Chronicle events and synthesized concepts. Loops end, and a lineage past LINEAGE_NAME_LIMIT names is private.
- *    A purge of a renamed origin labels the derived page first, on an explicit purge and on expiry. Clearing a label
+ *    A purge of a renamed origin labels the derived page first, on an explicit purge and on expiry, also while only the lineage of
+ *    another origin still keeps that page private. Clearing a label
  *    names every page down the chain that the clear would expose, and a page in Git keeps its place class. `gbrain access
  *    derived` lists the pages the owner alone reads for this reason, and doctor counts them on the brain host only. The SQL function and the inline rule agree.
  * 2. Fails when: one of those reads opens, a page whose origins are all public (or never existed) is hidden, the owner's
@@ -24,6 +25,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { privacyClass } from '../src/core/persistence/git-declared.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { lowestSchemaVersionSeen, noteSchemaVersion, recordSchemaVersionIfKnown } from '../src/core/migrate-pending.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { windowDependents } from '../src/core/repair/private-labels.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
@@ -37,6 +39,17 @@ import { testBackends } from './helpers/test-backends.ts';
 const canary = (sourceId: string, slug: string) => `canary${(sourceId + slug).replace(/[^a-z0-9]/g, '')}`;
 const PRIVATE = ['visibility: private'];
 const from = (...slugs: string[]) => [`derived_from: [${slugs.join(', ')}]`];
+
+test('an engine whose schema version could not be read keeps a call outside every engine scope on the inline rule', async () => {
+  const unread = { executeRaw: async () => [], getConfig: async () => { throw new Error('unreadable'); } };
+  const read = { executeRaw: async () => [], getConfig: async () => String(LATEST_SCHEMA_VERSION) };
+  expect(await recordSchemaVersionIfKnown(read)).toBe(LATEST_SCHEMA_VERSION);
+  expect(await recordSchemaVersionIfKnown(unread)).toBeUndefined();
+  expect(lowestSchemaVersionSeen()).toBeUndefined();
+  noteSchemaVersion(unread, LATEST_SCHEMA_VERSION);
+  expect(await recordSchemaVersionIfKnown(Object.assign(unread, { getConfig: async () => null }))).toBeUndefined();
+  expect(lowestSchemaVersionSeen()).toBe(LATEST_SCHEMA_VERSION);
+});
 
 for (const backend of testBackends()) {
   describe(`declared origins (${backend})`, () => {
@@ -322,6 +335,31 @@ for (const backend of testBackends()) {
       const s = await seed(['notes/at-limit', names(LINEAGE_NAME_LIMIT)], ['notes/past-limit', names(LINEAGE_NAME_LIMIT + 1)]);
       await open(s, 'notes/at-limit');
       await hidden(s, 'notes/past-limit');
+      const half = (n: number, prefix: string) => from(...Array.from({ length: n - 1 }, (_, i) => `${prefix}/${i}`));
+      const far = await seed(['notes/half', half(LINEAGE_NAME_LIMIT / 2, 'y')], ['notes/more', half(LINEAGE_NAME_LIMIT / 2 + 1, 'z')]);
+      await put(s, 'notes/half', half(LINEAGE_NAME_LIMIT / 2, 'w'));
+      for (const name of ['at', 'past']) await put(s, `concepts/${name}`, ['visibility: world', 'synthesized_by: test'], 'concept');
+      for (const [page, source, input] of [['at', s, 'half'], ['at', far, 'half'], ['past', s, 'half'], ['past', far, 'more']]) await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')`, [(await pageOf(s, `concepts/${page}`)).id, (await pageOf(source!, `notes/${input}`)).id]);
+      await open(s, 'concepts/at');
+      await hidden(s, 'concepts/past');
+    }, 120_000);
+
+    test('a purge labels a page made from the purged page while only the lineage of another origin still keeps it private', async () => {
+      const s = await seed(['notes/plan', PRIVATE], ['notes/board', PRIVATE], ['notes/week', from('notes/board')], ['notes/digest', from('notes/plan', 'notes/week')], ['notes/both', from('notes/plan', 'notes/board')],
+        ['atoms/plan', ['visibility: world', 'source_slug: notes/plan', ...from('notes/week')], 'atom'], ['notes/late', PRIVATE], ['notes/late-digest', from('notes/late', 'notes/week')]);
+      const remove = async (slug: string, purge: boolean) => call(false, 'delete_page', { slug, ...(purge ? { purge } : {}), expected_revision: (await pageOf(s, slug)).revision }, s);
+      expect(await remove('notes/plan', true)).toContain('"pages":1');
+      for (const slug of ['notes/digest', 'atoms/plan']) expect({ slug, visibility: (await pageOf(s, slug)).frontmatter.visibility }).toEqual({ slug, visibility: 'private' });
+      for (const slug of ['notes/week', 'notes/both']) expect((await pageOf(s, slug)).frontmatter.visibility).toBeUndefined();
+      await remove('notes/late-digest', false);
+      expect(await remove('notes/late', true)).toContain('derived_origin_parked');
+      expect(await pageOf(s, 'notes/late')).toBeDefined();
+      await call(false, 'restore_page', { slug: 'notes/late-digest', expected_revision: (await pageOf(s, 'notes/late-digest')).revision }, s);
+      expect(await remove('notes/late', true)).toContain('"pages":1');
+      await put(s, 'notes/week', []);
+      await open(s, 'notes/week');
+      for (const slug of ['notes/digest', 'atoms/plan', 'notes/late-digest']) await hidden(s, slug);
     }, 120_000);
 
     test('a deleted or restored origin still counts, and a purge of a renamed origin labels the derived page first', async () => {

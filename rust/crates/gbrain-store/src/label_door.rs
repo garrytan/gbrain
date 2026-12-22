@@ -20,7 +20,10 @@ use serde_json::{Map, Value};
 
 use crate::Store;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
-use crate::facts::{chronicle_depth, declared_names, moved_names, privacy_allows};
+use crate::facts::{
+    chronicle_depth, declared_names, derived_page, hidden_one_step, life_chronicle, moved_names,
+    privacy_allows, snapshot_allows,
+};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{in_links, no_nul};
@@ -185,6 +188,36 @@ fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
     Ok(out)
 }
 
+/// `dependentsSql('remove')`'s `unlabelled_after`: the page is made directly from the removed private page, carries no
+/// privacy of its own, and names no other page labelled private, so only the lineage of another origin keeps it private.
+/// A soft-deleted page only for a removed page private by its own fields.
+fn made_from_private(
+    read: &dyn KvRead,
+    after: &dyn KvRead,
+    id: u64,
+    cleared_id: u64,
+    kind: Option<Kind>,
+    honor_aliases: bool,
+) -> Result<bool> {
+    let (Some(page), Some(origin)) = (
+        read_page_by_id(read, id)?,
+        read_page_by_id(read, cleared_id)?,
+    ) else {
+        return Ok(false);
+    };
+    let follows = match kind {
+        Some(Kind::Declared) => true,
+        Some(Kind::SourceSlug) => page.page_type == "atom",
+        None => derived_page(&page),
+        Some(Kind::Depth) => page.page_type == "event" && life_chronicle(&page),
+    };
+    Ok(follows
+        && snapshot_allows(&page, honor_aliases)
+        && (!snapshot_allows(&origin, honor_aliases)
+            || (page.deleted_at_us.is_none() && !privacy_allows(read, &origin, honor_aliases)?))
+        && !hidden_one_step(after, &page, honor_aliases)?)
+}
+
 fn page_ids(ids: &[i64]) -> Vec<u64> {
     ids.iter()
         .filter_map(|id| u64::try_from(*id).ok())
@@ -217,7 +250,7 @@ impl Store {
     }
 
     /// `listOriginDependents(origins)`: each page the privacy rules hide now and would not once the origin rows are
-    /// gone, with the origin it is tied to, by (id, origin id).
+    /// gone, or that only the lineage of another origin would still hide, with the origin it is tied to, by (id, origin id).
     pub fn list_origin_dependents(
         &self,
         origins: &[OriginRef],
@@ -254,8 +287,10 @@ impl Store {
             }
         }
         let mut ties: BTreeSet<(u64, u64)> = BTreeSet::new();
+        let mut direct: Vec<(u64, u64, Option<Kind>)> = Vec::new();
         for (hit, cleared_id) in &hits {
             ties.insert((hit.id, *cleared_id));
+            direct.push((hit.id, *cleared_id, Some(hit.kind)));
             if hit.kind == Kind::Declared {
                 for other in &refs {
                     if other.source_id == hit.source_id
@@ -279,6 +314,9 @@ impl Store {
                     && link.link_type == "synthesized_from"
                 {
                     ties.insert((link.from_page_id, cleared_id));
+                    if to == cleared_id {
+                        direct.push((link.from_page_id, cleared_id, None));
+                    }
                 }
             }
         }
@@ -290,7 +328,16 @@ impl Store {
             }
         }
         let after = Without { read, hidden };
-        let mut judged: BTreeMap<u64, Option<PageRecord>> = BTreeMap::new();
+        let mut made_from: BTreeSet<(u64, u64)> = BTreeSet::new();
+        for (id, cleared_id, kind) in direct {
+            if id != cleared_id
+                && !made_from.contains(&(id, cleared_id))
+                && made_from_private(read, &after, id, cleared_id, kind, honor_aliases)?
+            {
+                made_from.insert((id, cleared_id));
+            }
+        }
+        let mut judged: BTreeMap<u64, Option<(PageRecord, bool)>> = BTreeMap::new();
         let mut out = Vec::new();
         for (id, cleared_id) in ties {
             if id == cleared_id {
@@ -298,17 +345,17 @@ impl Store {
             }
             if let std::collections::btree_map::Entry::Vacant(slot) = judged.entry(id) {
                 let verdict = match read_page_by_id(read, id)? {
-                    Some(page)
-                        if privacy_allows(&after, &page, honor_aliases)?
-                            && !privacy_allows(read, &page, honor_aliases)? =>
-                    {
-                        Some(page)
+                    Some(page) if !privacy_allows(read, &page, honor_aliases)? => {
+                        let opens = privacy_allows(&after, &page, honor_aliases)?;
+                        Some((page, opens))
                     }
                     _ => None,
                 };
                 slot.insert(verdict);
             }
-            if let Some(Some(page)) = judged.get(&id) {
+            if let Some(Some((page, opens))) = judged.get(&id)
+                && (*opens || made_from.contains(&(id, cleared_id)))
+            {
                 out.push(OriginDependent {
                     id,
                     cleared_id,

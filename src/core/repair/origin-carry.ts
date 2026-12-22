@@ -1,8 +1,8 @@
 /**
  * GST-2689: a page that reads as world by its own label but is hidden from remote callers only because its origin is
  * private (a declared derived_from origin, an atom's source_slug origin, a concept whose provenance atom has one) opens
- * once the origin row is gone. So before an origin row is removed, every live page that would gain a reader
- * gets `visibility: private` through the label door (repair/label-write.ts): tighten-only, the trust tier kept, no lowering
+ * once the origin row is gone. So before an origin row is removed, every live page that would gain a reader, or that only the
+ * lineage of another origin would still hide, gets `visibility: private` through the label door (repair/label-write.ts): tighten-only, the trust tier kept, no lowering
  * proposal filed, a managed file changed in that one line, readable_by kept. The dependents are private-labels.ts
  * dependentsSql('remove'): a page already private, pinned or not lineage-dependent is never returned, a page that names
  * readers is returned when its listed readers would gain it, and so is a life-chronicle event the removal opens (its own
@@ -91,8 +91,8 @@ async function stamp(engine: BrainEngine, pages: Dependent[], batch: string): Pr
 }
 
 /**
- * Labels private every page each origin is the only privacy of, as if the origin rows were gone; the origins still
- * blocked afterwards, by origin id, with the first page that still would open and why. A soft-deleted dependent is not
+ * Labels private every page dependentsSql('remove') returns for the origins, as if their rows were gone; the origins still
+ * blocked afterwards, by origin id, with the first page still not labelled and why. A soft-deleted dependent is not
  * labelled: it blocks its origin until it is purged or restored. Runs outside any caller's view.
  */
 export async function carryPrivate(engine: BrainEngine, origins: Origin[], batch: string): Promise<Map<number, CarryBlock>> {
@@ -104,11 +104,11 @@ export async function carryPrivate(engine: BrainEngine, origins: Origin[], batch
       if (!pages.length) return new Map<number, CarryBlock>();
       const failed = await stamp(engine, pages.filter(page => !page.deleted), batch);
       for (const page of pages) if (page.deleted) failed.set(page.id, { code: 'dependent_soft_deleted',
-        reason: `${page.slug} is soft-deleted and private only through this page; kept until ${page.slug} is purged or restored.` });
+        reason: `${page.slug} is soft-deleted and private through this page; kept until ${page.slug} is purged or restored.` });
       const blocked = new Map<number, CarryBlock>();
       for (const page of await dependentsOf(engine, origins)) {
         if (!blocked.has(page.origin_id)) blocked.set(page.origin_id, { slug: page.slug,
-          ...(failed.get(page.id) ?? { code: null, reason: `${page.slug} still reads as world without its origin.` }) });
+          ...(failed.get(page.id) ?? { code: null, reason: `${page.slug} is still not labelled private itself.` }) });
       }
       return blocked;
     } catch (error) {
@@ -173,7 +173,7 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
     : await submitDelete({ ...p, purge: false, request_id: derivedRequestId(String(p.request_id)) });
   await recordOwedPurge(ctx.engine, origin.id, String(p.request_id));
   return { ...result, purge_held: { code: DERIVED_ORIGIN_PARKED_CODE,
-    message: `Not purged: ${block.slug ?? 'a page derived from it'} is private only through ${origin.slug} and could not be labelled private (${block.code ?? 'error'}: ${block.reason}). `
+    message: `Not purged: ${block.slug ?? 'a page derived from it'} is private through ${origin.slug} and could not be labelled private (${block.code ?? 'error'}: ${block.reason}). `
       + `${origin.slug} is soft-deleted and parked: no purge removes it until that page carries its own label; gbrain doctor names it as derived_origin_parked. `
       + `Once it does, ${finishPurgeNote(sourceId, origin.slug, String(p.request_id))}` } };
 }
@@ -281,7 +281,7 @@ export async function parkUncarriedInPurge(tx: BrainEngine, ids: readonly number
       const page = first.get(origin.id);
       if (!page) continue;
       const park = { source_id: origin.source_id, slug: origin.slug, page_id: origin.id, blocking_slug: page.slug, code: 'dependent_written_mid_purge',
-        reason: `${page.slug} was written while ${origin.slug} was being purged and is private only through it; the next purge labels it.`,
+        reason: `${page.slug} was written while ${origin.slug} was being purged and is private through it; the next purge labels it.`,
         ...(opts.heldRequestId ? { held_request_id: opts.heldRequestId } : {}) };
       await parkDerivedOrigin(tx, park);
       parks.push({ ...park, parked_at: new Date().toISOString() });

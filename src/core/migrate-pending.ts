@@ -6,7 +6,7 @@ import { LATEST_SCHEMA_VERSION } from './schema-migrations/latest.generated.ts';
 const SCHEMA_VERSION_SEEN = Symbol('gbrain.schemaVersionSeen');
 const SCHEMA_VERSION_AT_CONNECT = Symbol('gbrain.schemaVersionAtConnect');
 type Recorded = { [SCHEMA_VERSION_SEEN]?: number; [SCHEMA_VERSION_AT_CONNECT]?: number };
-/** Every live engine that recorded a version, for a call that names no engine (lowestSchemaVersionSeen). */
+/** Every live engine that recorded a version or whose version could not be read, for a call that names no engine (lowestSchemaVersionSeen). */
 const recordedEngines = new Set<WeakRef<Recorded>>();
 
 /** GST-2687: records config `version` on the engine as it just read or wrote it (the connect gate below, migrations); a transaction or view records on its engine. */
@@ -27,7 +27,7 @@ export function schemaVersionSeen(engine: object): number | undefined {
   return (engineKey(engine) as Recorded)[SCHEMA_VERSION_SEEN];
 }
 
-/** The lowest schema version any live engine of this process recorded, for a call that entered no engine scope; undefined when none did. */
+/** The lowest schema version any live engine of this process recorded, for a call that entered no engine scope; undefined when none did, or when one's version could not be read. */
 export function lowestSchemaVersionSeen(): number | undefined {
   let lowest: number | undefined;
   for (const ref of recordedEngines) {
@@ -99,18 +99,19 @@ export async function hasPendingMigrations(engine: BrainEngine): Promise<boolean
  */
 export async function recordSchemaVersionIfKnown(engine: Pick<BrainEngine, 'getConfig'>): Promise<number | undefined> {
   if (typeof engine.getConfig !== 'function') return undefined;
+  const unread = (): undefined => { if (!(SCHEMA_VERSION_SEEN in engineKey(engine))) noteSchemaVersion(engine, Number.NaN); };
   try {
     const raw = await engine.getConfig('version');
-    if (raw == null) return undefined;
+    if (raw == null) return unread();
     const trimmed = String(raw).trim();
-    if (!/^\d+$/.test(trimmed)) return undefined;
+    if (!/^\d+$/.test(trimmed)) return unread();
     const version = Number.parseInt(trimmed, 10);
-    if (!Number.isInteger(version) || version < 1) return undefined;
+    if (!Number.isInteger(version) || version < 1) return unread();
     noteSchemaVersion(engine, version);
     return version;
   // silent-read-ok: uninitialized or unreadable brain stays undefined so owner-only reads fail closed
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return undefined;
+    return unread();
   }
 }

@@ -25,7 +25,7 @@ export function declaredOriginNamesSql(p: string): string {
       WHEN 'string' THEN jsonb_build_array(${p}.frontmatter->'derived_from') ELSE '[]'::jsonb END))) AS declared(slug) WHERE declared.slug IS NOT NULL`;
 }
 
-const chroniclePageSql = (p: string): string => `(${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`;
+export const chroniclePageSql = (p: string): string => `(${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`;
 
 /** SQL rows (source_id, slug): the pages, of any source, a synthesized concept or question was made from. */
 function conceptInputNamesSql(p: string): string {
@@ -115,14 +115,15 @@ export function hiddenByLineageSql(p: string): string {
 
 /**
  * The lineage part of the rule before migration v360: only an origin with `visibility: private`, one step back, and a
- * rename followed for atoms alone. It decides no read; it only marks the hiddenByLineageSql pages that the wider rule added.
+ * rename followed for atoms alone. It decides no read: it marks the hiddenByLineageSql pages that the wider rule added, and the pages
+ * a purge need not label because an origin one step back is labelled private (dependentsSql).
  */
-export function hiddenBeforeLineageWalkSql(p: string): string {
+export function hiddenBeforeLineageWalkSql(p: string, shadowedPages = false): string {
   const declared = (d: string) => `(CASE WHEN jsonb_typeof(${d}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
     SELECT 1 FROM pages named_origin WHERE named_origin.source_id = ${d}.source_id AND named_origin.frontmatter->>'visibility' = 'private'
       AND named_origin.slug = ANY(ARRAY(SELECT regexp_replace(declared_name.slug, '\\.md$', '') FROM (${declaredOriginNamesSql(d)}) declared_name))) ELSE false END)`;
   return `(${declared(p)} OR (CASE WHEN ${p}.type = 'atom' THEN ${atomOriginPrivateSql(p, 'derived_origin')}
-    WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivateSql(p, false)}
+    WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivateSql(p, shadowedPages)}
     WHEN ${chroniclePageSql(p)} THEN NOT EXISTS (SELECT 1 FROM pages meeting WHERE meeting.source_id = ${p}.source_id
       AND meeting.slug = ${p}.frontmatter->'event'->>'depth' AND ${privateSnapshotFilterFragment('meeting')} AND NOT ${declared('meeting')}) ELSE false END))`;
 }
@@ -131,7 +132,7 @@ export function hiddenBeforeLineageWalkSql(p: string): string {
 export function originPrivateReasonSql(o: string): string {
   return `CASE WHEN ${o}.frontmatter->>'visibility' = 'private' THEN 'private' WHEN COALESCE(${o}.frontmatter ? 'pinned_question', false) THEN 'pinned_question'
     WHEN NOT ${privateSnapshotFilterFragment(o)} THEN CASE WHEN ${derivedPageSql(o)} THEN 'no_visibility' ELSE 'privacy_label' END
-    WHEN ${derivedPageSql(o)} AND ${conceptInputsPrivateSql(o, false)} THEN 'private_input'
+    WHEN ${o}.type <> 'atom' AND ${derivedPageSql(o)} AND ${conceptInputsPrivateSql(o, false)} THEN 'private_input'
     WHEN ${chroniclePageSql(o)} AND NOT EXISTS (SELECT 1 FROM pages meeting WHERE meeting.source_id = ${o}.source_id AND meeting.slug = ${o}.frontmatter->'event'->>'depth') THEN 'meeting_page_missing' END`;
 }
 

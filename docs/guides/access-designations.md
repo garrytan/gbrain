@@ -157,7 +157,7 @@ became owner-only when gbrain began to follow origins the whole way). `gbrain do
 page, then take that origin out of its `derived_from`. An atom, a synthesized concept or a meeting event has no such field; it opens when its source
 page does. `visibility: world` alone does not open any of them.
 
-When you delete a page that keeps others private, gbrain gives each page whose only privacy came from it its own
+When you delete a page that keeps others private, gbrain gives each page made from it that has no label of its own, and names no other page labelled private, its own
 `visibility: private` label, so it stays hidden once the deleted page's row is gone (a page that names readers keeps its
 `readable_by` and gets the label too, so its listed readers don't gain it). The label stays after that: if you restore the deleted page and later make it world, the pages derived from it
 stay private until the owner relabels them.

@@ -1477,7 +1477,7 @@ fn text(frontmatter: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 /// `derivedPageSql`: an atom, a question, or a concept with `synthesized_by`.
-fn derived_page(page: &PageRecord) -> bool {
+pub(crate) fn derived_page(page: &PageRecord) -> bool {
     derived_fields(&page.page_type, &page.frontmatter)
 }
 
@@ -2044,7 +2044,7 @@ fn origin_restricted_by(
 }
 
 /// `frontmatter ->> 'captured_via' LIKE 'life-chronicle:%'`.
-fn life_chronicle(page: &PageRecord) -> bool {
+pub(crate) fn life_chronicle(page: &PageRecord) -> bool {
     text(&page.frontmatter, "captured_via").is_some_and(|v| v.starts_with("life-chronicle:"))
 }
 
@@ -2083,7 +2083,7 @@ pub(crate) fn privacy_allows(
 
 /// `privateSnapshotFilterFragment`: `visibility` (an absent one is private on a derived page),
 /// the `pinned_question` marker, and the privacy aliases of a page with no `visibility`.
-fn snapshot_allows(page: &PageRecord, honor_aliases: bool) -> bool {
+pub(crate) fn snapshot_allows(page: &PageRecord, honor_aliases: bool) -> bool {
     snapshot_fields_allow(&page.page_type, &page.frontmatter, honor_aliases)
 }
 
@@ -2182,6 +2182,43 @@ fn concept_inputs_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> 
     Ok(false)
 }
 
+/// `hiddenBeforeLineageWalkSql`: a page one step back is labelled private: one `derived_from` names, an atom's origin, a
+/// synthesized page's input, or an event's meeting page, which is also hidden when it is missing or names one.
+pub(crate) fn hidden_one_step(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    honor_aliases: bool,
+) -> Result<bool> {
+    let names_private = |page: &PageRecord| -> Result<bool> {
+        let names: Vec<String> = declared_names(&page.frontmatter)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| name.strip_suffix(".md").map(str::to_string).unwrap_or(name))
+            .collect();
+        any_page_where(read, &page.source_id, &names, |p| Ok(explicitly_private(p)))
+    };
+    if names_private(page)? {
+        return Ok(true);
+    }
+    if page.page_type == "atom" {
+        return atom_origin_private(read, page);
+    }
+    if derived_page(page) {
+        return concept_inputs_private(read, page);
+    }
+    if page.page_type == "event" && life_chronicle(page) {
+        let meeting = match chronicle_depth(page) {
+            Some(depth) => read_page(read, &page.source_id, &depth)?,
+            None => None,
+        };
+        return Ok(match meeting {
+            Some(meeting) => !snapshot_allows(&meeting, honor_aliases) || names_private(&meeting)?,
+            None => true,
+        });
+    }
+    Ok(false)
+}
+
 /// `LINEAGE_NAME_LIMIT`: the names a lineage may lead through before the page is private.
 const LINEAGE_NAME_LIMIT: usize = 10_000;
 
@@ -2211,23 +2248,13 @@ fn input_names(read: &dyn KvRead, page: &PageRecord) -> Result<Vec<(String, Stri
         .collect())
 }
 
-/// `gbrain_concept_lineage_private`: an input of the page has a private lineage, one walk per source that holds an input.
+/// `gbrain_concept_lineage_private`: an input of the page, in any source, has a private lineage.
 fn input_lineage_private(
     read: &dyn KvRead,
     page: &PageRecord,
     honor_aliases: bool,
 ) -> Result<bool> {
-    let mut by_source: std::collections::BTreeMap<String, Vec<(String, String)>> =
-        std::collections::BTreeMap::new();
-    for name in input_names(read, page)? {
-        by_source.entry(name.0.clone()).or_default().push(name);
-    }
-    for start in by_source.into_values() {
-        if lineage_private(read, start, honor_aliases)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    lineage_private(read, input_names(read, page)?, honor_aliases)
 }
 
 /// `lineageWalkSql`: a page the names in `next` lead to is private: by its own fields, by an input (a synthesized

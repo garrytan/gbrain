@@ -63,8 +63,8 @@ import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { declaredOriginNamesSql } from '../search/page-lineage.ts';
-import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
+import { chroniclePageSql, declaredOriginNamesSql, hiddenBeforeLineageWalkSql } from '../search/page-lineage.ts';
+import { derivedPageSql, PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
@@ -269,6 +269,10 @@ function namingSql(from: string, depthOnly = false): string {
  * when the removal would open it to its listed readers. A soft-deleted page is a candidate too, since a restore brings it
  * back with the origin row gone, and so is a removed page tied to another removed page (judged on its own row, against
  * the postimage), since another hold may keep it from the purge.
+ * A page made directly from a removed private page is also returned when only the lineage of another origin still keeps it private
+ * (`made_from`, `unlabelled_after`), so it carries its own label before a change further up that lineage can open it; one that
+ * names another page labelled private is not (hiddenBeforeLineageWalkSql). A soft-deleted page is returned that way only for a removed page
+ * private by its own fields, which is never itself returned, so two soft-deleted pages never keep each other from the purge.
  */
 export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
   const remove = mode === 'remove';
@@ -295,13 +299,18 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
         UNION ALL SELECT left(refs.ref, -3) WHERE refs.ref LIKE '%.md') newer),
 ${remove ? `    hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.kind, c.id AS cleared_id
       FROM refs r JOIN cleared c ON c.source_id = r.source_id AND c.slug = r.ref),
-    provenance AS MATERIALIZED (SELECT l.from_page_id, x.cleared_id
-      FROM (SELECT c.id, c.id AS cleared_id FROM cleared c UNION ALL SELECT h.id, h.cleared_id FROM hits h WHERE h.kind = 'source_slug') x
+    provenance AS MATERIALIZED (SELECT l.from_page_id, x.cleared_id, x.kind
+      FROM (SELECT c.id, c.id AS cleared_id, 'input' AS kind FROM cleared c UNION ALL SELECT h.id, h.cleared_id, 'through' FROM hits h WHERE h.kind = 'source_slug') x
       JOIN links l ON l.to_page_id = x.id WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'),
-    ties AS (SELECT h.id, h.cleared_id FROM hits h
-      UNION ALL SELECT r.id, h.cleared_id FROM hits h JOIN refs r ON r.source_id = h.source_id AND r.kind = 'depth' AND r.ref = h.slug
+    ties AS MATERIALIZED (SELECT h.id, h.cleared_id, h.kind FROM hits h
+      UNION ALL SELECT r.id, h.cleared_id, 'through' FROM hits h JOIN refs r ON r.source_id = h.source_id AND r.kind = 'depth' AND r.ref = h.slug
         WHERE h.kind = 'declared'
-      UNION ALL SELECT t.from_page_id, t.cleared_id FROM provenance t),` : `    edges AS MATERIALIZED (SELECT r.id AS from_id, o.id AS to_id FROM refs r JOIN pages o ON o.source_id = r.source_id AND o.slug = r.ref
+      UNION ALL SELECT t.from_page_id, t.cleared_id, t.kind FROM provenance t),
+    made_from AS MATERIALIZED (SELECT DISTINCT t.id, t.cleared_id FROM ties t
+      JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.type, pages.deleted_at, pages.frontmatter FROM pages WHERE pages.id = t.id OFFSET 0) p ON true
+      JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.type, pages.frontmatter FROM pages WHERE pages.id = t.cleared_id OFFSET 0) o ON true
+      WHERE t.id <> t.cleared_id AND ${privateSnapshotFilterFragment('p')} AND (NOT ${privateSnapshotFilterFragment('o')} OR (p.deleted_at IS NULL AND NOT ${privacyPartSql('o')}))
+        AND CASE t.kind WHEN 'declared' THEN true WHEN 'source_slug' THEN p.type = 'atom' WHEN 'input' THEN ${derivedPageSql('p')} WHEN 'depth' THEN ${chroniclePageSql('p')} ELSE false END),` : `    edges AS MATERIALIZED (SELECT r.id AS from_id, o.id AS to_id FROM refs r JOIN pages o ON o.source_id = r.source_id AND o.slug = r.ref
       UNION ALL SELECT l.from_page_id, l.to_page_id FROM links l JOIN pages o ON o.id = l.to_page_id
         WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from' AND o.source_id IN (SELECT source_id FROM span)),
     reach(id, cleared_id) AS (SELECT c.id, c.id FROM cleared c
@@ -315,11 +324,13 @@ ${remove ? `    hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.kind, 
           CASE WHEN c.id IS NULL THEN pg.frontmatter ELSE pg.frontmatter - string_to_array(c.keys, ',') END AS frontmatter
         FROM pages pg LEFT JOIN cleared c ON c.id = pg.id`})
       SELECT after_clear.id FROM (${remove ? 'SELECT * FROM candidate_rows' : `SELECT a.id, a.source_id, a.slug, a.type, a.frontmatter FROM (SELECT DISTINCT id FROM candidates) k
-        JOIN pages a ON a.id = k.id`} OFFSET 0) after_clear WHERE ${privacyPartSql('after_clear', true)})
+        JOIN pages a ON a.id = k.id`} OFFSET 0) after_clear WHERE ${privacyPartSql('after_clear', true)})${remove ? `,
+    unlabelled_after AS MATERIALIZED (WITH pages AS NOT MATERIALIZED (SELECT pg.id, pg.source_id, pg.slug, pg.type, pg.deleted_at, pg.frontmatter FROM pages pg WHERE pg.id <> ALL($1::integer[]))
+      SELECT m.id, m.cleared_id FROM made_from m JOIN (SELECT * FROM candidate_rows OFFSET 0) after_clear ON after_clear.id = m.id WHERE NOT ${hiddenBeforeLineageWalkSql('after_clear', true)})` : ''}
     SELECT cand.id, cand.cleared_id, CASE WHEN p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN 'life_chronicle'
         WHEN p.type = 'atom' THEN 'atom' WHEN p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL THEN 'concept' ELSE 'derived_from' END AS category
       FROM candidates cand JOIN ${remove ? 'candidate_rows' : 'pages'} p ON p.id = cand.id
-      WHERE cand.id IN (SELECT id FROM public_after) AND NOT ${privacyPartSql('p')}
+      WHERE (cand.id IN (SELECT id FROM public_after)${remove ? ' OR EXISTS (SELECT 1 FROM unlabelled_after m WHERE m.id = cand.id AND m.cleared_id = cand.cleared_id)' : ''}) AND NOT ${privacyPartSql('p')}
       ORDER BY cand.id, cand.cleared_id`;
 }
 

@@ -678,7 +678,7 @@ export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHo
 
 function originParked(parks: DerivedOriginPark[]): DeletedPagePurge['blocked'] {
   return parks.map(park => ({ source_id: park.source_id, slug: park.slug, code: DERIVED_ORIGIN_PARKED_CODE,
-    reason: `Kept: ${park.blocking_slug ?? 'a page derived from it'} is private only through this page and could not be labelled private (${park.code ?? 'error'}: ${park.reason}); `
+    reason: `Kept: ${park.blocking_slug ?? 'a page derived from it'} is private through this page and could not be labelled private (${park.code ?? 'error'}: ${park.reason}); `
       + 'the next purge tries again once the cause is fixed (gbrain doctor: derived_origin_parked).' }));
 }
 
