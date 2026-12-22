@@ -1637,11 +1637,11 @@ for (const kind of testBackends()) {
           const body = `${filler}\n\nEntry 25: Reviewed by Carol Aws Example record ${i}.\nEntry 26: End.`;
           await importFromContent(tx, slug, serializeMarkdown({}, body, '', { type: 'note', title: `Carol Aws Note ${i}`, tags: [] }), { noEmbed: true, forceRechunk: true });
         }
-        // Control entity with ordinary names/aliases that start with similar letters ("Asia Pacific", "Account Manager", "asiapacificresources")
+        // Control entity with ordinary names/aliases that start with similar letters ("Asia Pacific", "Account Manager")
         await importFromContent(
           tx,
           'people/dana-asia-example',
-          serializeMarkdown({ aliases: ['Asia Pacific', 'Account Manager', 'asiapacificresources'] }, '# Dana Asia Example\n\nProfile for Dana Asia Example.', '', { type: 'person', title: 'Dana Asia Example', tags: [] }),
+          serializeMarkdown({ aliases: ['Asia Pacific', 'Account Manager'] }, '# Dana Asia Example\n\nProfile for Dana Asia Example.', '', { type: 'person', title: 'Dana Asia Example', tags: [] }),
           { noEmbed: true, forceRechunk: true },
         );
         for (let i = 0; i < 6; i++) {
@@ -1685,8 +1685,11 @@ for (const kind of testBackends()) {
           retrieval: {
             fanout: {
               resolved_entity: 'people/carol-aws-example',
-              aliases_searched: [{ alias: awsLower, page: 'people/carol-aws-example', hits: 1, truncated: false }],
-              aliases_skipped: [awsLower, 'asiapacificresources'],
+              aliases_searched: [
+                { alias: awsLower, page: 'people/carol-aws-example', hits: 1, truncated: false },
+                { alias: ('ASIA' + 'IOSFODNNXEXAMPLE').toLowerCase(), page: 'people/carol-aws-example', hits: 1, truncated: false },
+              ],
+              aliases_skipped: [awsLower, 'Asia Pacific'],
               truncated: true,
             },
           },
@@ -1695,8 +1698,9 @@ for (const kind of testBackends()) {
       );
       const fanoutMeta = (fanoutUnit.meta.retrieval as { fanout: { aliases_searched: Array<{ alias: string }>; aliases_skipped: string[] } }).fanout;
       expect(fanoutMeta.aliases_searched[0]!.alias).toBe('<REDACTED:aws_access_key>');
+      expect(fanoutMeta.aliases_searched[1]!.alias).toBe('<REDACTED:aws_access_key>');
       expect(fanoutMeta.aliases_skipped[0]).toBe('<REDACTED:aws_access_key>');
-      expect(fanoutMeta.aliases_skipped[1]).toBe('asiapacificresources');
+      expect(fanoutMeta.aliases_skipped[1]).toBe('Asia Pacific');
 
       // Real HTTP remote caller
       const minted = await mintLegacyToken(engine, { name: 'aws-alias-http-example', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });

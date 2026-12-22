@@ -826,8 +826,17 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
         const shellChars = JSON.stringify({ ...out, window: { ...first, text: '' } }, null, 2).length;
         const targetTextChars = remoteMultilineCap - shellChars;
         if (targetTextChars <= 0) {
-          if (first.byte_end < doc.total) {
-            setNext(out, page, encodeCursor({ page_id: page.id, revision, view: 'read', offset: first.byte_end, max_bytes: baseCursorMax }), false);
+          const fallbackBytes = Math.min(autoMaxBytes, AUTO_WINDOW_BYTES);
+          if (fallbackBytes < autoMaxBytes) {
+            const capped = await doc.from(0, fallbackBytes);
+            out.window = { ...capped, text: wrap(capped.text) };
+            lastAutoByteEnd = capped.byte_end;
+            shrunkAuto = true;
+            if (capped.byte_end < doc.total) {
+              setNext(out, page, encodeCursor({ page_id: page.id, revision, view: 'read', offset: capped.byte_end, max_bytes: Math.min(baseCursorMax, DEFAULT_WINDOW_BYTES) }), false);
+            }
+          } else if (first.byte_end < doc.total) {
+            setNext(out, page, encodeCursor({ page_id: page.id, revision, view: 'read', offset: first.byte_end, max_bytes: Math.min(baseCursorMax, DEFAULT_WINDOW_BYTES) }), false);
           }
           break;
         }
@@ -976,8 +985,14 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       }
     }
     if (metadataDominates && frameRatio >= 1) {
+      const fallbackBytes = Math.min(maxBytes, DEFAULT_WINDOW_BYTES);
+      if (fallbackBytes < maxBytes) {
+        shrunkForWholeReadCap = true;
+        maxBytes = fallbackBytes;
+        continue;
+      }
       if (win.byte_end < doc.total) {
-        setNext(out, page, encodeCursor({ page_id: page.id, revision, view: req.view, offset: win.byte_end, max_bytes: cursorMax }), markdown);
+        setNext(out, page, encodeCursor({ page_id: page.id, revision, view: req.view, offset: win.byte_end, max_bytes: Math.min(cursorMax, DEFAULT_WINDOW_BYTES) }), markdown);
       }
       return finishWindow();
     }
