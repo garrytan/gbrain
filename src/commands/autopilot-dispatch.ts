@@ -777,12 +777,16 @@ export async function submitAutoDrains(
 
   const { countExtractAtomsBacklog } = await import('../core/cycle/extract-atoms.ts');
   const { atomDrainOwnerRefusal } = await import('../core/persistence/atom-maintenance.ts');
+  const { guestSourceSkip } = await import('../core/guests/derived.ts');
   // #5856 fairness: checkout-backed and connector sources alternate for the
   // daily slots, starting with the kind the persisted pointer names, so a
   // large connector backlog cannot starve a git source's atoms (or the reverse).
   const byKind: Record<AutoDrainKind, SourceRow[]> = { checkout: [], connector: [] };
   for (const src of await loadAllSources(engine)) {
-    byKind[isConnectorSourceKind(parseSourceConfig(src.config).kind) ? 'connector' : 'checkout'].push(src);
+    const parsedCfg = parseSourceConfig(src.config) as Record<string, unknown>;
+    if (parsedCfg.guest === true) continue;
+    // A source with no local_path (the transcript archive) is database-backed: it drains like a connector, without repoPath.
+    byKind[isConnectorSourceKind(parsedCfg.kind as string | undefined) || !src.local_path ? 'connector' : 'checkout'].push(src);
   }
   const pointer: AutoDrainKind = (await engine.getConfig(AUTO_DRAIN_NEXT_KIND_KEY)) === 'connector' ? 'connector' : 'checkout';
   let next = pointer;
@@ -839,6 +843,7 @@ export async function submitAutoDrains(
       }
       const backlog = await countExtractAtomsBacklog(engine, src.id);
       if (backlog === null || backlog <= threshold) continue;
+      if (await guestSourceSkip(engine, 'extract_atoms', src.id)) continue;
       // #5856: the drain's writer preflight would refuse this source (no
       // active local owner); submitting it would only dead-letter.
       const refusal = await atomDrainOwnerRefusal(engine, src.id);

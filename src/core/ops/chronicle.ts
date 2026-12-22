@@ -14,7 +14,7 @@ import { appliesRemoteReadPolicy, currentCallerAccess, privateFactFilterForReade
 import { factVisibilitySql } from '../access/member-facts.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { scopedRawRead } from './scoped-raw-read.ts';
+import { scopedRawRead, withScopedEngineRead } from './scoped-raw-read.ts';
 import { invalidParam, rejectDryRun } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
@@ -28,32 +28,40 @@ import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../sear
 // event page lives under life/diary/, or its `source` provenance
 // references a life/diary page.
 const DIARY_PREFIX = 'life/diary/';
+const isDiarySlug = (slug: string | null | undefined): boolean => (slug ?? '').toLowerCase().startsWith(DIARY_PREFIX);
+const hasDiaryRef = (value: string | null | undefined): boolean => (value ?? '').toLowerCase().includes(DIARY_PREFIX);
 function redactDiaryTimeline<
   T extends { page_slug?: string | null; event_slug?: string | null; source?: string | null },
 >(ctx: OperationContext, rows: T[]): T[] {
   if (!appliesRemoteReadPolicy(ctx.remote)) return rows;
   return rows.filter((r) =>
-    !(r.page_slug ?? '').startsWith(DIARY_PREFIX) &&
-    !(r.event_slug ?? '').startsWith(DIARY_PREFIX) &&
-    !(r.source ?? '').includes(DIARY_PREFIX));
+    !isDiarySlug(r.page_slug) &&
+    !isDiarySlug(r.event_slug) &&
+    !hasDiaryRef(r.source));
 }
 /**
  * The rows a remote reader gets: diary rows redacted, then each entry below the owner's tier quoted as its own page's (GST-687),
  * and an event projection's `kind` (its event page's frontmatter) quoted by that event page's type and tier (#8384).
  */
-async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[]) {
-  const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows));
+async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[], scope: { sourceId?: string; sourceIds?: string[] }) {
+  const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows), scope);
   const events = quoted.flatMap(r => (r.kind ? [Number(r.event_page_id)] : []));
   if (!appliesRemoteReadPolicy(ctx.remote) || events.length === 0) return quoted;
-  const pages = new Map((await ctx.engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
-    'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]])).map(p => [Number(p.id), p]));
-  // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
-  const own = await loadOperatorMeetingsByIds(ctx.engine, [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
+  const { pages, own } = await withScopedEngineRead(ctx.engine, scope, async (tx) => {
+    const pageMap = new Map((await tx.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
+      'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]])).map(p => [Number(p.id), p]));
+    // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
+    const ownMeetings = await loadOperatorMeetingsByIds(tx, [...pageMap.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
+    return { pages: pageMap, own: ownMeetings };
+  });
   return quoted.map(r => {
+    if (!r.kind) return r;
     const page = pages.get(Number(r.event_page_id));
-    const operatorMeeting = own.ids.has(Number(r.event_page_id)) && !hasUnambiguousTranscriptLine(r.kind);
-    return r.kind && quotesStored(page?.type, page?.trust_tier, operatorMeeting)
-      ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, page?.type, operatorMeeting), quoted: 'transcript' as const } : r;
+    const hasPage = page !== undefined;
+    const pageType = hasPage ? page.type : 'conversation';
+    const operatorMeeting = hasPage && own.ids.has(Number(r.event_page_id)) && !hasUnambiguousTranscriptLine(r.kind);
+    return !hasPage || quotesStored(pageType, page.trust_tier, operatorMeeting)
+      ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, pageType, operatorMeeting), quoted: 'transcript' as const } : r;
   });
 }
 /** #8384: ontology values a remote reader gets, each quoted by its fact's stored tier as recall quotes the fact (quoteFacts). */
@@ -84,11 +92,13 @@ const chronicle_day: Operation = {
     narrative: { type: 'boolean', description: 'Also return a prose day-by-day narrative.' },
   },
   handler: async (ctx, p) => {
+    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
     const rows = await remoteTimeline(ctx, await ctx.engine.getTimelineForDate(String(p.date), {
       week: p.week === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
-    }));
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
+      ...scope,
+    }), scope);
     if (p.narrative === true) {
       const { renderTimelineNarrative } = await import('../chronicle/narrative.ts');
       return { date: String(p.date), narrative: renderTimelineNarrative(rows), events: rows };
@@ -111,11 +121,15 @@ const chronicle_on_this_day: Operation = {
     date: { type: 'string', description: 'Anchor day YYYY-MM-DD (default today); matches its month-day in prior years.' },
     limit: { type: 'number', description: 'Max rows (default 50).' },
   },
-  handler: async (ctx, p) => remoteTimeline(ctx, await ctx.engine.getOnThisDay({
-    date: typeof p.date === 'string' ? p.date : undefined,
-    limit: typeof p.limit === 'number' ? p.limit : undefined,
-    ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
-  })),
+  handler: async (ctx, p) => {
+    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
+    return remoteTimeline(ctx, await ctx.engine.getOnThisDay({
+      date: typeof p.date === 'string' ? p.date : undefined,
+      limit: typeof p.limit === 'number' ? p.limit : undefined,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
+      ...scope,
+    }), scope);
+  },
   cliHints: { name: 'on-this-day' },
 };
 
@@ -134,11 +148,13 @@ const chronicle_since: Operation = {
     limit: { type: 'number', description: 'Max rows (default 200).' },
   },
   handler: async (ctx, p) => {
+    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
     return remoteTimeline(ctx, await ctx.engine.getSince(String(p.date), {
       kind: typeof p.kind !== 'string' ? undefined : ctx.remote === false ? p.kind : unquoteAnyTranscriptText(p.kind),
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
-    }));
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
+      ...scope,
+    }), scope);
   },
   cliHints: { name: 'since', positional: ['date'] },
 };
@@ -157,15 +173,18 @@ const chronicle_last_seen: Operation = {
     asof: { type: 'string', description: 'Reference day YYYY-MM-DD for days_ago (default today).' },
   },
   handler: async (ctx, p) => {
-    const res = await ctx.engine.getLastSeen(String(p.entity), {
+    const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
+    const entitySlug = String(p.entity);
+    const scope = await readPolicyOpts(ctx, localFederatedScope(ctx));
+    if (remotePolicy && isDiarySlug(entitySlug)) {
+      return { entity_slug: entitySlug, last_date: null, last_event_slug: null, days_ago: null };
+    }
+    const res = await ctx.engine.getLastSeen(entitySlug, {
       asof: typeof p.asof === 'string' ? p.asof : undefined,
-      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
+      ...(remotePolicy ? { excludeDiary: true } : {}),
+      ...scope,
     });
-    // Fail-closed diary redaction: when the evidence is a life/diary event
-    // (or a life/diary page is queried AS the entity), remote callers get
-    // the never-seen shape rather than a diary-derived sighting.
-    if (appliesRemoteReadPolicy(ctx.remote) &&
-        ((res.last_event_slug ?? '').startsWith(DIARY_PREFIX) || String(p.entity).startsWith(DIARY_PREFIX))) {
+    if (remotePolicy && isDiarySlug(res.last_event_slug)) {
       return { ...res, last_date: null, last_event_slug: null, days_ago: null };
     }
     return res;
@@ -406,17 +425,18 @@ const volunteer_chronicle: Operation = {
     const entities = typeof p.entities === 'string'
       ? p.entities.split(',').map((s) => s.trim()).filter(Boolean)
       : undefined;
+    const scope = await readPolicyOpts(ctx);
     const result = await loadChronicleContext(ctx.engine, {
       days: typeof p.days === 'number' ? p.days : undefined,
       entities,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
       remote: appliesRemoteReadPolicy(ctx.remote),
-      ...await readPolicyOpts(ctx),
+      ...scope,
     });
     // Same fail-closed diary redaction as the timeline reads: the loader
     // redacts diary-sourced ONTOLOGY; the recent timeline is redacted here.
     const ontologies = Object.fromEntries(await Promise.all(Object.entries(result.ontologies).map(async ([slug, values]) => [slug, await remoteOntology(ctx, values)] as const)));
-    return { ...result, recent_timeline: await remoteTimeline(ctx, result.recent_timeline), ontologies };
+    return { ...result, recent_timeline: await remoteTimeline(ctx, result.recent_timeline, scope), ontologies };
   },
   cliHints: { name: 'orient' },
 };
