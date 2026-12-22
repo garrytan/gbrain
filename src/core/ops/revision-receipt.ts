@@ -8,7 +8,7 @@ import { opError } from './contract.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess } from '../search/private-visibility.ts';
-import { buildRevisionReceipt, type CoverageGap } from '../receipts/sql-adapter.ts';
+import { buildReceiptWithPages } from '../receipts/sql-adapter.ts';
 import { replayRevisionEffects } from '../receipts/replay-plan.ts';
 import type { CallerRole, ReceiptCallerContext, RevisionEffectName } from '../receipts/types.ts';
 
@@ -97,24 +97,19 @@ function embeddingConfigured(ctx: OperationContext): boolean {
   return typeof provider === 'string' && provider.trim().length > 0 && provider.trim().toLowerCase() !== 'none';
 }
 
-const COVERAGE_GAPS: Record<string, string | undefined> = {
-  no_pages_to_check: 'This source has no pages, so the receipt checked nothing.',
-  removals_not_recorded: 'Pages may have been removed from this source before gbrain recorded removals, so the receipt cannot speak for the whole source. Name the paths you need checked.',
-} satisfies Record<CoverageGap, string>;
-
 const get_revision_receipt: Operation = {
   name: 'get_revision_receipt',
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. A page counts for a Git revision only when the file committed there carries its current text; otherwise revision_matched is false and reason_code says why. Sync after gbrain commits a page itself; in a Git source, code pages and pages kept only in the database stay incomplete. No deletion passes: a deleted path is always incomplete, and its deletion_proof.kind and reason_code say whether the page was deleted, cleaned up or purged and what is left of it. path_set.covers says what the receipt speaks for: named_paths covers only the paths you listed, whole_source every page, including the ones removed. So a source that ever had a page removed stays incomplete as a whole, as does one with no pages (no_pages_to_check) or one whose earlier removals may have gone unrecorded (removals_not_recorded: the source is older than managed writing, or managed writing was off for a time). The command exits 0 for every verdict, so read verdict: only pass is proof. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.',
+  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence and a fail-closed verdict. Whatever the receipt cannot prove reads incomplete with a reason; only pass is proof, and the command exits 0 for every verdict, so read verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings, and a brain with a custom embedding column can never prove them (custom_embedding_column), because a chunk does not record which model filled which column. A page counts for a Git revision only when the file committed there carries its current text; otherwise revision_matched is false and reason_code says why. Sync after gbrain commits a page itself; a Git source with no synced commit proves nothing (no_synced_commit), and in a Git source code pages and pages kept only in the database stay incomplete. No deletion passes: a deleted path is always incomplete, and its deletion_proof.kind and reason_code say whether the page was deleted, cleaned up or purged and what is left of it. path_set.covers says what the receipt speaks for: named_paths covers only the paths you listed, whole_source every page, including the ones removed. So a source that ever had a page removed stays incomplete as a whole, as does one with no pages (no_pages_to_check) or one whose earlier removals may have gone unrecorded (removals_not_recorded: the source is older than managed writing, or managed writing was off for a time). Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.',
   scope: 'read',
   area: 'pages',
   cliHints: { name: 'revision-receipt' },
   params: {
     source_id: { type: 'string', description: 'Source id to inspect (default: active source).' },
     revision: { type: 'string', description: 'Requested revision token (default: HEAD).' },
-    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of paths or slugs to inspect; omit it to cover the whole source. A name ending in a file extension is read as a path and must equal the one the page records: from the source folder, or from the repository root when page slugs start there. A path that names a different file from each is refused with path_ambiguous_use_slug; name the page by its slug.' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of paths or slugs to inspect; omit it to cover the whole source. A name ending in a file extension is read as a path and must equal the one the page records: from the source folder, or from the repository root when page slugs start there. A path that names a different file from each, or that two pages record, is refused with path_ambiguous_use_slug; name the page by its slug.' },
     write_request_id: { type: 'string', description: 'Optional write request id to bind into the receipt.' },
     expected_brain_id: { type: 'string', description: 'Optional brain_id assertion; mismatch forces fail_closed.' },
     expected_write_request_id: { type: 'string', description: 'Optional write_request_id assertion; mismatch forces fail_closed.' },
@@ -132,7 +127,7 @@ const get_revision_receipt: Operation = {
     if (limit !== undefined && limit === 0) {
       // Treat 0 as omitted for empty-optional parity.
     }
-    const receipt = await buildRevisionReceipt(ctx.engine, {
+    const { receipt, notes } = await buildReceiptWithPages(ctx.engine, {
       source_id: rawSource,
       revision: optNonEmptyString(params.revision),
       paths: optStringArray(params.paths),
@@ -145,10 +140,10 @@ const get_revision_receipt: Operation = {
       cursor: optNonEmptyString(params.cursor) ?? null,
       embedding_enabled: embeddingConfigured(ctx),
       embedding_signature: currentEmbeddingSignature(),
+      embedding_columns: ctx.config,
       caller: resolveCallerContext(ctx, 'read_only'),
     });
-    const gap = COVERAGE_GAPS[receipt.effects.git.error_code ?? ''];
-    if (gap) ctx.logger.warn(gap);
+    for (const note of notes) ctx.logger.warn(note);
     return receipt;
   },
 };
@@ -166,7 +161,7 @@ const replay_revision_effects: Operation = {
   params: {
     source_id: { type: 'string', description: 'Source id to replay (default: active source).' },
     revision: { type: 'string', description: 'Revision token to replay (default: HEAD).' },
-    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of paths or slugs, read as revision-receipt reads them.' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of paths or slugs, read as revision-receipt reads them. Where the source files cannot be read, a file path is refused with path_unchecked_use_slug; use the slug.' },
     effects: { type: 'array', items: { type: 'string' }, description: 'Optional subset of effects (git, worktree, index, embed, facts_backstop, loops).' },
     write_request_id: { type: 'string', description: 'Optional write request id binding.' },
     expected_brain_id: { type: 'string', description: 'Optional brain_id assertion; mismatch refuses replay.' },
@@ -201,6 +196,7 @@ const replay_revision_effects: Operation = {
       dry_run: dryRun,
       embedding_enabled: embeddingConfigured(ctx),
       embedding_signature: currentEmbeddingSignature(),
+      embedding_columns: ctx.config,
       caller: resolveCallerContext(ctx, dryRun ? 'read_only' : 'mutate'),
     });
   },

@@ -293,7 +293,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain retain-skill-revision` | `--hours`, `--name`, `--pack-id`, `--revision`, `--source-id`, `--source-incarnation` | Pin an exact shared-skill revision for up to 24 hours under a bounded operator quota. |
 | `gbrain retrieval-upgrade` | — | Run `gbrain retrieval-upgrade --help`. |
 | `gbrain revert` | `--expected-revision`, `--force`, `--reason`, `--request-id`, `--slug`, `--source-id`, `--version-id` | Restore a page to an earlier version from its history (a new revision; history is kept). |
-| `gbrain revision-receipt` | `--cursor`, `--expected-brain-id`, `--expected-min-generation-seq`, `--expected-source-incarnation`, `--expected-write-request-id`, `--limit`, `--paths`, `--revision`, `--source-id`, `--write-request-id` | Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. |
+| `gbrain revision-receipt` | `--cursor`, `--expected-brain-id`, `--expected-min-generation-seq`, `--expected-source-incarnation`, `--expected-write-request-id`, `--limit`, `--paths`, `--revision`, `--source-id`, `--write-request-id` | Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence and a fail-closed verdict. |
 | `gbrain routing-eval` | — | Run `gbrain routing-eval --help`. |
 | `gbrain rules` | — | Subcommands: list, show, approve, check — Standing rules your agents load (also retire) |
 

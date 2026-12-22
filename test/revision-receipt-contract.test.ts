@@ -19,6 +19,7 @@ import {
 import {
   areAllDerivedViewsCleared,
   evaluateRevisionReceipt,
+  provesWholeSource,
   isEmbedEvidenceMatched,
   isIndexEvidenceMatched,
   validateRevisionReceiptShape,
@@ -198,6 +199,24 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
     const ev = evaluateRevisionReceipt(shortSet);
     expect(ev.verdict).toBe('fail_closed');
     expect(ev.reasons).toContain('path_set_not_exhaustive');
+  });
+
+  test('NEG-1c: a receipt for named paths never proves the whole source, and one that does not say what it covers proves nothing', () => {
+    const named = basePassReceipt();
+    const whole = basePassReceipt({ path_set: { ...named.path_set, covers: 'whole_source' } });
+    expect([named, whole].map((r) => [evaluateRevisionReceipt(r).verdict, provesWholeSource(r)])).toEqual([['pass', false], ['pass', true]]);
+    expect(provesWholeSource(basePassReceipt({ path_set: { ...whole.path_set, requested_count: 3 } }))).toBe(false);
+
+    // A reader that keeps only the fields it knows drops covers, and hands on a copy that reads the same for both.
+    const known = ({ completeness, exhaustive, requested_count, returned_count, omitted_count, truncated, cursor }: RevisionReceipt['path_set']) =>
+      ({ completeness, exhaustive, requested_count, returned_count, omitted_count, truncated, cursor });
+    for (const receipt of [named, whole]) {
+      for (const path_set of [known(receipt.path_set), { ...receipt.path_set, covers: 'everything' }, { ...receipt.path_set, covers: null }]) {
+        const copy = { ...receipt, path_set } as RevisionReceipt;
+        expect(evaluateRevisionReceipt(copy)).toMatchObject({ verdict: 'fail_closed', verified_complete: false });
+        expect(provesWholeSource(copy)).toBe(false);
+      }
+    }
   });
 
   test('NEG-5b: a generation_seq that is not an exact integer fails closed', () => {

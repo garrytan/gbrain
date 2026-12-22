@@ -14,7 +14,7 @@ import { lockReplayTargetTxSql, queueReplayProjectionJobTxSql } from '../engine-
 import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
 import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
-import { buildReceiptWithPages } from './sql-adapter.ts';
+import { buildReceiptWithPages, FILE_NAME } from './sql-adapter.ts';
 import {
   REVISION_RECEIPT_CONTRACT_REVISION,
   REVISION_RECEIPT_SCHEMA_VERSION,
@@ -138,7 +138,7 @@ export async function replayRevisionEffects(
   opts: { executor?: ReplayEffectExecutor } = {},
 ): Promise<ReplayRevisionEffectsResult> {
   const dryRun = req.dry_run !== false;
-  const { receipt, pages } = await buildReceiptWithPages(engine, req);
+  const { receipt, pages, otherReadings, readingsUnchecked } = await buildReceiptWithPages(engine, req);
 
   const notHead = !dryRun && receipt.resolved_revision !== receipt.checkpoint_coverage.head_revision;
   if (receipt.verdict === 'fail_closed' || notHead) {
@@ -229,6 +229,12 @@ export async function replayRevisionEffects(
         results.push({ ...action, status: 'refused' });
         continue;
       }
+      if (readingsUnchecked && req.paths?.length && action.path !== null && FILE_NAME.test(action.path)) {
+        refusedAny = true;
+        refusalReason = refusalReason ?? 'path_unchecked_use_slug';
+        results.push({ ...action, status: 'refused' });
+        continue;
+      }
       const page = action.path === null ? null : pages.get(action.path);
       if (page === undefined) {
         refusedAny = true;
@@ -252,6 +258,7 @@ export async function replayRevisionEffects(
               lastCommit: receipt.checkpoint_coverage.git_published_rev,
               page,
               requestedPath: req.paths?.length ? action.path : null,
+              otherReading: action.path === null ? null : (otherReadings.get(action.path) ?? null),
             });
             if (!current) throw new ReplayTargetChangedError();
             if (opts.executor) await opts.executor(action, tx);

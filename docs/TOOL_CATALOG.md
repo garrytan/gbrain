@@ -249,7 +249,7 @@ Every non-localOnly operation on the MCP surface: 204 tools across 34 areas. **S
 | `get_page` | Read a page; `section`/`grep` reads one part. | read | yes |  |
 | `get_page_upload` | An upload's state and next_part, to resume after a lost reply. | write |  |  |
 | `get_raw_data` | Retrieve raw data for a page. | read |  |  |
-| `get_revision_receipt` | Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. | read |  |  |
+| `get_revision_receipt` | Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence and a fail-closed verdict. | read |  |  |
 | `get_versions` | Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. | read |  |  |
 | `get_write_request` | Your write's receipt by request_id (after write_pending or a lost reply). | write | yes |  |
 | `known_names` | Every name the brain knows a person by (title, aliases, X handles) on the pages this caller may read, with a digest for caching, so a skill or document can be checked for private names on the caller's own machine before it is shared. | read |  |  |

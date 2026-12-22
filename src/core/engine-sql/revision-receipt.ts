@@ -8,7 +8,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import type { DerivedViewsCleared } from '../receipts/types.ts';
-import { quoteIdentifier } from '../search/embedding-column.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { normalizeSlug } from '../utils.ts';
 import { holdReachCte } from '../write-gate-binding.ts';
@@ -44,7 +43,7 @@ export interface PageReceiptRow {
 export interface ChunkEvidenceRow {
   total_chunks: number;
   indexed_chunks: number;
-  /** Chunks with a vector in the active embedding column, or an image vector. */
+  /** Chunks with a vector in the built-in embedding column, or an image vector. */
   embedded_chunks: number;
   /** Those whose vector came from other text. */
   stale_embedded_chunks: number;
@@ -233,23 +232,53 @@ export async function readSourcePagesForReceiptSql(
   return { rows, totalMatching };
 }
 
-/** `space` is the embedding column searches read and the model and width that fill it now; null when no model is configured. */
+/**
+ * The columns that keep a brain from proving its embeddings. A chunk records one model for all its text vectors, so only
+ * the built-in column can be tied to a model, and only while no other text column exists, searches read it and nothing
+ * redefines it. `local` is what this process loaded; the brain's own settings are read here.
+ */
+export async function readCustomEmbeddingColumnsSql(engine: BrainEngine, local: { search_embedding_column?: string; embedding_columns?: Record<string, unknown> } | undefined): Promise<string[]> {
+  const rows = await engine.executeRaw<{ kind: string; value: string }>(
+    `SELECT 'column' AS kind, a.attname::text AS value FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+     WHERE a.attrelid = 'content_chunks'::regclass AND NOT a.attisdropped AND t.typname IN ('vector', 'halfvec')
+       AND a.attname NOT IN ('embedding', 'embedding_image', 'embedding_multimodal')
+     UNION ALL SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')`,
+  );
+  const names = new Set<string>();
+  const redefined = (columns: unknown) => {
+    if (columns !== null && typeof columns === 'object' && Object.hasOwn(columns, 'embedding')) names.add('embedding');
+  };
+  if (local?.search_embedding_column) names.add(local.search_embedding_column);
+  for (const { kind, value } of rows) if (kind !== 'embedding_columns' && value) names.add(value);
+  names.delete('embedding');
+  redefined(local?.embedding_columns);
+  for (const { kind, value } of rows) {
+    if (kind !== 'embedding_columns' || !value) continue;
+    try {
+      redefined(JSON.parse(value));
+    } catch {
+      // silent-read-ok: search ignores a registry that is not valid JSON, and so does the receipt.
+    }
+  }
+  return [...names].sort();
+}
+
+/** `space` is the model and width that embed text now; null when no model is configured. */
 export async function readChunkEvidenceByPageIdsSql(
   engine: BrainEngine,
   pageIds: number[],
-  space: { column: string; model: string; dims: number | null } | null,
+  space: { model: string; dims: number | null } | null,
 ): Promise<Map<number, ChunkEvidenceRow>> {
   if (pageIds.length === 0) return new Map();
-  const vector = trustedSql(`cc.${quoteIdentifier(space?.column ?? 'embedding')}`);
   const image = trustedSql(`(cc.modality = 'image' AND (cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL))`);
-  const current = space ? currentSpaceChunkFragment(space.column, space.model, space.dims) : sqlFragment`false`;
+  const current = space ? currentSpaceChunkFragment('embedding', space.model, space.dims) : sqlFragment`false`;
   const q = renderFragment(sqlFragment`SELECT cc.page_id,
             count(*)::text AS total_chunks,
             count(*) FILTER (WHERE cc.search_vector IS NOT NULL)::text AS indexed_chunks,
-            count(*) FILTER (WHERE ${vector} IS NOT NULL OR ${image})::text AS embedded_chunks,
-            count(*) FILTER (WHERE (${vector} IS NOT NULL OR ${image})
+            count(*) FILTER (WHERE cc.embedding IS NOT NULL OR ${image})::text AS embedded_chunks,
+            count(*) FILTER (WHERE (cc.embedding IS NOT NULL OR ${image})
               AND (cc.embedded_text_hash <> md5(cc.chunk_text) OR (cc.embedded_text_hash IS NULL AND cc.modality <> 'image')))::text AS stale_embedded_chunks,
-            count(*) FILTER (WHERE (${vector} IS NOT NULL OR ${image})
+            count(*) FILTER (WHERE (cc.embedding IS NOT NULL OR ${image})
               AND NOT (cc.modality <> 'image' AND ${current}))::text AS other_model_chunks,
             max(cc.model) AS latest_model,
             min(cc.embedded_text_hash) FILTER (
@@ -632,6 +661,8 @@ export interface ReplayTarget {
   page: PageReceiptRow | null;
   /** The path the caller asked for, which another page may have taken since. */
   requestedPath: string | null;
+  /** The other path those words could mean, which no page recorded when the receipt was built. */
+  otherReading: string | null;
 }
 
 /**
@@ -652,9 +683,10 @@ export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: Replay
      WHERE id = $1 AND source_id = $2 AND slug = $3 AND source_path IS NOT DISTINCT FROM $4::text
        AND knowledge_revision = $5::uuid AND content_hash IS NOT DISTINCT FROM $6::text
        AND (deleted_at IS NOT NULL) = $7::boolean
-       AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = $2 AND o.source_path = $8::text AND o.id <> $1 AND o.deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = $2 AND o.id <> $1
+         AND (o.source_path = $9::text OR (o.source_path = $8::text AND (o.deleted_at IS NULL OR $4::text IS DISTINCT FROM $8::text))))
      FOR SHARE SKIP LOCKED`,
-    [target.page.id, target.sourceId, target.page.slug, target.page.source_path, target.page.knowledge_revision, target.page.content_hash, target.page.deleted_at !== null, target.requestedPath],
+    [target.page.id, target.sourceId, target.page.slug, target.page.source_path, target.page.knowledge_revision, target.page.content_hash, target.page.deleted_at !== null, target.requestedPath, target.otherReading],
   );
   return page.length > 0;
 }

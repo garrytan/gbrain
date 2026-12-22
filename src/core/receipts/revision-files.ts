@@ -27,6 +27,8 @@ export type FileMismatch =
   | 'file_still_in_revision'
   /** This machine has no checkout of the source. */
   | 'no_checkout'
+  /** The source has a Git checkout, but no commit of it has been synced. */
+  | 'no_synced_commit'
   /** The checkout does not have the commit. */
   | 'revision_not_readable';
 
@@ -49,12 +51,14 @@ export class RevisionFiles {
     private readonly eligibility: SyncEligibility,
   ) {}
 
-  /** The files of `revision`, or why they cannot be read here. Git answers from the commit alone, never from the working tree. */
-  static async open(engine: BrainEngine, source: SourceReceiptRow, revision: string): Promise<RevisionFiles | FileMismatch> {
+  /** The files of the source's synced commit, or why they cannot be read here; null for a source without Git. Git answers from the commit alone, never from the working tree. */
+  static async open(engine: BrainEngine, source: SourceReceiptRow): Promise<RevisionFiles | FileMismatch | null> {
     const binding = await getWorktreeBinding(engine, source.id, existingHostIdFor(engine));
     const root = binding?.local_path ? join(binding.local_path, binding.relative_path ?? '') : source.local_path;
-    if (!root || !isGitCheckout(root)) return 'no_checkout';
-    const tree = await readHeadTree(root, revision);
+    const checkout = Boolean(root) && isGitCheckout(root!);
+    if (source.last_commit === null) return checkout ? 'no_synced_commit' : null;
+    if (!root || !checkout) return 'no_checkout';
+    const tree = await readHeadTree(root, source.last_commit);
     if (!tree?.commit) return 'revision_not_readable';
     const eligibility = await loadSyncEligibility(engine, { root, gitRoot: tree.gitRoot, sourceId: source.id, source: { last_commit: tree.commit, config: source.config ?? {} } });
     return new RevisionFiles(source.id, root, tree, (await scannerSlugRootMode(engine, source.id, root)) === 'source-root', eligibility);
@@ -162,17 +166,13 @@ export class RevisionFiles {
   }
 
   /**
-   * For each path that is known here, the other path it could mean in a source that is a folder of its repository: pages
-   * record paths from one of the two roots, and the same words read from the other root may name a different file.
+   * The other path that `path` could mean in a source that is a folder of its repository: pages record paths from one of
+   * the two roots, and the same words read from the other root may name a different file.
    */
-  async otherReadings(tx: BrainEngine, paths: string[]): Promise<Map<string, string>> {
+  otherReading(path: string): string | null {
     const { scope } = this.eligibility;
-    const out = new Map<string, string>();
-    for (const path of scope ? paths : []) {
-      const other = !this.sourceRooted ? `${scope}/${path}` : path.startsWith(`${scope}/`) ? path.slice(scope!.length + 1) : null;
-      if (other !== null && (await this.knows(tx, path))) out.set(path, other);
-    }
-    return out;
+    if (!scope) return null;
+    return !this.sourceRooted ? `${scope}/${path}` : path.startsWith(`${scope}/`) ? path.slice(scope.length + 1) : null;
   }
 
   /** Whether the revision holds a file at a recorded path, or a page, live or deleted, records it. */

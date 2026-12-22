@@ -8,7 +8,6 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { splitEmbeddingSignature } from '../embedding-invalidation.ts';
-import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { resolveSlugForPath } from '../sync.ts';
 import { normalizeSlug } from '../utils.ts';
 import {
@@ -16,6 +15,7 @@ import {
   hasSourceOpenLoopsSql,
   probeDeletedDerivedViewsSql,
   readChunkEvidenceByPageIdsSql,
+  readCustomEmbeddingColumnsSql,
   readGenerationClockSql,
   readGonePagesSql,
   readNeedsRederivePageIdsSql,
@@ -218,6 +218,7 @@ function evaluateLivePathEntry(args: {
   chunks: ChunkEvidenceRow | undefined;
   isNeedsRederive: boolean;
   embedEnabled: boolean;
+  customEmbedding: boolean;
   headRevision: string;
   mismatch: RevisionMismatch | null;
   counters: LiveEvalCounters;
@@ -261,7 +262,10 @@ function evaluateLivePathEntry(args: {
     };
   } else {
     counters.anyEmbedApplicable = true;
-    if (!chunks || chunks.total_chunks === 0 || chunks.embedded_chunks < chunks.total_chunks) {
+    if (args.customEmbedding) {
+      counters.anyEmbedPending = true;
+      embedState = { state: 'pending', applied_version: null, applied_content_sha256: null, model_id: null, matched: false };
+    } else if (!chunks || chunks.total_chunks === 0 || chunks.embedded_chunks < chunks.total_chunks) {
       counters.anyEmbedPending = true;
       embedState = {
         state: 'pending',
@@ -311,8 +315,8 @@ function evaluateLivePathEntry(args: {
     replayEligible = true;
   } else if (indexState.matched && (embedState.state === 'pending' || embedState.state === 'failed')) {
     status = 'embedding_pending';
-    reasonCode = embedState.state === 'failed' ? 'embed_failed' : chunks && chunks.embedded_chunks === chunks.total_chunks ? 'embed_model_not_current' : 'embed_pending';
-    replayEligible = true;
+    reasonCode = args.customEmbedding ? 'custom_embedding_column' : embedState.state === 'failed' ? 'embed_failed' : chunks && chunks.embedded_chunks === chunks.total_chunks ? 'embed_model_not_current' : 'embed_pending';
+    replayEligible = !args.customEmbedding;
   } else {
     status = 'embedding_pending';
     reasonCode = indexState.state === 'stale' ? 'index_stale' : 'index_pending';
@@ -429,6 +433,7 @@ function buildReceiptEffects(args: {
   sourcePendingEffects: PersistenceEffectRow[];
   mismatch: RevisionMismatch | null;
   coverageGap: CoverageGap | null;
+  customEmbedding: boolean;
   skippedCommit: { reason: string | null; updated_at: string } | undefined;
 }): RevisionReceiptEffects {
   const { sourceMeta, resolvedRevision, nowIso, counters, wreqRequest } = args;
@@ -457,7 +462,7 @@ function buildReceiptEffects(args: {
           }
         : args.mismatch || (gitCommit === null && args.skippedCommit)
           ? {
-              state: gitCommit === null ? 'not_applicable' : args.skippedCommit ? 'failed' : 'pending',
+              state: args.mismatch === null ? 'not_applicable' : args.skippedCommit ? 'failed' : 'pending',
               applied_version: null,
               covered_revision: resolvedRevision,
               updated_at: args.skippedCommit ? new Date(args.skippedCommit.updated_at).toISOString() : nowIso,
@@ -512,7 +517,7 @@ function buildReceiptEffects(args: {
       : !args.embedEnabled || !counters.anyEmbedApplicable
         ? defaultEffect('not_applicable', resolvedRevision, null, nowIso)
         : counters.anyEmbedPending
-          ? defaultEffect('pending', resolvedRevision, null, nowIso)
+          ? { ...defaultEffect('pending', resolvedRevision, null, nowIso), error_code: args.customEmbedding ? 'custom_embedding_column' : null }
           : defaultEffect(
               counters.anyEmbedComplete ? 'complete' : 'not_applicable',
               resolvedRevision,
@@ -710,7 +715,7 @@ interface ReceiptTarget {
 }
 
 /** A last segment ending in an extension with a letter in it, so `v1.2` is still a slug. */
-const FILE_NAME = /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/i;
+export const FILE_NAME = /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/i;
 
 /**
  * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
@@ -779,8 +784,12 @@ interface ResolvedTargets {
   targets: ReceiptTarget[];
   totalTargets: number;
   gonePages: Map<string, GonePage>;
-  /** Requested paths that name one file from the repository's root and another from the source's folder. */
+  /** Requested paths that two live pages record, or that name one file from the repository's root and another from the source's folder. */
   ambiguous: Set<string>;
+  /** The slugs of the live pages that record a requested path, when there is more than one. */
+  twins: Map<string, string[]>;
+  /** For each requested file path, the other path it could mean. */
+  otherReadings: Map<string, string>;
 }
 
 async function resolveTargets(
@@ -790,12 +799,28 @@ async function resolveTargets(
   const { req, readable, pageRows, offset } = args;
   if (req.paths?.length) {
     const targets = resolveRequestedTargets(req.paths, pageRows);
-    const readings = (await readable?.otherReadings(engine, req.paths.filter((path) => FILE_NAME.test(path)))) ?? new Map<string, string>();
-    const goneSlugs = [...targets.flatMap(({ goneSlug }) => goneSlug ?? []), ...[...readings.values()].map((path) => resolveSlugForPath(path))];
+    const otherReadings = new Map(
+      req.paths.flatMap((path) => {
+        const other = FILE_NAME.test(path) ? (readable?.otherReading(path) ?? null) : null;
+        return other === null ? [] : [[path, other] as const];
+      }),
+    );
+    const goneSlugs = [...targets.flatMap(({ goneSlug }) => goneSlug ?? []), ...[...otherReadings.values()].map((path) => resolveSlugForPath(path))];
     const gonePages = await readGonePagesSql(engine, req.source_id, args.sourceIncarnation, [...new Set(goneSlugs)]);
-    const ambiguous = new Set<string>();
-    for (const [path, other] of readings) if ((await readable!.knows(engine, other)) || gonePages.has(resolveSlugForPath(other))) ambiguous.add(path);
-    return { targets, totalTargets: targets.length, gonePages, ambiguous };
+    // A brain upgraded from before one page per file was enforced may still hold two.
+    const twins = new Map(
+      req.paths.flatMap((path) => {
+        const slugs = pageRows.filter((row) => row.source_path === path && !row.deleted_at).map((row) => row.slug);
+        return slugs.length > 1 ? [[path, slugs.sort()] as const] : [];
+      }),
+    );
+    const ambiguous = new Set(twins.keys());
+    for (const { path, live, deleted } of targets) {
+      const other = otherReadings.get(path);
+      if (other === undefined || !(live || deleted.length > 0 || (await readable!.knows(engine, path)))) continue;
+      if ((await readable!.knows(engine, other)) || gonePages.has(resolveSlugForPath(other))) ambiguous.add(path);
+    }
+    return { targets, totalTargets: targets.length, gonePages, ambiguous, twins, otherReadings };
   }
   const gonePages = await readGonePagesSql(engine, req.source_id, args.sourceIncarnation, null);
   const files = ((await readable?.withoutPage(engine)) ?? [])
@@ -805,7 +830,7 @@ async function resolveTargets(
   const withoutPage = [...[...gonePages.values()].filter(({ slug }) => !listedByFile.has(slug)).map(({ slug, kind }) => ({ slug, kind })), ...files];
   const start = Math.max(0, offset - args.totalPages);
   const slice = withoutPage.slice(start, typeof req.limit === 'number' ? start + req.limit - pageRows.length : undefined);
-  return { targets: listSourceTargets(pageRows, slice), totalTargets: args.totalPages + withoutPage.length, gonePages, ambiguous: new Set() };
+  return { targets: listSourceTargets(pageRows, slice), totalTargets: args.totalPages + withoutPage.length, gonePages, ambiguous: new Set(), twins: new Map(), otherReadings: new Map() };
 }
 
 /** The entry for a target no live page answers for: a tombstone with something left before one with nothing, else a page that is gone. */
@@ -841,6 +866,28 @@ export async function buildRevisionReceipt(engine: BrainEngine, req: RevisionRec
 export interface ReceiptWithPages {
   receipt: RevisionReceipt;
   pages: Map<string, PageReceiptRow>;
+  /** The other path each requested file path could mean, and whether that could not be checked because the source's files cannot be read here. */
+  otherReadings: Map<string, string>;
+  readingsUnchecked: boolean;
+  /** What the reader of the receipt should know about its reasons. Empty for a caller who gets no evidence. */
+  notes: string[];
+}
+
+const NO_EVIDENCE = { pages: new Map<string, PageReceiptRow>(), otherReadings: new Map<string, string>(), readingsUnchecked: false, notes: [] };
+
+const COVERAGE_NOTES: Record<CoverageGap, string> = {
+  no_pages_to_check: 'This source has no pages, so the receipt checked nothing.',
+  removals_not_recorded: 'Pages may have been removed from this source before gbrain recorded removals, so the receipt cannot speak for the whole source. Name the paths you need checked.',
+};
+
+function receiptNotes(twins: Map<string, string[]>, customColumns: string[], coverageGap: CoverageGap | null): string[] {
+  return [
+    ...[...twins].map(([path, slugs]) => `${slugs.length} pages are recorded for ${path}: ${slugs.join(', ')}. Name the one you mean by its slug.`),
+    ...(customColumns.length > 0
+      ? [`Embeddings cannot be proven in this brain because of its custom embedding column (${customColumns.join(', ')}): a chunk does not record which model filled which column.`]
+      : []),
+    ...(coverageGap ? [COVERAGE_NOTES[coverageGap]] : []),
+  ];
 }
 
 /**
@@ -891,7 +938,7 @@ async function buildReceiptInSnapshot(
       pathCompleteness: 'exhaustive',
       degraded: false,
     });
-    return { receipt, pages: new Map() };
+    return { receipt, ...NO_EVIDENCE };
   }
 
   const sourceMeta = await readSourceReceiptMetaSql(engine, req.source_id);
@@ -910,7 +957,7 @@ async function buildReceiptInSnapshot(
       pathCompleteness: 'unknown',
       degraded: true,
     });
-    return { receipt, pages: new Map() };
+    return { receipt, ...NO_EVIDENCE };
   }
 
   const headRevision =
@@ -936,16 +983,15 @@ async function buildReceiptInSnapshot(
   const { rows: pageRows } = pagesQuery;
   const sourceWide = requestedPaths.length === 0;
   const holdIndex = buildHoldIndex(holdsRaw);
-  const files = sourceMeta.last_commit === null || !revisionMatchesHead ? null : await RevisionFiles.open(engine, sourceMeta, sourceMeta.last_commit);
+  const files = revisionMatchesHead ? await RevisionFiles.open(engine, sourceMeta) : null;
   const unreadable: RevisionMismatch | null = !revisionMatchesHead ? 'revision_not_head' : typeof files === 'string' ? files : null;
   const readable = files instanceof RevisionFiles ? files : null;
-  const { targets, totalTargets, gonePages, ambiguous } = await resolveTargets(engine, { req, sourceIncarnation: sourceMeta.incarnation, readable, holdIndex, pageRows, totalPages: pagesQuery.totalMatching, offset });
+  const { targets, totalTargets, gonePages, ambiguous, twins, otherReadings } = await resolveTargets(engine, { req, sourceIncarnation: sourceMeta.incarnation, readable, holdIndex, pageRows, totalPages: pagesQuery.totalMatching, offset });
   const slugs = [...new Set(targets.flatMap(targetSlugs))];
   const embedEnabled = req.embedding_enabled ?? false;
-  const embeddingSpace =
-    embedEnabled && req.embedding_signature
-      ? { column: (await resolveActiveEmbeddingColumnFromEngine(engine)).name, ...splitEmbeddingSignature(req.embedding_signature) }
-      : null;
+  const customColumns = embedEnabled ? await readCustomEmbeddingColumnsSql(engine, req.embedding_columns) : [];
+  const customEmbedding = customColumns.length > 0;
+  const embeddingSpace = embedEnabled && req.embedding_signature ? splitEmbeddingSignature(req.embedding_signature) : null;
 
   const livePageIds = [...new Set(pageRows.filter((r) => !r.deleted_at).map((r) => r.id))];
   const [chunkEvidenceMap, needsRederiveSet, sourcePendingEffects] = await Promise.all([
@@ -997,6 +1043,7 @@ async function buildReceiptInSnapshot(
           chunks: chunkEvidenceMap.get(live.id),
           isNeedsRederive: needsRederiveSet.has(live.id),
           embedEnabled,
+          customEmbedding,
           headRevision,
           mismatch,
           counters,
@@ -1060,6 +1107,7 @@ async function buildReceiptInSnapshot(
     sourcePendingEffects,
     mismatch: unreadable ?? [...uncommitted.values()][0] ?? null,
     coverageGap,
+    customEmbedding,
     skippedCommit,
   });
 
@@ -1130,5 +1178,5 @@ async function buildReceiptInSnapshot(
     paths: pathEntries,
   });
   const pages = new Map(described.flatMap(({ row }, i) => (row ? [[pathEntries[i]!.path, row] as const] : [])));
-  return { receipt, pages };
+  return { receipt, pages, otherReadings, readingsUnchecked: unreadable !== null, notes: receiptNotes(twins, customColumns, coverageGap) };
 }

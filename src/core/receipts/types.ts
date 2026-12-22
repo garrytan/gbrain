@@ -2,6 +2,7 @@
  * Engine-neutral Revision Delivery Receipt contract (gbrain.revision_receipt.v1,
  * contract_revision '1.2') and idempotent effect replay types.
  */
+import type { GBrainConfig } from '../config.ts';
 
 export const REVISION_RECEIPT_SCHEMA_VERSION = 'gbrain.revision_receipt.v1' as const;
 export const REVISION_RECEIPT_CONTRACT_REVISION = '1.2' as const;
@@ -206,6 +207,8 @@ export interface RevisionReceiptRequest {
   embedding_enabled?: boolean;
   /** `<provider:model>:<dims>` that embeds text now. Without it no vector counts as current. */
   embedding_signature?: string | null;
+  /** The settings that pick the embedding column searches read, as this process loaded them. The brain's own rows are read with the evidence. */
+  embedding_columns?: Pick<GBrainConfig, 'search_embedding_column' | 'embedding_columns'>;
   caller: ReceiptCallerContext;
 }
 

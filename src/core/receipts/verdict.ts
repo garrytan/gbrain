@@ -116,6 +116,9 @@ export function validateRevisionReceiptShape(
   if (!nonEmptyString(receipt.requested_revision)) {
     violations.push('requested_revision must be a non-empty string');
   }
+  if (receipt.path_set?.covers !== 'named_paths' && receipt.path_set?.covers !== 'whole_source') {
+    violations.push("path_set.covers must be 'named_paths' or 'whole_source'");
+  }
   if (!Array.isArray(receipt.scope?.caller_principals) || receipt.scope.caller_principals.length === 0) {
     violations.push('scope.caller_principals must be a non-empty array');
   }
@@ -340,4 +343,12 @@ export function evaluateRevisionReceipt(
   }
 
   return { verdict: 'pass', verified_complete: true, reasons: [] };
+}
+
+/**
+ * Whether a receipt proves its whole source. A pass alone does not: one for named paths is just as exhaustive, and speaks
+ * for those paths only. A copy that lost `path_set.covers` on the way proves nothing.
+ */
+export function provesWholeSource(receipt: RevisionReceipt): boolean {
+  return receipt.path_set.covers === 'whole_source' && evaluateRevisionReceipt(receipt).verified_complete;
 }

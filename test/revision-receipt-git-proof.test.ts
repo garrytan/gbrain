@@ -14,8 +14,9 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
-import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
+import { buildReceiptWithPages, buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import type { RevisionReceiptRequest } from '../src/core/receipts/types.ts';
+import { provesWholeSource } from '../src/core/receipts/verdict.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -375,6 +376,8 @@ for (const backend of testBackends()) {
     test('a whole source passes only if every removal since it was added must have been recorded', () =>
       brain(PLAIN, async ({ engine }) => {
         expect((await summary(engine)).verdict).toBe('pass');
+        const every = await receipt(engine, ['notes/kept.md', 'notes/plan.md']);
+        expect([every.verdict, every.path_set.covers, provesWholeSource(every), provesWholeSource(await receipt(engine))]).toEqual(['pass', 'named_paths', false, true]);
         const unrecorded = async () => {
           expect(await summary(engine)).toMatchObject({ verdict: 'incomplete', git: ['complete', 'removals_not_recorded'] });
           expect((await receipt(engine)).checkpoint_coverage.complete).toBe(false);
@@ -419,7 +422,7 @@ for (const backend of testBackends()) {
     test('replay queues nothing once another page has the path or the source is archived', () =>
       brain(PLAIN, async ({ engine }) => {
         const replay = (e: BrainEngine) => replayRevisionEffects(e, { source_id: 'default', paths: ['notes/plan.md'], effects: ['index'], dry_run: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
-        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs`);
+        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs WHERE reason = 'replay_revision_effects'`);
         await direct(engine, `DELETE FROM content_chunks`);
         await direct(engine, `UPDATE pages SET source_path = NULL WHERE slug = 'notes/plan'`);
         const taken = await replay(around(engine, 'after', () => direct(engine, `UPDATE pages SET source_path = 'notes/plan.md' WHERE slug = 'notes/kept'`)));
@@ -428,15 +431,68 @@ for (const backend of testBackends()) {
         const archived = await replay(around(engine, 'after', () => direct(engine, `UPDATE sources SET archived = true WHERE id = 'default'`)));
         expect([archived.refusal_reason, archived.executed_count, await jobs()]).toEqual(['replay_target_changed_or_busy', 0, []]);
         await direct(engine, `UPDATE sources SET archived = false WHERE id = 'default'`);
+        const deletedOwner = await replay(around(engine, 'after', () => direct(engine, `UPDATE pages SET source_path = 'notes/plan.md', deleted_at = now() WHERE slug = 'notes/kept'`)));
+        expect([deletedOwner.refusal_reason, deletedOwner.executed_count, await jobs()]).toEqual(['replay_target_changed_or_busy', 0, []]);
+        await direct(engine, `UPDATE pages SET source_path = 'notes/kept.md', deleted_at = NULL WHERE slug = 'notes/kept'`);
         expect([(await replay(engine)).executed_count, await jobs()]).toEqual([1, [{ slug: 'notes/plan' }]]);
       }), 120_000);
 
-    test('only a vector from the current model, in the column searches read, counts as an embedding', () =>
+    test('replay queues nothing once a second file makes the path mean two', () =>
+      brain({ 'docs/plan.md': note('Outer', 'The outer plan.'), 'docs/kept.md': note('Kept', 'The kept body.') }, async ({ engine }) => {
+        const replay = (e: BrainEngine) => replayRevisionEffects(e, { source_id: 'default', paths: ['docs/plan.md'], effects: ['index'], dry_run: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs`);
+        await direct(engine, `DELETE FROM content_chunks`);
+        const second = await replay(around(engine, 'after', () => direct(engine, `UPDATE pages SET source_path = 'docs/docs/plan.md' WHERE slug = 'docs/kept'`)));
+        expect([second.refusal_reason, second.executed_count, await jobs()]).toEqual(['replay_target_changed_or_busy', 0, []]);
+        await direct(engine, `UPDATE pages SET source_path = 'docs/kept.md' WHERE slug = 'docs/kept'`);
+        expect([(await replay(engine)).executed_count, await jobs()]).toEqual([1, [{ slug: 'docs/plan' }]]);
+      }, 'docs', async ({ engine }) => void (await engine.executeRaw(`UPDATE sources SET config = config || '{"slug_root_mode":"git-root"}'::jsonb WHERE id = 'default'`))), 120_000);
+
+    test('a Git source with no synced commit proves nothing, and replay there takes a slug, not a file path', () =>
+      brain({ 'docs/plan.md': note('Outer', 'The outer plan.'), 'docs/docs/plan.md': note('Inner', 'The inner plan.') }, async ({ engine }) => {
+        await direct(engine, `UPDATE sources SET last_commit = NULL WHERE id = 'default'`);
+        for (const paths of [undefined, ['docs/plan.md'], ['docs/plan']]) {
+          const r = await summary(engine, paths);
+          expect([r.verdict, r.git, r.paths.map(([, , matched, reason]) => [matched, reason])]).toEqual(['incomplete', ['pending', 'no_synced_commit'], r.paths.map(() => [false, 'no_synced_commit'])]);
+        }
+        await direct(engine, `DELETE FROM content_chunks`);
+        const replay = (path: string) => replayRevisionEffects(engine, { source_id: 'default', paths: [path], effects: ['index'], dry_run: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs`);
+        const byPath = await replay('docs/plan.md');
+        expect([byPath.refused, byPath.refusal_reason, await jobs()]).toEqual([true, 'path_unchecked_use_slug', []]);
+        expect([(await replay('docs/plan')).executed_count, await jobs()]).toEqual([1, [{ slug: 'docs/plan' }]]);
+      }, 'docs', async ({ engine }) => void (await engine.executeRaw(`UPDATE sources SET config = config || '{"slug_root_mode":"git-root"}'::jsonb WHERE id = 'default'`))), 120_000);
+
+    test('two live pages recorded for one file are refused by path, and only a caller who may see them learns their slugs', () =>
+      brain(PLAIN, async ({ engine }) => {
+        const [index] = await engine.executeRaw<{ def: string }>(`SELECT indexdef AS def FROM pg_indexes WHERE indexname = 'pages_live_origin_key'`);
+        await engine.executeRaw(`DROP INDEX pages_live_origin_key`);
+        try {
+          await direct(engine, `UPDATE pages p SET source_path = k.source_path, title = k.title, compiled_truth = k.compiled_truth, frontmatter = k.frontmatter, content_hash = k.content_hash
+            FROM pages k WHERE p.slug = 'notes/plan' AND k.slug = 'notes/kept'`);
+          await direct(engine, `DELETE FROM content_chunks WHERE page_id = (SELECT id FROM pages WHERE slug = 'notes/kept')`);
+          const ask = (path: string, remote: boolean) =>
+            buildReceiptWithPages(engine, { source_id: 'default', paths: [path], embedding_enabled: false, caller: { principals: ['owner:local'], role: 'owner', remote } });
+          const local = await ask('notes/kept.md', false);
+          expect([local.receipt.verdict, local.receipt.paths.map((p) => [p.page_id, p.status, p.reason_code])]).toEqual(['fail_closed', [[null, 'unknown', 'path_ambiguous_use_slug']]]);
+          expect(local.notes).toEqual(['2 pages are recorded for notes/kept.md: notes/kept, notes/plan. Name the one you mean by its slug.']);
+          expect((await summary(engine, ['notes/kept'])).paths).toEqual([['notes/kept', 'embedding_pending', true, 'index_pending']]);
+          const remote = await Promise.all(['notes/kept.md', 'notes/none.md'].map((path) => ask(path, true)));
+          const said = remote.map(({ receipt: r, notes }, i) => JSON.stringify([r, notes]).replaceAll(['notes/kept.md', 'notes/none.md'][i]!, 'path').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'time'));
+          expect(said[0]).toBe(said[1]!);
+          expect(said[0]).not.toContain('notes/');
+        } finally {
+          await direct(engine, `UPDATE pages SET source_path = 'notes/plan.md' WHERE slug = 'notes/plan'`);
+          await engine.executeRaw(index!.def);
+        }
+      }), 120_000);
+
+    test('only a vector from the current model counts as an embedding, and none does in a brain with a custom embedding column', () =>
       brain(PLAIN, async ({ engine }) => {
         const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
         await direct(engine, `UPDATE content_chunks SET embedding = $1::vector, embedded_at = now(), model = 'provider-a:model-a', embedded_text_hash = md5(chunk_text)`, [`[1${',0'.repeat(dims - 1)}]`]);
-        const embed = async (signature: string | null | undefined) => {
-          const r = await receipt(engine, ['notes/plan.md'], { embedding_enabled: true, embedding_signature: signature });
+        const embed = async (signature: string | null | undefined, embedding_columns?: RevisionReceiptRequest['embedding_columns']) => {
+          const r = await receipt(engine, ['notes/plan.md'], { embedding_enabled: true, embedding_signature: signature, embedding_columns });
           return [r.verdict, r.paths[0]!.status, r.paths[0]!.reason_code, r.paths[0]!.applied_evidence!.embed.matched];
         };
         const current = ['pass', 'embedding_complete', null, true];
@@ -446,14 +502,29 @@ for (const backend of testBackends()) {
         await direct(engine, `UPDATE content_chunks SET modality = 'image', embedding_image = embedding_image`);
         expect(await embed(`provider-a:model-a:${dims}`)).toEqual(other);
         await direct(engine, `UPDATE content_chunks SET modality = 'text'`);
-        await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_next vector(${dims})`);
-        await engine.setConfig('embedding_columns', JSON.stringify({ embedding_next: { provider: 'provider-a:model-a', dimensions: dims, type: 'vector' } }));
+        const custom = ['incomplete', 'embedding_pending', 'custom_embedding_column', false];
+        const signature = `provider-a:model-a:${dims}`;
+        const column = { provider: 'provider-a:model-a', dimensions: dims, type: 'vector' as const };
+        expect(await embed(signature, { search_embedding_column: 'embedding', embedding_columns: {} })).toEqual(current);
+        expect(await embed(signature, { search_embedding_column: 'embedding_next' })).toEqual(custom);
+        expect(await embed(signature, { embedding_columns: { embedding: column } })).toEqual(custom);
+        await engine.setConfig('embedding_columns', JSON.stringify({ embedding: column }));
+        expect(await embed(signature)).toEqual(custom);
+        await engine.setConfig('embedding_columns', JSON.stringify({ embedding_next: column }));
+        expect(await embed(signature)).toEqual(current);
         await engine.setConfig('search_embedding_column', 'embedding_next');
+        expect(await embed(signature)).toEqual(custom);
+        await engine.setConfig('search_embedding_column', 'embedding');
+        await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_next vector(${dims})`);
         try {
-          expect(await embed(`provider-a:model-a:${dims}`)).toEqual(['incomplete', 'embedding_pending', 'embed_pending', false]);
+          expect(await embed(signature)).toEqual(custom);
+          const { receipt: r, notes } = await buildReceiptWithPages(engine, { source_id: 'default', paths: ['notes/plan.md'], embedding_enabled: true, embedding_signature: signature, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+          expect([r.effects.embed.state, r.effects.embed.error_code, r.paths[0]!.replay_eligible]).toEqual(['pending', 'custom_embedding_column', false]);
+          expect(notes).toEqual(['Embeddings cannot be proven in this brain because of its custom embedding column (embedding_next): a chunk does not record which model filled which column.']);
         } finally {
           await engine.executeRaw(`ALTER TABLE content_chunks DROP COLUMN embedding_next`);
         }
+        expect(await embed(signature)).toEqual(current);
       }), 120_000);
   });
 }

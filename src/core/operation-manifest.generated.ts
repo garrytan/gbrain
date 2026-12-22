@@ -10428,7 +10428,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings. A page counts for a Git revision only when the file committed there carries its current text; otherwise revision_matched is false and reason_code says why. Sync after gbrain commits a page itself; in a Git source, code pages and pages kept only in the database stay incomplete. No deletion passes: a deleted path is always incomplete, and its deletion_proof.kind and reason_code say whether the page was deleted, cleaned up or purged and what is left of it. path_set.covers says what the receipt speaks for: named_paths covers only the paths you listed, whole_source every page, including the ones removed. So a source that ever had a page removed stays incomplete as a whole, as does one with no pages (no_pages_to_check) or one whose earlier removals may have gone unrecorded (removals_not_recorded: the source is older than managed writing, or managed writing was off for a time). The command exits 0 for every verdict, so read verdict: only pass is proof. Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.",
+    "description": "Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence and a fail-closed verdict. Whatever the receipt cannot prove reads incomplete with a reason; only pass is proof, and the command exits 0 for every verdict, so read verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings, and a brain with a custom embedding column can never prove them (custom_embedding_column), because a chunk does not record which model filled which column. A page counts for a Git revision only when the file committed there carries its current text; otherwise revision_matched is false and reason_code says why. Sync after gbrain commits a page itself; a Git source with no synced commit proves nothing (no_synced_commit), and in a Git source code pages and pages kept only in the database stay incomplete. No deletion passes: a deleted path is always incomplete, and its deletion_proof.kind and reason_code say whether the page was deleted, cleaned up or purged and what is left of it. path_set.covers says what the receipt speaks for: named_paths covers only the paths you listed, whole_source every page, including the ones removed. So a source that ever had a page removed stays incomplete as a whole, as does one with no pages (no_pages_to_check) or one whose earlier removals may have gone unrecorded (removals_not_recorded: the source is older than managed writing, or managed writing was off for a time). Evidence is returned to the local gbrain command only: every MCP caller, the brain owner and local stdio included, gets a redacted fail_closed receipt.",
     "scope": "read",
     "area": "pages",
     "cliHints": {
@@ -10448,7 +10448,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Optional list of paths or slugs to inspect; omit it to cover the whole source. A name ending in a file extension is read as a path and must equal the one the page records: from the source folder, or from the repository root when page slugs start there. A path that names a different file from each is refused with path_ambiguous_use_slug; name the page by its slug."
+        "description": "Optional list of paths or slugs to inspect; omit it to cover the whole source. A name ending in a file extension is read as a path and must equal the one the page records: from the source folder, or from the repository root when page slugs start there. A path that names a different file from each, or that two pages record, is refused with path_ambiguous_use_slug; name the page by its slug."
       },
       "write_request_id": {
         "type": "string",
@@ -10508,7 +10508,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Optional list of paths or slugs, read as revision-receipt reads them."
+        "description": "Optional list of paths or slugs, read as revision-receipt reads them. Where the source files cannot be read, a file path is refused with path_unchecked_use_slug; use the slug."
       },
       "effects": {
         "type": "array",
