@@ -22,7 +22,6 @@ import { chat, getChatModel, isAvailable } from './ai/gateway.ts';
 import {
   appendTakesToPageBody,
   appendTakesToPageMdFirst,
-  nextTakeRow,
   materializeTakeResolutions,
   isSafeFenceCellText,
   resolveTakesRepoDir,
@@ -36,6 +35,8 @@ import { isDbOnly, loadStorageConfig } from './storage-config.ts';
 import { serializePageToMarkdown } from './markdown.ts';
 import { BudgetMeter, loadPricingOverrides } from './cycle/budget-meter.ts';
 import { parseTakesFence } from './takes-fence.ts';
+import { storedFenceRows } from './fence-repair/import-step.ts';
+import { nextFreeRowNum } from './fence-repair/normalize.ts';
 
 export const ALLOWED_PAGE_TYPES = [
   'concept', 'atom', 'lore', 'briefing', 'writing', 'originals',
@@ -238,13 +239,16 @@ async function classifyPageClaims(opts: {
 }
 
 /**
- * Append new takes to a page whose copy of record is the database, through put_page; returns how many it stored.
- * put_page refuses a number a `consolidate` run took since it was read, with nothing written: number again.
+ * Append new takes to a page whose copy of record is the database, through put_page; returns how many it stored, or null
+ * with nothing written when a stored take has the number of another take in the page's fence: put_page writes every fence
+ * row, so it would replace that take. put_page itself refuses a new row's number taken since it was read: number again.
  */
 async function publishTakesToDatabase(
   engine: BrainEngine, page: PageRow, revision: string, body: string, rows: Parameters<typeof appendTakesToPageBody>[1], attempts = 3,
-): Promise<number> {
-  const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page, body));
+): Promise<number | null> {
+  const stored = await storedFenceRows(engine, page.source_id, page.slug, page.id);
+  if (parseTakesFence(body).takes.some(take => (stored.takes.get(take.rowNum) ?? take.claim) !== take.claim)) return null;
+  const composed = appendTakesToPageBody(body, rows, nextFreeRowNum({ compiled_truth: body, timeline: '' }, stored));
   const { operations } = await import('./operations.ts');
   const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
   if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');
@@ -255,10 +259,8 @@ async function publishTakesToDatabase(
   try {
     await putPage.handler(ctx, { slug: page.slug, content: composed.body, expected_revision: revision });
   } catch (err) {
-    if (attempts > 1 && (err as { code?: string } | null)?.code === 'take_row_collision') {
-      return publishTakesToDatabase(engine, page, revision, body, rows, attempts - 1);
-    }
-    throw err;
+    if ((err as { code?: string } | null)?.code !== 'take_row_collision') throw err;
+    return attempts > 1 ? publishTakesToDatabase(engine, page, revision, body, rows, attempts - 1) : null;
   }
   return composed.rowNums.length;
 }
@@ -505,7 +507,9 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        claimsExtracted += await publishTakesToDatabase(engine, page, managedSnapshot!.revision, body, rows);
+        const published = await publishTakesToDatabase(engine, page, managedSnapshot!.revision, body, rows);
+        if (published === null) skipPage(page.slug, 'take_row_collision');
+        else claimsExtracted += published;
       } else {
         const { rowNums, mirror } = await appendTakesToPageMdFirst(
           { engine, slug: page.slug, brainDir: repoDir, sourceId: page.source_id }, rows,
@@ -515,7 +519,7 @@ export async function extractTakesFromPages(
       }
     } catch (err) {
       const code = (err as { code?: string; writeError?: string })?.code ?? (err as { writeError?: string })?.writeError;
-      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed' || code === 'take_row_collision'
+      if (fromDatabase && (code === 'revision_conflict' || code === 'page_identity_changed' || code === 'source_changed'
         || (!managedJournalWrites && code === 'owner_unavailable'))) {
         skipPage(page.slug, code);
         continue;

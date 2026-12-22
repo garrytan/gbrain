@@ -324,6 +324,42 @@ for (const backend of testBackends()) {
       expect(await claims({ ...brain, pageId: Number(other.id) })).toEqual([[1, EXTRACTED[0]], [2, EXTRACTED[1]]]);
     }), 180_000);
 
+    const importWithoutTakes = async ({ engine, path, pageId }: Brain) => {
+      await engine.executeRaw('DELETE FROM takes WHERE page_id = $1', [pageId]);
+      await engine.executeRaw('DELETE FROM facts');
+      writeFileSync(path, readFileSync(path, 'utf8').replace(/^\| 2 \|.*\n/m, ''));
+      expect((await importFromFile(engine, path, `${SLUG}.md`, { noEmbed: true })).status).toBe('imported');
+    };
+    const TWO = [PROMOTED, 'Alice Example owns the widget roadmap'];
+    const seedTwo = async (engine: BrainEngine) => { for (const [axis, claim] of TWO.entries()) await seedCluster(engine, [claim, `${claim} now`, `${claim} still`], axis); };
+    const linked = (engine: BrainEngine) => engine.executeRaw('SELECT t.claim, count(*)::int AS n FROM facts f JOIN takes t ON t.id = f.consolidated_into GROUP BY 1 ORDER BY 1');
+
+    test('consolidate numbers past a takes section that was imported before its takes were stored', () => promotedBrain(databaseUrl, async brain => {
+      await importWithoutTakes(brain);
+      await seedTwo(brain.engine);
+      expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 2 });
+      expect((await claims(brain)).map(([row]) => row)).toEqual([2, 3]);
+      await databaseOnly(brain);
+      expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
+      expect((await claims(brain)).map(([, claim]) => claim).sort()).toEqual([FENCED[0]![1], ...TWO, ...EXTRACTED].sort());
+      expect(await linked(brain.engine)).toEqual([...TWO].sort().map(claim => ({ claim, n: 3 })));
+    }), 180_000);
+
+    test('takes extract --from-pages with write-through off skips a page whose section shares a number with a stored take', () => promotedBrain(databaseUrl, async brain => {
+      await importWithoutTakes(brain);
+      await brain.engine.addTakesBatch(TWO.map((claim, i) => ({ page_id: brain.pageId, row_num: i + 1, claim, kind: 'fact', holder: 'self', weight: 1 })));
+      await databaseOnly(brain);
+      expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 0, pages_skipped: 1, skipped: [{ slug: SLUG, reason: 'take_row_collision' }] });
+      expect(await claims(brain)).toEqual(TWO.map((claim, i) => [i + 1, claim]));
+    }), 180_000);
+
+    test('consolidate leaves new facts of a take it promoted before unconsolidated when the page is deleted while it runs', () => promotedBrain(databaseUrl, async brain => {
+      await seedCluster(brain.engine, [PROMOTED, 'Alice Example wants async meetings', 'Alice Example asks for async meetings'], 1);
+      const engine = afterStatement(brain.engine, /FROM takes\s+WHERE page_id = \$1 AND claim = \$2/, async () => { await brain.engine.softDeletePage(SLUG, { sourceId: 'default' }); });
+      await runPhaseConsolidate(engine, {});
+      expect(await brain.engine.executeRaw('SELECT count(*)::int AS n FROM facts WHERE consolidated_into IS NULL')).toEqual([{ n: 3 }]);
+    }), 180_000);
+
     test('think --take also passes over a stored fact row numbered past every take', () => promotedBrain(databaseUrl, async brain => {
       await brain.engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, source_markdown_slug, row_num)
         VALUES ('default', $1, 'Alice Example owns a bicycle', 'fact', 'test', 'world', $1, 6)`, [SLUG]);

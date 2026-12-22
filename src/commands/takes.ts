@@ -862,8 +862,9 @@ async function cmdExtract(engine: BrainEngine, rest: string[]): Promise<void> {
   const collided = result.skipped.filter((s) => s.reason === 'take_row_collision');
   if (collided.length > 0) {
     process.stderr.write(
-      `[takes extract] ${collided.length} page(s) skipped (take_row_collision) because other takes kept being stored on them during the run. ` +
-      `Nothing was written there; re-run with --include-covered to try them again.\n`,
+      `[takes extract] ${collided.length} page(s) skipped (take_row_collision): ${collided.map((s) => s.slug).join(', ')}. ` +
+      `A stored take has the number of another take in the page's takes section, or takes kept being stored during the run. ` +
+      `Nothing was written there; compare the section with \`gbrain takes list <slug>\`, then re-run with --include-covered.\n`,
     );
   }
   const llmErrors = result.skipped.filter((s) => s.reason.startsWith('llm_error:'));

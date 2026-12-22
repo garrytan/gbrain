@@ -697,7 +697,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   // #12365: a take stored after the hold (an unmanaged `consolidate` promotion) was in no fence, so a body without it did not remove it.
   const takesAtHold = !!prior && projectFences && fenceReads.takes.state === 'parsed' ? await engine.executeRaw<{ row_num: number }>(
     `SELECT t.row_num FROM takes t JOIN derived_generations g ON g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state='held' AND g.held_reason='fence_absent'
-      WHERE t.page_id=$4 AND t.created_at <= g.created_at`, [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), prior.page.id]) : [];
+      WHERE t.page_id=$4 AND t.created_at < g.created_at`, [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), prior.page.id]) : [];
   const priorTakes = new Set([...(prior_?.takeRows ?? []), ...takesAtHold.map(r => Number(r.row_num))]);
   // TE1 (#6188): when the prior takes fence does not parse, its stored rows count as prior canonical rows, so a
   // row Tier 1 normalized (same number, holder `system` -> `brain`) updates its stored take instead of colliding.
