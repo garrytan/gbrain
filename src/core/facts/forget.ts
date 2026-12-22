@@ -32,7 +32,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
-import { endFactRow, factsTableHoldsText } from './fence-in-place.ts';
+import { endFactRow } from './fence-in-place.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 
 export interface ForgetFactResult {
@@ -228,7 +228,7 @@ export async function forgetFactInFence(
   // does so in a table that holds other text; in a table of rows only it goes by the row's number, as a forget does.
   const endRow = (body: string, rowNum: number, end = strike) => {
     const page = { slug: row.source_markdown_slug };
-    const byClaim = opts.retired !== undefined || (supersession !== undefined && factsTableHoldsText(body, page));
+    const byClaim = opts.retired !== undefined || (supersession !== undefined && !!parseFactsFenceFor(body, page).rewriteWarnings?.length);
     return endFactRow(body, rowNum, end, { ...page, claim: byClaim ? row.fact : undefined });
   };
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;

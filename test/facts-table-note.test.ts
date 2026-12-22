@@ -321,6 +321,18 @@ for (const backend of testBackends()) {
         expectOtherLinesKept(NOTED, file(brain), [TICKET]);
       }), 180_000);
 
+      if (kind === 'unmanaged') for (const [layout, text] of [['alone', NOTED], ['above a timeline table with an unreadable row', SPLIT(NOTED, page('Alice', UNREADABLE))]] as const) {
+        test(`a row that took the number of a replaced fact is left alone (${layout})`, () => onBrain({ [ALICE]: NOTED }, async (brain) => {
+          const { id } = await factAt(brain, 2);
+          const changed = text.replace(TICKET, CAT);
+          writeFileSync(join(brain.root, `${ALICE}.md`), changed);
+          await importFromContent(brain.engine, ALICE, changed, { noEmbed: true, sourceId: 'default', sourcePath: `${ALICE}.md` });
+          await forgetFactInFence(brain.engine, id, { sourceId: 'default', supersededBy: { rowNum: 1 } });
+          expect(file(brain)).toBe(changed);
+          expect(await stored(brain)).toContain(CAT);
+        }), 180_000);
+      }
+
       if (kind === 'unmanaged') test('a fact on a holding page is struck in its file and stays ended', () => {
         const slug = 'memory/unattributed';
         const text = page('Memory', '| 1 | Alice asked for a refund | fact | 1 | world | medium | 2026-01-05 |  | manual | ' + ITEM + ' |  |  |  |  |  | people/alice-example |', '', NOTE)
