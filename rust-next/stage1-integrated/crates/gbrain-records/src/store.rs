@@ -1,6 +1,8 @@
 //! The record store: one redb table of encrypted rows, one of lookups (numbers and keyed hashes only), one of counters.
 
-use crate::access::{self, Access, Called, Caller, Labels, Moved, Name, Newest, Pages, Rights};
+use crate::access::{
+    self, Access, Called, Caller, Labels, MadeFrom, Moved, Name, Newest, Pages, Rights,
+};
 use crate::backup::{Copies, set_aside};
 use crate::disk::{Backend, Io, open_private};
 use crate::keys::{Header, Key, KeyFile, LOG, STORE, Slot, brain_of, part};
@@ -868,11 +870,15 @@ impl<'a> Writer<'a, '_> {
         Ok(())
     }
     /// What the page as it is now was made from.
-    fn made_from_now(&self, id: u64, page: &Page) -> Result<Vec<(Option<Name>, u64)>> {
-        let mut out: Vec<(Option<Name>, u64)> =
-            self.r.inputs(id)?.into_iter().map(|p| (None, p)).collect();
+    fn made_from_now(&self, id: u64, page: &Page) -> Result<Vec<MadeFrom>> {
+        let mut out: Vec<MadeFrom> = self.r.inputs(id)?.into_iter().map(|p| (None, p)).collect();
         for n in self.r.labels_of(page).deciding_names() {
-            out.extend(self.r.called(&n)?.into_iter().map(|(p, _)| (Some(n), p)));
+            out.extend(
+                self.r
+                    .called(&n)?
+                    .into_iter()
+                    .map(|(p, how)| (Some((n, how)), p)),
+            );
         }
         let mut kept = Vec::new();
         for (n, p) in out {

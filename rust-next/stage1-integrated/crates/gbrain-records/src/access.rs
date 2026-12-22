@@ -411,6 +411,9 @@ pub enum Called {
     Alias,
 }
 
+/// A page that another was made from: under a name, as it was called then, or by a link.
+pub type MadeFrom = (Option<(Name, Called)>, u64);
+
 /// The other pages a decision may depend on: those of a snapshot, or the newest ones held in memory.
 pub trait Pages {
     fn labels(&self, page: u64) -> Result<Option<Arc<Labels>>>;
@@ -439,7 +442,7 @@ struct AtVersion<'a, P> {
     pages: &'a P,
     id: u64,
     version: &'a Labels,
-    made_from: &'a [(Option<Name>, u64)],
+    made_from: &'a [MadeFrom],
 }
 impl<P: Pages> Pages for AtVersion<'_, P> {
     fn labels(&self, page: u64) -> Result<Option<Arc<Labels>>> {
@@ -452,8 +455,7 @@ impl<P: Pages> Pages for AtVersion<'_, P> {
         Ok(self
             .made_from
             .iter()
-            .filter(|(n, _)| n.as_ref() == Some(name))
-            .map(|(_, p)| (*p, Called::Now))
+            .filter_map(|(by, p)| by.filter(|(n, _)| n == name).map(|(_, how)| (*p, how)))
             .collect())
     }
     fn inputs(&self, page: u64) -> Result<Vec<u64>> {
@@ -697,15 +699,15 @@ impl Access {
         Ok(true)
     }
 
-    /// An older version of a page is read by who may read the page, if the version itself and what it was made from allow it too. Of a purged page that
-    /// left no record for this one, nobody knows any more who could read it.
+    /// An older version is read by who may read the page, and could if the page were still as it was then. Of a purged page that left no record for this
+    /// one, nobody knows any more who could read it.
     pub fn may_read_version(
         &self,
         r: &Rights,
         id: u64,
         p: &Labels,
         version: &Labels,
-        made_from: &[(Option<Name>, u64)],
+        made_from: &[MadeFrom],
         pages: &impl Pages,
     ) -> Result<bool> {
         if !self.may_read(r, id, p, pages)? {
@@ -713,19 +715,6 @@ impl Access {
         }
         if r.local {
             return Ok(true);
-        }
-        let listed = version.readers.as_ref().is_none_or(|v| r.meets(v))
-            || r.audience_pages.contains(&*p.slug)
-            || r.open && !r.is_other_member_page(&p.slug);
-        let labelled = !r.labelled_only
-            || version
-                .readers
-                .as_ref()
-                .is_some_and(|v| self.names_one(r, v))
-            || self.rule_names_caller(r, p)
-            || r.lineage.is_some() && self.origins_name_caller(r, id, p, pages)?;
-        if !listed || !labelled {
-            return Ok(false);
         }
         for (_, o) in made_from {
             if pages
@@ -735,17 +724,17 @@ impl Access {
                 return Ok(false);
             }
         }
-        let then = AtVersion {
-            pages,
+        self.may_read(
+            r,
             id,
             version,
-            made_from,
-        };
-        Ok(self.origins_allow(r, id, version, &then)?
-            && (!r.hide_private
-                || !version.pinned
-                    && (r.private_sources.contains(&*p.source) && !p.pinned
-                        || !self.private(r, id, version, &then)?)))
+            &AtVersion {
+                pages,
+                id,
+                version,
+                made_from,
+            },
+        )
     }
 
     /// Its own readers and every rule over it name everyone the caller speaks for, or the owner reads what is kept for others. `own`: the page itself is
