@@ -185,7 +185,7 @@ export async function handleMessageEvent(
   }
   const permit = await permitCreate(tx, principal, { objective_id: optionalText(args, 'follow_up_objective_id') }, { project_id: obj.project_id, isolation_domain: obj.isolation_domain }, obj.task_id);
   const created = await createWork(tx, permit, {
-    decisionContext: JSON.stringify({ title: `Follow up on message ${messageId}`, source_objective_id: obj.objective_id, message_id: messageId }),
+    decisionContext: JSON.stringify({ title: `Follow up on message ${messageId}`, message_id: messageId }),
     nextActionOwner: permit.owner_principal,
     pickupGraceSeconds: DEFAULT_PICKUP_GRACE_SECONDS,
   });

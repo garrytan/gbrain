@@ -100,7 +100,7 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
           enum: ['expired_lease', 'superseded_instruction'],
           description: 'expired_lease is judged on the server clock; superseded_instruction needs the project captain or liaison.',
         },
-        assign_to_principal: { type: 'string', minLength: 1, description: 'Captain or liaison only: the worker in this project that must pick the work up.' },
+        assign_to_principal: { type: 'string', minLength: 1, description: 'Captain or liaison only: the worker that must pick the work up. Its login has to be able to open this work.' },
         instruction_ref: { type: 'string' },
         supersedes_revision: { type: 'integer', minimum: 1 },
         claim_mode: {

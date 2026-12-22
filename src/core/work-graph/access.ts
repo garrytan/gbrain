@@ -22,6 +22,7 @@ import {
   lockOverdueWorkPickups,
   lockStalledWork,
   lockWorkRequest,
+  selectOpenableWorkIds,
   selectRequestedWorkId,
   selectWorkEventByIdempotencyKey,
   selectWorkObjective,
@@ -117,6 +118,12 @@ export async function readWork(exec: WorkGraphSqlExec, principal: WorkPrincipal,
 
 export async function lockWork(exec: WorkGraphSqlExec, principal: WorkPrincipal, projectId: string, objectiveId: string): Promise<WorkHandle> {
   return opened((await selectWorkObjectiveForUpdate(exec, limitsFor(principal, projectId), objectiveId))[0]);
+}
+
+/** The prerequisites of a work item that this login may open. Nothing says that there are others. */
+export async function openablePrerequisites(exec: WorkGraphSqlExec, principal: WorkPrincipal, work: WorkHandle): Promise<string[]> {
+  const openable = new Set(await selectOpenableWorkIds(exec, limitsFor(principal, work.project_id), work.row.depends_on));
+  return work.row.depends_on.filter((id) => openable.has(id));
 }
 
 /** An alert is kept even when its work cannot be opened, so that case has a value of its own that names no work item. */

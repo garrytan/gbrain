@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
 import {
+  canWorkerTakeWork,
   countActiveWorkHolds,
   countWorkEvidence,
   deactivateActiveWorkClaims,
@@ -21,7 +22,7 @@ import {
   insertWorkEvidence,
   insertWorkHold,
   insertWorkOutbox,
-  isActiveWorkPrincipalInProject,
+  isWorkPrincipalRevoked,
   releaseWorkObjectiveForReclaim,
   revokeWorkPrincipalByTokenHash,
   selectActiveWorkClaim,
@@ -51,7 +52,7 @@ import { handleRecoverUnclaimed } from './recovery.ts';
 import { DEFAULT_PICKUP_GRACE_SECONDS, handleCreateObjective, parseGraceSeconds } from './routing.ts';
 import { computeStrandedCompletionState, deriveVerificationVerdict, handleShadowDiff } from './shadow.ts';
 import { handleRecordWakeEvent } from './wake.ts';
-import { createWork, lockPermitted, lockWork, permitClaim, readWork, storedReply, type WorkHandle } from './access.ts';
+import { createWork, lockPermitted, lockWork, openablePrerequisites, permitClaim, readWork, storedReply, type WorkHandle } from './access.ts';
 import { authenticateWorkPrincipal, hashWorkToken } from './auth.ts';
 import {
   buildIdempotencyKey,
@@ -159,7 +160,7 @@ async function handleGetStatus(
   const objectiveId = asNonEmptyString(args.objective_id, 'objective_id');
   const work = await readWork(tx, principal, projectId, objectiveId);
   const obj = work.row;
-  const [holds, evidence, lateAckEvents, activeClaims, allEvents, watches, inboxCursor] = await Promise.all([
+  const [holds, evidence, lateAckEvents, activeClaims, allEvents, watches, inboxCursor, prerequisites] = await Promise.all([
     selectActiveWorkHolds(tx, work),
     selectWorkEvidence(tx, work),
     selectWorkLateAcks(tx, work),
@@ -167,6 +168,7 @@ async function handleGetStatus(
     selectWorkEventsForObjective(tx, work),
     selectWorkWatchesForObjective(tx, work),
     selectInboxCursor(tx, work),
+    openablePrerequisites(tx, principal, work),
   ]);
   const failedEvents = allEvents.filter((ev) => ev.event_kind === 'verification_failed');
   const recoveryEvents = allEvents.filter((ev) => ev.event_kind === 'unbound_pickup_recovery');
@@ -197,7 +199,7 @@ async function handleGetStatus(
     last_progress_at: toIsoOrNull(obj.last_progress_at),
     progress_deadline_at: toIsoOrNull(obj.progress_deadline_at),
     progress_grace_seconds: obj.progress_grace_seconds === null ? null : Number(obj.progress_grace_seconds),
-    depends_on: obj.depends_on,
+    depends_on: prerequisites,
     inbox_cursor: inboxCursor,
     closed_at: toIsoOrNull(obj.closed_at),
     verification_verdict: verificationVerdict,
@@ -486,13 +488,8 @@ async function handleClaim(
   const assignee = args.assign_to_principal === undefined
     ? principal.principal_id
     : asNonEmptyString(args.assign_to_principal, 'assign_to_principal');
-  if (assignee !== principal.principal_id) {
-    if (!isProjectCoordinator(principal, projectId)) {
-      throw new WorkGraphError('ERR_SCOPE_DENIED', 'Only a captain or liaison pinned to this project may assign work to another principal.');
-    }
-    if (!(await isActiveWorkPrincipalInProject(tx, [assignee, projectId, nowIso]))) {
-      throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'assign_to_principal is not an active worker in this project.');
-    }
+  if (assignee !== principal.principal_id && !isProjectCoordinator(principal, projectId)) {
+    throw new WorkGraphError('ERR_SCOPE_DENIED', 'Only a captain or liaison pinned to this project may assign work to another principal.');
   }
 
   const idemKey = buildIdempotencyKey(projectId, isolationDomain, objectiveId, expectedRevision, eventId);
@@ -514,6 +511,9 @@ async function handleClaim(
   }
   const work = await lockPermitted(tx, permit);
   const obj = work.row;
+  if (assignee !== principal.principal_id && !(await canWorkerTakeWork(tx, work, [assignee, nowIso]))) {
+    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'assign_to_principal is not an active worker in this project whose login may open this work.');
+  }
 
   const replay = await storedReply(tx, principal, work, idemKey);
   if (replay) return replay;
@@ -1205,7 +1205,7 @@ export async function invokeWorkGraphTool(
   });
   screenForbiddenToolAndArgs(toolName, args);
 
-  const outcome = await engine.transaction(async (tx): Promise<Record<string, unknown> | WorkGraphError> => {
+  const run = async (tx: WorkGraphSqlExec): Promise<Record<string, unknown> | WorkGraphError> => {
     switch (toolName) {
       case 'work_get_status':
         return handleGetStatus(tx, principal, args, nowMs);
@@ -1236,6 +1236,14 @@ export async function invokeWorkGraphTool(
       default:
         throw new WorkGraphError('ERR_SCOPE_DENIED', `Unknown or forbidden work tool '${toolName}'.`);
     }
+  };
+  const outcome = await engine.transaction(async (tx) => {
+    const reply = await run(tx);
+    // The login was read before this transaction. One revoked since then leaves nothing behind.
+    if (await isWorkPrincipalRevoked(tx, principal.token_sha256)) {
+      throw new WorkGraphError('ERR_PRINCIPAL_REVOKED', 'Principal token has been revoked.');
+    }
+    return reply;
   });
   // A returned refusal has a finding to keep, so it is thrown only after the commit.
   if (outcome instanceof WorkGraphError) throw outcome;

@@ -190,6 +190,15 @@ export function selectWorkPrincipalByTokenHash(
   );
 }
 
+/** Waits for a change to this login that is under way, and keeps it unchanged until the transaction ends. */
+export async function isWorkPrincipalRevoked(exec: WorkGraphSqlExec, tokenSha256: string): Promise<boolean> {
+  const rows = await exec.executeRaw<{ revoked: boolean }>(
+    `SELECT revoked FROM work_principals WHERE token_sha256 = $1 FOR SHARE`,
+    [tokenSha256],
+  );
+  return rows[0]?.revoked !== false;
+}
+
 export function upsertWorkPrincipal(
   exec: WorkGraphSqlExec,
   params: [
@@ -270,6 +279,14 @@ export function selectWorkObjectiveForUpdate(
     sqlFragment`SELECT o.* FROM work_objectives o WHERE ${withinWorkLimits(limits)} AND o.objective_id = ${objectiveId} FOR NO KEY UPDATE`,
   );
   return exec.executeRaw<RawWorkObjectiveRow>(text, params);
+}
+
+/** Which of these work items the login may open. */
+export async function selectOpenableWorkIds(exec: WorkGraphSqlExec, limits: WorkLimits, objectiveIds: readonly string[]): Promise<string[]> {
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT o.objective_id FROM work_objectives o WHERE ${withinWorkLimits(limits)} AND o.objective_id = ANY (${objectiveIds}::text[])`,
+  );
+  return (await exec.executeRaw<{ objective_id: string }>(text, params)).map((row) => row.objective_id);
 }
 
 /** Asks about work that does not exist yet. */
@@ -916,17 +933,22 @@ export function insertWorkRouteIfAbsent(
   );
 }
 
-export async function isActiveWorkPrincipalInProject(
+/** Whether a worker has an active login that can open this work and report on it. */
+export async function canWorkerTakeWork(
   exec: WorkGraphSqlExec,
-  params: [principalId: string, projectId: string, serverNow: string],
+  work: WorkHandle,
+  [principalId, serverNow]: [principalId: string, serverNow: string],
 ): Promise<boolean> {
   const rows = await exec.executeRaw(
-    `SELECT 1 FROM work_principals
-      WHERE principal_id = $1 AND project_id = $2 AND revoked = false
-        AND 'work_report' = ANY (scopes)
-        AND (expires_at IS NULL OR expires_at > $3::timestamptz)
+    `SELECT 1 FROM work_principals p JOIN work_objectives o ON o.project_id = p.project_id
+      WHERE p.principal_id = $1 AND o.project_id = $2 AND o.objective_id = $3 AND p.revoked = false
+        AND 'work_report' = ANY (p.scopes)
+        AND (p.expires_at IS NULL OR p.expires_at > $4::timestamptz)
+        AND (p.task_id IS NULL OR p.task_id = o.task_id)
+        AND (p.objective_id IS NULL OR p.objective_id = o.objective_id)
+        AND (cardinality(p.isolation_domains) = 0 OR o.isolation_domain = ANY (p.isolation_domains))
       LIMIT 1`,
-    params,
+    [principalId, work.project_id, work.objective_id, serverNow],
   );
   return rows.length > 0;
 }

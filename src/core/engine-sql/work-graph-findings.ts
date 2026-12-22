@@ -6,8 +6,11 @@
  * Findings are read-only: nothing here claims, closes, or releases a hold.
  */
 import type { SweepScope, WorkHandle, WorkLimits } from '../work-graph/access.ts';
-import { renderFragment, sqlFragment } from './fragment.ts';
+import { renderFragment, sqlFragment, type SqlFragment } from './fragment.ts';
 import { withinWorkLimits, type RawWorkObjectiveRow, type WorkGraphSqlExec } from './work-graph.ts';
+
+/** Escapes a caller-chosen name the way joinKey does, so two different pairs of names never give one key. */
+const keyPart = (name: SqlFragment): SqlFragment => sqlFragment`replace(replace(${name}, '%', '%25'), ':', '%3A')`;
 
 type Absent<T> = { [K in keyof T]: T[K] | null };
 
@@ -52,7 +55,7 @@ export function selectWorkFindings(
         WHERE ${scope.sweep ? sqlFragment`true` : withinWorkLimits(scope)}
      ), found AS (
        SELECT 'unasked_owner_question' AS bucket, 'orphan_wait_detected' AS event_kind,
-              'orphan:' || o.objective_id || ':' || h.hold_id AS event_key,
+              'orphan:' || ${keyPart(sqlFragment`o.objective_id`)} || ':' || ${keyPart(sqlFragment`h.hold_id`)} AS event_key,
               o.project_id, o.objective_id, h.hold_id AS item_key, 0::bigint AS item_position, o.created_at AS found_at
          FROM scoped o JOIN work_holds h ON h.project_id = o.project_id AND h.objective_id = o.objective_id
         WHERE h.active = true AND h.waiting_on = 'owner_decision'
@@ -69,7 +72,7 @@ export function selectWorkFindings(
                            WHERE d.project_id = o.project_id AND d.objective_id = o.objective_id AND d.event_kind = 'durable_copy_recorded'
                              AND d.payload_json->>'artifact_sha256' = e.sha256)
        UNION ALL
-       SELECT 'unbounded_wait', 'unbounded_wait_flagged', 'wait:' || o.objective_id || ':' || w.watch_id,
+       SELECT 'unbounded_wait', 'unbounded_wait_flagged', 'wait:' || ${keyPart(sqlFragment`o.objective_id`)} || ':' || ${keyPart(sqlFragment`w.watch_id`)},
               o.project_id, o.objective_id, w.watch_id, 0::bigint, o.created_at
          FROM scoped o JOIN work_watches w ON w.project_id = o.project_id AND w.objective_id = o.objective_id
         WHERE w.watch_kind = 'external_subscription' AND w.status = 'open'
