@@ -31,8 +31,10 @@ import {
   type DoctorHome,
   type GbrainRun,
 } from './helpers/doctor-json-golden.ts';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+
+const REPO = join(import.meta.dir, '..');
 
 const DOCTOR_JSON = doctorJsonNormalizer();
 const homes: DoctorHome[] = [];
@@ -111,7 +113,12 @@ describe('gbrain doctor --json goldens (PGLite + early stops)', () => {
     const stderrOf = (lines: string[]) => (DOCTOR_JSON.apply(run(lines)) as { stderr: string[] }).stderr;
     const fast = ['[doctor.db_checks] start', '[doctor.db_checks] done'];
     expect(stderrOf(fast)).toEqual(fast);
-    expect(stderrOf([fast[0]!, '[doctor.db_checks] core_memory', '[doctor.db_checks] jsonb_integrity.pages.frontmatter', fast[1]!])).toEqual(fast);
+    expect(stderrOf([fast[0]!, '[doctor.db_checks] core_memory', '[doctor.db_checks] scanning queue health…', fast[1]!])).toEqual(fast);
+    const notes = [...new Bun.Glob('src/commands/doctor/checks/*.ts').scanSync(REPO)].flatMap(file =>
+      [...readFileSync(join(REPO, file), 'utf-8').matchAll(/\.heartbeat\((['`])(.+?)\1\)|\bstartHeartbeat\(progress, (['`])(.+?)\3\)/g)].map(m => (m[2] ?? m[4]!).replace(/\$\{[^}]*\}/g, 'x')));
+    expect(notes.length).toBeGreaterThan(50);
+    expect(notes).toContain('scanning queue health…');
+    expect(stderrOf([fast[0]!, ...notes.map(note => '[doctor.db_checks] ' + note), fast[1]!])).toEqual(fast);
     const kept = ['[doctor.db_checks] 3/10 (30%) core_memory', '[doctor.db_checks] core_memory failed: boom', '[doctor.pglite_probe] core_memory'];
     expect(stderrOf(kept)).toEqual(kept);
   });

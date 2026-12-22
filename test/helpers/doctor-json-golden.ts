@@ -24,8 +24,9 @@
  * prints for every 10 s a run takes, so a slow runner adds lines a fast one
  * never prints. The human doctor's `[doctor.db_checks] <check>` progress lines
  * go the same way (src/commands/doctor/heartbeat.ts prints one only when 5 s
- * have passed since the last line, naming whichever check runs then); its
- * `start` and `done` lines print on every run and stay pinned.
+ * have passed since the last line: the name of whichever check runs then, or a
+ * long scan's `scanning …` note, which ends in an ellipsis); its `start` and
+ * `done` lines print on every run and stay pinned.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -239,7 +240,7 @@ function maskSessionLaneCensus(report: unknown): unknown {
 }
 
 const READ_HEARTBEAT_LINE = /^\[gbrain\] still reading .+ \(\d+ s so far\); no result yet\.$/;
-const DOCTOR_CHECK_HEARTBEAT_LINE = /^\[doctor\.db_checks\] (?!(?:start|done)$)[a-z0-9_.]+$/;
+const DOCTOR_CHECK_HEARTBEAT_LINE = /^\[doctor\.db_checks\] (?!(?:start|done)$)(?:[a-z0-9_.]+|\S.*…)$/;
 
 export function doctorJsonNormalizer(extra: Array<[RegExp | string, string]> = [], name = 'doctor-json-v1') {
   return defineNormalizer<GbrainRun>(name, (run) => {

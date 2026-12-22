@@ -56,7 +56,8 @@ reproduce byte for byte. Each file is written by `test/helpers/golden.ts` as
   becomes `holds <reserved-bytes> reserved bytes`: receipts contain temp-home paths, so
   their byte count varies with the host's temp-directory path length.
   stderr lines are kept, except the read heartbeat's `still reading ... (N s so far)`
-  lines and the human doctor's `[doctor.db_checks] <check>` progress lines, which only a slow runner prints.
+  lines and the human doctor's timed `[doctor.db_checks] <check>` and `scanning …`
+  progress lines, which only a slow runner prints.
 - `doctor/early-stop-*.json` (`test/doctor-early-stop-golden.serial.test.ts`,
   `doctor-checks-v1`): `buildChecks` null-engine, `--fast`, connect-error and
   getStats-failure early stops.

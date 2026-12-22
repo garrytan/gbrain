@@ -5,4 +5,4 @@
 
 ### Tests
 - The queue-wake test that turned the nightly E2E run red (#6040) hung on that dropped stop. A forced case now covers it on PGLite, direct Postgres and PgBouncer.
-- The `gbrain doctor` content golden no longer fails on a slow machine, where doctor prints an extra timed progress line naming whichever check is running.
+- The `gbrain doctor` content golden no longer fails on a slow machine, where doctor prints extra timed progress lines about whichever check is running.
