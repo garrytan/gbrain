@@ -39,7 +39,7 @@ function hydratePrincipal(row: RawWorkPrincipalRow): WorkPrincipal {
     role: row.role,
     scopes: Array.isArray(row.scopes) ? row.scopes.map(String) : [],
     isolation_domains: Array.isArray(row.isolation_domains) ? row.isolation_domains.map(String) : [],
-    project_id: row.project_id ?? null,
+    project_id: row.project_id ?? '',
     task_id: row.task_id ?? null,
     objective_id: row.objective_id ?? null,
     thread_id: row.thread_id ?? null,
@@ -72,6 +72,9 @@ export async function authenticateWorkPrincipal(
     if (!Number.isFinite(expMs) || now().getTime() >= expMs) {
       throw new WorkGraphError('ERR_TOKEN_EXPIRED', 'Principal token has expired.');
     }
+  }
+  if (!row.project_id) {
+    throw new WorkGraphError('ERR_BLANKET_DATA_DENIED', 'This login names no project, so it can reach no work. The operator sets one.');
   }
 
   if (!isWorkOperation(toolName)) {
@@ -110,10 +113,10 @@ export function assertPrincipalCanAccessObjective(
   if (objective.project_id !== requestedProjectId) {
     throw zeroDisclosureError();
   }
-  if (principal.project_id !== null && principal.project_id !== objective.project_id) {
+  if (principal.project_id !== objective.project_id) {
     throw zeroDisclosureError();
   }
-  if (principal.task_id !== null && objective.task_id !== null && principal.task_id !== objective.task_id) {
+  if (principal.task_id !== null && principal.task_id !== objective.task_id) {
     throw zeroDisclosureError();
   }
   if (principal.objective_id !== null && principal.objective_id !== objective.objective_id) {
@@ -131,7 +134,7 @@ export function assertPrincipalProjectForClaim(
   requestedThreadId: string,
   requestedDomain: string,
 ): void {
-  if (principal.project_id !== null && principal.project_id !== requestedProjectId) {
+  if (principal.project_id !== requestedProjectId) {
     throw zeroDisclosureError();
   }
   if (principal.thread_id !== null && principal.thread_id !== requestedThreadId) {

@@ -139,7 +139,7 @@ export async function seedWorkPrincipals(
         s.role ?? 'worker',
         [...s.scopes],
         [...(s.isolation_domains ?? [])],
-        s.project_id ?? null,
+        s.project_id,
         s.task_id ?? null,
         s.objective_id ?? null,
         s.thread_id ?? null,
@@ -519,11 +519,7 @@ async function handleClaim(
     }
   }
 
-  const idemKey = buildIdempotencyKey(isolationDomain, objectiveId, expectedRevision, eventId);
-  const existingEv = (await selectWorkEventByIdempotencyKey(tx, idemKey))[0];
-  const replay = cachedResultIfMatching(existingEv, principal, projectId, objectiveId);
-  if (replay) return replay;
-
+  const idemKey = buildIdempotencyKey(projectId, isolationDomain, objectiveId, expectedRevision, eventId);
   if (expectedRevision === 1) {
     await insertWorkObjectiveIfAbsent(tx, [
       objectiveId,
@@ -744,7 +740,7 @@ async function handleReport(
 
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, objectiveId, revision, eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
   const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
   if (replay) return replay;
 
@@ -818,7 +814,7 @@ async function handleAttachEvidence(
 
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, objectiveId, revision, eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
   const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
   if (replay) return replay;
 
@@ -894,7 +890,7 @@ async function handleBlock(
 
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, objectiveId, revision, eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
   const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
   if (replay) return replay;
 
@@ -1065,7 +1061,7 @@ async function handleVerifyClose(
     throw new WorkGraphError('ERR_SELF_CLOSE_FORBIDDEN', 'Winning worker principal cannot verify/close its own objective.');
   }
 
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, objectiveId, revision, eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
   const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
   if (replay) return replay;
 
@@ -1151,7 +1147,7 @@ async function handleRequestJudgment(
 
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, objectiveId, Number(obj.revision), eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, Number(obj.revision), eventId);
   const replay = cachedResultIfMatching((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
   if (replay) return replay;
   const holdId = args.hold_id === undefined ? null : asNonEmptyString(args.hold_id, 'hold_id');

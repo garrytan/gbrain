@@ -154,9 +154,6 @@ export async function handleListActionable(
   args: Record<string, unknown>,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
-  if (principal.project_id === null) {
-    throw new WorkGraphError('ERR_BLANKET_DATA_DENIED', 'work_list_actionable requires a token pinned to one project.');
-  }
   if (args.project_id !== undefined && args.project_id !== principal.project_id) throw zeroDisclosureError();
   const limit = args.limit === undefined ? DEFAULT_LIMIT : args.limit;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIMIT) {

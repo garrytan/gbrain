@@ -346,6 +346,118 @@ for (const kind of testBackends()) {
       expect((await create(only, {}, 'objective-captain')).ok).toBe(true);
     }, TIMEOUT);
 
+    test('a login that names no project gets nothing', async () => {
+      const obj = newId();
+      expect((await create(obj, { decision_context: { note: 'lighthouse' } })).ok).toBe(true);
+      await seedWorkPrincipals(engine, [{ raw_token: token('nowhere'), principal_id: 'nowhere', role: 'captain', project_id: null as unknown as string, scopes: ENGINEER }]);
+      const claim = (objective: string) => call('nowhere', 'work_claim', {
+        ...base(objective), expected_revision: 1, isolation_domain: `domain:${HOME}`, thread_id: 't', next_action_owner: 'nowhere', next_deadline_utc: iso(HOUR),
+      });
+      const absent = newId();
+      const replies = [
+        await call('nowhere', 'work_get_status', base(obj)), await call('nowhere', 'work_get_decision_context', base(obj)), await claim(obj), await claim(absent),
+        await wake('nowhere', obj, 1, 'message_delivered'), await call('nowhere', 'work_list_actionable', {}),
+        await call('nowhere', 'work_block', { ...base(obj), revision: 1, block_kind: 'protected_wait_or_hold', reason: 'x', next_action_owner: 'nowhere' }),
+      ];
+      expect(replies.map((r) => r.code)).toEqual(replies.map(() => 'ERR_BLANKET_DATA_DENIED'));
+      expect(Number((await stored(obj)).revision)).toBe(1);
+      expect(await sql('SELECT 1 FROM work_objectives WHERE objective_id = $1', [absent])).toHaveLength(0);
+      expect(await sql('SELECT 1 FROM work_holds WHERE objective_id = $1', [obj])).toHaveLength(0);
+    }, TIMEOUT);
+
+    test('a login pinned to one task sees and changes only work that carries that task', async () => {
+      const [untagged, tagged] = [newId(), newId()];
+      const pinned = (id: string, role: string, scopes = ENGINEER) => ({ raw_token: token(id), principal_id: id, role, project_id: HOME, task_id: 'task-p', scopes });
+      await seedWorkPrincipals(engine, [pinned('task-worker', 'engineer'), pinned('task-lead', 'captain')]);
+      expect((await create(untagged, { decision_context: { note: 'lighthouse' } })).ok).toBe(true);
+      expect((await create(tagged, { task_id: 'task-p' })).ok).toBe(true);
+      const missing = await call('task-worker', 'work_get_status', base(newId()));
+      for (const tool of ['work_get_status', 'work_get_decision_context']) expect(await call('task-worker', tool, base(untagged))).toEqual(missing);
+      const claim = (objective: string) => call('task-worker', 'work_claim', {
+        ...base(objective), expected_revision: 1, isolation_domain: `domain:${HOME}`, thread_id: 't', next_action_owner: 'task-worker', next_deadline_utc: iso(HOUR),
+      });
+      expect((await claim(untagged)).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect((await create(newId(), { depends_on: [untagged] }, 'task-lead')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      const listed = (await ok('task-worker', 'work_list_actionable', { limit: 200 })).items.map((i: Body) => i.objective_id);
+      expect([listed.includes(untagged), listed.includes(tagged)]).toEqual([false, true]);
+      expect((await call('captain', 'work_block', { ...base(untagged), revision: 1, block_kind: 'protected_wait_or_hold', waiting_on: 'owner_decision', reason: 'x', next_action_owner: 'captain' })).ok).toBe(true);
+      expect((await list('task-lead', 'unasked_owner_question', { limit: 200 })).items).toEqual([]);
+      expect((await claim(tagged)).ok).toBe(true);
+    }, TIMEOUT);
+
+    test('handling a message creates no follow-up outside a pinned login', async () => {
+      const [only, inTask] = [newId(), newId()];
+      const pinned = (id: string, pins: Body) => ({ raw_token: token(id), principal_id: id, role: 'captain', project_id: HOME, scopes: ENGINEER, ...pins });
+      await seedWorkPrincipals(engine, [pinned('objective-lead', { objective_id: only }), pinned('follow-lead', { task_id: 'task-f' })]);
+      expect((await create(only)).ok).toBe(true);
+      expect((await create(inTask, { task_id: 'task-f' })).ok).toBe(true);
+      const [escaped, followUp] = [newId(), newId()];
+      for (const [who, obj, target] of [['objective-lead', only, escaped], ['follow-lead', inTask, followUp]] as const) {
+        expect((await wake(who, obj, 1, 'inbound_message', { message_id: '7' })).ok).toBe(true);
+        const handled = await wake(who, obj, 1, 'message_handled', { message_id: '7', follow_up_objective_id: target });
+        expect(handled.code ?? 'ok').toBe(who === 'objective-lead' ? 'ERR_NOT_FOUND_OR_DENIED' : 'ok');
+      }
+      expect(await sql('SELECT 1 FROM work_objectives WHERE objective_id = $1', [escaped])).toHaveLength(0);
+      expect((await stored(followUp)).task_id).toBe('task-f');
+      expect((await list('captain', 'unhandled_messages', { limit: 200 })).items.map((i: Body) => i.objective_id)).toContain(only);
+    }, TIMEOUT);
+
+    test('an observer cannot take released work through recovery', async () => {
+      const obj = newId();
+      const rev = await take(obj);
+      await sql(`UPDATE work_objectives SET state = 'unclaimed', state_rank = 0, owner_principal = NULL, worker_principal = NULL, dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [obj]);
+      await sql('UPDATE work_claims SET active = false WHERE objective_id = $1', [obj]);
+      const recover = (who: string) => call(who, 'work_recover_unclaimed', {
+        ...base(obj), expected_revision: rev, isolation_domain: `domain:${HOME}`, thread_id: 't', worker_operation_id: `op2-${obj}`, next_action_owner: who, next_deadline_utc: iso(HOUR),
+      });
+      expect((await recover('bot')).code).toBe('ERR_SCOPE_DENIED');
+      expect((await stored(obj)).state).toBe('unclaimed');
+      expect((await recover('worker')).recovery_triggered).toBe(true);
+    }, TIMEOUT);
+
+    test('a repeated create never returns another project\'s stored reply, even for the same principal name', async () => {
+      const [obj, event_id] = [newId(), `evt-${randomUUID()}`];
+      await seedWorkPrincipals(engine, [HOME, OTHER].map((project_id, i) => ({ raw_token: token(`twin-${i}`), principal_id: 'twin', role: 'captain', project_id, scopes: ENGINEER })));
+      const make = (who: string, project: string) => call(who, 'work_create_objective', { ...base(obj, project), event_id, isolation_domain: 'domain:shared' });
+      expect((await make('twin-0', HOME)).ok).toBe(true);
+      expect((await make('twin-0', HOME)).duplicate_suppressed).toBe(true);
+      const elsewhere = await make('twin-1', OTHER);
+      expect(elsewhere.code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect(JSON.stringify(elsewhere)).not.toContain(HOME);
+    }, TIMEOUT);
+
+    test('a colon in a name never makes two projects share a stored event', async () => {
+      const [tail, event_id] = [newId(), `evt-${randomUUID()}`];
+      const make = (who: string, project: string, objective: string, isolation_domain: string) =>
+        call(who, 'work_create_objective', { ...base(objective, project), event_id, isolation_domain });
+      expect((await make('captain', HOME, tail, 'domain:b1')).ok).toBe(true);
+      expect((await make('stranger', OTHER, `b1:${tail}`, 'domain')).ok).toBe(true);
+      const alerts = [[HOME, 'captain', tail, `x:y`], [OTHER, 'stranger', `b1:${tail}`, 'y']] as const;
+      for (const [project, who, objective, alert_id] of alerts) {
+        const reply = await call(who, 'work_record_wake_event', {
+          ...base(objective, project), revision: 1, event_kind: 'message_alert', alert_id, preview_message_id: '1', observed_at_utc: iso(),
+        });
+        expect([reply.objective_id, reply.duplicate_suppressed]).toEqual([objective, false]);
+      }
+    }, TIMEOUT);
+
+    test('an alert filed by a login with narrower limits neither blocks nor reveals one filed outside them', async () => {
+      const [mine, theirs] = [newId(), newId()];
+      const limited = (id: string, domain: string) => ({ raw_token: token(id), principal_id: id, role: 'observer', project_id: HOME, isolation_domains: [domain], scopes: ['work_read', 'work_claim'] });
+      await seedWorkPrincipals(engine, [limited('bot-a', 'domain:a'), limited('bot-b', 'domain:b')]);
+      expect((await create(mine, { isolation_domain: 'domain:a' })).ok).toBe(true);
+      expect((await create(theirs, { isolation_domain: 'domain:b' })).ok).toBe(true);
+      const alert = (who: string, objective: string, alert_id: string) => wake(who, objective, 1, 'external_alert', { alert_id, claimed_transition: 'pr_opened', claimed_revision: 1 });
+      const [poisoned, used] = [`al-${randomUUID()}`, `al-${randomUUID()}`];
+      expect((await alert('bot-a', theirs, poisoned)).code).toBe('ERR_NOT_FOUND_OR_DENIED');
+      expect((await alert('bot-b', theirs, poisoned)).ok).toBe(true);
+      expect((await alert('bot-b', theirs, used)).ok).toBe(true);
+      expect((await alert('bot-a', mine, used)).ok).toBe(true);
+      const seen = async (who: string) => JSON.stringify((await list(who, 'impossible_event', { limit: 200 })).items);
+      expect(await seen('bot-b')).not.toContain(poisoned);
+      expect(await seen('captain')).toContain(poisoned);
+    }, TIMEOUT);
+
     test('evidence that lands between the overdue scan and its row lock keeps the work with its worker', async () => {
       const obj = newId();
       const rev = await take(obj, { state_update: 'acked' });

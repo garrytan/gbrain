@@ -204,7 +204,7 @@ export interface WorkPrincipal {
   role: string;
   scopes: string[];
   isolation_domains: string[];
-  project_id: string | null;
+  project_id: string;
   task_id: string | null;
   objective_id: string | null;
   thread_id: string | null;
@@ -218,7 +218,7 @@ export interface WorkPrincipalSeed {
   role?: string;
   scopes: readonly string[];
   isolation_domains?: readonly string[];
-  project_id?: string | null;
+  project_id: string;
   task_id?: string | null;
   objective_id?: string | null;
   thread_id?: string | null;
@@ -318,13 +318,19 @@ export function screenForbiddenToolAndArgs(toolName: string, args: Record<string
   }
 }
 
+/** Joins caller-chosen names into one key. Escaping the separator keeps two different lists from ever giving the same key. */
+export function joinKey(...parts: string[]): string {
+  return parts.map((part) => part.replaceAll('%', '%25').replaceAll(':', '%3A')).join(':');
+}
+
 export function buildIdempotencyKey(
+  projectId: string,
   isolationDomain: string,
   objectiveId: string,
   revision: number,
   eventId: string,
 ): string {
-  return `${isolationDomain}:${objectiveId}:${revision}:${eventId}`;
+  return joinKey(projectId, isolationDomain, objectiveId, String(revision), eventId);
 }
 
 export function requireText(args: Record<string, unknown>, key: string): string {

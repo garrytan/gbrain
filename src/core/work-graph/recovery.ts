@@ -97,6 +97,9 @@ export async function handleRecoverUnclaimed(
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
 
   assertPrincipalProjectForClaim(principal, projectId, threadId, isolationDomain);
+  if (principal.role === 'observer') {
+    throw new WorkGraphError('ERR_SCOPE_DENIED', 'An observer records what other workers did and cannot claim work.');
+  }
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
   if (obj.isolation_domain !== isolationDomain) throw zeroDisclosureError();

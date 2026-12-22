@@ -726,7 +726,7 @@ export function selectActionableWorkObjectives(
          FROM work_objectives o
          LEFT JOIN work_claims c ON c.objective_id = o.objective_id AND c.active = true
         WHERE o.project_id = $1
-          AND ($2::text IS NULL OR o.task_id IS NULL OR o.task_id = $2)
+          AND ($2::text IS NULL OR o.task_id = $2)
           AND ($3::text IS NULL OR o.objective_id = $3)
           AND (cardinality($4::text[]) = 0 OR o.isolation_domain = ANY ($4::text[]))
           AND o.state <> 'verified_closed'

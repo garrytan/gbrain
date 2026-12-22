@@ -83,7 +83,7 @@ async function handleNotice(
   ctx: WakeContext,
 ): Promise<Record<string, unknown>> {
   const obj = assertPrincipalCanAccessObjective(principal, ctx.projectId, (await selectWorkObjective(tx, ctx.objectiveId))[0]);
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, ctx.objectiveId, ctx.revision, ctx.eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, ctx.objectiveId, ctx.revision, ctx.eventId);
   const replay = async () => cachedWakeReplay((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, ctx.projectId, ctx.objectiveId);
   const seen = await replay();
   if (seen) return seen;
@@ -379,7 +379,7 @@ export async function handleRecordWakeEvent(
 
   const locked = (await selectWorkObjectiveForUpdate(tx, objectiveId))[0];
   const obj = assertPrincipalCanAccessObjective(principal, projectId, locked);
-  const idemKey = buildIdempotencyKey(obj.isolation_domain, objectiveId, revision, eventId);
+  const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, objectiveId, revision, eventId);
   const replay = cachedWakeReplay((await selectWorkEventByIdempotencyKey(tx, idemKey))[0], principal, projectId, objectiveId);
   if (replay) return replay;
 

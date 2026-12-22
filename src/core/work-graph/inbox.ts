@@ -21,6 +21,7 @@ import {
 import { assertPrincipalCanAccessObjective } from './auth.ts';
 import {
   isProjectCoordinator,
+  joinKey,
   parseJsonObject,
   requireText,
   WorkGraphError,
@@ -92,8 +93,12 @@ export async function handleExternalAlert(
     ? new WorkGraphError('ERR_IMPOSSIBLE_EVENT', 'Postgres contradicts this alert. It was recorded for review and changed nothing.')
     : zeroDisclosureError();
 
-  const impossibleKey = `impossible:${ctx.projectId}:${alertId}`;
-  const confirmedKey = `alert:${ctx.projectId}:${alertId}`;
+  // A login with narrower limits keeps its alerts apart: a shared id would tell it about work it cannot see, or let it block that alert.
+  const limited = principal.isolation_domains.length > 0 || principal.task_id !== null || principal.objective_id !== null;
+  const limits = JSON.stringify([principal.isolation_domains.toSorted(), principal.task_id, principal.objective_id]);
+  const alertKey = [ctx.projectId, ...(limited ? [limits] : []), alertId];
+  const impossibleKey = joinKey('impossible', ...alertKey);
+  const confirmedKey = joinKey('alert', ...alertKey);
   const priorImpossible = (await selectWorkEventByIdempotencyKey(tx, impossibleKey))[0];
   if (priorImpossible) return refusal(priorImpossible.objective_id);
   const priorConfirmed = (await selectWorkEventByIdempotencyKey(tx, confirmedKey))[0];
@@ -166,7 +171,7 @@ export async function handleMessageEvent(
 
   if (ctx.eventKind === 'message_alert') {
     const alertId = requireText(args, 'alert_id');
-    const key = `message-alert:${obj.objective_id}:${alertId}`;
+    const key = joinKey('message-alert', obj.objective_id, alertId);
     return await prior(key) ?? record(key, { alert_id: alertId, preview_message_id: messageId });
   }
   const inboxKey = `inbox:${obj.objective_id}:${messageId}`;
@@ -183,6 +188,7 @@ export async function handleMessageEvent(
     throw new WorkGraphError('ERR_STALE_REVISION', `Stale revision ${ctx.revision} < current ${obj.revision}.`);
   }
   const followUpId = requireText(args, 'follow_up_objective_id');
+  if (principal.objective_id !== null && followUpId !== principal.objective_id) throw zeroDisclosureError();
   const created = await insertRoutedWorkObjective(tx, [
     followUpId, obj.isolation_domain, obj.project_id, obj.task_id, '[]',
     JSON.stringify({ title: `Follow up on message ${messageId}`, source_objective_id: obj.objective_id, message_id: messageId }),

@@ -52,7 +52,7 @@ export function selectWorkFindings(
     `WITH scoped AS (
        SELECT o.* FROM work_objectives o
         WHERE ($1::text IS NULL OR o.project_id = $1)
-          AND ($2::text IS NULL OR o.task_id IS NULL OR o.task_id = $2)
+          AND ($2::text IS NULL OR o.task_id = $2)
           AND ($3::text IS NULL OR o.objective_id = $3)
           AND (cardinality($4::text[]) = 0 OR o.isolation_domain = ANY ($4::text[]))
      ), found AS (
@@ -97,7 +97,7 @@ export function selectWorkFindings(
        SELECT 'impossible_event', NULL, NULL, i.objective_id, i.payload_json->>'alert_id', 0::bigint, COALESCE(o.created_at, i.created_at)
          FROM work_events i LEFT JOIN scoped o ON o.objective_id = i.objective_id
         WHERE i.event_kind = 'impossible_event' AND i.project_id = $1
-          AND (o.objective_id IS NOT NULL OR (i.objective_id IS NULL AND $2::text IS NULL AND $3::text IS NULL))
+          AND (o.objective_id IS NOT NULL OR (i.objective_id IS NULL AND $2::text IS NULL AND $3::text IS NULL AND cardinality($4::text[]) = 0))
        UNION ALL
        SELECT 'unhandled_messages', NULL, NULL, o.objective_id, m.payload_json->>'message_id',
               (m.payload_json->>'position')::bigint, o.created_at

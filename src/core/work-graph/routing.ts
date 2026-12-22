@@ -144,7 +144,7 @@ export async function handleCreateObjective(
     JSON.stringify(pinnedRefs), JSON.stringify({ ...parseJsonObject(args.decision_context), ...(title === null ? {} : { title }) }),
     target.owner, graceSeconds, progressGrace, dependsOn,
   ]))[0];
-  const idemKey = buildIdempotencyKey(target.domain, objectiveId, 1, eventId);
+  const idemKey = buildIdempotencyKey(target.projectId, target.domain, objectiveId, 1, eventId);
   if (!inserted) {
     const prior = (await selectWorkEventByIdempotencyKey(tx, idemKey))[0];
     if (prior?.event_kind === 'objective_created' && prior.actor_principal === principal.principal_id) {
