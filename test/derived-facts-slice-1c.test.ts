@@ -1647,6 +1647,11 @@ for (const backend of testBackends()) {
       }
       const inline = await insertInlinePage(engine, { slug: 'notes/marked-inline' });
       await markFactsPending(engine, { pageId: inline.id, revision: inline.revision, compiledTruth: inline.body, policyHash, writePolicy });
+      // The lost job had already sent the old text when its worker died, so the row also carries an unsettled dispatch.
+      await engine.executeRaw(`UPDATE page_extraction_state SET dispatched_at = now() - interval '1 hour', last_attempted_revision = $1 WHERE page_id = $2`, [inline.revision, inline.id]);
+      // An older version left this row when its wider scan failed on an imported page.
+      const imported = await insertInlinePage(engine, { slug: 'notes/imported-never-marked' });
+      await recordDerivedCoverageOutcomeSql(engine, { pageId: imported.id, pipeline: 'facts_backstop', readRevision: imported.revision, outcome: 'deferred', errorCode: 'reconcile_Error', budgetDelta: 0 });
       const r2 = randomUUID();
       const body2 = `${EXTRACTABLE_BODY}\n\nAlice Example now also leads the second team at Acme Example.`;
       await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid, compiled_truth = $2 WHERE id = $3`, [r2, body2, inline.id]);
@@ -1664,8 +1669,8 @@ for (const backend of testBackends()) {
           };
         },
       }) as BrainEngine;
-      expect(await reconcileDueFactsPages(marksLate, { limit: 20 })).toMatchObject({ enqueued: 1, skippedPolicy: 2, errors: 0 });
-      expect([await jobsFor(seg.id), await jobsFor(segChanged.id), await jobsFor(inline.id)]).toEqual([1, 0, 0]);
+      expect(await reconcileDueFactsPages(marksLate, { limit: 20 })).toMatchObject({ enqueued: 1, skippedPolicy: 3, errors: 0 });
+      expect([await jobsFor(seg.id), await jobsFor(segChanged.id), await jobsFor(inline.id), await jobsFor(imported.id)]).toEqual([1, 0, 0, 0]);
       expect((await readDerivedCoverageRowSql(engine, segChanged.id, 'facts_backstop'))?.outcome).toBe('skipped_policy');
       expect((await readDerivedCoverageRowSql(engine, inline.id, 'facts_backstop'))?.outcome).toBe('pending');
 

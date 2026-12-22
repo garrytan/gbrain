@@ -874,6 +874,13 @@ async function markedTextIsLive(
   return { same: hash === liveHash, liveHash };
 }
 
+/** An unmanaged brain has no write request to check, so the mark itself must cover the page. A row without one is no write's offer. */
+async function aWriteOfferedLiveText(engine: BrainEngine, row: DueDerivedPageRow, snap: PageSnapshot): Promise<boolean> {
+  if (row.write_policy == null) return false;
+  if (row.write_policy.pending_revision === row.knowledge_revision) return true;
+  return (await markedTextIsLive(engine, row, snap)).same !== false;
+}
+
 async function handleTerminalSkipInReconcile(
   engine: BrainEngine,
   row: DueDerivedPageRow,
@@ -883,7 +890,6 @@ async function handleTerminalSkipInReconcile(
     pageId: row.page_id,
     revision: row.knowledge_revision,
     reason,
-    judgedMark: row.write_policy?.pending_revision ?? null,
   });
   if (cleared) return;
 
@@ -1046,8 +1052,14 @@ export async function reconcileDueFactsPages(
         }
         persistenceRequestId = auth.requestId;
         remoteWrite = auth.remoteWrite;
-      } else if (row.write_policy?.pending_revision !== row.knowledge_revision && (await markedTextIsLive(engine, row, snap)).same === false) {
-        await handleTerminalSkipInReconcile(engine, row, 'text_not_offered');
+      } else if (!opts.includeRevisionDrift && !(await aWriteOfferedLiveText(engine, row, snap))) {
+        // The page's current text was never sent, so an old dispatch has nothing to settle for it.
+        await clearStaleFactsAuthorityOnSkipSql(engine, {
+          pageId: row.page_id,
+          revision: row.knowledge_revision,
+          reason: 'text_not_offered',
+          judgedMark: row.write_policy?.pending_revision ?? null,
+        });
         res.skippedPolicy++;
         continue;
       }
