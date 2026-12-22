@@ -32,12 +32,17 @@ export async function listPurgePlaceTables(raw: EngineRawRead): Promise<PlaceTab
   });
 }
 
-/** What to look for: PostgreSQL patterns of a purged fact's `fact_id=<id>` entry, and the claim's own words (`lowered` for text, `claims` for bytes). */
-export interface PlaceNeedles { linked: string[]; lowered: string[]; claims: string[] }
+/** What to look for: PostgreSQL patterns of a purged fact's `fact_id=<id>` entry, and the claim's own words with single spaces between them (`squashBlanks`; `quoted` for text and stored JSON, `claims` for bytes). */
+export interface PlaceNeedles { linked: string[]; quoted: string[]; claims: string[] }
 export interface PlaceRow { source: string | null; slug: string | null; state: string | null; linked: boolean; quoted: boolean; rows: number; total: number }
 
 /** The blanks String.prototype.trim removes and PostgreSQL's \\s may not: the timeline parser trims them around a detail line. */
-const BLANKS = '(?:[\\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|\\\\[0-7]{3})*';
+const BLANK = '\\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff', BLANKS = `(?:[${BLANK}]|\\\\[0-7]{3})*`;
+/** Line wraps and doubled spaces do not hide a quoted claim: every run of blanks, also one written as `\\n` in stored JSON, is one space. */
+const BLANK_RUN = `([${BLANK}]|\\\\[nrt])+`, BLANK_RUN_JS = new RegExp(BLANK_RUN, 'gu');
+export const squashBlanks = (text: string): string => text.replace(BLANK_RUN_JS, ' ');
+/** The longest word of each needle: a row without it is ruled out before its blanks are squashed. */
+const anchors = (needles: readonly string[]) => needles.map(n => n.split(' ').reduce((a, b) => b.length > a.length ? b : a, ''));
 /**
  * Patterns of a line that reads one of the `fact_id=<id>` markers, 500 markers each. Stored JSON writes the line break as
  * `\n` or ends the string there, and bytes read through encode(…, 'escape') write a non-ASCII blank in octal.
@@ -53,8 +58,10 @@ export async function searchPurgePlaceTable(raw: EngineRawRead, place: PlaceTabl
   const read = (c: PlaceTable['columns'][number]) => c.bytes ? sqlFragment`encode(t.${trustedSql(quoteIdentifier(c.name))},'escape')` : sqlFragment`t.${trustedSql(quoteIdentifier(c.name))}::text`;
   const linked = needles.linked.length ? place.columns.map(c => sqlFragment`COALESCE(strpos(${read(c)},'fact_id=')>0 AND ${read(c)} ~ ANY(${needles.linked}::text[]),false)`) : [];
   const quoted = needles.claims.length ? place.columns.map(c => c.bytes
-    ? sqlFragment`EXISTS (SELECT 1 FROM unnest(${needles.claims}::text[]) n WHERE strpos(lower(${read(c)}),lower(encode(convert_to(n,'UTF8'),'escape')))>0)`
-    : sqlFragment`EXISTS (SELECT 1 FROM unnest(${needles.lowered}::text[]) n WHERE strpos(lower(${read(c)}),n)>0)`) : [];
+    ? sqlFragment`EXISTS (SELECT 1 FROM unnest(${needles.claims}::text[], ${anchors(needles.claims)}::text[]) n(claim, word) WHERE strpos(lower(${read(c)}),lower(encode(convert_to(n.word,'UTF8'),'escape')))>0
+        AND strpos(regexp_replace(lower(${read(c)}),${BLANK_RUN},' ','g'),lower(encode(convert_to(n.claim,'UTF8'),'escape')))>0)`
+    : sqlFragment`EXISTS (SELECT 1 FROM unnest(${needles.quoted}::text[], ${anchors(needles.quoted)}::text[]) n(claim, word) WHERE strpos(lower(${read(c)}),lower(n.word))>0
+        AND strpos(regexp_replace(lower(${read(c)}),${BLANK_RUN},' ','g'),lower(n.claim))>0)`) : [];
   if (!linked.length && !quoted.length) return [];
   const any = (parts: SqlFragment[]) => parts.length ? sqlFragment`(${joinFragments(parts, ' OR ')})` : sqlFragment`false`;
   const own = place.has.has('source_id'), page = place.table === 'links' ? 'from_page_id' : 'page_id', joined = !own && place.has.has(page);

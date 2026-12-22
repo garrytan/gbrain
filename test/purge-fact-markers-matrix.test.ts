@@ -3,7 +3,7 @@
  *
  * 1. Protects: (a) each place alone keeps a purge `incomplete`, exit 75, and is named: page text, saved versions (inline and
  *    segmented), trashed pages, write records, queued writes, page files, unused stored segments; for an entry linked by
- *    `fact_id=<id>` and for the claim's own words. (b) An unfinished search, one that never ran, and one the other probes'
+ *    `fact_id=<id>` and for the claim's own words, also across a line wrap. (b) An unfinished search, one that never ran, and one the other probes'
  *    deadline cuts are never `complete`; `--status --match` with the text settles them. (c) A page that changes storage during
  *    the search is still seen. (d) Every segmented page is read: 999, 1,000, 1,001 and more than one read's worth, the match
  *    last. (e) After a restore, replay names what is left, deletes rows extracted again, keeps a separate `partial` visible,
@@ -330,7 +330,8 @@ for (const kind of testBackends()) {
         await e().executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
         await e().executeRaw("DELETE FROM persistence_requests WHERE principal_id='test'");
       });
-      for (const [name, leave] of Object.entries(places)) for (const [form, text] of [['linked', (id: number) => bullet('Reworded', `fact_id=${id}`)], ['quoted', (_: number, fact: string) => `He said: ${fact.toUpperCase()}\n`]] as const) {
+      for (const [name, leave] of Object.entries(places)) for (const [form, text] of [['linked', (id: number) => bullet('Reworded', `fact_id=${id}`)], ['quoted', (_: number, fact: string) => `He said: ${fact.toUpperCase()}\n`],
+        ['wrapped', (_: number, fact: string) => `He said: ${fact.replace(' ', '\n  ').replace('noted ', 'noted  ')}\n`]] as const) {
         test(`${name.trim()}${name.endsWith(' ') ? ' (segmented)' : ''}, ${form}`, () => withEnv(env, async () => {
           const place = name.trim(), key = `${place}-${name.endsWith(' ') ? 'segmented-' : ''}${form}`.replaceAll('_', '-');
           const fact = `Acme Example noted the ${key} matter.`;

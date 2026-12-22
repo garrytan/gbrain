@@ -19,7 +19,7 @@ import { readSegmentedBody } from '../page-body/ingest.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
 import { PURGED_FACT_IDS_KEY } from '../engine-sql/timeline.ts';
 import { mirroredFactTimelineDetails } from '../engine-sql/facts-purge.ts';
-import { linkedEntryPatterns, listPurgePlaceBodies, listPurgePlaceTables, listPurgePlaceVersionBodies, readOneSnapshot, readSeparateFacts, searchPurgePlaceTable, type PlaceBody, type PlaceNeedles, type PlaceTable } from '../engine-sql/purge-places.ts';
+import { linkedEntryPatterns, listPurgePlaceBodies, listPurgePlaceTables, listPurgePlaceVersionBodies, readOneSnapshot, readSeparateFacts, searchPurgePlaceTable, squashBlanks, type PlaceBody, type PlaceNeedles, type PlaceTable } from '../engine-sql/purge-places.ts';
 
 /** A place that holds the words (`found`) or was not read to its end (`unchecked`, with the `reason`). */
 export interface PurgePlace {
@@ -83,7 +83,7 @@ async function segmentedBodyHolds(engine: BrainEngine, sourceId: string, body: P
     }
     const text = utf8.decode(part.bytes);
     if (words.length) {
-      const joined = tail + text.toLowerCase();
+      const joined = squashBlanks(tail + text.toLowerCase());
       quoted ||= words.some(w => joined.includes(w));
       tail = keep ? joined.slice(-keep) : '';
     }
@@ -97,6 +97,9 @@ async function segmentedBodyHolds(engine: BrainEngine, sourceId: string, body: P
   return { linked: linked || markers.has(open.trim()), quoted };
 }
 
+/** A claim as it is looked for in text whose blanks are squashed: lower case, single spaces. */
+const quotable = (claims: readonly string[]) => claims.map(c => squashBlanks(c.trim().toLowerCase()));
+
 const MARKDOWN = /\.(md|mdx|markdown)$/i;
 async function* markdownFiles(dir: string): AsyncIterable<string> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -109,7 +112,7 @@ async function* markdownFiles(dir: string): AsyncIterable<string> {
 
 /** The Markdown files under `root` that hold a needle. Every one is read; an unreadable tree or file throws. */
 export async function searchPageFiles(root: string, factIds: readonly number[], claims: readonly string[], inTime: () => void = () => {}): Promise<Array<{ path: string; sha256: string; linked: boolean; quoted: boolean }>> {
-  const markers = new Set(mirroredFactTimelineDetails(factIds)), words = claims.map(c => c.toLowerCase());
+  const markers = new Set(mirroredFactTimelineDetails(factIds)), words = quotable(claims);
   const hits: Array<{ path: string; sha256: string; linked: boolean; quoted: boolean }> = [];
   for await (const file of markdownFiles(root)) {
     inTime();
@@ -117,7 +120,7 @@ export async function searchPageFiles(root: string, factIds: readonly number[], 
     if (!bytes) continue;
     const text = bytes.toString('utf8');
     const linked = text.includes('fact_id=') && text.split('\n').some(line => markers.has(line.trim()));
-    const lower = words.length ? text.toLowerCase() : '';
+    const lower = words.length ? squashBlanks(text.toLowerCase()) : '';
     const quoted = words.some(w => lower.includes(w));
     if (linked || quoted) hits.push({ path: relative(root, file).split(sep).join('/'), sha256: createHash('sha256').update(bytes).digest('hex'), linked, quoted });
   }
@@ -148,9 +151,9 @@ export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchI
   const { sourceId, factIds } = input, claims = [...new Set((input.claims ?? []).filter(c => c.trim()))];
   const deadline = performance.now() + budgetMs;
   const inTime = () => { if (!input.restore && performance.now() >= deadline) throw new SearchStopped('time_limit'); };
-  const words = claims.map(c => c.toLowerCase());
+  const words = quotable(claims);
   const markers = new Set(mirroredFactTimelineDetails(factIds));
-  const needles: PlaceNeedles = { linked: linkedEntryPatterns([...markers]), claims, lowered: [...new Set(words.flatMap(w => [w, JSON.stringify(w).slice(1, -1)]))] };
+  const needles: PlaceNeedles = { linked: linkedEntryPatterns([...markers]), claims: claims.map(c => squashBlanks(c.trim())), quoted: [...new Set(claims.flatMap(c => [c.trim(), JSON.stringify(c.trim()).slice(1, -1)]).map(squashBlanks))] };
   const out: PlaceSearch = { places: [], checked: [], awaiting: [], separate: [] };
   if (!markers.size && !claims.length) return out;
   const kept = { pages: new Set<string>(), files: new Set<string>() };

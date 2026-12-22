@@ -593,14 +593,14 @@ fact's 8-character token; without a terminal it needs `--yes` and
 the file rewrite still running, exit 10), `complete` (exit 0) or `incomplete`
 (exit 75: an effect failed, or the wording may still be somewhere).
 
-**`complete` means GBrain read every place in this brain that can hold the
+**`complete` means GBrain read every place in the fact's source that can hold the
 wording and found none:** pages, trashed pages, saved versions, search chunks,
 timeline rows, write records, queued writes, stored segments and the source's
 Markdown files. It looks for the fact's own words and for timeline entries
 linked to it by a line reading `fact_id=<id>`. It does not look for other
-wordings, and it is not physical erasure. The same statement saved as a separate
-fact about another entity stays: the message names that entity, and its pages do
-not keep this purge open.
+wordings or in the brain's other sources, and it is not physical erasure. The same
+statement saved as a separate fact about another entity stays: the message names
+that entity, and its pages do not keep this purge open.
 
 `incomplete` says in plain words where the wording may still appear, or which
 place could not be checked (a time limit, a permission, a checkout on another
@@ -675,7 +675,7 @@ after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
 A replayed fact purge follows the same rule: it is `incomplete` while any place in
-the restored brain may still hold the wording. `gbrain backup restore` and
+the restored source may still hold the wording. `gbrain backup restore` and
 `gbrain beliefs replay-purges --apply` then exit 75 and name the places, and
 `gbrain doctor --only belief_ledger_coverage` keeps warning. Check again with
 `gbrain forget --purge --status --request-id <id> --match "<the fact's text>"`.
