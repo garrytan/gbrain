@@ -319,6 +319,7 @@ async function listCandidatePages(
     // #5211: an atom is a fragment of a page that is itself a candidate; a legacy atom carries no writer stamp.
     "type IS DISTINCT FROM 'atom'",
     // #5212: never propose takes from the dream cycle's own output.
+    "(type IS DISTINCT FROM 'event' OR COALESCE(frontmatter->>'captured_via', '') NOT LIKE 'life-chronicle:%')",
     "COALESCE(frontmatter->>'dream_generated', '') <> 'true'",
     "COALESCE(frontmatter->>'extracted_by', '') NOT LIKE 'extract_atoms%'",
     "COALESCE(frontmatter->>'synthesized_by', '') NOT LIKE 'synthesize_concepts%'",
