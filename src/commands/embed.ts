@@ -1161,8 +1161,7 @@ async function embedPage(
           const prepared = attempt++ === 0 ? origin : await readProjectionSnapshot(engine, slug, page.source_id, { allowUnsealed: true, requireLiveSource: true });
           if (!prepared || prepared.snapshot.revision !== snapshot.revision || prepared.snapshot.page.id !== page.id
             || prepared.snapshot.sourceIncarnation !== snapshot.sourceIncarnation) throw new PageRevisionConflictError(snapshot.revision, prepared?.snapshot.revision ?? null);
-          if (prepared.snapshot.page.text_projection_revision !== snapshot.revision || !prepared.chunks.length) await installPageProjection(engine, prepared,
-            prepared === origin ? inputs : await prepareProseChunks(prepared.snapshot.page, prepared.maxChunkTokens, prepared.fenceOverlay), { seal: true });
+          if (prepared.snapshot.page.text_projection_revision !== snapshot.revision || !prepared.chunks.length) await installPageProjection(engine, prepared, prepared === origin ? inputs : await prepareProseChunks(prepared.snapshot.page, prepared.maxChunkTokens, prepared.fenceOverlay), { seal: true });
         });
       } catch (error) {
         if (!(error instanceof PageRevisionConflictError)) throw error;

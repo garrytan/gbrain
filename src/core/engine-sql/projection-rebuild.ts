@@ -181,11 +181,11 @@ export async function releaseDeferredReplacementClaim(raw: EngineRawRead, slug: 
  * queued rebuild re-chunks (an image, a code page without a recorded source path, a body stored in segments) keeps its seal.
  */
 export async function queuePageProjectionJob(raw: EngineRawRead, sourceId: string, slug: string, reason: string): Promise<void> {
-  await raw(`WITH due AS (UPDATE pages p SET text_projection_revision='${REBUILD_DUE_REVISION}'::uuid
+  await raw(`WITH due AS (UPDATE pages p SET text_projection_revision=$4::uuid
       WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL AND p.text_projection_revision=p.knowledge_revision
         AND p.body_storage IS DISTINCT FROM 'segmented' AND (p.page_kind='markdown' OR (p.page_kind='code' AND COALESCE(p.frontmatter->>'file',p.source_path) IS NOT NULL)))
     INSERT INTO page_projection_jobs(source_incarnation,slug,revision,reason)
     SELECT s.incarnation,p.slug,p.knowledge_revision,$3 FROM pages p JOIN sources s ON s.id=p.source_id
     WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL
-    ON CONFLICT(source_incarnation,slug) DO UPDATE SET revision=EXCLUDED.revision,reason=EXCLUDED.reason,updated_at=now()`, [sourceId, slug, reason]);
+    ON CONFLICT(source_incarnation,slug) DO UPDATE SET revision=EXCLUDED.revision,reason=EXCLUDED.reason,updated_at=now()`, [sourceId, slug, reason, REBUILD_DUE_REVISION]);
 }

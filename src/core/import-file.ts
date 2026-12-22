@@ -631,8 +631,7 @@ export async function importFromContent(
     // dispositions) in the provider-free path used by background rebuilds too.
     const bodyBytes = Buffer.byteLength(parsed.compiled_truth, 'utf-8') + Buffer.byteLength(parsed.timeline ?? '', 'utf-8');
     const storage = await stringWriteStorage(engine, bodyBytes, bodyStorageOf(existing));
-    const fenced = storage.storage === 'segmented' ? null : await prepareRefreshableFenceChunks(engine, sourceId ?? 'default', slug, parsed);
-    const chunks: ChunkInput[] = fenced?.chunks ?? [];
+    const { chunks, refresh: refreshFenceChunks } = storage.storage === 'segmented' ? { chunks: [], refresh: async () => false } : await prepareRefreshableFenceChunks(engine, sourceId ?? 'default', slug, parsed);
 
     // Embedding failures propagate unless onPostCommitEmbedding lets the caller
     // report enrichment separately from the already-persisted content.
@@ -721,15 +720,7 @@ export async function importFromContent(
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
       if (!opts.coordinated) await assertImportBase(tx, slug, txOpts.sourceId, existing, reused.size > 0);
       // #13556: a fence row whose state changed since the preparation is chunked as it stands now; this write settles the rebuild that change queued.
-      const refreshed = await fenced?.refresh(tx);
-      if (refreshed) {
-        const embedded = new Map(chunks.filter(c => c.embedding).map(c => [`${c.chunk_source}\0${c.chunk_text}`, c]));
-        chunks.splice(0, chunks.length, ...refreshed.map(c => {
-          const { embedding, token_count, model } = embedded.get(`${c.chunk_source}\0${c.chunk_text}`) ?? {};
-          return embedding ? { ...c, embedding, token_count, model } : c;
-        }));
-        if (!noEmbed && chunks.some(c => !c.embedding)) embeddingDeferred = true;
-      }
+      if (await refreshFenceChunks(tx) && !noEmbed && chunks.some(c => !c.embedding)) embeddingDeferred = true;
       // #5984: the canonical writes go out in two pipelined waves of mutually independent statements; the
       // second depends on the first (the page row and its id, the old chunks gone). A failure rolls back the caller's transaction.
       // v0.29.1 — compute effective_date from frontmatter precedence chain.

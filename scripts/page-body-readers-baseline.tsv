@@ -421,8 +421,11 @@ src/core/link-temporal-evidence.ts	deriveTemporalEvidence	field	STREAM
 src/core/links-fence.ts	linksFenceSection	field	SEGW	callers pass a page read whole (wholeBodySnapshot) or skip a segmented body they did not read
 src/core/links-fence.ts	readPageLinksFence	field	SEGW	callers pass a page read whole (wholeBodySnapshot) or skip a segmented body they did not read
 src/core/markdown-chunks.ts	overlaidChunks	field	STREAM	
+src/core/markdown-chunks.ts	markedFenceChunkTexts	field	STREAM	#13556: its one caller, the scan for lost rebuilds, excludes segmented pages in SQL
 src/core/markdown-chunks.ts	prepareFenceAwareMarkdownChunks	call:prepareMarkdownChunks	STREAM	
 src/core/markdown-chunks.ts	prepareFenceAwareMarkdownChunks	field	STREAM	
+src/core/markdown-chunks.ts	prepareRefreshableFenceChunks	call:prepareMarkdownChunks	STREAM	#13556: the importer's inline arm; a segmented write never calls it
+src/core/markdown-chunks.ts	prepareRefreshableFenceChunks	field	STREAM	#13556: the importer's inline arm; a segmented write never calls it
 src/core/markdown.ts	parseMarkdown	field	STREAM	
 src/core/markdown.ts	serializePageToMarkdown	call:serializeMarkdown	SEGW	
 src/core/markdown.ts	serializePageToMarkdown	field	STREAM	
@@ -504,6 +507,8 @@ src/core/page-state/materialize.ts	materializePageSnapshot	field	SEGW	assertInli
 src/core/page-state/materialize.ts	materializePageSnapshot	sql	SEGW	assertInlineBody before the UPDATE
 src/core/page-state/projection-schema.ts	PAGE_PROJECTION_ACTIVATION_SQL	sql	NONE	not a live reader: v153 runs once at activation, over inline pages only (segmented pages did not exist); the regex scans for fence and private-key markers (#9192)
 src/core/page-state/projection-schema.ts	PAGE_SEARCH_VECTOR_TRIGGER_SQL	sql	STREAM	trigger DDL: the search vector reads timeline for inline rows and timeline_lead for segmented rows (lane 1a)
+src/core/page-state/lost-rebuilds.ts	lostItsRebuild	field	STREAM	#13556: the scan's SQL excludes segmented pages
+src/core/page-state/projections.ts	installPageProjection	field	STREAM	#13556: re-reads the fence rows of an inline Markdown page; a segmented page is rebuilt by page-body/projection.ts
 src/core/page-state/projections.ts	preparePageProjection	call:prepareMarkdownChunks	STREAM	
 src/core/page-state/projections.ts	readGuardedProjectionSnapshot	field	STREAM	
 src/core/page-state/projections.ts	sealImportedPage	field	STREAM	

@@ -39,17 +39,15 @@ const fenceRow = (filter = 'TRUE') => `EXISTS (SELECT 1 FROM facts f WHERE f.sou
 const CANDIDATE = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.body_storage IS DISTINCT FROM 'segmented' AND ${currentTextProjectionFilter('p')}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)
   AND CASE WHEN ${fenceRow()} THEN ${fenceRow(`${trustRankSql('f.trust_tier')} < ${trustRankSql('p.trust_tier')}`)}
-    OR EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND ${MARKED} OFFSET 0) ELSE false END`;
+    OR EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND ${chunkGenerationFilter('p', 'c')} AND ${MARKED} OFFSET 0) ELSE false END`;
 export const LOST_REBUILD_WINDOW_SQL = `SELECT p.id, p.source_id, p.slug, (${CANDIDATE}) AS candidate FROM pages p WHERE p.id > $1 ORDER BY p.id LIMIT ${SCAN_WINDOW}`;
 
-async function lostItsRebuild(engine: BrainEngine, pageId: number, sourceId: string, slug: string): Promise<boolean> {
-  const [page] = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null; frontmatter: Record<string, unknown> | null }>(
-    'SELECT compiled_truth, timeline, frontmatter FROM pages WHERE id = $1', [pageId]);
-  if (!page || isQuarantined(page.frontmatter)) return false;
+async function lostItsRebuild(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const page = (await engine.readPageSnapshot(slug, { sourceId }))?.page;
+  if (!page || page.deleted_at || isQuarantined(page.frontmatter)) return false;
   const body = { compiled_truth: page.compiled_truth ?? '', timeline: page.timeline ?? '' };
   const expected = markedFenceChunkTexts(body, await loadFenceChunkOverlay(engine, { sourceId, slug, ...body }));
-  const stored = (await engine.executeRaw<{ chunk_text: string }>(`SELECT c.chunk_text FROM content_chunks c JOIN pages p ON p.id = c.page_id
-    WHERE c.page_id = $1 AND ${chunkGenerationFilter('p', 'c')} AND ${MARKED}`, [pageId])).map(row => row.chunk_text).filter(chunkFenceMarker);
+  const stored = (await engine.getChunks(slug, { sourceId, includeUnsealed: true })).map(chunk => chunk.chunk_text).filter(chunkFenceMarker);
   return JSON.stringify([...expected].sort()) !== JSON.stringify([...stored].sort());
 }
 
@@ -72,7 +70,7 @@ export async function queueLostRebuilds(engine: BrainEngine, opts: { budgetMs?: 
     for (const row of rows) {
       if (row.candidate) {
         if (spent()) { await save(); return { queued, done: false }; }
-        if (await lostItsRebuild(engine, Number(row.id), row.source_id, row.slug)) {
+        if (await lostItsRebuild(engine, row.source_id, row.slug)) {
           await engine.transaction(async tx => {
             await tx.lockPageKeys([{ sourceId: row.source_id, slug: row.slug }]);
             await queuePageProjection(tx, row.source_id, row.slug, LOST_REBUILD);

@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
-import { __setEmbedTransportForTests, configureGateway } from '../src/core/ai/gateway.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import type { PreparedContentImport } from '../src/core/persistence/prepared-import.ts';
@@ -39,7 +39,7 @@ import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-queued-rebuild-'));
-afterAll(() => rmSync(home, { recursive: true, force: true }));
+afterAll(() => { resetGateway(); rmSync(home, { recursive: true, force: true }); });
 
 const BICYCLE = 'Keeps a synthetic blue bicycle';
 const KITE = 'Paints a synthetic red kite';
