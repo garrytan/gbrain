@@ -39,7 +39,7 @@ export interface IngestFactsResult {
 export async function runIngestFacts(
   engine: BrainEngine,
   opts: { sourceId: string; slugs: string[]; maxCostUsd?: number; quiet?: boolean },
-): Promise<IngestFactsResult> {
+): Promise<IngestFactsResult & { complete: boolean }> {
   if (!(await isFactsExtractionEnabled(engine))) {
     if (!opts.quiet) {
       console.error(
@@ -47,7 +47,7 @@ export async function runIngestFacts(
           '(facts.extraction_enabled=false) — pages imported, facts skipped',
       );
     }
-    return { pages: 0, pagesFailed: 0, skippedDisabled: true };
+    return { pages: 0, pagesFailed: 0, skippedDisabled: true, complete: false };
   }
 
   const pricingOverrides = await loadPricingOverrides(engine);
@@ -63,7 +63,12 @@ export async function runIngestFacts(
       budgetTracker: tracker,
     }),
   );
-  return { pages: opts.slugs.length, pagesFailed: result.pages_failed, spentUsd: tracker.totalSpent,
+  // Count finished pages on both publication paths, including durable outcomes
+  // found on replay. A lock skip or a pending managed batch still needs a retry.
+  const finished = result.pages_processed + result.pages_marked_non_extractable
+    + result.pages_skipped_completed + result.pages_skipped_non_extractable;
+  return { complete: !result.budget_exhausted && finished === opts.slugs.length,
+    pages: opts.slugs.length, pagesFailed: result.pages_failed, spentUsd: tracker.totalSpent,
     budgetExhausted: result.budget_exhausted === true, ...(result.budget_reason ? { budgetReason: result.budget_reason } : {}),
     pagesSkippedTooLarge: result.pages_skipped_too_large, pagesLockSkipped: result.pages_lock_skipped };
 }
