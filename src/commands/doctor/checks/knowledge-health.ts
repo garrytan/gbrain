@@ -288,7 +288,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       const reasons = new Set(rows.map(r => r.reason));
       const notes = [
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
-        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy, or its checkout refreshing, before anything was admitted; the job retries.` : '',
+        reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted, or its checkout refreshing; the job retries.` : '',
       ].filter(Boolean).join(' ');
       check = {
         name: 'facts_extraction_health',
