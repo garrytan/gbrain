@@ -447,7 +447,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // #4077: no post-abort derived-state writes (collection is a read, but
     // the reverse-write below dual-writes files).
     throwIfAborted(opts.signal, '[dream] patterns output');
-    const { putPageRefs, staged, appends, writtenRefs, appendedUnverified } = await collectPatternOutputs(engine, job.id, cycleSourceId, config.outputSlugPrefix);
+    const { putPageRefs, staged, keptEdited, appends, writtenRefs, appendedUnverified } = await collectPatternOutputs(engine, job.id, cycleSourceId, config.outputSlugPrefix);
 
     // #6052: `finalized` leaves out outputs whose managed publication is held (pending or contended); `held` counts them.
     const { quoteVerify, finalized, held, grounding } = await stampPatternOutputs(engine, maintenance, putPageRefs, staged, appends, submitted, derivation, config, cycleSourceId, cycleDate, opts.signal);
@@ -456,7 +456,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       : opts.brainDir === null ? 0 : await reverseWriteRefs(engine, opts.brainDir, writtenRefs, cycleSourceId, opts.signal, fileHolds);
     const details = { reflections_considered: submitted.length, reflections_selected: selected, plan_basis: plan.basis, patterns_written: finalized.length,
       ...(quoteVerify ? { quote_verify: quoteVerify } : {}), reverse_write_count: reverseWriteCount, publish_deferred: held, ...grounding.details, ...(fileHolds.length ? { file_holds: fileHolds } : {}),
-      timeline_appends: appends.length, appended_unverified: appendedUnverified, child_outcome: outcome, job_id: job.id };
+      ...(keptEdited.length ? { kept_edited: keptEdited } : {}), timeline_appends: appends.length, appended_unverified: appendedUnverified, child_outcome: outcome, job_id: job.id };
     const appendedNote = appends.length > 0 ? `; ${appends.length} timeline entr${appends.length === 1 ? 'y' : 'ies'} appended${quoteVerify ? ' (quote-verified)' : ''}` : '';
 
     // #2782: the phase status must reflect the child outcome. Pre-fix this
@@ -847,7 +847,7 @@ When done, briefly list the pattern slugs you wrote/updated in your final messag
  * report (pattern-grounding.ts): a page whose grounding failed is neither stamped nor counted as written.
  */
 async function stampPatternOutputs(engine: BrainEngine, maintenance: MaintenanceAuthority | null, written: Array<{ slug: string; source_id: string }>,
-  staged: ReadonlyMap<string, string>, appends: TimelineAppend[], reflections: ReflectionRef[], derivation: Derivation & { declaration: DerivationDeclaration },
+  staged: ReadonlyMap<string, StagedPage>, appends: TimelineAppend[], reflections: ReflectionRef[], derivation: Derivation & { declaration: DerivationDeclaration },
   config: { outputSlugPrefix: string; sourceSlugPrefix: string }, sourceId: string, cycleDate: string, signal?: AbortSignal) {
   const heldSlugs = new Set<string>();
   const run = await beginGroundingRun(engine, sourceId);
@@ -864,8 +864,7 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   // A staged page outside the output prefix is neither grounded nor stamped: it publishes as the child wrote it.
   const elsewhere = maintenance ? [...staged].filter(([slug]) => !slug.startsWith(`${config.outputSlugPrefix}/`)) : [];
   if (elsewhere.length) {
-    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content, derivation: derivation.declaration,
-      expectedRevision: (await engine.readPageSnapshot(slug, { sourceId }))?.revision ?? null })));
+    const pages = elsewhere.map(([slug, { content, replaces }]) => ({ slug, content, derivation: derivation.declaration, expectedRevision: replaces }));
     (await publishMaintenancePages(engine, maintenance!, pages)).forEach((outcome, i) => {
       if (!('error' in outcome)) return;
       if (!publicationHold(outcome.error)) throw outcome.error;
@@ -945,16 +944,19 @@ function withGroundingRetry(result: PhaseResult, retried: AppendRetry): PhaseRes
 /** The provenance stamp of a run's pattern outputs; a pattern earns a seat only while its reflections share one (null drops an earlier run's seat). */
 type PatternStamp = { reason: string; seat: string | null };
 
-/** GBRA-60: a page as the child's staged put_page leaves it: its staged markdown over the page's current revision (null: a new page). */
-function stagedSnapshot(content: string, slug: string, current: { page: Page; revision: string } | null): { page: Page; tags: string[]; revision: string | null } {
+/** GBRA-60: a page the child staged and the revision its text may replace (#13524; null: a new page). */
+interface StagedPage { content: string; replaces: string | null }
+
+/** GBRA-60: a page as the child's staged put_page leaves it: its staged markdown over the revision it replaces. */
+function stagedSnapshot({ content, replaces }: StagedPage, slug: string, current: { page: Page; revision: string } | null): { page: Page; tags: string[]; revision: string | null } {
   const parsed = parseMarkdown(content, `${slug}.md`);
   return { page: { ...current?.page, slug, type: parsed.type, title: parsed.title, compiled_truth: parsed.compiled_truth, timeline: parsed.timeline,
-    frontmatter: parsed.frontmatter } as Page, tags: parsed.tags, revision: current?.revision ?? null };
+    frontmatter: parsed.frontmatter } as Page, tags: parsed.tags, revision: replaces };
 }
 
 async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuthority | null,
   refs: Array<{ slug: string; source_id: string }>, cycleDate: string, stamp: PatternStamp, signal: AbortSignal | undefined,
-  heldSlugs: Set<string>, derivation: Derivation & { declaration: DerivationDeclaration }, staged: ReadonlyMap<string, string>): Promise<void> {
+  heldSlugs: Set<string>, derivation: Derivation & { declaration: DerivationDeclaration }, staged: ReadonlyMap<string, StagedPage>): Promise<void> {
   if (!maintenance) return stampDreamProvenance(engine, refs.map(ref => ({ ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, derivation })), cycleDate, signal);
   // A page whose grounding publish is held must not be stamped over the pending revision.
   const due = refs.filter(ref => !heldSlugs.has(ref.slug));
@@ -995,7 +997,7 @@ async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuth
  */
 export async function groundPatternPages(engine: BrainEngine, maintenance: MaintenanceAuthority | null, refs: Array<{ slug: string; source_id: string }>,
   reflections: ReflectionRef[], outputSlugPrefix: string, sourceId: string, cycleDate: string, signal?: AbortSignal, heldSlugs?: Set<string>,
-  derivation?: Derivation & { declaration: DerivationDeclaration }, grounding?: GroundingRun, stamp?: PatternStamp, staged?: ReadonlyMap<string, string>):
+  derivation?: Derivation & { declaration: DerivationDeclaration }, grounding?: GroundingRun, stamp?: PatternStamp, staged?: ReadonlyMap<string, StagedPage>):
   Promise<{ pages: number; quarantined: number; repaired: number } | null> {
   const { dreamQuoteVerifyEnabled, groundSource, verifyBody } = await import('./synthesize-verify.ts');
   if (!await dreamQuoteVerifyEnabled(engine)) return null;
@@ -1021,7 +1023,7 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
     try {
       const derived = derivation && refs.some(r => r.slug === slug) ? derivation : undefined;
       const current = await engine.readPageSnapshot(slug, { sourceId });
-      // GBRA-60: a page the child staged is grounded from its staged markdown, at the page's current revision.
+      // GBRA-60: a page the child staged is grounded from its staged markdown, over the revision it replaces.
       const staging = staged?.get(slug);
       const snapshot = staging !== undefined ? stagedSnapshot(staging, slug, current) : current;
       if (!snapshot) continue;
@@ -1236,21 +1238,50 @@ async function collectChildPutPageSlugs(
 }
 
 /**
+ * #13524: takes out of `staged` every page that is no longer at the revision its staged text replaces, so the text is never
+ * published over something written since. A completed child is read again by later runs, hours or days after it finished. A
+ * page that only maintenance has written since (an earlier run published it, and maybe stamped it again) holds this child's
+ * own text and stays a normal output, taken as it is stored; the others are returned: they keep what they hold and the
+ * result names them.
+ */
+async function dropMovedPages(engine: BrainEngine, sourceId: string, staged: Map<string, StagedPage>): Promise<string[]> {
+  const kept: string[] = [];
+  for (const [slug, { replaces }] of [...staged]) {
+    const current = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    if ((current?.revision ?? null) === replaces) continue;
+    staged.delete(slug);
+    if (current && !current.page.deleted_at) {
+      let reached = replaces;
+      for (const { replaced, revision } of await engine.executeRaw<{ replaced: string | null; revision: string }>(
+        `SELECT intent->>'expected_revision' AS replaced, outcome->>'revision' AS revision FROM persistence_requests
+          WHERE source_id = $1 AND slug = $2 AND operation = 'submit_job' AND state = 'committed' AND intent->>'kind' = 'managed_maintenance_page'
+          ORDER BY sequence`, [sourceId, slug])) if (replaced === reached) reached = revision;
+      if (reached === current.revision) continue;
+    }
+    kept.push(slug);
+  }
+  return kept;
+}
+
+/**
  * What a patterns child wrote: its put_page refs, the timeline entries it newly published on other pages under the
  * output prefix (#6302), every changed page as a ref, and the deprecated `appended_unverified` count.
  */
 async function collectPatternOutputs(engine: BrainEngine, jobId: number, sourceId: string, outputSlugPrefix: string) {
-  const putPageRefs = await collectChildPutPageSlugs(engine, [jobId], sourceId);
   // GBRA-60: a staging child's pages, the last staged markdown per page (minions/tools/staged-put-page.ts).
-  const staged = new Map((await engine.executeRaw<{ slug: string; content: string }>(
-    `SELECT DISTINCT ON (output->>'slug') output->>'slug' AS slug, COALESCE(output->>'content', input->>'content') AS content
+  const staged = new Map((await engine.executeRaw<{ slug: string } & StagedPage>(
+    `SELECT DISTINCT ON (output->>'slug') output->>'slug' AS slug, COALESCE(output->>'content', input->>'content') AS content,
+            COALESCE(output->>'replaces', lower(input->>'expected_revision')) AS replaces
        FROM subagent_tool_executions
       WHERE job_id = $1 AND tool_name = 'brain_put_page' AND status = 'complete' AND output->>'status' = 'staged'
-      ORDER BY output->>'slug', id DESC`, [jobId])).map(row => [row.slug, row.content]));
+      ORDER BY output->>'slug', id DESC`, [jobId])).map(({ slug, content, replaces }): [string, StagedPage] => [slug, { content, replaces }]));
+  const keptEdited = await dropMovedPages(engine, sourceId, staged);
+  if (keptEdited.length) process.stderr.write(`[dream] patterns: ${keptEdited.length} page(s) changed after the model read them and stay as they are: ${keptEdited.join(', ')}\n`);
+  const putPageRefs = (await collectChildPutPageSlugs(engine, [jobId], sourceId)).filter(ref => !keptEdited.includes(ref.slug));
   const appends = (await collectChildTimelineAppends(engine, [jobId], sourceId))
     .filter(a => a.slug.startsWith(`${outputSlugPrefix}/`) && !putPageRefs.some(ref => ref.slug === a.slug));
   const writtenRefs = [...putPageRefs, ...[...new Set(appends.map(a => a.slug))].map(slug => ({ slug, source_id: sourceId }))];
-  return { putPageRefs, staged, appends, writtenRefs, appendedUnverified: await countChildTimelineAppends(engine, [jobId]) };
+  return { putPageRefs, staged, keptEdited, appends, writtenRefs, appendedUnverified: await countChildTimelineAppends(engine, [jobId]) };
 }
 
 /** #6302: one entry a patterns child newly published with add_timeline_entry. */
