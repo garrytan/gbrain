@@ -333,30 +333,23 @@ export function isOwnImagePageRow(row: FileUploadOwnerRow, storagePath: string):
 /**
  * What storage holds for an image page's own picture. Importing a changed picture replaces the row's hash and drops
  * its upload record without storing any bytes, so only a row that still names its storage lane vouches for the object.
- * An unrecorded object counts as an earlier copy when a version of the page recorded a picture of that many bytes.
- * `stale` needs an upload: storage has an earlier copy, or lost the recorded one. `unsent` was never uploaded.
+ * `lost`: the recorded object is gone. `unsent`: never uploaded. `unknown`: other bytes, or storage can't be read.
  */
 export async function inspectStoredPicture(
-  exec: RawExec,
   storage: StorageBackend,
   row: FileUploadOwnerRow,
   storagePath: string,
-): Promise<'current' | 'unsent' | 'stale' | 'unknown'> {
+): Promise<'current' | 'unsent' | 'lost' | 'unknown'> {
   if (row.storage_lane === 'git') return 'current';
   let stored: Awaited<ReturnType<typeof hashStoredObject>>;
   try {
-    if (!(await storage.exists(storagePath))) return row.storage_lane === null ? 'unsent' : 'stale';
+    if (!(await storage.exists(storagePath))) return row.storage_lane === null ? 'unsent' : 'lost';
     if (row.storage_lane !== null) return 'current';
     stored = await hashStoredObject(storage, storagePath);
   } catch { // silent-read-ok: an object that cannot be read is reported as a conflict, never overwritten
     return 'unknown';
   }
-  if (stored.sha256 === normalizeFileHash(row.content_hash)) return 'current';
-  const earlier = await exec.executeRaw(
-    `SELECT 1 FROM page_versions WHERE page_id = $1 AND frontmatter->>'bytes' = $2 LIMIT 1`,
-    [row.page_id, String(stored.size)],
-  );
-  return earlier.length > 0 ? 'stale' : 'unknown';
+  return stored.sha256 === normalizeFileHash(row.content_hash) ? 'current' : 'unknown';
 }
 
 export async function claimUnboundFileOwner(

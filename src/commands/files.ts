@@ -699,17 +699,17 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     }
 
     const recorded = await readFileUploadOwner(engine, storagePath);
-    let staleStoredPicture = false;
+    let lostStoredPicture = false;
     if (recorded && isOwnImagePageRow(recorded, storagePath) && (!sourceNamed || recorded.owner_page_source_id === runSourceId)) {
-      const storedPicture = await inspectStoredPicture(engine, storage, recorded, storagePath);
+      const storedPicture = await inspectStoredPicture(storage, recorded, storagePath);
       if (storedPicture === 'unknown') {
-        console.error(`  CONFLICT ${storagePath}: storage holds other bytes at this path, or could not be read, and nothing shows they are an earlier copy of this picture. Nothing was overwritten. Rename the picture or move the stored object, then run the command again.`);
+        console.error(`  CONFLICT ${storagePath}: storage holds other bytes at this path, or could not be read, and nothing records them as this picture. Nothing was overwritten. Rename the picture or move the stored object, then run the command again.`);
         conflicts++;
         continue;
       }
-      staleStoredPicture = storedPicture === 'stale';
+      lostStoredPicture = storedPicture === 'lost';
       // An image page's picture lives in the repo and may never have been uploaded, so an unchanged one has nothing to do.
-      if (!staleStoredPicture && normalizeFileHash(recorded.content_hash) === hash) {
+      if (!lostStoredPicture && normalizeFileHash(recorded.content_hash) === hash) {
         skipped++;
         continue;
       }
@@ -731,7 +731,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       continue;
     }
 
-    if (ownership.kind === 'owned' && !staleStoredPicture && normalizeFileHash(ownership.row.content_hash) === hash) {
+    if (ownership.kind === 'owned' && !lostStoredPicture && normalizeFileHash(ownership.row.content_hash) === hash) {
       let inBackend = false;
       try {
         inBackend = await storage.exists(storagePath);

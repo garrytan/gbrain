@@ -309,7 +309,7 @@ for (const backend of testBackends()) {
       expect(stored(path)).toBe('logo v1');
     }, 60_000);
 
-    test('a picture edited and imported again before the sync replaces its stored copy', async () => {
+    test('a picture edited and imported again before the sync is refused, not reported as unchanged', async () => {
       const path = 'photos/harbor.png';
       put(media, path, '');
       copyFileSync('test/fixtures/images/tiny.avif', join(media, path));
@@ -322,9 +322,28 @@ for (const backend of testBackends()) {
       expect((await row(path))!.content_hash).toBe(sha256(edited));
       expect(readFileSync(join(store, path)).equals(edited)).toBe(false);
 
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+      expect(readFileSync(join(store, path)).equals(readFileSync('test/fixtures/images/tiny.avif'))).toBe(true);
+    }, 60_000);
+
+    test('a picture never overwrites unrecorded stored bytes of the same size as an earlier version', async () => {
+      const path = 'photos/harbor.png';
+      await importPicture(path, 'notes');
+      await importPicture(path, 'notes', Buffer.from([0]));
+      const unrelated = 'x'.repeat(readFileSync('test/fixtures/images/tiny.avif').length);
+      put(store, path, unrelated);
+      expect(await sync({ cwd: folders.notes! })).toEqual(refused(path));
+      expect(stored(path)).toBe(unrelated);
+    }, 60_000);
+
+    test('an uploaded picture that is missing from storage uploads again', async () => {
+      const path = 'photos/harbor.png';
+      await importPicture(path, 'notes');
+      put(media, path, 'harbor, retouched');
       expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
-      expect(readFileSync(join(store, path)).equals(edited)).toBe(true);
-      expect(await sync({ cwd: folders.notes! })).toEqual(clean(0, 1));
+      rmSync(join(store, path));
+      expect(await sync({ cwd: folders.notes! })).toEqual(clean(1, 0));
+      expect(stored(path)).toBe('harbor, retouched');
     }, 60_000);
 
     test('a picture never overwrites stored bytes that nothing shows to be its earlier copy', async () => {
