@@ -227,7 +227,6 @@ src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	capabil
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	catch_empty	7
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	promise_catch_empty	1
 src/commands/doctor/checks/memory-writeback.ts#remoteFactReaders	catch_empty	2
-src/commands/doctor/checks/memory-writeback.ts#sessionCorpusDir	promise_catch_empty	1
 src/commands/doctor/checks/missing-recorded-files.ts#runMissingRecordedFiles	capability_refusal_swallowed	1
 src/commands/doctor/checks/ontology-facts.ts#ontologyFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/origin-twins.ts#runOriginTwins	capability_refusal_swallowed	1

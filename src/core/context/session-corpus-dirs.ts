@@ -22,10 +22,12 @@ import { listCorpusSourceHolds, type CorpusSourceHolds } from './corpus-source.t
 const CORPUS_KEY = 'dream.synthesize.session_corpus_dir';
 
 function fileSetting(): unknown {
+  // silent-read-ok: the hooks fall back to the default folder too when config.json can't be read
   try { return loadConfig()?.dream?.synthesize?.session_corpus_dir; } catch { return undefined; }
 }
 
 function servesHostBrain(): boolean {
+  // silent-read-ok: when it isn't clear which brain this is, the host's private sessions stay out
   try { return resolveBrainId(getCliOptions().brain) === HOST_BRAIN_ID; } catch { return false; }
 }
 
