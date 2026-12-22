@@ -958,8 +958,9 @@ function sameSignature(a: FactEmbeddingSignature | null | undefined, b: FactEmbe
  * #6048: admit the refused requests' retained facts as `followUp` with
  * `withdrawn: 'skip'`, or return null (nothing admitted) while any refused page
  * still fails the canonical file check. While a refresh holds the checkout, a
- * file may already be at a commit the database has not imported, so a failed
- * check is that refresh's refusal instead. Each refused request must still be
+ * file may already be at a commit the database has not imported, so a refresh
+ * holding it before the pages are read, or once a check has failed, is the
+ * refusal instead. Each refused request must still be
  * authorized under its stored authority and its page under the current writer
  * grant; facts target the page's current revision and are never wider than the
  * current default visibility. No extraction runs again.
@@ -968,6 +969,11 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
   const { sourceId, remote } = followUp.authority;
   const activePack = (await loadActivePackForEngine(engine, { remote, sourceId }).catch(() => null))?.manifest;
   const narrowed = await retainedVisibility(engine);
+  const refuseWhileRefreshing = async () => {
+    const refresh = await factsWriteRefreshRefusal(engine, sourceId);
+    if (refresh) throw refresh;
+  };
+  await refuseWhileRefreshing();
   const entities: ManagedFactsEntityInput[] = [];
   for (const row of refused) {
     await authorizeStoredRequest(engine, row);
@@ -978,8 +984,7 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
       await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
     } catch (refusal) {
       if (!(refusal instanceof OperationError)) throw refusal;
-      const refreshing = await factsWriteRefreshRefusal(engine, sourceId);
-      if (refreshing) throw refreshing;
+      await refuseWhileRefreshing();
       return null;
     }
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;

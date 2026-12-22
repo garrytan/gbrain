@@ -301,6 +301,40 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
+    test('a retry that only re-admits paid-for facts is not refused when the import lands while its file is being checked', async () => {
+      await withManagedFactsJob('readmit-import-lands', async ({ root, sourceId, job }) => {
+        const slug = 'people/alice-example', file = join(root, 'people/alice-example.md');
+        const truth = async (compiled_truth: string) => {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.putPage(slug, { type: 'person', title: 'Alice Example', compiled_truth } as never, { sourceId });
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        };
+        await truth('The registered person, as the refresh target has her.');
+        writeFileSync(file, serializePageToMarkdown((await engine.getPage(slug, { sourceId }))!, []));
+        await truth('A registered person.');
+        expect((await drive(job.id, ended)).status).toBe('dead');
+        expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
+        const refresh = await refreshStarts(sourceId);
+        let landed = false;
+        const importLands = async () => {
+          if (landed) return;
+          landed = true;
+          await truth('The registered person, as the refresh target has her.');
+          await refreshEnds(refresh);
+        };
+        const readPageSnapshot = engine.readPageSnapshot;
+        const spy = spyOn(engine, 'readPageSnapshot').mockImplementation((async function (this: BrainEngine, target: string, opts: never) {
+          const before = await readPageSnapshot.call(this, target, opts);
+          if (target === slug) await importLands();
+          return before;
+        }) as never);
+        try {
+          const done = await drive(job.id, ended, importLands);
+          expect([done.status, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 1]);
+        } finally { spy.mockRestore(); }
+      });
+    }, 60_000);
+
     test('without a refresh, a retry whose file still differs from the page is refused for that, not deferred', async () => {
       await withManagedFactsJob('readmit-differs', async ({ root, job }) => {
         writeFileSync(join(root, 'people/alice-example.md'), '# Uncoordinated local edit\n');

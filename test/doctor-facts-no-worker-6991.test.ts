@@ -109,11 +109,12 @@ for (const backend of testBackends()) {
       ['submission_authority', Object.assign(new Error('column "submission_authority" does not exist'), { code: '42703' })],
     ] as const) test(`a brain whose schema predates ${what} keeps its check`, async () => {
       const real = engine.executeRaw;
+      let refused = 0;
       const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
-        if (sql.includes('WITH stuck AS')) throw error;
+        if (sql.includes('WITH stuck AS')) { refused++; throw error; }
         return (real as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
       }) as never);
-      try { expect((await doctor()).status).toBe('ok'); } finally { spy.mockRestore(); }
+      try { expect([(await doctor()).status, refused]).toEqual(['ok', 1]); } finally { spy.mockRestore(); }
     });
 
     test('a caller limited to some sources is not shown the whole queue', async () => {
