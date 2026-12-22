@@ -14,12 +14,19 @@
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, sep } from 'node:path';
-import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
+import { normalizeSlug } from '../src/core/utils.ts';
 import { isBackupArchiveFile, readBackupArchive, readBackupManifest } from '../src/core/backup/archive.ts';
 import { protectNewBackupPath } from '../src/core/backup/private-path.ts';
 import { isValidSourceId } from '../src/core/source-id.ts';
-import { hyphenFoldedSlug, isSyncable, pathToSlug, slugifyPath } from '../src/core/sync.ts';
+import { resolveMaxWalkDepth } from '../src/commands/import.ts';
+import { isSyncable } from '../src/core/sync.ts';
+import { managedImportContent } from '../src/core/persistence/import-prepare.ts';
+import { isOpPageSlug } from '../src/core/page-slug-grammar.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { isReservedSkillBundlePath } from '../src/core/skill-reserved-paths.ts';
+import { slugPortabilityProblem } from '../src/core/portable-slug.ts';
 import { openRedbTable, type RedbTable } from './lib/redb-reader.ts';
 
 const DOCS = 'docs/guides/recover-old-rust-brain.md';
@@ -55,7 +62,7 @@ L links
 M store_metadata
 N ontology
 P pages
-Q 01:contradiction_runs 03:contradiction_cache
+Q 01:contradiction_runs 03:contradiction_cache 04:link_edge_proposals
 S sources
 V page_versions
 W local_writers
@@ -83,7 +90,7 @@ z 01:access_policy_state 02:access_folder_rules 03:access_pending_coverage 04:ac
 ~ 65:page_extraction_state 67:guest_marks 70:guest_promotions
 `;
 /** Lookup entries, id counters, vectors and the queue of search text to rebuild: each repeats a record above or is computed from one. */
-const INDEX_TYPES = 'D G I O R T U X j l o 3:02,03,05,06 A:02,04,09 B:63,67,6b,73,74 F:02,03,04,05,06,07,09,0b,12 H:02,03,04,05,06 Q:02 Z:12,14,21,31,32,39 a:0d,10,13,14 b:06,07,08,0a d:04,06 g:02,03 h:02,06,07,09,0b i:02 k:03,05 '
+const INDEX_TYPES = 'D G I O R T U X j l o 3:02,03,05,06 A:02,04,09 B:63,67,6b,73,74 F:02,03,04,05,06,07,09,0b,12 H:02,03,04,05,06 Q:02,05 Z:12,14,21,31,32,39 a:0d,10,13,14 b:06,07,08,0a d:04,06 g:02,03 h:02,06,07,09,0b i:02 k:03,05 '
   + 'm:00,02,03,04,06,09,11,14,1a,1b,1c,21,22,25,26,27,29,30 r:03 t:03,05,07,08,0b,10 u ~:6b';
 
 /** Record type by key prefix in hex, one byte or two; null for an index entry. */
@@ -119,8 +126,8 @@ export interface RecoverSummary {
   /** The store does not say reliably which records are owner-only (every shadow copy, and a brain with a global mark), so every record is labelled owner-only. */
   owner_only_unknown: boolean;
   records: number;
-  pages: { live: number; owner_only: number; deleted: number };
-  /** Pages whose file `gbrain import` would skip or save under another slug, so they are in `_by-id/` and have to be saved by hand. */
+  pages: { live: number; owner_only: number; deleted: number; deleted_owner_only: number };
+  /** Pages `gbrain import` would skip or save under another slug, so they are in `_by-id/` and have to be saved by hand. */
   pages_by_id: Array<{ id: number; source_id: string; slug: string; file: string }>;
   /** Records per type, one line each in records/<type>.jsonl. */
   exported: Record<string, number>;
@@ -134,7 +141,7 @@ export interface RecoverSummary {
 interface StoreFormat { format_version: number; schema_version: number; brain_id: string }
 export const newSummary = (format: StoreFormat): RecoverSummary => ({
   export_version: EXPORT_VERSION, complete: false, format_version: format.format_version, schema_version: format.schema_version, brain_id: format.brain_id, shadow_copy: false, owner_only_unknown: false, records: 0,
-  pages: { live: 0, owner_only: 0, deleted: 0 }, pages_by_id: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
+  pages: { live: 0, owner_only: 0, deleted: 0, deleted_owner_only: 0 }, pages_by_id: [], exported: {}, index_entries: 0, secrets_omitted: {}, unreadable: [],
 });
 
 interface Body { generation: number; bytes: number | null }
@@ -144,6 +151,8 @@ interface Context {
   slugs: Map<number, { source_id: string; slug: string }>;
   /** Page id by `<source> NUL <slug>`. */
   pageIds: Map<string, number>;
+  /** Every page that has a record. */
+  pages: Set<number>;
   deletedPages: Set<number>;
   /** Pages the engine had set aside, and `<table>/<id>` of rows it had queued to be worked out again. */
   quarantinedPages: Set<number>;
@@ -217,7 +226,7 @@ function readOwnerOnly(table: RedbTable, summary: RecoverSummary, ctx: Context):
   each([0x46, 0x01], f => {
     const origin = originOf(ctx, f);
     ctx.rows.add(`facts/${f.id}`); sourceOf.set(`facts/${f.id}`, f.source_id);
-    if (origin.lost) ctx.lostFacts.add(f.id);
+    if (origin.lost || (f.source_markdown_slug && !f.source_markdown_slug.startsWith('memory/') && !ctx.pageIds.has(`${f.source_id}\0${f.source_markdown_slug}`))) ctx.lostFacts.add(f.id);
     for (const page of [f.source_markdown_slug, f.entity_slug, ...origin.slugs]) { const id = ctx.pageIds.get(`${f.source_id}\0${page}`); if (id !== undefined) from(`facts/${f.id}`, `pages/${id}`); }
   });
   each([0x41, 0x01], t => { ctx.rows.add(`takes/${t.id}`); from(`takes/${t.id}`, `pages/${t.page_id}`); });
@@ -245,7 +254,7 @@ function pageOf(ctx: Context, input: string): number | undefined {
 
 function readContext(table: RedbTable, summary: RecoverSummary): Context {
   summary.shadow_copy = metadata(table, 'shadow_seed').length > 0;
-  const ctx: Context = { slugs: new Map(), pageIds: new Map(), deletedPages: new Set(), quarantinedPages: new Set(), rederive: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), factPages: new Map(),
+  const ctx: Context = { slugs: new Map(), pageIds: new Map(), pages: new Set(), deletedPages: new Set(), quarantinedPages: new Set(), rederive: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), factPages: new Map(),
     ownerOnly: () => true, rows: new Set(), lostFacts: new Set(), ownerOnlySources: new Set(), anyOwnerOnly: false, allOwnerOnly: false, renamedTo: new Map(), bodies: new Map(), manifest: new Map() };
   for (const [key, value] of table.entries(Buffer.from('I'))) {
     const target = value.toString('utf8'), nul = target.indexOf('\0');
@@ -254,6 +263,7 @@ function readContext(table: RedbTable, summary: RecoverSummary): Context {
   for (const [id, page] of ctx.slugs) ctx.pageIds.set(`${page.source_id}\0${page.slug}`, id);
   for (const [, value] of table.entries(Buffer.from('P'))) {
     const page = parseRecord(value);
+    if (page) ctx.pages.add(page.id);
     if (page?.deleted_at_us != null) ctx.deletedPages.add(page.id);
     if (page?.frontmatter && 'quarantine' in page.frontmatter) ctx.quarantinedPages.add(page.id);
   }
@@ -342,34 +352,54 @@ function factStatus(fact: Record<string, any>, ctx: Context, now: number): { sta
 }
 
 const ROW_TYPES = new Set(['pages', 'facts', 'takes', 'timeline_entries']);
+/** The status of a take, by the rule for facts: its page must still be there, and neither set aside nor waiting to be read again. */
+function takeStatus(take: Record<string, any>, ctx: Context): { status: string; status_reason?: string } {
+  if (take.active === false) return { status: 'inactive' };
+  if (!ctx.pages.has(take.page_id) || ctx.deletedPages.has(take.page_id)) return { status: 'withdrawn_or_expired', status_reason: 'from a deleted page' };
+  if (ctx.quarantinedPages.has(take.page_id) || ctx.rederive.has(`takes/${take.id}`) || ctx.rederive.has(`pages/${take.page_id}`)) return { status: 'unconfirmed', status_reason: 'its page was set aside or waiting to be read again' };
+  return { status: 'active' };
+}
+
 /** Types whose record names its page only in the key: 8 bytes after the type. */
-const PAGE_KEYED = new Set(['page_body_derivations', 'page_body_state', 'page_embedding_budget', 'contextual_retrieval_state', 'salience', 'page_extraction', 'page_extraction_state', 'guest_marks', 'guest_promotions']);
+const PAGE_KEYED = new Set(['page_body_derivations', 'page_body_state', 'page_embedding_budget', 'contextual_retrieval_state', 'salience', 'page_extraction', 'page_extraction_state', 'guest_marks', 'guest_promotions', 'page_label_guards']);
+/** Types whose record names a page by the third text part of its key. */
+const SLUG_KEYED = new Set(['page_aliases', 'slug_rename_history']);
 
 /** Facts about a record that live in other records, or that a reader of the JSON should not have to work out. */
 function labelsOf(kind: string, key: Buffer, parts: string[] | null, record: Record<string, any>, ctx: Context, now: number): Record<string, unknown> {
-  const labels: Record<string, unknown> = {}, rows: Array<[string, number]> = ROW_TYPES.has(kind) ? [[kind, record.id]] : [];
+  const labels: Record<string, unknown> = {}, refs: Array<[string, number]> = [];
   if (kind === 'pages') labels.status = record.deleted_at_us == null ? 'live' : 'deleted';
   if (kind === 'facts') Object.assign(labels, factStatus(record, ctx, now));
-  if (kind === 'takes') labels.status = record.active === false ? 'inactive' : 'active';
+  if (kind === 'takes') Object.assign(labels, takeStatus(record, ctx));
   const pageAt = TYPES.has(key.toString('hex', 0, 1)) ? 1 : 2, keyed: Record<string, unknown> = PAGE_KEYED.has(kind) && key.length >= pageAt + 8 ? { page_id: Number(key.readBigUInt64BE(pageAt)) } : {};
-  for (const [field, name] of [['page_id', 'page'], ['pageId', 'page'], ['from_page_id', 'from'], ['to_page_id', 'to']] as const) {
-    const id = record[field] ?? keyed[field];
-    if (typeof id !== 'number') continue;
-    labels[`${name}_slug`] = ctx.slugs.get(id)?.slug ?? null;
-    if (ctx.deletedPages.has(id)) labels[`${name}_deleted`] = true;
-    rows.push(['pages', id]);
+  for (const [field, id] of Object.entries({ ...keyed, ...record })) {
+    const name = /^(?:(.+)_)?page_id$|^pageId$/.exec(field);
+    if (!name || typeof id !== 'number') continue;
+    labels[`${name[1] ?? 'page'}_slug`] = ctx.slugs.get(id)?.slug ?? null;
+    if (ctx.deletedPages.has(id)) labels[`${name[1] ?? 'page'}_deleted`] = true;
+    refs.push(['pages', id]);
   }
   if (ctx.allOwnerOnly) return { ...labels, owner_only: true };
   if (!ctx.anyOwnerOnly) return labels;
-  if (typeof record.fact_id === 'number') rows.push(['facts', record.fact_id]);
-  if (typeof record.take_id === 'number') rows.push(['takes', record.take_id]);
-  const source = kind === 'sources' ? record.id : record.source_id ?? record.sourceId ?? parts?.[0];
-  for (const slug of [...Object.entries(record).filter(([field]) => /(^|_)slug$/.test(field)).map(([, value]) => value), ...parts?.slice(1) ?? []]) { const id = ctx.pageIds.get(`${source}\0${slug}`); if (id !== undefined) rows.push(['pages', id]); }
-  const fromOwnerOnly = ctx.ownerOnlySources.has(source) || [...ctx.ownerOnlySources].some(id => key.includes(`${id}\0`));
+  const source = kind === 'sources' ? record.id : record.source_id ?? record.sourceId ?? parts?.[0], also: Array<[string, number]> = ROW_TYPES.has(kind) ? [[kind, record.id]] : [];
+  // A page named by a slug the source does not have counts as one that is gone.
+  const pageNamed = (slug: string): [string, number] => ['pages', ctx.pageIds.get(`${source}\0${slug}`) ?? -1];
+  if (SLUG_KEYED.has(kind) && parts?.[2]) refs.push(pageNamed(parts[2]));
+  for (const [field, value] of kind === 'pages' || kind === 'facts' ? [] : Object.entries(record)) {
+    if (/(^|_)(fact|take)_id$/.test(field) && typeof value === 'number') refs.push([field.endsWith('fact_id') ? 'facts' : 'takes', value]);
+    if (/(^|_)slug$/.test(field) && typeof value === 'string' && value) refs.push(pageNamed(value));
+    // A list says what the record touched, not what it is about: it can only add a reason to hold the record back.
+    if (Array.isArray(value)) for (const item of value) {
+      if (typeof item === 'string' && /slugs$|^pages_updated$/.test(field)) also.push(pageNamed(item));
+      if (typeof item === 'number' && /(^|_)(page|fact|take)_ids$/.test(field)) also.push([`${/(page|fact|take)_ids$/.exec(field)![1]}s`, item]);
+    }
+  }
+  for (const part of parts?.slice(1) ?? []) { const named = pageNamed(part); if (named[1] !== -1) also.push(named); }
+  const fromOwnerOnly = ctx.ownerOnlySources.has(source) || [...ctx.ownerOnlySources].some(id => key.includes(`${id}\0`)), rows = [...refs, ...also];
   if (fromOwnerOnly || rows.some(([name, id]) => ctx.ownerOnly(name, id))) labels.owner_only = true;
-  // With no page, fact or take that is still there, or a fact whose page is gone, nothing here shows whether the record repeats something owner-only.
-  else if (rows.some(([name, id]) => name === 'facts' && ctx.lostFacts.has(id))) labels.owner_only = 'unknown';
-  else if (!['sources', 'pages', 'facts'].includes(kind) && !rows.some(([name, id]) => name !== kind && ctx.rows.has(`${name}/${id}`))) labels.owner_only = 'unknown';
+  else if (kind === 'facts' ? ctx.lostFacts.has(record.id) : !['sources', 'pages'].includes(kind)
+    // With no page, fact or take to go by, with one that is gone, or with a fact whose own page is gone, nothing here shows whether the record repeats something owner-only.
+    && (refs.length === 0 || rows.some(([name, id]) => name !== kind && (!ctx.rows.has(`${name}/${id}`) || (name === 'facts' && ctx.lostFacts.has(id)))))) labels.owner_only = 'unknown';
   return labels;
 }
 
@@ -391,8 +421,15 @@ function digestFile(file: string): { size: number; sha256: string } {
   } finally { closeSync(fd); }
 }
 
+/** Whether `gbrain import` saves the file under `slug`: its folder walk, its path and text checks, and the slug it derives. */
+function importsAs(path: string, text: string, slug: string): boolean {
+  if (!isSyncable(path) || path.split('/').length > resolveMaxWalkDepth() || !isOpPageSlug(slug) || normalizeSlug(slug) !== slug || isReservedSkillBundlePath(slug) || text.includes('\0')) return false;
+  try { return managedImportContent(path, Buffer.from(text)).slug === slug; } catch (e) { if (e instanceof OperationError) return false; throw e; }
+}
+
 class Output {
   private files = new Map<string, number>();
+  private identities = new Set<string>();
   constructor(readonly root: string) {}
   line(kind: string, text: string): void {
     let fd = this.files.get(kind);
@@ -400,18 +437,24 @@ class Output {
     writeAll(fd, Buffer.from(`${text}\n`));
   }
   /**
-   * One Markdown file, at the path `gbrain import` turns back into the page's slug. A page with no such path (its slug has a
-   * space, is a folder name import skips, or differs from another only in case) goes to `_by-id/<source>/`, with its slug in the
-   * frontmatter. Returns the path of a page that went there.
+   * One Markdown file, at the path `gbrain import` turns back into the page's slug. A page import would skip or save under
+   * another slug, by its own checks, goes to `_by-id/<source>/`, with its slug in the frontmatter. So does one whose file name
+   * is taken or not allowed on some platform, and one import would take for a copy of an earlier page. Returns the path of a page that went there.
    */
   page(folder: string, record: Record<string, any>, render: (overrides: Record<string, unknown>) => string): string | null {
-    const source = isValidSourceId(record.source_id) ? record.source_id : '_other', path = `${record.slug}.md`, parts = path.split('/');
-    const derived = pathToSlug(path), importable = derived === record.slug || (derived === hyphenFoldedSlug(record.slug) && derived === slugifyPath(record.slug));
-    const safe = source !== '_other' && importable && isSyncable(path) && parts.every(p => p !== '' && p !== '.' && p !== '..' && Buffer.byteLength(p) <= 240 && !/[\0-\x1f\\:*?"<>|]/.test(p));
-    if (safe) try { this.write(join(this.root, folder, source, ...parts), render({})); return null; } catch (e) { if (!['EEXIST', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+    const source = isValidSourceId(record.source_id) ? record.source_id : '_other', path = `${record.slug}.md`, text = render({});
+    if (source !== '_other' && importsAs(path, text, record.slug) && slugPortabilityProblem(record.slug) === null && !/:|\.\//.test(path) && !this.isCopy(folder, source, path, text)) {
+      try { this.write(join(this.root, folder, source, ...path.split('/')), text); return null; } catch (e) { if (!['EEXIST', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+    }
     const file = `${folder}/_by-id/${source}/${Number(record.id)}.md`;
     this.write(join(this.root, file), render({ slug: record.slug }));
     return file;
+  }
+  /** Import skips a page with the `id:` line, title and text of another page of its source (src/core/import-identity.ts). */
+  private isCopy(folder: string, source: string, path: string, text: string): boolean {
+    const page = parseMarkdown(text, path), identity = JSON.stringify([folder, source, page.frontmatter.id, page.title, page.compiled_truth, page.timeline]);
+    if (typeof page.frontmatter.id !== 'string' || !page.frontmatter.id) return false;
+    return this.identities.has(identity) || !this.identities.add(identity);
   }
   private write(file: string, text: string): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -463,9 +506,9 @@ function exportPage(table: RedbTable, ctx: Context, out: Output, summary: Recove
     const body = ctx.bodies.has(record.id) ? segmentedBody(table, ctx, record.id) : { truth: record.compiled_truth, timeline: record.timeline };
     if (typeof body.truth !== 'string') throw new Error('the page has no body text');
     const page = { ...record, compiled_truth: body.truth, timeline: body.timeline ?? '' } as unknown as Page;
-    const file = out.page(deleted ? 'deleted-pages' : ownerOnly ? 'owner-only-pages' : 'pages', record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: overrides }));
+    const file = out.page(`${ownerOnly ? 'owner-only-' : ''}${deleted ? 'deleted-' : ''}pages`, record, overrides => serializePageToMarkdown(page, record.tags ?? [], { frontmatterOverrides: overrides }));
     if (file) summary.pages_by_id.push({ id: record.id, source_id: record.source_id, slug: record.slug, file });
-    if (deleted) summary.pages.deleted++; else if (ownerOnly) summary.pages.owner_only++; else summary.pages.live++;
+    summary.pages[deleted ? ownerOnly ? 'deleted_owner_only' : 'deleted' : ownerOnly ? 'owner_only' : 'live']++;
   } catch (e) { summary.unreadable.push({ kind: 'page body', key_hex: key.toString('hex'), reason: `${record.slug}: ${(e as Error).message}` }); }
 }
 
@@ -476,7 +519,8 @@ pages/<source>/             live pages as Markdown. Import them with: gbrain imp
                             Register each source other than default first.
 owner-only-pages/<source>/  ${s.owner_only_unknown ? 'every live page: this brain does not say reliably which pages are owner-only, so treat each as if it were.' : 'live pages that only the owner could read.'} Importing them drops that mark, so decide first who may read the new brain.
 deleted-pages/<source>/     pages that were deleted. Do not import them unless you want them back.
-.../_by-id/<source>/        pages gbrain import cannot take${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>
+owner-only-deleted-pages/<source>/  deleted pages that only the owner could read${s.owner_only_unknown ? ', or that may have been' : ''}.
+.../_by-id/<source>/        pages gbrain import cannot take under their own name${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>
 records/<type>.jsonl        every record as JSON, one per line, pages included, with every field and id the engine stored. gbrain cannot import these files.
 records/index-entries.jsonl lookup entries, counters and vectors, which repeat the records or are computed from them.
 backup-files/               only for a backup: the other files it held, such as the notes folder.

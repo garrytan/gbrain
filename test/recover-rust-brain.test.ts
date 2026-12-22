@@ -13,6 +13,7 @@ import { openRedbTable, xxh3, type RedbTable } from '../scripts/lib/redb-reader.
 import { importFromFile } from '../src/core/import-file.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runCli } from './helpers/cli-spawn.ts';
 import { FILE, INGEST, JOB, LINK_CONTEXT, LOOP, PAGES, RAW_DATA, SEGMENTED, TAKE, TEXT, TIMELINE } from './fixtures/old-rust-brains/content.ts';
 
 const FIXTURES = join(import.meta.dir, 'fixtures', 'old-rust-brains');
@@ -59,7 +60,7 @@ for (const brain of BRAINS) describe(brain.file, () => {
     out = `${from}-out`;
     summary = await recoverRustBrain(from, out);
   });
-  const folder = (page: string): string => marksUnknown && page === 'pages' ? 'owner-only-pages' : page;
+  const folder = (page: string): string => marksUnknown && !page.startsWith('owner-only-') ? `owner-only-${page}` : page;
   const one = (type: string, match: (line: Line) => boolean): Line => { const found = recordsOf(out, type).filter(match); expect(found).toHaveLength(1); return found[0]!; };
 
   test('reads every record and leaves the original as it was', () => {
@@ -170,6 +171,27 @@ describe('pages/ in a current brain', () => {
   });
 });
 
+test('gbrain import takes every page the export puts in pages/, and the manifest lists every other one', async () => {
+  const home = join(work, 'cli-home'), out = join(work, 'cli-import'), summary = newSummary(NATIVE.FORMAT as never), long = 'x'.repeat(236);
+  mkdirSync(home); mkdirSync(out);
+  const importable = ['notes/ok', 'notes/x--y', 'notes/x---y--z', 'notes/y-', 'notes/_u', '_index', 'readme', 'notes/readme', 'notes/a.md', 'notes/a.mdx', 'notes/v1.0.0', 'notes/a..b', 'notes/x.ts', 'notes/ünï', '日本/ノート', 'ops/a', 'raw/a', 'memory/members/m1', `notes/${'a'.repeat(200)}`, [...'abcdefghijklmnopqrstuvwxyz'].join('/')];
+  const refused = ['notes/-lead', '-lead/x', 'skills/demo/skill', 'work/skills/x', 'skillpack.json', 'index', 'log', 'schema', 'notes/index', 'build/a', 'dist/a', 'vendor/a', 'node_modules/a', '.hidden/a', 'a./b', 'c:d', 'notes/[id]', 'notes/a b', 'Notes/A', 'notes/u\u0308', 'notes/a%20b', 'notes/a?b', "notes/it's", 'companies/aux', 'notes/nul.x', 'con', 'com1/x', `notes/${long}`, Array(33).fill('d').join('/')];
+  const odd: Array<[string, boolean, object]> = [
+    ['odd/no-title', true, { title: '' }], ['odd/empty', true, { compiled_truth: '' }], ['odd/crlf', true, { compiled_truth: 'a\r\nb' }], ['odd/rule-first', true, { compiled_truth: '---\nfoo: bar\n---\nbody' }], ['odd/frontmatter-slug', true, { frontmatter: { slug: 'other/place' } }], ['odd/quarantine', true, { frontmatter: { quarantine: {} } }],
+    ['odd/zero-byte', false, { compiled_truth: 'a\0b' }], ['odd/visibility', false, { frontmatter: { visibility: 'Private' } }], ['odd/open-fence', false, { compiled_truth: 'x\n<!--- gbrain:facts:begin -->\n| broken' }],
+    ['odd/id-1', true, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one' } }], ['odd/id-2', false, { title: 'T', compiled_truth: 'same', frontmatter: { id: 'one' } }], ['odd/id-3', true, { title: 'T', compiled_truth: 'other', frontmatter: { id: 'one' } }],
+  ];
+  const pages: Array<[string, object]> = [...[...importable, ...refused].map((slug): [string, object] => [slug, {}]), ...odd.map(([slug, , more]): [string, object] => [slug, more])];
+  exportRecords(memoryTable(pages.map(([slug, more], i) => [`Pdefault\0${slug}`, JSON.stringify({ id: i + 1, source_id: 'default', slug, type: 'note', title: slug, frontmatter: {}, compiled_truth: `body of ${slug}`, timeline: '', tags: [], ...more })])), out, summary);
+  const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
+  await gbrain('init', '--pglite', '--no-embedding');
+  const report = JSON.parse(await gbrain('import', join(out, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'));
+  const inBrain = (JSON.parse(await gbrain('list', '--json', '--limit', '500')) as Array<{ slug: string }>).map(p => p.slug), listed = summary.pages_by_id.map(p => p.slug);
+  expect([...inBrain, ...listed].sort()).toEqual(pages.map(([slug]) => slug).sort());
+  expect({ skipped: report.skipped, errors: report.errors, imported: report.imported }).toEqual({ skipped: 0, errors: 0, imported: inBrain.length });
+  expect(listed.sort()).toEqual([...refused, ...odd.filter(([, ok]) => !ok).map(([slug]) => slug)].sort());
+}, 120_000);
+
 describe('what it cannot read', () => {
   const failure = async (run: () => Promise<unknown>): Promise<string | undefined> => { try { await run(); return undefined; } catch (e) { return (e as { code?: string }).code; } };
   const nothingLeft = (out: string): void => { expect(existsSync(out)).toBe(false); expect(existsSync(`${out}.partial`)).toBe(false); };
@@ -236,6 +258,50 @@ describe('what it cannot read', () => {
     ]).lines('facts').map(l => [l.record.id, l.status]));
     const gone = 'withdrawn_or_expired';
     expect(status).toEqual({ 1: 'active', 2: gone, 3: gone, 4: 'active', 5: gone, 6: gone, 7: 'active', 8: gone, 9: gone, 10: 'unconfirmed', 11: 'unconfirmed', 12: 'unconfirmed', 13: gone, 14: 'active', 15: 'unconfirmed', 16: gone, 17: 'active', 18: gone, 19: 'active', 20: 'unconfirmed' });
+  });
+
+  test('a take follows its page: only one whose page is still live and trusted is active', () => {
+    const take = (id: number, page_id: number, active = true): [Buffer, string] => [Buffer.concat([Buffer.from([0x41, 0x01]), u64be(id)]), JSON.stringify({ id, page_id, claim: 'c', active })];
+    const { lines } = exported('take-status', [
+      ...pageRows(1, 'default', 'notes/a'), ...pageRows(2, 'default', 'notes/gone', { deleted_at_us: 5 }), ...pageRows(3, 'default', 'notes/aside', { frontmatter: { quarantine: {} } }), ...pageRows(4, 'default', 'notes/queued'), ['h\x0Cpages\x004', '{}'],
+      take(1, 1), take(2, 1, false), take(3, 2), take(4, 2, false), take(5, 3), take(6, 4), take(7, 99), take(8, 1), ['h\x0Ctakes\x008', '{}'],
+    ]);
+    const gone = 'withdrawn_or_expired from a deleted page', aside = 'unconfirmed its page was set aside or waiting to be read again';
+    expect(Object.fromEntries(lines('takes').map(l => [l.record.id, [l.status, l.status_reason].filter(Boolean).join(' ')]))).toEqual({ 1: 'active', 2: 'inactive', 3: gone, 4: 'inactive', 5: aside, 6: aside, 7: gone, 8: aside });
+  });
+
+  test('a record that names something still there and something gone does not count as open', () => {
+    const row = (tag: number[], id: number, record: object): [Buffer, string] => [Buffer.concat([Buffer.from(tag), u64be(id)]), JSON.stringify({ id, source_id: 'default', ...record })];
+    const unlabelled = (type: string, open: object, gone: object[], tag: number[]): void => {
+      const all = [open, ...gone], { lines } = exported(`partly-gone-${type}`, [
+        ['Sdefault', '{"id":"default","config":{}}'], ['Sbox', '{"id":"box","config":{"owner_only":true}}'], ...pageRows(1, 'default', 'open'), ...pageRows(2, 'default', 'open-too'), ...pageRows(3, 'box', 'boxed'), fact(1, 'open', { entity_slug: null, source_markdown_slug: 'open' }), fact(2, 'open', { entity_slug: null, source_markdown_slug: 'open' }),
+        fact(3, 'its page is gone', { entity_slug: null, source_markdown_slug: 'purged' }), ...all.map((record, i) => row(tag, i + 10, record))]);
+      expect(lines(type).map(l => l.owner_only)).toEqual([undefined, ...gone.map(() => 'unknown')]);
+      if (type === 'open_loops') expect(lines('facts').map(l => l.owner_only)).toEqual([undefined, undefined, 'unknown']);
+    };
+    unlabelled('open_loops', { page_slug: 'open', counterparty_slug: 'open-too', fact_id: 1 }, [{ page_slug: 'open', fact_id: 999 }, { page_slug: 'purged', fact_id: 1 }, { page_slug: 'open', counterparty_slug: 'people/purged', fact_id: 1 }, { page_slug: 'open', fact_id: 3 }, {}], [0x46, 0x08]);
+    unlabelled('links', { from_page_id: 1, to_page_id: 1, origin_page_id: null }, [{ from_page_id: 1, to_page_id: 999, origin_page_id: null }, { from_page_id: 999, to_page_id: 1 }, { from_page_id: 1, to_page_id: 2, origin_page_id: 999 }], [0x4C]);
+    unlabelled('timeline_entries', { page_id: 1, event_page_id: null }, [{ page_id: 1, event_page_id: 999 }], [0x45]);
+    unlabelled('decide_proposals', { new_fact_id: 1, old_fact_id: 2 }, [{ new_fact_id: 1, old_fact_id: 999 }, { new_fact_id: 999, old_fact_id: 2 }], [0x5A, 0x30]);
+    unlabelled('fact_relink_attempts', { fact_id: 1, target_slug: 'open' }, [{ fact_id: 1, target_slug: 'purged' }, { fact_id: 999, target_slug: 'open' }], [0x46, 0x0A]);
+    unlabelled('link_edge_proposals', { from_page_id: 1, a_to_page_id: 2, b_to_page_id: 1 }, [{ from_page_id: 1, a_to_page_id: 2, b_to_page_id: 999 }, { from_page_id: 1, a_to_page_id: 999, b_to_page_id: 2 }], [0x51, 0x04]);
+    unlabelled('eval_candidates', { page_id: 1, retrieved_slugs: ['open', 'open-too'] }, [{ page_id: 1, retrieved_slugs: ['open', 'purged'] }, { retrieved_slugs: ['open'] }], [0x5A, 0x01]);
+    const { lines } = exported('names-boxed', [['Sbox', '{"id":"box","config":{"owner_only":true}}'], ...pageRows(1, 'default', 'open'), ...pageRows(3, 'box', 'boxed'), row([0x51, 0x04], 1, { from_page_id: 1, a_to_page_id: 1, b_to_page_id: 3 }), row([0x4C], 1, { from_page_id: 1, to_page_id: 1, origin_page_id: 3 })]);
+    expect([...lines('link_edge_proposals'), ...lines('links')].map(l => l.owner_only)).toEqual([true, true]);
+  });
+
+  test('a deleted page that only the owner could read has its own folder', () => {
+    const { root, summary } = exported('deleted-boxed', [['Sbox', '{"id":"box","config":{"owner_only":true}}'], ...pageRows(1, 'default', 'gone', { deleted_at_us: 5 }), ...pageRows(4, 'default', 'gone-too', { deleted_at_us: 5 }), ...pageRows(2, 'box', 'gone', { deleted_at_us: 5 }), ...pageRows(3, 'box', 'here')]);
+    expect(summary.pages).toEqual({ live: 0, owner_only: 1, deleted: 2, deleted_owner_only: 1 });
+    expect(filesOf(root).filter(f => f.endsWith('.md'))).toEqual(['deleted-pages/default/gone-too.md', 'deleted-pages/default/gone.md', 'owner-only-deleted-pages/box/gone.md', 'owner-only-pages/box/here.md']);
+  });
+
+  test('a proposed link change and a page label guard are read, and name their pages', () => {
+    const { summary, lines } = exported('edge-proposals', [...pageRows(1, 'default', 'a'), ...pageRows(2, 'default', 'b', { deleted_at_us: 5 }), [Buffer.concat([Buffer.from([0x51, 0x04]), u64be(1)]), '{"id":1,"source_id":"default","from_page_id":1,"a_to_page_id":2,"b_to_page_id":1,"link_type":"works_at"}'],
+      [Buffer.concat([Buffer.from([0x51, 0x05]), u64be(1), u64be(2), u64be(1), Buffer.from('works_at\0hash')]), '1'], [Buffer.concat([Buffer.from([0x74, 0x0E]), u64be(1)]), '{"tier":"trusted","set_at_us":1}']]);
+    expect([summary.complete, summary.exported.link_edge_proposals, summary.index_entries]).toEqual([true, 1, 3]);
+    expect(lines('link_edge_proposals')[0]).toMatchObject({ from_slug: 'a', a_to_slug: 'b', a_to_deleted: true, b_to_slug: 'a' });
+    expect(lines('page_label_guards')[0]).toMatchObject({ page_slug: 'a' });
   });
 
   test('every record of something owner-only says so, and one that cannot be tied to anything says unknown', () => {
