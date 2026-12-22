@@ -181,7 +181,8 @@ export interface SynopsisSweepPlan {
 
 /**
  * The pages a sweep would queue (eligible, not large-inline, not yet stamped
- * per_chunk_synopsis), oldest id first, with the token and dollar estimate on
+ * per_chunk_synopsis, or a segmented page with a window settled `malformed`
+ * before #13113, which may have been spend pressure), oldest id first, with the token and dollar estimate on
  * the configured synopsis model. A page's synopsis document is its chunks joined
  * (synopsisDocument) capped at SYNOPSIS_DOC_MAX_CHARS (a segmented page: its lead plus one segment window),
  * sent once per chunk with the chunk and the prompt overhead, at 4 chars per
@@ -202,7 +203,9 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
     chunks: number | string; chunk_chars: number | string }>(
     `SELECT id, slug, source_id, revision, segmented, chunks, chunk_chars
        FROM (${eligiblePagesSql({ sourceParam: opts.sourceId ? '$2' : undefined, withChars: true })}) eligible
-      WHERE NOT large_inline AND stamped IS DISTINCT FROM 'per_chunk_synopsis'
+      WHERE NOT large_inline AND (stamped IS DISTINCT FROM 'per_chunk_synopsis'
+        OR segmented AND EXISTS (SELECT 1 FROM page_segment_derivations d WHERE d.page_id = eligible.id AND d.pipeline = 'synopsis'
+          AND d.pipeline_version = 1 AND d.receipt->>'fallback_kind' = 'malformed'))
       ORDER BY id`,
     opts.sourceId ? [config.global_tier, [opts.sourceId]] : [config.global_tier]);
   const selected = opts.limit ? rows.slice(0, opts.limit) : rows;
@@ -235,6 +238,23 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
     est_usd: synopsisUsd === null || embeddingUsd === null ? null : synopsisUsd + embeddingUsd,
     remaining_pages: rows.length - selected.length,
   };
+}
+
+/** A sweep job's idempotency key: one attempt per page, source and text revision. */
+export function synopsisSweepKey(page: Pick<SynopsisSweepPage, 'source_id' | 'slug' | 'revision'>): string {
+  return `${SYNOPSIS_SWEEP_JOB}:${page.source_id}:${page.slug}:${page.revision ?? 'unrevised'}`;
+}
+
+/**
+ * #13113: frees the keys of `pages`' completed jobs that recorded no `fallback_kind`, so the sweep queues those pages
+ * again. Only a recorded kind (the model's answer was refused, empty or malformed) settles a page below the synopsis
+ * tier. A job that ran before the kind was recorded may have been spend pressure, and a skipped one paid for nothing.
+ */
+export async function releaseUnsettledSweepKeys(engine: BrainEngine, pages: readonly SynopsisSweepPage[]): Promise<void> {
+  await engine.executeRaw(
+    `UPDATE minion_jobs SET idempotency_key = NULL, data = data || jsonb_build_object('__released_idempotency_key', idempotency_key)
+      WHERE name = $1 AND status = 'completed' AND idempotency_key = ANY($2::text[]) AND result->>'fallback_kind' IS NULL`,
+    [SYNOPSIS_SWEEP_JOB, pages.map(synopsisSweepKey)]);
 }
 
 /** The newest finished sweep job and how many ever ran (null when the queue table is unreadable). */

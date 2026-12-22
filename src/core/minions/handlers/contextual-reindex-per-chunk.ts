@@ -129,7 +129,7 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
 
   return async function contextualReindexHandler(
     ctx: MinionJobContext,
-  ): Promise<{ ok: boolean; mode_applied: string; chunks_embedded: number; skip_reason?: string; next?: string }> {
+  ): Promise<{ ok: boolean; mode_applied: string; chunks_embedded: number; fallback_kind?: string; skip_reason?: string; next?: string }> {
     const data = parseJobData(ctx.data);
 
     // Load page row to derive the authoritative source_id (D27 P2-1).
@@ -281,7 +281,7 @@ function abortError(): Error {
 function classifyResult(
   pageSlug: string,
   result: ReembedPageResult,
-): { ok: boolean; mode_applied: string; chunks_embedded: number; skip_reason?: string; next?: string } {
+): { ok: boolean; mode_applied: string; chunks_embedded: number; fallback_kind?: string; skip_reason?: string; next?: string } {
   switch (result.kind) {
     case 'success':
       return {
@@ -292,11 +292,13 @@ function classifyResult(
     case 'page_fallback':
       // Page-level fall-back is still a successful outcome from Minion's
       // perspective — chunks are embedded, page is stamped at the lower
-      // tier. The audit JSONL captured the original failure.
+      // tier. The audit JSONL captured the original failure. fallback_kind
+      // marks the attempt final for the synopsis sweep (synopsis-sweep.ts).
       return {
         ok: true,
         mode_applied: result.mode_applied,
         chunks_embedded: result.chunks_embedded,
+        fallback_kind: result.fallback_kind,
       };
     case 'skipped':
       // A fact purge's pending derivation sweep blocks the page's paid synopsis: not done, and not a cap to raise.

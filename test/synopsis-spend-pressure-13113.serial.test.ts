@@ -1,0 +1,146 @@
+/**
+ * #13113: a synopsis call refused because live holds fill the job's spend cap was classified `malformed`, so the page
+ * was embedded at the title tier, its job completed, and every later `gbrain reindex --synopsis` skipped it.
+ *
+ * 1. Protects: a page whose own concurrent calls fill the cap still lands on the synopsis tier, paying once per chunk;
+ *    another job's live holds delay the job (SpendGroupPressureError) and leave the page as it was; a page an earlier
+ *    version left on the title tier is queued again by the next sweep, once; a synopsis the model refused still settles
+ *    the page at the title tier and is not paid for again.
+ * 2. Fails when: spend pressure is classified as a model failure, a page's own holds delay or kill its job, or a
+ *    completed job that recorded no fallback kind keeps its page out of the sweep.
+ * 3. Fake chat and embed transports (no provider is called). Serial: mutates the process-global gateway and env. Runs on
+ *    PGLite, and on Postgres through test/e2e/synopsis-spend-pressure-13113-postgres.test.ts.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { runReindexSynopsis } from '../src/commands/reindex-synopsis.ts';
+import { makeContextualReindexHandler } from '../src/core/minions/handlers/contextual-reindex-per-chunk.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
+import { __setGroupPressureRetryMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
+import { SYNOPSIS_SWEEP_JOB } from '../src/core/synopsis-sweep.ts';
+import { readRecentSynopsisFailures } from '../src/core/audit-synopsis.ts';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const DIMS = 1536;
+const MODEL = 'anthropic:claude-haiku-4-5-20251001';
+const ENV = ['GBRAIN_HOME', 'GBRAIN_AUDIT_DIR', 'GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL', 'GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY'] as const;
+const saved = Object.fromEntries(ENV.map(name => [name, process.env[name]]));
+let home: string;
+let calls = 0;
+let stopReason: 'end' | 'refusal' = 'end';
+
+beforeAll(() => {
+  home = mkdtempSync(join(tmpdir(), 'gbrain-synopsis-pressure-'));
+  process.env.GBRAIN_HOME = home;
+  process.env.GBRAIN_AUDIT_DIR = join(home, 'audit');
+  process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL = MODEL;
+  delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
+  configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test-fake', ANTHROPIC_API_KEY: 'sk-ant-test-fake' } });
+  __setEmbedTransportForTests((async ({ values }: { values: string[] }) =>
+    ({ embeddings: values.map(() => new Array(DIMS).fill(0.001)), usage: { tokens: values.length * 200 } })) as never);
+  __setChatTransportForTests(async () => {
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return { text: 'Synopsis: a note about the example topic.', blocks: [], stopReason,
+      usage: { input_tokens: 500, output_tokens: 12, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' } as never;
+  });
+  __setGroupPressureRetryMsForTests(50);
+});
+
+afterAll(() => {
+  __setGroupPressureRetryMsForTests(null);
+  __setChatTransportForTests(null);
+  __setEmbedTransportForTests(null);
+  resetGateway();
+  for (const name of ENV) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+  rmSync(home, { recursive: true, force: true });
+});
+
+beforeEach(() => { calls = 0; stopReason = 'end'; _resetCliExitVerdictForTests(); });
+
+const body = (title: string) => `---\ntype: note\ntitle: ${title}\n---\n\n${Array.from({ length: 18 }, (_, i) => `Paragraph ${i} about ${title}. `.repeat(30)).join('\n\n')}\n`;
+const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const { log, error } = console;
+  const write = process.stderr.write.bind(process.stderr);
+  console.log = () => {};
+  console.error = () => {};
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  try { return await fn(); } finally { console.log = log; console.error = error; process.stderr.write = write; }
+};
+
+for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${kind})`, () => {
+  let engine: BrainEngine, close: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { engine = new PGLiteEngine(); await engine.connect({ embedding_dimensions: DIMS } as never); await engine.initSchema(); }
+    await engine.setConfig('search.mode', 'tokenmax');
+  }, 120_000);
+  afterAll(async () => { if (close) await close(); else await engine.disconnect(); });
+
+  const seed = (slug: string) => importFromContent(engine, slug, body(slug), { sourceId: 'default' });
+  const modeOf = async (slug: string) => (await engine.executeRaw<{ mode: string | null }>('SELECT contextual_retrieval_mode AS mode FROM pages WHERE slug = $1', [slug]))[0]!.mode;
+  const sweep = (...args: string[]) => quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', ...args], { pollMs: 50 }));
+
+  test('a page whose own calls fill the default cap lands on the synopsis tier, one paid call per chunk', async () => {
+    await seed('notes/alpha-example');
+    await seed('notes/beta-example');
+    const result = await sweep();
+    expect(result.plan!.chunks).toBeGreaterThan(4);
+    expect(result.run).toMatchObject({ synopsis: 2, title: 0, failed: 0, already_attempted: 0 });
+    expect(calls).toBe(result.plan!.chunks);
+    expect(readRecentSynopsisFailures(1).filter(e => ['notes/alpha-example', 'notes/beta-example'].includes(e.page_slug))).toEqual([]);
+    const pressure = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM minion_lease_pressure_log');
+    expect(Number(pressure[0]!.n)).toBe(0);
+  }, 60_000);
+
+  test('another job\'s live holds delay the job and leave the page as it was; it completes once they settle', async () => {
+    await seed('notes/gamma-example');
+    const before = await modeOf('notes/gamma-example');
+    const spend = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: 0.5, cap_source: 'user', via: 'max_usd' }, { command: 'reindex --synopsis' });
+    await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: 'notes/gamma-example', expected_source_id: 'default' }, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
+    const job = (await new MinionQueue(engine).claim('tok', 60_000, 'default', [SYNOPSIS_SWEEP_JOB]))!;
+    const hold = await reserveGroup(engine, { budgetKey: `group:${spend.group_id}`, capCents: 50, estimatedCents: 49, model: MODEL, provider: 'anthropic' });
+    const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as never;
+    const attempt = () => quiet(() => runWithJobSpend(engine, job, ctx, makeContextualReindexHandler({ engine })));
+
+    expect(await attempt().catch(error => error)).toBeInstanceOf(SpendGroupPressureError);
+    expect(calls).toBe(0);
+    expect(await modeOf('notes/gamma-example')).toBe(before);
+
+    await settle(engine, hold.reservationId, 1);
+    expect(await attempt()).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    expect(await modeOf('notes/gamma-example')).toBe('per_chunk_synopsis');
+    await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
+  }, 60_000);
+
+  test('a refused synopsis settles the page at the title tier: the kind is recorded and the next sweep does not pay again', async () => {
+    await seed('notes/delta-example');
+    stopReason = 'refusal';
+    const first = await sweep('--max-usd', '5');
+    expect(first.run).toMatchObject({ synopsis: 0, title: 1, failed: 0, already_attempted: 0 });
+    const [job] = await engine.executeRaw<{ kind: string | null }>(`SELECT result->>'fallback_kind' AS kind FROM minion_jobs WHERE id = $1`, [first.run!.job_ids[0]]);
+    expect(job!.kind).toBe('refusal');
+    calls = 0;
+    stopReason = 'end';
+    expect((await sweep('--max-usd', '5')).run).toMatchObject({ synopsis: 0, title: 1, already_attempted: 1 });
+    expect(calls).toBe(0);
+    expect(await modeOf('notes/delta-example')).toBe('title');
+
+    // The row as a version before #13113 left it: completed at the title tier with no kind recorded.
+    await engine.executeRaw(`UPDATE minion_jobs SET result = result - 'fallback_kind' WHERE id = $1`, [first.run!.job_ids[0]]);
+    const recovered = await sweep('--max-usd', '5');
+    expect(recovered.run).toMatchObject({ synopsis: 1, title: 0, failed: 0, already_attempted: 0 });
+    expect(calls).toBe(recovered.plan!.chunks);
+    expect(await modeOf('notes/delta-example')).toBe('per_chunk_synopsis');
+    expect((await sweep('--max-usd', '5')).plan!.pages).toEqual([]);
+  }, 60_000);
+});

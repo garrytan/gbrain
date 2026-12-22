@@ -35,6 +35,7 @@ import { acquirePageEmbeddingLease, pageEmbeddingLeaseId, pageEmbeddingLeaseProb
 import { installSegmentedVectors, readSegmentedEmbedPage } from '../../src/core/page-body/segmented-embedding.ts';
 import type { AppendBrain } from './append-brain.ts';
 import { needlePage, needlePageBody, sealAtOldChunker } from './rechunk-segmented-cases.ts';
+import { planSynopsisSweep } from '../../src/core/synopsis-sweep.ts';
 import { runSegmentedRechunk } from '../../src/core/page-body/rechunk.ts';
 import { extractionInputTruncatedEntry } from '../../src/commands/doctor/checks/extraction-input.ts';
 import type { DoctorContext } from '../../src/commands/doctor/context.ts';
@@ -63,11 +64,13 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
   const calls: GeneratePerChunkSynopsisArgs[] = [];
   let segmentReads = 0;
   let refuse: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
+  let malformed: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
   let onSynopsis: ((args: GeneratePerChunkSynopsisArgs) => Promise<void>) | null = null;
   const generateSynopsis = async (args: GeneratePerChunkSynopsisArgs): Promise<GeneratePerChunkSynopsisResult> => {
     calls.push(args);
     await onSynopsis?.(args);
     if (refuse?.(args)) return { kind: 'refusal', detail: 'fixture refusal' };
+    if (malformed?.(args)) return { kind: 'malformed', detail: 'fixture malformed' };
     return { kind: 'success', synopsis: `Synopsis of chunk ${args.chunkIndex}.` };
   };
   const counting = (engine: BrainEngine): BrainEngine => new Proxy(engine, {
@@ -226,6 +229,39 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     reset();
     expect(await run(slug)).toMatchObject({ kind: 'success', chunks_embedded: 0 });
     expect(calls.length).toBe(0);
+  }, 300_000);
+
+  test('#13113: a page an earlier version settled `malformed` under spend pressure is swept once more and pays only for that window', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-pressured';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const all = await chunks(slug);
+    const failed = all[Math.floor(all.length / 2)]!;
+    malformed = args => args.chunkIndex === failed.chunk_index;
+    try {
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'malformed' });
+    } finally {
+      malformed = null;
+    }
+    const { id } = await pageRow(slug);
+    const titled: number[] = [];
+    for (const c of await chunks(slug)) if (c.embedding_input_hash === await titleHash(c)) titled.push(c.chunk_index);
+    expect(titled).toContain(failed.chunk_index);
+    const mode = await brain.engine.getConfig('search.mode');
+    await brain.engine.setConfig('search.mode', 'tokenmax');
+    try {
+      const swept = async () => (await planSynopsisSweep(brain.engine, { synopsisModel: DEFAULT_SYNOPSIS_MODEL })).pages.some(p => p.id === id);
+      expect(await swept()).toBe(false);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      expect(await swept()).toBe(true);
+      reset();
+      expect(await run(slug)).toMatchObject({ kind: 'success', chunks_embedded: titled.length });
+      expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(titled);
+      expect(await swept()).toBe(false);
+    } finally {
+      if (mode == null) await brain.engine.unsetConfig('search.mode'); else await brain.engine.setConfig('search.mode', mode);
+    }
   }, 300_000);
 
   const unitVectors = async (n: number) => {

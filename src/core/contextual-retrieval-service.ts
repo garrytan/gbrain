@@ -62,6 +62,8 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { RateLeaseUnavailableError } from './minions/rate-leases.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -511,8 +513,11 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
 
 /** Embedding-input chars a synopsis adds to a title-wrapped chunk at most (embedding-context's synopsis cap plus its markup). */
 const SYNOPSIS_WRAPPER_CHARS = 320;
-/** page_segment_derivations.pipeline_version of the synopsis pipeline (wave-b spec 8.6). */
-export const SYNOPSIS_DERIVATION_VERSION = 1;
+/**
+ * page_segment_derivations.pipeline_version of the synopsis pipeline (wave-b spec 8.6). 2 (#13113): version 1 settled a
+ * window refused by spend pressure as a `malformed` fallback, so planSynopsisSweep selects those pages once more.
+ */
+export const SYNOPSIS_DERIVATION_VERSION = 2;
 
 /**
  * Wave B spec 8.6: per-chunk synopsis on a segmented page, segment by segment, never reading the body whole. Only a
@@ -750,6 +755,10 @@ type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_sour
 /**
  * The embedding input of each chunk under per-chunk synopsis over `sourceText`: a synopsis per chunk through a bounded
  * sliding pool (fenced code passes through raw), or the first failing chunk's Phase 1 result.
+ *
+ * #13113: each call holds its maximum cost against the job's spend cap until it settles, so a page's own calls can fill
+ * a small cap. A chunk refused by such live holds runs again, one at a time, after the pool has settled this page's
+ * calls. A refusal then comes from another job's holds and is thrown, so the queue delays this job.
  */
 async function synopsisWrappedTexts(opts: {
   chunks: readonly SynopsisChunk[];
@@ -761,28 +770,44 @@ async function synopsisWrappedTexts(opts: {
 }): Promise<string[] | Exclude<Phase1Result, Phase1Success>> {
   const { chunks, args } = opts;
   const wrappedTexts: string[] = new Array(chunks.length);
-  const poolResult = await runSlidingPool({
-    items: [...chunks],
-    workers: clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
-    signal: args.abortSignal,
-    onError: 'abort',
-    failureLabel: (c) => String(c.chunk_index),
-    onItem: async (c, i) => {
-      wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: c });
-    },
-  });
+  const pressured: number[] = [];
+  const run = async (items: number[], workers: number, onPressure?: (i: number) => void): Promise<Exclude<Phase1Result, Phase1Success> | null> => {
+    const poolResult = await runSlidingPool({
+      items,
+      workers,
+      signal: args.abortSignal,
+      onError: 'abort',
+      failureLabel: (i) => String(chunks[i]!.chunk_index),
+      onItem: async (i) => {
+        try {
+          wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: chunks[i]! });
+        } catch (err) {
+          if (!onPressure || !isSpendPressure(err)) throw err;
+          onPressure(i);
+        }
+      },
+    });
 
-  if (poolResult.failures.length > 0) {
-    const failure = [...poolResult.failures].sort((a, b) => a.idx - b.idx)[0].error;
-    if (failure instanceof ChunkSynopsisPhase1Error) {
-      return failure.result;
+    if (poolResult.failures.length > 0) {
+      const failure = [...poolResult.failures].sort((a, b) => a.idx - b.idx)[0].error;
+      if (failure instanceof ChunkSynopsisPhase1Error) {
+        return failure.result;
+      }
+      throw failure;
     }
-    throw failure;
-  }
-  if (poolResult.aborted || args.abortSignal?.aborted) {
-    return { kind: 'transient', cause: 'timeout', detail: 'aborted' };
-  }
-  return wrappedTexts;
+    if (poolResult.aborted || args.abortSignal?.aborted) {
+      return { kind: 'transient', cause: 'timeout', detail: 'aborted' };
+    }
+    return null;
+  };
+  const failed = await run(chunks.map((_, i) => i), clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()), i => pressured.push(i))
+    ?? await run(pressured, 1);
+  return failed ?? wrappedTexts;
+}
+
+/** The spend guard refused the call because live holds fill the cap (SpendGroupPressureError): it fits once they settle. */
+function isSpendPressure(err: unknown): boolean {
+  return isAIInvocationPolicyError(err) && err instanceof RateLeaseUnavailableError;
 }
 
 class ChunkSynopsisPhase1Error extends Error {
@@ -955,7 +980,7 @@ function sameProjection(prepared: ProjectionSnapshot, current: ProjectionSnapsho
 }
 
 function classifyEmbedError(err: unknown, detail: string): Phase1Transient | Phase1Permanent {
-  if (err instanceof EmbeddingSendBlocked) throw err;
+  if (err instanceof EmbeddingSendBlocked || isAIInvocationPolicyError(err)) throw err;
   const e = err as { status?: number; code?: string; name?: string };
   if (e.status === 401 || e.status === 403) {
     return { kind: 'permanent', cause: 'embed', detail };
