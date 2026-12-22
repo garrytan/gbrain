@@ -14,10 +14,11 @@ import { generationHeldCheck } from '../src/commands/doctor/checks/generations.t
 import { performSync } from '../src/commands/sync.ts';
 import { activateSynthesisGenerations } from '../src/core/cycle/synthesize-generations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { atomGenerationAdapter } from '../src/core/generations/adapters/atoms.ts';
+import { atomGenerationAdapter, readAtomInput } from '../src/core/generations/adapters/atoms.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import type { GenerationAdapter } from '../src/core/generations/contract.ts';
 import { publishGeneration } from '../src/core/generations/publish.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { managedAtomSession, publishManagedAtomGeneration, readAtomOrigin } from '../src/core/persistence/atom-maintenance.ts';
@@ -69,8 +70,8 @@ const putDream = (engine: BrainEngine, slug: string, body: string) => engine.put
   { type: 'note', title: 'Storage plan', compiled_truth: body, timeline: '', frontmatter: dreamFrontmatter }, { sourceId: S });
 
 /** Four recorded pages of one transcript, and a held result that replaces them with one. `root`: the pages are files of that Git checkout. */
-async function heldSynthesis(engine: BrainEngine, opts: { root?: string; beforeHold?: () => Promise<unknown> } = {}): Promise<{ sync(): Promise<unknown> }> {
-  const { root } = opts;
+async function heldSynthesis(engine: BrainEngine, opts: { root?: string; fileOf?: (slug: string) => string; beforeHold?: () => Promise<unknown> } = {}): Promise<{ sync(): Promise<unknown>; again(): Promise<unknown> }> {
+  const { root, fileOf = (slug: string) => `${slug}.md` } = opts;
   const sync = () => performSync(engine, { repoPath: root!, sourceId: S, noPull: true, noEmbed: true, full: true });
   if (root) {
     mkdirSync(root);
@@ -82,7 +83,7 @@ async function heldSynthesis(engine: BrainEngine, opts: { root?: string; beforeH
   const write = async (pages: Array<[slug: string, body: string]>) => {
     if (!root) { for (const [slug, body] of pages) await putDream(engine, slug, body); return; }
     for (const [slug, body] of pages) {
-      const file = join(root, `${slug}.md`);
+      const file = join(root, fileOf(slug));
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, serializeMarkdown(dreamFrontmatter, body, '', { type: 'note', title: 'Storage plan', tags: [] }));
     }
@@ -97,8 +98,9 @@ async function heldSynthesis(engine: BrainEngine, opts: { root?: string; beforeH
   await activate(OLD, 'h1', 'First version.');
   await opts.beforeHold?.();
   await write([[NEW, CLAIMS.join('\n\n')]]);
-  expect((await activate([NEW], 'h2', 'Second, longer version of the session with one more turn.')).held).toEqual([expect.objectContaining({ reason: 'shrunk' })]);
-  return { sync };
+  const again = () => activate([NEW], 'h2', 'Second, longer version of the session with one more turn.');
+  expect((await again()).held).toEqual([expect.objectContaining({ reason: 'shrunk' })]);
+  return { sync, again };
 }
 
 const editFirst = (engine: BrainEngine) => putDream(engine, OLD[0]!, `${CLAIMS[0]}\n\n${NOTE}`);
@@ -109,6 +111,55 @@ const atomsMerged = 'One merged claim.';
 const atomItem = (slug: string, body: string) => ({ slug, content: serializeMarkdown({ source_slug: 'notes/origin', extracted_by: 'extract_atoms' }, body, '', { type: 'atom', title: `Atom ${slug.at(-1)}`, tags: [] }) });
 const ATOMS = [1, 2, 3, 4, 5, 6].map(n => `atoms/claim-${n}`);
 const atomKey = { kind: 'atom', sourceId: S, ownerKey: 'source_slug:notes/origin' };
+const MERGED = 'atoms/merged-9';
+const firstAtoms = ATOMS.map((slug, i) => atomItem(slug, `Claim number ${i + 1}.`));
+
+interface AtomBrain {
+  engine: BrainEngine;
+  publish(atoms: Array<{ slug: string; content: string }>): Promise<{ state: string }>;
+  put(slug: string, content: string): Promise<unknown>;
+}
+
+/** A brain with an origin page, run with and without a managed writer. */
+async function atomBrain(managed: boolean, databaseUrl: string | undefined, run: (brain: AtomBrain) => Promise<void>): Promise<void> {
+  const origin = serializeMarkdown({ visibility: 'world' }, 'Origin body for the atoms. '.repeat(5), '', { type: 'note', title: 'Origin', tags: [] });
+  if (!managed) {
+    return unmanaged(databaseUrl, async engine => {
+      const put = (slug: string, content: string) => importFromContent(engine, slug, content, { sourceId: S, noEmbed: true });
+      await put('notes/origin', origin);
+      await run({ engine, put, publish: async atoms => publishGeneration(engine, atomGenerationAdapter as GenerationAdapter<unknown>,
+        { key: atomKey, items: atoms.map(atom => markdownItem(atom.slug, atom.content)), input: (await readAtomInput(engine, atomKey))! }) });
+    });
+  }
+  return managedBrain(async ({ engine, ctx }) => {
+    const put = async (slug: string, content: string) => {
+      const revision = (await engine.readPageSnapshot(slug, { sourceId: S }))?.revision;
+      return submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: S, request_id: randomUUID(), content, ...(revision ? { expected_revision: revision } : {}) } });
+    };
+    await put('notes/origin', origin);
+    const session = (await managedAtomSession(engine, S))!;
+    await run({ engine, put, publish: async atoms => {
+      const page = (await engine.getPage('notes/origin', { sourceId: S }))!;
+      const from = await readAtomOrigin(engine, session, { kind: 'page', slug: page.slug, content: page.compiled_truth, contentHash: page.content_hash! });
+      return publishManagedAtomGeneration(engine, session, from, atoms.map(atom => ({ ...atom, links: [] })), { key: atomKey, content: page.compiled_truth });
+    } });
+  }, { databaseUrl });
+}
+
+/** Six recorded atoms and a held result of `atoms`. */
+async function heldAtoms({ publish }: AtomBrain, atoms = [atomItem(MERGED, atomsMerged)]): Promise<void> {
+  expect(['published', 'admitted']).toContain((await publish(firstAtoms)).state);
+  expect((await publish(atoms)).state).toBe('held');
+}
+
+const editAtom = async ({ engine, put }: AtomBrain, slug: string, change: { body?: string; frontmatter?: Record<string, unknown> }) => {
+  const page = (await engine.getPage(slug, { sourceId: S }))!;
+  await put(slug, serializeMarkdown({ ...page.frontmatter, ...change.frontmatter }, change.body ?? page.compiled_truth, '', { type: page.type, title: page.title, tags: [] }));
+};
+const noteOn = (brain: AtomBrain, slug: string) => editAtom(brain, slug, { body: `${firstAtoms[ATOMS.indexOf(slug)] ? `Claim number ${ATOMS.indexOf(slug) + 1}.` : atomsMerged}\n\n${NOTE}` });
+const atomsAfter = (live: Record<string, string>) => ({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'retired'])), ...live });
+const changedSince = (reason: string) => [expect.objectContaining({ outcome: 'changed_since_preview', reason: expect.stringContaining(reason) })];
+const isHeld = async (engine: BrainEngine) => (await engine.executeRaw("SELECT 1 FROM derived_generations WHERE state='held'")).length === 1;
 
 afterEach(() => installFaultHook(undefined));
 
@@ -173,45 +224,188 @@ for (const backend of testBackends()) {
       expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('live with the note'));
     }), 180_000);
 
-    for (const named of [false, true]) {
-      test(`an edited atom ${named ? 'is not overwritten by the held result' : 'the held result drops stays live'}`, () => unmanaged(databaseUrl, async engine => {
-        await engine.putPage('notes/origin', { type: 'note', title: 'Origin', compiled_truth: 'Origin body for the atoms. '.repeat(5), timeline: '', frontmatter: {} }, { sourceId: S });
-        const publish = (items: Array<{ slug: string; content: string }>, runId: string) => publishGeneration(engine, atomGenerationAdapter as GenerationAdapter<unknown>,
-          { key: atomKey, items: items.map(item => markdownItem(item.slug, item.content)), runId });
-        expect((await publish(ATOMS.map((slug, i) => atomItem(slug, `Claim number ${i + 1}.`)), 'run-1')).state).toBe('published');
-        const target = named ? ATOMS[0]! : 'atoms/merged-9';
-        expect((await publish([atomItem(target, atomsMerged)], 'run-2')).state).toBe('held');
-        const preview = await release(engine, 'atom');
-        const page = (await engine.getPage(ATOMS[0]!, { sourceId: S }))!;
-        await engine.putPage(page.slug, { type: page.type, title: page.title, compiled_truth: `${page.compiled_truth}\n\n${NOTE}`, timeline: '', frontmatter: page.frontmatter }, { sourceId: S });
-        const applied = await release(engine, 'atom', preview.preview_hash!);
-        expect(applied.outcome_items).toEqual(released({ retired: 5, kept_edited: [ATOMS[0]] }));
-        expect(await pageState(engine, 'atoms')).toEqual({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'retired'])), ...(named ? {} : { [target]: 'live' }), [ATOMS[0]!]: 'live with the note' });
-        expect((await engine.getPage(ATOMS[0]!, { sourceId: S }))!.compiled_truth).not.toContain(atomsMerged);
-      }), 180_000);
+    test('a file whose only edit is a removed field stays', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      await heldSynthesis(engine, { root });
+      const file = join(root, `${OLD[0]}.md`);
+      const edited = readFileSync(file, 'utf8').replace(/^dream_generated:.*\n/m, '');
+      writeFileSync(file, edited);
+      const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
+      expect(applied.outcome_items).toEqual(released({ retired: 4, file_holds: [expect.stringContaining(OLD[0]!)] }));
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+    }), 180_000);
 
-      test(`managed: an edited atom ${named ? 'is not overwritten by the held result' : 'the held result drops stays live'}`, () => managedBrain(async ({ engine, ctx }) => {
-        const put = (slug: string, content: string, revision?: string) => submitPageMutation(ctx, { operation: 'put_page',
-          params: { slug, source_id: S, request_id: randomUUID(), content, ...(revision ? { expected_revision: revision } : {}) } });
-        await put('notes/origin', serializeMarkdown({}, 'Origin body for the atoms. '.repeat(5), '', { type: 'note', title: 'Origin', tags: [] }));
-        const session = (await managedAtomSession(engine, S))!;
-        const publish = async (atoms: Array<{ slug: string; content: string }>, runId: string) => {
-          const page = (await engine.getPage('notes/origin', { sourceId: S }))!;
-          const origin = await readAtomOrigin(engine, session, { kind: 'page', slug: page.slug, content: page.compiled_truth, contentHash: page.content_hash! });
-          return publishManagedAtomGeneration(engine, session, origin, atoms.map(atom => ({ ...atom, links: [] })), { key: atomKey, content: page.compiled_truth, runId });
-        };
-        expect((await publish(ATOMS.map((slug, i) => atomItem(slug, `Claim number ${i + 1}.`)), 'run-1')).state).toBe('admitted');
-        const target = named ? ATOMS[0]! : 'atoms/merged-9';
-        expect((await publish([atomItem(target, atomsMerged)], 'run-2')).state).toBe('held');
-        const preview = await release(engine, 'atom');
-        const snapshot = (await engine.readPageSnapshot(ATOMS[0]!, { sourceId: S }))!;
-        await put(ATOMS[0]!, serializeMarkdown(snapshot.page.frontmatter, `${snapshot.page.compiled_truth}\n\n${NOTE}`, '', { type: snapshot.page.type, title: snapshot.page.title, tags: [] }), snapshot.revision);
-        const applied = await release(engine, 'atom', preview.preview_hash!);
-        expect(applied.outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
-        expect(await pageState(engine, 'atoms')).toEqual({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'retired'])), ...(named ? {} : { [target]: 'live' }), [ATOMS[0]!]: 'live with the note' });
-        expect((await engine.getPage(ATOMS[0]!, { sourceId: S }))!.compiled_truth).not.toContain(atomsMerged);
-      }, { databaseUrl }), 240_000);
+    for (const change of ['edited', 'removed'] as const) {
+      test(`nothing is retired when the new page's file was ${change} and not synced`, () => unmanaged(databaseUrl, async (engine, home) => {
+        const root = join(home, 'brain');
+        await heldSynthesis(engine, { root });
+        const preview = await release(engine, 'synthesis');
+        if (change === 'edited') writeFileSync(join(root, `${NEW}.md`), serializeMarkdown(dreamFrontmatter, 'Something else entirely.', '', { type: 'note', title: 'Storage plan', tags: [] }));
+        else rmSync(join(root, `${NEW}.md`));
+        expect((await release(engine, 'synthesis', preview.preview_hash!)).outcome_items).toEqual(changedSince(NEW));
+        expect(await pageState(engine, FOLDER)).toEqual(Object.fromEntries([...OLD, NEW].map(slug => [slug, 'live'])));
+        expect(await isHeld(engine)).toBe(true);
+      }), 180_000);
     }
+
+    test('a retired page\'s file is found under the name the page was synced from', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      const fileOf = (slug: string) => slug === OLD[0] ? `${FOLDER}/Storage-Plan-Part-1-aaaaaa.md` : `${slug}.md`;
+      const { sync } = await heldSynthesis(engine, { root, fileOf });
+      const applied = await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!);
+      expect(applied.outcome_items).toEqual(released({ retired: 4 }));
+      expect(applied.outcome_items![0]!.detail).not.toHaveProperty('file_holds');
+      expect(existsSync(join(root, fileOf(OLD[0]!)))).toBe(false);
+      await sync();
+      expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('retired'));
+    }), 180_000);
+
+    test('a page saved again right after the release keeps its file', () => unmanaged(databaseUrl, async (engine, home) => {
+      const root = join(home, 'brain');
+      const { sync } = await heldSynthesis(engine, { root });
+      const file = join(root, `${OLD[0]}.md`);
+      const preview = await release(engine, 'synthesis');
+      installFaultHook(async point => {
+        if (point !== 'generation:activated') return;
+        installFaultHook(undefined);
+        await editFirst(engine);
+        writeFileSync(file, serializeMarkdown(dreamFrontmatter, `${CLAIMS[0]}\n\n${NOTE}`, '', { type: 'note', title: 'Storage plan', tags: [] }));
+      });
+      expect((await release(engine, 'synthesis', preview.preview_hash!)).outcome_items).toEqual(released({ file_holds: [expect.stringContaining(OLD[0]!)] }));
+      await sync();
+      expect(readFileSync(file, 'utf8')).toContain(NOTE);
+      expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('live with the note'));
+    }), 180_000);
+
+    test('a release that kept an edited page can be undone, and leaves that page alone again', () => unmanaged(databaseUrl, async engine => {
+      await heldSynthesis(engine);
+      const preview = await release(engine, 'synthesis');
+      await editFirst(engine);
+      await release(engine, 'synthesis', preview.preview_hash!);
+      const restore = async (expectHash?: string) => (await repairRunner(engine, { apply: expectHash !== undefined, noEmbed: true, logger: quiet })).run('generations', await resolveRepairScope(engine, S),
+        { explicit: true, sourceFlag: S, generations: { kind: 'synthesis', mode: 'restore', key: `transcript:${TRANSCRIPT}` }, ...(expectHash ? { expect: expectHash } : {}) });
+      const undone = await restore((await restore()).preview_hash!);
+      expect(undone.outcome_items).toEqual([expect.objectContaining({ outcome: 'restored', detail: expect.objectContaining({ revived: 3, retired: 1 }) })]);
+      expect(await pageState(engine, FOLDER)).toEqual({ ...Object.fromEntries(OLD.map(slug => [slug, 'live'])), [OLD[0]!]: 'live with the note', [NEW]: 'retired' });
+    }), 180_000);
+
+    test('a result held again after its release is released on its own, not reported as the earlier one', () => unmanaged(databaseUrl, async engine => {
+      const { again } = await heldSynthesis(engine);
+      const preview = await release(engine, 'synthesis');
+      for (const slug of OLD.slice(1)) await putDream(engine, slug, `${CLAIMS[OLD.indexOf(slug)]}\n\n${NOTE}`);
+      await release(engine, 'synthesis', preview.preview_hash!);
+      const [live] = await engine.executeRaw<{ input_pin: string; input_size: number }>("SELECT input_pin, input_size FROM derived_generations WHERE state='live'");
+      expect(live!.input_pin).toBe('h2');
+      expect(Number(live!.input_size)).toBeGreaterThan(0);
+      for (const slug of OLD.slice(1)) await putDream(engine, slug, CLAIMS[OLD.indexOf(slug)]!);
+      await again();
+      expect(await isHeld(engine)).toBe(true);
+      const second = await release(engine, 'synthesis');
+      await engine.softDeletePages([NEW], { sourceId: S });
+      expect((await release(engine, 'synthesis', second.preview_hash!)).outcome_items).toEqual(changedSince(NEW));
+      expect(await isHeld(engine)).toBe(true);
+    }), 180_000);
+
+    for (const managed of [false, true]) {
+      const writer = managed ? 'managed' : 'unmanaged';
+
+      test(`${writer}: an edited atom the held result drops stays live and is named`, () => atomBrain(managed, databaseUrl, async brain => {
+        await heldAtoms(brain);
+        const preview = await release(brain.engine, 'atom');
+        await noteOn(brain, ATOMS[0]!);
+        expect((await release(brain.engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
+        expect(await pageState(brain.engine, 'atoms')).toEqual(atomsAfter({ [ATOMS[0]!]: 'live with the note', [MERGED]: 'live' }));
+      }), 240_000);
+
+      test(`${writer}: an edited atom is not overwritten by the held result`, () => atomBrain(managed, databaseUrl, async brain => {
+        await heldAtoms(brain, [atomItem(ATOMS[0]!, 'New text.'), atomItem(MERGED, atomsMerged)]);
+        const preview = await release(brain.engine, 'atom');
+        await noteOn(brain, ATOMS[0]!);
+        expect((await release(brain.engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
+        expect(await pageState(brain.engine, 'atoms')).toEqual(atomsAfter({ [ATOMS[0]!]: 'live with the note', [MERGED]: 'live' }));
+        expect((await brain.engine.getPage(ATOMS[0]!, { sourceId: S }))!.compiled_truth).not.toContain('New text.');
+      }), 240_000);
+
+      for (const stamp of [{ extracted_by: 'extract_atoms' }, { extracted_by: 'extract_atoms', source_slug: 'notes/origin' }]) {
+        test(`${writer}: nothing is retired when an unrecorded page ${'source_slug' in stamp ? 'of the same origin' : 'without an origin'} sits where the only new atom would go`, () => atomBrain(managed, databaseUrl, async brain => {
+          await heldAtoms(brain);
+          const preview = await release(brain.engine, 'atom');
+          await brain.put(MERGED, serializeMarkdown(stamp, NOTE, '', { type: 'atom', title: 'Atom 9', tags: [] }));
+          expect((await release(brain.engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(changedSince(MERGED));
+          expect(await pageState(brain.engine, 'atoms')).toEqual({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'live'])), [MERGED]: 'live with the note' });
+          expect(await isHeld(brain.engine)).toBe(true);
+        }), 240_000);
+      }
+
+      test(`${writer}: an atom gbrain has no record of stays live and is named, whatever its saved versions show`, () => atomBrain(managed, databaseUrl, async brain => {
+        const extra = 'atoms/older-7';
+        await heldAtoms(brain);
+        await brain.put(extra, atomItem(extra, 'Older claim.').content);
+        await editAtom(brain, extra, { body: `Older claim.\n\n${NOTE}` });
+        await editAtom(brain, extra, { body: 'Older claim, reworded.' });
+        await editAtom(brain, extra, { body: `Older claim.\n\n${NOTE}` });
+        expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ kept_edited: [extra] }));
+        expect(await pageState(brain.engine, 'atoms')).toEqual(atomsAfter({ [extra]: 'live with the note', [MERGED]: 'live' }));
+      }), 240_000);
+
+      test(`${writer}: an atom made private counts as edited, in the next release too`, () => atomBrain(managed, databaseUrl, async brain => {
+        const sameText = [firstAtoms[0]!, atomItem(MERGED, atomsMerged)];
+        await heldAtoms(brain, sameText);
+        await editAtom(brain, ATOMS[0]!, { frontmatter: { visibility: 'private' } });
+        expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
+        await brain.engine.setConfig('generations.shrink_floor', '1');
+        expect((await brain.publish([atomItem(MERGED, atomsMerged)])).state).toBe('held');
+        expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
+        expect(await pageState(brain.engine, 'atoms')).toEqual(atomsAfter({ [ATOMS[0]!]: 'live', [MERGED]: 'live' }));
+        expect((await brain.engine.getPage(ATOMS[0]!, { sourceId: S }))!.frontmatter.visibility).toBe('private');
+      }), 240_000);
+
+      test(`${writer}: a held result is not released once its origin page was made private`, () => atomBrain(managed, databaseUrl, async brain => {
+        await heldAtoms(brain);
+        const preview = await release(brain.engine, 'atom');
+        await editAtom(brain, 'notes/origin', { frontmatter: { visibility: 'private' } });
+        expect((await release(brain.engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(changedSince('notes/origin'));
+        expect(await pageState(brain.engine, 'atoms')).toEqual(Object.fromEntries(ATOMS.map(slug => [slug, 'live'])));
+      }), 240_000);
+    }
+
+    test('managed: a page saved where a new atom would go, while the release is starting, is not overwritten', () => atomBrain(true, databaseUrl, async brain => {
+      await heldAtoms(brain);
+      const preview = await release(brain.engine, 'atom');
+      const { engine } = brain;
+      const read = engine.readPageSnapshot.bind(engine);
+      let reads = 0;
+      engine.readPageSnapshot = async (slug, opts) => {
+        if (slug === MERGED && ++reads === 3) await brain.put(MERGED, serializeMarkdown({ extracted_by: 'extract_atoms', source_slug: 'notes/origin' }, NOTE, '', { type: 'atom', title: 'Atom 9', tags: [] }));
+        return read(slug, opts);
+      };
+      try {
+        expect((await release(engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(changedSince(MERGED));
+      } finally { engine.readPageSnapshot = read; }
+      expect(reads).toBeGreaterThanOrEqual(3);
+      expect(await pageState(engine, 'atoms')).toEqual({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'live'])), [MERGED]: 'live with the note' });
+    }), 240_000);
+
+    test('a held result that turned from partial to complete since the preview is not released', () => atomBrain(false, databaseUrl, async brain => {
+      await heldAtoms(brain);
+      await brain.engine.executeRaw(`UPDATE derived_generations SET held_context = held_context || '{"partial": true}'::jsonb WHERE state='held'`);
+      const preview = await release(brain.engine, 'atom');
+      await brain.engine.executeRaw(`UPDATE derived_generations SET held_context = held_context || '{"partial": false}'::jsonb WHERE state='held'`);
+      expect((await release(brain.engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(changedSince('partial'));
+      expect(await pageState(brain.engine, 'atoms')).toEqual(Object.fromEntries(ATOMS.map(slug => [slug, 'live'])));
+    }), 180_000);
+
+    test('a released transcript result counts as extracted, so the transcript is not read again', () => atomBrain(false, databaseUrl, async ({ engine }) => {
+      const key = { kind: 'atom', sourceId: S, ownerKey: `transcript:${TRANSCRIPT}` };
+      const input = { pin: 'abcdef0123456789abcdef', size: 400 };
+      const item = (slug: string) => markdownItem(slug, serializeMarkdown({ source_path: TRANSCRIPT, extracted_by: 'extract_atoms', source_hash: 'pending:abcdef0123456789' }, `Claim of ${slug}.`, '', { type: 'atom', title: slug, tags: [] }));
+      const publish = (slugs: string[], pin: typeof input) => publishGeneration(engine, atomGenerationAdapter as GenerationAdapter<unknown>,
+        { key, items: slugs.map(item), input: pin, context: { locator: TRANSCRIPT, transcriptInput: pin } });
+      expect((await publish(ATOMS, { pin: '0123456789abcdef0123', size: 400 })).state).toBe('published');
+      expect((await publish([MERGED], input)).state).toBe('held');
+      expect((await release(engine, 'atom', (await release(engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ retired: 6 }));
+      expect((await engine.getPage(MERGED, { sourceId: S }))!.frontmatter.source_hash).toBe(input.pin.slice(0, 16));
+    }), 180_000);
 
     test.skipIf(backend !== 'postgres')('an edit in progress when the release starts is waited for and kept', () => unmanaged(databaseUrl, async engine => {
       await heldSynthesis(engine);

@@ -19,7 +19,7 @@ import { LATEST_VERSION } from '../migrate.ts';
 import { policyHash, readGenerationsConfig, type GenerationsConfig } from './config.ts';
 import type { DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
 import type { GenerationAdapter, GenerationKey, HeldReason, InputState, ItemRow, Preimage, ProposedItem } from './contract.ts';
-import { planGeneration, type LiveGeneration, type Plan } from './plan.ts';
+import { planGeneration, resultLands, type LiveGeneration, type Plan } from './plan.ts';
 import type { WriteTrust } from '../trust/tier.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
 
@@ -250,13 +250,13 @@ export async function planPublication<C>(db: BrainEngine, adapter: GenerationAda
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
   const keepEdited = request.release !== undefined && adapter.releaseKeepsEdited === true;
-  const questioned = keepEdited ? [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key)) : unrecorded;
-  const evidence = questioned.length ? await adapter.legacyEvidence(db, key, questioned) : new Set<string>();
+  const evidence = unrecorded.length && !keepEdited ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
   const plan = planGeneration({ live, rows, proposal, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
     proofHolds: proven, evidence, valve, release: request.release?.reason, keepEdited, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect });
+  if (keepEdited && plan.kind === 'publish' && !resultLands(plan, proposal, rows)) throw liveConflict(key, proposal.map(item => item.key));
   return { input, rows, plan, proposal };
 }
 
@@ -289,7 +289,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
   let activeRequest: PublishRequest<unknown> = request as PublishRequest<unknown>;
   let activeSetHash = initialSetHash;
   let activeOpId = initialOpId;
-  // A release decides per live item whether it was edited, so it locks them all; a generation that moved meanwhile dropped the hold.
+  // A release decides per live item whether it was edited, so it locks them all.
   const released = request.release && adapter.releaseKeepsEdited ? await readLiveGeneration(engine, key) : null;
   const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(request.lockExtraKeys ?? []), ...(released?.items.keys() ?? [])])];
   const stopped = await exhaustedHold(engine, activeRequest, config, activeSetHash);
@@ -298,15 +298,18 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
   try {
     const outcome = await maintenanceTransaction(engine, async tx => {
       await lockGeneration(tx, adapter as GenerationAdapter<unknown>, key, itemKeys);
-      const replay = await readLiveReplay(tx, initialOpId);
+      const { heldGenerationStillActive } = await import('../engine-sql/generation-holds.ts');
+      // The same result can be held again after its release; an active hold is never a replay of the earlier one.
+      const holdActive = request.release !== undefined && await heldGenerationStillActive(tx.executeRaw.bind(tx), key, request.release.holdId);
+      const replay = holdActive ? null : await readLiveReplay(tx, initialOpId);
       if (replay) return replay;
-      if (request.release) {
-        const { heldGenerationStillActive } = await import('../engine-sql/generation-holds.ts');
-        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), key, request.release.holdId)) {
-          throw generationFenced('stale_generation', key, `held generation ${request.release.holdId} was already released or superseded`);
-        }
+      if (request.release && !holdActive) {
+        throw generationFenced('stale_generation', key, `held generation ${request.release.holdId} was already released or superseded`);
       }
       const live = await readLiveGeneration(tx, key);
+      if (request.release && adapter.releaseKeepsEdited && [...(live?.items.keys() ?? [])].some(itemKey => !itemKeys.includes(itemKey))) {
+        throw generationFenced('stale_generation', key, 'the live generation changed while the release was starting');
+      }
       const liveItemKeys = live ? new Set(live.items.keys()) : undefined;
       const staleExpected = request.expectedGeneration !== undefined && (live?.generation ?? 0) !== request.expectedGeneration;
       let preparedProposal: readonly ProposedItem[] = request.items;
@@ -327,7 +330,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       activeRequest = effectiveRequest as PublishRequest<unknown>;
       activeSetHash = effectiveSetHash;
       activeOpId = effectiveOpId;
-      if (effectiveOpId !== initialOpId) {
+      if (effectiveOpId !== initialOpId && !holdActive) {
         const preparedReplay = await readLiveReplay(tx, effectiveOpId);
         if (preparedReplay) return preparedReplay;
       }

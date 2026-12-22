@@ -51,8 +51,8 @@ export interface GenerationAdapter<C = unknown> {
    */
   publishesInPlace?: boolean;
   /**
-   * #13265: an operator release leaves an item that no longer says what the ledger recorded live and unwritten, and names
-   * it in the outcome (an item from before the ledger: unless `legacyEvidence` shows it unedited). Page kinds a person may edit.
+   * #13265: an operator release retires or overwrites only items that still say what the ledger recorded. Every other live
+   * item, one the ledger never recorded included, stays as it is and is named in the outcome. Page kinds a person may edit.
    */
   releaseKeepsEdited?: boolean;
   /** Page keys locked before the ledger row, in slug order with the input guard (D7). */

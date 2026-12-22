@@ -31,7 +31,7 @@ import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationCo
 import { markdownItem } from '../generations/adapters/page.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
-import { generationFenced, generationKeyLock, lockGeneration } from '../generations/publish.ts';
+import { generationFenced, generationKeyLock, liveConflict, lockGeneration } from '../generations/publish.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
@@ -436,6 +436,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
       continue;
     }
     const atom = bySlug.get(member.slug)!;
+    if (generation.release && member.action === 'create' && snapshot && !snapshot.page.deleted_at) throw liveConflict(generation.key, [member.slug]);
     await assertManagedAtomOwned(engine, session.sourceId, member.slug, snapshot, origin, generation.key, undefined, transcriptOwnership);
     const memberContent = member.item?.content ?? atom.content;
     const reqVis = resolveHeldRequestedVisibility(atom.requestedVisibility, atom.content, memberContent);

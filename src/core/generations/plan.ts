@@ -37,7 +37,7 @@ export interface PlanInput {
   valve: { windowRetired: number; ownedTotal: number };
   /** The held reason an operator release overrides (`shrunk`, `valve`, `attempts_exhausted`). */
   release?: HeldReason;
-  /** An operator release that leaves edited items as they are (`releaseKeepsEdited`); `evidence` then also covers the result's unrecorded items. */
+  /** An operator release that touches only items the ledger recorded as they are now (`releaseKeepsEdited`); `evidence` is not consulted. */
   keepEdited?: boolean;
   /** An operator-approved retirement (a previewed repair): retire exactly these live owned keys, keep the rest; no floor or valve. */
   approvedRetire?: readonly string[];
@@ -56,10 +56,10 @@ export function planGeneration(input: PlanInput): Plan {
   const proposed = new Map(proposal.map(item => [item.key, item]));
   const recorded = new Set([...(live?.items.keys() ?? [])].filter(key => rows.get(key)?.live));
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !recorded.has(row.key));
-  const adoptable = new Set(unrecorded.filter(row => proposed.has(row.key) || input.evidence.has(row.key)).map(row => row.key));
-  const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key)).map(row => row.key).sort();
+  const edited = new Set(input.keepEdited ? [...rows.values()].filter(row => isEdited(input, row, proposed.get(row.key))).map(row => row.key) : []);
+  const adoptable = new Set(unrecorded.filter(row => !edited.has(row.key) && (proposed.has(row.key) || input.evidence.has(row.key))).map(row => row.key));
+  const protectedKeys = unrecorded.filter(row => !adoptable.has(row.key) && !edited.has(row.key)).map(row => row.key).sort();
   const ownedBefore = new Set([...recorded, ...adoptable]);
-  const edited = new Set(input.keepEdited ? [...ownedBefore].filter(key => isEdited(input, key, proposed.get(key))) : []);
   const retires = input.additive ? [] : [...ownedBefore].filter(key => !proposed.has(key) && !edited.has(key)).sort();
   const puts = proposal.filter(item => { if (edited.has(item.key)) return false; const row = rows.get(item.key); return !row || !row.live || row.identityHash !== item.identityHash; });
   const same = proposal.filter(item => !puts.includes(item) && !edited.has(item.key)).map(item => item.key);
@@ -96,16 +96,21 @@ export function planGeneration(input: PlanInput): Plan {
 }
 
 /**
- * Whether a released result would drop or overwrite content the producer cannot be shown to have written: the stored item
- * differs from the result and from its record (without one, no producer evidence covers it). Evidence never clears a
- * recorded item: a stored version of a person's edit carries the producer's stamp too. A changed item of an in-place
- * result is a live conflict, never kept.
+ * Whether a release must leave this live item alone: it is not what the ledger recorded, or the ledger never recorded it.
+ * That holds even where it equals the result (a person may have written that, and recording it would pass their edit off
+ * as the producer's) and whatever a stored version shows (a person's edit keeps the producer's stamp). An in-place result
+ * is the exception: its new pages have no record yet, and a changed one is a live conflict (`puts`), never kept.
  */
-function isEdited(input: PlanInput, key: string, proposed: ProposedItem | undefined): boolean {
-  const row = input.rows.get(key)!;
-  if (proposed?.identityHash === row.identityHash || (proposed && input.inPlace)) return false;
-  const recorded = input.live?.items.get(key);
-  return recorded === undefined ? !input.evidence.has(key) : recorded !== row.identityHash;
+function isEdited(input: PlanInput, row: ItemRow, proposed: ProposedItem | undefined): boolean {
+  const recorded = input.live?.items.get(row.key);
+  if (!row.live || (!proposed && (input.additive || (recorded === undefined && !row.owned)))) return false;
+  if (proposed && input.inPlace && (recorded === undefined || proposed.identityHash !== row.identityHash)) return false;
+  return recorded !== row.identityHash;
+}
+
+/** Whether something of a released result is live once the plan is applied, so retiring the rest leaves a replacement. */
+export function resultLands(plan: Extract<Plan, { kind: 'publish' }>, proposal: readonly ProposedItem[], rows: ReadonlyMap<string, ItemRow>): boolean {
+  return !plan.retires.length || !proposal.length || proposal.some(item => !plan.edited.includes(item.key) || rows.get(item.key)?.identityHash === item.identityHash);
 }
 
 /** A previewed operator retirement: the approved keys still live and owned retire, every other live item is kept. */

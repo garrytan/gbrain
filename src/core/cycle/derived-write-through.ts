@@ -42,6 +42,7 @@ import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush,
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
+import { markdownItem, pageIdentityHash, readPageRows } from '../generations/adapters/page.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
   extract_atoms: 'cycle.extract_atoms.write_through',
@@ -487,6 +488,30 @@ export async function removeDreamPageFile(engine: BrainEngine, brainDir: string,
   noteWritten(target.root, filePath);
   const [failure] = await commitDerivedChanges(engine, 'dream retirement',
     [{ slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: null, bound: null }]);
+  return failure ? { removed: false, held: dreamCommitFailedToken(slug, failure) } : { removed: true };
+}
+
+/**
+ * #13265: `removeDreamPageFile` for a page an operator's release retired. The file goes only while the page is still
+ * deleted and the file says exactly what the page did, a removed field included; both are checked with the page locked,
+ * so a page someone saved again since keeps its file. Any other file stays, with its `file_database_drift` entry.
+ */
+export async function removeReleasedPageFile(engine: BrainEngine, slug: string, sourceId: string): Promise<{ removed: boolean; held?: string }> {
+  if (await isWriteThroughDisabled(engine) || await readOnlyCheckout(engine, sourceId)) return { removed: false };
+  const outcome = await engine.transaction(async (tx): Promise<DerivedFileChange | 'held' | null> => {
+    await tx.lockPageKeys([{ sourceId, slug }]);
+    const target = await resolvePageWriteTarget(tx, slug, sourceId, { includeDeleted: true });
+    if (!target.ok || !existsSync(target.filePath)) return null;
+    const [row] = await readPageRows(tx, sourceId, 'p.slug = $2', [slug]);
+    const bytes = readFileSync(target.filePath, 'utf-8');
+    if (!row?.deleted || markdownItem(slug, bytes).identityHash !== pageIdentityHash(row)) return 'held';
+    rmSync(target.filePath, { force: true });
+    noteWritten(target.writeRoot, target.filePath);
+    return { slug, sourceId, filePath: target.filePath, writeRoot: target.writeRoot, prior: bytes, after: null, bound: null };
+  });
+  if (outcome === null) return { removed: false };
+  if (outcome === 'held') return { removed: false, held: fileDatabaseDriftToken(slug, sourceId, 'before', "the retired dream page's file was not removed") };
+  const [failure] = await commitDerivedChanges(engine, 'dream retirement', [outcome]);
   return failure ? { removed: false, held: dreamCommitFailedToken(slug, failure) } : { removed: true };
 }
 
