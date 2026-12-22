@@ -342,17 +342,18 @@ export class BudgetMeter {
   /** Configured USD cap for this cycle (0 = spend nothing, Infinity = unlimited). */
   get budgetCapUsd(): number { return Math.max(0, this.opts.budgetUsd); }
 
+  /** Conservative USD cost estimate for one submit using this meter's pricing/fallback/allowUnpriced rules. */
+  estimateCostUsd(estimate: SubmitEstimate): number {
+    const priced = this.estimateCost(estimate);
+    if (priced !== null) return priced;
+    if (this.opts.allowUnpriced) return 0;
+    return (estimate.estimatedInputTokens / 1_000_000) * FALLBACK_PRICING.input +
+      (estimate.maxOutputTokens / 1_000_000) * FALLBACK_PRICING.output;
+  }
+
   /** Read-only check: whether `estimate` fits within the remaining budget without charging or logging. */
   canAfford(estimate: SubmitEstimate): boolean {
-    const budgetUsd = this.budgetCapUsd;
-    const priced = this.estimateCost(estimate);
-    if (priced === null) {
-      if (this.opts.allowUnpriced) return true;
-      const fallback = (estimate.estimatedInputTokens / 1_000_000) * FALLBACK_PRICING.input +
-        (estimate.maxOutputTokens / 1_000_000) * FALLBACK_PRICING.output;
-      return this.cumulativeUsd + fallback <= budgetUsd;
-    }
-    return this.cumulativeUsd + priced <= budgetUsd;
+    return this.cumulativeUsd + this.estimateCostUsd(estimate) <= this.budgetCapUsd;
   }
 
   /**
@@ -367,16 +368,11 @@ export class BudgetMeter {
   ): number {
     if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
     if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
-    const priced = this.estimateCost({
+    const actualCost = this.estimateCostUsd({
       modelId: actual.modelId,
       estimatedInputTokens: actual.inputTokens,
       maxOutputTokens: actual.outputTokens,
     });
-    if (priced === null && this.opts.allowUnpriced) return 0;
-    const actualCost = priced ?? (
-      (actual.inputTokens / 1_000_000) * FALLBACK_PRICING.input +
-      (actual.outputTokens / 1_000_000) * FALLBACK_PRICING.output
-    );
     const overage = actualCost - reserved.estimatedCostUsd;
     if (!Number.isFinite(overage) || overage <= 0) return 0;
     this.cumulativeUsd += overage;

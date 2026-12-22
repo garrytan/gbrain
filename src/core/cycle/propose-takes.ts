@@ -528,6 +528,10 @@ export class ExtractorTruncatedError extends Error {
 export class ExtractorUnparseableError extends Error {
   override readonly name = 'ExtractorUnparseableError';
 }
+/** Typed signal when remaining mid-run budget blocks a truncation retry; stops the phase loop cleanly without recording a page failure. */
+export class ExtractorRetryBudgetDeferredError extends Error {
+  override readonly name = 'ExtractorRetryBudgetDeferredError';
+}
 
 const FAILURE_HOLD_GUIDANCE =
   `after ${PROPOSE_TAKES_HOLD_RUNS} counted runs the page is held; release with gbrain takes propose --retry-failed`;
@@ -562,20 +566,32 @@ function makePageBudgetHooks(args: {
   slug: string; modelId: string; estimatedInputTokens: number; baseBudget: BudgetCheckResult;
   checkBudget: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number; label: string }) => BudgetCheckResult;
   reconcileActual: (reserved: BudgetCheckResult, actual: { modelId: string; inputTokens: number; outputTokens: number }) => number;
+  estimateCostUsd: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => number;
   onBudgetExhausted: () => void;
 }): Pick<Parameters<ProposeTakesExtractor>[0], 'onUsage' | 'authorizeRetry'> {
   let baseOverageUsd = 0;
+  let servedBaseModel: string | undefined;
   let retryReservation: BudgetCheckResult | null = null;
   return {
     onUsage: (u) => {
       const target = u.isRetry ? retryReservation : args.baseBudget;
       if (!target) return;
       const added = args.reconcileActual(target, { modelId: u.modelId ?? args.modelId, inputTokens: u.inputTokens, outputTokens: u.outputTokens });
-      if (!u.isRetry) baseOverageUsd += added;
+      if (!u.isRetry) {
+        baseOverageUsd += added;
+        if (u.modelId) servedBaseModel = u.modelId;
+      }
     },
     authorizeRetry: (retryMax, observedIn) => {
+      const inTok = Math.max(args.estimatedInputTokens, observedIn ?? 0);
+      let retryModelId = args.modelId;
+      if (servedBaseModel && servedBaseModel !== args.modelId) {
+        const baseEst = args.estimateCostUsd({ modelId: args.modelId, estimatedInputTokens: inTok, maxOutputTokens: retryMax });
+        const servedEst = args.estimateCostUsd({ modelId: servedBaseModel, estimatedInputTokens: inTok, maxOutputTokens: retryMax });
+        if (servedEst > baseEst) retryModelId = servedBaseModel;
+      }
       const retryCheck = args.checkBudget({
-        modelId: args.modelId, estimatedInputTokens: Math.max(args.estimatedInputTokens, observedIn ?? 0),
+        modelId: retryModelId, estimatedInputTokens: inTok,
         maxOutputTokens: retryMax, label: `propose_takes:${args.slug}:retry`,
       });
       if (retryCheck.allowed) { retryReservation = retryCheck; return 'allow'; }
@@ -667,7 +683,7 @@ export async function defaultExtractor(
       );
     }
     if (retryDecision === 'deferred') {
-      throw new Error(
+      throw new ExtractorRetryBudgetDeferredError(
         `propose_takes extractor: output truncated at maxTokens=${baseMaxTokens} on ${input.pagePath}, ` +
         `and retry at maxTokens=${retryMaxTokens} does not fit the remaining cycle.propose_takes.budget_usd this run; ` +
         `page retries next cycle`,
@@ -1125,6 +1141,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
         slug: page.slug, modelId, estimatedInputTokens, baseBudget: budget,
         checkBudget: (est) => this.checkBudget(est),
         reconcileActual: (res, actual) => this.reconcileBudgetActual(res, actual),
+        estimateCostUsd: (est) => (typeof this.meter?.estimateCostUsd === 'function' ? this.meter.estimateCostUsd(est) : 0),
         onBudgetExhausted: () => { result.budget_exhausted = true; },
       });
       let proposals: ProposedTake[];
@@ -1137,14 +1154,15 @@ class ProposeTakesPhase extends BaseCyclePhase {
           attributionRules, dateGrounding,
         });
       } catch (err) {
-        // GBRA-130: a run-scoped error (abort, lost connection, failed
-        // transaction) stops the phase and records nothing. Every failure feeds
-        // the breaker except a recorded page repeating its content-class code.
+        if (err instanceof ExtractorRetryBudgetDeferredError) {
+          result.budget_exhausted = true; result.warnings.push(err.message); break;
+        }
         failures.fail(sourceId, page.slug, ch, err);
         result.llm_calls_failed += 1;
         const msg = err instanceof Error ? err.message : String(err);
         const detail = `extractor failed on ${page.slug}: ${msg}`;
-        const decision = llmHalt.observe(err);
+        const postResponse = err instanceof ExtractorTruncatedError || err instanceof ExtractorUnparseableError;
+        const decision = postResponse ? 'continue' : llmHalt.observe(err);
         if (decision !== 'continue') {
           result.aborted_global_error = haltedClassOf(decision)!;
           result.warnings.push(

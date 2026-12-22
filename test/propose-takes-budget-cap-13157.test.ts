@@ -18,7 +18,7 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { canonicalLookup } from '../src/core/model-pricing.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { retryFailedProposals } from '../src/core/cycle/propose-takes-failures.ts';
+import { loadFailureLedger, retryFailedProposals } from '../src/core/cycle/propose-takes-failures.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -39,6 +39,7 @@ interface BilledCall {
 
 type StubReply = {
   text: string;
+  model?: string;
   stopReason?: ChatResult['stopReason'];
   inputTokens?: number;
   outputTokens?: number;
@@ -84,13 +85,15 @@ function attachMeteredStub(
       reply.stopReason === 'length'
         ? (opts.maxTokens ?? 2048)
         : (reply.outputTokens ?? Math.max(1, Math.ceil(reply.text.length / 4)));
-    const usd = (inputTokens * RATES.input + outputTokens * RATES.output) / 1_000_000;
+    const servedModel = reply.model ?? MODEL;
+    const rates = canonicalLookup(servedModel) ?? RATES;
+    const usd = (inputTokens * rates.input + outputTokens * rates.output) / 1_000_000;
     calls.push({ slug, inputTokens, outputTokens, maxTokens: opts.maxTokens ?? 0, usd });
     return {
       text: reply.text,
       blocks: [{ type: 'text', text: reply.text }],
       stopReason: reply.stopReason ?? 'end',
-      model: MODEL,
+      model: servedModel,
       providerId: 'anthropic',
       usage: { input_tokens: inputTokens, output_tokens: outputTokens, cache_read_tokens: 0, cache_creation_tokens: 0 },
     } as ChatResult;
@@ -286,31 +289,85 @@ for (const { backend, databaseUrl } of arms) {
         expect(stub.totalUsd('notes/retry-over-cap')).toBeLessThanOrEqual(0.08);
       }), 120_000);
 
-    test('a retry deferred only by remaining mid-run budget is not counted toward hold and succeeds next run', () =>
+    test('a retry deferred only by remaining mid-run budget stops cleanly without polluting failure ledger or resetting prior hold attempts', () =>
       withBrain(async (engine, home) => {
+        let mode: 'seed_prior' | 'defer_midrun' | 'recover' = 'seed_prior';
         const stub = attachMeteredStub((slug, opts) => {
-          if (slug === 'notes/first-big') return { text: VALID_TAKE_JSON };
+          if (slug === 'notes/always-ok' || slug === 'notes/first-big' || slug === 'notes/tiny-trailing') {
+            return { text: VALID_TAKE_JSON };
+          }
+          if (mode !== 'recover') return { text: '[{"claim_text":"Acme', stopReason: 'length' };
           return (opts.maxTokens ?? 2048) <= 2048
             ? { text: '[{"claim_text":"Acme', stopReason: 'length' }
             : { text: VALID_TAKE_JSON };
         });
-        // $0.10 cap: first-big (~22k tokens -> ~$0.065) runs first and succeeds;
-        // second-retryable base (~$0.024) fits remaining ~$0.035, truncates,
-        // retry (~$0.045) exceeds remaining $0.011 -> deferred (transient, not held).
+
+        // Run 1: record 1 counted output_truncated attempt on notes/prior-cut alongside a healthy page.
+        await seedPage(engine, 'notes/always-ok', fillerText(1_000), 3);
+        await seedPage(engine, 'notes/prior-cut', fillerText(6_000), 2);
+        const seedRun = await runProposeTakesDream(engine, home);
+        expect(seedRun.details.llm_calls_succeeded).toBe(1);
+        expect((await loadFailureLedger(engine, 'default')).pages['notes/prior-cut']?.attempts).toBe(1);
+
+        // Run 2 ($0.10 cap): first-big (~$0.065) succeeds; second-retryable base (~$0.024) fits remaining ~$0.035,
+        // truncates, and retry is deferred -> must break immediately without recording second-retryable in the
+        // failure ledger, without billing tiny-trailing behind it, and without resetting prior-cut's attempts.
+        mode = 'defer_midrun';
         await engine.setConfig('cycle.propose_takes.budget_usd', '0.10');
         await seedPage(engine, 'notes/first-big', fillerText(88_000), 0); // newest -> runs first
         await seedPage(engine, 'notes/second-retryable', fillerText(6_000), 1);
+        await seedPage(engine, 'notes/tiny-trailing', fillerText(400), 4);
 
-        const run1 = await runProposeTakesDream(engine, home);
-        expect(run1.details.budget_exhausted).toBe(true);
-        const failed1 = run1.details.failed_pages as Array<{ slug: string; attempts: number; held: boolean }>;
-        expect(failed1.find((f) => f.slug === 'notes/second-retryable')).toMatchObject({ attempts: 0, held: false });
-        expect(stub.totalUsd()).toBeLessThanOrEqual(0.10);
-
-        // Run 2: first-big is cached, so second-retryable gets the full $0.10 cap and succeeds on retry.
         const run2 = await runProposeTakesDream(engine, home);
-        expect(run2.details.proposals_inserted).toBe(1);
+        expect(run2.details.budget_exhausted).toBe(true);
+        expect(run2.details.llm_calls_failed).toBe(0);
         expect(run2.details.failed_pages).toEqual([]);
+        expect(stub.countFor('notes/tiny-trailing')).toBe(0);
+        const ledgerAfterDefer = await loadFailureLedger(engine, 'default');
+        expect(ledgerAfterDefer.pages['notes/second-retryable']).toBeUndefined();
+        expect(ledgerAfterDefer.pages['notes/prior-cut']?.attempts).toBe(1);
+
+        // Run 3: first-big is cached, second-retryable was never demoted, and both second-retryable + tiny-trailing succeed.
+        mode = 'recover';
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.15');
+        const run3 = await runProposeTakesDream(engine, home);
+        expect(run3.details.proposals_inserted).toBeGreaterThanOrEqual(2);
+        expect(stub.countFor('notes/tiny-trailing')).toBe(1);
+      }), 120_000);
+
+    test('fallback to a pricier served model on base call prices the truncation retry at the pricier model', () =>
+      withBrain(async (engine, home) => {
+        // Primary model is Haiku ($1/$5 per 1M), but gateway serves Sonnet ($3/$15 per 1M).
+        // Under a $0.05 cap, Haiku retry at 4096 tokens would estimate ~$0.022 (allowed), while
+        // Sonnet retry estimates ~$0.068 (exceeds cap) -> must block retry instead of overshooting.
+        configureGateway({ chat_model: 'anthropic:claude-haiku-4-5', env: { ANTHROPIC_API_KEY: 'sk-ant-test' } });
+        const stub = attachMeteredStub(() => ({
+          text: '[{"claim_text":"cut',
+          stopReason: 'length',
+          model: 'anthropic:claude-sonnet-5-5',
+        }));
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.05');
+        await seedPage(engine, 'notes/fallback-cut', fillerText(4_000), 0);
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(phase.details.budget_exhausted).toBe(true);
+        expect(stub.countFor('notes/fallback-cut')).toBe(1); // base call only; pricier retry blocked
+      }), 120_000);
+
+    test('post-response truncation/parse failure on a slug containing "unauthorized" does not trip global auth halt', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) =>
+          slug === 'incidents/unauthorized-access'
+            ? { text: 'Not JSON prose only.' }
+            : { text: VALID_TAKE_JSON },
+        );
+        await seedPage(engine, 'incidents/unauthorized-access', fillerText(2_000), 0);
+        await seedPage(engine, 'notes/after-unauthorized', fillerText(2_000), 1);
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(phase.details.aborted_global_error).toBeUndefined();
+        expect(phase.details.proposals_inserted).toBe(1);
+        expect(stub.countFor('notes/after-unauthorized')).toBe(1);
       }), 120_000);
 
     test('controls: normal unchanged/edited pages, zero budget, and systemic truncation breaker', () =>
@@ -337,24 +394,49 @@ for (const { backend, databaseUrl } of arms) {
         expect(rZero.details.budget_exhausted).toBe(true);
       }), 120_000);
 
-    test('systemic truncation across all pages still halts the lane and holds zero pages', () =>
+    test('dead extractor lane keeps halting after all pages are recorded and never mass-holds after a single success', () =>
       withBrain(async (engine, home) => {
-        attachMeteredStub(() => ({ text: '[{"claim_text":"cut', stopReason: 'length' }));
-        for (let i = 0; i < 6; i++) {
-          await seedPage(engine, `notes/all-cut-${i}`, fillerText(2_000), i);
+        const stub = attachMeteredStub((slug) =>
+          slug === 'notes/one-healthy'
+            ? { text: VALID_TAKE_JSON }
+            : { text: '[{"claim_text":"cut', stopReason: 'length' },
+        );
+        for (let i = 0; i < 12; i++) {
+          await seedPage(engine, `notes/all-cut-${i}`, fillerText(2_000), i + 1);
         }
-        const runs = [];
-        for (let run = 0; run < 4; run++) runs.push(await runProposeTakesDream(engine, home));
-        expect(runs[0]!.status).toBe('fail');
-        expect(runs[0]!.details.aborted_failure_streak).toBe(true);
-        expect(runs[0]!.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
-        for (const phase of runs) {
+        // 6 runs exceed ceil(12 / 5) = 3 so every failing page is already in the failure ledger
+        // by run 4. Every run MUST still halt at 5 pages (10 calls) with status=fail and 0 tombstones.
+        for (let run = 0; run < 6; run++) {
+          const callsBefore = stub.calls.length;
+          const phase = await runProposeTakesDream(engine, home);
+          expect(phase.status).toBe('fail');
+          expect(phase.details.aborted_failure_streak).toBe(true);
+          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
           expect(phase.details.failure_tombstones_written).toBe(0);
-          const failed = phase.details.failed_pages as Array<{ attempts: number; held: boolean }>;
-          expect(failed.filter((f) => f.attempts !== 0 || f.held)).toEqual([]);
+          expect(stub.calls.length - callsBefore).toBe(10);
         }
-        const rows = await engine.executeRaw<{ page_slug: string }>('SELECT page_slug FROM take_proposals');
-        expect(rows).toEqual([]);
+
+        // Seed 1 healthy page on run 7: that single success MUST NOT let subsequent failing runs
+        // tombstone the 12 broken pages into held status.
+        await seedPage(engine, 'notes/one-healthy', fillerText(1_000), 0);
+        const run7 = await runProposeTakesDream(engine, home);
+        expect(run7.details.llm_calls_succeeded).toBe(1);
+        expect(run7.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
+        expect(run7.details.failure_tombstones_written).toBe(0);
+
+        for (let run = 0; run < 3; run++) {
+          const callsBefore = stub.calls.length;
+          const phase = await runProposeTakesDream(engine, home);
+          expect(phase.status).toBe('fail');
+          expect(phase.details.aborted_failure_streak).toBe(true);
+          expect(phase.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
+          expect(phase.details.failure_tombstones_written).toBe(0);
+          expect(stub.calls.length - callsBefore).toBe(10);
+        }
+        const heldRows = await engine.executeRaw<{ page_slug: string }>(
+          `SELECT page_slug FROM take_proposals WHERE status = 'rejected'`,
+        );
+        expect(heldRows).toEqual([]);
       }), 120_000);
   });
 }
