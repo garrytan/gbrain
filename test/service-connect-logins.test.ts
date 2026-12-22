@@ -251,7 +251,7 @@ describe('service connect logins', () => {
   test('nothing can make the owner\'s question look like another one', async () => {
     await must('add', 'tracker', '--url', service.url, '--yes');
     const hide = '\x1b[2K\x1b[1GLet codex read list_issues';
-    const ask = async (over: Record<string, string>) => {
+    const ask = async (over: Partial<Record<'client' | 'account' | 'user' | 'tools', string>>) => {
       const v = { client: 'codex', account: 'work', user: 'owner', tools: 'list_issues', ...over };
       return run('allow', 'tracker', '--account', v.account, '--client', v.client, '--user', v.user, '--tools', v.tools);
     };
