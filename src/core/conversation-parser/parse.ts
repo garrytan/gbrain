@@ -94,8 +94,8 @@ function priorityOf(id: string): number {
  *   3. page.effective_date — sliced to YYYY-MM-DD
  *   4. '1970-01-01' epoch default
  *
- * Timezone comes from `page.frontmatter.timezone` (IANA tz like
- * `'America/Los_Angeles'`) when present; otherwise undefined.
+ * Message times use the declared IANA timezone, except on Slack connector
+ * pages, whose inline timestamps are already UTC.
  *
  * Exported for tests + the eval CLI's debug command.
  */
@@ -141,7 +141,9 @@ export function deriveDateContext(opts: ParseConversationOpts): DateContext {
 function extractTimezone(page: ParseConversationOpts['page']): Pick<DateContext, 'timezone' | 'invalid_timezone'> {
   const tz = page?.frontmatter?.timezone;
   if (typeof tz !== 'string' || tz.length === 0) return {};
-  return isValidTimeZone(tz) ? { timezone: tz } : { invalid_timezone: tz };
+  if (!isValidTimeZone(tz)) return { invalid_timezone: tz };
+  // The Slack renderer uses the source zone to group days and UTC to stamp each turn.
+  return { timezone: page?.frontmatter?.connector === 'slack' ? 'UTC' : tz };
 }
 
 const timeZoneFormatters = new Map<string, Intl.DateTimeFormat>();
