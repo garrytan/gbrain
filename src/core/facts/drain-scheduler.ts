@@ -17,6 +17,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
+import { OwnerShutdown } from '../abort-signals.ts';
 import { onFactsJobQueued, setFactsDrainOff } from './drain-signal.ts';
 import { runFactsDrain, type FactsDrainOwner, type FactsDrainRunResult } from './drain.ts';
 
@@ -119,7 +120,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
       stopListening?.();
       if (nudgeTimer !== null) clearTimeout(nudgeTimer);
       if (handle !== null) clear(handle);
-      abort.abort(new Error('shutdown'));
+      abort.abort(new OwnerShutdown('shutdown'));
       const current = inflight;
       if (!current) return;
       let timer: ReturnType<typeof setTimeout> | undefined;

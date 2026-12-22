@@ -716,9 +716,11 @@ export function transitionClaimLease(
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: null } };
   }
   // #13122: an unmanaged extraction publishes only the body and policy of the page's newest offer. Checked under the row
-  // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility.
-  if (input.offer && existing?.write_policy
-    && !(offerMatches(existing.write_policy, input.offer) && offerCoversBody(existing.write_policy, { ...input, revision: input.readRevision }))) {
+  // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility. A
+  // settled row without a policy has no offer left, so a job from before it was settled has nothing to send.
+  if (input.offer && existing && !(existing.write_policy
+    ? offerMatches(existing.write_policy, input.offer) && offerCoversBody(existing.write_policy, { ...input, revision: input.readRevision })
+    : !isTerminalCoveredOutcome(existing.outcome))) {
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
   }
 
@@ -818,7 +820,7 @@ export function transitionClaimLease(
       ...existing,
       pipeline_version: Math.max(existing.pipeline_version, targetVer),
       policy_hash: input.policyHash ?? existing.policy_hash,
-      write_policy: scopeChanged ? withoutShutdownRetryUsed(existing.write_policy) : existing.write_policy,
+      write_policy: !sameVer || !samePolicy || !(sameAttemptScope || input.offer) ? withoutShutdownRetryUsed(existing.write_policy) : existing.write_policy,
       outcome: 'pending',
       last_attempted_revision: input.readRevision,
       last_attempted_at: clock.nowIso,

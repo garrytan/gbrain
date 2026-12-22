@@ -5,9 +5,8 @@
  * - with nothing to run that job (no worker on Postgres, the drain off on PGLite), the process extracts itself, outside the sync's checkout lock
  * - a facts-absorb call our own shutdown interrupts is retried once, budget-counted; a second interruption or an unexplained crash is held
  * - a wrapped AbortError after dispatch counts as an aborted paid call, not a free deferral
- * - Cut C receipts: an in-progress completion keeps its write authority, an explicit completion must match the read revision, and both the
- *   row's and the job's request ids are probed
- * - jobs retry still finds a held page after a tag or timeline edit moved its revision
+ * - text nobody offered for extraction is never sent, whatever older job for the page is still waiting
+ * - closing serve always leaves time to close the database
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -42,6 +41,8 @@ import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
+import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
+import { OwnerShutdown } from '../src/core/abort-signals.ts';
 import { buildJobContext } from '../src/core/minions/job-context.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { JobDeferredError } from '../src/core/minions/errors.ts';
@@ -197,7 +198,7 @@ for (const backend of testBackends()) {
     function interruptedBy(controller: AbortController) {
       __setChatTransportForTests(async () => {
         calls++;
-        controller.abort(new Error('shutdown'));
+        controller.abort(new OwnerShutdown('shutdown'));
         throw new DOMException('The operation was aborted.', 'AbortError');
       });
     }
@@ -333,6 +334,34 @@ for (const backend of testBackends()) {
         expect((await coverage(page.id)).outcome).toBe('skipped_policy');
         expect((await reconcileDueFactsPages(engine)).scanned).toBe(0);
       }
+      expect(calls).toBe(0);
+      await publish(page.slug);
+      expect((await runNextJob()).error).toBeNull();
+      expect(calls).toBe(1);
+    });
+
+    const saveUnoffered = (pageId: number) => engine.executeRaw(
+      'UPDATE pages SET compiled_truth = compiled_truth || $2, knowledge_revision = $3::uuid WHERE id = $1', [pageId, ' Alice Example will ship the harbor report by Friday.', randomUUID()]);
+
+    test('older jobs still waiting when reconciliation settles unoffered text never send it, under either visibility', async () => {
+      const page = await insertPage('meetings/unoffered-waiting-example');
+      await underDefault('world', () => publish(page.slug));
+      await publish(page.slug);
+      expect((await jobs()).map(j => j.data.visibility)).toEqual(['world', 'private']);
+      await saveUnoffered(page.id);
+      expect(await reconcileDueFactsPages(engine)).toMatchObject({ enqueued: 0, skippedPolicy: 1, errors: 0 });
+      for (let i = 0; i < 2; i++) expect((await runNextJob()).error).toBeNull();
+      expect([calls, await visibilities()]).toEqual([0, []]);
+      expect((await coverage(page.id)).outcome).toBe('skipped_policy');
+    });
+
+    test('a waiting job does not send a second unoffered edit made after the first was settled', async () => {
+      const page = await insertPage('meetings/unoffered-twice-example');
+      await publish(page.slug);
+      await saveUnoffered(page.id);
+      expect((await reconcileDueFactsPages(engine)).skippedPolicy).toBe(1);
+      await saveUnoffered(page.id);
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
       expect(calls).toBe(0);
       await publish(page.slug);
       expect((await runNextJob()).error).toBeNull();
@@ -532,6 +561,33 @@ for (const backend of testBackends()) {
       expect(calls).toBe(2);
     });
 
+    test('a tag edit does not give unchanged text another shutdown retry', async () => {
+      const page = await queuedPage('notes/shutdown-tag-edit');
+      await interruptedRun();
+      await interruptedRun();
+      expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
+      await interruptedRun();
+      expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
+      answering();
+      expect(String((await runNextJob()).error?.message)).toContain('facts_coverage_ambiguous_held');
+      expect(calls).toBe(3);
+    });
+
+    test('closing serve closes the database in time when an extraction ignores its cancellation', async () => {
+      const order: string[] = [];
+      let release!: () => void;
+      const stuck = new Promise<void>(resolve => { release = resolve; });
+      getFactsQueue().enqueue(() => stuck, 'stuck');
+      try {
+        await finishHttpServe({ kind: engine.kind, disconnect: async () => { order.push('disconnect'); } } as unknown as BrainEngine,
+          { exit: () => { order.push('exit'); }, log: () => {}, deadlineMs: 2_500 });
+        expect(order).toEqual(['disconnect', 'exit']);
+      } finally {
+        release();
+      }
+    }, 20_000);
+
     test('a free deferral between two shutdowns does not allow a third paid call', async () => {
       const page = await queuedPage('notes/shutdown-defer-shutdown');
       await interruptedRun();
@@ -642,7 +698,7 @@ for (const backend of testBackends()) {
         const claim = MinionQueue.prototype.claim;
         const spy = spyOn(MinionQueue.prototype, 'claim').mockImplementation(async function (this: MinionQueue, ...args: Parameters<typeof claim>) {
           const job = await claim.apply(this, args);
-          stop.abort(new Error('shutdown'));
+          stop.abort(new OwnerShutdown('shutdown'));
           return job;
         });
         try {
@@ -673,6 +729,23 @@ for (const backend of testBackends()) {
         expect(calls).toBe(1);
         expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
       }, 30_000);
+
+      for (const [what, reason, code] of [
+        ['the owner stopping', new OwnerShutdown('autopilot shutdown'), 'shutdown_post_dispatch'],
+        ['a lost cycle lock', new Error('cycle lock stolen'), 'aborted_post_dispatch'],
+        ['a cancelled cycle', new Error('cancelled'), 'aborted_post_dispatch'],
+      ] as const) test(`a dream cycle's drain tells ${what} apart: only a shutdown earns the retry`, async () => {
+        const page = await queuedPage('notes/cycle-stop');
+        const stop = new AbortController();
+        __setChatTransportForTests(async () => {
+          calls++;
+          stop.abort(reason);
+          throw new DOMException('The operation was aborted.', 'AbortError');
+        });
+        await runPhaseFactsDrain(engine, { dryRun: false, signal: stop.signal });
+        expect(calls).toBe(1);
+        expect((await coverage(page.id)).last_error_code).toBe(code);
+      });
 
       test('serve shutdown during a drain run: the next drain extracts the page without a manual jobs retry', async () => {
         const page = await queuedPage('notes/drain-stop');
