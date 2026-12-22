@@ -410,6 +410,32 @@ for (const backend of testBackends()) {
         }
       }, 180_000);
 
+      test('a table too large for one window keeps its own rows, whatever else shares them', async () => {
+        const large = facts(factRow(1, 'Shared row'), factRow(2, 'Large claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`));
+        const small = code(facts(factRow(1, 'Shared row')));
+        const slug = 'notes/large-table-shared-example';
+        await seedSegmented(slug, paragraphs('Intro.', small, 'Between.', code(large)), false);
+        const { truth } = await stored(slug);
+        const row = truth.split('\n').find(line => line.includes('Shared row'))!;
+        for (const [from, to] of [[row, row.replace('Shared', 'Changed')], [small.replace(factRow(1, 'Shared row'), row.replace('Shared', 'Changed')), 'No example.']] as const) {
+          const before = (await stored(slug)).truth;
+          expect(before).toContain(from);
+          expect((await upload(slug, doc(before.replace(from, to)))).text).toContain('created_or_updated');
+          expect((await stored(slug)).truth).toBe(before.replace(from, to));
+        }
+        await refused(slug, async () => upload(slug, doc((await stored(slug)).truth.replace(row, ''))), 'invalid_params');
+      }, 120_000);
+
+      test('a table too large for one window is still found below a withdrawn fact', async () => {
+        const large = facts(factRow(1, 'Large claim').replace('| note |  |', `| note | ${'context words '.repeat(78_500)} |`));
+        const above = 'notes/large-table-withdrawn-example';
+        await seedSegmented(above, paragraphs('Intro.', facts(factRow(1, 'Withdrawn claim')), 'Between.', code(large)), false);
+        await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2))`, [above, 'Withdrawn claim']);
+        const windows = await readWindows(above, 'markdown');
+        expect(windows.content).not.toContain('Large claim');
+        await refused(above, async () => call('put_page', { slug: above, content: windows.content.replace('Intro.', 'Edited.'), expected_revision: windows.revision, wait_ms: 25_000 }), 'invalid_params');
+      }, 180_000);
+
       test('a hidden row is the same row in any number format, and is missed when it shares a line with a marker', async () => {
         const slug = 'notes/row-formats-example';
         const row = (confidence: string) => code(facts(factRow(1, 'Hidden row', 'private').replace('| 1.0 |', `| ${confidence} |`)));
