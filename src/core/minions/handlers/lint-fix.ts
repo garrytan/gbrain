@@ -13,10 +13,31 @@ import type { MinionHandler } from '../types.ts';
 export function makeLintFixHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     const { runLintCore } = await import('../../../commands/lint.ts');
-    const { cycleLintExcludes } = await import('../../cycle/lint-fix-setting.ts');
+    const { resolveCycleLintFix, cycleLintExcludes } = await import('../../cycle/lint-fix-setting.ts');
     const target = typeof job.data.dir === 'string' ? job.data.dir : '.';
-    // issue #1678: reuse the worker's live engine (see 'lint' handler). #6134: honors cycle.lint_exclude.
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
-    return await runLintCore({ target, fix: true, dryRun: false, engine, sourceId, signal: job.signal, exclude: await cycleLintExcludes(engine) });
+    const [lintFixSetting, exclude] = await Promise.all([
+      resolveCycleLintFix(engine),
+      cycleLintExcludes(engine),
+    ]);
+    const result = await runLintCore({ target, fix: lintFixSetting.enabled, dryRun: false, engine, sourceId, signal: job.signal, exclude });
+    if (!lintFixSetting.enabled) {
+      if (typeof job.log === 'function' && lintFixSetting.message) {
+        try {
+          await job.log(lintFixSetting.message);
+        } catch (err) {
+          // Best-effort job log: never crash the worker or fail/retry a report-only lint-fix job if logging rejects.
+          void err;
+        }
+      }
+      return {
+        ...result,
+        report_only: true,
+        report_only_reason: lintFixSetting.reason,
+        message: lintFixSetting.message,
+        ...(lintFixSetting.error ? { config_error: lintFixSetting.error } : {}),
+      };
+    }
+    return result;
   };
 }

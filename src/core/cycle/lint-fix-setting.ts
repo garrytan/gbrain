@@ -1,27 +1,76 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 
+export const CYCLE_LINT_FIX_KEY = 'cycle.lint_fix';
+
+export type CycleLintFixReason = 'unset' | 'on' | 'off' | 'unknown' | 'read_error';
+
+export interface CycleLintFixSetting {
+  enabled: boolean;
+  reason: CycleLintFixReason;
+  raw?: string;
+  error?: string;
+  message?: string;
+}
+
+const TRUTHY_RE = /^\s*(true|1|on|yes)\s*$/i;
+const FALSY_RE = /^\s*(false|0|off|no)\s*$/i;
+
 /**
- * `cycle.lint_fix` (default on): only an explicit falsy value makes the
- * cycle's lint phase report-only; a config read failure keeps the default.
- * `gbrain lint --fix` is unaffected. Its own module so the cycle reads the
- * setting without depending on the lint command's export surface.
+ * `cycle.lint_fix` (default on when unset): controls whether automated lint
+ * runs (the cycle's lint phase, `lint-fix` jobs, and `lint` jobs with
+ * `fix: true`) write repairs or stay report-only. Unset and explicit truthy
+ * values (`true`, `1`, `on`, `yes`) enable fixing; explicit falsy values
+ * (`false`, `0`, `off`, `no`), unrecognized values, and config read errors
+ * all fail closed to report-only. Manual `gbrain lint --fix` is unaffected.
  */
+export async function resolveCycleLintFix(engine?: BrainEngine | null): Promise<CycleLintFixSetting> {
+  if (!engine) return { enabled: true, reason: 'unset' };
+  let raw: string | null | undefined;
+  try {
+    raw = await engine.getConfig(CYCLE_LINT_FIX_KEY);
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return {
+      enabled: false,
+      reason: 'read_error',
+      error,
+      message: `report only, because ${CYCLE_LINT_FIX_KEY} is off (could not read setting: ${error})`,
+    };
+  }
+  if (raw === null || raw === undefined) return { enabled: true, reason: 'unset' };
+  if (TRUTHY_RE.test(raw)) return { enabled: true, reason: 'on', raw };
+  if (FALSY_RE.test(raw)) {
+    return {
+      enabled: false,
+      reason: 'off',
+      raw,
+      message: `report only, because ${CYCLE_LINT_FIX_KEY} is off`,
+    };
+  }
+  return {
+    enabled: false,
+    reason: 'unknown',
+    raw,
+    message: `report only, because ${CYCLE_LINT_FIX_KEY} is off (unrecognized value ${JSON.stringify(raw)})`,
+  };
+}
+
 export async function cycleLintFixEnabled(engine?: BrainEngine | null): Promise<boolean> {
-  return !/^\s*(false|0|off|no)\s*$/i.test(await engine?.getConfig('cycle.lint_fix').catch(() => null) ?? '');
+  return (await resolveCycleLintFix(engine)).enabled;
 }
 
 export const CYCLE_LINT_ENABLED_KEY = 'cycle.lint.enabled';
 
 /**
  * `cycle.lint.enabled` (default on): the off switch for the cycle's lint
- * phase. Only an explicit falsy value skips the phase (the `cycle.lint_fix`
- * parse); unset, a truthy value and a config read failure keep it on.
+ * phase. Only an explicit falsy value skips the phase; unset, a truthy value
+ * and a config read failure keep it on.
  * `gbrain dream --phase lint --once` bypasses it for one run; `gbrain lint`
  * never reads it. Contributed by @dovstern (#6369).
  */
 export async function cycleLintPhaseEnabled(engine?: BrainEngine | null): Promise<boolean> {
-  return !/^\s*(false|0|off|no)\s*$/i.test(await engine?.getConfig(CYCLE_LINT_ENABLED_KEY).catch(() => null) ?? '');
+  return !FALSY_RE.test(await engine?.getConfig(CYCLE_LINT_ENABLED_KEY).catch(() => null) ?? '');
 }
 
 export const CYCLE_LINT_EXCLUDE_KEY = 'cycle.lint_exclude';
@@ -53,4 +102,23 @@ export function parseCycleLintExclude(raw: string): string[] {
 export async function cycleLintExcludes(engine?: BrainEngine | null): Promise<string[]> {
   const raw = await engine?.getConfig(CYCLE_LINT_EXCLUDE_KEY).catch(() => null) ?? '';
   return raw.split(',').map(s => s.trim()).filter(name => name && !/[\\/]/.test(name));
+}
+
+export function cycleLintFixReportSummary(issues: number, setting: CycleLintFixSetting): string {
+  if (setting.reason === 'read_error') {
+    return `${issues} issue(s) found (report-only: could not read ${CYCLE_LINT_FIX_KEY}: ${setting.error})`;
+  }
+  if (setting.reason === 'unknown') {
+    return `${issues} issue(s) found (report-only: unknown ${CYCLE_LINT_FIX_KEY} value ${JSON.stringify(setting.raw)})`;
+  }
+  return `${issues} issue(s) found (report-only: ${CYCLE_LINT_FIX_KEY}=false)`;
+}
+
+export function cycleLintFixDetails(setting: CycleLintFixSetting): Record<string, unknown> {
+  return {
+    lint_fix: setting.enabled,
+    lint_fix_reason: setting.reason,
+    ...(setting.message ? { lint_fix_note: setting.message } : {}),
+    ...(setting.error ? { lint_fix_error: setting.error } : {}),
+  };
 }
