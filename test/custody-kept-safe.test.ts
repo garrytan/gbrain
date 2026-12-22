@@ -229,30 +229,53 @@ test('an init that is refused leaves no gbrain home behind', async () => {
   }
 });
 
-test.skipIf(!hasSshKeygen)('every type can be backed up, restored, accepted and removed', async () => {
-  const m = machine(); const { key } = await m.init();
-  const keys = mkdtempSync(join(tmpdir(), 'custody-types-')); folders.push(keys);
-  const values = { ssh_private_key: sshKey(keys, ['-t', 'ed25519']), rclone_config: Buffer.from('[synthetic]\ntype = local\n'), secret_file: Buffer.from('a synthetic value'), vault_ref: '', harness_grant: '' };
-  const types = Object.keys(values) as Array<keyof typeof values>;
-  const file = join(m.root, 'all.age');
-  writeFileSync(file, (await bundleOf(key, types.map((type, at) => ({ id: type.replaceAll('_', '-'), type, value: values[type], version: `cu_000000000000000${at}` })))).bytes);
-  const hash = new Bun.CryptoHasher('sha256').update(readFileSync(file)).digest('hex');
-  expect((await restore(m, [file, '--bundle-sha256', hash], key)).json.restored.length).toBe(types.length);
-  for (const type of types) {
-    const id = type.replaceAll('_', '-');
-    const plan = await m.run(['accept', id, '--bundle-sha256', hash]);
-    expect(plan.json.credentials[0]).toMatchObject({ id, type, becomes: 'current' });
-    const refused = await m.run(['accept', id, '--bundle-sha256', hash, '--apply', '--expect', plan.json.hash]);
-    expect([type, refused.exit === 0]).toEqual([type, false]);
-    expect((await accept(m, [id, '--bundle-sha256', hash])).json.accepted).toMatchObject([{ id, proof: 'bundle_hash' }]);
-    expect((await m.run(['list'])).json.credentials.find((row: any) => row.id === id)).toMatchObject({ type, state: type.endsWith('ref') || type.endsWith('grant') ? expect.any(String) : 'ready' });
+describe('every type of restored credential', () => {
+  const TYPES = ['ssh_private_key', 'rclone_config', 'secret_file', 'vault_ref', 'harness_grant'] as const;
+  const idOf = (type: string): string => type.replaceAll('_', '-'), points = (type: string): boolean => type === 'vault_ref' || type === 'harness_grant';
+  async function restored(): Promise<{ m: Machine; key: string; hash: string; values: Record<string, Buffer> }> {
+    const m = machine(); const { key } = await m.init();
+    const keys = mkdtempSync(join(tmpdir(), 'custody-types-')); folders.push(keys);
+    const values: Record<string, Buffer> = { ssh_private_key: sshKey(keys, ['-t', 'ed25519']), rclone_config: Buffer.from('[synthetic]\ntype = local\n'), secret_file: Buffer.from('a synthetic value'), vault_ref: Buffer.alloc(0), harness_grant: Buffer.alloc(0) };
+    const file = join(m.root, 'all.age');
+    writeFileSync(file, (await bundleOf(key, TYPES.map((type, at) => ({ id: idOf(type), type, value: values[type]!, version: `cu_000000000000000${at}` })))).bytes);
+    const hash = new Bun.CryptoHasher('sha256').update(readFileSync(file)).digest('hex');
+    expect((await restore(m, [file, '--bundle-sha256', hash], key)).json.restored.length).toBe(TYPES.length);
+    return { m, key, hash, values };
   }
-  const again = await backup(m, 'again.age');
-  expect([again.exit, again.json.entries, again.json.excluded.map((item: any) => item.id).sort()]).toEqual([0, types.length, ['harness-grant', 'vault-ref']]);
-  for (const type of types) {
-    const id = type.replaceAll('_', '-'), args = ['remove', id, '--accept-loss'], plan = await m.run(args);
-    expect((await m.run([...args, '--apply', '--expect', plan.json.hash])).json.removed.length).toBe(1);
-    expect((await m.run(['get', id, '--recovery-key-stdin', '--out', join(m.root, id)], piped(key))).json.code).toBe('custody_not_found');
-  }
-  expect([m.state().credentials, readdirSync(m.creds).filter(name => name.endsWith('.age')), readdirSync(join(m.custody, 'versions'))]).toEqual([[], [], []]);
+  const kept = (m: Machine): unknown => { const { credentials, unverified } = m.state(); return [credentials.map((entry: any) => entry.current.version_id), unverified.map((record: any) => record.version_id)]; };
+  const version = (at: number): string => `cu_000000000000000${at}`;
+
+  test.skipIf(!hasSshKeygen)('is put to use by accept alone, exactly as it was, and then backed up and removed', async () => {
+    const { m, key, hash, values } = await restored();
+    for (const [at, type] of TYPES.entries()) {
+      const id = idOf(type), plan = await m.run(['accept', id, '--bundle-sha256', hash]);
+      expect(plan.json.credentials[0]).toMatchObject({ id, type, becomes: 'current' });
+      const before = tree(m.gbrain), refused = await m.run(['accept', id, '--bundle-sha256', hash, '--apply', '--expect', plan.json.hash]);
+      expect([type, refused.exit === 0, tree(m.gbrain) === before]).toEqual([type, false, true]);
+      expect((await accept(m, [id, '--bundle-sha256', hash])).json.accepted).toMatchObject([{ id, proof: 'bundle_hash' }]);
+      expect(new Set((kept(m) as string[][])[0])).toEqual(new Set(TYPES.slice(0, at + 1).map((_, index) => version(index))));
+      expect((kept(m) as string[][])[1]).toEqual(TYPES.slice(at + 1).map((_, index) => version(at + 1 + index)));
+      const out = join(m.root, `out-${id}`), got = await m.run(['get', id, '--recovery-key-stdin', '--out', out], piped(key));
+      expect([type, points(type) ? got.json.code : readFileSync(out).equals(values[type]!)]).toEqual([type, points(type) ? 'custody_input_invalid' : true]);
+    }
+    const again = await backup(m, 'again.age');
+    expect([again.exit, again.json.entries, again.json.excluded.map((item: any) => item.id).sort()]).toEqual([0, TYPES.length, ['harness-grant', 'vault-ref']]);
+    for (const [at, type] of TYPES.entries()) {
+      const args = ['remove', idOf(type), '--accept-loss'], plan = await m.run(args);
+      expect((await m.run([...args, '--apply', '--expect', plan.json.hash])).json.removed).toEqual([version(at)]);
+    }
+    expect([kept(m), readdirSync(m.creds).filter(name => name.endsWith('.age')), readdirSync(join(m.custody, 'versions'))]).toEqual([[[], []], [], []]);
+  });
+
+  test.skipIf(!hasSshKeygen)('can be removed while it waits, and nothing else changes', async () => {
+    const { m, hash } = await restored();
+    expect((await accept(m, [idOf('secret_file'), '--bundle-sha256', hash])).exit).toBe(0);
+    const inUse = readFileSync(join(m.creds, 'secret-file.yaml.age')), waiting = TYPES.filter(type => type !== 'secret_file');
+    for (const [at, type] of waiting.entries()) {
+      const args = ['remove', idOf(type), '--accept-loss'], plan = await m.run(args);
+      expect((await m.run([...args, '--apply', '--expect', plan.json.hash])).json.removed).toEqual([version(TYPES.indexOf(type))]);
+      expect(kept(m)).toEqual([[version(2)], waiting.slice(at + 1).map(left => version(TYPES.indexOf(left)))]);
+      expect([existsSync(join(m.custody, 'versions', `${version(TYPES.indexOf(type))}.age`)), readFileSync(join(m.creds, 'secret-file.yaml.age')).equals(inUse)]).toEqual([false, true]);
+    }
+  });
 });
