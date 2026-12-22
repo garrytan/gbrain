@@ -10,15 +10,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
 import { fmtSummary } from '../src/commands/transcripts.ts';
+import { addGroup, addMember, removeGroup } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
-import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_TIMEZONE_KEY, archiveGroupPrincipal, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
-import { redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
+import { defaultUserPatternsPath, redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import { keepSavedTurns, parseSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import { setFilteredMessages, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -38,6 +40,14 @@ const bodies = (s: ParsedSession, partTargetBytes = 1_000_000, layout: 'single' 
 const saved = (pages: string[][], ownerKnown = true) => ({ turns: parseSavedTurns(pages), ownerKnown, parts: pages.length });
 const again = (pages: string[][], now: ParsedSession) => keepSavedTurns(saved(pages), now, redact(now), redact);
 const texts = (kept: ReturnType<typeof again>) => kept?.redacted.session.messages.map(m => m.text);
+
+/** mulberry32: integers below `n`, the same for the same seed. Its state never leaves 32 bits, so it does not fall into a short cycle. */
+const generator = (seed: number) => (n: number) => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) % n;
+};
 
 describe('lining up a saved page with a shorter chat file', () => {
   const full = [say(0, 'one'), say(1, 'two'), say(2, 'yes'), say(3, 'three'), say(4, 'yes'), say(5, 'four')];
@@ -68,11 +78,11 @@ describe('lining up a saved page with a shorter chat file', () => {
   });
 
   test('a saved turn that has grown is the same turn; a shorter new one is another', () => {
-    const page = bodies(chat([...full, say(7, 'Moved to March.')]));
-    const grown = again(page, chat([full[5]!, say(7, 'Moved to March. Bob confirmed.')]))!;
-    expect(texts(grown)!.slice(-2)).toEqual(['four', 'Moved to March. Bob confirmed.']);
+    const page = bodies(chat([...full, say(7, 'The launch moved to March.')]));
+    const grown = again(page, chat([full[5]!, say(7, 'The launch moved to March. Bob confirmed.')]))!;
+    expect(texts(grown)!.slice(-2)).toEqual(['four', 'The launch moved to March. Bob confirmed.']);
     expect(grown).toMatchObject({ kept: 5, added: 1 });
-    expect(texts(again(page, chat([...full, say(7, 'Moved'), say(8, 'Next')])))!.slice(-4)).toEqual(['four', 'Moved to March.', 'Moved', 'Next']);
+    expect(texts(again(page, chat([...full, say(7, 'The launch'), say(8, 'Next')])))!.slice(-4)).toEqual(['four', 'The launch moved to March.', 'The launch', 'Next']);
     const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
     const long = bodies(chat([say(0, 'ok, deploy the migration and notify Alice'), start(say(1, 'It is done.'))], 'grok', GROK));
     expect(texts(again(long, chat([say(0, 'ok'), start(say(1, 'Anything else?')), say(40, 'no')], 'grok', GROK)))).toEqual(['ok, deploy the migration and notify Alice', 'It is done.', 'ok', 'Anything else?', 'no']);
@@ -86,18 +96,32 @@ describe('lining up a saved page with a shorter chat file', () => {
     const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
     const grok = bodies(chat([start(say(0, 'yes')), start(say(1, 'Deployed staging.')), start(say(2, 'ok')), say(3, 'Ready for prod.')], 'grok', GROK));
     expect(texts(again(grok, chat([start(say(0, 'yes')), say(301, 'Deployed prod.')], 'grok', GROK)))).toEqual(['yes', 'Deployed staging.', 'ok', 'Ready for prod.', 'yes', 'Deployed prod.']);
-    // Times an earlier version read differently do not double a chat that lost nothing.
-    const moved = full.map((m, i) => ({ ...m, timestamp: at(60 + i) }));
-    expect(again(bodies(chat(full)), chat([...moved, say(70, 'five')]))).toBeNull();
+  });
+
+  test('a few short words never stand for a turn of another time', () => {
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const grok = (page: TranscriptMessage[], now: TranscriptMessage[]) => {
+      const stamp = (list: TranscriptMessage[]) => list.map((m, i) => (i === list.length - 1 ? m : start(m)));
+      return texts(again(bodies(chat(stamp(page), 'grok', GROK)), chat(stamp(now), 'grok', GROK)));
+    };
+    const page = [say(0, 'Deploy?'), say(1, 'Yes.'), say(2, 'no')];
+    expect(grok(page, [say(240, 'normalizing the schema now')])).toEqual(['Deploy?', 'Yes.', 'no', 'normalizing the schema now']);
+    expect(texts(again(bodies(chat(page)), chat([say(2, 'noted, thanks')])))).toEqual(['Deploy?', 'Yes.', 'no', 'noted, thanks']);
+    expect(grok([say(0, 'go on'), say(1, 'ok', 'user'), say(2, 'Started.', 'assistant'), say(3, 'Done.')], [say(200, 'ok'), say(201, 'Done.')]))
+      .toEqual(['go on', 'ok', 'Started.', 'Done.', 'ok', 'Done.']);
+    expect(grok([say(0, 'Deploy?'), say(10, 'ok')], [say(130, 'ok')])).toEqual(['Deploy?', 'ok', 'ok']);
+    expect(grok([say(0, 'yes'), say(1, 'Started.')], [say(130, 'yes')])).toEqual(['yes', 'Started.', 'yes']);
+    const morning = [say(0, 'yes'), say(1, 'ok'), say(2, 'go on')];
+    expect(texts(again(bodies(chat(morning)), chat(morning.map((m, i) => ({ ...m, timestamp: at(300 + i) })))))).toEqual(['yes', 'ok', 'go on', 'yes', 'ok', 'go on']);
   });
 
   test('a message the adapter names as taken back is not kept, another with the same words is', () => {
     const now = chat([full[5]!, say(6, 'five')]);
-    setFilteredMessages(now, [full[2]!, full[1]!, { role: 'user', timestamp: '', text: 'one' }]);
-    expect(texts(again(bodies(chat(full)), now))).toEqual(['three', 'yes', 'four', 'five']);
-    // One without a time names nothing but the chat's first minute.
+    setFilteredMessages(now, [full[2]!, full[1]!]);
+    expect(texts(again(bodies(chat(full)), now))).toEqual(['one', 'three', 'yes', 'four', 'five']);
+    // One without a time names no turn for certain.
     const undated = chat([full[5]!, say(6, 'five')]);
-    setFilteredMessages(undated, [{ role: 'user', timestamp: '', text: 'yes' }]);
+    setFilteredMessages(undated, [{ role: 'user', timestamp: '', text: 'one' }]);
     expect(again(bodies(chat(full)), undated)).toMatchObject({ kept: 5, removed: 0 });
   });
 
@@ -127,6 +151,20 @@ describe('lining up a saved page with a shorter chat file', () => {
     const next = renderSessionParts(second.redacted, { sourcePath: '', partTargetBytes: 12_000, layout: 'split' }).parts.map(p => p.body);
     const third = again(next.map(b => b.split('\n')), without)!;
     expect(renderSessionParts(third.redacted, { sourcePath: '', partTargetBytes: 12_000, layout: 'split' }).parts.map(p => p.body)).toEqual(next);
+  });
+
+  test('a very long message with a short first line, or in a wide script, is whole again and can be taken back', () => {
+    for (const text of [`Here is the JSON output:\n${'x'.repeat(40_000)}`, '\u4f60\u597d'.repeat(6_000)]) {
+      const messages = [full[0]!, say(1, text), say(2, 'thanks')];
+      const page = bodies(chat(messages), 29_000, 'split');
+      expect(page.length).toBeGreaterThan(1);
+      expect(again(page, chat(messages))).toBeNull();
+      const cut = chat([messages[1]!, messages[2]!, say(3, 'more')]);
+      expect(texts(again(page, cut))).toEqual(['one', text, 'thanks', 'more']);
+      const back = chat([say(2, 'thanks'), say(3, 'more')]);
+      setFilteredMessages(back, [messages[1]!]);
+      expect(texts(again(page, back))).toEqual(['one', 'thanks', 'more']);
+    }
   });
 
   const SECRET = 'q7Zp2LmX9vT4sKd8RwB1';
@@ -161,6 +199,26 @@ describe('lining up a saved page with a shorter chat file', () => {
     expect(texts(again(bodies(chat([{ ...gave, text: `Use <REDACTED:bearer>` }, say(1, 'ok')])), chat([{ ...gave, text: `Use ${SECRET}` }, say(1, 'ok')])))).toEqual(['Use <REDACTED:bearer>', 'ok']);
     // A message still being written.
     expect(texts(again(bodies(chat([gave, say(1, 'ok'), say(2, `Use ${SECRET}`)])), chat([say(1, 'ok'), say(2, `Use ${SECRET} for staging`)])))!.join('\n')).not.toContain(SECRET);
+  });
+
+  test('what a rule knew by the words around it stays redacted, and other messages stay as they are', () => {
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    const cookie = say(1, `Use ${SECRET}`, 'user');
+    const page = bodies(chat([say(0, `Cookie: session=${SECRET}`), cookie, say(2, 'ok')]));
+    expect(page.flat().join('\n')).toContain('Use <REDACTED:cookie_header>');
+    expect(texts(again(page, chat([cookie, say(2, 'ok'), say(3, 'done')])))!.join('\n')).not.toContain(SECRET);
+    for (const word of ['xyz99', 'AbCdEfGh!@#']) {
+      const list = [say(0, 'Here is my password:'), say(1, word, 'user'), say(1, 'yes', 'user'), say(2, 'ok')];
+      const marked = bodies(chat(list));
+      expect(marked.flat().join('\n')).not.toContain(word);
+      expect(texts(again(marked, chat([list[1]!, list[2]!, say(3, 'done')])))).toEqual(['Here is my password:', '<REDACTED:labeled_credential>', 'yes', 'ok', 'done']);
+    }
+    const others = [say(200, 'Deployment2026 succeeded on cluster-west-1, notify Alice.', 'user'), say(201, 'v2.4.1-hotfix', 'user'), say(202, 'Use postgres16 for the analytics database', 'user')];
+    for (const marks of [['Here is my password:', '<REDACTED:labeled_credential>'], ['the header is gone', 'Use <REDACTED:bearer>']]) {
+      const stamp = (list: TranscriptMessage[]) => chat(list.map((m, i) => (i === list.length - 1 ? m : start(m))), 'grok', GROK);
+      expect(texts(again(bodies(stamp([say(0, marks[0]!), say(2, marks[1]!)])), stamp(others)))!.slice(2)).toEqual(others.map(m => m.text));
+      expect(texts(again(bodies(chat([say(0, marks[0]!), say(2, marks[1]!)])), chat(others.map((m, i) => ({ ...m, timestamp: at(i === 1 ? 3 : 2) })))))!.slice(2)).toEqual(expect.arrayContaining(others.map(m => m.text)));
+    }
   });
 
   test('a redacted turn never stands for another one', () => {
@@ -198,6 +256,13 @@ describe('lining up a saved page with a shorter chat file', () => {
     expect(renderSessionParts(again([next.split('\n')], now)!.redacted, { sourcePath: '' }).parts[0]!.body).toBe(next);
   });
 
+  test('the fences gbrain adds to a page are not part of its last turn', () => {
+    const page = bodies(chat([...full, say(6, 'about\n## Facts\nof life')]));
+    const fence = ['', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim |', '|---|---|', '| 1 | x |', '<!--- gbrain:facts:end -->', ''];
+    expect(again([[...page[0]!, ...fence]], chat([...full, say(6, 'about\n## Facts\nof life')]))).toBeNull();
+    expect(texts(again([[...page[0]!, ...fence]], chat([say(7, 'new')])))!.slice(-2)).toEqual(['about\n## Facts\nof life', 'new']);
+  });
+
   test('whose words a kept turn holds is claimed only when the page said so', () => {
     const now = chat([full[5]!, say(6, 'five')]);
     expect(keepSavedTurns(saved(bodies(chat(full))), now, redact(now), redact)!.redacted.session.meta.ownerBasis).toBe('session_user');
@@ -205,8 +270,7 @@ describe('lining up a saved page with a shorter chat file', () => {
   });
 
   test('any cut of any chat keeps every turn once, and a second import changes nothing', () => {
-    let seed = 7;
-    const random = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed % n; };
+    const random = generator(7);
     for (let round = 0; round < 300; round++) {
       const all = Array.from({ length: 2 + random(25) }, (_, i) => say(i * random(3), ['yes', 'no', 'go on', `turn ${i}.`, `turn ${i}.\n\nmore`][random(5)]!, random(2) ? 'user' : 'assistant')).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
       const upTo = 1 + random(all.length);
@@ -228,8 +292,7 @@ describe('lining up a saved page with a shorter chat file', () => {
   });
 
   test('any shortened start of a chat without message times loses nothing, and a second import changes nothing', () => {
-    let seed = 11;
-    const random = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return Math.floor(seed / 65_536) % n; };
+    const random = generator(11);
     const stamped = (list: TranscriptMessage[]) => chat(list.map((m, i) => (i === list.length - 1 ? m : { ...m, timestamp: at(0) })), 'grok', GROK);
     for (let round = 0; round < 400; round++) {
       const all = Array.from({ length: 5 + random(20) }, (_, i) => say(i * 2, random(2) ? `turn number ${i} with enough words to tell` : ['yes', 'no', 'go on', 'ok'][random(4)]!, i % 2 ? 'assistant' : 'user'));
@@ -465,12 +528,12 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 180_000);
 
   test('a turn that grew after the chat was shortened is saved in full', async () => {
-    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const turns: Turn[] = [...EARLY.slice(0, 3), 'Alice owns the deploy script.'].map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
     const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:grown', list)])];
     await archive(13, reader(turns));
-    const now: Turn[] = [...turns.slice(1, 3), ['assistant', at(3), 'Alice. Bob confirmed the term sheet.']];
+    const now: Turn[] = [...turns.slice(1, 3), ['assistant', at(3), 'Alice owns the deploy script. Bob confirmed it.']];
     expect((await archive(14, reader(now))).days.map(d => d.status)).toEqual(['written']);
-    expect(said(await archived())).toEqual([...EARLY.slice(0, 3), 'Alice. Bob confirmed the term sheet.']);
+    expect(said(await archived())).toEqual([...EARLY.slice(0, 3), 'Alice owns the deploy script. Bob confirmed it.']);
     expect((await archive(15, reader(now))).days.map(d => d.status)).toEqual(['kept']);
   }, 180_000);
 
@@ -485,6 +548,72 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await run(14, [turns[2]!, ['assistant', next(1), 'Done.']])).toMatchObject({ written: 1, errors: [] });
     expect(await archived('2026-12-09')).toContain('Done.');
     expect((await archivedPages(engine)).map(p => p.body).join('\n')).not.toContain(secret);
+  }, 180_000);
+
+  test('every secret the ledger names stays redacted, a row from an older version included, and no other message changes', async () => {
+    const secret = 'q7Zp2LmX9vT4sKd8RwB1';
+    const day = (minute: number, of = '12-09') => at(minute).replace('12-08', of);
+    const intro = 'the plan for the week is ready';
+    const words = ['xyz99', '"my secret pass 123"', `Use ${secret}`, `${intro}\n${'word '.repeat(3_000)}\nand ${secret} too`];
+    const first: Turn[] = [['user', at(0), `Authorization: Bearer ${secret}`], ['assistant', at(1), 'Noted.']];
+    const second: Turn[] = [['user', day(0), 'Here is my password:'], ['user', day(1), words[0]!], ['user', day(2), 'my password:'], ['user', day(3), words[1]!], ['user', day(4), words[2]!], ['user', day(5), words[3]!], ['user', day(6), 'yes']];
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:marks', list)])];
+    const run = (hour: number, list: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: reader(list), now: new Date(`2026-12-09T${hour}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    await run(13, [...first, ...second]);
+    const marked = said(await archived('2026-12-09'))!;
+    for (const value of ['xyz99', 'my secret pass', secret]) expect(await archived('2026-12-09')).not.toContain(value);
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'reread')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const more: Turn[] = [['user', day(7), 'Deployment2026 succeeded.'], ['user', day(8), 'v2.4.1-hotfix'], ['user', day(9), 'Use postgres16 for the analytics database']];
+    expect(await run(14, [second[1]!, second[3]!, second[4]!, second[5]!, second[6]!, ...more])).toMatchObject({ written: 1, errors: [] });
+    const page = await archived('2026-12-09');
+    for (const value of ['xyz99', 'my secret pass', secret]) expect(page).not.toContain(value);
+    expect(said(page)).toEqual([...marked, ...more.map(t => t[2])]);
+    expect(page).toContain('and <REDACTED:');
+  }, 180_000);
+
+  test('a day whose words stay is still written again for fewer readers or a new redaction pattern', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const key = 'agent:main:telegram:group:example-group-7';
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', key, list, { chatType: 'group', verified: true })])];
+    const group = archiveGroupPrincipal('openclaw', key);
+    const readers = async () => (await engine.executeRaw<{ r: string[] }>("SELECT frontmatter->'readable_by' AS r FROM pages WHERE slug LIKE 'conversations/openclaw/%' AND deleted_at IS NULL"))[0]!.r;
+    await engine.setConfig('brain.audience', 'shared');
+    for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
+    await setOwner(engine, 'alice-example');
+    await addGroup(engine, group, ['bob-example']);
+    try {
+      await archive(13, reader(turns));
+      expect((await archive(14, reader(turns.slice(3)))).days.map(d => d.status)).toEqual(['kept']);
+      expect(await readers()).toHaveLength(2);
+      await removeGroup(engine, group);
+      expect((await archive(15, reader(turns.slice(3)))).days.map(d => d.status)).toEqual(['written']);
+      expect(await readers()).toHaveLength(1);
+      expect(said(await archived())).toEqual(EARLY);
+      expect((await archive(16, reader(turns.slice(3)))).days.map(d => d.status)).toEqual(['kept']);
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(await local(async () => defaultUserPatternsPath()), 'Plan A\n');
+      expect((await archive(17, reader(turns.slice(3)))).days.map(d => d.status)).toEqual(['written']);
+      expect(said(await archived())).toEqual([EARLY[0]!, '<REDACTED:user-pattern>.', ...EARLY.slice(2)]);
+    } finally {
+      await engine.setConfig('brain.audience', 'personal');
+      if (backend === 'postgres') await truncateCascade(engine, ['access_groups', 'access_members']);
+    }
+  }, 180_000);
+
+  test('the ledger of a day that keeps turns names one the chat does not have, so an older version leaves the page alone', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const later: Turn[] = LATE.map((t, i) => [i % 2 ? 'assistant' : 'user', at(20 + i), t]);
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:older', list)])];
+    await archive(13, reader(turns));
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    await archive(14, reader(later));
+    const [row] = await readArchiveLedger(engine, 'conversations');
+    const own = later.map(([role, timestamp, text]) => archiveMessageId({ role, timestamp, text }));
+    expect(row).toMatchObject({ reread: true });
+    expect(row!.ids!.filter(id => !own.includes(id)).length).toBeGreaterThan(0);
+    await archive(15, reader([...later, ['user', at(30), 'Thanks?']]));
+    expect((await readArchiveLedger(engine, 'conversations'))[0]!.ids!.filter(id => !own.includes(id)).length).toBeGreaterThan(1);
+    expect(said(await archived())).toEqual([...EARLY, ...LATE, 'Thanks?']);
   }, 180_000);
 
   test('a day that keeps turns is released for embedding once it is over', async () => {
@@ -524,6 +653,15 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     writeCodex([[4, LATE[0]!], [5, LATE[1]!], [6, 'Thanks?']]);
     await ingest(codexFile);
     expect(said((await imported())[0]!.body)).toEqual([...EARLY, ...LATE, 'Thanks?']);
+    // Without a turn after the heading its text is the last turn's; a timeline of dated rows is not.
+    for (const [rest, kept] of [['## Timeline\nWe start in spring.', true], ['- **2026-12-01** | Row of the page', false]] as const) {
+      const [now] = await imported();
+      const page = await engine.getPage(now!.slug, { sourceId: 'default' });
+      await engine.putPage(now!.slug, { type: 'conversation', title: page!.title, compiled_truth: now!.body.trimEnd(), timeline: rest, frontmatter: now!.fm }, { sourceId: 'default' });
+      writeCodex([[kept ? 7 : 8, kept ? 'See you.' : 'Bye.']]);
+      await ingest(codexFile);
+      expect((await imported())[0]!.body.includes(kept ? 'We start in spring.' : 'Row of the page')).toBe(kept);
+    }
   }, 180_000);
 
   test('a deleted day is not brought back by a shorter chat', async () => {

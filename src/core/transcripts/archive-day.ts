@@ -19,11 +19,12 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import type { ArchiveLedgerEntry } from './archive.ts';
 import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { holdsContextMarks, keepSavedTurns, readSavedTurns } from './saved-turns.ts';
+import { holdsContextMarks, keepSavedTurns, readSavedTurns, sameWords } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -230,10 +231,13 @@ export interface SavedDay {
   state: 'write' | 'waiting' | 'kept';
 }
 
+/** Stands in a day's `ids` for turns only its page has when no id of theirs is known. */
+const ONLY_ON_PAGE = 'only-on-page';
+
 /**
  * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
  * (saved-turns.ts). The page is read unless the ledger shows that the chat alone gives the same day: it names every message
- * (`ids`), the chat has them all, and the page knows nothing more (`reread`).
+ * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
  */
 export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
   redact: (session: ParsedSession) => RedactedSession): Promise<SavedDay> {
@@ -243,7 +247,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const gone = before.ids?.filter(id => !own.includes(id) && !filtered.has(id)) ?? [];
   const fewer = (before.messages ?? 0) > input.slice.messages.length;
   const lost = before.ids ? gone.length > 0 : fewer;
-  if (before.ids && !before.reread && !gone.length && !fewer && (before.hash || before.pending)) return write;
+  if (before.ids && before.reread === false && !gone.length && !fewer && (before.hash || before.pending)) return write;
   if (before.pending) {
     const states = await pendingStates(engine, before.pending);
     if (states.some(s => !isTerminalWriteState(s))) return { ...write, state: 'waiting' };
@@ -252,13 +256,18 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   }
   const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
   if (!saved) return { ...write, before, state: lost && before.hash ? 'kept' : 'write' };
-  const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes);
+  // A file without message times (Grok) dates its last message by the chat's last activity, so that one was saved under the page's last time.
+  const ids = before.ids && new Set(before.ids);
+  const known = ids && ((m: TranscriptMessage) => ids.has(archiveMessageId(m)) || (saved.lastTime !== undefined && ids.has(archiveMessageId({ ...m, timestamp: saved.lastTime }))));
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes, known);
   const parts = Math.max(write.parts, saved.parts);
   if (!merged) return { ...write, before, parts };
   const { messages } = merged.redacted.session;
+  const readers = (list?: string[]) => JSON.stringify([...(list ?? [])].sort());
+  const settled = !merged.added && !merged.removed && sameWords(saved, messages) && readers(saved.readableBy) === readers(input.readableBy);
   return {
-    // After a refused write the ledger names messages that may never have been saved.
-    before, ids: before.hash && merged.kept ? [...gone, ...own] : own, reread: merged.kept > 0 || holdsContextMarks(messages), parts, state: merged.added || merged.removed ? 'write' : 'kept',
+    // An id the chat does not have tells an older gbrain, which does not know `reread`, to leave the page as it is.
+    before, ids: merged.kept ? [...(gone.length ? gone : [ONLY_ON_PAGE]), ...own] : own, reread: merged.kept > 0 || holdsContextMarks(messages), parts, state: settled ? 'kept' : 'write',
     input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages, indexes: messages.map((_, i) => i) } },
   };
 }

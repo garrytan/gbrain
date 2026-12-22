@@ -1297,7 +1297,8 @@ export const ECHO_MIN_CHARS_ENTROPY = 12;
  */
 export const ECHO_MIN_CHARS_VENDOR = 20;
 const NON_ECHO_CORE_PATTERNS = new Set(['bearer', 'db_url_credentials', 'url_credentials', 'basic_auth']);
-const VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
+/** The rules that know a secret by its own format, wherever it stands. */
+export const VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
 
 /**
  * A claimed value longer than this is redacted at its claimed span but does

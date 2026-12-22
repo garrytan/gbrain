@@ -342,8 +342,11 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - When gbrain cannot tell whether two turns are the same one, it keeps both. A turn can then appear twice, for example
   one that an older gbrain version saved in another form, or a short answer in a Grok chat, whose file has no message
   times. Two identical, very long messages in a row can become one.
-- A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
-  file. A short word in the same place can be redacted with it.
+- A secret that the archive shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
+  file. `gbrain transcripts ingest` has no record of which message was redacted. It recognizes the message by the words
+  around the secret and by its minute. In a Grok chat it cannot do that for a password that is short or has no digit,
+  so that password can appear after the message that named it is gone. A single word sent in the same minute as a
+  redacted one can be redacted by mistake.
 - Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
   from a shortened file.
 
