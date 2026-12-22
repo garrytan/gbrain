@@ -5,7 +5,7 @@
  * partial result when the run aborts, which ends the sync.
  */
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
-import { slog } from '../../core/console-prefix.ts';
+import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { recordCompleted } from '../../core/op-checkpoint.ts';
 import { createProgress } from '../../core/progress.ts';
@@ -17,6 +17,7 @@ import { runImportsPhase } from './imports.ts';
 import { preflightIncrementalSync } from './preflight.ts';
 import { runRenamesPhase } from './renames.ts';
 import { skippedForSlug } from './slug-collisions.ts';
+import type { SyncSlugCollision } from '../../core/persistence/sync-discovery.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -27,8 +28,19 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
   const result = await runSyncPhases(engine, opts, holds);
   const upstream = opts.sourceId ? await readUpstreamDivergence(engine, opts.sourceId) : null;
   // #12522: a skipped file is named by every sync until it is imported, also when Git has nothing new.
-  const slugCollisions = holds?.pageFiles && result.status !== 'partial' ? await skippedForSlug(engine, holds.sourceId, holds.pageFiles()) : [];
+  const slugCollisions = result.status === 'partial' ? [] : await namedSkips(engine, holds);
   return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(slugCollisions.length ? { slugCollisions } : {}), ...(upstream ? { upstream } : {}) };
+}
+
+/** The sync's work is already saved here, so a failed listing is reported and does not fail it. */
+async function namedSkips(engine: BrainEngine, holds: LegacyHolds | null): Promise<SyncSlugCollision[]> {
+  if (!holds?.pageFiles) return [];
+  try {
+    return await skippedForSlug(engine, holds.sourceId, holds.pageFiles());
+  } catch (error) {
+    serr(`  [sync] could not list files that share a page name (${error instanceof Error ? error.message : String(error)}); check them with gbrain doctor.`);
+    return [];
+  }
 }
 
 async function runSyncPhases(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<SyncResult> {

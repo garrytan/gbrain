@@ -270,15 +270,15 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
         expect(renamed.find(page => page.slug === movedSlug)!.id).toBe(held!.id);
 
         git('mv', moved, holder);
-        commit('rename it back, now as the skipped file');
+        commit('rename it back, now onto a page name another file has: it waits');
         await run();
         const taken = (await pages()).filter(page => page.slug === held!.slug);
         expect(taken.map(page => page.source_path)).toEqual([other]);
         rmSync(join(root, other));
         commit('delete the file that holds the page');
-        expect(await run({ dryRun: true })).toMatchObject({ status: 'dry_run', added: 1, deleted: 1 });
-        expect(await run()).toMatchObject({ added: 1, deleted: 1 });
-        expect((await pages()).find(page => page.slug === held!.slug)).toMatchObject({ id: taken[0]!.id, source_path: holder });
+        expect(await run({ dryRun: true })).toMatchObject({ status: 'dry_run', renamed: 1, deleted: 1 });
+        expect(await run()).toMatchObject({ renamed: 1, deleted: 1 });
+        expect(await pages()).toEqual([expect.objectContaining({ id: held!.id, slug: held!.slug, source_path: holder })]);
         expect((await run()).status).toBe('up_to_date');
 
         write(other, text('third'));
@@ -287,7 +287,7 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
         rmSync(join(root, other));
         commit('delete the skipped file');
         expect(await run()).toMatchObject({ added: 0, deleted: 1 });
-        expect((await pages()).find(page => page.slug === held!.slug)).toMatchObject({ id: taken[0]!.id, source_path: holder });
+        expect((await pages()).find(page => page.slug === held!.slug)).toMatchObject({ id: held!.id, source_path: holder });
       }, 180_000);
     }
 
