@@ -1898,7 +1898,7 @@
             "connectsEngine": false,
             "refusesThinClient": false,
             "routesThinClient": false,
-            "terminates": true,
+            "terminates": false,
             "thinClientCheck": false,
             "unconditionalFor": []
           }
