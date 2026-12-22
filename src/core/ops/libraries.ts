@@ -3,7 +3,7 @@
  * enrichment helper for `query`, `search`, and `recall`.
  *
  * Read-only, portable Brain-Host operations:
- * - `library_list` and `library_cite` are exposed on `CORE_OPS` & `STARTER_OPS` (D2).
+ * - `library_list` and `library_cite` are exposed on `STARTER_OPS` and `full`, not `CORE_OPS`.
  * - Admin lifecycle (inspect, attach, index, grant, revoke, disconnect, cache) stays
  *   strictly Brain-Host CLI (`gbrain library ...`).
  */
@@ -11,7 +11,6 @@ import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { recordLibrarySessionTaintSafe } from '../engine-sql/libraries.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { boundIdentity } from '../access/caller.ts';
 import { currentReadMode } from '../access/scope-read.ts';
@@ -79,13 +78,9 @@ const library_list: Operation = {
   description: 'List attached external reference libraries authorized for this caller (read-only).',
   params: {},
   annotations: { title: 'list reference libraries', readOnlyHint: true },
-  handler: async (ctx, p) => {
+  handler: async (ctx) => {
     const caller = await resolveCallerForOp(ctx);
     const libs = await resolveAuthorizedLibraries(ctx.engine, caller);
-    const sid = safeTaintSessionId(ctx, p);
-    if (sid && libs.length > 0 && typeof ctx.engine.executeRaw === 'function') {
-      await Promise.all(libs.map((l) => recordLibrarySessionTaintSafe(ctx.engine, sid, l.library_slug)));
-    }
     return {
       libraries: libs.map((l) => ({
         library_slug: l.library_slug,

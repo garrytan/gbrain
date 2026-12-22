@@ -1,0 +1,231 @@
+/**
+ * OpenClaw prompt assembly after a reference library is revoked or disconnected:
+ * the real context engine asks a real serve socket (PGLite) or the database
+ * (Postgres) what it may still read. SERIAL: mutates GBRAIN_HOME.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { withLocalScope } from '../../src/core/engine-scope.ts';
+import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
+import { readHostLibrarySlugs } from '../../src/core/libraries/host-access.ts';
+import { LIBRARY_TEXT_REMOVED } from '../../src/core/libraries/prompt-scrub.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { createLibraryPromptGate } from '../../src/libraries/openclaw-library-gate.ts';
+import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, revokeLibraryHost } from '../../src/libraries/runtime.ts';
+import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
+import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
+
+type Msg = { role: string; content: unknown; [k: string]: unknown };
+const T0 = Date.UTC(2026, 0, 2, 3, 4);
+const excerpt = (slug: string, text: string) => fenceLibraryExcerpt({
+  librarySlug: slug,
+  citationId: `cit:v1:${slug}:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef`,
+  text,
+});
+const consulted = (slug: string, word: string, start = 0): Msg[] => [
+  { role: 'user', content: `What happened with the ${word} camps?`, timestamp: T0 + start },
+  { role: 'assistant', content: [{ type: 'toolCall', id: `c${start}`, name: 'gbrain__query', arguments: { query: 'camps' } }], timestamp: T0 + start + 1 },
+  { role: 'toolResult', toolCallId: `c${start}`, toolName: 'gbrain__query', content: [{ type: 'text', text: excerpt(slug, `Report of ${word}-tents.`) }], timestamp: T0 + start + 2 },
+  { role: 'assistant', content: [{ type: 'text', text: `People slept in ${word}-tents.` }], timestamp: T0 + start + 3 },
+];
+const BEFORE: Msg[] = [
+  { role: 'user', content: 'Where do I sit?', timestamp: T0 - 20 },
+  { role: 'assistant', content: [{ type: 'text', text: 'You like window seats.' }], timestamp: T0 - 10 },
+];
+const FOLLOW_UP: Msg = { role: 'user', content: 'What did it say again?', timestamp: T0 + 50 };
+
+const ENV_KEYS = ['GBRAIN_HOME', 'HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_ENFORCED_MEMBER'] as const;
+let session = 0;
+const nextSession = () => `lost-library-${++session}`;
+
+for (const backend of testBackends()) {
+  describe(`prompt assembly after losing a library (${backend})`, () => {
+    let engine: BrainEngine;
+    let closeEngine: () => Promise<void>;
+    let closeServe: () => Promise<void> = async () => {};
+    let home: string;
+    const saved: Record<string, string | undefined> = {};
+
+    const attach = (slug: string, visibilityScope: 'private' | 'grant_only' = 'private') => attachLibraryHost(engine, {
+      librarySlug: slug, title: slug, adapterId: 'newspaper-ocr-v1', backend: 's3', bucketUri: `s3://synthetic-${slug}`,
+      allowedPrefixes: ['*'], visibilityScope, configuredBackupBucket: null, gbrainHome: home,
+    });
+    const disconnect = (slug: string) => disconnectLibraryHost(engine, slug, { gbrainHome: home });
+    const assemble = async (sessionId: string, messages: Msg[]) =>
+      (await createGBrainContextEngine({ workspaceDir: home }).assemble({ sessionId, messages: messages as never })).messages as unknown as Msg[];
+
+    beforeAll(async () => {
+      for (const k of ENV_KEYS) saved[k] = process.env[k];
+      const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : null;
+      for (const k of ENV_KEYS) delete process.env[k];
+      home = mkdtempSync(join(tmpdir(), 'gb-lost-lib-'));
+      process.env.GBRAIN_HOME = home;
+      process.env.HOME = home;
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      if (databaseUrl) {
+        const isolated = await isolatedPersistencePostgres(databaseUrl);
+        engine = isolated.engine;
+        closeEngine = isolated.close;
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: isolated.databaseUrl }));
+      } else {
+        engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        closeEngine = () => engine.disconnect();
+        const database_path = join(home, 'db');
+        mkdirSync(database_path, { recursive: true });
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path }));
+        const binding = await withLocalScope(() => bindResolveIpcForServe(engine, 'default', undefined, { lean: true }));
+        closeServe = async () => {
+          const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
+          binding.close();
+          await Promise.all(closed);
+        };
+      }
+    }, 240_000);
+
+    afterAll(async () => {
+      await closeServe();
+      await closeEngine?.();
+      for (const k of ENV_KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    beforeEach(async () => {
+      for (const key of ['access.owner_member', 'access.restrictions_present', 'mcp.stdio_member']) await engine.unsetConfig(key);
+    });
+
+    test('a follow-up after disconnect carries none of the library text, and the rest of the conversation is intact', async () => {
+      await attach('camp-news');
+      const sid = nextSession();
+      const history = [...BEFORE, ...consulted('camp-news', 'canvas')];
+      expect(JSON.stringify(await assemble(sid, [...history, FOLLOW_UP]))).toContain('canvas-tents');
+
+      await disconnect('camp-news');
+      const out = await assemble(sid, [...history, FOLLOW_UP]);
+      expect(JSON.stringify(out)).not.toContain('canvas-tents');
+      expect(JSON.stringify(out)).toContain(LIBRARY_TEXT_REMOVED);
+      expect(out.slice(0, 3)).toEqual([...BEFORE, history[2]!] as never);
+      expect(out.at(-1)).toEqual(FOLLOW_UP as never);
+
+      const answer: Msg = { role: 'assistant', content: [{ type: 'text', text: 'I cannot open that library now.' }], timestamp: Date.now() + 1000 };
+      const later = await assemble(sid, [...history, FOLLOW_UP, answer, { role: 'user', content: 'Fine.', timestamp: Date.now() + 2000 }]);
+      expect(later).toContainEqual(answer as never);
+      expect(JSON.stringify(later)).not.toContain('canvas-tents');
+    }, 60_000);
+
+    test('losing one library leaves another library in the same conversation readable', async () => {
+      await attach('lost-one');
+      await attach('kept-one');
+      const sid = nextSession();
+      const history = [...consulted('lost-one', 'wool')];
+      await assemble(sid, history);
+      await disconnect('lost-one');
+      await assemble(sid, history);
+      const out = JSON.stringify(await assemble(sid, [...history, ...consulted('kept-one', 'silk', Date.now() - T0 + 5000)]));
+      expect(out).not.toContain('wool-tents');
+      expect(out).toContain('Report of silk-tents');
+      expect(out).toContain('People slept in silk-tents');
+    }, 60_000);
+
+    test('after compaction dropped the excerpt, the summary and the kept replies about it are still removed', async () => {
+      await attach('compacted');
+      const sid = nextSession();
+      await assemble(sid, [...BEFORE, ...consulted('compacted', 'jute')]);
+      await disconnect('compacted');
+      const out = await assemble(sid, [
+        { role: 'compactionSummary', summary: 'They slept in jute-tents.', timestamp: T0 + 10 },
+        BEFORE[1]!,
+        { role: 'assistant', content: [{ type: 'text', text: 'As I said, jute-tents.' }], timestamp: T0 + 20 },
+        FOLLOW_UP,
+      ]);
+      expect(JSON.stringify(out)).not.toContain('jute-tents');
+      expect(out).toContainEqual(BEFORE[1] as never);
+      expect(out.at(-1)).toEqual(FOLLOW_UP as never);
+    }, 60_000);
+
+    test('restoring access restores the text', async () => {
+      await attach('back-again');
+      const sid = nextSession();
+      const history = consulted('back-again', 'hemp');
+      await disconnect('back-again');
+      expect(JSON.stringify(await assemble(sid, history))).not.toContain('hemp-tents');
+      await attach('back-again');
+      expect(JSON.stringify(await assemble(sid, history))).toContain('hemp-tents');
+    }, 60_000);
+
+    test('a bound member reads a granted library until the grant is revoked; an unbound host on a restricted brain reads none', async () => {
+      await attach('members-only', 'grant_only');
+      await attach('owner-only');
+      await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('alice-example'), ('owner-example') ON CONFLICT DO NOTHING`);
+      await engine.setConfig('access.owner_member', 'owner-example');
+      await engine.setConfig('access.restrictions_present', '1');
+      expect(await readHostLibrarySlugs(engine)).not.toContain('members-only');
+
+      await engine.setConfig('mcp.stdio_member', 'alice-example');
+      expect(await readHostLibrarySlugs(engine)).not.toContain('members-only');
+      await grantLibraryHost(engine, 'members-only', 'member:alice-example');
+      const sid = nextSession();
+      const history = consulted('members-only', 'linen');
+      expect(JSON.stringify(await assemble(sid, history))).toContain('linen-tents');
+      await revokeLibraryHost(engine, 'members-only', 'member:alice-example');
+      expect(JSON.stringify(await assemble(sid, history))).not.toContain('linen-tents');
+
+      await grantLibraryHost(engine, 'members-only', 'member:alice-example');
+      await engine.executeRaw(`UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'`);
+      expect(await readHostLibrarySlugs(engine)).toEqual([]);
+      await engine.setConfig('mcp.stdio_member', 'owner-example');
+      expect(await readHostLibrarySlugs(engine)).toContain('owner-only');
+      expect(await readHostLibrarySlugs(engine)).not.toContain('members-only');
+      expect(await readHostLibrarySlugs(engine, { enforcedMember: 'owner-example' })).toEqual([]);
+      expect(await readHostLibrarySlugs(engine, { enforcedMember: '' })).toEqual([]);
+    }, 60_000);
+  });
+}
+
+describe('the library prompt gate', () => {
+  let dir: string;
+  beforeEach(() => { dir = join(mkdtempSync(join(tmpdir(), 'gb-gate-')), 'library-sessions'); });
+
+  test('looks nothing up and writes nothing for a conversation without a library excerpt', async () => {
+    let lookups = 0;
+    const gate = createLibraryPromptGate({ readSlugs: async () => { lookups++; return new Set(); }, dir: () => dir });
+    const lists = [[...BEFORE, { role: 'toolResult', toolName: 'read', content: excerpt('camp-news', 'A file the user keeps.'), timestamp: T0 }]];
+    expect(await gate('s', lists)).toBe(lists);
+    expect(lookups).toBe(0);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test('removes the text while access is unknown, and puts it back once access is confirmed', async () => {
+    let answer: Set<string> | null = null;
+    const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir });
+    const history = consulted('camp-news', 'canvas');
+    expect(JSON.stringify(await gate('s', [history]))).not.toContain('canvas-tents');
+    answer = new Set(['camp-news']);
+    expect((await gate('s', [history]))[0]).toEqual(history);
+  });
+
+  test('a conversation without a session id keeps no record and never affects another one', async () => {
+    const gate = createLibraryPromptGate({ readSlugs: async () => new Set(), dir: () => dir });
+    expect(JSON.stringify(await gate(null, [consulted('camp-news', 'canvas')]))).not.toContain('canvas-tents');
+    expect(existsSync(dir)).toBe(false);
+    expect(await gate(null, [BEFORE])).toEqual([BEFORE]);
+  });
+
+  test('records hold library names and times only', async () => {
+    const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => dir });
+    await gate('session/../with odd id', [consulted('camp-news', 'canvas')]);
+    const files = readdirSync(dir);
+    expect(files).toHaveLength(1);
+    expect(JSON.parse(await Bun.file(join(dir, files[0]!)).text())).toEqual({ firstAt: { 'camp-news': T0 + 2 }, lostAt: {} });
+  });
+});

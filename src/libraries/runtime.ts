@@ -31,7 +31,6 @@ import {
   selectAllLibraries,
   selectLibraryByIdOrSlug,
   selectLibraryGrants,
-  selectSessionTaintsBySessionId,
   updateLibraryActiveSnapshot,
   upsertLibraryGrantRow,
 } from '../core/engine-sql/libraries.ts';
@@ -40,7 +39,6 @@ import { BUILTIN_LIBRARY_ADAPTERS } from '../core/libraries/adapters/builtin.ts'
 import { parseCitationId } from '../core/libraries/citation-id.ts';
 import {
   filterAuthorizedLibraryPins,
-  libraryAccessFingerprint,
   resolveAuthorizedLibraries,
   resolveLibraryCaller,
   rowToLibraryRecord,
@@ -868,17 +866,9 @@ export async function searchLibrariesHost(
     },
   });
 
-  if (input.sessionId && (bundle.items.length > 0 || bundle.coverage.length > 0 || (bundle.degraded?.length ?? 0) > 0)) {
-    const distinctSlugs = [
-      ...new Set([
-        ...bundle.items.map((it) => it.library_slug),
-        ...bundle.coverage.map((c) => c.library_slug),
-        ...(bundle.degraded ?? []).map((d) => d.library_slug).filter((s): s is string => typeof s === 'string' && s.length > 0),
-      ]),
-    ];
-    await Promise.all(
-      distinctSlugs.map((slug) => recordLibrarySessionTaintSafe(engine, input.sessionId!, slug)),
-    );
+  if (input.sessionId && bundle.items.length > 0) {
+    const quoted = [...new Set(bundle.items.map((it) => it.library_slug))];
+    await Promise.all(quoted.map((slug) => recordLibrarySessionTaintSafe(engine, input.sessionId!, slug)));
   }
 
   return bundle;
@@ -1069,27 +1059,6 @@ export async function listLibraryGrantsHost(
 export async function listAllAttachedLibrariesHost(engine: Pick<BrainEngine, 'executeRaw'>): Promise<LibraryRecord[]> {
   const rows = await selectAllLibraries(engine);
   return rows.map(rowToLibraryRecord);
-}
-
-export function buildContextEngineLibraryAuthChecker(
-  engine: Pick<BrainEngine, 'executeRaw'>,
-  caller: LibraryCallerDescriptor,
-): (sessionId: string) => Promise<{
-  authorizedSlugs: Set<string>;
-  dbTaintedSlugs: string[];
-  accessFingerprint: string;
-}> {
-  return async (sessionId: string) => {
-    const [authorized, taintRows] = await Promise.all([
-      resolveAuthorizedLibraries(engine, caller),
-      sessionId ? selectSessionTaintsBySessionId(engine, sessionId).catch((e) => { rethrowCapabilityRefusal(e); if (isMissingSchemaObject(e, 'table', ['library_session_taint'])) return []; throw e; }) : Promise.resolve([]), // silent-read-ok: pre-v359 brains lack library_session_taint
-    ]);
-    return {
-      authorizedSlugs: new Set(authorized.map((l) => l.library_slug)),
-      dbTaintedSlugs: taintRows.map((t) => t.library_slug),
-      accessFingerprint: libraryAccessFingerprint(authorized),
-    };
-  };
 }
 
 export { resolveLibraryCaller };

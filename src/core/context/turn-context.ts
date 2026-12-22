@@ -255,6 +255,8 @@ export interface TurnContextResult {
    * content hash the harvest banked from (the poll's completion key).
    */
   checkpointLinks?: Array<{ slug: string; title: string; at?: string; n?: number; seg?: string }>;
+  /** Answer to librarySlugsOnly. */
+  librarySlugs?: string[];
   /**
    * Cathedral 5 (additive) — typed ack for a bankOnly `flushCorpusFile`
    * request: the harvest was scheduled, or skipped with a reason code.

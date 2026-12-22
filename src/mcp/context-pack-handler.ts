@@ -96,7 +96,7 @@ async function firstSessionFor(engine: BrainEngine, req: { trigger?: string; har
 export function makeContextPackIpcHandler(
   engine: BrainEngine,
   defaultSource: string,
-  opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number } = {},
+  opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number; stdioMember?: string } = {},
 ): ContextPackHandler {
   const scoped = (fn: ContextPackHandler): ContextPackHandler =>
     (req, progress) => withEngineScope(engine, () => fn(req, progress));
@@ -104,6 +104,11 @@ export function makeContextPackIpcHandler(
     const startedAt = Date.now();
     const sessionId =
       typeof req.sessionId === 'string' && req.sessionId.trim() ? req.sessionId : null;
+
+    if (req.librarySlugsOnly === true) {
+      const { readHostLibrarySlugs } = await import('../core/libraries/host-access.ts');
+      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, librarySlugs: await readHostLibrarySlugs(engine, opts.stdioMember ? { stdioMember: opts.stdioMember } : {}) };
+    }
 
     // Cathedral 5 — read-only manifest poll (OpenClaw assemble): no assembly,
     // no cursor advance, no banking. One SELECT. A FAILED read omits the

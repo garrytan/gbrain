@@ -26,7 +26,7 @@ describe('removeRevokedLibraryText', () => {
     const msgs = openclaw();
     const from = librarySlugsInMessages(msgs).get('sf-call-1906')!;
     expect(from).toBe(3);
-    const out = removeRevokedLibraryText(msgs, { from, lostAt: at(7) });
+    const out = removeRevokedLibraryText(msgs, { slug: 'sf-call-1906', from, lostAt: at(7) });
     const json = JSON.stringify(out);
     expect(json).not.toContain('tents');
     expect(json).not.toContain('signature');
@@ -39,7 +39,7 @@ describe('removeRevokedLibraryText', () => {
   });
 
   test('keeps each tool call paired with its result', () => {
-    const out = removeRevokedLibraryText(openclaw(), { from: 3, lostAt: at(7) });
+    const out = removeRevokedLibraryText(openclaw(), { slug: 'sf-call-1906', from: 3, lostAt: at(7) });
     expect(out[4]!.content).toContainEqual({ type: 'toolCall', id: 'c2', name: 'write', arguments: {} });
     expect(out[3]).toMatchObject({ role: 'toolResult', toolCallId: 'c1' });
   });
@@ -50,13 +50,13 @@ describe('removeRevokedLibraryText', () => {
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: excerpt('sf-call-1906') }, { type: 'text', text: 'My own words.' }] },
       { role: 'assistant', content: 'People slept in tents.' },
     ];
-    const out = removeRevokedLibraryText(msgs, { from: librarySlugsInMessages(msgs).get('sf-call-1906')!, lostAt: at(0) });
+    const out = removeRevokedLibraryText(msgs, { slug: 'sf-call-1906', from: librarySlugsInMessages(msgs).get('sf-call-1906')!, lostAt: at(0) });
     expect(JSON.stringify(out)).not.toContain('tents');
     expect(out[1]!.content).toEqual([{ type: 'tool_result', tool_use_id: 't1', content: LIBRARY_TEXT_REMOVED }, { type: 'text', text: 'My own words.' }]);
   });
 
   test('removes a compaction summary even when it was written after access was lost', () => {
-    const out = removeRevokedLibraryText([{ role: 'compactionSummary', summary: 'They slept in tents.', content: undefined, timestamp: at(9) }, { role: 'user', content: 'Go on.', timestamp: at(10) }], { from: 0, lostAt: at(7) });
+    const out = removeRevokedLibraryText([{ role: 'compactionSummary', summary: 'They slept in tents.', content: undefined, timestamp: at(9) }, { role: 'user', content: 'Go on.', timestamp: at(10) }], { slug: 'sf-call-1906', from: 0, lostAt: at(7) });
     expect(JSON.stringify(out)).not.toContain('tents');
     expect(out[1]!.content).toBe('Go on.');
   });

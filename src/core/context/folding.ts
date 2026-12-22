@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { configPath, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
 import { estimateMessageTokens } from './openclaw-core.ts';
+import { hasLibraryQuoteFence } from '../libraries/envelope-markers.ts';
 import {
   canonicalSessionDirKey,
   clampInt,
@@ -917,7 +918,8 @@ export class ContextFoldStore {
   ): { body: string; callKey: string; bodyHash: string; cKey: string; bytes: number } | null {
     if (!isToolResultMessage(m)) return null;
     const body = extractTextOnlyBody(m);
-    if (body === null || body.length < config.minChars) return null;
+    // Library excerpts stay out of the fold files, so losing access never leaves a copy to unfold.
+    if (body === null || body.length < config.minChars || hasLibraryQuoteFence(body)) return null;
     const callKey = toolResultCallKey(m, body);
     const bodyHash = shortHash(body, 24);
     const cKey = contentKey(callKey, bodyHash);

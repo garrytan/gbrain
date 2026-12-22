@@ -8,10 +8,10 @@
  * before the first excerpt, unrelated tool results, and replies written afterwards,
  * which the model wrote without the removed text.
  */
-import { hasLibraryQuoteFence } from './envelope-markers.ts';
+import { extractLibrarySlugsFromText, hasLibraryQuoteFence } from './envelope-markers.ts';
 import { LibraryMarkTracker } from './session-mark.ts';
 
-export const LIBRARY_TEXT_REMOVED = '[omitted: from a reference library that is no longer available here]';
+export const LIBRARY_TEXT_REMOVED = '[omitted: text from a reference library this assistant cannot open right now]';
 
 export interface ScrubMessage { role: string; content: unknown; [key: string]: unknown }
 type Rec = Record<string, unknown>;
@@ -28,7 +28,7 @@ export function librarySlugsInMessages(messages: readonly ScrubMessage[]): Map<s
   return first;
 }
 
-function writtenAt(m: ScrubMessage): number | null {
+export function writtenAt(m: ScrubMessage): number | null {
   const raw = m.timestamp;
   const ms = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw) : Number.NaN;
   return Number.isFinite(ms) ? ms : null;
@@ -64,27 +64,30 @@ function withoutAssistantText(m: ScrubMessage): ScrubMessage {
   return next;
 }
 
-function withoutExcerpts(m: ScrubMessage): ScrubMessage {
+function withoutExcerpts(m: ScrubMessage, slug: string): ScrubMessage {
   if (m.role === 'user' && Array.isArray(m.content)) {
-    return { ...m, content: m.content.map((b) => (isRec(b) && typeof b.type === 'string' && isToolResult(b.type) && carriesExcerpt(b) ? { ...b, content: LIBRARY_TEXT_REMOVED } : b)) };
+    return { ...m, content: m.content.map((b) => (isRec(b) && typeof b.type === 'string' && isToolResult(b.type) && carriesExcerpt(b, slug) ? { ...b, content: LIBRARY_TEXT_REMOVED } : b)) };
   }
   const { details: _details, ...rest } = m;
   return { ...rest, role: m.role, content: Array.isArray(m.content) ? [{ type: 'text', text: LIBRARY_TEXT_REMOVED }] : LIBRARY_TEXT_REMOVED };
 }
 
-function carriesExcerpt(v: unknown): boolean {
+function carriesExcerpt(v: unknown, slug: string): boolean {
   try {
-    return hasLibraryQuoteFence(typeof v === 'string' ? v : JSON.stringify(v) ?? '');
+    const text = typeof v === 'string' ? v : JSON.stringify(v) ?? '';
+    return hasLibraryQuoteFence(text) && extractLibrarySlugsFromText(text).includes(slug);
   } catch {
     return false;
   }
 }
 
 const isToolRole = (role: string) => /^tool(_?result)?$/i.test(role);
-const isSummaryRole = (role: string) => /summary$/i.test(role);
+export const isSummaryRole = (role: string) => /summary$/i.test(role);
 
 export function removeRevokedLibraryText<T extends ScrubMessage>(messages: readonly T[], opts: {
-  /** Index of the first excerpt from a lost library; 0 when it was compacted away before these messages. */
+  /** The lost library. Excerpts of other libraries stay. */
+  slug: string;
+  /** Index of its first excerpt; 0 when it was compacted away before these messages. */
   from: number;
   /** When the loss of access was first seen in this session, in epoch milliseconds. */
   lostAt: number;
@@ -97,6 +100,6 @@ export function removeRevokedLibraryText<T extends ScrubMessage>(messages: reado
       return at !== null && at >= opts.lostAt ? m : withoutAssistantText(m) as T;
     }
     const toolBearing = isToolRole(m.role) || (m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => isRec(b) && typeof b.type === 'string' && isToolResult(b.type)));
-    return toolBearing && carriesExcerpt(m) ? withoutExcerpts(m) as T : m;
+    return toolBearing && carriesExcerpt(m, opts.slug) ? withoutExcerpts(m, opts.slug) as T : m;
   });
 }
