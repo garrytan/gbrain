@@ -12,7 +12,7 @@
  * gbrain, can mark a session. Text that merely mentions the excerpt format, such as
  * a source file the agent read, never does.
  */
-import { extractLibrarySlugsFromText, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
+import { extractLibrarySlugsFromText, GBRAIN_BINARY, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
@@ -23,13 +23,21 @@ const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
 /** One shell word, quoted or not. Each alternative starts differently, so matching never backtracks far. */
 const WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
 const DASH = String.raw`\\?["']?-`;
-/** gbrain, or its source entry point, then a reading verb; only global flags and their values can come between. */
-const LIBRARY_COMMAND_RE = new RegExp(
-  String.raw`(?:^|[^\w.-])(?:gbrain|cli\.ts)\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:query|search|recall|ask|library|call|tools)(?=$|[\s"';|&)\\])`,
+/** gbrain, then a reading verb; only global flags and their values can come between. */
+const gbrainCommand = (verbs: string) => new RegExp(
+  String.raw`(?:^|[^\w.-])${GBRAIN_BINARY}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`,
 );
+const LIBRARY_COMMAND_RE = gbrainCommand('query|search|recall|ask|library|call|tools');
+const LIBRARY_SEARCH_RE = gbrainCommand('query|search|recall|ask|call');
+/** A pipe, a redirect or a substitution: the shown output can be any part of what gbrain printed, without the excerpt markers. */
+const FILTERED_RE = /[|>`]|\$\(/;
+const STDERR_REDIRECT_RE = /2>(?:&1|\s*\S+)/g;
+const LIBRARY_EXCERPT_RE = /\blibrary_evidence\b|\blibrary\s+cite\b|\blibrary_cite\b/;
+/** Reading a file that holds the excerpt format is not reading the library. */
+const FILE_TOOL_RE = /^(?:read_file|write_file|edit_file|search_files|list_files|patch)$/i;
 const CALL_TYPE_RE = /(?:^|_)(?:tool_?use|tool_?call|function_?call)$/i;
 const RESULT_TYPE_RE = /(?:tool_?result|function_call_output|custom_tool_call_output|mcp_tool_call_end)$/i;
-const SPILLED_OUTPUT_RE = /(?:saved|written) to:?[ \t]*([^\n]+)/i;
+const SPILLED_OUTPUT_RE = /(?:(?:saved|written) to:?|full result:)[ \t]*([^\n]+)/i;
 /** How a harness names a command that is still running, and the argument a later call fetches it with. */
 const RUNNING_HANDLE_RES = [
   /\b(?:session|process|task|shell|background|command)\b[^\n]{0,60}?\bID\b[:\s]+([A-Za-z0-9][\w-]{0,63})/gi,
@@ -50,7 +58,7 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
-function partId(o: Rec): string | null {
+export function partId(o: Rec): string | null {
   return str(o.tool_use_id) ?? str(o.tool_call_id) ?? str(o.toolCallId) ?? str(o.call_id) ?? str(o.id);
 }
 
@@ -149,10 +157,16 @@ export class LibraryMarkTracker {
   private readonly namedSet = new Set<string>();
   private readonly reportedSet = new Set<string>();
   private readonly listCallIds = new Set<string>();
+  /** Shell commands that read library text but filter gbrain's output, with the libraries they name. */
+  private readonly filteredCalls = new Map<string, string[]>();
+  private readonly unmarkedOutputIds = new Set<string>();
   private isMarked = false;
 
   /** `readSpilled` returns the text of a tool result the harness moved to a side file, or null when it can't be read. */
-  constructor(private readonly readSpilled?: (path: string) => string | null) {}
+  constructor(private readonly readSpilled?: (path: string) => string | null, private readonly opts: {
+    /** The harness doesn't always record which tool gave a result, so an excerpt marks the session unless a file tool returned it. */
+    callsMayBeMissing?: boolean;
+  } = {}) {}
 
   get marked(): boolean { return this.isMarked; }
   get slugs(): string[] { return [...this.slugSet].sort(); }
@@ -160,6 +174,14 @@ export class LibraryMarkTracker {
   get named(): string[] { return [...this.namedSet].sort(); }
   /** Libraries that gbrain results reported on: a list, a coverage notice, a citation. */
   get reported(): string[] { return [...this.reportedSet].sort(); }
+
+  /** Results of gbrain reads whose output was filtered, so they can hold archive text without its markers. */
+  get filteredResults(): ReadonlySet<string> { return this.unmarkedOutputIds; }
+  /** Whether this result came from a filtered command that read this library, or one it didn't name. */
+  filteredFrom(id: string | null, slug: string): boolean {
+    const named = id !== null ? this.filteredCalls.get(id) : undefined;
+    return named !== undefined && (named.length === 0 || named.includes(slug));
+  }
 
   /** Start marked, for a session that continues a marked one. */
   inherit(): void { this.isMarked = true; }
@@ -174,11 +196,15 @@ export class LibraryMarkTracker {
       if (serves) for (const s of librarySlugsInArguments(c.payload)) this.namedSet.add(s);
       if (!c.id) continue;
       if (c.name && LIBRARY_LIST_TOOL_RE.test(c.name)) this.listCallIds.add(c.id);
-      (serves || this.collectsPending(c.payload) ? this.servingCallIds : this.otherCallIds).add(c.id);
+      if (serves && SHELL_TOOL_RE.test(c.name!)) this.noteFilter(c.id, c.payload);
+      if (serves || this.collectsPending(c.payload)) this.servingCallIds.add(c.id);
+      else if (!this.opts.callsMayBeMissing || FILE_TOOL_RE.test(c.name ?? '')) this.otherCallIds.add(c.id);
     }
     for (const r of results) {
       const serves = this.isServing(r);
       if (serves) this.markFrom(r.payload);
+      const filtered = r.id !== null ? this.filteredCalls.get(r.id) : undefined;
+      if (filtered) this.markFiltered(filtered);
       if (serves || (r.id !== null && this.listCallIds.has(r.id)) || (r.name !== null && LIBRARY_LIST_TOOL_RE.test(r.name))) {
         for (const text of strings(r.payload)) for (const s of librarySlugsInResult(text)) { this.namedSet.add(s); this.reportedSet.add(s); }
       }
@@ -188,8 +214,26 @@ export class LibraryMarkTracker {
   private isServing(r: ToolPart): boolean {
     if (r.id !== null && this.servingCallIds.has(r.id)) return true;
     if (r.id !== null && this.otherCallIds.has(r.id)) return false;
-    // The call was never seen. A shell result then has no command to check (Hermes stores none), so its excerpt decides.
+    if (this.opts.callsMayBeMissing) return !(r.name !== null && FILE_TOOL_RE.test(r.name));
+    // The call was never seen, so a shell result has no command to check and its excerpt decides.
     return r.name !== null && (SHELL_TOOL_RE.test(r.name) || servesLibraryText(r.name, ''));
+  }
+
+  private noteFilter(id: string, payload: unknown): void {
+    const command = commandText(payload);
+    if (!FILTERED_RE.test(command.replace(STDERR_REDIRECT_RE, ''))) return;
+    this.unmarkedOutputIds.add(id);
+    const named = librarySlugsInArguments(payload);
+    if (LIBRARY_EXCERPT_RE.test(command) || (named.length > 0 && LIBRARY_SEARCH_RE.test(command))) {
+      this.filteredCalls.set(id, named);
+      // Its result can be a row the caller never reads.
+      if (this.opts.callsMayBeMissing) this.markFiltered(named);
+    }
+  }
+
+  private markFiltered(named: readonly string[]): void {
+    this.isMarked = true;
+    for (const s of named) this.slugSet.add(s);
   }
 
   private collectsPending(payload: unknown): boolean {

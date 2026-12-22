@@ -391,7 +391,8 @@ export const grokAdapter: TranscriptAdapter = {
         meta: {
           harness: 'grok',
           sessionId,
-          title: summary.title,
+          // Grok writes the title from the conversation, so it can repeat what an excerpt said.
+          title: library.marked ? undefined : summary.title,
           cwd,
           model: summary.model,
           startedAt: startedAt || messages[0].timestamp || undefined,

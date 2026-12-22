@@ -24,6 +24,15 @@ export function containsLibraryQuoteEnvelope(text: string): boolean {
 }
 export const hasLibraryQuoteFence = containsLibraryQuoteEnvelope;
 
+const LIBRARY_QUOTE_BLOCK_RE = /\[gbrain-library-quote\s+library=[^\]\n]*\]\n(`{3,})text\n[\s\S]*?(?:\n\1(?!`)|$(?![\s\S]))/g;
+const LIBRARY_TEXT_LINE_RE = /^.*(?:\[gbrain-library-quote\s+library=|\bcit:v1:[a-z0-9]).*$\n?/gm;
+
+/** The text without quoted library excerpts and without the lines that cite one, so nothing an archive says is read as a fact about the user. */
+export function withoutLibraryText(text: string): string {
+  if (!text || !(text.includes(LIBRARY_QUOTE_HEADER_PREFIX) || text.includes('cit:v1:'))) return text;
+  return text.replace(LIBRARY_QUOTE_BLOCK_RE, '').replace(LIBRARY_TEXT_LINE_RE, '');
+}
+
 export function containsLibraryRenderBlock(text: string): boolean {
   if (!text) return false;
   return (
@@ -62,7 +71,9 @@ const LIBRARIES_KEY_RE = /["']libraries\\*["']\s*:\s*(?:\[([^\]]*)\]|\\*["']([^"
 const LIBRARIES_FLAG_RE = /--libraries(?:=|\s+)(?:"([^"]*)"|'([^']*)'|([^\s"';|&)]+))/g;
 const LIBRARY_VERB_RE = new RegExp(
   String.raw`\blibrary["']?\s+(?:index|status|grants?|revoke|disconnect|cache\s+(?:status|evict))((?:\s+["']?[^\s"';|&)]+["']?)+)`, 'g');
-const GBRAIN_COMMAND_RE = /(?:^|[^\w.-])(?:gbrain|cli\.ts)\b/;
+/** The installed command, a downloaded release binary such as `gbrain-linux-x64` or `gbrain.exe`, or the source entry point. */
+export const GBRAIN_BINARY = String.raw`(?:gbrain(?:-(?:linux|darwin|macos|windows)[\w-]*)?(?:\.exe)?|cli\.ts)`;
+const GBRAIN_COMMAND_RE = new RegExp(String.raw`(?:^|[^\w.-])${GBRAIN_BINARY}(?![\w-])`);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const slugsIn = (v: unknown): string[] => (typeof v === 'string' ? v.match(SLUGS_RE) ?? [] : Array.isArray(v) ? v.flatMap(slugsIn) : []);
@@ -122,3 +133,10 @@ export function librarySlugsInResult(text: string): string[] {
   for (const re of fields) for (const m of text.matchAll(re)) found.add(m[1]!);
   return [...found];
 }
+
+/** The status header or a JSON library field anywhere, also after other output or inside a JSON string. Looser than above: for deciding what not to store. */
+const LIBRARY_MENTION_RE = new RegExp(String.raw`(?:^|\n)\s*Library "${SLUG}" (?:\(|\[|cache:|has no local cache)|"library_slug\\*"\s*:`);
+
+export const mentionsLibrary = (text: string): boolean =>
+  hasLibraryQuoteFence(text) || containsLibraryRenderBlock(text) || LIBRARY_MENTION_RE.test(text)
+  || extractLibrarySlugsFromText(text).length > 0 || librarySlugsInResult(text).length > 0;

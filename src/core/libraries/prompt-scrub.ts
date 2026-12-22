@@ -12,7 +12,7 @@
  * answer a prompt that was already on its way.
  */
 import { extractLibrarySlugsFromText, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
-import { LibraryMarkTracker } from './session-mark.ts';
+import { LibraryMarkTracker, partId } from './session-mark.ts';
 
 export const LIBRARY_TEXT_REMOVED = '[omitted: text from a reference library this assistant cannot open right now]';
 
@@ -183,7 +183,9 @@ export function removeRevokedLibraryText<T extends ScrubMessage>(messages: reado
 }): T[] {
   let answersLaterMessage = false;
   const passages = excerptPassages(opts.excerptsIn ?? messages, opts.slug);
-  const gone = (part: unknown) => reportsOn(part, opts.slug) || repeatsPassage(part, passages);
+  const calls = new LibraryMarkTracker();
+  for (const m of messages) calls.observe(m);
+  const gone = (part: unknown) => reportsOn(part, opts.slug) || repeatsPassage(part, passages) || (isRec(part) && calls.filteredFrom(partId(part), opts.slug));
   return messages.map((m, i) => {
     if (isSummaryRole(m.role) && opts.from !== Number.POSITIVE_INFINITY) return { ...m, ...('summary' in m ? { summary: LIBRARY_TEXT_REMOVED } : {}), ...('content' in m ? { content: LIBRARY_TEXT_REMOVED } : {}) } as T;
     if (m.role === 'assistant') {

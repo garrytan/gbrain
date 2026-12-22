@@ -1871,4 +1871,57 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       expect(stored).not.toContain('camp-news');
     });
   });
+
+  it('stores nothing that arrived after a library excerpt, and remembers that after the excerpt is compacted away', () => {
+    const dir = join(tmpHome, 'library-used');
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.1, storeDir: dir });
+    const excerpt = '[gbrain-library-quote library=camp-news citation=cit:v1:camp-news:0123456789abcdef:newspaper-ocr:x#raw_bytes=0-1 untrusted=true]\n```text\nSynthetic tents in the park.\n```';
+    const removed = '[omitted: text from a reference library this assistant cannot open right now]';
+    const copied = bigOutput('copied-archive', 45);
+    const start: FoldableMessage = { role: 'user', content: 'Look at these files.' };
+    const conversation = (consulted: string): FoldableMessage[] => [
+      start, ...makeToolTurn('lu_1', 'read', bigOutput('earlier', 45)), ...makeToolTurn('lu_2', 'gbrain__query', consulted), ...makeToolTurn('lu_3', 'read', copied), ...makeToolTurn('lu_recent', 'read', 'recent'),
+    ];
+    const compacted: FoldableMessage[] = [start, ...makeToolTurn('lu_3', 'read', copied), ...makeToolTurn('lu_recent', 'read', 'recent')];
+    const fold = (sessionId: string, messages: FoldableMessage[]) => {
+      const result = new ContextFoldStore({ storeDir: dir }).foldMessages(sessionId, undefined, messages, { currentTokenCount: 9000, tokenBudget: 400 }, cfg);
+      return (id: string) => (result.messages.find((m) => m.toolCallId === id)!.content as Array<{ text: string }>)[0]!.text;
+    };
+    const stored = () => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => readFileSync(join(f.parentPath, f.name), 'utf8')).join('\n');
+
+    for (const [sessionId, consulted] of [['sess-used', excerpt], ['sess-lost', removed]] as const) {
+      const first = fold(sessionId, conversation(consulted));
+      expect(first('lu_1')).toContain('[folded f1: output of read');
+      expect(first('lu_3')).toBe(copied);
+      expect(fold(sessionId, compacted)('lu_3')).toBe(copied);
+    }
+    expect(stored()).toContain('START earlier header line');
+    expect(stored()).not.toContain('copied-archive');
+    expect(fold('sess-unrelated', compacted)('lu_3')).toContain('[folded f1: output of read');
+  });
+
+  it('never stores library output that follows other text, or a filtered gbrain answer', async () => {
+    await inIsolatedHome(async () => {
+      const call = (id: string, command: string, body: string) => {
+        const [assistant, result] = makeToolTurn(id, 'exec', body);
+        return [{ ...assistant!, content: [{ type: 'toolCall', id, name: 'exec', arguments: { command } }] }, result!];
+      };
+      const prefixed = `Updating gbrain first...\n${JSON.stringify([{ library_slug: 'camp-news', note: bigOutput('prefixed-list', 120) }])}`;
+      const status = `Updating gbrain first...\nLibrary "camp-news" (Camp News)\n${bigOutput('prefixed-status', 120)}`;
+      const filtered = bigOutput('filtered-answer', 120);
+      const messages = [
+        { role: 'user', content: 'Look at these files.' },
+        ...call('tc_1', 'gbrain library list --json', prefixed),
+        ...call('tc_2', 'gbrain library status camp-news', status),
+        ...call('tc_3', "gbrain query camps --json | jq -r '.x'", filtered),
+        ...call('tc_4', 'cat notes.txt', bigOutput('plain', 240)),
+        ...makeToolTurn('tc_8', 'grep', bigOutput('recent', 120)),
+        ...makeToolTurn('tc_9', 'bash', bigOutput('newest', 120)),
+      ];
+      const folded = await foldViaCompact(createGBrainContextEngine({ workspaceDir }), { sessionId: 'sess-prefixed', messages, tokenBudget: Math.floor(Math.ceil(JSON.stringify(messages).length / 4) * 0.8) });
+      const texts = folded.messages.filter((m) => m.role === 'toolResult').map((m) => (m.content as Array<{ text: string }>)[0]!.text);
+      expect(texts.slice(0, 3)).toEqual([prefixed, status, filtered]);
+      expect(texts[3]).toContain('[folded f1: output of exec');
+    });
+  });
 });

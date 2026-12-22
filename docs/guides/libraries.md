@@ -99,10 +99,14 @@ error such as `library_range_not_supported`.
   with `library_citation_not_found` for unknown, revoked, or disconnected libraries, while
   `query`, `search`, and `recall` collapse unauthorized/unknown/disconnected libraries into
   indistinguishable empty or omitted `library_evidence` so personal results remain unaffected.
-- **Eval-capture & explicit promotion guards:** library-bearing queries and cited library excerpts
-  are excluded from personal `eval_candidates` capture, and `remember` refuses fenced or cited
-  library excerpts before unquoting unless the caller explicitly passes `promote_from_library: true`
-  with `provenance`.
+- **Saving an excerpt takes an explicit yes:** `remember` refuses fenced or cited library excerpts
+  unless the caller passes `promote_from_library: true` with `provenance`. Every other write (pages,
+  captures, edits, takes, timeline entries, links, skills) is refused with `library_promotion_forbidden`
+  when its text quotes an excerpt from a library that is or was attached here. Notes in the assistant's
+  own words with the `cit:v1` id are saved, and the lines that carry the id are left out when gbrain
+  takes facts from a page.
+- **No questions kept for replay:** once a library was attached to a brain, `eval.capture` saves no
+  more questions there, because a follow-up question can repeat what an excerpt said.
 - **Granting a token or an OAuth client:** `client:<id>` takes the id `gbrain auth list` shows for a
   bearer token, not its name (two tokens can share a name), and the client id for an OAuth client.
 - **An owner's connection that sees only part of the brain** (some sources, some slugs, or a tool list
@@ -115,8 +119,11 @@ error such as `library_range_not_supported`.
 - **Your saved conversations stay yours:** once a gbrain tool returns a library excerpt in a session,
   what gbrain saves from that session (conversation archive, session-end and compaction capture, dream
   input, session names, Memorable receipts) keeps your messages and everything before the excerpt, and
-  replaces the assistant's later replies with a short note, because they can paraphrase the archive.
-  This covers Claude Code, Codex, OpenClaw, Grok, Gemini CLI and Hermes. Reading a file that merely
+  replaces the assistant's later replies with a short note, because they can paraphrase the archive. A
+  title the harness wrote for such a session is left out too. This covers Claude Code, Codex, OpenClaw,
+  Grok, Gemini CLI and Hermes, and Claude.ai and ChatGPT exports. A shell command that filters gbrain's
+  output (`gbrain query … | jq …`) hides the excerpt marks, so it counts when it names a library or
+  `library_evidence`; one that names neither isn't noticed. Reading a file that merely
   contains the excerpt format changes nothing, and nothing already saved is deleted.
 - **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
@@ -124,6 +131,7 @@ error such as `library_range_not_supported`.
   citation ids, the replies written while it was readable plus the first one after, and compaction
   summaries. Listing a library or getting a coverage notice from it counts as using it. Your messages,
   other libraries and later replies stay, and granting access again brings the text back.
+  From the first excerpt on, no tool result of the conversation is moved to a context-fold file.
   Notes the assistant wrote in its own words to a file or to another tool stay there. If the check can't
   be answered (the brain is remote, or no `gbrain serve` is running and the brain is on PGLite or has
   members), the library text is left out of that call. Conversations that never used a library are not checked.

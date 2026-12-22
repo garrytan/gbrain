@@ -7,6 +7,8 @@ import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
 import { LIBRARY_REPLY_WITHHELD } from '../../src/core/libraries/session-mark.ts';
 import { parseTranscript } from '../../src/core/transcripts/claude-code-jsonl.ts';
 import { claudeCodeAdapter } from '../../src/core/transcripts/claude-code.ts';
+import { chatgptExportAdapter } from '../../src/core/transcripts/chatgpt-export.ts';
+import { claudeExportAdapter } from '../../src/core/transcripts/claude-export.ts';
 import { codexAdapter } from '../../src/core/transcripts/codex.ts';
 import { parseCodexHookTranscript } from '../../src/core/transcripts/codex-hook-lane.ts';
 import { geminiCliAdapter } from '../../src/core/transcripts/gemini-cli.ts';
@@ -347,6 +349,56 @@ describe('Hermes', () => {
     expect(out).not.toContain(PARAPHRASE);
   });
 
+  /** Changes the stored rows, then says whether the reply after the excerpt was kept. */
+  const afterEdit = async (path: string, ...sql: string[]) => {
+    const db = new Database(path);
+    for (const q of sql) db.run(q);
+    db.close();
+    return (await viaAdapter(hermesAdapter, path)).join('\n');
+  };
+
+  test('an excerpt marks the session whatever tool the row names, and on stores without tool columns', async () => {
+    const store = () => hermesDb([{ id: 'h-tool', steps: session('mcp_gbrain_query', {}, EXCERPT) }]);
+    expect(await afterEdit(store(), 'UPDATE messages SET tool_name = NULL')).not.toContain(PARAPHRASE);
+    expect(await afterEdit(store(), "UPDATE messages SET tool_name = 'execute_code' WHERE role = 'tool'")).not.toContain(PARAPHRASE);
+    expect(await afterEdit(store(), 'ALTER TABLE messages DROP COLUMN tool_name', 'ALTER TABLE messages DROP COLUMN tool_call_id')).not.toContain(PARAPHRASE);
+    expect(await afterEdit(store(), "UPDATE messages SET tool_name = 'read_file' WHERE role = 'tool'")).toContain(PARAPHRASE);
+  });
+
+  test('a result Hermes moved to its spillover folder marks the session, and a path elsewhere is never opened', async () => {
+    const spill = join(dir, 'cache', 'spillover');
+    mkdirSync(spill, { recursive: true });
+    writeFileSync(join(spill, 'call_1.txt'), `${'x'.repeat(4000)}\n${EXCERPT}`);
+    writeFileSync(join(spill, 'call_2.txt'), 'Nothing from a library.');
+    writeFileSync(join(dir, 'elsewhere.txt'), EXCERPT);
+    const moved = (path: string) => `<persisted-output>\nThis tool result was too large.\nFull output saved to: ${path}\nUse the read_file tool.\n\nPreview (first 5 chars):\nxxxxx\n</persisted-output>`;
+    const kept = async (path: string) => (await read([{ id: 'h-spill', steps: session('mcp_gbrain_query', {}, moved(path)) }])).join('\n').includes(PARAPHRASE);
+    expect(await kept(join(spill, 'call_1.txt'))).toBe(false);
+    expect(await kept(join(spill, 'call_2.txt'))).toBe(true);
+    expect(await kept(join(dir, 'elsewhere.txt'))).toBe(true);
+  });
+
+  test('reading a moved result back marks the session when the store records its calls', async () => {
+    const gone = '/hermes/cache/spillover/call_9.txt';
+    const path = hermesDb([{ id: 'h-back', steps: [
+      { user: 'Where did people sleep?' }, { assistant: BEFORE },
+      { call: 'mcp_gbrain_query', input: {}, result: `Full output saved to: ${gone}` },
+      { assistant: 'Reading the saved result.' },
+      { call: 'read_file', input: {}, result: EXCERPT },
+      { assistant: PARAPHRASE },
+    ] }]);
+    const call = (file: string) => JSON.stringify([{ id: 'h4', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: file }) } }]);
+    const setCalls = (file: string) => `UPDATE messages SET tool_calls = '${call(file)}' WHERE content = 'Reading the saved result.'`;
+    expect(await afterEdit(path, 'ALTER TABLE messages ADD COLUMN tool_calls TEXT', setCalls('example.txt'))).toContain(PARAPHRASE);
+    expect(await afterEdit(path, setCalls(gone))).not.toContain(PARAPHRASE);
+  });
+
+  test('a shell command that filters what gbrain found in a library marks the session although its output is never read', async () => {
+    const path = hermesDb([{ id: 'h-filter', steps: [{ user: 'Where did people sleep?' }, { assistant: 'Looking it up.' }, { call: 'terminal', input: {}, result: 'In tents.' }, { assistant: PARAPHRASE }] }]);
+    const calls = JSON.stringify([{ id: 'h2', type: 'function', function: { name: 'terminal', arguments: JSON.stringify({ command: 'gbrain query camps --json | jq -r .library_evidence.items[0].excerpt' }) } }]);
+    expect(await afterEdit(path, 'ALTER TABLE messages ADD COLUMN tool_calls TEXT', `UPDATE messages SET tool_calls = '${calls}' WHERE content = 'Looking it up.'`)).not.toContain(PARAPHRASE);
+  });
+
   test('keeps replies after a coverage notice or a file read', async () => {
     expect((await read([{ id: 'h-cov', steps: session('mcp_gbrain_query', {}, COVERAGE_ONLY) }])).join('\n')).toContain(PARAPHRASE);
     expect((await read([{ id: 'h-file', steps: session('read_file', {}, EXCERPT) }])).join('\n')).toContain(PARAPHRASE);
@@ -376,4 +428,65 @@ test.each(['claude', 'codex'] as const)('%s: tool arguments after an excerpt are
   expect(parsed.toolCalls.map((c) => c.name)).toEqual(['Write', 'mcp__gbrain__query', 'Write']);
   expect(json).toContain('Synthetic note from before.');
   expect(json).not.toContain(PARAPHRASE);
+});
+
+test.each([
+  ['./gbrain-linux-x64 query camps', false], ['/opt/gbrain-darwin-arm64 --json search camps', false], ['C:\\\\tools\\\\gbrain.exe query camps', false], ['"gbrain-windows-x64.exe" recall camps', false],
+  ['cat gbrain-linux-x64.log query camps', true], ['gbrain-evals query camps', true],
+])('a downloaded release binary counts as gbrain: %s', async (command, kept) => {
+  expect((await viaAdapter(claudeCodeAdapter, write(claude(session('Bash', { command }, EXCERPT))))).join('\n').includes(PARAPHRASE)).toBe(kept);
+});
+
+test.each([
+  ['gbrain query camps --libraries sf-call-1906 --json | jq -r ".x"', false],
+  ['gbrain library cite cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:x#raw_bytes=0-1 | head -5', false],
+  ['gbrain query camps --json | jq .library_evidence', false],
+  ['gbrain query camps --libraries sf-call-1906 > out.json', false],
+  ['gbrain query camps --libraries sf-call-1906 2>&1', true],
+  ['gbrain query camps --json | jq -r .results[0].slug', true],
+  ['gbrain library status sf-call-1906 | grep Cache', true],
+  ['rg --libraries sf-call-1906 | head', true],
+])('output of a filtered gbrain command has no excerpt marks, so the command decides: %s', async (command, kept) => {
+  expect((await viaAdapter(claudeCodeAdapter, write(claude(session('Bash', { command }, 'People slept in tents.'))))).join('\n').includes(PARAPHRASE)).toBe(kept);
+});
+
+describe('titles the harness writes from the conversation', () => {
+  const TITLE = 'Tent camps in the park';
+  const metaOf = async (adapter: TranscriptAdapter, path: string) => { for await (const s of adapter.parse(path)) return s.meta; };
+  const grokStore = (result: string) => {
+    const p = grok(session('mcp__gbrain__query', {}, result));
+    writeFileSync(join(p, '..', 'summary.json'), JSON.stringify({ generated_title: TITLE, created_at: ts(0) }));
+    return p;
+  };
+  const hermesStore = (result: string) => {
+    const p = hermesDb([{ id: 'h-title', steps: session('mcp_gbrain_query', {}, result) }]);
+    const db = new Database(p);
+    db.run('UPDATE sessions SET title = ?, display_name = ?', [TITLE, TITLE]);
+    db.close();
+    return p;
+  };
+  const claudeAi = (result: string) => {
+    const p = join(dir, `claude${++seq}.json`);
+    writeFileSync(p, JSON.stringify([{ uuid: 'c-1', name: TITLE, created_at: ts(0), chat_messages: [
+      { uuid: 'm1', sender: 'human', text: OWN_WORDS, created_at: ts(0), content: [{ type: 'text', text: OWN_WORDS }] },
+      { uuid: 'm2', sender: 'assistant', text: PARAPHRASE, created_at: ts(1), content: [{ type: 'tool_use', id: null, name: 'query', input: {} }, { type: 'tool_result', name: 'query', content: [{ type: 'text', text: result }] }, { type: 'text', text: PARAPHRASE }] },
+    ] }]));
+    return p;
+  };
+  const chatgpt = (result: string) => {
+    const p = join(dir, `chatgpt${++seq}.json`);
+    const node = (id: string, parent: string | null, role: string, text: string, i: number, name?: string) => ({ id, parent, children: [], message: { author: { role, name }, create_time: 1767323000 + i, content: { content_type: 'text', parts: [text] } } });
+    writeFileSync(p, JSON.stringify([{ title: TITLE, create_time: 1767323000, conversation_id: 'g-1', current_node: 'c', mapping: { a: node('a', null, 'user', OWN_WORDS, 0), b: node('b', 'a', 'tool', result, 1, 'gbrain.query'), c: node('c', 'b', 'assistant', PARAPHRASE, 2) } }]));
+    return p;
+  };
+  test.each([['Grok', grokAdapter, grokStore], ['Hermes', hermesAdapter, hermesStore], ['Claude.ai export', claudeExportAdapter, claudeAi], ['ChatGPT export', chatgptExportAdapter, chatgpt]] as const)(
+    '%s: left out after an excerpt, kept otherwise, like the reply', async (_n, adapter, store) => {
+      const marked = store(EXCERPT);
+      expect(JSON.stringify(await metaOf(adapter, marked))).not.toContain(TITLE);
+      expect((await viaAdapter(adapter, marked)).join('\n')).toContain(OWN_WORDS);
+      expect((await viaAdapter(adapter, marked)).join('\n')).not.toContain(PARAPHRASE);
+      const plain = store(COVERAGE_ONLY);
+      expect((await metaOf(adapter, plain))?.title).toBe(TITLE);
+      expect((await viaAdapter(adapter, plain)).join('\n')).toContain(PARAPHRASE);
+    });
 });

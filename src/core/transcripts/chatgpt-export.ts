@@ -27,6 +27,7 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 import { loadExportConversations } from './export-json.ts';
 
 export const CHATGPT_SPEC_TARGET: HostSpecTarget = {
@@ -57,7 +58,7 @@ interface MappingNode {
   id?: string;
   parent?: string | null;
   message?: {
-    author?: { role?: string };
+    author?: { role?: string; name?: string };
     create_time?: number | null;
     content?: { content_type?: string; parts?: unknown[] };
   } | null;
@@ -80,19 +81,25 @@ function nodeToMessage(node: MappingNode): TranscriptMessage | null {
 }
 
 /** Walk parent pointers from a leaf to the root; missing parents terminate. */
-function walkFrom(mapping: Record<string, MappingNode>, leafId: string): TranscriptMessage[] {
-  const out: TranscriptMessage[] = [];
+function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library: LibraryMarkTracker): TranscriptMessage[] {
+  const path: MappingNode[] = [];
   const seen = new Set<string>();
   let cur: string | undefined = leafId;
   while (cur && !seen.has(cur)) {
     seen.add(cur);
     const node: MappingNode | undefined = mapping[cur];
     if (!node) break; // orphaned pointer — stop quietly
-    const m = nodeToMessage(node);
-    if (m) out.push(m);
+    path.push(node);
     cur = typeof node.parent === 'string' ? node.parent : undefined;
   }
-  return out.reverse();
+  const out: TranscriptMessage[] = [];
+  for (const node of path.reverse()) {
+    const { author, content } = node.message ?? {};
+    if (author?.role === 'tool') library.observe({ role: 'tool', name: author.name, content: content?.parts ?? content });
+    const m = nodeToMessage(node);
+    if (m) out.push(library.keep(m));
+  }
+  return out;
 }
 
 /** Fallback when current_node is absent: leaf with the newest create_time. */
@@ -144,7 +151,8 @@ export const chatgptExportAdapter: TranscriptAdapter = {
           ? c.current_node
           : latestLeaf(mapping);
       if (!leaf) continue;
-      const messages = walkFrom(mapping, leaf);
+      const library = new LibraryMarkTracker(undefined, { callsMayBeMissing: true });
+      const messages = walkFrom(mapping, leaf, library);
       if (!messages.length) continue;
       // Fallback ids are CONTENT-DERIVED, never a bare per-file ordinal: two
       // export files' first id-less conversations would otherwise both hash
@@ -156,15 +164,17 @@ export const chatgptExportAdapter: TranscriptAdapter = {
           typeof c.create_time === 'number' ? c.create_time : ''
         }-${messages[0]?.timestamp ?? ''}-${sessions}`;
       sessions++;
+      // ChatGPT writes the title from the conversation, so it can repeat what an excerpt said.
+      const title = typeof c.title === 'string' && !library.marked ? c.title : null;
       yield {
         meta: {
           harness: 'chatgpt',
           sessionId,
-          title: typeof c.title === 'string' ? c.title : undefined,
+          title: title ?? undefined,
           startedAt: epochToIso(c.create_time) || messages[0].timestamp || undefined,
           raw: {
             conversation_id: sessionId,
-            title: typeof c.title === 'string' ? c.title : null,
+            title,
             source_path: path,
           },
           ownerBasis: 'export_user',

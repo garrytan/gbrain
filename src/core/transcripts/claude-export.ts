@@ -19,6 +19,7 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 import { loadExportConversations } from './export-json.ts';
 import { utcTimestamp } from './types.ts';
 
@@ -62,18 +63,16 @@ export const claudeExportAdapter: TranscriptAdapter = {
       const rows = Array.isArray(c.chat_messages) ? c.chat_messages : null;
       if (!rows) continue;
       const messages: TranscriptMessage[] = [];
+      const library = new LibraryMarkTracker();
       for (const row of rows) {
         if (typeof row !== 'object' || row === null) continue;
         const r = row as Record<string, unknown>;
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
         if (!role) continue;
+        library.observe(r);
         const text = typeof r.text === 'string' ? r.text.trim() : '';
         if (!text) continue;
-        messages.push({
-          role,
-          timestamp: utcTimestamp(r.created_at),
-          text,
-        });
+        messages.push(library.keep({ role, timestamp: utcTimestamp(r.created_at), text }));
       }
       if (!messages.length) continue;
       // Content-derived fallback (see chatgpt-export.ts): a bare per-file
@@ -84,15 +83,17 @@ export const claudeExportAdapter: TranscriptAdapter = {
           typeof c.created_at === 'string' ? c.created_at : ''
         }-${messages[0]?.timestamp ?? ''}-${sessions}`;
       sessions++;
+      // Claude writes the name from the conversation, so it can repeat what an excerpt said.
+      const name = typeof c.name === 'string' && !library.marked ? c.name : null;
       yield {
         meta: {
           harness: 'claude-export',
           sessionId,
-          title: typeof c.name === 'string' && c.name ? c.name : undefined,
+          title: name || undefined,
           startedAt: utcTimestamp(c.created_at) || messages[0].timestamp || undefined,
           raw: {
             conversation_uuid: sessionId,
-            name: typeof c.name === 'string' ? c.name : null,
+            name,
             source_path: path,
           },
           ownerBasis: 'export_user',

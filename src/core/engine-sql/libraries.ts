@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
@@ -507,4 +508,19 @@ export async function readWholeBrainSourceIds(exec: Pick<BrainEngine, 'executeRa
        AND (NOT EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id)
          OR EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id AND m.member_id = $1))`, [member]);
   return rows.map((r) => r.id);
+}
+
+/** Whether any of these libraries, or with no slugs any library at all, was ever attached here. A disconnected one keeps its row, so it still counts. */
+export async function anyLibraryKnown(exec: BrainEngine, slugs?: readonly string[]): Promise<boolean> {
+  if (typeof exec.executeRaw !== 'function' || lacksRawSql(exec)) return false;
+  try {
+    const rows = slugs
+      ? await exec.executeRaw(`SELECT 1 FROM libraries WHERE library_slug = ANY($1::text[]) LIMIT 1`, [[...slugs]])
+      : await exec.executeRaw(`SELECT 1 FROM libraries LIMIT 1`, []);
+    return rows.length > 0;
+  } catch (e) {
+    rethrowCapabilityRefusal(e);
+    if (isMissingSchemaObject(e, 'table', ['libraries'])) return false;
+    throw e;
+  }
 }

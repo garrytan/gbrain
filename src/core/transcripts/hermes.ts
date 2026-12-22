@@ -37,6 +37,7 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { hermesSavedOutputReader } from '../../libraries/transcript-side-reads.ts';
 import { LIBRARY_QUOTE_HEADER_PREFIX } from '../libraries/envelope-markers.ts';
 import { LIBRARY_REPLY_WITHHELD, LibraryMarkTracker } from '../libraries/session-mark.ts';
 
@@ -251,6 +252,7 @@ interface MessageRow {
   display_kind: string | null;
   message_uid: string | null;
   _compressed_summary: unknown;
+  tool_calls: string | null;
 }
 
 function hermesDedupDigest(...parts: string[]): string {
@@ -496,7 +498,7 @@ function parseHermesSession(
   let dedupedCarriedRows = 0;
   let unexplainedEmptyRows = 0;
   const effectiveParent = forest.effectiveParentById.get(row.id);
-  const library = new LibraryMarkTracker();
+  const library = new LibraryMarkTracker(hermesSavedOutputReader(path), { callsMayBeMissing: true });
   if (effectiveParent && dedupCache.libraryMarked.has(effectiveParent)) library.inherit();
 
   // Undated rows sort last, so an undated library result can't be placed: treat it as the first.
@@ -508,9 +510,10 @@ function parseHermesSession(
     const bucketMessages = isDated ? datedMessages : undatedMessages;
     const bucketNotices = isDated ? datedNotices : undatedNotices;
     const uid = normalizeMessageUid(m.message_uid);
+    if (m.tool_calls) library.observe({ tool_calls: parsedToolCalls(m.tool_calls) });
     if (m.role === 'tool') {
       library.observe(m);
-      if (typeof m.content !== 'string') continue;
+      if (m.tool_name !== 'clarify' || typeof m.content !== 'string') continue;
       const answers = clarifyAnswers(m.content);
       if (answers.length === 0) continue;
       const serialized = JSON.stringify(answers);
@@ -644,7 +647,8 @@ function parseHermesSession(
       meta: {
         harness: 'hermes',
         sessionId: row.id,
-        title: row.title ?? row.display_name ?? undefined,
+        // Hermes writes the title from the conversation, so it can repeat what an excerpt said.
+        title: library.marked ? undefined : row.title ?? row.display_name ?? undefined,
         cwd: row.cwd ?? undefined,
         model: row.model ?? undefined,
         startedAt: epochToIso(row.started_at) || datedMessages[0]?.timestamp || messages[0].timestamp || undefined,
@@ -667,6 +671,14 @@ function parseHermesSession(
   }
 
   return { built, ownUidKeys, ownUndatedUidKeys, ownExactKeys, filteredSyntheticRows, dedupedCarriedRows, unexplainedEmptyRows };
+}
+
+function parsedToolCalls(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch { // silent-read-ok: a call list Hermes cut short names no call; an excerpt in its result still marks the session
+    return null;
+  }
 }
 
 /**
@@ -746,14 +758,16 @@ export const hermesAdapter: TranscriptAdapter = {
 
       if (orderedSessions.length > 0) {
         // Older stores may lack tool columns, display_kind, message_uid, or _compressed_summary; select them only when present.
-        const { toolColumns, displayKindExpr, messageUidExpr, compressedSummaryExpr } = handle.getMessagesSchema();
+        const { toolColumns, toolCallsExpr, displayKindExpr, messageUidExpr, compressedSummaryExpr } = handle.getMessagesSchema();
         const orderByTs =
           "ORDER BY CASE WHEN typeof(timestamp) IN ('integer', 'real') AND timestamp > 0 THEN 0 ELSE 1 END, timestamp, id";
+        // Hermes moves long results to a file and leaves its path; the excerpt can be in that file.
+        const libraryRows = ["%" + LIBRARY_QUOTE_HEADER_PREFIX + "%", '%saved to%', '%cache/pruned/%', '%cache\\pruned\\%'].map((p) => "content LIKE '" + p + "'").join(' OR ');
         const msgSql = toolColumns
-          ? 'SELECT role, content, timestamp, tool_call_id, tool_name, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-            "AND (role IN ('user','assistant') OR (role = 'tool' AND (tool_name = 'clarify' OR content LIKE '%" + LIBRARY_QUOTE_HEADER_PREFIX + "%'))) " + orderByTs
-          : 'SELECT role, content, timestamp, NULL AS tool_call_id, NULL AS tool_name, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-            "AND role IN ('user','assistant') " + orderByTs;
+          ? 'SELECT role, content, timestamp, tool_call_id, tool_name, ' + toolCallsExpr + ', ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND (tool_name = 'clarify' OR " + libraryRows + "))) " + orderByTs
+          : 'SELECT role, content, timestamp, NULL AS tool_call_id, NULL AS tool_name, ' + toolCallsExpr + ', ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND (" + libraryRows + "))) " + orderByTs;
         const msgQuery = db.query<MessageRow, [string]>(msgSql);
         let chainFailedReason: string | undefined;
         for (const row of orderedSessions) {

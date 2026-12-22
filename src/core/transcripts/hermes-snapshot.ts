@@ -42,6 +42,7 @@ export interface HermesSessionsSchema {
 
 export interface HermesMessagesSchema {
   toolColumns: boolean;
+  toolCallsExpr: string;
   displayKindExpr: string;
   messageUidExpr: string;
   compressedSummaryExpr: string;
@@ -235,6 +236,8 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
         );
         messagesSchemaCache = {
           toolColumns: columns.has('tool_name') && columns.has('tool_call_id'),
+          // Only short calls are read back: they are what fetches a result Hermes moved to a file, or filters gbrain's output.
+          toolCallsExpr: columns.has('tool_calls') ? "CASE WHEN role = 'assistant' AND length(tool_calls) < 65536 THEN tool_calls END AS tool_calls" : 'NULL AS tool_calls',
           displayKindExpr: columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind',
           messageUidExpr: columns.has('message_uid') ? 'message_uid' : 'NULL AS message_uid',
           compressedSummaryExpr: columns.has('_compressed_summary') ? '_compressed_summary' : '0 AS _compressed_summary',

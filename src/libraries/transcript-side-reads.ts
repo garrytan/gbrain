@@ -3,6 +3,7 @@
  * harness moved to a side file, and the part of a large transcript a bounded read skips.
  */
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
 import type { LibraryMarkTracker } from '../core/libraries/session-mark.ts';
 
@@ -16,17 +17,29 @@ const RELEVANT = ['gbrain', 'cli.ts', 'saved to', 'written to', 'query"', 'searc
 
 /** Reads a side file only inside the session's own folder (`<transcript without .jsonl>/`). */
 export function sessionSideFileReader(transcriptPath: string): (path: string) => string | null {
+  return (path) => readInside(join(dirname(transcriptPath), basename(transcriptPath, '.jsonl')), path);
+}
+
+/** Hermes keeps long results under its own home, next to `state.db`; older releases used the temp folder. */
+export function hermesSavedOutputReader(storePath: string): (path: string) => string | null {
+  const home = dirname(storePath);
+  const roots: Record<string, string> = { spillover: join(home, 'cache', 'spillover'), pruned: join(home, 'cache', 'pruned'), 'hermes-results': join(tmpdir(), 'hermes-results') };
   return (path) => {
-    try {
-      const root = realpathSync(join(dirname(transcriptPath), basename(transcriptPath, '.jsonl')));
-      const real = realpathSync(path);
-      if (!real.startsWith(root + sep)) return null;
-      const st = statSync(real);
-      return st.isFile() && st.size <= SIDE_FILE_MAX_BYTES ? readFileSync(real, 'utf8') : null;
-    } catch { // silent-read-ok: the path came out of ordinary tool output, so it can be anything; null leaves the inline text to decide, and never costs the user the session
-      return null;
-    }
+    const [, folder, name] = /(spillover|pruned|hermes-results)[/\\]([\w.-]+?\.(?:txt|json))\b/.exec(path) ?? [];
+    return folder && name ? readInside(roots[folder]!, join(roots[folder]!, name)) : null;
   };
+}
+
+function readInside(folder: string, path: string): string | null {
+  try {
+    const root = realpathSync(folder);
+    const real = realpathSync(path);
+    if (!real.startsWith(root + sep)) return null;
+    const st = statSync(real);
+    return st.isFile() && st.size <= SIDE_FILE_MAX_BYTES ? readFileSync(real, 'utf8') : null;
+  } catch { // silent-read-ok: the path came out of ordinary tool output, so it can be anything; null leaves the inline text to decide, and never costs the user the session
+    return null;
+  }
 }
 
 /** Shows the tracker every record that starts in `[from, to)`, including one the range's end cuts in two. */

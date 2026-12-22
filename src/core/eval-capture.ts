@@ -46,6 +46,7 @@ import type { GBrainConfig } from './config.ts';
 import { scrubPii } from './eval-capture-scrub.ts';
 import { deferUntilResponse, registerBackgroundWorkDrainer } from './background-work.ts';
 import { isLibraryTaintedText } from './libraries/taint.ts';
+import { anyLibraryKnown } from './engine-sql/libraries.ts';
 
 // HybridSearchMeta is canonical in src/core/types.ts and exported via the
 // public `gbrain/types` subpath. Surfaced from hybridSearch via the
@@ -184,6 +185,8 @@ async function doCaptureEvalCandidate(
   opts: { scrub_pii?: boolean } = {},
 ): Promise<void> {
   try {
+    // Follow-up questions repeat what an excerpt said, and most connections send no session id to tell them apart by.
+    if (await anyLibraryKnown(engine)) return;
     const input = buildEvalCandidateInput(ctx, opts);
     await engine.logEvalCandidate(input);
   } catch (err) {
