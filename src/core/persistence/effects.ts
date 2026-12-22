@@ -207,6 +207,8 @@ interface EffectAttempt {
    * is `entered` before its invocation guard runs, `checking` while the guard's database checks do, `called` once they passed.
    */
   provider?: 'entered' | 'checking' | 'called';
+  /** #12167: true once an earlier embed call of this attempt, for an earlier batch of a segmented page, may have reached the provider. */
+  sentBefore?: boolean;
   /** GBRA-130 A-12: the request's withdrawal mirror, read when this Git or embedding attempt executes. */
   gate?: MirrorGate;
 }
@@ -732,8 +734,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       }, () => (opts.embedding?.embed ?? embedBatch)(wrapChunkTextsForStoredMode(prepared.snapshot.page, pending), { abortSignal: signal, maxRetries: 0 }));
       await grant?.settle({ ok: true });
     } catch (error) {
-      if (grant) await awaitLostDatabase(engine, attempt, error, opts.signal);
-      await grant?.settle({ ok: isEmbeddingZeroNormError(error) }).catch(() => {});
+      if (grant) await settleGrant(attempt, () => grant.settle({ ok: isEmbeddingZeroNormError(error) }), opts.signal).catch(() => {});
       if (!isEmbeddingZeroNormError(error) || error.vectors.length !== pending.length) throw error;
       refused = error;
       vectors = error.vectors;
@@ -818,10 +819,10 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
     whileWaiting: async () => { if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost(); },
     embedFn: (texts, o) => providerCall(attempt, async () => {
       opts.signal?.throwIfAborted();
-      if (!await renewPersistenceEffectClaim(engine, effect, { direct: true }).catch(error => { throw embeddingStorageFailure(error); })) throw claimLost();
+      if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
       await assertEmbeddingEffectEnabled(engine, config);
-    }, async () => (await embed(texts, { abortSignal: o.abortSignal, maxRetries: 0 })) as Float32Array[])
-      .catch(async error => { await awaitLostDatabase(engine, attempt, error, opts.signal); throw error; }),
+    }, async () => (await embed(texts, { abortSignal: o.abortSignal, maxRetries: 0 })) as Float32Array[]),
+    settleGrant: settle => settleGrant(attempt, settle, opts.signal),
     beforeInstall: async tx => {
       await guardEffectSource(tx, effect, opts.hostId);
       const claim = await tx.lockEffectClaimRow(effect.id);
@@ -842,7 +843,11 @@ function providerCall<T>(attempt: EffectAttempt, preflight: () => Promise<void>,
     if (attempt.provider === 'entered') attempt.provider = 'checking';
     await preflight();
     attempt.provider = 'called';
-  }, () => { attempt.provider ??= 'entered'; return call(); });
+  }, () => {
+    attempt.sentBefore ||= !callUnsent(attempt);
+    attempt.provider = 'entered';
+    return call();
+  });
 }
 
 /**
@@ -882,18 +887,18 @@ function databaseWentAway(error: unknown): boolean {
   return transientDatabaseFailure(source) && (source as { code?: unknown }).code !== '57014';
 }
 
-/** True while no provider call of this embedding attempt was sent. */
-const neverSent = (provider: EffectAttempt['provider']) => provider === undefined || provider === 'checking';
+/** True while nothing of the attempt's current embed call was sent. */
+const callUnsent = (attempt: EffectAttempt) => attempt.provider === undefined || attempt.provider === 'checking';
 
 /**
- * #12167: an attempt the provider never saw repeats without limit, so its spend reservation has to be given back each time. A release
- * sent to the database that just went away is lost with it; this waits for the database first.
+ * Settles the spend reservation of one embed call. #12167: a call that was never sent repeats without limit, so its release must land each
+ * time; a database that is away is waited for. Safe to repeat: the reservation's window closes with the release that lands.
  */
-async function awaitLostDatabase(engine: BrainEngine, attempt: EffectAttempt, error: unknown, signal?: AbortSignal): Promise<void> {
-  if (neverSent(attempt.provider) && databaseWentAway(error)) await whenDatabaseAnswers(() => engine.executeRaw('SELECT 1'), signal).catch(() => {});
+function settleGrant(attempt: EffectAttempt, settle: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+  return callUnsent(attempt) ? whenDatabaseAnswers(settle, signal) : settle();
 }
 
-async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, provider?: EffectAttempt['provider']): Promise<void> {
+async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, sent: 'nothing' | 'earlier batches' | 'this batch' = 'nothing'): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
@@ -910,13 +915,16 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
     // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim.
-    if (neverSent(provider) && !signal?.aborted && databaseWentAway(error)) {
+    // After an earlier batch, which was booked and installed, the attempt is charged and repeats within its bound. Within a batch it stays a refusal:
+    // the batch's paid requests are not installed, so a repeat would buy them again.
+    const unsentDrop = sent !== 'this batch' && !signal?.aborted && databaseWentAway(error);
+    if (unsentDrop && sent === 'nothing') {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
       await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
       return;
     }
     // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer retries below.
-    if ((code !== 'embedding_storage_unavailable' && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
+    if ((code !== 'embedding_storage_unavailable' && !unsentDrop && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
       await failEffect(engine, effect, 'embedding_budget_refused'); return;
     }
     if (!signal?.aborted && normalizeAIError(error) instanceof AIConfigError) {
@@ -1179,7 +1187,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
           : embedPage(engine, config, effect, opts, attempt));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
-    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget, attempt.provider); }
+    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget, !callUnsent(attempt) ? 'this batch' : attempt.sentBefore ? 'earlier batches' : 'nothing'); }
     finally { await lock?.release(); }
   };
   // A git effect first needs its durability probe (git child processes, one

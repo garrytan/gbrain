@@ -19,6 +19,7 @@ import { installPageProjection, readProjectionSnapshot } from '../src/core/page-
 import { estimateCostFromChars } from '../src/core/embedding-pricing.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { SEGMENTED_EMBED_BATCH_ROWS } from '../src/core/page-body/segmented-embedding.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -70,13 +71,13 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
   });
 
   /** A committed page with one due embedding effect; `pass` runs one effect pass over it. */
-  async function embeddingEffect(engine: BrainEngine, shape: 'inline' | 'segmented' | 'large' | 'large-segmented' = 'inline') {
-    const segmented = shape.endsWith('segmented'), large = shape.startsWith('large'), text = large ? 'alice-example met acme-example '.repeat(1000) : 'page';
+  async function embeddingEffect(engine: BrainEngine, shape: 'inline' | 'segmented' | 'large' | 'large-segmented' | 'large-batches' = 'inline') {
+    const batches = shape === 'large-batches', segmented = batches || shape.endsWith('segmented'), large = shape.startsWith('large'), text = large ? 'alice-example met acme-example '.repeat(1000) : 'page';
     const requests = await requestFixture(engine);
     const row = await requests.publish(await requests.admit('page'));
     const [column] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod::int AS dims FROM pg_attribute WHERE attrelid='content_chunks'::regclass AND attname='embedding'");
     const bytes = PAGE_INLINE_MAX_BYTES + 4096;
-    if (segmented) await segmentPage(engine, 'page', { sourceId: requests.sourceId, generation: 1, title: 'Example', occurrences: [{ id: 1, byteStart: 0, genFrom: 1, chunks: [{ text }] }], ...(large ? { bodyBytes: bytes } : {}) });
+    if (segmented) await segmentPage(engine, 'page', { sourceId: requests.sourceId, generation: 1, title: 'Example', occurrences: [{ id: 1, byteStart: 0, genFrom: 1, chunks: batches ? Array.from({ length: SEGMENTED_EMBED_BATCH_ROWS + 1 }, (_, i) => ({ text: `row ${i}` })) : [{ text }] }], ...(large ? { bodyBytes: bytes } : {}) });
     else {
       if (large) await engine.putPage('page', { type: 'note', title: 'Example', compiled_truth: 'Notes from the acme-example weekly sync with alice-example. '.repeat(Math.ceil(bytes / 60)), timeline: '', frontmatter: {} }, { sourceId: requests.sourceId });
       await installPageProjection(engine, (await readProjectionSnapshot(engine, 'page', requests.sourceId, { allowUnsealed: true }))!,
@@ -91,22 +92,23 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
       "SELECT state,error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!;
     const spend = async () => (await engine.executeRaw<{ spent_usd: number; reserved_usd: number }>(
       'SELECT b.spent_usd::float8 AS spent_usd, b.reserved_usd::float8 AS reserved_usd FROM page_embedding_budget b JOIN pages p ON p.id=b.page_id WHERE p.source_id=$1', [requests.sourceId]))[0]!;
-    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; outageAfterReserve?: boolean; dropBetween?: () => Error; provider?: () => void } = {}) => {
+    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; outageAfterReserve?: number; dropRelease?: boolean; dropBetween?: () => Error; provider?: () => void } = {}) => {
       await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=CASE WHEN kind='embedding' THEN now() ELSE now()+interval '1 hour' END WHERE request_id=$1::uuid", [row.id]);
-      let embedding = false, calls = 0;
+      let embedding = false, calls = 0, released = 0, reserved = 0;
       // An outage that starts right after the page's spend is reserved: every statement fails until it was asked three times.
       let down = -1;
       const flaky = new Proxy(engine, { get(target, prop) {
         if (prop === 'readPageSnapshot' && opts.drop) return async () => { throw opts.drop!(); };
         if (prop === 'getConfig' && opts.dropPolicy) return async (key: string) => { if (key === 'embedding_disabled') throw opts.dropPolicy!(); return target.getConfig(key); };
+        if (prop === 'renewEffectClaim' && opts.dropBetween && calls === 1) return async () => { throw opts.dropBetween!(); };
         // The claim renewal the invocation guard runs right before the request is sent.
         if (prop === 'renewEffectClaim' && opts.dropChecks && embedding) return async () => { throw opts.dropChecks!(); };
-        if (prop === 'renewEffectClaim' && opts.dropBetween && calls === 1) return async () => { throw opts.dropBetween!(); };
+        if (prop === 'settlePageEmbeddingReservation' && opts.dropRelease) return async (...args: Parameters<BrainEngine['settlePageEmbeddingReservation']>) => { if (!released++) throw dropped(); return target.settlePageEmbeddingReservation(...args); };
         const value = Reflect.get(target, prop, target);
         if (opts.outageAfterReserve && typeof value === 'function' && prop !== 'withReservedConnection') return async (...args: unknown[]) => {
           if (down > 0) { down--; throw dropped(); }
           const out = await value.apply(target, args);
-          if (prop === 'reservePageEmbedding') down = 3;
+          if (prop === 'reservePageEmbedding' && ++reserved === opts.outageAfterReserve) down = 3;
           return out;
         };
         return typeof value === 'function' ? value.bind(target) : value;
@@ -121,7 +123,10 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
           } } });
       return { calls, ...await read() };
     };
-    return { pass, spend };
+    /** Attempts spent so far of the page's allowance. */
+    const attempts = async () => (await engine.executeRaw<{ n: number }>(
+      "SELECT attempts-COALESCE((data->>'embedding_attempt_base')::int,0) AS n FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!.n;
+    return { pass, spend, attempts };
   }
   const dropped = () => driverError('CONNECTION_CLOSED');
 
@@ -140,17 +145,33 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
   for (const shape of ['large', 'large-segmented'] as const) check(`an outage after the page's spend was reserved gives the reservation back each time (${shape} page)`, async engine => {
     const { pass, spend } = await embeddingEffect(engine, shape);
     for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) {
-      expect(await pass({ outageAfterReserve: true })).toMatchObject({ calls: 0, state: 'queued' });
+      expect(await pass({ outageAfterReserve: 1 })).toMatchObject({ calls: 0, state: 'queued' });
       expect(await spend()).toEqual({ spent_usd: 0, reserved_usd: 0 });
     }
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
     expect((await spend()).spent_usd).toBeGreaterThan(0);
   });
 
-  check('a drop between two requests of one page is charged and retried, never a refused budget', async engine => {
-    const { pass } = await embeddingEffect(engine, 'segmented');
-    expect(await pass({ dropBetween: dropped })).toMatchObject({ calls: 1, state: 'queued', error_code: 'embedding_storage_unavailable' });
+  for (const shape of ['large', 'large-segmented'] as const) check(`a release that is dropped after the database answered is sent again (${shape} page)`, async engine => {
+    const { pass, spend } = await embeddingEffect(engine, shape);
+    expect(await pass({ dropChecks: dropped, dropRelease: true })).toMatchObject({ calls: 0, state: 'queued' });
+    expect(await spend()).toEqual({ spent_usd: 0, reserved_usd: 0 });
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  check('a drop before a later batch gives the batch reservation back and charges the attempt; the next one finishes the page', async engine => {
+    const { pass, spend, attempts } = await embeddingEffect(engine, 'large-batches');
+    expect(await pass({ outageAfterReserve: 2 })).toMatchObject({ calls: 1, state: 'queued' });
+    const { spent_usd, reserved_usd } = await spend();
+    expect(spent_usd).toBeGreaterThan(0);
+    expect(reserved_usd).toBe(0);
+    expect(await attempts()).toBe(1);
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  check('a drop between two requests of one batch stays terminal, so the paid request is never bought again', async engine => {
+    const { pass } = await embeddingEffect(engine, 'segmented');
+    expect(await pass({ dropBetween: dropped })).toMatchObject({ calls: 1, state: 'failed', error_code: 'embedding_budget_refused' });
   });
 
   check('drops in the policy read are not charged either', async engine => {

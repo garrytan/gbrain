@@ -45,6 +45,8 @@ export interface SegmentedEmbedOpts {
   beforeInstall?: (tx: BrainEngine) => Promise<void>;
   /** Runs before each wait for the page's embedding lease (page-embedding-lease.ts); an effect renews its claim there. */
   whileWaiting?: () => Promise<void>;
+  /** Runs the settlement of each batch's spend reservation; an effect retries a release its lost database would drop. */
+  settleGrant?: (settle: () => Promise<void>) => Promise<void>;
 }
 
 /** A segmented page that is live, sealed and in a live source, by id or by source and slug; null otherwise (inline pages included). The read is the engine's (engine-sql/page-body.ts). */
@@ -123,7 +125,8 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   let vectors: (Float32Array | null)[];
   let budgetStopError: BudgetExhausted | null = null;
   try {
-    vectors = await spendGrant(metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
+    const { grant } = metered, { settleGrant } = opts;
+    vectors = await spendGrant(grant && settleGrant ? { settle: outcome => settleGrant(() => grant.settle(outcome)) } : grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
   } catch (error) {
     const partial = readPartialEmbedProgress(error);
     if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;
