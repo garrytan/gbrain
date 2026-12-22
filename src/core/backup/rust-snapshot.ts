@@ -30,6 +30,8 @@ import { hashFile, readBackupArchive, readBackupManifest, writeBackupArchive, ty
 import { protectNewBackupPath } from './private-path.ts';
 import { rebaseManagedConfig, sanitizedConfig, syncRestoredTree, walkFiles, createPgliteBackup, restorePgliteBackup } from './snapshot.ts';
 import { relativeBackupPath, type RestoredSource } from './quarantine.ts';
+import { settingsKeptOnRestore } from './restored-sources.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 import { rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
 import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreAddonSupportsSafety, restoreRefusal, restoreRefusalFor } from './rust-restore-safety.ts';
 
@@ -351,7 +353,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
     let census: RestoreCensus, quarantine, unverified: PurgeMirrorIntent[] = [];
     try {
       // The purge check trusts source identities only from the verified store: the archive's own inventory must say the same, source for source.
-      bindSourceInventory(metadata.sources, await store.brain.listAllSources({ includeArchived: true }) as SnapshotSource[]);
+      const archived = await store.brain.listAllSources({ includeArchived: true }) as Array<SnapshotSource & { config: unknown }>;
+      bindSourceInventory(metadata.sources, archived);
       const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
       census = await store.restoreCensus(toCheck.committed.map(i => i.request));
       // The generation and the format are the ones phase 1 verified against the archive: this open moves the generation (the
@@ -369,6 +372,20 @@ export async function restoreRustBackup(options: { archive: string; into: string
         return { id: s.id, local_path: s.local_path, managed_relative_path: rel && metadata.managed_paths.some(p => rel === p || rel.startsWith(p + '/')) ? rel : null };
       });
       quarantine = await store.restoreQuarantine(buildQuarantinePlan({ restoreId, census, sources, originalRoot: metadata.original_root, root, managedPaths: metadata.managed_paths }));
+      // The store's quarantine keeps display settings only; these go back in before the brain is published.
+      let keptSettings = false;
+      for (const { id, config } of archived) {
+        const kept = settingsKeptOnRestore(parseSourceConfig(config));
+        if (!quarantine.detached_sources.includes(id) || !Object.keys(kept).length) continue;
+        if (!await store.brain.updateSourceConfig(id, kept)) throw new AgentInstallError('restore_verify_failed', `The restore could not keep the settings of source ${id}. Staging is preserved; no usable root was published.`);
+        keptSettings = true;
+      }
+      // As in quarantine.ts: tells this restore from the earlier ones that dropped these settings.
+      if (keptSettings) {
+        // Added to the text: parsing the record would round an integer of a source config that JavaScript cannot hold.
+        const record = (await store.brain.getConfig(quarantine.inventory_key))!;
+        await store.brain.setConfig(quarantine.inventory_key, `{"settings_kept":true,${record.slice(1)}`);
+      }
     } finally { await store.close(); }
     // A read-only look at the closed store: it refuses a file that was not closed cleanly.
     const phase2 = await verifyStoreDir(addon, dbPath).catch(cause => { throw new AgentInstallError('restore_close_incomplete', `The restored store did not close cleanly (${(cause as { code?: string }).code ?? 'unreadable'}). Staging is preserved; no usable root was published.`); });

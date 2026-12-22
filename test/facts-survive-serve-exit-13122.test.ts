@@ -24,10 +24,8 @@ import { performSync } from '../src/commands/sync.ts';
 import { afterConnectorPublish } from '../src/core/connectors/api-source.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import {
-  advanceCoveredRevisionOnNonBodyWriteSql,
   claimDerivedCoverageLeaseSql,
   markDerivedDispatchedSql,
-  probeCutCFactsReceiptsSql,
   readDerivedCoverageRowSql,
   recordDerivedCoverageOutcomeSql,
   resetHeldDerivedCoverageForRetrySql,
@@ -52,8 +50,6 @@ import { MinionWorker } from '../src/core/minions/worker.ts';
 import { runChildJobEntry } from '../src/core/minions/run-child.ts';
 import { workerShutdownMarker } from '../src/core/minions/job-isolation.ts';
 import { registerWorker } from '../src/core/minions/worker-registry.ts';
-import { digest } from '../src/core/persistence/digest.ts';
-import { writerStamp } from '../src/core/persistence/writer-versions.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -212,31 +208,6 @@ for (const backend of testBackends()) {
     };
     const answering = () => __setChatTransportForTests(async () => { calls++; return chatReply(); });
 
-    async function seedCompletion(opts: { page: { id: number; slug: string }; revision: string; state: 'committed' | 'queued'; originalRequestId?: string }): Promise<void> {
-      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'");
-      const stamp = writerStamp({ engine });
-      const id = randomUUID();
-      await engine.executeRaw(
-        `INSERT INTO persistence_requests (
-           id, request_id, principal_kind, principal_id, operation, source_id, source_incarnation, slug, page_id, digest, intent, authority,
-           intent_bytes, terminal_reservation, state, outcome, admitter_version, admitter_host_id, admitter_segment_reader, completed_at
-         ) VALUES (
-           $1::uuid, $1::uuid, 'local_cli', $2, 'extract_facts', 'default', $3::uuid, '__managed_facts_complete__', NULL, $1, $4::text::jsonb, $5::text::jsonb,
-           0, 4096, $6, $7::text::jsonb, $8, $9::uuid, true, CASE WHEN $6 = 'committed' THEN now() END
-         )`,
-        [
-          id, randomUUID(), src!.incarnation,
-          JSON.stringify({
-            kind: 'managed_facts_complete', batchKey: digest([id]), inputDigest: 'in-13122', children: [],
-            origin: { slug: opts.page.slug, pageId: opts.page.id, revision: opts.revision },
-            ...(opts.originalRequestId ? { originalRequestId: opts.originalRequestId } : {}),
-          }),
-          JSON.stringify({ version: 1, sourceId: 'default', sourceIncarnation: src!.incarnation, principal: { kind: 'local_cli', id: 'w' }, remote: false, scopes: ['write'], slugPrefixes: null }),
-          opts.state, opts.state === 'committed' ? JSON.stringify({ status: 'completed', entity_requests: 1 }) : null, stamp.version, stamp.hostId ?? randomUUID(),
-        ],
-      );
-    }
-
     test('a sync inside a long-lived process leaves one durable job, makes no model call itself, and its facts land after the process exits', async () => {
       const sourceId = await meetingSync();
       await getFactsQueue().shutdown();
@@ -347,18 +318,25 @@ for (const backend of testBackends()) {
       try { await run(); } finally { await engine.unsetConfig('facts.default_visibility'); }
     };
 
-    test('a body stored without extraction after the default became private is reconciled as private, not under the old world offer', async () => {
+    test('text saved without extraction is never sent, also when the earlier job for the page is waiting, lost or dead', async () => {
       const page = await insertPage('meetings/no-extract-example');
       await underDefault('world', () => publish(page.slug));
       await engine.executeRaw('UPDATE pages SET compiled_truth = $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, `${BODY} Alice Example will ship the harbor report by Friday.`, randomUUID()]);
       await publish(page.slug, { noExtract: true });
       expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
       expect(calls).toBe(0);
-      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
+      for (const loss of ["DELETE FROM minion_jobs", "UPDATE minion_jobs SET status = 'dead'"]) {
+        await publish(page.slug);
+        await engine.executeRaw('UPDATE pages SET compiled_truth = compiled_truth || $2, knowledge_revision = $3::uuid WHERE id = $1', [page.id, ' Saved without extraction.', randomUUID()]);
+        await engine.executeRaw(loss);
+        expect(await reconcileDueFactsPages(engine)).toMatchObject({ enqueued: 0, skippedPolicy: 1, errors: 0 });
+        expect((await coverage(page.id)).outcome).toBe('skipped_policy');
+        expect((await reconcileDueFactsPages(engine)).scanned).toBe(0);
+      }
+      expect(calls).toBe(0);
+      await publish(page.slug);
       expect((await runNextJob()).error).toBeNull();
       expect(calls).toBe(1);
-      expect(await visibilities()).toEqual([{ visibility: 'private' }]);
-      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(0);
     });
 
     test('a private offer that lands after a world job checked its page, but before it claims it, wins', async () => {
@@ -724,72 +702,7 @@ for (const backend of testBackends()) {
       expect(Number(logged!.n)).toBeGreaterThan(0);
     });
 
-    test('a terminal skip keeps write authority while the managed completion is still running, then settles from it', async () => {
-      const page = await insertPage('notes/in-progress-authority');
-      const requestId = randomUUID();
-      await markFactsPending(engine, {
-        pageId: page.id, revision: page.revision, compiledTruth: BODY, policyHash: POLICY, authorityRequestId: requestId,
-        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: page.revision },
-      });
-      const claim = await claimDerivedCoverageLeaseSql(engine, { pageId: page.id, readRevision: page.revision, extractableHash: page.hash, policyHash: POLICY, owner: 'w1' });
-      if (!claim.claimed) throw new Error('expected claim');
-      expect(await markDerivedDispatchedSql(engine, page.id, claim.attemptId)).toBe(true);
-      const due = () => engine.executeRaw(`UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '1 minute',
-        next_retry_at = now() - interval '1 minute' WHERE page_id = $1`, [page.id]);
-      await due();
-      await seedCompletion({ page, revision: page.revision, state: 'queued', originalRequestId: requestId });
-      await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
-
-      expect((await reconcileDueFactsPages(engine)).skippedPolicy).toBe(1);
-      const parked = await coverage(page.id);
-      expect(parked.outcome).toBe('uncertain_reconciling');
-      expect(parked.authority_request_id).toBe(requestId);
-      expect(parked.write_policy?.authority_revision).toBe(page.revision);
-
-      await engine.executeRaw(`UPDATE persistence_requests SET state = 'committed', completed_at = now(), outcome = '{"status":"completed","entity_requests":1}'::jsonb
-        WHERE slug = '__managed_facts_complete__'`);
-      await due();
-      await reconcileDueFactsPages(engine);
-      expect((await coverage(page.id)).outcome).toBe('covered_populated');
-    });
-
-    test('an explicit extract_facts completion only settles the revision it extracted', async () => {
-      const page = await insertPage('notes/explicit-revision');
-      const older = randomUUID();
-      await seedCompletion({ page, revision: older, state: 'committed' });
-      const probe = (readRevision: string) => probeCutCFactsReceiptsSql(engine, {
-        pageId: page.id, sourceId: 'default', slug: page.slug, readRevision, dispatchedAt: new Date(0).toISOString(), segmented: false,
-      });
-      expect((await probe(page.revision)).landed).toBe(false);
-      expect((await probe(older)).landed).toBe(true);
-    });
-
-    test('a receipt under the job request id settles a row that carries an earlier request id', async () => {
-      const page = await insertPage('notes/two-request-ids');
-      const rowRequest = randomUUID();
-      const jobRequest = randomUUID();
-      await markFactsPending(engine, {
-        pageId: page.id, revision: page.revision, compiledTruth: BODY, policyHash: POLICY, authorityRequestId: rowRequest,
-        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: page.revision },
-      });
-      const first = await claimDerivedCoverageLeaseSql(engine, { pageId: page.id, readRevision: page.revision, extractableHash: page.hash, policyHash: POLICY, owner: 'w1' });
-      if (!first.claimed) throw new Error('expected claim');
-      expect(await markDerivedDispatchedSql(engine, page.id, first.attemptId)).toBe(true);
-      await engine.executeRaw("UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '1 minute' WHERE page_id = $1", [page.id]);
-      await seedCompletion({ page, revision: page.revision, state: 'committed', originalRequestId: jobRequest });
-      expect((await claimAndReconcileFactsAttempt(engine, {
-        pageId: page.id, sourceId: 'default', slug: page.slug, readRevision: page.revision, extractableHash: page.hash, policyHash: POLICY,
-        segmented: false, bodySha256: null, owner: 'w2', authorityRequestId: jobRequest,
-      })).action).toBe('settled_from_receipt');
-    });
-
-    describe('jobs retry after a non-body write moved the revision', () => {
-      const moveRevision = async (page: { id: number; hash: string }) => {
-        const revision = randomUUID();
-        await engine.executeRaw('UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2', [revision, page.id]);
-        expect(await advanceCoveredRevisionOnNonBodyWriteSql(engine, { pageId: page.id, readRevision: revision, extractableHash: page.hash })).toBe(true);
-        return revision;
-      };
+    describe('jobs retry', () => {
       const failClaim = async (page: { id: number; hash: string }, readRevision: string) => {
         const claim = await claimDerivedCoverageLeaseSql(engine, { pageId: page.id, readRevision, extractableHash: page.hash, policyHash: POLICY, owner: 'job:1' });
         if (!claim.claimed) throw new Error(`expected claim, got ${claim.reason}`);
@@ -798,22 +711,6 @@ for (const backend of testBackends()) {
         });
       };
       const retry = (page: { id: number }, expectedRevision: string) => resetHeldDerivedCoverageForRetrySql(engine, { pageId: page.id, sourceId: 'default', expectedRevision, mode: 'all' });
-
-      test('before the first attempt', async () => {
-        const page = await queuedPage('notes/moved-before-claim');
-        const rev2 = await moveRevision(page);
-        await failClaim(page, rev2);
-        expect(await retry(page, page.revision)).toBe(1);
-      });
-
-      test('while held, when the first retry fails again', async () => {
-        const page = await queuedPage('notes/moved-while-held');
-        await failClaim(page, page.revision);
-        const rev2 = await moveRevision(page);
-        expect(await retry(page, page.revision)).toBe(1);
-        await failClaim(page, rev2);
-        expect(await retry(page, page.revision)).toBe(1);
-      });
 
       test('a body edit still leaves the old job behind', async () => {
         const page = await queuedPage('notes/body-edit');

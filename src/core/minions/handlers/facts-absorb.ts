@@ -64,17 +64,13 @@ export function writerBusyDeferDelayMs(priorDeferrals: number, random: () => num
 /** The lead of a segmented page that the backstop's eligibility reads. */
 const FACTS_ABSORB_LEAD_CHARS = 8_000;
 
-function findMatchingErrorInChain(err: unknown, pred: (e: unknown) => boolean): unknown | null {
+function findErrorInChain(err: unknown, pred: (e: unknown) => boolean): boolean {
   let cur: unknown = err;
   for (let i = 0; i < 6 && cur; i++) {
-    if (pred(cur)) return cur;
+    if (pred(cur)) return true;
     cur = (cur as { cause?: unknown }).cause;
   }
-  return null;
-}
-
-function findErrorInChain(err: unknown, pred: (e: unknown) => boolean): boolean {
-  return findMatchingErrorInChain(err, pred) !== null;
+  return false;
 }
 
 function findDeferredError(err: unknown): JobDeferredError | null {
@@ -156,7 +152,6 @@ async function recordFactsAbsorbCatchCoverage(
     attemptId: string | null;
     readRevision: string;
     policyHash: string;
-    segmented: boolean;
     llmDispatched: boolean;
     extractionCompleted: boolean;
     aborted: boolean;
@@ -164,7 +159,7 @@ async function recordFactsAbsorbCatchCoverage(
     priorConsecutiveFailures: number;
   },
 ): Promise<void> {
-  const { err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted, postDispatchAbortCode, priorConsecutiveFailures } = opts;
+  const { err, pageId, attemptId, readRevision, policyHash, llmDispatched, extractionCompleted, postDispatchAbortCode, priorConsecutiveFailures } = opts;
   const { hasAbortErrorCause } = await import('../../facts/durable-coverage.ts');
   const aborted = opts.aborted || hasAbortErrorCause(err);
   if (extractionCompleted && llmDispatched) {
@@ -180,7 +175,7 @@ async function recordFactsAbsorbCatchCoverage(
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
-      preserveDispatchedAt: segmented ? false : llmDispatched,
+      ...(llmDispatched ? { preserveDispatchedAt: true } : {}),
     }).catch(() => undefined);
   } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
     const isWriteRefused = findErrorInChain(
@@ -192,44 +187,25 @@ async function recordFactsAbsorbCatchCoverage(
       errorCode: isWriteRefused ? 'write_refused' : 'unrecoverable',
       budgetDelta: 1,
     }).catch(() => undefined);
-  } else if (!aborted && isBenignDeferralError(err)) {
+  } else if (!llmDispatched && (isBenignDeferralError(err) || aborted)) {
     const deferCode = findErrorInChain(err, e => e instanceof Error && (e.name === 'BudgetExhausted' || (e as { code?: unknown }).code === 'budget_exhausted'))
       ? 'budget_exhausted_defer'
-      : 'deferred';
+      : (aborted ? 'aborted' : 'deferred');
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferCode, retryDelayMs: 5_000,
-      preserveDispatchedAt: false,
-    }).catch(() => undefined);
-  } else if (!llmDispatched && aborted) {
-    await recordCoverageSafe({
-      pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
-      errorCode: 'aborted', retryDelayMs: 5_000,
-      preserveDispatchedAt: false,
     }).catch(() => undefined);
   } else {
     const isPostDispatchAbort = llmDispatched && aborted;
-    const revConflictErr = !isPostDispatchAbort
-      ? findMatchingErrorInChain(err, e => (e as { code?: unknown } | null)?.code === 'revision_conflict')
-      : null;
-    const isUncommittedRevisionConflict = !segmented && revConflictErr !== null && (
-      !llmDispatched
-      || (
-        (revConflictErr as { writeRequest?: unknown }).writeRequest === undefined
-        && !(Symbol.for('gbrain.factsRefusalAttribution') in (revConflictErr as object))
-      )
-    );
     const errCode = (err as { code?: string; reason?: string } | null)?.code
       ?? (err as { reason?: string } | null)?.reason
       ?? (err instanceof Error ? err.name : 'facts_absorb_error');
-    const preserveDispatched = isPostDispatchAbort;
     const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'failed',
       errorCode: isPostDispatchAbort ? postDispatchAbortCode : String(errCode),
       retryDelayMs, budgetDelta: 1,
-      preserveDispatchedAt: preserveDispatched,
-      ...(isUncommittedRevisionConflict || (segmented && revConflictErr !== null) ? { clearDispatchedOnRevisionConflict: true } : {}),
+      preserveDispatchedAt: isPostDispatchAbort,
     }).catch(() => undefined);
   }
 }
@@ -315,7 +291,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
       ? String((page as { knowledge_revision?: unknown }).knowledge_revision)
       : (typeof job.data.revision === 'string' ? job.data.revision : '');
     const extractableHash = segmented ? null : computeExtractableContentHash(page.compiled_truth);
-    const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source, page });
+    const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
 
     let attemptId: string | null = null;
     let claimedRow: Parameters<typeof postDispatchAbortCode>[0] = null;
@@ -340,8 +316,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
         bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
-        allowSameOwnerTakeover: (attemptsStartedForJob(job) ?? (job.attempts_made + 1)) > 1 || job.attempts_made > 0,
-        authorityRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : null,
         ...(typeof job.data.persistence_request_id === 'string' ? {} : { offer: { visibility, notabilityFilter, remoteWrite: job.data.remote_write === true } }),
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
@@ -358,8 +332,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
           return { skipped: 'settled_from_receipt', matched: claim.matchedCount, slug, sourceId };
         }
         if (claim.action === 'wait_remote_batch') {
-          const delayMs = claim.retryDelayMs ?? 60_000;
-          throw new JobDeferredError('remote_batch_in_progress', `fact batch still finishing for ${slug}`, delayMs);
+          throw new JobDeferredError('remote_batch_in_progress', `remote batch still running for ${slug}`, 60_000);
         }
         if (claim.action === 'skip_already_covered') {
           return { skipped: 'already_covered', slug, sourceId };
@@ -386,10 +359,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
       if (!readRevision) return;
       coverageRecorded = true;
       const { selfFenced, ...outcomeParams } = params;
-      const selfFenceHash = outcomeParams.extractableHash ?? extractableHash;
       const canSelfFenceRetry =
-        (Boolean(selfFenceHash) || segmented)
-        && outcomeParams.outcome !== 'skipped_policy';
+        (Boolean(outcomeParams.extractableHash) || segmented)
+        && (outcomeParams.outcome === 'covered_populated' || outcomeParams.outcome === 'covered_empty' || outcomeParams.outcome === 'partial_truncated');
       const res = await recordFactsCoverageOutcome(engine, {
         ...outcomeParams,
         keepLeaseOnRevisionChange: canSelfFenceRetry,
@@ -411,7 +383,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
         if (live && Number(live.page.id) === outcomeParams.pageId && live.revision !== outcomeParams.readRevision) {
           if (!segmented) {
             safeSelfFence = !isSegmentedPage(live.page)
-              && computeExtractableContentHash(live.page.compiled_truth) === selfFenceHash;
+              && computeExtractableContentHash(live.page.compiled_truth) === outcomeParams.extractableHash;
           } else if (isSegmentedPage(live.page)) {
             if (initialBodyGeneration !== null && live.bodyGeneration === initialBodyGeneration) {
               safeSelfFence = true;
@@ -434,15 +406,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
             keepLeaseOnRevisionChange: false,
           }).catch(err => {
             coverageRecorded = false;
-            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
-          });
-          return;
-        }
-        if (outcomeParams.clearDispatchedOnRevisionConflict === true) {
-          await recordFactsCoverageOutcome(engine, {
-            ...outcomeParams,
-            keepLeaseOnRevisionChange: false,
-          }).catch(err => {
             if (!isMissingDerivedCoverageSchemaError(err)) throw err;
           });
           return;
@@ -538,7 +501,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash,
             outcome: 'deferred', errorCode: classified.errorCode, retryDelayMs: classified.retryDelayMs,
-            preserveDispatchedAt: false,
           });
           throw new JobDeferredError(classified.errorCode, `facts-absorb deferred (${classified.errorCode}) for ${slug}`, classified.retryDelayMs);
         } else {
@@ -557,7 +519,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
       rethrowCapabilityRefusal(err);
       if (!coverageRecorded) {
         await recordFactsAbsorbCatchCoverage(recordCoverageSafe, {
-          err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted,
+          err, pageId, attemptId, readRevision, policyHash, llmDispatched, extractionCompleted,
           aborted: job.signal?.aborted === true, postDispatchAbortCode: postDispatchAbortCode(claimedRow, job.signal?.aborted === true && ownWorkerShutdown(job)),
           priorConsecutiveFailures,
         });

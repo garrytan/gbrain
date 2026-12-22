@@ -11,23 +11,16 @@ import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import {
   advanceCoveredRevisionNoopSql,
-  advanceCoveredRevisionOnNonBodyWriteSql,
   attachDerivedProviderBatchRefSql,
   claimDerivedCoverageLeaseSql,
   clearStaleFactsAuthorityOnSkipSql,
   clearTerminalReconcileIdempotencyKeySql,
   DEFAULT_IN_FLIGHT_LEASE_MS,
   DEFAULT_MAX_FAILURE_BUDGET,
-  DERIVED_COVERAGE_PIPELINE_VERSION,
   discoverDueDerivedPagesSql,
   FACTS_DURABLE_SINCE_KEY,
-  classifyDerivedCoverageForDeadRetrySql,
   grantShutdownRetrySql,
-  hasBlockedDerivedCoverageForStrandedRetrySql,
   hasLiveFactsWorkForRevisionSql,
-  isDerivedCoverageBlockedForDeadRetrySql,
-  isDerivedCoverageRlsHiddenSql,
-  isMissingDerivedCoverageSchemaError,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   offerCoversBody,
@@ -52,13 +45,7 @@ import {
 } from '../engine-sql/derived-coverage.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
-export {
-  classifyDerivedCoverageForDeadRetrySql,
-  hasBlockedDerivedCoverageForStrandedRetrySql,
-  isDerivedCoverageBlockedForDeadRetrySql,
-  isDerivedCoverageRlsHiddenSql,
-  isMissingDerivedCoverageSchemaError,
-};
+import { isMissingSchemaObject } from '../utils.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
@@ -71,8 +58,6 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isConnectorIntentKind } from '../persistence/connector-identity.ts';
-import { normalizeReaders } from '../access/principals.ts';
-import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FactsBackstopResult } from './backstop.ts';
@@ -228,30 +213,47 @@ export function normalizeFactsOriginKind(raw?: string | null): CanonicalFactsOri
   return 'mcp:put_page';
 }
 
-export interface FactsPolicyHashPageInput {
-  type?: string | null;
-  frontmatter?: unknown;
-  folder_restricted?: boolean | null;
-}
-
 export function computeFactsPolicyHash(opts: {
   notabilityFilter: string;
   visibility: string;
   originKind?: string;
-  page?: FactsPolicyHashPageInput | null;
 }): string {
-  const base: Record<string, unknown> = {
+  const canonical = JSON.stringify({
     notabilityFilter: opts.notabilityFilter || 'all',
     visibility: opts.visibility || 'private',
     originKind: normalizeFactsOriginKind(opts.originKind),
-  };
-  if (opts.page) {
-    if (isDerivationPrivate(opts.page)) base.pagePrivate = true;
-    const readers = normalizeReaders(opts.page.frontmatter);
-    if (readers !== null) base.pageReaders = readers;
-  }
-  const canonical = JSON.stringify(base);
+  });
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
+}
+
+const DERIVED_COVERAGE_TABLES = ['page_extraction_state', 'guest_sources', 'guest_marks'] as const;
+const DERIVED_COVERAGE_COLUMNS = [
+  'covered_revision',
+  'covered_extractable_hash',
+  'policy_hash',
+  'lineage_hash',
+  'outcome',
+  'last_attempted_revision',
+  'last_attempted_at',
+  'first_pending_at',
+  'next_retry_at',
+  'consecutive_failures',
+  'failure_budget_spent',
+  'last_error_code',
+  'in_flight_owner',
+  'in_flight_lease_expires_at',
+  'in_flight_attempt_id',
+  'in_flight_idempotency_key',
+  'dispatched_at',
+  'provider_batch_ref',
+  'authority_request_id',
+  'write_policy',
+  'watermark_updated_at',
+] as const;
+
+export function isMissingDerivedCoverageSchemaError(err: unknown): boolean {
+  return isMissingSchemaObject(err, 'table', DERIVED_COVERAGE_TABLES)
+    || isMissingSchemaObject(err, 'column', DERIVED_COVERAGE_COLUMNS);
 }
 
 export async function markFactsPending(
@@ -265,7 +267,6 @@ export async function markFactsPending(
     policyHash: string | null;
     authorityRequestId?: string | null;
     writePolicy?: DerivedCoverageWritePolicy | null;
-    resurrected?: boolean;
     inTransaction?: boolean;
     lockedPage?: LockedPageSnapshot;
   },
@@ -282,7 +283,6 @@ export async function markFactsPending(
     policyHash: params.policyHash,
     authorityRequestId: params.authorityRequestId ?? null,
     writePolicy: params.writePolicy ?? null,
-    resurrected: params.resurrected,
     inTransaction: params.inTransaction,
     lockedPage: params.lockedPage,
   });
@@ -308,25 +308,19 @@ export async function markUnmanagedInProcessFactsPending(
     sessionId: string | null;
     policyHash: string;
   },
-): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null; policyHash: string }> {
+): Promise<{ unmanaged: UnmanagedPendingTarget | null; skipReason: 'body_unchanged' | 'held' | null }> {
   // silent-read-ok: unmanaged pending stamp is best-effort when page snapshot is not yet readable
   const snap = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
-  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null, policyHash: params.policyHash };
+  if (!snap || snap.page.deleted_at) return { unmanaged: null, skipReason: null };
   const segmented = isSegmentedPage(snap.page);
   const pageId = Number(snap.page.id);
-  const effectivePolicyHash = computeFactsPolicyHash({
-    notabilityFilter: params.notabilityFilter,
-    visibility: params.visibility,
-    originKind: params.source,
-    page: snap.page,
-  });
   const marked = await markFactsPending(engine, {
     pageId,
     revision: snap.revision,
     compiledTruth: segmented ? null : snap.page.compiled_truth,
     segmented,
     bodyGeneration: segmented ? (snap.bodyGeneration ?? null) : null,
-    policyHash: effectivePolicyHash,
+    policyHash: params.policyHash,
     authorityRequestId: null,
     writePolicy: {
       origin_kind: params.source,
@@ -339,10 +333,10 @@ export async function markUnmanagedInProcessFactsPending(
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return { noopAdvanced: false, held: false };
   });
-  if (marked.noopAdvanced) return { unmanaged: null, skipReason: 'body_unchanged', policyHash: effectivePolicyHash };
-  if (marked.held) return { unmanaged: null, skipReason: 'held', policyHash: effectivePolicyHash };
+  if (marked.noopAdvanced) return { unmanaged: null, skipReason: 'body_unchanged' };
+  if (marked.held) return { unmanaged: null, skipReason: 'held' };
   const offer = { visibility: params.visibility, notabilityFilter: params.notabilityFilter, remoteWrite: params.remote };
-  return { unmanaged: { pageId, revision: snap.revision, segmented, offer }, skipReason: null, policyHash: effectivePolicyHash };
+  return { unmanaged: { pageId, revision: snap.revision, segmented, offer }, skipReason: null };
 }
 
 /**
@@ -371,7 +365,7 @@ export type FactsClaimAction =
   | { action: 'skip_already_covered' }
   | { action: 'held_budget_exhausted' }
   | { action: 'held_ambiguous' }
-  | { action: 'wait_remote_batch'; retryDelayMs?: number }
+  | { action: 'wait_remote_batch' }
   | { action: 'settled_from_receipt'; matchedCount: number };
 
 export async function claimAndReconcileFactsAttempt(
@@ -390,8 +384,6 @@ export async function claimAndReconcileFactsAttempt(
     owner: string;
     leaseMs?: number;
     maxFailureBudget?: number;
-    allowSameOwnerTakeover?: boolean;
-    authorityRequestId?: string | null;
     offer?: FactsOffer;
   },
 ): Promise<FactsClaimAction> {
@@ -405,7 +397,6 @@ export async function claimAndReconcileFactsAttempt(
     policyHash: params.policyHash,
     owner: params.owner,
     leaseMs: params.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS,
-    allowSameOwnerTakeover: params.allowSameOwnerTakeover,
     offer: params.offer,
   });
 
@@ -420,36 +411,18 @@ export async function claimAndReconcileFactsAttempt(
 
   let row = claim.row;
   if (claim.expiredAfterDispatch) {
-    const { previousDispatchedAt, previousProviderBatchRef } = claim.expiredAfterDispatch;
-    const probeFor = async (authorityRequestId: string | null) => {
-      const probe = await probeCutCFactsReceiptsSql(engine, {
-        pageId: params.pageId,
-        sourceId: params.sourceId,
-        slug: params.slug,
-        readRevision: params.readRevision,
-        dispatchedAt: previousDispatchedAt,
-        bodySha256: params.segmented ? null : params.bodySha256,
-        bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
-        providerBatchRef: previousProviderBatchRef,
-        authorityRequestId,
-        segmented: params.segmented,
-      });
-      if (!probe.landed && probe.needsBatchChainVerification && authorityRequestId) {
-        const { inspectManagedFactsBatchRefusals } = await import('../persistence/facts-maintenance.ts');
-        const chain = await inspectManagedFactsBatchRefusals(engine, authorityRequestId).catch(() => null);
-        if (chain?.resolved === true) return { ...probe, landed: true };
-      }
-      return probe;
-    };
-    // The interrupted attempt may have published under the row's request id or under this job's.
-    const rowRequestId = row.authority_request_id;
-    const jobRequestId = params.authorityRequestId ?? null;
-    let probe = await probeFor(rowRequestId ?? jobRequestId);
-    const firstIsPartial = probe.needsBatchChainVerification === true;
-    if (!probe.landed && !probe.inProgress && rowRequestId && jobRequestId && rowRequestId !== jobRequestId) probe = await probeFor(jobRequestId);
-    const probeLanded = probe.landed;
+    const probe = await probeCutCFactsReceiptsSql(engine, {
+      pageId: params.pageId,
+      sourceId: params.sourceId,
+      slug: params.slug,
+      readRevision: params.readRevision,
+      dispatchedAt: claim.expiredAfterDispatch.previousDispatchedAt,
+      bodySha256: params.segmented ? null : params.bodySha256,
+      bodySha256Candidates: params.segmented ? null : (params.bodySha256Candidates ?? null),
+      providerBatchRef: claim.expiredAfterDispatch.previousProviderBatchRef,
+    });
 
-    if (probeLanded) {
+    if (probe.landed) {
       const settled = await recordDerivedCoverageOutcomeSql(engine, {
         pageId: params.pageId,
         pipeline: 'facts_backstop',
@@ -472,20 +445,16 @@ export async function claimAndReconcileFactsAttempt(
         attemptId: claim.attemptId,
         outcome: 'deferred',
         policyHash: params.policyHash,
-        errorCode: probe.source === 'managed_facts_completion' ? 'managed_facts_in_progress' : 'remote_batch_in_progress',
-        retryDelayMs: probe.source === 'managed_facts_completion' ? 5_000 : 60_000,
+        errorCode: 'remote_batch_in_progress',
+        retryDelayMs: 60_000,
         budgetDelta: 0,
         preserveDispatchedAt: true,
       });
       if (!deferred.applied) return { action: 'skip_revision_changed' };
-      return {
-        action: 'wait_remote_batch',
-        retryDelayMs: probe.source === 'managed_facts_completion' ? 5_000 : 60_000,
-      };
+      return { action: 'wait_remote_batch' };
     }
 
-    const nothingLanded = probe.source === 'none' && !firstIsPartial;
-    const granted = nothingLanded ? await grantShutdownRetrySql(engine, params.pageId, claim.attemptId) : null;
+    const granted = probe.source === 'none' ? await grantShutdownRetrySql(engine, params.pageId, claim.attemptId) : null;
     if (granted) {
       row = granted;
     } else {
@@ -575,7 +544,6 @@ export async function recordFactsCoverageOutcome(
     providerBatchRef?: string | null;
     clearProviderBatchRef?: boolean;
     keepLeaseOnRevisionChange?: boolean;
-    clearDispatchedOnRevisionConflict?: boolean;
   },
 ): Promise<RecordOutcomeResult> {
   return recordDerivedCoverageOutcomeSql(engine, { ...params, pipeline: 'facts_backstop' });
@@ -830,20 +798,8 @@ export async function resetHeldDerivedCoverageForJobRetry(
   const slug = typeof data.slug === 'string' ? data.slug : null;
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
   const expectedRevision = typeof data.revision === 'string' && data.revision.length > 0 ? data.revision : null;
-  const expectedAuthorityRequestId = typeof data.persistence_request_id === 'string' && data.persistence_request_id.length > 0
-    ? data.persistence_request_id
-    : null;
   const jobId = priorJob.id != null ? String(priorJob.id) : null;
-  return resetHeldDerivedCoverageForRetrySql(tx, {
-    pageId,
-    sourceId,
-    slug,
-    expectedRevision,
-    expectedAuthorityRequestId,
-    computeExtractableHash: computeExtractableContentHash,
-    mode,
-    jobId,
-  }).catch((err) => {
+  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, expectedRevision, mode, jobId }).catch((err) => {
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return 0;
   });
@@ -924,16 +880,8 @@ async function handleTerminalSkipInReconcile(
     dispatchedAt: row.dispatched_at ?? new Date(0).toISOString(),
     providerBatchRef: row.provider_batch_ref,
     bodySha256: null,
-    authorityRequestId: row.authority_request_id,
-    segmented: row.write_policy?.authority_body_generation != null,
   });
-  let landed = probe.landed;
-  if (!landed && probe.needsBatchChainVerification && row.authority_request_id) {
-    const { inspectManagedFactsBatchRefusals } = await import('../persistence/facts-maintenance.ts');
-    const chain = await inspectManagedFactsBatchRefusals(engine, row.authority_request_id).catch(() => null);
-    if (chain?.resolved === true) landed = true;
-  }
-  if (landed) {
+  if (probe.landed) {
     await recordDerivedCoverageOutcomeSql(engine, {
       pageId: row.page_id,
       pipeline: 'facts_backstop',
@@ -956,7 +904,7 @@ async function handleTerminalSkipInReconcile(
       retryDelayMs: 60_000,
       budgetDelta: 0,
       preserveDispatchedAt: true,
-      clearAuthority: probe.source !== 'managed_facts_completion',
+      clearAuthority: true,
       allowReconcileCutCParking: true,
     });
     return;
@@ -1024,42 +972,6 @@ export async function reconcileDueFactsPages(
       if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
         continue;
       }
-      if (
-        (row.outcome === 'ambiguous_held' || row.outcome === 'budget_exhausted')
-        && row.pipeline_version >= DERIVED_COVERAGE_PIPELINE_VERSION.facts_backstop
-      ) {
-        const seg = isSegmentedPage(snap.page);
-        let unchanged = false;
-        let liveHash: string | null = null;
-        if (seg) {
-          unchanged = row.write_policy?.authority_body_generation != null
-            && snap.bodyGeneration != null
-            && row.write_policy.authority_body_generation === snap.bodyGeneration;
-        } else if (row.write_policy?.authority_extractable_hash != null) {
-          const { truth } = await inlineRegions(engine, row.page_id);
-          liveHash = computeExtractableContentHash(truth);
-          unchanged = row.write_policy.authority_extractable_hash === liveHash;
-        }
-        const livePolicyHash = computeFactsPolicyHash({
-          notabilityFilter: row.write_policy?.notability_filter ?? 'all',
-          visibility: row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility),
-          originKind: normalizeFactsOriginKind(row.write_policy?.origin_kind),
-          page: snap.page,
-        });
-        const samePolicy = row.policy_hash === null || row.policy_hash === livePolicyHash;
-        if (unchanged && samePolicy) {
-          await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
-            pageId: row.page_id,
-            pipeline: 'facts_backstop',
-            readRevision: row.knowledge_revision,
-            extractableHash: liveHash,
-            bodyGeneration: seg ? (snap.bodyGeneration ?? null) : null,
-          }).catch((err) => {
-            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
-          });
-          continue;
-        }
-      }
       if (!isSegmentedPage(snap.page)) {
         const elig = isFactsBackstopEligible(row.slug, snap.page);
         if (!elig.ok) {
@@ -1085,24 +997,18 @@ export async function reconcileDueFactsPages(
       const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
       const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
       const sessionKey = row.write_policy?.session_key ?? `put_page:${row.slug}`;
-      let visibility: string = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
+      const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
       if (!managed && row.write_policy) {
         const segmented = isSegmentedPage(snap.page);
-        const extractableHash = segmented ? null : computeExtractableContentHash((await inlineRegions(engine, row.page_id)).truth);
-        const bodyGeneration = segmented ? (snap.bodyGeneration ?? null) : null;
-        if (!offerCoversBody(row.write_policy, { revision: snap.revision, extractableHash, bodyGeneration })) {
-          // #13122: nobody offered this body (a sync with --no-extract stored it), so the earlier offer's `world` does not
-          // cover it. Offer it now under the narrower of that policy and today's default.
-          if (defaultVisibility !== 'world') visibility = 'private';
-          await markDerivedPendingSql(engine, {
-            pageId: row.page_id,
-            revision: snap.revision,
-            extractableHash,
-            bodyGeneration,
-            policyHash: computeFactsPolicyHash({ notabilityFilter, visibility, originKind, page: snap.page }),
-            writePolicy: { origin_kind: originKind, notability_filter: notabilityFilter, visibility, remote_write: remoteWrite, session_key: sessionKey },
-            onlyIfUnoffered: true,
-          });
+        const body = {
+          extractableHash: segmented ? null : computeExtractableContentHash((await inlineRegions(engine, row.page_id)).truth),
+          bodyGeneration: segmented ? (snap.bodyGeneration ?? null) : null,
+        };
+        if (!offerCoversBody(row.write_policy, { revision: snap.revision, ...body })) {
+          // #13122: a sync with --no-extract or an import stored this body, so nobody asked to send it to the model.
+          await clearStaleFactsAuthorityOnSkipSql(engine, { pageId: row.page_id, revision: snap.revision, reason: 'text_not_offered', unlessOffered: body });
+          res.skippedPolicy++;
+          continue;
         }
       }
 
