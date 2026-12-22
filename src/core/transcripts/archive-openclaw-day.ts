@@ -100,17 +100,21 @@ export interface PagePlace { sourceId: string; checkout?: string }
 const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
 const fileOf = (checkout: string, slug: string) => join(checkout, slug + '.md');
 
+/** Which of these pages are live, and who the row says wrote their text. In a checkout the file decides; only a page written before there was a checkout has no file to look for. */
+async function liveAuthors(engine: BrainEngine, { sourceId, checkout }: PagePlace, slugs: string[]): Promise<Map<string, string | null>> {
+  const rows = await engine.executeRaw<{ slug: string; author: string | null; source_path: string | null }>(
+    'SELECT slug, source_path, CASE WHEN content_author_hash = content_hash THEN content_author END AS author FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs]);
+  const stored = new Map(rows.filter(r => !checkout || !r.source_path).map(r => [r.slug, r.author]));
+  return new Map(slugs.flatMap(slug => (checkout && existsSync(fileOf(checkout, slug)) ? [[slug, null] as const] : stored.has(slug) ? [[slug, stored.get(slug) ?? null] as const] : [])));
+}
+
 /** Those of these pages that are live, in order. */
-async function livePages(engine: BrainEngine, { sourceId, checkout }: PagePlace, slugs: string[]): Promise<LivePage[]> {
-  if (checkout) return slugs.filter(slug => existsSync(fileOf(checkout, slug))).map(slug => ({ slug, author: null, body: squash(readFileSync(fileOf(checkout, slug), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '')) }));
-  const rows = await engine.executeRaw<{ slug: string; author: string | null }>(
-    'SELECT slug, CASE WHEN content_author_hash = content_hash THEN content_author END AS author FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs]);
-  const authors = new Map(rows.map(r => [r.slug, r.author]));
+async function livePages(engine: BrainEngine, place: PagePlace, slugs: string[]): Promise<LivePage[]> {
   const out: LivePage[] = [];
-  for (const slug of slugs) {
-    if (!authors.has(slug)) continue;
-    const page = await engine.getPage(slug, { sourceId });
-    if (page) out.push({ slug, author: authors.get(slug) ?? null, body: squash((page.compiled_truth ?? '') + ' ' + (page.timeline ?? '')) });
+  for (const [slug, author] of await liveAuthors(engine, place, slugs)) {
+    const file = place.checkout && fileOf(place.checkout, slug);
+    const page = file && existsSync(file) ? null : await engine.getPage(slug, { sourceId: place.sourceId });
+    out.push({ slug, author, body: squash(page ? (page.compiled_truth ?? '') + ' ' + (page.timeline ?? '') : file ? readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '') : '') });
   }
   return out;
 }
@@ -119,12 +123,9 @@ async function livePages(engine: BrainEngine, { sourceId, checkout }: PagePlace,
 const confirmedParts = (row: ArchiveLedgerEntry): number => (row.hash ? row.parts ?? 1 : row.kept?.parts ?? 0);
 
 /** Whether a page the archive wrote for this day is gone: someone deleted it, and the day is not written again. */
-export async function archiveDayDeleted(engine: BrainEngine, { sourceId, checkout }: PagePlace, row: ArchiveLedgerEntry | undefined): Promise<boolean> {
+export async function archiveDayDeleted(engine: BrainEngine, place: PagePlace, row: ArchiveLedgerEntry | undefined): Promise<boolean> {
   const parts = row ? confirmedParts(row) : 0;
-  if (!row?.slug || !parts) return false;
-  const slugs = dayPartSlugs(row.slug, 1, parts);
-  if (checkout) return slugs.some(slug => !existsSync(fileOf(checkout, slug)));
-  return (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs])).length < parts;
+  return !!row?.slug && parts > 0 && (await liveAuthors(engine, place, dayPartSlugs(row.slug, 1, parts))).size < parts;
 }
 
 export type OpenClawDayPlan =

@@ -458,4 +458,20 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     expect(readFileSync(join(root, slug('04') + '-p2.md'), 'utf8').split(LONG).length - 1).toBe(1);
     expect((await run(newReader(sim))).written).toBe(0);
   });
+
+  test('a day archived before the source had a checkout goes on in the checkout', async () => {
+    const sim = new OpenClawSim();
+    const s = sim.session('agent:main:moved', 'moved-1');
+    const run = () => withEnv({ GBRAIN_HOME: root + '-home', DATABASE_URL: databaseUrl, GBRAIN_DATABASE_URL: databaseUrl }, () => runTranscriptArchive(engine, {
+      mode: 'run', readers: [newReader(sim)], now: NOW, commitPaths: (_root, paths) => commit(paths) }));
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', 'said before the checkout');
+    await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'conversations'");
+    expect((await run()).write_mode).toBe('database');
+    await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'conversations'", [root]);
+    sim.say(s, '2026-11-10T09:00:00Z', 'user', 'said after it');
+    const result = await run();
+    expect([result.write_mode, result.errors.length, result.written]).toEqual(['repo', 0, 1]);
+    const body = readFileSync(join(root, result.days[0]!.slug! + '.md'), 'utf8');
+    for (const said of ['said before the checkout', 'said after it']) expect(body).toContain(said);
+  });
 });
