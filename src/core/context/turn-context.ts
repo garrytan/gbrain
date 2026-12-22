@@ -257,8 +257,8 @@ export interface TurnContextResult {
   checkpointLinks?: Array<{ slug: string; title: string; at?: string; n?: number; seg?: string }>;
   /** Answer to librarySlugsOnly. */
   librarySlugs?: string[];
-  /** With librarySlugs: when someone last lost access to a library, in epoch milliseconds. */
-  libraryAccessEnds?: Record<string, number>;
+  /** Answer to libraryAccess: digests of what lets someone read each library over a connection now (readLibraryAccessDigests). */
+  libraryAccess?: Record<string, string[]>;
   /**
    * Cathedral 5 (additive) — typed ack for a bankOnly `flushCorpusFile`
    * request: the harvest was scheduled, or skipped with a reason code.

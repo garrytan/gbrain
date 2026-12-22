@@ -111,25 +111,54 @@ for (const backend of testBackends()) {
       for (const key of ['access.owner_member', 'access.restrictions_present', 'mcp.stdio_member']) await engine.unsetConfig(key);
     });
 
-    test('a session that read a library over a token loses its text when that token does, although the host keeps access', async () => {
+    const losses: Array<[string, string | null, () => Promise<unknown>]> = [
+      ['a grant is taken back', 'client:room-agent', () => revokeLibraryHost(engine, 'token-news', 'client:room-agent')],
+      ["the owner's token, which needs no grant, is revoked", null, () => engine.executeRaw("UPDATE access_tokens SET revoked_at = now() WHERE name = 'owner-key'")],
+      ['a token that may act for a granted person is revoked', 'member:alice-example', () => engine.executeRaw("UPDATE access_tokens SET revoked_at = now() WHERE name = 'bridge-key'")],
+      ['a token may no longer act for a granted person', 'member:alice-example', () => engine.executeRaw("UPDATE access_tokens SET may_act_for = ARRAY['member:bob-example'] WHERE name = 'bridge-key'")],
+      ['a token is bound to another person', 'member:alice-example', () => engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE name = 'owner-key'")],
+      ['an OAuth client is deleted with its row', 'client:room-client', () => engine.executeRaw("DELETE FROM oauth_clients WHERE client_id = 'room-client'")],
+      ['someone leaves a granted group', 'group:team-a', () => engine.executeRaw("DELETE FROM access_group_members WHERE member_id = 'alice-example'")],
+      ['a person is disabled', 'member:alice-example', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
+      ['the library needs a grant from now on', null, () => engine.executeRaw(`UPDATE libraries SET metadata_json = metadata_json || '{"visibility_scope":"shared"}'::jsonb WHERE library_slug = 'token-news'`)],
+    ];
+    test('a session that read a library over a connection loses its text when anyone loses access, although the host keeps it', async () => {
       await attach('token-news');
-      await grantLibraryHost(engine, 'token-news', 'client:room-agent');
-      const start = Date.now() - T0;
-      const overToken = consulted('token-news', 'canvas', start).map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('token-news', 'Report of canvas-tents.')) }] } : m));
-      const own = consulted('token-news', 'canvas', start);
-      const [sid, ownSid] = [`agent:main:telegram:group:${nextSession()}`, nextSession()];
-      expect(JSON.stringify(await assemble(sid, overToken))).toContain('canvas-tents');
-      expect(JSON.stringify(await assemble(ownSid, own))).toContain('canvas-tents');
+      await engine.setConfig('mcp.stdio_member', 'owner-example');
+      await engine.setConfig('access.owner_member', 'owner-example');
+      const keptBy = async (sid: string, list: Msg[]) => JSON.stringify(await assemble(sid, list)).includes('canvas-tents');
+      try {
+        for (const [what, grant, lose] of losses) {
+          for (const table of ['library_grants', 'access_tokens', 'oauth_clients', 'access_group_members', 'access_members']) await engine.executeRaw(`DELETE FROM ${table}`);
+          for (const id of ['owner-example', 'alice-example', 'bob-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
+          await engine.executeRaw("INSERT INTO access_groups (id) VALUES ('team-a') ON CONFLICT DO NOTHING");
+          await engine.executeRaw("INSERT INTO access_group_members (group_id, member_id) VALUES ('team-a', 'alice-example')");
+          await engine.executeRaw("INSERT INTO access_tokens (name, token_hash, member_id, may_act_for) VALUES ('owner-key', 'h1', 'owner-example', NULL), ('bridge-key', 'h2', NULL, ARRAY['member:alice-example'])");
+          await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name) VALUES ('room-client', 'Room client')");
+          if (grant) await grantLibraryHost(engine, 'token-news', grant);
 
-      await revokeLibraryHost(engine, 'token-news', 'client:room-agent');
-      expect(JSON.stringify(await assemble(sid, overToken))).not.toContain('canvas-tents');
-      const summary: Msg = { role: 'compactionSummary', summary: 'They slept in canvas-tents.', content: 'They slept in canvas-tents.', timestamp: T0 + start + 60_000 };
-      expect(JSON.stringify(await assemble(sid, [summary, overToken[3]!]))).not.toContain('canvas-tents');
-      expect(JSON.stringify(await assemble(ownSid, own))).toContain('canvas-tents');
+          const start = Date.now() - T0;
+          const own = consulted('token-news', 'canvas', start);
+          const overToken = own.map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('token-news', 'Report of canvas-tents.')) }] } : m));
+          const [sid, ownSid] = [`agent:main:telegram:group:${nextSession()}`, nextSession()];
+          expect([what, await keptBy(sid, overToken), await keptBy(ownSid, own)]).toEqual([what, true, true]);
+          await engine.executeRaw("UPDATE access_tokens SET last_used_at = now(), name = name || ''");
+          await engine.executeRaw("INSERT INTO access_tokens (name, token_hash) VALUES ('later-key', 'h3')");
+          expect([what, await keptBy(sid, overToken)]).toEqual([what, true]);
 
-      await grantLibraryHost(engine, 'token-news', 'client:room-agent');
-      expect(JSON.stringify(await assemble(sid, overToken))).toContain('canvas-tents');
-    }, 60_000);
+          await lose();
+          expect([what, await keptBy(sid, overToken), await keptBy(ownSid, own)]).toEqual([what, false, true]);
+          const summary: Msg = { role: 'compactionSummary', summary: 'They slept in canvas-tents.', content: 'They slept in canvas-tents.', timestamp: T0 + start + 60_000 };
+          expect([what, await keptBy(sid, [summary, overToken[3]!])]).toEqual([what, false]);
+          if (grant === 'client:room-agent') {
+            await grantLibraryHost(engine, 'token-news', grant);
+            expect([what, await keptBy(sid, overToken)]).toEqual([what, true]);
+          }
+        }
+      } finally {
+        for (const table of ['library_grants', 'access_tokens', 'oauth_clients', 'access_group_members', 'access_members']) await engine.executeRaw(`DELETE FROM ${table}`);
+      }
+    }, 240_000);
 
     test('a follow-up after disconnect carries none of the library text, and the rest of the conversation is intact', async () => {
       await attach('camp-news');
@@ -485,7 +514,34 @@ describe('the library prompt gate', () => {
     expect(await gate('s', [consulted('camp-news', 'canvas')])).toEqual([consulted('camp-news', 'canvas')]);
   });
 
-  test('records hold library names and times only', async () => {
+  test('text read over a connection stays only while everything that allowed it then still does', async () => {
+    let answer: Set<string> & { access?: Record<string, string[]> } = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'bb'], 'camp-news': ['cc'] } });
+    let at = T0 + 1000;
+    const gate = () => createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir, now: () => at });
+    const conn = (stamped = true): Msg[] => consulted('camp-news', 'canvas').map((m) => {
+      const out: Msg = m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('camp-news', 'Report of canvas-tents.')) }] } : { ...m };
+      if (!stamped) delete out.timestamp;
+      return out;
+    });
+    const kept = async (sid: string | null, list: Msg[]) => JSON.stringify(await gate()(sid, [list])).includes('canvas-tents');
+
+    expect([await kept('s', conn()), await kept(null, conn()), await kept('u', conn(false))]).toEqual([true, true, true]);
+    // First seen long after it was read, or without a time in an earlier turn: what allowed it then is unknown.
+    at = T0 + 60 * 60 * 1000;
+    expect([await kept('s', conn()), await kept('late', conn()), await kept(null, conn())]).toEqual([true, false, false]);
+    expect([await kept('u', [...conn(false), { role: 'user', content: 'And then?' }]), await kept('v', [...conn(false), { role: 'user', content: 'And then?' }])]).toEqual([true, false]);
+
+    answer = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'bb', 'dd'], 'camp-news': ['cc'], other: ['ee'] } });
+    expect(await kept('s', conn())).toBe(true);
+    answer = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'dd'], 'camp-news': ['cc'] } });
+    expect([await kept('s', conn()), await kept('s', consulted('camp-news', 'canvas'))]).toEqual([false, false]);
+    answer = new Set(['camp-news']);
+    expect([await kept('s', conn()), await kept('own', consulted('camp-news', 'canvas'))]).toEqual([false, true]);
+    answer = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'bb'], 'camp-news': ['cc'] } });
+    expect(await kept('s', conn())).toBe(true);
+  });
+
+  test('records hold library names, times and digests only', async () => {
     const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => dir });
     await gate('session/../with odd id', [consulted('camp-news', 'canvas')]);
     const [folder, ...others] = readdirSync(dir);

@@ -111,8 +111,10 @@ export function makeContextPackIpcHandler(
         ...(opts.stdioMember ? { stdioMember: opts.stdioMember } : {}),
         ...(typeof req.enforcedMember === 'string' ? { enforcedMember: req.enforcedMember } : {}),
       });
-      const libraryAccessEnds = librarySlugs.length > 0 ? await (await import('../core/engine-sql/libraries.ts')).readLibraryAccessEnds(engine) : {};
-      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, librarySlugs, libraryAccessEnds };
+      const access = req.libraryAccess === true
+        ? { libraryAccess: await (await import('../core/engine-sql/libraries.ts')).readLibraryAccessDigests(engine) }
+        : {};
+      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, librarySlugs, ...access };
     }
 
     // Cathedral 5 — read-only manifest poll (OpenClaw assemble): no assembly,

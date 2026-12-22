@@ -12,7 +12,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { readLibraryAccessEnds } from '../../src/core/engine-sql/libraries.ts';
+import { readLibraryAccessDigests } from '../../src/core/engine-sql/libraries.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { assessRoom, readRoomDeclaration } from '../../src/core/access/room.ts';
@@ -123,7 +123,7 @@ for (const backend of testBackends()) {
       }, 120_000);
     }
 
-    test('an excerpt says when it was read over a connection, and the end of that access is dated', async () => {
+    test('an excerpt says when it was read over a connection, and digests of who may read it hold no name or secret', async () => {
       const marked = (out: { all: string }) => out.all.includes('reader=connection]');
       const id = await mint('plain-secret', 'plain-key', 'bob-example');
       const auth = await verify('plain-secret');
@@ -135,22 +135,9 @@ for (const backend of testBackends()) {
       const local = await find(undefined, SHARED, { transport: 'stdio' });
       expect([reads(local), marked(local)]).toEqual([true, false]);
 
-      const start = Date.now() - 60_000;
-      const ended = async () => (await readLibraryAccessEnds(engine))[SHARED];
-      expect(await ended()).toBeUndefined();
-      await revokeLibraryHost(engine, SHARED, `client:${id}`);
-      expect(await ended()).toBeGreaterThan(start);
-      await grantLibraryHost(engine, SHARED, `client:${id}`);
-      expect(await ended()).toBeUndefined();
-      await engine.executeRaw('UPDATE access_tokens SET revoked_at = now() WHERE id::text = $1', [id]);
-      expect(await ended()).toBeGreaterThan(start);
-      await engine.executeRaw('DELETE FROM library_grants');
-      await grantLibraryHost(engine, SHARED, 'member:alice-example');
-      expect(await ended()).toBeUndefined();
-      await engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'");
-      expect(await ended()).toBeGreaterThan(start);
-      await grantLibraryHost(engine, SHARED, 'group:team-a');
-      expect(await ended()).toBe(Number.MAX_SAFE_INTEGER);
+      const digests = await readLibraryAccessDigests(engine);
+      expect(Object.keys(digests).sort()).toEqual(['', SHARED, GRANT_ONLY].sort());
+      expect(Object.values(digests).flat().every((d) => /^[0-9a-f]{12}$/.test(d))).toBe(true);
     }, 120_000);
 
     test('someone the caller speaks for losing access during the search stops the answer', async () => {

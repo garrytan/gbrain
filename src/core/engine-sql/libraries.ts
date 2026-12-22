@@ -526,22 +526,26 @@ export async function anyLibraryKnown(exec: BrainEngine, slugs?: readonly string
   }
 }
 
-/** Access through a group ends without a date, so it counts as ended at any time. */
-const ENDED_WITHOUT_DATE = Number.MAX_SAFE_INTEGER;
-
 /**
- * When someone last lost access to each attached library: a grant taken back, its token or client revoked, or its
- * person disabled, in epoch milliseconds. A grant given again no longer counts.
+ * Everything that lets someone read an attached library over a connection now, as short digests: its grants and
+ * visibility (under its slug), and every live token, client, person, group membership and access setting (under '').
+ * A digest that was there before and is missing now means someone may have lost access. Revoked rows can be
+ * deleted, and leaving a group has no date, so only comparing the two finds every loss. The fields left out
+ * change without changing what a token or client may read.
  */
-export async function readLibraryAccessEnds(exec: LibrarySqlExec): Promise<Record<string, number>> {
-  const rows = await exec.executeRaw<{ library_slug: string; ended_ms: number | string | null; by_group: boolean }>(
-    `SELECT l.library_slug, bool_or(g.principal LIKE 'group:%' AND g.revoked_at IS NULL) AS by_group,
-            extract(epoch FROM max(GREATEST(g.revoked_at, t.revoked_at, c.deleted_at, m.disabled_at, m.tombstoned_at))) * 1000 AS ended_ms
-       FROM libraries l JOIN library_grants g ON g.library_id = l.library_id
-       LEFT JOIN access_tokens t ON g.principal IN ('client:' || t.id::text, 'legacy_token:' || t.id::text, 'member:' || t.member_id)
-       LEFT JOIN oauth_clients c ON g.principal IN ('client:' || c.client_id, 'oauth_client:' || c.client_id, 'member:' || c.member_id)
-       LEFT JOIN access_members m ON m.id IN (t.member_id, c.member_id) OR g.principal = 'member:' || m.id
-      WHERE l.status = 'attached'
-      GROUP BY l.library_slug`, []);
-  return Object.fromEntries(rows.flatMap((r) => (r.by_group ? [[r.library_slug, ENDED_WITHOUT_DATE]] : r.ended_ms === null ? [] : [[r.library_slug, Number(r.ended_ms)]])));
+export async function readLibraryAccessDigests(exec: LibrarySqlExec): Promise<Record<string, string[]>> {
+  const rows = await exec.executeRaw<{ scope: string; digests: string[] }>(
+    `WITH facts(scope, fact) AS (
+       SELECT library_slug, 'library:' || library_id || ':' || COALESCE(metadata_json->>'visibility_scope', '') FROM libraries WHERE status = 'attached'
+       UNION ALL SELECT l.library_slug, 'grant:' || g.principal FROM library_grants g JOIN libraries l ON l.library_id = g.library_id
+                  WHERE l.status = 'attached' AND g.revoked_at IS NULL
+       UNION ALL SELECT '', 'token:' || (to_jsonb(t) - ARRAY['last_used_at', 'name'])::text FROM access_tokens t WHERE t.revoked_at IS NULL
+       UNION ALL SELECT '', 'client:' || (to_jsonb(c) - ARRAY['last_used_at', 'client_name', 'surface', 'surface_set_by'])::text FROM oauth_clients c WHERE c.deleted_at IS NULL
+       UNION ALL SELECT '', 'member:' || m.id || ':' || m.labelled_only FROM access_members m WHERE m.disabled_at IS NULL AND m.tombstoned_at IS NULL
+       UNION ALL SELECT '', 'group:' || group_id || ':' || member_id FROM access_group_members
+       UNION ALL SELECT '', 'setting:' || k || ':' || COALESCE((SELECT value FROM config WHERE key = k), '')
+                  FROM unnest(ARRAY['access.owner_member', 'mcp.stdio_member', 'mcp.stdio_may_act_for', 'trust.read_policy']) AS k
+     )
+     SELECT scope, array_agg(left(md5(fact), 12)) AS digests FROM facts GROUP BY scope`, []);
+  return Object.fromEntries(rows.map((r) => [r.scope, r.digests]));
 }

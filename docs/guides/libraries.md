@@ -136,9 +136,11 @@ error such as `library_range_not_supported`.
   be answered (the brain is remote, or no `gbrain serve` is running and the brain is on PGLite or has
   members), the library text is left out of that call. If the session's own record can't be read, every
   reply and summary is left out until it can. Conversations that never used a library are not checked.
-  A session that read the library over a token, or for another person, also loses the text when a grant,
-  token or person with access to that library is revoked or disabled after it was read, even if this host
-  can still read it. Leaving a group has no date, so such a session never keeps text of a library granted to a group.
+  A session that read the library over a token, or for another person, also loses the text once anything that
+  let people read then is gone: a grant, a token or client, a person, a group membership or an access setting.
+  gbrain doesn't know which of them the session used, so any such loss in this brain counts, even if this host can
+  still read the library. Start a new conversation to use the library again after that. Text first seen more than
+  five minutes after it was read, for example after OpenClaw was offline, is left out as well.
   Claude Code, Codex and other clients own their open chat window: gbrain can't remove text already in it.
 
 ## Writing Third-Party Adapters

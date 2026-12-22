@@ -5,12 +5,12 @@
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
-import { readLibraryAccessEnds } from '../core/engine-sql/libraries.ts';
+import { readLibraryAccessDigests } from '../core/engine-sql/libraries.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, withoutNamedArguments, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -30,15 +30,15 @@ interface UsedLibrary {
   connectedAt?: number | null;
 }
 
-/** The libraries this host may read now, with when someone else last lost access to each. */
-export type ReadableLibraries = ReadonlySet<string> & { accessEnds?: Readonly<Record<string, number>> };
+/** The libraries this host may read now and, when asked, what lets anyone read them over a connection (readLibraryAccessDigests). */
+export type ReadableLibraries = ReadonlySet<string> & { access?: Readonly<Record<string, readonly string[]>> };
 /** Null when that can't be determined. */
-export type ReadLibrarySlugs = () => Promise<ReadableLibraries | null>;
+export type ReadLibrarySlugs = (opts: { access: boolean }) => Promise<ReadableLibraries | null>;
 
-/** Clocks of the host and the database can differ, and a result is written after it was read. */
-const CLOCK_SLACK_MS = 5 * 60 * 1000;
+/** A result read over a connection is checked for the first time before the next model call, so an older one missed its first check. */
+const FIRST_CHECK_MS = 5 * 60 * 1000;
 
-export async function readLibrarySlugsForHost(): Promise<ReadableLibraries | null> {
+export async function readLibrarySlugsForHost({ access }: { access: boolean } = { access: false }): Promise<ReadableLibraries | null> {
   const lookup = async (): Promise<ReadableLibraries | null> => {
     const cfg = loadConfig();
     const member = process.env.GBRAIN_ENFORCED_MEMBER;
@@ -47,13 +47,13 @@ export async function readLibrarySlugsForHost(): Promise<ReadableLibraries | nul
     const secret = readIpcSecretForConfig(cfg);
     const socket = secret ? await hookResolveSocketForConfig(cfg, process.env.GBRAIN_SOURCE) : null;
     if (secret && socket) {
-      const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...enforced });
-      if (res !== IPC_UNAVAILABLE && 'ok' in res && res.ok && res.block?.librarySlugs) return Object.assign(new Set(res.block.librarySlugs), { accessEnds: res.block.libraryAccessEnds ?? {} });
+      const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...(access ? { libraryAccess: true } : {}), ...enforced });
+      if (res !== IPC_UNAVAILABLE && 'ok' in res && res.ok && res.block?.librarySlugs) return Object.assign(new Set(res.block.librarySlugs), res.block.libraryAccess ? { access: res.block.libraryAccess } : {});
     }
     if (!isPostgres(cfg)) return null;
     const engine = await getDirectPostgresEngine(cfg);
     const slugs = engine ? await readHostLibrarySlugsWithoutServe(engine, enforced) : null;
-    return slugs && Object.assign(new Set(slugs), { accessEnds: slugs.length > 0 ? await readLibraryAccessEnds(engine!) : {} });
+    return slugs && Object.assign(new Set(slugs), access ? { access: await readLibraryAccessDigests(engine!) } : {});
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -76,6 +76,8 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
 
   /** What this process saw each session use, for when its folder can't be written or read. */
   const seenHere = new Map<string, Set<string>>();
+  /** What let people read a library when a session first used it, for when that can't be written. */
+  const accessHere = new Map<string, readonly string[]>();
 
   /**
    * One empty file per fact, named `<slug>.<first|conn|lost>.<time>`, and the earliest time wins:
@@ -93,6 +95,31 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     } catch (err) {
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${(err as Error).message}`);
     }
+  };
+  /**
+   * Whether everything that let someone read this library when the session first read it over a connection is still
+   * there. Which token or person that was isn't known, so any loss counts. The first check keeps what it finds.
+   */
+  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, justRead: boolean): boolean => {
+    const now = [...access[''] ?? [], ...access[slug] ?? []];
+    const key = `${sessionId}\0${slug}`;
+    let before = sessionId === null ? undefined : accessHere.get(key);
+    if (sessionId !== null && !before) {
+      try {
+        const file = join(sessionDir(sessionId), `${slug}.access`);
+        if (justRead && !existsSync(file)) writeFileSync(file, now.join(' '), { mode: 0o600, flag: 'wx' });
+        before = readFileSync(file, 'utf8').split(' ');
+      } catch (err) {
+        // Another process was first, and may still be writing: its record decides on the next call.
+        if ((err as { code?: string } | null)?.code === 'EEXIST') return false;
+        if (justRead) {
+          console.warn(`[gbrain-context] could not save who may read a reference library this session used: ${(err as Error).message}`);
+          accessHere.set(key, now);
+        }
+      }
+    }
+    const live = new Set(now);
+    return before ? before.every((digest) => live.has(digest)) : justRead;
   };
   /** Access came back. Racing with a new loss only makes the next call record that loss later, which removes more. */
   const clearLoss = (sessionId: string, slug: string): void => {
@@ -151,18 +178,21 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     }
     const onlyNamed = named.filter((slug) => !used.has(slug));
     if (used.size === 0 && onlyNamed.length === 0 && !unreadable) return lists;
-    const readable = await readSlugs();
+    const readable = await readSlugs({ access: [...used.values()].some((u) => u.connectedAt !== undefined) });
     const cuts: Array<{ slug: string; from: number; lostAt: number }> = [];
     // Which libraries it used is unknown, so every reply and summary could repeat a lost one.
     if (unreadable) cuts.push({ slug: '', from: 0, lostAt: now() });
     for (const [slug, { firstAt, lostAt, connectedAt }] of used) {
-      if (readable?.has(slug) && !endedSince(readable.accessEnds?.[slug], connectedAt)) {
+      const overConnection = connectedAt !== undefined;
+      // A serve that doesn't answer who may read over a connection leaves that unknown.
+      const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);
+      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, justRead(messages, connected.get(slug), now())))) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }
       const since = lostAt ?? now();
       // An unknown answer removes the text for this call only; the next answer decides what is recorded.
-      if (sessionId && readable && lostAt === undefined) save(sessionId, slug, 'lost', since);
+      if (sessionId && known && lostAt === undefined) save(sessionId, slug, 'lost', since);
       const from = Math.min(seen.get(slug) ?? Number.POSITIVE_INFINITY, recorded.has(slug) ? firstPossibleReply(messages, firstAt) : Number.POSITIVE_INFINITY);
       cuts.push({ slug, from, lostAt: since });
     }
@@ -187,9 +217,12 @@ function firstPossibleReply(messages: readonly ScrubMessage[], firstAt: number |
   return newer < 0 ? afterOlder : Math.min(newer, afterOlder);
 }
 
-/** Whether the token or person this session read it as may be the one who lost access: only a loss after that reading can be. */
-const endedSince = (endedAt: number | undefined, connectedAt: number | null | undefined): boolean =>
-  endedAt !== undefined && connectedAt !== undefined && (connectedAt === null || endedAt >= connectedAt - CLOCK_SLACK_MS);
+/** Whether the first visible result read over a connection belongs to the running turn and isn't old. */
+function justRead(messages: readonly ScrubMessage[], first: number | undefined, now: number): boolean {
+  if (first === undefined) return false;
+  const at = writtenAt(messages[first]!);
+  return at === null ? !messages.slice(first).some((m) => m.role === 'user' && !(Array.isArray(m.content) && m.content.some((p) => p?.type === 'tool_result'))) : now - at <= FIRST_CHECK_MS;
+}
 
 function recordNames(folder: string): string[] {
   try {

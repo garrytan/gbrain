@@ -247,6 +247,8 @@ export interface ContextPackRequest {
   manifestOnly?: boolean;
   /** Additive, read-only: return only the slugs of the reference libraries this serve's agent may read now. */
   librarySlugsOnly?: boolean;
+  /** librarySlugsOnly companion: also return who may read them over a connection, as digests. */
+  libraryAccess?: boolean;
   /** librarySlugsOnly companion: the caller's GBRAIN_ENFORCED_MEMBER, answered as that member and never as the owner. */
   enforcedMember?: string;
   /**
