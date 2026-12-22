@@ -3312,7 +3312,8 @@ table is struck in that page as `superseded by #N` through a revision-bound
 page write when the kept row is in the same table; otherwise it is reported as
 `fence_kept_elsewhere` and kept. A copy in the Facts table of a segmented page
 is reported as `segmented_page` and kept, in the preview and in an apply that
-finds the page segmented since. Near duplicates (different wording) are never
+finds the page segmented since; a copy whose page has an unreadable or lossy
+facts fence is reported as `fence_unreadable` and kept. Near duplicates (different wording) are never
 touched. A row that changed since the preview reports `changed_since_preview`
 and is kept. To keep the backfill from extracting one source at all, set
 `gbrain config set cycle.conversation_facts_backfill.exclude_sources '["source-a"]'`.
