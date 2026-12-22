@@ -415,13 +415,43 @@ the agent reruns the command. Details:
 | `--json` | one result document on stdout; progress on stderr |
 | `--status`, `--resume`, `--rollback-to-source` | act on the recorded run |
 
+<a id="moving-between-postgres-servers"></a>
+## Moving between Postgres servers
+
+A **fresh, quiesced** `pg_dump` / `pg_restore` cutover is supported when you stop every writer on the old server, move to the new server, and retire the old database so only one brain writes. (By contrast, an unquiesced or older backup snapshot taken while production kept writing must stay inspection-only until post-snapshot writes and withdrawals are reconciled; see [embedding-migrations.md](../embedding-migrations.md#postgresql-dump-into-a-separate-newly-created-database).)
+
+1. **Stop every writer and confirm no write is in flight.**
+   Stop `gbrain serve` (both the HTTP/MCP service and any foreground or stdio servers), `gbrain autopilot` / `gbrain jobs work`, and any scheduled `gbrain sync` or `--watch` processes. Then verify zero writes are queued or running:
+   ```bash
+   gbrain sources writer status --json
+   ```
+   Confirm no active requests or claims remain (and that `pg_stat_activity` on the old database shows no other gbrain clients writing).
+
+2. **Dump the quiesced database and restore into a new empty database.**
+   Ensure the target database has the `vector` extension available, take a custom-format dump with `pg_dump --format=custom --no-owner --no-acl`, and restore it into a fresh empty database with `pg_restore --no-owner --no-acl --exit-on-error`.
+   Because the dump was quiesced with all writers stopped, the restored database may go live directly once you cut over. If any stale consumer leases or leftover queued jobs remained from an interrupted run before quiescing, inspect them with `gbrain sources writer status --json` and `gbrain jobs list` and let the single writer on the new server drain or clear them before resuming normal traffic. Never run writers against both the old and new databases at the same time (they point at the same source checkouts).
+
+3. **Update `database_url` and `GBRAIN_DIRECT_DATABASE_URL` together.**
+   Repoint `config.json` with `gbrain config set database_url <new-url>`. Because `config set database_url` only updates `~/.gbrain/config.json`, **update or remove `GBRAIN_DIRECT_DATABASE_URL` everywhere it is set** — in your shell profile, `~/.gbrain/env` (sourced by installed `gbrain serve` and `gbrain autopilot` services), and `~/.gbrain/.env` — and also check for any `GBRAIN_DATABASE_URL` / `DATABASE_URL` overrides. Leaving `GBRAIN_DIRECT_DATABASE_URL` on the old server triggers `direct_database_mismatch` on `init`, `serve`, `doctor`, and `engine status --probe` instead of splitting writes across two servers.
+
+4. **Verify the new database before retiring the old one.**
+   Restart `gbrain serve` / `gbrain autopilot` (if used) and run:
+   ```bash
+   gbrain engine status --probe
+   gbrain doctor --json
+   gbrain stats
+   gbrain sources writer status --json
+   ```
+   Confirm `engine status --probe` reports the new main URL (and matching direct route if configured), `doctor` passes `connection`, and a smoke write commits cleanly before deleting or decommissioning the old database.
+
 ## Other directions and the legacy copier
 
 - `gbrain config set migrate.graduation false` sends PGLite to Postgres
   moves through the legacy copier, which refuses brains with write history.
 - Postgres to PGLite (`gbrain migrate --to pglite`) always uses the legacy
   copier and refuses brains with history.
-- Postgres to Postgres moves use `pg_dump` or the provider's tooling.
+- Postgres to Postgres moves use a quiesced `pg_dump` / `pg_restore` cutover —
+  see [Moving between Postgres servers](#moving-between-postgres-servers) above.
 
 ## Known limits
 
