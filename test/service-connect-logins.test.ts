@@ -297,6 +297,7 @@ describe('service connect logins', () => {
     service.setTokenAnswer(answer);
     const result = await read(await connect());
     expect(typeof result === 'string' ? result : result.code).toBe(outcome);
+    expect((await saved()).secret.access_token).not.toBe('');
     if (outcome === 'read') expect(service.issued).toContain((await saved()).secret.refresh_token!);
   });
 
