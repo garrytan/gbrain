@@ -8,11 +8,12 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../src/core/connectors/db-cursor.ts';
+import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { imessageChatKey, imessagePagePath } from '../src/core/imessage/render.ts';
 import { runIMessageSync, type IMessageState } from '../src/core/imessage/imessage-source.ts';
@@ -569,6 +570,106 @@ function registerSuite(backend: TestBackend) {
         const r4 = await sync(NOW + 2 * DAY);
         expect(r4.deleted).toBe(0);
         expect(await liveSlugs(id)).toContain(slug12);
+      });
+
+      for (const committed of [false, true]) {
+        test(`B2/RT-3: Slack channel turning private hides page, retires facts, removes file from HEAD, and preserves user's local edits (committed=${committed})`, async () => {
+          const dir = join(home, `git-priv-turn-${committed ? 'comm' : 'uncomm'}-${++seq}`);
+          initRepo(dir);
+          const fake: FakeSlack = {
+            teamId: 'TACME00001',
+            users: { UALICE0001: { name: 'Alice Example' } },
+            calls: [],
+            channels: [{
+              id: CH,
+              name: 'turning-priv',
+              isPrivate: false,
+              messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Public message before channel turned private.' }],
+            }],
+          };
+          const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+          const id = await makeSource(config, dir);
+          const sync = (nowMs: number) => runSlackSync(
+            engine,
+            id,
+            parseSlackSourceConfig(config, ''),
+            { ...options },
+            { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+          );
+          await sync(NOW);
+          const relPath = slackPagePath(CH, dayOf(1));
+          const slug = slugifyPath(relPath);
+          const filePath = join(dir, relPath);
+          await engine.executeRaw(
+            `INSERT INTO facts (fact, source, source_id, source_session, visibility) VALUES ($1, 'sync:import', $2, $3, 'world')`,
+            ['Public channel fact', id, connectorFactsSession(id, slug)],
+          );
+          const edited = readFileSync(filePath, 'utf8') + '\nUSER LOCAL NOTE TO PRESERVE\n';
+          writeFileSync(filePath, edited);
+          if (committed) {
+            spawnSync('git', ['add', relPath], { cwd: dir, encoding: 'utf8' });
+            spawnSync('git', ['commit', '-q', '-m', 'user local note commit'], { cwd: dir, encoding: 'utf8' });
+          }
+
+          fake.channels[0]!.isPrivate = true;
+          const r2 = await sync(NOW + 3_600_000);
+          expect(r2.failedFiles ?? 0).toBe(0);
+          const [row] = await engine.executeRaw<{ visibility: string | null }>(
+            `SELECT frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`,
+            [id, slug],
+          );
+          expect(row?.visibility).toBe('private');
+          const activeFacts = await engine.executeRaw<{ fact: string }>(
+            'SELECT fact FROM facts WHERE source_id=$1 AND source_session=$2 AND expired_at IS NULL',
+            [id, connectorFactsSession(id, slug)],
+          );
+          expect(activeFacts).toEqual([]);
+          const headTree = spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout;
+          expect(headTree).not.toContain(relPath);
+          expect(existsSync(filePath)).toBe(true);
+          expect(readFileSync(filePath, 'utf8')).toContain('USER LOCAL NOTE TO PRESERVE');
+        });
+      }
+
+      test('W-3: failed Git commit restores prior working-tree file so a later message does not stall the day', async () => {
+        const dir = join(home, `git-hook-fail-${++seq}`);
+        initRepo(dir);
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [{
+            id: CH,
+            name: 'hook-chan',
+            messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'First message.' }],
+          }],
+        };
+        const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+        );
+        await sync(NOW);
+        // Install a failing pre-commit hook for one run while a second message arrives
+        const hook = join(dir, '.git', 'hooks', 'pre-commit');
+        writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+        chmodSync(hook, 0o755);
+        fake.channels[0]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Second message.' });
+        const rFail = await sync(NOW + 3_600_000);
+        expect(rFail.status).toBe('partial');
+
+        // Remove hook and add a third message: next sync must recover instead of stalling on revision_conflict
+        rmSync(hook);
+        fake.channels[0]!.messages.push({ ts: slackTs(at(1, 11)), user: 'UALICE0001', text: 'Third message.' });
+        const rOk = await sync(NOW + 7_200_000);
+        expect(rOk.status).toBe('synced');
+        expect(rOk.failedFiles ?? 0).toBe(0);
+        const page = await engine.getPage(slugifyPath(slackPagePath(CH, dayOf(1))), { sourceId: id });
+        expect(page?.compiled_truth).toContain('Third message.');
       });
     });
   });

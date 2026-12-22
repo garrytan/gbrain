@@ -20,7 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -437,16 +437,46 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const disk = readWorkingFile(filePath);
+      let preserveWorkingFile = false;
       if (disk && (!existing || existing.content_hash)) {
-        await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+        try {
+          await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+        } catch (error) {
+          if (isPrivate && existing && error instanceof OperationError && error.code === 'revision_conflict') preserveWorkingFile = true;
+          else throw error;
+        }
       }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       if (isPrivate) {
-        if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
+        if (existsSync(filePath)) {
+          const repoRel = checkoutPath(root, ctx.dir, relPath);
+          if (preserveWorkingFile) {
+            const { git } = await import('../git/git-run.ts');
+            if (git(root, ['ls-files', '--error-unmatch', '--', repoRel]).code === 0) {
+              const backupPath = `${filePath}.gbrain-preserve-${process.pid}-${Date.now()}`;
+              renameSync(filePath, backupPath);
+              try {
+                commitPathsLocked(ctx.dir, [repoRel], page.privateMessage, { lockWaitMs: 30_000 });
+              } finally {
+                renameSync(backupPath, filePath);
+              }
+              process.stderr.write(`[${ctx.tag}] ${sourceId}: removed ${relPath} from Git HEAD because the page is now private, and kept your local edits on disk as an untracked file\n`);
+            }
+          } else {
+            rmSync(filePath);
+            commitPathsLocked(ctx.dir, [repoRel], page.privateMessage, { lockWaitMs: 30_000 });
+          }
+        }
       } else {
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-        commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
+        try {
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
+        } catch (error) {
+          if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+          else try { rmSync(filePath); } catch { /* already gone */ }
+          throw error;
+        }
       }
     }
     const { importFromContent } = await import('../import-file.ts');
