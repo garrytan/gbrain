@@ -14,6 +14,8 @@ import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { pagesWithAdditions, querySourceEmailPages } from '../src/core/google/gmail-saved-pages.ts';
+import type { GoogleSyncDeps } from '../src/core/google/sweep-shared.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 
@@ -383,5 +385,16 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(page.slug).toBe(slug);
     await box.expectTextGone(page, 'Marigolds');
     await box.expectAdditions(slug);
+  }), 120_000);
+
+  if (mode === 'unmanaged') test('a page whose body is stored in segments counts as one with additions', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1()]);
+    await box.sync();
+    const deps = { engine, sourceId: box.id } as unknown as GoogleSyncDeps;
+    const pages = await querySourceEmailPages(deps, T);
+    expect(pages).toHaveLength(1);
+    expect([...await pagesWithAdditions(deps, pages)]).toEqual([]);
+    await engine.executeRaw(`UPDATE pages SET body_storage='segmented', compiled_truth=NULL, timeline=NULL, body_bytes=10, body_generation=1 WHERE source_id=$1 AND slug=$2`, [box.id, pages[0]!.slug]);
+    expect([...await pagesWithAdditions(deps, pages)]).toEqual([pages[0]!.slug]);
   }), 120_000);
 });

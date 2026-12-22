@@ -7,6 +7,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { assertInlineBody } from '../page-body/page-shape.ts';
 import { materializeTimeline } from '../persistence/canonical-projections.ts';
 import { slugifyPath } from '../sync.ts';
 import type { GoogleSyncDeps } from './sweep-shared.ts';
@@ -70,13 +71,13 @@ export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThr
   return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
 }
 
-/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, or a link that is not gbrain's own. */
+/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, or a link that is not gbrain's own. A page stored in segments has no inline body to read here, so it counts as one of them. */
 export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmailPage[]): Promise<Set<string>> {
   if (pages.length === 0) return new Set();
   const rows = await deps.engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p
       WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
-        AND (strpos(COALESCE(p.compiled_truth, ''), $3) > 0 OR strpos(COALESCE(p.compiled_truth, ''), $4) > 0
+        AND (p.compiled_truth IS NULL OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0
           OR COALESCE(p.timeline, '') <> ''
           OR EXISTS (SELECT 1 FROM timeline_entries e WHERE e.page_id = p.id)
           OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id)
@@ -95,6 +96,7 @@ export async function withStoredTimeline(deps: GoogleSyncDeps, relPath: string, 
   const slug = slugifyPath(relPath);
   const snapshot = await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId });
   if (!snapshot) return markdown;
+  assertInlineBody(snapshot.page, 'Gmail saved page render');
   const parsed = parseMarkdown(markdown, relPath);
   const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
   if (!carried.materialized) return markdown;
