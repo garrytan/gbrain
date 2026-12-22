@@ -4,6 +4,7 @@ import type { PageWriteOptions, PageSnapshotOptions } from '../../page-state/typ
 import type { GetPageOpts, Page, PageFilters, PageInput, PageReadScope } from '../../types.ts';
 import { toGetPage, toListPage, toPutPage, withIsoDates } from '../store-codec.ts';
 import { sourceOriginScope } from '../../persistence/origin-guard.ts';
+import { normalizeSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -115,7 +116,14 @@ export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (br
  * exact half; a name it cannot find exactly is refused, since "no exact page" is not "nothing resembles it".
  */
 export const resolveSlugs: StoreMember<[partial: string, opts?: PageReadScope], string[]> = async (brain, partial, opts) => {
-  const found: string[] = await storeCall({ member: 'resolveSlugs' }, () => brain.resolveSlugs(partial, takeOptions('resolveSlugs', opts, ['sourceId', 'sourceIds'])));
+  const scope = takeOptions('resolveSlugs', opts, ['sourceId', 'sourceIds']);
+  const found: string[] = await storeCall({ member: 'resolveSlugs' }, () => brain.resolveSlugs(partial, scope));
+  if (found.length === 1 && found[0] === partial) return found;
+  const normalized = partial.includes('/') ? normalizeSlug(partial) : partial.normalize('NFC');
+  if (normalized && normalized !== partial) {
+    const again: string[] = await storeCall({ member: 'resolveSlugs' }, () => brain.resolveSlugs(normalized, scope));
+    if (again.length === 1 && again[0] === normalized) return again;
+  }
   if (found.length === 0) refuseMember('resolveSlugs', 'a name with no exact page needs trigram matching');
   return found;
 };
