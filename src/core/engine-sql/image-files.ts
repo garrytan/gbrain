@@ -13,6 +13,7 @@ import type { BrainEngine, FileRow, FileSpec } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import type { Page } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
+import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 
 export const IMAGE_IMPORT_STORAGE_ORIGIN = 'image_import';
 
@@ -107,14 +108,14 @@ export function isLegacyUnmarkedImageSourceFile(
   storagePath: string,
   ctx: LegacyImageSourceFileContext,
 ): boolean {
-  if (ctx.fileSourceId && ctx.pageSourceId && ctx.fileSourceId !== ctx.pageSourceId) {
-    return true;
-  }
-  if (!ctx.isImagePage) return false;
   if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
     const record = metadata as Record<string, unknown>;
     if (typeof record.storage === 'string' && record.storage.length > 0) return false;
   }
+  if (ctx.fileSourceId && ctx.pageSourceId && ctx.fileSourceId !== ctx.pageSourceId) {
+    return true;
+  }
+  if (!ctx.isImagePage) return false;
   const normStorage = normalizeImageStoragePath(storagePath).toLowerCase();
   const candidates = [
     ctx.pageSourcePath,
@@ -268,4 +269,56 @@ export async function deleteRenamedImageAssetFile(
     [sourceId, pageId, paths, oldSlug],
   );
   return rows.length;
+}
+
+/**
+ * Rebinds same-source (or source-less) slug-only (`page_id IS NULL`) attachments
+ * left at `oldSlug` onto the moved image page (`newSlug`, `pageId`) so moving a
+ * restricted image never drops their page-level access checks under `file_list`
+ * and `file_url`. Runs after `deleteRenamedImageAssetFile` removes the image's
+ * own repo-asset row.
+ */
+export async function rebindRenamedImageSlugAttachments(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  pageId: number,
+  oldSlug: string,
+  newSlug: string,
+): Promise<number> {
+  if (oldSlug === newSlug) return 0;
+  const rows = await exec.executeRaw<{ id: number }>(
+    `UPDATE files
+        SET page_slug = $3, page_id = $4
+      WHERE (source_id = $1 OR source_id IS NULL)
+        AND page_id IS NULL
+        AND page_slug = $2
+      RETURNING id`,
+    [sourceId, oldSlug, newSlug, pageId],
+  );
+  return rows.length;
+}
+
+/**
+ * True when moving a restricted image page off `oldSlug` would leave a foreign-source
+ * slug-only (`page_id IS NULL`) attachment at `oldSlug` without any remaining
+ * restricted page guarding that slug under `fileReadableSql`.
+ */
+export async function hasExposedForeignSlugAttachments(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  oldSlug: string,
+): Promise<boolean> {
+  const rows = await exec.executeRaw<{ n: number }>(
+    `SELECT count(*)::int AS n
+       FROM files f
+       JOIN pages mp ON mp.source_id = $1 AND mp.slug = $2 AND mp.deleted_at IS NULL
+      WHERE f.page_id IS NULL
+        AND f.page_slug = $2
+        AND f.source_id IS NOT NULL
+        AND f.source_id <> $1
+        AND NOT ${privatePagesFilterFragment('mp')}
+        AND NOT EXISTS (SELECT 1 FROM pages fp WHERE fp.slug = $2 AND fp.id <> mp.id AND NOT ${privatePagesFilterFragment('fp')})`,
+    [sourceId, oldSlug],
+  );
+  return Number(rows[0]?.n ?? 0) > 0;
 }

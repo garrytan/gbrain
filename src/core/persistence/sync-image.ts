@@ -25,7 +25,12 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import { bindOrigin } from './origin-guard.ts';
-import { attachRenamedImagePage, deleteRenamedImageAssetFile } from '../engine-sql/image-files.ts';
+import {
+  attachRenamedImagePage,
+  deleteRenamedImageAssetFile,
+  hasExposedForeignSlugAttachments,
+  rebindRenamedImageSlugAttachments,
+} from '../engine-sql/image-files.ts';
 
 /** The frozen intent fields of an image entry: the bytes as base64 and their hash (`rawHash` and `content` agree on a committed, clean file). */
 export function frozenImageIntent(bytes: Buffer): { content: string; contentHash: string } {
@@ -109,6 +114,13 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
     noop: ready.noop && !ctx.renamedFrom, contentUnchanged: ready.noop && !ctx.renamedFrom, deferEmbedding: true, apply: async tx => {
       let movedPreimage: PageSnapshot | null = null;
       if (ctx.renamedFrom) {
+        if (await hasExposedForeignSlugAttachments(tx, row.source_id, ctx.renamedFrom.slug)) {
+          throw refuse(
+            'invalid_params',
+            'Renaming this restricted image would leave an unbound attachment in another source without access protection.',
+            `Another source has a slug-only attachment at ${ctx.renamedFrom.slug} that relied on this restricted image's slug for read protection. Bind or remove that attachment first, then sync again.`,
+          );
+        }
         if (await tx.updateSlug(ctx.renamedFrom.slug, row.slug, source) !== 1) {
           throw refuse('page_identity_changed', 'The renamed page could not move to its new slug.',
             `Page ${ctx.renamedFrom.slug} could not move to ${row.slug}.`);
@@ -123,6 +135,7 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
           movedPreimage.page.source_path,
           ctx.renamedFrom.slug,
         ]);
+        await rebindRenamedImageSlugAttachments(tx, row.source_id, movedPreimage.page.id, ctx.renamedFrom.slug, row.slug);
       }
       await ready.apply(tx, movedPreimage);
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, liveOnly: true });

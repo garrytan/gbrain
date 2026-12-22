@@ -1337,6 +1337,98 @@ for (const backend of testBackends()) {
         expect(reRow?.frontmatter?.readable_by).toEqual(['alice-example']);
         expect(reRow?.frontmatter?.pinned_question).toBe(true);
         expect(reRow?.page_readers).toEqual(['member:alice-example']);
+
+        // Slug-only (page_id=NULL) same-source attachment uploaded before a restricted image existed
+        // must move & bind to the renamed image and remain hidden from unauthorized remote callers.
+        const slugOnlyOld = `notes/slug-only-old-${tag}.png`;
+        const slugOnlyNew = `notes/slug-only-new-${tag}.png`;
+        const { sourceId: soSrc, root: soRoot } = await setupManagedSource({
+          'README.md': '# Slug Only\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: soSrc, noPull: true })).status).toBe('first_sync');
+        const prePdf = join(home, `pre-slug-only-${tag}.pdf`);
+        writeFileSync(prePdf, Buffer.from(`pre-existing-secret-${tag}`));
+        const preUp = await callOp('file_upload', soSrc, { path: prePdf, page_slug: slugOnlyOld });
+        const prePath = String(preUp.storage_path);
+        const [preRow] = await engine.executeRaw<{ page_id: number | null; page_slug: string | null }>(
+          'SELECT page_id, page_slug FROM files WHERE storage_path = $1',
+          [prePath],
+        );
+        expect(preRow?.page_id).toBeNull();
+        expect(preRow?.page_slug).toBe(slugOnlyOld);
+
+        writeRepoFile(soRoot, slugOnlyOld, pngWithTag(`slug-only-img-${tag}`));
+        commit(soRoot, 'add restricted image after pre-upload');
+        expect((await performManagedSync(engine, { sourceId: soSrc, noPull: true })).status).toBe('synced');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [soSrc, slugOnlyOld],
+          [{ readable_by: ['alice-example'] }],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const soSnap = (await engine.readPageSnapshot(slugOnlyOld, { sourceId: soSrc, includeDeleted: true }))!;
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [soSnap.page.id, soSnap.revision],
+        );
+        expect(await callOp('file_list', soSrc, { slug: slugOnlyOld }, true)).toEqual([]);
+        await expect(callOp('file_url', soSrc, { storage_path: prePath }, true)).rejects.toThrow(/File not found/);
+
+        git(soRoot, 'mv', slugOnlyOld, slugOnlyNew);
+        commit(soRoot, 'rename restricted image with slug-only attachment');
+        const soRenamed = await performManagedSync(engine, { sourceId: soSrc, noPull: true });
+        expect(soRenamed.status).toBe('synced');
+        expect(soRenamed.renamed).toBe(1);
+        const movedSoPage = (await engine.getPage(slugOnlyNew, { sourceId: soSrc }))!;
+        const [reboundRow] = await engine.executeRaw<{ page_id: number | null; page_slug: string | null }>(
+          'SELECT page_id, page_slug FROM files WHERE storage_path = $1',
+          [prePath],
+        );
+        expect(Number(reboundRow?.page_id)).toBe(Number(movedSoPage.id));
+        expect(reboundRow?.page_slug).toBe(slugOnlyNew);
+        expect(await callOp('file_list', soSrc, { slug: slugOnlyOld }, true)).toEqual([]);
+        expect(await callOp('file_list', soSrc, { slug: slugOnlyNew }, true)).toEqual([]);
+        await expect(callOp('file_url', soSrc, { storage_path: prePath }, true)).rejects.toThrow(/File not found/);
+        expect((await withCallerAccess(aliceAccess, () => callOp('file_url', soSrc, { storage_path: prePath }, true))).storage_path).toBe(prePath);
+
+        // Foreign-source slug-only (page_id=NULL) attachment relying on a restricted image's slug
+        // must hold/refuse the in-place move so the foreign attachment never becomes readable.
+        const foreignOld = `notes/foreign-so-old-${tag}.png`;
+        const foreignNew = `notes/foreign-so-new-${tag}.png`;
+        const { sourceId: foreignAttSrc } = await setupManagedSource({ 'README.md': '# Other\n' });
+        const { sourceId: foreignImgSrc, root: foreignImgRoot } = await setupManagedSource({
+          [foreignOld]: pngWithTag(`foreign-so-img-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: foreignAttSrc, noPull: true })).status).toBe('first_sync');
+        expect((await performManagedSync(engine, { sourceId: foreignImgSrc, noPull: true })).status).toBe('first_sync');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [foreignImgSrc, foreignOld],
+          [{ visibility: 'private' }],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const foreignSnap = (await engine.readPageSnapshot(foreignOld, { sourceId: foreignImgSrc, includeDeleted: true }))!;
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [foreignSnap.page.id, foreignSnap.revision],
+        );
+        const foreignPdf = join(home, `foreign-so-${tag}.pdf`);
+        writeFileSync(foreignPdf, Buffer.from(`foreign-secret-${tag}`));
+        const foreignUp = await callOp('file_upload', foreignAttSrc, { path: foreignPdf, page_slug: foreignOld });
+        const foreignAttPath = String(foreignUp.storage_path);
+        expect(await callOp('file_list', foreignAttSrc, { slug: foreignOld }, true)).toEqual([]);
+        await expect(callOp('file_url', foreignAttSrc, { storage_path: foreignAttPath }, true)).rejects.toThrow(/File not found/);
+        git(foreignImgRoot, 'mv', foreignOld, foreignNew);
+        commit(foreignImgRoot, 'rename restricted image with foreign slug-only attachment');
+        const foreignSync = await performManagedSync(engine, { sourceId: foreignImgSrc, noPull: true });
+        expect(foreignSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(foreignOld, { sourceId: foreignImgSrc })).not.toBeNull();
+        expect(await callOp('file_list', foreignAttSrc, { slug: foreignOld }, true)).toEqual([]);
+        await expect(callOp('file_url', foreignAttSrc, { storage_path: foreignAttPath }, true)).rejects.toThrow(/File not found/);
       }), 240_000);
 
     test('page purge reports surviving git-lane (.raw) attachments as incomplete residuals without deleting unrelated backend objects', () =>
@@ -1874,11 +1966,80 @@ for (const backend of testBackends()) {
         expect(crossPurgedB.status).toBe('purged');
         expect(existsSync(join(storageDir, crossOldRel))).toBe(true);
         expect(readFileSync(join(storageDir, crossOldRel))).toEqual(crossBytesA);
-        expect(await engine.getFile(crossSrcA, crossOldRel)).not.toBeNull();
+        // Hijacked row is removed (no orphaned page_id=NULL row left readable), while source A's stored bytes survive intact.
+        expect(await engine.getFile(crossSrcA, crossOldRel)).toBeNull();
         expect(crossPurgedB.purge.blobs_deleted).toBe(0);
-        expect(crossPurgedB.purge.blobs_remaining).toEqual([crossNewRel]);
+        expect(new Set(crossPurgedB.purge.blobs_remaining)).toEqual(new Set([crossOldRel, crossNewRel]));
         expect(crossPurgedB.receipt?.completion).toBe('incomplete');
         expect(crossPurgedB.receipt?.exit_code).toBe(75);
+
+        // 6. Pre-#13008 cross-source upload rows (explicit metadata.storage='local' or 'git', page_id=B, source_id=A):
+        // purging page B must still sweep the row (deleting backend bytes for 'local' and reporting incomplete for 'git').
+        const legacyLocalSlug = `notes/pre13008-local-${tag}`;
+        const legacyGitSlug = `notes/pre13008-git-${tag}`;
+        const { sourceId: preSrcB } = await setupManagedSource({
+          [`${legacyLocalSlug}.md`]: '---\ntype: note\ntitle: Pre13008 Local\n---\n# Pre13008 Local\n',
+          [`${legacyGitSlug}.md`]: '---\ntype: note\ntitle: Pre13008 Git\n---\n# Pre13008 Git\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: preSrcB, noPull: true })).status).toBe('first_sync');
+        const preLocalPage = (await engine.getPage(legacyLocalSlug, { sourceId: preSrcB }))!;
+        const preGitPage = (await engine.getPage(legacyGitSlug, { sourceId: preSrcB }))!;
+        const preLocalKey = `${legacyLocalSlug}/private-${tag}.pdf`;
+        const preLocalBytes = Buffer.from(`pre13008-local-bytes-${tag}`);
+        mkdirSync(join(storageDir, preLocalKey, '..'), { recursive: true });
+        writeFileSync(join(storageDir, preLocalKey), preLocalBytes);
+        await engine.upsertFile({
+          source_id: crossSrcA,
+          page_slug: legacyLocalSlug,
+          page_id: preLocalPage.id,
+          filename: `private-${tag}.pdf`,
+          storage_path: preLocalKey,
+          mime_type: 'application/pdf',
+          size_bytes: preLocalBytes.length,
+          content_hash: sha(preLocalBytes),
+          metadata: { storage: 'local' },
+        });
+        const preLocalSnap = await engine.readPageSnapshot(legacyLocalSlug, { sourceId: preSrcB, includeDeleted: true });
+        const preLocalPurged = await callOp('delete_page', preSrcB, {
+          slug: legacyLocalSlug,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: preLocalSnap!.revision,
+        });
+        expect(preLocalPurged.status).toBe('purged');
+        expect(preLocalPurged.purge.removed.files).toBe(1);
+        expect(preLocalPurged.purge.blobs_deleted).toBe(1);
+        expect(preLocalPurged.purge.blobs_remaining).toEqual([]);
+        expect(existsSync(join(storageDir, preLocalKey))).toBe(false);
+        expect(await engine.getFile(crossSrcA, preLocalKey)).toBeNull();
+
+        const preGitKey = `notes/.raw/pre13008-git-${tag}/secret.pdf`;
+        const preGitBytes = Buffer.from(`pre13008-git-bytes-${tag}`);
+        await engine.upsertFile({
+          source_id: crossSrcA,
+          page_slug: legacyGitSlug,
+          page_id: preGitPage.id,
+          filename: 'secret.pdf',
+          storage_path: preGitKey,
+          mime_type: 'application/pdf',
+          size_bytes: preGitBytes.length,
+          content_hash: sha(preGitBytes),
+          metadata: { storage: 'git' },
+        });
+        const preGitSnap = await engine.readPageSnapshot(legacyGitSlug, { sourceId: preSrcB, includeDeleted: true });
+        const preGitPurged = await callOp('delete_page', preSrcB, {
+          slug: legacyGitSlug,
+          purge: true,
+          request_id: randomUUID(),
+          expected_revision: preGitSnap!.revision,
+        });
+        expect(preGitPurged.status).toBe('purged');
+        expect(preGitPurged.purge.removed.files).toBe(1);
+        expect(preGitPurged.purge.blobs_deleted).toBe(0);
+        expect(preGitPurged.purge.blobs_remaining).toEqual([preGitKey]);
+        expect(await engine.getFile(crossSrcA, preGitKey)).toBeNull();
+        expect(preGitPurged.receipt?.completion).toBe('incomplete');
+        expect(preGitPurged.receipt?.exit_code).toBe(75);
       }), 240_000);
   });
 }

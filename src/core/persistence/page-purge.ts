@@ -501,7 +501,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     complete = complete && census.complete && timelineRows.length <= timelineCap;
     if (has('persistence_effects')) removed.persistence_effects = await stripPageGitNotes(tx, sourceId, slug);
   }
-  const files = has('files') ? await tx.executeRaw<{ source_id: string | null; storage_path: string; metadata: unknown; content_hash: string | null }>(`DELETE FROM files WHERE (source_id=$3 OR source_id IS NULL) AND (page_id=$1 OR (page_id IS NULL AND page_slug=$2))
+  const files = has('files') ? await tx.executeRaw<{ source_id: string | null; storage_path: string; metadata: unknown; content_hash: string | null }>(`DELETE FROM files WHERE (page_id=$1 OR (page_id IS NULL AND page_slug=$2 AND (source_id=$3 OR source_id IS NULL)))
     RETURNING source_id, storage_path, metadata, content_hash`, [pageId, slug, sourceId]) : [];
   if (has('files')) removed.files = files.length;
   if (has('derived_generations') && has('derived_generation_items')) {
@@ -708,7 +708,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
         const imageRepoPath = page.source_path ?? slug;
         if (isImagePage && imageRepoPath) {
           const normalized = normalizeImageStoragePath(imageRepoPath);
-          if (normalized && !allRepoBlobs.some(p => normalizeImageStoragePath(p).toLowerCase() === normalized.toLowerCase())) {
+          if (normalized && !allRepoBlobs.some(p => normalizeImageStoragePath(p) === normalized)) {
             allRepoBlobs.push(normalized);
           }
         }
