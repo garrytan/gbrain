@@ -167,7 +167,7 @@ for (const backend of testBackends()) {
         write(dir, 'ideas/first.md', note('First'));
         await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('notes','notes',$1,'{}')", [dir]);
         const sync = (dryRun = false) => isolated(() => performSync(target, { sourceId: 'notes', noEmbed: true, noPull: true, dryRun }));
-        const stamp = async () => String((await target.getSource('notes'))?.last_sync_at);
+        const stamp = async () => new Date((await target.getSource('notes'))!.last_sync_at!).getTime();
         expect((await sync()).status).toBe('synced');
         const synced = await stamp();
         writeFileSync(join(dir, '.gbrain-export-status'), 'GBRAIN EXPORT INCOMPLETE\n');
