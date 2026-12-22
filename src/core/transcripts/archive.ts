@@ -65,7 +65,7 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
-import { settleAcceptedDays } from './archive-receipt.ts';
+import { readIndexDays, settleAcceptedDays, storeIndexDays } from './archive-receipt.ts';
 import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
@@ -870,7 +870,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const snapshotPool = opts.snapshotPool ?? createHermesSnapshotPool();
   const pending: ArchiveDayOutcome[] = [];
   const pendingKey = INDEX_PENDING_PREFIX + sourceId;
-  const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`)));
+  const indexPending = readIndexDays(dryRun ? null : await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`));
+  const touched = new Set<string>(indexPending.days);
+  const indexHeld = (day: string) => opts.mode === 'backfill' || indexPending.held.has(day);
   const embedLive = opts.mode === 'run' && opts.embed === true;
   const embedSlugs = new Set<string>();
   let batch: DayWrite[] = [];
@@ -890,7 +892,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         for (const part of w.parts) embedSlugs.add(part.slug);
       }
     }
-    if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify([...touched].sort()));
+    if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(touched, indexHeld));
     batch = [];
     batchBytes = 0;
   };
@@ -1093,17 +1095,17 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     const view = new Map(ledger);
     const days = new Set(touched);
     for (const w of batch) if (w.ledger) { view.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger); days.add(w.outcome.day); }
-    indexWrites = buildDayIndexWrites(days, view, tz.timezone, owners, opts.mode);
+    indexWrites = buildDayIndexWrites(days, view, tz.timezone, owners, indexHeld);
     batch.push(...indexWrites);
     await flushBatch();
   } else {
     await flushBatch();
     if (touched.size) {
-      indexWrites = buildDayIndexWrites(touched, ledger, tz.timezone, owners, opts.mode);
+      indexWrites = buildDayIndexWrites(touched, ledger, tz.timezone, owners, indexHeld);
       await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, indexWrites);
     }
   }
-  if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day).sort()));
+  if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day), indexHeld));
   recordArchiveOutcomes(result, pending, indexWrites);
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
@@ -1112,15 +1114,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   return result;
 }
 
-function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerEntry>, timezone: string, owners: string[] | undefined, mode: ArchiveRunOpts['mode']): DayWrite[] {
+function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerEntry>, timezone: string, owners: string[] | undefined, held: (day: string) => boolean): DayWrite[] {
   return [...days].sort().map(day => {
     const dayEntries: DayIndexEntry[] = [];
     for (const e of view.values()) {
       if (e.day !== day || !e.slug || e.held) continue;
       dayEntries.push({ slug: e.slug, harness: e.harness, messages: e.messages ?? 0 });
     }
-    const page = renderDayIndex(day, timezone, dayEntries, owners, mode === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : undefined);
-    return { outcome: { harness: 'index', conversation_key_hash: '', day, status: 'planned', slug: page.slug }, parts: [page], harness: 'index', hold: mode === 'backfill' ? 'backfill' : null, staleSlugs: [] };
+    const page = renderDayIndex(day, timezone, dayEntries, owners, held(day) ? ARCHIVE_BACKFILL_HOLD_REASON : undefined);
+    return { outcome: { harness: 'index', conversation_key_hash: '', day, status: 'planned', slug: page.slug }, parts: [page], harness: 'index', hold: held(day) ? 'backfill' : null, staleSlugs: [] };
   });
 }
 
@@ -1220,15 +1222,6 @@ async function embedArchivedSlugs(
   }
 }
 
-function readDays(value: string | null): string[] {
-  try {
-    const days = JSON.parse(value ?? '[]') as unknown;
-    return Array.isArray(days) ? days.filter((d): d is string => typeof d === 'string' && DAY_RE.test(d)) : [];
-  } catch {
-    return [];
-  }
-}
-
 async function pageExists(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
   return (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug])).length > 0;
 }
@@ -1270,7 +1263,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
   const applyHold = async (w: DayWrite) => {
-    const ids = w.hold ? await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, w.parts.map(p => p.slug)]) : [];
+    // A backfilled day can bring a deleted page back under its old id, with the budget it had: hold that one too.
+    const ids = w.hold ? await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND (deleted_at IS NULL OR $3::boolean)', [sourceId, w.parts.map(p => p.slug), w.hold === 'backfill']) : [];
     for (const { id } of ids) {
       if (w.hold === 'backfill') await holdPageEmbedding(engine, id, ARCHIVE_BACKFILL_HOLD_REASON);
       else if (w.hold === 'open') await holdPageEmbedding(engine, id, ARCHIVE_OPEN_DAY_HOLD_REASON);

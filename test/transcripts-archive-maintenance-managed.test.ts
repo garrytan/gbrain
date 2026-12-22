@@ -271,6 +271,24 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     for (const text of ['first question', 'first answer', 'third answer']) expect(await grokPage(day)).toContain(text);
   }, 240_000);
 
+  for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} whose first part was cancelled while the second still waits is not shortened by a run in between`, async () => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    const six = long([...FOUR, 'third question', 'third answer']);
+    writeGrok(six, day, '2026-11-09T13:00:00Z');
+    const restore = stallCoordinator();
+    try {
+      expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      await cancelWaiting(slug => slug.includes('/grok/') && !slug.endsWith('-p2'));
+      writeGrok(six.slice(0, 5), day, '2026-11-09T15:00:00Z');
+      expect((await maintainGrok('2026-11-09T16:00:00Z', 1_500)).record).toMatchObject({ written: 0, errors: [] });
+    } finally { restore(); }
+    await settledRequests();
+    expect(await grokPage(day)).toContain('third answer');
+    await maintainGrok('2026-11-09T21:00:00Z');
+    await settledRequests();
+    for (const text of ['first question', 'second answer', 'third question', 'third answer']) expect(await grokPage(day)).toContain(text);
+  }, 240_000);
+
   for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is completed by the next pass`, async () => {
     await engine.setConfig('pages.max_bytes', '32768');
     writeGrok(long([...FOUR, 'third question', 'third answer']), day, '2026-11-09T13:00:00Z');
