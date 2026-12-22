@@ -17,8 +17,8 @@
  * it once one conversation has been written, so a slow reader still moves forward every pass).
  * On a managed brain each day page is a put_page write request through the write coordinator (submitPageMutation),
  * under the same local_cli identity as gbrain transcripts archive run; the wait for it counts against the budget, and a
- * write the coordinator accepted but has not published yet is submitted again by later runs until it is published, and
- * keeps the backfill open, as a held day does.
+ * write the coordinator accepted but has not published yet keeps the backfill open, as a held day does. Later runs leave that
+ * day alone until the whole write has settled, and then add what the chat has gained since.
  *
  * Never throws: every outcome, an archive error included, is recorded in transcripts.archive.last_maintenance, which
  * the transcript_archive_freshness doctor check reads. No fact extraction, no Dream synthesis, and no embedding call

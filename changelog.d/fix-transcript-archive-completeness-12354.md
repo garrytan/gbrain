@@ -13,6 +13,6 @@ important: data-loss
 - `gbrain transcripts ingest --since last` no longer skips turns written while the previous run was reading, and a session stamped ahead of the clock no longer hides every session until that date. A watermark already ahead of the clock is discarded, and the next run reads everything once (#12641).
 - The conversation archive keeps adding to a Grok session's pages as the session grows, over several days too, and archives a repeated reply each time. Grok records no time per message, so the first archived day used to be kept as if the log had been reset. An archived turn now stays on its day, and new turns are dated to the session's latest activity. A session whose earlier turns were never archived is completed by the next maintenance passes, on the day it was created (#12639).
 
-A page that an earlier release overwrote is rebuilt when you run `gbrain transcripts ingest <file>` on that session's files, if you still have them. Don't run `ingest --all` for this. Importing a Grok chat again after Grok compacted it, or a Codex chat over 50 MB, removes turns from its saved page (#13414).
+A page that an earlier release overwrote is rebuilt when you run `gbrain transcripts ingest <file>` on that session's files, if you still have them. Don't run `ingest --all` for this.
 
 <!-- behavior-change: transcript_resume_pages_12714 -->

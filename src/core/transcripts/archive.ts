@@ -872,7 +872,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const pendingKey = INDEX_PENDING_PREFIX + sourceId;
   const indexPending = readIndexDays(dryRun ? null : await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`));
   const touched = new Set<string>(indexPending.days);
-  const indexHeld = (day: string) => opts.mode === 'backfill' || indexPending.held.has(day);
+  const indexHeld = (day: string) => opts.mode === 'backfill' || day < from || indexPending.held.has(day);
   const embedLive = opts.mode === 'run' && opts.embed === true;
   const embedSlugs = new Set<string>();
   let batch: DayWrite[] = [];

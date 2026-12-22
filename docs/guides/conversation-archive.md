@@ -80,7 +80,7 @@ exists.
 On a managed brain the pass writes each day page as a `put_page` write request through the write coordinator, under the
 same local identity as `gbrain transcripts archive run` (`local_cli`). Waiting for the coordinator counts against the
 120 seconds; a write it accepted but has not published yet counts as archived, publishes on the coordinator's next turn,
-and is not written again.
+and is not written again. Turns the chat gains in the meantime are added by the first pass after it was published.
 
 ## Grok sessions
 

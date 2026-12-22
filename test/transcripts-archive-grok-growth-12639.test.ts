@@ -256,6 +256,21 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await statuses('2026-11-12T14:00:00Z')).map(([day, , messages]) => [day, messages])).toEqual([['2026-11-10', 4], ['2026-11-11', 1], ['2026-11-12', 1]]);
   }, 120_000);
 
+  test('a reply an earlier release archived twice at the same time is not saved again on the day the session goes on', async () => {
+    const createdOnly = (writtenAt: string) => {
+      writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));
+      touch(writtenAt);
+    };
+    writeFileSync(log, SYSTEM + user('question one') + assistant('Confirmed the deployment.') + user('question two') + assistant('Confirmed the deployment.'));
+    createdOnly('2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'question one'], ['assistant', '2026-11-10T10:00:00.000Z', 'Confirmed the deployment.'], ['user', '2026-11-10T10:00:00.000Z', 'question two']]);
+    appendFileSync(log, user('day two question') + assistant('Confirmed the deployment.'));
+    summary('2026-11-10T10:00:00Z', '2026-11-12T13:00:00Z');
+    expect((await statuses('2026-11-12T14:00:00Z')).map(([day, , messages]) => [day, messages])).toEqual([['2026-11-10', 4], ['2026-11-12', 2]]);
+    expect((await turns()).filter(t => t === 'Confirmed the deployment.')).toHaveLength(3);
+  }, 120_000);
+
   test('new turns of a session whose summary has no activity time are dated by the log', async () => {
     const createdOnly = (writtenAt: string) => {
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));

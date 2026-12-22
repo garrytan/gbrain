@@ -248,8 +248,8 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   const lost = before.ids ? gone.length > 0 : fewer;
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const partial = (session.meta.raw as { partial_copy?: unknown } | undefined)?.partial_copy === true;
-  if (before.ids && before.reread === false && !gone.length && !fewer && (before.hash || (before.pending && !partial))) return write;
   if (before.pending) return { ...write, state: 'waiting' };
+  if (before.ids && before.reread === false && !gone.length && !fewer && before.hash) return write;
   if (partial && before.hash) return { ...write, state: 'kept' };
   const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
   if (!saved) return { ...write, state: lost && before.hash ? 'kept' : 'write' };

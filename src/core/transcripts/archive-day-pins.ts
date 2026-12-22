@@ -63,7 +63,7 @@ export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived
  * time into the id, and a day held at most two of those: its first and its last, which its page records. Null unless
  * every archived id is a message the session still holds, so a log that was reset keeps its page.
  */
-async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug: string; ids: string[] }, session: ParsedSession, taken: (index: number) => boolean): Promise<Map<number, string> | null> {
+async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug: string; ids: string[]; messages?: number }, session: ParsedSession, taken: (index: number) => boolean): Promise<Map<number, string> | null> {
   const day = (await engine.getPage(row.slug, { sourceId }))?.frontmatter.transcript_archive as { first_ts?: string; last_ts?: string } | undefined;
   const stamps = [day?.first_ts, day?.last_ts].filter((time): time is string => !!time);
   const missing = new Set(row.ids);
@@ -72,6 +72,13 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   for (const own of [true, false]) session.messages.forEach((m, i) => {
     if (taken(i) || times.has(i)) return;
     const time = stamps.find(timestamp => (!own || timestamp === m.timestamp) && missing.delete(archiveMessageId({ role: m.role, timestamp, text: m.text })));
+    if (time) times.set(i, time);
+  });
+  // `ids` names a reply given twice at one time once, while `messages` counts both.
+  const named = new Set(row.ids);
+  if (missing.size === 0) session.messages.forEach((m, i) => {
+    if (times.size >= (row.messages ?? 0) || taken(i) || times.has(i)) return;
+    const time = stamps.find(timestamp => named.has(archiveMessageId({ role: m.role, timestamp, text: m.text })));
     if (time) times.set(i, time);
   });
   return missing.size === 0 ? new Map([...times].sort(([a], [b]) => a - b)) : null;

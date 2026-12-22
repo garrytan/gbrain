@@ -183,6 +183,16 @@ describe('GST-5928: live-session archive embedding option & quiet_minutes=0', ()
     expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
   }, 60_000);
 
+  test('the list page of an older day an earlier release left unwritten waits for approval when an ordinary run writes it', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-index-old', [['user', '2026-12-08T10:00:00.000Z', 'Backfilled acme-example notes.']])])];
+    await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers, now: new Date('2026-12-14T10:00:00.000Z') });
+    await engine.executeRaw("DELETE FROM pages WHERE slug = 'conversations/days/2026-12-08'");
+    await engine.setConfig('transcripts.archive.index_pending.conversations', JSON.stringify(['2026-12-08']));
+    await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-15T10:00:00.000Z') });
+    const page = (await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' }))!;
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
+  }, 60_000);
+
   test('a deleted day already open for embedding stays held when a backfill brings it back', async () => {
     const reader = (more: boolean) => [staticReader('codex', [conversation('codex', 'back', [['user', '2026-12-08T10:00:00.000Z', 'first question'], ...(more ? [['user', '2026-12-08T18:00:00.000Z', 'a turn the pass missed'] as ['user', string, string]] : [])], undefined, { origin: 'synthetic' })])];
     for (const at of ['2026-12-08T10:05:00.000Z', '2026-12-09T09:00:00.000Z']) await runTranscriptArchive(engine, { mode: 'run', readers: reader(false), now: new Date(at) });

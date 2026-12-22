@@ -289,6 +289,32 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     for (const text of ['first question', 'second answer', 'third question', 'third answer']) expect(await grokPage(day)).toContain(text);
   }, 240_000);
 
+  test('a Grok day that grew while its first write still waited keeps every part of that write in view', async () => {
+    await engine.setConfig('pages.max_bytes', '32768');
+    const day = '2026-11-09';
+    const eight = long([...FOUR, 'third question', 'third answer', 'fourth question', 'fourth answer']);
+    writeGrok(eight.slice(0, 6), day, '2026-11-09T13:00:00Z');
+    const restore = stallCoordinator();
+    try {
+      expect((await maintainGrok('2026-11-09T14:00:00Z', 1_500)).record?.accepted).toBeGreaterThanOrEqual(1);
+      const second = (await engine.executeRaw<{ request_id: string }>("SELECT request_id::text AS request_id FROM persistence_requests WHERE slug LIKE '%/grok/%-p2'")).map(r => r.request_id);
+      expect(second).toHaveLength(1);
+      writeGrok(eight.slice(0, 7), day, '2026-11-09T15:00:00Z');
+      await maintainGrok('2026-11-09T16:00:00Z', 1_500);
+      const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
+      for (const q of await engine.executeRaw<{ request_id: string }>("SELECT request_id::text AS request_id FROM persistence_requests WHERE slug LIKE '%/grok/%' AND state NOT IN ('committed','failed','cancelled')")) {
+        if (!second.includes(q.request_id)) await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
+      }
+      writeGrok(eight.slice(0, 2), day, '2026-11-09T17:00:00Z');
+      await maintainGrok('2026-11-09T18:00:00Z', 1_500);
+    } finally { restore(); }
+    await settledRequests();
+    expect(await grokPage(day)).toContain('third answer');
+    writeGrok([...eight.slice(0, 2), ...eight.slice(6), ...long(['fifth question', 'fifth answer'])], day, '2026-11-09T19:00:00Z');
+    for (const at of ['2026-11-09T20:00:00Z', '2026-11-09T21:00:00Z']) { await maintainGrok(at); await settledRequests(); }
+    for (const text of ['first question', 'first answer', 'third answer', 'fourth answer', 'fifth answer']) expect(await grokPage(day)).toContain(text);
+  }, 240_000);
+
   for (const day of ['2026-11-09', '2026-10-01']) test(`a Grok day of ${day} published in part is completed by the next pass`, async () => {
     await engine.setConfig('pages.max_bytes', '32768');
     writeGrok(long([...FOUR, 'third question', 'third answer']), day, '2026-11-09T13:00:00Z');
