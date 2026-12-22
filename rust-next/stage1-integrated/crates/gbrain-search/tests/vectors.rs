@@ -315,3 +315,33 @@ fn many_hidden_puts_never_make_a_search_miss_an_edited_page() {
         done.store(true, SeqCst);
     });
 }
+
+/// Each edit moves the nearest vector to the page's other item. A search never takes one item from the old version and one from the new.
+#[test]
+fn a_search_never_mixes_two_versions_of_a_page() {
+    let temp = Temp::new();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    (10..40).for_each(|p| index.put(p, 1, &[(0, &at(0.5))]).unwrap());
+    let put = |lsn: u64| {
+        let near = (lsn % 100) as usize;
+        let items: Vec<_> = (0..100).map(|i| at(if i == near { 1.0 } else { 0.6 })).collect();
+        index.put(1, lsn, &items.iter().enumerate().map(|(i, v)| (i as u32, &v[..])).collect::<Vec<_>>()).unwrap();
+    };
+    put(1);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !done.load(SeqCst) {
+                    let hits = index.search(&at(1.0), None, 100).unwrap();
+                    assert!(hits.iter().all(|h| h.page == 1 && h.text_lsn == hits[0].text_lsn), "{hits:?}");
+                    assert!(hits.len() == 100 && hits[0].score > 0.99 && hits[1].score < 0.7, "{hits:?}");
+                }
+            });
+        }
+        for lsn in 2..20_000 {
+            put(lsn);
+        }
+        done.store(true, SeqCst);
+    });
+}

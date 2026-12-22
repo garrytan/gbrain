@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 const MAGIC: &[u8; 8] = b"GBKEY002";
 const HEAD: usize = 44;
@@ -227,7 +226,6 @@ pub struct Segment {
     file: Handle,
     terms: usize,
     fences: Vec<(u64, u32)>,
-    checked: Vec<AtomicBool>,
     terms_at: u64,
     postings_at: u64,
 }
@@ -278,7 +276,6 @@ impl Segment {
             file,
             terms,
             fences: f.as_chunks::<12>().0.iter().map(|b| (u64_at(b, 0), u32_at(b, 8))).collect(),
-            checked: (0..fences).map(|_| AtomicBool::new(false)).collect(),
             terms_at,
             postings_at,
         })
@@ -290,11 +287,8 @@ impl Segment {
         let mut b = [0; TERM * TERMS_IN_FENCE];
         let b = &mut b[..(self.terms - from).min(TERMS_IN_FENCE) * TERM];
         self.file.read_at(b, self.terms_at + (from * TERM) as u64)?;
-        if !self.checked[fence].load(Relaxed) {
-            if crc32c(b) != self.fences[fence].1 {
-                return Err(damaged(format!("terms of keyword file {:x}", self.id)));
-            }
-            self.checked[fence].store(true, Relaxed);
+        if crc32c(b) != self.fences[fence].1 {
+            return Err(damaged(format!("terms of keyword file {:x}", self.id)));
         }
         let b = b.as_chunks::<TERM>().0;
         let Ok(i) = b.binary_search_by_key(&hash, |t| u64_at(t, 0)) else { return Ok(Postings::default()) };
@@ -360,7 +354,7 @@ pub fn write(dir: &Dir, inputs: &[Input], current: impl Fn(u32, u64) -> bool, mo
     pages.sort_unstable();
     let weigh = |(_, i, p): &(u32, u32, u32)| {
         let t = inputs[*i as usize].table();
-        t.chunks_of(*p as usize).map(|c| u64::from(t.chunks[c as usize].length) + 8).sum::<u64>() + 8
+        t.chunks_of(*p as usize).map(|c| u64::from(t.chunks[c as usize].length) + 12).sum::<u64>() + 16
     };
     let total: u64 = pages.iter().map(weigh).sum();
     let mut terms: Vec<Vec<(u64, Postings)>> = Vec::new();
@@ -374,6 +368,7 @@ pub fn write(dir: &Dir, inputs: &[Input], current: impl Fn(u32, u64) -> bool, mo
             Input::Buffer(b) => {
                 let mut list: Vec<_> = b.terms.iter().map(|(h, l)| (*h, Postings::new(l, &b.table.chunks))).collect();
                 list.sort_unstable_by_key(|t| t.0);
+                size += (b.table.page.len() * 16 + b.table.chunks.len() * 12) as u64;
                 size += list.iter().map(|t| t.1.bytes.len() as u64 + TERM as u64).sum::<u64>();
                 terms.push(list);
             }

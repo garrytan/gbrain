@@ -276,3 +276,46 @@ fn a_damaged_file_holds_up_no_purge_and_no_flush() {
         assert_eq!((index.search("whale", None, 9).unwrap().len(), index.search("secret", None, 9).unwrap().len()), (2, 0));
     }
 }
+
+/// Damage that comes after a file was read well once is noticed too, also in words that a search asks for the first time.
+#[test]
+fn damage_to_a_word_list_is_noticed_after_an_earlier_search_read_it() {
+    let temp = Temp::new();
+    let dir = Dir::open(&temp.0, None).unwrap();
+    let index = Keywords::open(&dir, 1).unwrap();
+    index.put(1, 1, &[(0, "alpha")]).unwrap();
+    index.put(2, 1, &[(0, "beta gamma gamma")]).unwrap();
+    index.flush().unwrap();
+    drop(index);
+    let path = temp.0.join("words-0000000000000001");
+    let good = std::fs::read(&path).unwrap();
+    // Three words found in one chunk each: the file ends with the list of words, 24 bytes for each.
+    for at in good.len() - 72..good.len() {
+        let index = Keywords::open(&dir, 1).unwrap();
+        assert_eq!(index.search("alpha", None, 9).unwrap().len(), 1);
+        let mut bad = good.clone();
+        bad[at] ^= 0x80;
+        std::fs::write(&path, &bad).unwrap();
+        assert_eq!(index.search("gamma", None, 9).unwrap(), []);
+        assert!(!index.whole(), "byte {at}");
+        std::fs::write(&path, &good).unwrap();
+    }
+}
+
+/// A purge writes every file again that holds the page, so no file may be much larger than its limit, whatever the pages are like.
+#[test]
+fn files_of_very_short_pages_stay_within_their_limit() {
+    let most = 64 << 10;
+    for long in [0, 1, 40] {
+        let (temp, mut r) = (Temp::new(), Random(1));
+        let index = Keywords::with_most(&Dir::open(&temp.0, None).unwrap(), 1, most).unwrap();
+        for page in 0..20_000 {
+            let words = if page < 500 * long { text(&mut r, 60) } else { "whale".into() };
+            index.put(page, 1, &[(0, &words)]).unwrap();
+        }
+        index.flush().unwrap();
+        let sizes: Vec<u64> = std::fs::read_dir(&temp.0).unwrap().map(|e| e.unwrap()).filter(|e| e.file_name().to_string_lossy().starts_with("words-")).map(|e| e.metadata().unwrap().len()).collect();
+        assert!(sizes.len() > 1 && sizes.iter().all(|s| *s <= most * 3 / 2), "{long}: {sizes:?}");
+        assert!(sizes.iter().sum::<u64>() / sizes.len() as u64 > most / 2, "{long}: {sizes:?}");
+    }
+}

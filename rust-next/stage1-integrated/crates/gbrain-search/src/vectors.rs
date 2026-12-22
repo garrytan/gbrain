@@ -471,6 +471,8 @@ impl Vectors {
 
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
         let mut hits: Vec<Hit> = Vec::new();
+        // The version of each page that its hits are from.
+        let mut versions: HashMap<u32, u64> = HashMap::new();
         while !look.is_empty() {
             look.sort_unstable();
             look.dedup();
@@ -484,6 +486,10 @@ impl Vectors {
                     look.extend(held.iter().flat_map(|h| &h.items).map(|i| (i.slot, page)));
                     continue;
                 };
+                if versions.insert(page, text_lsn).is_some_and(|before| before != text_lsn) {
+                    hits.retain(|h| h.page != page);
+                    look.extend(held.iter().flat_map(|h| &h.items).map(|i| (i.slot, page)));
+                }
                 self.read_vector(slot, &mut bytes, &mut v)?;
                 if crc32c(&bytes) == item.sum {
                     hits.push(Hit { page, text_lsn, number: item.number, score: f64::from(dot(&query, &v)) });
