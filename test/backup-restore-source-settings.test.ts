@@ -138,11 +138,15 @@ describe('a restore through the CLI keeps the settings of a detached source', ()
 });
 
 for (const kind of testBackends()) {
-  test(`the restore step keeps the settings of every detached source (${kind})`, async () => {
+  describe(`the restore step (${kind})`, () => {
     let engine: BrainEngine, close: () => Promise<void>;
-    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-    else { const made = new PGLiteEngine(); await made.connect({ engine: 'pglite' }); await made.initSchema(); engine = made; close = () => made.disconnect(); }
-    try {
+    beforeAll(async () => {
+      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      else { const made = new PGLiteEngine(); await made.connect({ engine: 'pglite' }); await made.initSchema(); engine = made; close = () => made.disconnect(); }
+    }, 240_000);
+    afterAll(async () => { await close?.(); });
+
+    test('keeps the settings of every detached source', async () => {
       __resetPrivateVisibilityCacheForTests();
       await seed(engine);
       const before = await sourceState(engine);
@@ -156,8 +160,8 @@ for (const kind of testBackends()) {
       for (const id of Object.keys(GUARDED)) expect({ id, ...settingsKeptOnRestore(after[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(before[id]!.config) });
       expect(await readers(engine)).toEqual(PRIVATE_TO_OWNER);
       expect(JSON.parse((await engine.getConfig('restore.restore-1.detached_execution'))!).settings_kept).toBe(true);
-    } finally { await close(); }
-  }, 240_000);
+    }, 240_000);
+  });
 }
 
 const TARGET = detectAddonTarget();

@@ -11,4 +11,4 @@ important: security
 ### Do this if you restored a backup with an earlier release
 - Check which sources should be owner-only and close them again before anyone else gets access. Pages made from those sources in the meantime may still be open to others; a command to find and close them will follow. This release doesn't change a brain that was already restored.
 - To see which sources were owner-only, run `gbrain config get restore.<restore_id>.detached_execution`; the id is in `.gbrain/restore-detached.json`, and iMessage sources always count. On a brain restored more than once, that shows only the latest restore.
-- To close a folder of such a source, run `gbrain access rule add --prefix <folder>/ --readers <owner> --source <id> --yes`, where `<owner>` is your own member id. It doesn't close pages made from that source, and it doesn't work on the Rust engine.
+- To close a folder of such a source, run `gbrain access rule add --prefix <folder>/ --readers <owner> --source <id> --yes`, where `<owner>` is your own member id. It may not close every page made from that source, and it doesn't work on the Rust engine.
