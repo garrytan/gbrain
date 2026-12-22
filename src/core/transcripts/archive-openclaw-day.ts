@@ -22,7 +22,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { ARCHIVE_AUTHOR, compareDayText, readDayPages, storedText, textBlocks, textSum, checkoutId, type DayPage, type DayText, type PagePlace } from './archive-day-pages.ts';
+import { ARCHIVE_AUTHOR, compareDayText, livePartNumbers, readDayPages, storedText, textBlocks, textSum, checkoutId, type DayPage, type DayText, type PagePlace } from './archive-day-pages.ts';
 import { archivePartSlug, dayPartSlugs, renderArchiveDay, type ArchiveDayInput, type DaySlice } from './archive-day.ts';
 import { OMITTED, type ArchiveGap } from './openclaw-full-text.ts';
 import type { RedactedSession, RenderedPart } from './render.ts';
@@ -92,9 +92,6 @@ export function mergeOpenClawEntries(entries: ArchiveScanEntry[]): ArchiveScanEn
 
 /** This much of a cut message's opening tells it apart from any other. */
 const CUT_OPENING = 2_000;
-
-/** So many part numbers without a page after the day's last one are free. */
-const FREE_PARTS = 50;
 
 /** What a ledger row says about the day once a write is confirmed. */
 type Confirmed = Pick<ArchiveLedgerEntry, 'hash' | 'complete' | 'slug' | 'parts' | 'messages' | 'ids' | 'source' | 'redaction' | 'kept' | 'holes' | 'sums'>;
@@ -281,9 +278,11 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   const changed = new Set<string>();
   const states = pages.map((p, i) => {
     const part = w.parts[i]!;
-    if (!p.live) return part.was?.sum !== undefined || (p.deleted && p.deleted !== part.was?.deleted) || reached(i) || w.deleted?.includes(p.slug) ? 'deleted' : 'absent';
+    if (!p.live) return part.was?.sum !== undefined || (p.deleted && p.deleted !== part.was?.deleted && reached(i) !== false) || reached(i) || w.deleted?.includes(p.slug) ? 'deleted' : 'absent';
     const sum = sumOf(p);
     if (!p.others && sum === part.sum) return 'new';
+    // The write never got here, and there was no page: someone else put this one.
+    if (part.was?.sum === undefined && !(reached(i) ?? p.marked)) return 'foreign';
     if (part.was?.sum && !(reached(i) ?? shows(p, part.ids))) {
       if (p.others || (!p.ours && sum !== part.was.sum)) changed.add(p.slug);
       return 'old';
@@ -305,7 +304,7 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
   }
 
   const known = [...new Set([...(confirmed?.ids ?? []), ...(w.next.ids ?? [])])];
-  const untouched = !states.includes('edited') && !changed.size && stale.every((p, i) => !p.live || p.ours || sumOf(p) === w.stale[i]!.sum);
+  const untouched = !states.includes('edited') && !states.includes('foreign') && !changed.size && stale.every((p, i) => !p.live || p.ours || sumOf(p) === w.stale[i]!.sum);
   // Only files that hold what the archive wrote are committed for it; one a person changed is theirs to commit.
   const own = dayPartSlugs(confirmed?.slug ?? '', 1, confirmed?.parts ?? 0);
   const owed = (await readDayPages(engine, place, w.again ?? [])).filter(p => p.live && !p.synced && sumOf(p) === confirmed?.sums?.[own.indexOf(p.slug)]).map(p => p.slug);
@@ -329,23 +328,24 @@ async function settle(engine: BrainEngine, opts: OpenClawDayOpts, source: DaySou
     return done({ ...keys, ...w.next });
   }
 
-  if (!staleGone && states.every(s => s === 'absent' || (confirmed && s === 'old'))) return asBefore;
+  if (!staleGone && states.every(s => s === 'absent' || (confirmed && (s === 'old' || s === 'foreign')))) return asBefore;
   // Under another slug, the confirmed pages are still the day's while they are all there.
   if (w.first === 1 && confirmed && confirmed.slug !== w.next.slug && !staleGone) return asBefore;
   // Some pages are written, some are not, and the source or a person changed since: the pages stay as they are.
   const sameDay = w.first === 1 ? [...pages, ...stale.filter(p => p.live && confirmed?.slug === w.next.slug)] : [...await readDayPages(engine, place, dayPartSlugs(w.next.slug!, 1, w.first - 1)), ...pages];
-  // A page the archive did not write can have a part number in between.
-  const live = sameDay.filter((p, i) => p.live && !w.next.holes?.includes(i + 1));
-  if (!live.length) return asBefore;
+  // Someone else's page can have one of the part numbers.
+  const foreign = [...(w.next.holes ?? []), ...states.flatMap((s, i) => (s === 'foreign' ? [w.first + i] : []))];
+  const live = sameDay.filter((p, i) => p.live && !foreign.includes(i + 1));
+  if (!live.length && !foreign.length) return asBefore;
   const text = compareDayText(pageTexts(opts, live), known, source.blocks);
   const anyEdited = states.includes('edited') || changed.size > 0 || live.some(p => p.others);
   const on = (id: string, ok: (s: string) => boolean) => w.parts.map((p, i) => (p.ids.includes(id) ? states[i]! : null)).filter(s => s !== null).every(ok);
   const inAttempt = new Set(w.parts.flatMap(p => p.ids));
   const inConfirmed = new Set(confirmed?.ids ?? []);
   const held = known.filter(id => (inAttempt.has(id) && on(id, s => s === 'new' || s === 'edited'))
-    || (inConfirmed.has(id) && (w.first > 1 || anyEdited)) || !source.has(id) || text.holds(id));
+    || (inConfirmed.has(id) && (w.first > 1 || anyEdited)) || (!source.has(id) && (inConfirmed.has(id) || !inAttempt.has(id))) || text.holds(id));
   const numbers = live.map(p => sameDay.indexOf(p) + 1);
-  const parts = Math.max(...numbers);
+  const parts = Math.max(...numbers, ...foreign);
   const holes = Array.from({ length: parts }, (_, i) => i + 1).filter(n => !numbers.includes(n));
   return done({
     ...keys, slug: w.next.slug, hash: textSum(live.map(p => p.body ?? '').join('\n\n')), complete: false, parts, messages: held.length, ids: held, redaction: confirmed?.redaction ?? w.next.redaction, kept: true,
@@ -428,12 +428,7 @@ async function planSettledDay(engine: BrainEngine, opts: OpenClawDayOpts, source
     + (removed.length ? '; ' + removed.length + ' long message(s) that were cut in the archive stay as edited' : '');
   if (!indexes.length) return { action: 'leave', before, message };
   // A page nobody recorded is not written over: the next parts go after the last one.
-  let first = last + 1;
-  for (let from = first; ; from += FREE_PARTS) {
-    const found = (await readDayPages(engine, place, dayPartSlugs(slug, from, from + FREE_PARTS - 1))).findLastIndex(p => p.live && !stale?.includes(p.slug));
-    if (found < 0) break;
-    first = from + found + 1;
-  }
+  const first = Math.max(last, ...(await livePartNumbers(engine, place, slug)).filter(n => !stale?.includes(archivePartSlug(slug, n)))) + 1;
   const at = new Map(dayInput.slice.indexes.map((i, n) => [i, dayInput.slice.messages[n]!]));
   return { action: 'extend', before, stale, message, removed, after: { slug, first }, slice: { day: dayInput.day, indexes, messages: indexes.map(i => at.get(i)!) } };
 }

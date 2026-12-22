@@ -7,10 +7,10 @@
  * begins like another is not taken for it.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { splitBody } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -36,6 +36,8 @@ export interface DayPage {
   body: string | null;
   /** Checkout only: the database holds the same text as the file. */
   synced: boolean;
+  /** Checkout only: the file's header says the archive made it. */
+  marked?: boolean;
 }
 
 /** Which machine this is: files and an OpenClaw are of one machine, while the archive's records can be shared by several. */
@@ -63,8 +65,10 @@ export async function readDayPages(engine: BrainEngine, { sourceId, checkout }: 
     const storedBody = stored && !isSegmentedPage(stored) ? joined(stored) : null;
     const file = checkout && join(checkout, slug + '.md');
     if (file && existsSync(file)) {
-      const body = storedText(readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, ''));
-      out.push({ slug, live: true, ours: false, others: false, body, synced: storedBody !== null && squash(storedBody) === squash(body) });
+      const raw = readFileSync(file, 'utf8');
+      const head = /^---\n[\s\S]*?\n---\n/.exec(raw)?.[0] ?? '';
+      const body = storedText(raw.slice(head.length));
+      out.push({ slug, live: true, ours: false, others: false, marked: /^transcript_archive:/m.test(head), body, synced: storedBody !== null && squash(storedBody) === squash(body) });
       continue;
     }
     // In a checkout the file decides; only a page written before there was a checkout has no file to look for.
@@ -74,6 +78,16 @@ export async function readDayPages(engine: BrainEngine, { sourceId, checkout }: 
     out.push({ slug, live, ...(row?.deleted ? { deleted: row.deleted } : {}), ours, others: !!author && !ours && !author.startsWith(LEGACY_AUTHOR_PREFIX), body: live ? storedBody : null, synced: live });
   }
   return out;
+}
+
+/** The part numbers of this day (from 2 on) that have a page or a file, whoever put it there. */
+export async function livePartNumbers(engine: BrainEngine, { sourceId, checkout }: PagePlace, slug: string): Promise<number[]> {
+  const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND starts_with(slug, $2) AND deleted_at IS NULL AND ($3::boolean OR source_path IS NULL)', [sourceId, slug + '-p', !checkout]);
+  const dir = checkout && dirname(join(checkout, slug + '.md'));
+  const files = dir && existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.md')).map(f => dirname(slug) + '/' + f.slice(0, -3)) : [];
+  // No day has parts beyond four digits.
+  const numbers = [...rows.map(r => r.slug), ...files].map(s => (s.startsWith(slug + '-p') && /^[1-9]\d{0,3}$/.test(s.slice(slug.length + 2)) ? Number(s.slice(slug.length + 2)) : 0));
+  return [...new Set(numbers)].filter(n => n > 1).sort((a, b) => a - b);
 }
 
 const BLOCK_START = /(?=\*\*[^*]+\*\* \(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} [AP]M\): )/;

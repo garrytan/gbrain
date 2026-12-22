@@ -225,6 +225,45 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       return { s, slug };
     };
 
+    test('stays when it has a number far after the day\'s last part', async () => {
+      await engine.setConfig('content_sanity.bytes_block', '13000');
+      const { s, slug } = await begin('-p53');
+      for (let i = 0; i < 55; i++) sim.say(s, new Date(Date.parse('2026-11-10T09:00:00Z') + i * 60_000).toISOString(), 'user', `big ${i} ` + LONG.slice(0, 7000));
+      expect((await archive()).errors).toEqual([]);
+      const pages = new Map((await parts(slug)) as Array<[string, string]>);
+      expect([pages.get(''), pages.get('-p53')]).toEqual(['one', 'not of the archive']);
+      expect(pages.size).toBe(57);
+      const body = await text();
+      for (let i = 0; i < 55; i++) expect(body).toContain(`: big ${i} `);
+    });
+
+    for (const taken of ['-p2', '']) test(`stays when it was put there after a write that never began (${taken || 'the day\'s own name'})`, async () => {
+      await engine.setConfig('content_sanity.bytes_block', '40000');
+      const s = sim.session();
+      sim.say(s, '2026-11-10T08:00:00Z', 'user', 'one');
+      const slug = (await archive(undefined, { dryRun: true })).days[0]!.slug!;
+      if (taken) await archive();
+      for (let i = 0; i < 6; i++) sim.say(s, `2026-11-10T09:0${i}:00Z`, 'user', `big ${i} ` + LONG);
+      const setConfig = engine.setConfig;
+      let dead = false;
+      engine.setConfig = async function (this: BrainEngine, key: string, value: string) {
+        if (!dead) await setConfig.call(this, key, value);
+        dead ||= key.startsWith('transcripts.archive.ledger.') && !!(JSON.parse(value) as { writing?: unknown }).writing;
+        if (dead) throw new Error('crashed before the page');
+      } as typeof engine.setConfig;
+      try { await archive().catch(() => {}); } finally { delete (engine as { setConfig?: unknown }).setConfig; }
+      await put(slug + taken);
+      // OpenClaw leaves the last one out for one run.
+      const all = s.rows;
+      for (const rows of [all.slice(0, -1), all, all]) { s.rows = rows; expect((await archive()).errors).toEqual([]); }
+      const pages = new Map((await parts(slug)) as Array<[string, string]>);
+      expect(pages.get(taken)).toBe('not of the archive');
+      const body = await text();
+      for (let i = 0; i < 6; i++) expect(body).toContain(`big ${i} ` + LONG);
+      expect(count(body, ': one')).toBe(1);
+      expect((await archive()).written).toBe(0);
+    });
+
     test('stays when OpenClaw shows the whole day again', async () => {
       const { s, slug } = await begin('-p2');
       const first = s.rows;
@@ -240,7 +279,7 @@ for (const backend of testBackends()) for (const mode of ['database', 'coordinat
       expect(await parts(slug)).toEqual([...apart, ['-p4', 'three']]);
     });
 
-    for (const [name, part, gone] of [['when the day grows to several pages', '-p2', false], ['when several further parts follow', '-p3', true]] as const) test('stays ' + name, async () => {
+    for (const [name, part, gone] of [['when the day grows to several pages', '-p2', false], ['when the last of several pages would take its number', '-p4', false], ['when several further parts follow', '-p3', true]] as const) test('stays ' + name, async () => {
       await engine.setConfig('content_sanity.bytes_block', '40000');
       const { s, slug } = await begin(part);
       if (gone) s.rows = [];
@@ -1119,7 +1158,7 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     expect((await run()).errors).toEqual([]);
     expect(readFileSync(mine, 'utf8')).toBe('my own file\n');
     for (const [part, said] of [['', 'taken one'], ['-p3', 'taken two']]) expect(readFileSync(join(root, slug + part + '.md'), 'utf8')).toContain(said!);
-    expect(git('status', '--porcelain')).toBe('?? ' + slug + '-p2.md\n');
+    expect(git('status', '--porcelain', '--', slug + '-p2.md')).toBe('?? ' + slug + '-p2.md\n');
     await commit([slug + '-p2.md']);
   });
 

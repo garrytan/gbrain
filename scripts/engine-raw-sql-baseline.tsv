@@ -1219,7 +1219,7 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive-day-pages.ts	execute_raw	1	#13415: which pages of an archived day are live and who wrote them last (content_author against content_hash), one read for the slugs of one day; converts with src/core/transcripts/archive.ts
+src/core/transcripts/archive-day-pages.ts	execute_raw	2	#13415: which pages of an archived day are live and who wrote them last (content_author against content_hash), one read for the slugs of one day, and which part numbers of the day have a page; converts with src/core/transcripts/archive.ts
 src/core/transcripts/archive-openclaw-day.ts	execute_raw	3	#13415: whether the coordinator still has, or published, a write for an interrupted OpenClaw day (persistence_requests by slug or request id, and its newest sequence); converts with src/core/transcripts/archive.ts
 src/core/transcripts/archive.ts	execute_raw	16	#13413: the pages a backfill is about to write over, so that their embedding is held first
 src/core/transcripts/discover.ts	execute_raw	2
