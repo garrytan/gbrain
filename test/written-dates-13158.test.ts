@@ -18,14 +18,18 @@ import { buildChecks } from '../src/commands/doctor.ts';
 import { runReindexFrontmatter } from '../src/commands/reindex-frontmatter.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { resolveObservationDate } from '../src/core/ai/date-grounding.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { backfillEffectiveDate } from '../src/core/backfill-effective-date.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { isChronicleEligible } from '../src/core/chronicle/eligibility.ts';
 import { computeEffectiveDate, parseDateLoose } from '../src/core/effective-date.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { segmentObservationDate } from '../src/core/facts/conversation-window-extract.ts';
 import { extractFactsFromFenceText } from '../src/core/facts/extract-from-fence.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { loadDateReading } from '../src/core/date-reading.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -199,6 +203,42 @@ for (const backend of testBackends()) describe(`[${backend}] written dates in a 
       await engine.unsetConfig('brain.date_order');
     }
   }, 120_000);
+
+  test.each([
+    ['America/Los_Angeles', '2026-10-01 18:30', '2026-10-01'],
+    ['America/Los_Angeles', '"2026-10-01T18:30:00"', '2026-10-01'],
+    ['Asia/Tokyo', '2026-10-01 08:00', '2026-10-01'],
+    ['Asia/Tokyo', '2026-10-01', '2026-10-01'],
+    ['America/Los_Angeles', '05.06.2024 18:30', '2024-06-05'],
+    ['', '2026-10-01 18:30', '2026-10-01'],
+  ])('with brain.timezone "%s", facts from a note dated %s count from the day written on it', async (zone, date, written) => {
+    const sourceId = `dates-${++n}`;
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+    await engine.setConfig('facts.extraction_enabled', 'true');
+    await engine.setConfig('brain.timezone', zone);
+    const model = 'anthropic:claude-haiku-4-5';
+    const given: string[] = [];
+    configureGateway({ embedding_disabled: true, chat_model: model, env: { ANTHROPIC_API_KEY: 'synthetic' } } as never);
+    await engine.setConfig('facts.extraction_model', model);
+    __setChatTransportForTests(async request => {
+      const text = JSON.stringify({ facts: [{ fact: `Alice signs the lease for office ${sourceId}`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] });
+      given.push(/Observation date: (\S+)/.exec(String(request.messages[0]!.content))?.[1] ?? 'none');
+      return { text, blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model, providerId: 'anthropic' } as never;
+    });
+    try {
+      await importFromContent(engine, 'lease', note('lease', `date: ${date}`, 'Spoke with the agent about the office. Alice signs the lease tomorrow, after a last look at the rooms.'), { noEmbed: true, sourceId });
+      const page = (await engine.getPage('lease', { sourceId }))!;
+      await runFactsBackstop({ slug: page.slug, type: page.type, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter } as never,
+        { engine, sourceId, sessionId: null, source: 'sync:import', mode: 'inline' });
+      const facts = await engine.executeRaw<{ day: string }>(`SELECT to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day FROM facts WHERE source_id = $1`, [sourceId]);
+      expect({ given: [...new Set(given)], stored: facts.map(f => f.day) }).toEqual({ given: [written], stored: [written] });
+      expect(segmentObservationDate({ slug: page.slug, frontmatter: page.frontmatter, effective_date: null } as never, undefined, await loadDateReading(engine))?.date).toBe(written);
+    } finally {
+      __setChatTransportForTests(null);
+      resetGateway();
+      await engine.unsetConfig('brain.timezone');
+    }
+  }, 60_000);
 
   test('a stored date stays until reindex-frontmatter is approved', async () => {
     const sourceId = `dates-${++n}`;

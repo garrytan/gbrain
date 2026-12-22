@@ -29,8 +29,7 @@ export async function atomSourceDate(engine: Pick<BrainEngine, 'getConfig'>, pag
  * #7268: the content date a transcript-derived atom inherits, by the same
  * precedence chain: the transcript's frontmatter date keys, else `pathDate`
  * (the date in its path that names its atoms/<date>/ folder). Null when it
- * carries neither; the extraction run never stands in for it. A failed
- * timezone read keeps the phase fail-soft and reads the date as UTC.
+ * carries neither; the extraction run never stands in for it.
  */
 export async function transcriptAtomSourceDate(engine: Pick<BrainEngine, 'getConfig'>, content: string, pathDate: string): Promise<string | null> {
   const { date } = computeEffectiveDate({
