@@ -40,6 +40,7 @@ import { remoteLinkHint } from './page-advisories.ts';
 import { stagedUploadParts, stagedUploadWork, type StagingBodyRef } from './page-upload.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
+import { localContentAuthor } from './content-author-schema.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
@@ -141,7 +142,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     result = await importStreamedMarkdownFile(engine, path, `${row.slug}.md`, { sourceId: row.source_id, noEmbed: true, inferFrontmatter: false,
       // GST-4037 D: a remote replace keeps the stored page's first-ingest record, as edit_page does (#10330). GST-4056: the
       // text's author is this write's own channel, server-set for a remote writer.
-      content_author: remote ? `mcp:${row.operation}` : text(p.ingested_via),
+      content_author: remote ? `mcp:${row.operation}` : localContentAuthor(p),
       content: { provenance: remote && snapshot ? { source_kind: null, source_uri: null, ingested_via: null }
         : { source_kind: text(p.source_kind), source_uri: text(p.source_uri), ingested_via: text(p.ingested_via) },
         ...(remote ? { writer: {

@@ -25,6 +25,7 @@ import { isOpPageSlug } from '../ops/context.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { pageIdentityError } from './page-identity.ts';
+import { localContentAuthor } from './content-author-schema.ts';
 import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
@@ -1290,7 +1291,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     source_uri: typeof p.source_uri === 'string' ? p.source_uri : null,
     ingested_via: typeof p.ingested_via === 'string' ? p.ingested_via : null,
     keepIngestColumns: keepsIngestColumns(row),
-    content_author: row.authority.remote ? `mcp:${row.operation}` : typeof p.content_author === 'string' ? p.content_author : typeof p.ingested_via === 'string' ? p.ingested_via : null,
+    content_author: row.authority.remote ? `mcp:${row.operation}` : localContentAuthor(p),
     ...(gateTrust ? { writeGate: { ...gateInput(gateTrust, row.id), ...(versionTags ? { replaceTags: versionTags } : snapshot?.tags?.length ? { existingTags: snapshot.tags } : {}) } } : {}),
     // Provenance compares the caller's page with the stored one, so it runs before the server's trust marker is stamped.
     prepareFrontmatter: page => {

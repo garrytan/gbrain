@@ -22,6 +22,7 @@ const REMARK = 'The supplier confirmed this price.';
 const csv = (price: number): string => `item,price\nWidget,${price}\n`;
 
 const pageOf = async (engine: BrainEngine) => (await engine.getPage(SLUG, { sourceId: 'default' }))!;
+const revisionOf = async (engine: BrainEngine) => (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!.revision;
 
 /** Imports the folder again and returns the counts with what it printed about the note. */
 async function importFolder(engine: BrainEngine, dir: string) {
@@ -84,7 +85,8 @@ for (const kind of testBackends()) {
       const { counts, said } = await importFolder(engine, dir);
       expect(counts).toEqual({ imported: 0, skipped: 1, errors: 1 });
       expect(said).toContain('the new version of the document was not imported');
-      expect(said).toContain('--slug <new slug>');
+      expect(said).toContain('gbrain import <file> --slug <new slug>');
+      expect(said).toContain(`gbrain delete ${SLUG} --source-id default --expected-revision ${await revisionOf(engine)}`);
       expect(await pageOf(engine)).toEqual(before);
 
       await engine.softDeletePage(SLUG, { sourceId: 'default' });
@@ -118,7 +120,7 @@ for (const kind of testBackends()) {
   });
 
   describe(`a document imported again into a managed brain (${kind})`, () => {
-    test('text appended to the note stays in the page and in its file; an untouched note follows the document', () =>
+    test('what was written in the note stays in the page and in its file; an untouched or deleted note follows the document', () =>
       managedBrain(async ({ engine, ctx, root }) => {
         const dir = path.join(process.env.GBRAIN_HOME!, 'documents');
         const inBoth = async (text: string): Promise<boolean[]> =>
@@ -136,6 +138,16 @@ for (const kind of testBackends()) {
         expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 1 });
         expect(await inBoth(REMARK)).toEqual([true, true]);
         expect(await inBoth('| Widget | 14 |')).toEqual([true, true]);
+
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: SLUG, request_id: randomUUID(), expected_revision: await revisionOf(engine) } });
+        expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
+        expect(await inBoth('| Widget | 15 |')).toEqual([true, true]);
+
+        const content = `${serializePageToMarkdown(await pageOf(engine), []).trimEnd()}\n\n${REMARK}\n`;
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: SLUG, request_id: randomUUID(), content,
+          ingested_via: 'import-document', expected_revision: await revisionOf(engine) } });
+        expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
+        expect(await inBoth(REMARK)).toEqual([true, true]);
       }, {
         databaseUrl: kind === 'postgres' ? process.env.DATABASE_URL : undefined,
         setup: ({ root }) => { fs.writeFileSync(path.join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); },
