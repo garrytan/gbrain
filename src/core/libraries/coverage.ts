@@ -32,20 +32,27 @@ export interface QuerySignals {
 
 const MAX_FTS_TOKENS = 32;
 const MAX_PREFIX_WILDCARDS = 3;
+const MAX_FTS_EXCLUSIONS = 8;
 
 /**
  * Sanitize an arbitrary natural-language query into a safe, bounded SQLite FTS5
  * MATCH expression (<=32 tokens, <=3 prefix wildcards, never throws syntax errors).
+ * `-word` and `-"a phrase"` leave matching records out, as in personal search.
  */
 export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
+  const excluded: string[] = [];
+  const wanted = rawQuery.normalize('NFC').replace(/(^|[\s(])-(?:"([^"]{1,120})"|([\p{L}\p{N}_][\p{L}\p{N}_'-]*))/gu, (_m, lead: string, phrase?: string, word?: string) => {
+    const text = (phrase ?? word ?? '').replace(/[^\p{L}\p{N}_'-]+/gu, ' ').trim().toLowerCase();
+    if (text && excluded.length < MAX_FTS_EXCLUSIONS) excluded.push(`"${text}"`);
+    return lead;
+  });
   const quotedPhrases: string[] = [];
-  for (const m of rawQuery.matchAll(/"([^"]{2,120})"/g)) {
+  for (const m of wanted.matchAll(/"([^"]{2,120})"/g)) {
     if (m[1]) quotedPhrases.push(m[1].trim().toLowerCase());
   }
 
   // Extract alphanumeric/hyphen tokens cleanly
-  const rawTokens = rawQuery
-    .normalize('NFC')
+  const rawTokens = wanted
     .replace(/[^\p{L}\p{N}_*'-]+/gu, ' ')
     .trim()
     .split(/\s+/)
@@ -86,10 +93,10 @@ export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
     }
   }
 
-  const uniqueParts = [...new Set(ftsParts)];
+  const wantedFts = [...new Set(ftsParts)].join(' OR ');
   return {
     rawQuery,
-    sanitizedFtsQuery: uniqueParts.join(' OR '),
+    sanitizedFtsQuery: wantedFts && excluded.length > 0 ? `(${wantedFts}) NOT (${[...new Set(excluded)].join(' OR ')})` : wantedFts,
     terms: [...new Set(terms)],
     meaningfulTerms: [...new Set(meaningfulTerms)],
     quotedPhrases,

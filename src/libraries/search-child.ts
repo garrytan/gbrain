@@ -54,6 +54,9 @@ export interface RawFtsHitRow {
   relevance?: ReturnType<typeof evaluateLibraryRelevance>;
 }
 
+/** First bytes the child writes, once it can search. The parent's search deadline starts here, not at spawn. */
+export const SEARCH_CHILD_READY = '\n';
+
 export interface SearchChildResult {
   hits: RawFtsHitRow[];
   inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
@@ -169,6 +172,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
 }
 
 export async function runSearchChildSubprocess(): Promise<void> {
+  await Bun.write(Bun.stdout, SEARCH_CHILD_READY);
   const raw = await new Response(Bun.stdin.stream()).text();
   const req = JSON.parse(raw.trim()) as SearchChildReq;
   try {

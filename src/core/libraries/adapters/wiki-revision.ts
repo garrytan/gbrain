@@ -31,94 +31,139 @@ interface WikiRevisionRow {
   doc_id?: string;
 }
 
-function parseJsonlBuffer(
-  buf: Buffer,
+/** Where a record's bytes sit: in the object, or in the decompressed text of the gzip members `frame` spans. */
+interface RecordPlace { start: number; frame: { start: number; end: number } | null }
+
+function parseRow(slice: Buffer): WikiRevisionRow | null {
+  const raw = slice.toString('utf8').trim();
+  return raw ? JSON.parse(raw) as WikiRevisionRow : null;
+}
+
+function toDocument(row: WikiRevisionRow, slice: Buffer, place: RecordPlace, input: LibraryAdapterParseObjectInput): LibraryDocumentInput {
+  const baseOffset = input.baseByteOffset ?? 0;
+  const end = place.start + slice.byteLength - 1;
+  const articleTitle = String(row.article_title ?? row.title ?? 'Untitled');
+  const sectionPath = String(row.section_path ?? row.section ?? 'Lead');
+  const revisionId = row.revision_id !== undefined ? String(row.revision_id) : 'rev_unknown';
+  const revisionTs = row.revision_timestamp ?? null;
+  const body = String(row.text ?? row.body ?? '');
+  const absPos = place.frame
+    ? `#f${baseOffset + place.frame.start}i${place.start}`
+    : `#b${baseOffset + place.start}`;
+  const docCanonicalKey = row.doc_id
+    ? String(row.doc_id)
+    : `${articleTitle}::${sectionPath}@${revisionId}${absPos}`;
+  const sliceSha256 = createHash('sha256').update(slice).digest('hex');
+
+  const locator: LibraryLocator = place.frame
+    ? {
+        mode: 'frame_bytes',
+        frameStart: place.frame.start,
+        frameEnd: place.frame.end,
+        innerStart: place.start,
+        innerEnd: end,
+        sliceSha256_16: sliceSha256.slice(0, 16),
+        section: sectionPath,
+      }
+    : {
+        mode: 'raw_bytes',
+        rawStart: place.start,
+        rawEnd: end,
+        sliceSha256_16: sliceSha256.slice(0, 16),
+        section: sectionPath,
+      };
+
+  const locatorCanonical = formatLocatorCanonical(locator);
+  return {
+    doc_canonical_key: docCanonicalKey,
+    title: `${articleTitle} — ${sectionPath}`,
+    body,
+    doc_date: row.doc_date ?? (revisionTs ? revisionTs.slice(0, 10) : null),
+    doc_type: 'encyclopedia_revision',
+    text_origin: input.provenanceDefaults?.text_origin ?? 'structured_reference',
+    evidence_kind: input.provenanceDefaults?.evidence_kind ?? 'modern_reference',
+    evidence_group: input.provenanceDefaults?.evidence_group ?? 'modern_reference',
+    evidence_group_label: input.provenanceDefaults?.evidence_group_label ?? 'Modern reference account',
+    ocr_engine: null,
+    ocr_confidence: null,
+    ocr_status: 'not_applicable',
+    scan_ref: null,
+    revision_id: revisionId,
+    revision_timestamp: revisionTs,
+    section_path: sectionPath,
+    timestamp_start: null,
+    timestamp_end: null,
+    publication_key: articleTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
+    locator,
+    locator_canonical: locatorCanonical,
+    frame_start: place.frame ? place.frame.start : place.start,
+    frame_end: place.frame ? place.frame.end : end,
+    inner_start: place.frame ? place.start : 0,
+    inner_end: place.frame ? end : slice.byteLength - 1,
+    slice_sha256: sliceSha256,
+    metadata: {
+      article_title: articleTitle,
+      section_path: sectionPath,
+      revision_id: revisionId,
+      revision_timestamp: revisionTs,
+    },
+  };
+}
+
+function trimLine(buf: Buffer, start: number, end: number): Buffer {
+  return buf.subarray(start, end > start && buf[end - 1] === 0x0d ? end - 1 : end);
+}
+
+function parseRawJsonl(buf: Buffer, input: LibraryAdapterParseObjectInput): LibraryDocumentInput[] {
+  const docs: LibraryDocumentInput[] = [];
+  for (let start = 0; start < buf.byteLength;) {
+    const nl = buf.indexOf(0x0a, start);
+    const slice = trimLine(buf, start, nl === -1 ? buf.byteLength : nl);
+    const row = parseRow(slice);
+    if (row) docs.push(toDocument(row, slice, { start, frame: null }, input));
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return docs;
+}
+
+/** False for a record cut off by the end of its gzip member; a cut JSON object never parses. */
+function isWholeRecord(tail: Buffer): boolean {
+  try {
+    parseRow(tail);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Block compressors such as bgzip cut at a byte count, so a record can start in one gzip member and end in a later one. */
+function parseFramedJsonl(
+  frames: ReadonlyArray<{ frameStart: number; frameEnd: number; decompressed: Buffer }>,
   input: LibraryAdapterParseObjectInput,
-  frameBounds: { frameStart: number; frameEnd: number } | null,
 ): LibraryDocumentInput[] {
   const docs: LibraryDocumentInput[] = [];
-  let lineStart = 0;
-  const baseOffset = input.baseByteOffset ?? 0;
-
-  while (lineStart < buf.byteLength) {
-    let nl = buf.indexOf(0x0a, lineStart);
-    if (nl === -1) nl = buf.byteLength;
-    const lineEndExclusive = nl > lineStart && buf[nl - 1] === 0x0d ? nl - 1 : nl;
-    if (lineEndExclusive > lineStart) {
-      const slice = buf.subarray(lineStart, lineEndExclusive);
-      const raw = slice.toString('utf8').trim();
-      if (raw.length > 0) {
-        const row = JSON.parse(raw) as WikiRevisionRow;
-        const articleTitle = String(row.article_title ?? row.title ?? 'Untitled');
-        const sectionPath = String(row.section_path ?? row.section ?? 'Lead');
-        const revisionId = row.revision_id !== undefined ? String(row.revision_id) : 'rev_unknown';
-        const revisionTs = row.revision_timestamp ?? null;
-        const body = String(row.text ?? row.body ?? '');
-        const absPos = frameBounds
-          ? `#f${baseOffset + frameBounds.frameStart}i${lineStart}`
-          : `#b${baseOffset + lineStart}`;
-        const docCanonicalKey = row.doc_id
-          ? String(row.doc_id)
-          : `${articleTitle}::${sectionPath}@${revisionId}${absPos}`;
-        const sliceSha256 = createHash('sha256').update(slice).digest('hex');
-
-        const locator: LibraryLocator = frameBounds
-          ? {
-              mode: 'frame_bytes',
-              frameStart: frameBounds.frameStart,
-              frameEnd: frameBounds.frameEnd,
-              innerStart: lineStart,
-              innerEnd: lineEndExclusive - 1,
-              sliceSha256_16: sliceSha256.slice(0, 16),
-              section: sectionPath,
-            }
-          : {
-              mode: 'raw_bytes',
-              rawStart: lineStart,
-              rawEnd: lineEndExclusive - 1,
-              sliceSha256_16: sliceSha256.slice(0, 16),
-              section: sectionPath,
-            };
-
-        const locatorCanonical = formatLocatorCanonical(locator);
-        docs.push({
-          doc_canonical_key: docCanonicalKey,
-          title: `${articleTitle} — ${sectionPath}`,
-          body,
-          doc_date: row.doc_date ?? (revisionTs ? revisionTs.slice(0, 10) : null),
-          doc_type: 'encyclopedia_revision',
-          text_origin: input.provenanceDefaults?.text_origin ?? 'structured_reference',
-          evidence_kind: input.provenanceDefaults?.evidence_kind ?? 'modern_reference',
-          evidence_group: input.provenanceDefaults?.evidence_group ?? 'modern_reference',
-          evidence_group_label: input.provenanceDefaults?.evidence_group_label ?? 'Modern reference account',
-          ocr_engine: null,
-          ocr_confidence: null,
-          ocr_status: 'not_applicable',
-          scan_ref: null,
-          revision_id: revisionId,
-          revision_timestamp: revisionTs,
-          section_path: sectionPath,
-          timestamp_start: null,
-          timestamp_end: null,
-          publication_key: articleTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
-          locator,
-          locator_canonical: locatorCanonical,
-          frame_start: frameBounds ? frameBounds.frameStart : lineStart,
-          frame_end: frameBounds ? frameBounds.frameEnd : lineEndExclusive - 1,
-          inner_start: frameBounds ? lineStart : 0,
-          inner_end: frameBounds ? lineEndExclusive - 1 : slice.byteLength - 1,
-          slice_sha256: sliceSha256,
-          metadata: {
-            article_title: articleTitle,
-            section_path: sectionPath,
-            revision_id: revisionId,
-            revision_timestamp: revisionTs,
-          },
-        });
+  let cut: { bytes: Buffer[]; frameStart: number; start: number } | null = null;
+  frames.forEach((frame, i) => {
+    const buf = frame.decompressed;
+    const isLast = i === frames.length - 1;
+    for (let start = 0; start < buf.byteLength;) {
+      const nl = buf.indexOf(0x0a, start);
+      const piece = buf.subarray(start, nl === -1 ? buf.byteLength : nl);
+      const line: Buffer = cut ? Buffer.concat([...cut.bytes, piece]) : piece;
+      const place: RecordPlace = { start: cut?.start ?? start, frame: { start: cut?.frameStart ?? frame.frameStart, end: frame.frameEnd } };
+      if (nl === -1 && !isLast && !isWholeRecord(line)) {
+        cut = { bytes: [line], frameStart: place.frame!.start, start: place.start };
+        break;
       }
+      cut = null;
+      const slice = trimLine(line, 0, line.byteLength);
+      const row = parseRow(slice);
+      if (row) docs.push(toDocument(row, slice, place, input));
+      if (nl === -1) break;
+      start = nl + 1;
     }
-    lineStart = nl + 1;
-  }
+  });
   return docs;
 }
 
@@ -169,16 +214,9 @@ export const wikiRevisionAdapter: LibraryAdapter = {
       const frames = input.preScannedFrames ?? scanGzipMemberFrames(input.bytes, {
         ...(input.maxUncompressedBytes ? { maxTotalUncompressedBytes: input.maxUncompressedBytes } : {}),
       });
-      const all: LibraryDocumentInput[] = [];
-      for (const frame of frames) {
-        all.push(...parseJsonlBuffer(frame.decompressed, input, {
-          frameStart: frame.frameStart,
-          frameEnd: frame.frameEnd,
-        }));
-      }
-      return all;
+      return parseFramedJsonl(frames, input);
     }
-    return parseJsonlBuffer(input.bytes, input, null);
+    return parseRawJsonl(input.bytes, input);
   },
 
   extractSlice(sliceBytes: Buffer): string {

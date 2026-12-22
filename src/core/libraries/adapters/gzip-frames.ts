@@ -123,7 +123,12 @@ export function scanGzipMemberFrames(
   return frames;
 }
 
-/** Decompress a single standalone RFC 1952 gzip member slice (for O(slice) cold HTTP 206 reopen). */
+/** Decompress the whole gzip members a citation spans: one, or more when a record crosses a member boundary. */
+export function decompressGzipFrames(frameBytes: Buffer, opts?: GzipScanOptions): Buffer {
+  return Buffer.concat(scanGzipMemberFrames(frameBytes, opts).map((f) => f.decompressed));
+}
+
+/** Decompress a single standalone RFC 1952 gzip member slice. */
 export function decompressSingleGzipFrame(
   frameBytes: Buffer,
   opts?: GzipScanOptions,

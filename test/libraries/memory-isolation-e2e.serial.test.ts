@@ -4,10 +4,14 @@
  * mutates GBRAIN_HOME.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runHook } from '../../src/commands/hook.ts';
+import { withLocalScope } from '../../src/core/engine-scope.ts';
+import { writeMemorableConsent } from '../../src/core/context/hook-heartbeat.ts';
+import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
 import { discoverTranscripts } from '../../src/core/cycle/transcript-discovery.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
@@ -44,7 +48,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function claudeLines(toolName: string): string[] {
+function claudeLines(toolName: string, after: (assistant: (i: number, content: unknown[]) => object) => object[] = () => []): string[] {
   const at = (i: number) => new Date(Date.UTC(2026, 0, 2, 3, 4, i)).toISOString();
   const base = (i: number) => ({ sessionId: SESSION, entrypoint: 'cli', cwd: '/synthetic', isSidechain: false, timestamp: at(i) });
   const user = (i: number, content: unknown) => ({ ...base(i), type: 'user', message: { role: 'user', content } });
@@ -56,14 +60,15 @@ function claudeLines(toolName: string): string[] {
     user(3, [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: EXCERPT }] }]),
     assistant(4, [{ type: 'text', text: PARAPHRASE }]),
     user(5, OWN_WORDS),
+    ...after(assistant),
   ].map((l) => JSON.stringify(l));
 }
 
-function writeClaude(toolName: string): { root: string; path: string } {
+function writeClaude(toolName: string, after?: Parameters<typeof claudeLines>[1]): { root: string; path: string } {
   const root = join(tmp, 'projects');
   mkdirSync(join(root, 'p1'), { recursive: true });
   const path = join(root, 'p1', `${SESSION}.jsonl`);
-  writeFileSync(path, claudeLines(toolName).join('\n') + '\n');
+  writeFileSync(path, claudeLines(toolName, after).join('\n') + '\n');
   return { root, path };
 }
 
@@ -137,3 +142,51 @@ test('an archive run stores the same isolated conversation page', async () => {
     await engine.disconnect();
   }
 }, 60_000);
+
+test('compaction stores no name that only came from the library, and does store names from before it', async () => {
+  const database_path = join(tmp, 'db');
+  mkdirSync(database_path, { recursive: true });
+  mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+  mkdirSync(join(tmp, 'ws'), { recursive: true });
+  writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path }));
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  try {
+    await engine.initSchema();
+    const binding = await withLocalScope(() => bindResolveIpcForServe(engine, 'default', undefined, { lean: true }));
+    try {
+      const compact = async (tool: string) => {
+        await engine.executeRaw('DELETE FROM session_context_state');
+        const { root, path } = writeClaude(tool, (assistant) => [assistant(6, [{ type: 'text', text: 'Quentin Exampleson ran the camp kitchen with Quentin Exampleson Relief.' }])]);
+        await runHook(['compact'], { stdin: JSON.stringify({ session_id: SESSION, transcript_path: path, cwd: join(tmp, 'ws') }), transcriptRoot: root });
+        return JSON.stringify(await engine.executeRaw('SELECT standing_entities FROM session_context_state'));
+      };
+      const afterLibrary = await compact('mcp__gbrain__query');
+      expect(afterLibrary).toContain('Alice Example');
+      expect(afterLibrary).not.toContain('Quentin');
+      expect(await compact('Read')).toContain('Quentin');
+    } finally {
+      const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
+      binding.close();
+      await Promise.all(closed);
+    }
+  } finally {
+    await engine.disconnect();
+  }
+}, 60_000);
+
+test('the Memorable receipt carries no tool arguments written after a library excerpt', async () => {
+  mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+  mkdirSync(join(tmp, 'ws'), { recursive: true });
+  writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ integrations: { memorable: { enabled: true } } }));
+  await writeMemorableConsent();
+  const receipt = async (tool: string) => {
+    const { root, path } = writeClaude(tool, (assistant) => [assistant(6, [{ type: 'tool_use', id: 'tu2', name: 'Write', input: { file_path: 'notes.md', content: PARAPHRASE } }])]);
+    await runHook(['session-end'], { stdin: JSON.stringify({ session_id: SESSION, transcript_path: path, cwd: join(tmp, 'ws') }), transcriptRoot: root });
+    return readFileSync(join(tmp, '.gbrain', 'integrations', 'hooks', 'session-receipts.jsonl'), 'utf8').trim().split('\n').at(-1)!;
+  };
+  const afterLibrary = await receipt('mcp__gbrain__query');
+  expect(afterLibrary).toContain('Write');
+  expect(afterLibrary).not.toContain('sleeping in tents');
+  expect(await receipt('Read')).toContain('sleeping in tents');
+}, 30_000);

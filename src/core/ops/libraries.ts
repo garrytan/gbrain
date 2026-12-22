@@ -254,15 +254,14 @@ export async function maybeSearchAttachedLibraries(
     sessionId: safeTaintSessionId(ctx, p),
   });
 
-  if (explicitScope && bundle.degraded && bundle.degraded.length > 0) {
+  if (bundle.degraded && bundle.degraded.length > 0) {
     for (const d of bundle.degraded) {
       if (ctx.remote !== false) {
         d.message = redactCredentialText(d.message.replace(/\/(?:home|Users|tmp|var|workspace|data)\/[^\s'"]+/g, '<host-path>'), []);
       }
       ctx.emitNotice?.({ code: d.reason, kind: 'degraded', why: d.message });
     }
-  } else if (!explicitScope && bundle.degraded) {
-    delete bundle.degraded;
+    if (!explicitScope) delete bundle.degraded;
   }
   return hasVisibleLibraryEvidence(bundle) ? bundle : null;
 }

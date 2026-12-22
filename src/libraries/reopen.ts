@@ -22,7 +22,7 @@ import {
 import { parseCitationId } from '../core/libraries/citation-id.ts';
 import { fenceLibraryExcerpt } from '../core/libraries/envelope.ts';
 import { sanitizeLibraryMetaField, sanitizeNullableLibraryMeta } from '../core/libraries/render.ts';
-import { decompressSingleGzipFrame, isGzipBuffer, scanGzipMemberFrames } from '../core/libraries/adapters/gzip-frames.ts';
+import { decompressGzipFrames, isGzipBuffer, scanGzipMemberFrames } from '../core/libraries/adapters/gzip-frames.ts';
 import type { ReadOnlyLibraryStorage } from '../core/libraries/storage-ro.ts';
 import type { LibrarySnapshotStatus } from '../core/libraries/types.ts';
 import type { AsyncLibraryAdapter } from './adapter-ipc.ts';
@@ -197,7 +197,7 @@ export async function reopenLibraryCitation(input: {
         let decompressed: Buffer;
         try {
           const maxFrameUncompressed = Math.min(maxRangeBytes * 100, Math.max(maxStreamBytes, 4 * 1024 * 1024));
-          decompressed = decompressSingleGzipFrame(range.data, {
+          decompressed = decompressGzipFrames(range.data, {
             maxRatio: 100,
             maxTotalUncompressedBytes: maxFrameUncompressed,
           });

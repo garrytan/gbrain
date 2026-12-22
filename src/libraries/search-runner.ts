@@ -3,7 +3,8 @@
  *
  * - Searches authorized locally-indexed libraries in parallel with zero object-storage egress.
  * - Supports both fast direct execution and SIGKILL-able child-process preemption under
- *   a strict wall-clock deadline (`timeoutMs`, default 150ms -> emits `library_deadline_exceeded`).
+ *   a strict search deadline (`timeoutMs`, default 150ms -> emits `library_deadline_exceeded`),
+ *   counted from the moment the child is ready: starting it can take longer than the search.
  * - Applies deterministic zero-LLM relevance gate on default-ON unscoped queries.
  * - Preserves stateless `library_pins` (including pinned historical companion revisions
  *   after a refresh adds a higher-ranked competitor, prohibiting silent substitution!).
@@ -43,6 +44,8 @@ import { resolveLibraryDir } from './fs-guard.ts';
 import { executeSnapshotFtsQuerySync, type SearchChildResult } from './search-child.ts';
 
 export const DEFAULT_LIBRARY_SEARCH_TIMEOUT_MS = 150;
+/** A compiled binary took about 120 ms to start warm and 390 ms with a cold disk cache. */
+const SEARCH_CHILD_START_TIMEOUT_MS = 2000;
 
 export interface SearchLibrariesInput {
   gbrainHome: string;
@@ -80,37 +83,49 @@ function scrubbedSearchChildEnv(): Record<string, string> {
   return out;
 }
 
-async function runIsolatedSnapshotFts(
+function searchChildCommand(): { cmd: string[]; env: Record<string, string> } {
+  const workerScript = join(import.meta.dir, 'search-child.ts');
+  const isCompiledBinary = import.meta.dir.startsWith('/$bunfs') || !existsSync(workerScript);
+  return isCompiledBinary
+    ? { cmd: [process.execPath], env: { ...scrubbedSearchChildEnv(), GBRAIN_INTERNAL_LIBRARY_SEARCH: '1' } }
+    : { cmd: [process.execPath, workerScript], env: scrubbedSearchChildEnv() };
+}
+
+export async function runIsolatedSnapshotFts(
   snapshotPath: string,
   req: { ftsQuery: string; since?: string | null; until?: string | null; publicationKey?: string | null; limit: number },
   timeoutMs: number,
-): Promise<SearchChildResult> {
-  const workerScript = join(import.meta.dir, 'search-child.ts');
-  const isCompiledBinary = import.meta.dir.startsWith('/$bunfs') || !existsSync(workerScript);
-  const cmd = isCompiledBinary ? [process.execPath] : [process.execPath, workerScript];
-  const childEnv = isCompiledBinary
-    ? { ...scrubbedSearchChildEnv(), GBRAIN_INTERNAL_LIBRARY_SEARCH: '1' }
-    : scrubbedSearchChildEnv();
-  const proc = bunSpawn(cmd, {
-    env: childEnv,
+  child = searchChildCommand(),
+): Promise<{ result: SearchChildResult; searchMs: number }> {
+  const proc = bunSpawn(child.cmd, {
+    env: child.env,
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'ignore',
   });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
+  let timedOut: string | null = null;
+  const killAfter = (ms: number, what: string) => setTimeout(() => {
+    timedOut = `${what} exceeded ${ms}ms deadline`;
     try { proc.kill('SIGKILL'); } catch {}
-  }, timeoutMs);
+  }, ms);
+  let timer = killAfter(SEARCH_CHILD_START_TIMEOUT_MS, 'Starting the library FTS5 search');
   try {
     proc.stdin.write(JSON.stringify({ snapshotDbPath: snapshotPath, ...req }) + '\n');
     proc.stdin.end();
-    const [stdout, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      proc.exited,
-    ]);
+    const decoder = new TextDecoder();
+    let stdout = '';
+    let readyAt: number | null = null;
+    for await (const chunk of proc.stdout) {
+      if (readyAt === null) {
+        readyAt = Date.now();
+        clearTimeout(timer);
+        timer = killAfter(timeoutMs, 'Library FTS5 search');
+      }
+      stdout += decoder.decode(chunk, { stream: true });
+    }
+    const exitCode = await proc.exited;
     if (timedOut) {
-      throw Object.assign(new Error(`Library FTS5 search exceeded ${timeoutMs}ms deadline`), { code: 'library_deadline_exceeded' });
+      throw Object.assign(new Error(timedOut), { code: 'library_deadline_exceeded' });
     }
     if (exitCode !== 0 || !stdout.trim()) {
       throw Object.assign(new Error('Library FTS5 child search failed'), { code: 'library_index_unavailable' });
@@ -121,7 +136,7 @@ async function runIsolatedSnapshotFts(
       childError.code = 'library_index_unavailable';
       throw childError;
     }
-    return parsed.result;
+    return { result: parsed.result, searchMs: Date.now() - readyAt! };
   } finally {
     clearTimeout(timer);
   }
@@ -333,9 +348,10 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
       const pubScopedPin = libPins.find((p) => Boolean(p.publication_key) && !p.revision_id);
 
       if (revisionPins.length > 0) {
-        const pinLoopDeadlineAt = Date.now() + timeoutMs;
+        const pinLoopDeadlineAt = Date.now() + SEARCH_CHILD_START_TIMEOUT_MS + timeoutMs;
+        let searchedMs = 0;
         for (const pin of revisionPins) {
-          const remainingMs = pinLoopDeadlineAt - Date.now();
+          const remainingMs = Math.min(timeoutMs - searchedMs, pinLoopDeadlineAt - Date.now());
           if (remainingMs <= 0) {
             degraded.push({
               library_slug: lib.library_slug,
@@ -363,9 +379,12 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
                   ftsQuery: signals.sanitizedFtsQuery || titleFallbackFts || 'ref',
                   limit: 10,
                 };
-                const pinnedRes = input.isolateSubprocess
+                const pinnedStart = Date.now();
+                const isolated = input.isolateSubprocess
                   ? await runIsolatedSnapshotFts(pinnedSnapPath, pinQueryArgs, Math.max(10, remainingMs))
-                  : executeSnapshotFtsQuerySync({ snapshotDbPath: pinnedSnapPath, ...pinQueryArgs });
+                  : null;
+                const pinnedRes = isolated?.result ?? executeSnapshotFtsQuerySync({ snapshotDbPath: pinnedSnapPath, ...pinQueryArgs });
+                searchedMs += isolated?.searchMs ?? Date.now() - pinnedStart;
                 const match = pinnedRes.hits.find((h) => h.citation_id === exactPinRow.citation_id);
                 if (match) excerptBody = match.snippet_text || match.body.slice(0, 400);
               } catch {
@@ -404,13 +423,14 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
           limit: limitPerLib * 3,
         };
         childRes = input.isolateSubprocess
-          ? await runIsolatedSnapshotFts(activeSnapPath, queryArgs, timeoutMs)
+          ? (await runIsolatedSnapshotFts(activeSnapPath, queryArgs, timeoutMs)).result
           : executeSnapshotFtsQuerySync({ snapshotDbPath: activeSnapPath, ...queryArgs });
       } catch (err) {
-        if (input.explicitScope || libPins.length > 0) {
-          const code = (err as { code?: string })?.code === 'library_deadline_exceeded'
-            ? 'library_deadline_exceeded'
-            : 'library_index_unavailable';
+        const code = (err as { code?: string })?.code === 'library_deadline_exceeded'
+          ? 'library_deadline_exceeded'
+          : 'library_index_unavailable';
+        // A timed-out search is reported even when nobody named a library: silence would read as "the library has nothing".
+        if (input.explicitScope || libPins.length > 0 || code === 'library_deadline_exceeded') {
           degraded.push({
             library_slug: lib.library_slug,
             reason: code,
