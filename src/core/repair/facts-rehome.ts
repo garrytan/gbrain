@@ -7,8 +7,7 @@
  * directory), and the managed write paths kept the invented slug as
  * attribution, so a brain collected facts on `entity_slug` values no page
  * answers for. Readers never reach them: recall and trajectory key on the
- * page, `facts relink` only takes facts with no entity, and the phantom
- * redirect moves pages, not slugs.
+ * page, and `facts relink` only takes facts with no entity.
  *
  * Candidates: every `entity_slug` of the scoped sources with no live page,
  * grouped per slug. Each slug is resolved with the strict resolver (identity

@@ -1060,10 +1060,7 @@ authority is not added. Fence reconciliation (`dream --phase extract_facts`,
 including its expiry of deleted pages' facts), bulk `extract-conversation-facts`
 and `conversation_facts_backfill` run on managed brains: their database-only
 fact rows commit inside the coordinator's source capability under the page key,
-like derived links, without a persistence request per page. The phantom redirect
-publishes as two maintenance requests (`managed_maintenance_phantom_merge` on
-the canonical page, which moves the phantom's rows by id, then
-`managed_maintenance_phantom_delete` on the phantom). Direct fence writes,
+like derived links, without a persistence request per page. Direct fence writes,
 `loops_extract` commitments and other `writeSingleFact` callers publish through
 the `managed_facts_entity` intent. Each checks its local writer authority (and,
 for file publication, the canonical owner) before model calls. Receipt pages

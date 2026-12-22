@@ -3,8 +3,8 @@
  * read. Every rewriter re-renders the parsed rows, so each one refuses when
  * the fence it starts from parses with warnings, and keeps the bytes, the
  * stored facts and the row numbers: the primitives (`upsertFactRow`,
- * `upsertTakeRow`, `supersedeRow`, `mergePhantomFenceRows`, `strikeFenceRow`),
- * the classic file writers (fence append, remember, forget, phantom redirect)
+ * `upsertTakeRow`, `supersedeRow`, `strikeFenceRow`),
+ * the classic file writers (fence append, remember, forget)
  * and the coordinated ones (remember, managed fact publication), which refuse
  * typed `invalid_fence` / `target_fence_malformed`. Synthetic content only.
  */
@@ -17,8 +17,6 @@ import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE, parseFactsFence, upsert
 import { TAKES_FENCE_BEGIN as TB, TAKES_FENCE_END as TE, supersedeRow, upsertTakeRow } from '../src/core/takes-fence.ts';
 import { strikeFenceRow, forgetFactInFence } from '../src/core/facts/forget.ts';
 import { withdrawnFact } from '../src/core/facts/withdrawal-overlay.ts';
-import { mergePhantomFenceRows, phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
-import { redirectManagedPhantom } from '../src/core/cycle/phantom-redirect-managed.ts';
 import { writeFactsToFence, type FenceInputFact } from '../src/core/facts/fence-write.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { runFactsPipeline } from '../src/core/facts/backstop.ts';
@@ -53,11 +51,6 @@ describe('the primitives refuse a fence that does not parse cleanly', () => {
     expect(() => upsertFactRow(EVENT_TYPED, NEW_ROW)).toThrow(refusedRewrite);
     // A clean fence still appends.
     expect(parseFactsFence(upsertFactRow(page('Alice', facts(GOOD)), NEW_ROW).body).facts.map(f => f.rowNum)).toEqual([1, 2]);
-  });
-
-  test('mergePhantomFenceRows refuses a canonical fence that does not parse', () => {
-    const phantom = parseFactsFence(facts('| 1 | Phantom claim | fact | 1.0 | world | medium | 2026-01-03 |  | chat |  |')).facts;
-    expect(() => mergePhantomFenceRows(MALFORMED, phantom, 0)).toThrow(refusedRewrite);
   });
 
   test('strikeFenceRow returns null (callers fall back to a DB-only expire) instead of re-rendering without the malformed row', () => {
@@ -166,30 +159,6 @@ describe('classic file writers keep the bytes, the stored facts and the row numb
     expect((await factRows(slug)).map(r => [r.row_num, r.expired_at !== null])).toEqual([[2, true]]);
   }));
 
-  test('phantom redirect: a canonical fence that does not parse moves nothing', () => withEnv({ GBRAIN_HOME: brainDir, GBRAIN_AUDIT_DIR: join(brainDir, 'audit') }, async () => {
-    await engine.putPage('people/alice-example', { type: 'person', title: 'alice-example', compiled_truth: '# alice-example', timeline: '', frontmatter: {} });
-    writeMd('people/alice-example', MALFORMED);
-    const phantomBody = `# alice\n\n## Facts\n\n${facts('| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | linkedin |  |')}\n`;
-    await engine.putPage('alice', { type: 'person', title: 'alice', compiled_truth: phantomBody, timeline: '', frontmatter: {} });
-    writeMd('alice', phantomBody);
-    const phantom = (await engine.getPage('alice', { sourceId: 'default' }))!;
-    await expect(tryRedirectPhantom(engine, phantom, 'default', brainDir, false)).rejects.toThrow(refusedRewrite);
-    expect(readFileSync(file('people/alice-example'), 'utf8')).toBe(MALFORMED);
-    expect(existsSync(file('alice'))).toBe(true);
-    expect(await engine.getPage('alice', { sourceId: 'default' })).not.toBeNull();
-  }));
-
-  test('phantom redirect: a phantom whose own fence does not parse is drift, not deleted', () => withEnv({ GBRAIN_HOME: brainDir, GBRAIN_AUDIT_DIR: join(brainDir, 'audit') }, async () => {
-    await engine.putPage('people/alice-example', { type: 'person', title: 'alice-example', compiled_truth: '# alice-example', timeline: '', frontmatter: {} });
-    writeMd('people/alice-example', '# alice-example\n');
-    const phantomBody = `# alice\n\n## Facts\n\n${facts(GOOD, BAD)}\n`;
-    await engine.putPage('alice', { type: 'person', title: 'alice', compiled_truth: phantomBody, timeline: '', frontmatter: {} });
-    writeMd('alice', phantomBody);
-    const phantom = (await engine.getPage('alice', { sourceId: 'default' }))!;
-    expect((await tryRedirectPhantom(engine, phantom, 'default', brainDir, false)).outcome).toBe('drift');
-    expect(readFileSync(file('alice'), 'utf8')).toBe(phantomBody);
-    expect(await engine.getPage('alice', { sourceId: 'default' })).not.toBeNull();
-  }));
 });
 
 describe('coordinated writers refuse typed and keep the stored page', () => {
@@ -248,25 +217,6 @@ describe('coordinated writers refuse typed and keep the stored page', () => {
     expect(await stored('memory/unattributed')).toBe(body);
     expect(await stored(entity)).not.toContain(claim);
     expect(await engine.executeRaw('SELECT expired_at FROM facts WHERE id=$1', [Number(unlinked.id)])).toEqual([{ expired_at: null }]);
-  }));
-
-  test('managed phantom redirect: a fence that does not parse on either side is drift and both pages stay as they were', () => withEnv({ GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: join(home, 'audit') }, async () => {
-    const cleanCanonical = `# Seed\n\nSynthetic prose.\n\n${facts(GOOD)}\n`;
-    const brokenCanonical = `# Seed\n\nSynthetic prose.\n\n${facts(GOOD, BAD)}\n`;
-    for (const [phantomSlug, canonicalBody, phantomBody] of [
-      ['managed-canonical-broken', brokenCanonical, facts(GOOD)],
-      ['managed-phantom-broken', cleanCanonical, facts(GOOD, BAD)],
-    ] as const) {
-      const canonical = `people/${phantomSlug}`;
-      await store(canonical, canonicalBody);
-      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.putPage(phantomSlug,
-        { type: 'person', title: phantomSlug, compiled_truth: phantomBody, timeline: '', frontmatter: {} }), TEST_WRITE_ATTRIBUTION));
-      const phantom = (await engine.getPage(phantomSlug, { sourceId: 'default' }))!;
-      expect(await phantomHasResidue(engine, phantom)).toBe(false);
-      expect(await redirectManagedPhantom(engine, phantom, canonical, 'default')).toEqual({ outcome: 'drift', canonical });
-      expect(await stored(canonical)).toBe(canonicalBody);
-      expect(await stored(phantomSlug)).toBe(phantomBody);
-    }
   }));
 
   test('managed fact publication (writeFactsToFence on a managed brain) refuses typed and keeps the stored page', () => withEnv({ GBRAIN_HOME: home }, async () => {

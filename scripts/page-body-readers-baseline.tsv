@@ -169,16 +169,6 @@ src/core/cycle/patterns.ts	renderPageToMarkdown	call:serializeMarkdown	SEGW
 src/core/cycle/patterns.ts	renderPageToMarkdown	field	LEAD	
 src/core/cycle/patterns.ts	stagedSnapshot	field	INLINE	GBRA-60: the body is the staged markdown from the child ledger (one put_page string, size-checked at staging); the current page supplies only its revision and identity
 src/core/cycle/patterns.ts	stampProvenance	call:serializePageToMarkdown	SEGW	G6: the managed stamp batch, as stampMaintenancePage (prepared-maintenance.ts)
-src/core/cycle/phantom-redirect-managed.ts	redirectManagedPhantom	call:serializePageToMarkdown	SEGW	spread of a segmented page throws
-src/core/cycle/phantom-redirect-managed.ts	redirectManagedPhantom	field	SEGW	segmented page: getter throws page_body_segmented in preparation (nothing written)
-src/core/cycle/phantom-redirect.ts	fenceDbDrift	field	SEGW	segmented page: getter throws page_body_segmented
-src/core/cycle/phantom-redirect.ts	materializeCanonicalToDisk	call:serializeMarkdown	SEGW	canonical asserted inline by the caller
-src/core/cycle/phantom-redirect.ts	materializeCanonicalToDisk	field	SEGW	canonical asserted inline by the caller
-src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalBody	field	SEGW	canonical asserted inline by tryRedirectPhantom before the merge
-src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalFile	call:contentHash	META	hash of the reparsed inline file
-src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalFile	field	SEGW	canonical asserted inline by tryRedirectPhantom before the merge
-src/core/cycle/phantom-redirect.ts	phantomHasResidue	field	SEGW	phantom stubs are small; segmented page: getter throws page_body_segmented
-src/core/cycle/phantom-redirect.ts	tryRedirectPhantom	field	SEGW	canonical target asserted inline before the disk fence append; per-phantom throw is logged and the walk continues
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	legacy full-body fallback hash for unchanged pre-upgrade rows
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	field	STREAM	
 src/core/cycle/propose-takes.ts	listCandidatePages	sql	STREAM	

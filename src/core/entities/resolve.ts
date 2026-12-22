@@ -899,54 +899,34 @@ export async function entityReferenceCandidates(
   return near.filter(r => isFactEntityPage(r.slug, r.type) && sharesLead(r)).slice(0, 5).map(r => r.slug).sort();
 }
 
+/** Why a page may duplicate a top-level page: the last part of its slug is the same, starts with it, or its title or slug is close to it. */
+export type DuplicateReason = 'same_name' | 'longer_name' | 'similar_name';
+
 /**
- * v0.35.5 — phantom-canonical resolver. Variant of `resolveEntitySlug` that
- * SKIPS the exact-slug step at the top: a phantom slug like `'alice'` would
- * always exact-match itself (the phantom page exists as that exact slug),
- * which made the original phantom-redirect handler a no-op (codex #1).
- *
- * Resolution order for phantoms:
- *   1. Fuzzy match against `pages.title` / `pages.slug` within the source
- *      — catches Liz → Elizabeth-Warren style fuzzy title hits when no
- *      prefix-expansion candidate exists (round-22 case).
- *   2. Prefix expansion: `people/<token>-*` then `companies/<token>-*`.
- *   3. Returns null if neither path finds a prefixed canonical.
- *
- * The output is filtered to require `result !== phantomSlug AND result.includes('/')`
- * so a fuzzy match that bounces back to the phantom itself (e.g. fuzzy on
- * its own bare title) doesn't trigger a self-redirect. Caller treats null
- * as `'no_canonical'`.
+ * The pages a top-level page (`alice`) may duplicate, each with the reason, for
+ * a list a person reads. A guess from names alone, so nothing may write on it.
+ * A page that declares an entity type is only compared with that type's
+ * directory. Short or repetitive names carry too little signal for a trigram
+ * match, so they skip that tier.
  */
-export async function resolvePhantomCanonical(
+export async function findLikelyDuplicates(
   engine: BrainEngine,
   source_id: string,
-  phantomSlug: string,
-  opts: { type?: string | null } = {},
-): Promise<string | null> {
-  if (!phantomSlug) return null;
-  const trimmed = phantomSlug.trim();
-  if (!trimmed) return null;
-  // Type guard: a phantom that declares an entity type only merges into a page
-  // of that type's directory (a company phantom never lands on people/…).
-  const allowedDirs = opts.type ? PHANTOM_TYPE_DIRS[opts.type] : undefined;
-  const typeOk = (slug: string) => !allowedDirs || allowedDirs.some(dir => slug.startsWith(`${dir}/`));
-  // The phantom slug is the input; we treat it as the search term too,
-  // because phantom slugs ARE the lowercased bare name a fuzzy / prefix
-  // lookup would naturally target. Short or repetitive names carry too little
-  // signal for a trigram match, so they skip the fuzzy tier.
-  if (hasNameSignal(trimmed.replace(/-/g, ' '))) {
-    const fuzzy = await tryFuzzyMatch(engine, source_id, trimmed, false);
-    if (fuzzy && fuzzy !== phantomSlug && fuzzy.includes('/') && typeOk(fuzzy)) return fuzzy;
-  }
-
-  const expanded = await tryPrefixExpansion(engine, source_id, slugify(trimmed));
-  if (expanded && expanded !== phantomSlug && expanded.includes('/') && typeOk(expanded)) return expanded;
-
-  return null;
+  slug: string,
+  type?: string | null,
+): Promise<Array<{ slug: string; reason: DuplicateReason }>> {
+  const dirs = type ? DUPLICATE_TYPE_DIRS[type] : undefined;
+  const comparable = (other: string) => other.includes('/') && (!dirs || dirs.some(dir => other.startsWith(`${dir}/`)));
+  const similar = hasNameSignal(slug.replace(/-/g, ' ')) ? await tryFuzzyMatch(engine, source_id, slug, false) : null;
+  const named = (await findPrefixCandidates(engine, source_id, slug)).map(c => c.slug);
+  return [...new Set(similar ? [...named, similar] : named)].filter(comparable).map(other => {
+    const name = other.split('/').pop()!;
+    return { slug: other, reason: name === slug ? 'same_name' as const : name.startsWith(`${slug}-`) ? 'longer_name' as const : 'similar_name' as const };
+  });
 }
 
-/** Entity types whose phantoms may only merge into their own directories. */
-const PHANTOM_TYPE_DIRS: Readonly<Record<string, readonly string[]>> = {
+/** Entity types only compared with pages in their own directories. */
+const DUPLICATE_TYPE_DIRS: Readonly<Record<string, readonly string[]>> = {
   person: ['people'],
   company: ['companies'],
   project: ['projects'],
@@ -954,7 +934,7 @@ const PHANTOM_TYPE_DIRS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * Name-specificity gate for fuzzy phantom merges: at least 6 characters or two
+ * Name-specificity gate for the fuzzy duplicate check: at least 6 characters or two
  * tokens, and Shannon character entropy of at least 1.5 bits. Short or
  * repetitive names ("ai", "aaaa") defer to the stricter prefix tier.
  */
@@ -975,15 +955,14 @@ export function hasNameSignal(name: string): boolean {
  *
  * `tryPrefixExpansion` returns top-1-per-directory and short-circuits on
  * the first non-empty directory. That's correct for the resolver hot path
- * (we want the most likely match, not all of them) but wrong for the
- * phantom-redirect handler which needs to KNOW whether multiple canonicals
- * could absorb the phantom. This query returns every prefixed page across
- * every configured dir whose slug matches `<dir>/<token>` OR `<dir>/<token>-*`,
- * so the caller can count candidates and refuse to redirect when ambiguous.
+ * (we want the most likely match, not all of them) but wrong for a caller
+ * that needs every page the name could mean. This query returns every prefixed
+ * page across every configured dir whose slug matches `<dir>/<token>` OR
+ * `<dir>/<token>-*`.
  *
  * Returns rows ordered by `connection_count DESC, slug ASC` (deterministic
  * tiebreaker for test pinning). Cap of 10 — beyond that we treat the input
- * as too generic anyway and the caller skips with audit.
+ * as too generic anyway.
  */
 export async function findPrefixCandidates(
   engine: BrainEngine,
@@ -1050,8 +1029,7 @@ export async function findPrefixCandidates(
     rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     // Defensive: any SQL hiccup returns "no candidates" so the caller's
     // ambiguity gate doesn't crash the cycle. The downstream
-    // `resolvePhantomCanonical` runs the per-dir tryPrefixExpansion path
-    // separately and will surface its own errors.
+    // reader that needs the rows surfaces its own errors.
     return [];
   }
 }
@@ -1154,9 +1132,7 @@ async function tryPrefixExpansion(
       if (rows.length === 1) return rows[0].slug;
       // Multiple matches: the top row (sorted by connection_count desc)
       // wins. The slug-ASC secondary key makes ties deterministic when
-      // connection counts collide — important for test pinning. The
-      // phantom pass's findPrefixCandidates gate refuses any multi-candidate
-      // redirect, so this top row is never taken on its own.
+      // connection counts collide — important for test pinning.
       return rows[0].slug;
     } catch {
       // Defensive: a missing table or index shouldn't crash extraction.
@@ -1259,7 +1235,7 @@ async function tryFuzzyMatch(
       const named = rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(raw, row.title, row.slug));
       return named.length === 1 ? named[0].slug : null;
     }
-    // Phantom canonicals: a clear winner only, with a margin over the runner-up.
+    // Likely duplicates: a clear winner only, with a margin over the runner-up.
     if (rows.length > 0 && rows[0].score >= 0.7 && (rows.length === 1 || rows[0].score - rows[1].score >= 0.1)) return rows[0].slug;
   } catch (err) {
     // pg_trgm might not be installed on every engine config: that brain has

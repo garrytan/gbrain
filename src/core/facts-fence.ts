@@ -1104,8 +1104,8 @@ export function factsFenceView(page: { compiled_truth: string | null; timeline?:
 
 /**
  * The ONE fence-placement rule, shared by every writer that materializes a
- * fence into a page body (upsertFactRow, the phantom-redirect canonical
- * append, the importer's hidden-row merge). Replaces an existing fence in
+ * fence into a page body (upsertFactRow and the importer's
+ * hidden-row merge). Replaces an existing fence in
  * place; otherwise inserts a fresh `## Facts` section carrying `fenceBlock`.
  *
  * #4756: the FIRST fence must land in compiled_truth — ABOVE the timeline

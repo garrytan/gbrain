@@ -15,8 +15,8 @@
  *   changed adoption planner, retries once.
  * - A suppressed page does not count against the request-ID cap: only pages
  *   that will submit are checked before the fence step admits anything.
- * - One unadoptable legacy row no longer stops the phantom-redirect pass for
- *   the whole source; only a phantom that owns legacy rows is held.
+ * - An unadoptable legacy row neither stops the duplicate check of the source
+ *   nor is touched by it.
  * - G4: a legacy row with a NULL `notability` (a brain whose column lost its
  *   NOT NULL, as some long-lived brains have it) adopts into its page's fence
  *   with the column default `medium`, on the managed and the unmanaged path,
@@ -228,7 +228,7 @@ for (const backend of testBackends()) {
   }, 120_000);
 }
 
-describe('extract_facts: an unadoptable row holds only its own phantom (#6650)', () => {
+describe('extract_facts: an unadoptable row and the duplicate list (#6650, #13156)', () => {
   const STUB = '# alice\n';
 
   let engine: PGLiteEngine;
@@ -270,50 +270,25 @@ describe('extract_facts: an unadoptable row holds only its own phantom (#6650)',
   const alive = async (engine: PGLiteEngine, slug: string) =>
     (await engine.executeRaw('SELECT 1 FROM pages WHERE slug=$1 AND deleted_at IS NULL', [slug])).length === 1;
 
-  test('a legacy row on another page no longer stops the source\'s phantom redirects', async () => {
-    await withBrain(async ({ engine, brainDir }) => {
-      const result = await runExtractFacts(engine, { sourceId: 'default', brainDir });
-      expect(result.legacyRowsPending).toBe(1);
-      expect(result.phantomsRedirected).toBe(1);
-      expect(await alive(engine, 'alice')).toBe(false);
+  test('unadoptable rows on this page and another leave the page, its row and its place in the duplicate list alone', async () => {
+    await withBrain(async ({ engine }) => {
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
+        VALUES ('default', 'alice', '   ', 'fact', 'world', 'medium', '2026-03-01', 'mcp:remember', 0.8)`);
+      const result = await runExtractFacts(engine, { sourceId: 'default' });
+      expect(result.legacyRowsPending).toBe(2);
+      expect(result.likelyDuplicates).toEqual([{ page: 'alice', duplicate_of: SLUG, reason: 'longer_name' }]);
+      expect(await alive(engine, 'alice')).toBe(true);
+      expect(await engine.executeRaw("SELECT 1 FROM facts WHERE entity_slug='alice' AND row_num IS NULL AND expired_at IS NULL")).toHaveLength(1);
     });
   });
 
-  test('held phantoms do not use up the pass cap: a later phantom still redirects', async () => {
-    await withBrain(async ({ engine, brainDir }) => {
-      await withEnv({ GBRAIN_PHANTOM_REDIRECT_LIMIT: '1' }, async () => {
-        await engine.putPage('aaron', { type: 'person', title: 'aaron', compiled_truth: '# aaron\n', frontmatter: {}, timeline: '' });
-        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
-          VALUES ('default', 'aaron', '   ', 'fact', 'world', 'medium', '2026-03-01', 'mcp:remember', 0.8)`);
-        const result = await runExtractFacts(engine, { sourceId: 'default', brainDir });
-        expect(result.phantomsHeldLegacyRows).toBe(1);
-        expect(result.phantomsRedirected).toBe(1);
-        expect(await alive(engine, 'alice')).toBe(false);
-        expect(await alive(engine, 'aaron')).toBe(true);
-      });
-    });
-  });
-
-  test('a phantom that is the provenance page of an ontology observation is held, so the move never rewrites its subject', async () => {
-    await withBrain(async ({ engine, brainDir }) => {
+  test('a page that is the provenance page of an ontology observation keeps it, and the observation keeps its subject', async () => {
+    await withBrain(async ({ engine }) => {
       await engine.mergeOntologyFact({ entitySlug: 'people/bob-example', dimension: 'role', value: 'advisor', source: 'alice' });
-      const result = await runExtractFacts(engine, { sourceId: 'default', brainDir });
-      expect(result.phantomsRedirected).toBe(0);
+      await runExtractFacts(engine, { sourceId: 'default' });
       expect(await alive(engine, 'alice')).toBe(true);
       expect(await engine.executeRaw("SELECT entity_slug, source_markdown_slug FROM facts WHERE dimension='role'"))
         .toEqual([{ entity_slug: 'people/bob-example', source_markdown_slug: 'alice' }]);
-    });
-  });
-
-  test('a phantom that owns a legacy row is held and keeps its row', async () => {
-    await withBrain(async ({ engine, brainDir }) => {
-      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
-        VALUES ('default', 'alice', '   ', 'fact', 'world', 'medium', '2026-03-01', 'mcp:remember', 0.8)`);
-      const result = await runExtractFacts(engine, { sourceId: 'default', brainDir });
-      expect(result.phantomsRedirected).toBe(0);
-      expect(result.phantomsHeldLegacyRows).toBe(1);
-      expect(await alive(engine, 'alice')).toBe(true);
-      expect(await engine.executeRaw("SELECT 1 FROM facts WHERE entity_slug='alice' AND row_num IS NULL AND expired_at IS NULL")).toHaveLength(1);
     });
   });
 });
@@ -345,7 +320,7 @@ for (const backend of testBackends()) {
             `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
              VALUES ('default', $1, $2, 'fact', 'private', 'medium', '2026-03-01', 'mcp:remember', 1.0) RETURNING id`, [SLUG, claim]);
 
-          const result = await runExtractFacts(engine, { sourceId: 'default', brainDir });
+          const result = await runExtractFacts(engine, { sourceId: 'default' });
           expect(result.unfencedRowsFenced).toBe(1);
           expect(await engine.executeRaw('SELECT id, visibility, row_num FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL ORDER BY id',
             ['default', claim])).toEqual([{ id: legacy.id, visibility: 'private', row_num: 1 }]);
@@ -387,11 +362,11 @@ for (const backend of testBackends()) {
   test(`${backend}: managed: a legacy row with NULL notability adopts through the coordinator with the default notability (G4)`, async () => {
     let id!: number;
     await managedBrain(async ({ engine, root }) => {
-      const result = await runExtractFacts(engine, { sourceId: 'default', brainDir: root });
+      const result = await runExtractFacts(engine, { sourceId: 'default' });
       expect(result.warnings.filter(w => w.startsWith('FACTS_FENCE_FAILED'))).toEqual([]);
       expect(result).toMatchObject({ legacyRowsPending: 0, guardTriggered: false });
       await expectAdoptedWithDefaultNotability(engine, path.join(root, `${LEGACY_FILE_SLUG}.md`), id, claim);
-      const again = await runExtractFacts(engine, { sourceId: 'default', brainDir: root });
+      const again = await runExtractFacts(engine, { sourceId: 'default' });
       expect(again).toMatchObject({ unfencedRowsFenced: 0, legacyRowsPending: 0, guardTriggered: false });
     }, { databaseUrl, setup: async ({ engine, root }) => {
       await seedLegacyManagedContent(engine, root);
@@ -402,12 +377,12 @@ for (const backend of testBackends()) {
   test(`${backend}: unmanaged: a legacy row with NULL notability adopts onto the page file with the default notability (G4)`, async () => {
     await unmanagedFilePage(databaseUrl, '# Alice Example\n\nProse.\n', async ({ engine, brainDir, file }) => {
       const id = await nullNotabilityRow(engine, SLUG, claim);
-      const result = await runExtractFacts(engine, { sourceId: 'default', brainDir });
+      const result = await runExtractFacts(engine, { sourceId: 'default' });
       expect(result.warnings.filter(w => w.startsWith('FACTS_FENCE_FAILED'))).toEqual([]);
       expect(result).toMatchObject({ unfencedRowsFenced: 1, legacyRowsPending: 0, guardTriggered: false });
       await expectAdoptedWithDefaultNotability(engine, file, id, claim);
       const written = fs.readFileSync(file, 'utf8');
-      const again = await runExtractFacts(engine, { sourceId: 'default', brainDir });
+      const again = await runExtractFacts(engine, { sourceId: 'default' });
       expect(again).toMatchObject({ unfencedRowsFenced: 0, legacyRowsPending: 0, guardTriggered: false, factsInserted: 0, factsDeleted: 0 });
       expect(fs.readFileSync(file, 'utf8')).toBe(written);
     });
@@ -420,7 +395,7 @@ for (const backend of testBackends()) {
       const [legacy] = await engine.executeRaw<{ id: number }>(
         `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, created_at)
          VALUES ('default', $1, $2, 'fact', 'world', 'medium', '2026-03-01', 'mcp:remember', 0.8, '2026-01-01T00:00:00Z') RETURNING id`, [SLUG, claim]);
-      const first = await runExtractFacts(engine, { sourceId: 'default', brainDir });
+      const first = await runExtractFacts(engine, { sourceId: 'default' });
       expect(first.warnings).toContain(`FACTS_FENCE_FAILED: ${SLUG} (duplicate_claim: 1 row(s))`);
       expect(first).toMatchObject({ legacyRowsPending: 1, guardTriggered: true });
       const [fenced] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_markdown_slug = $1 AND row_num = 1 AND expired_at IS NULL', [SLUG]);
@@ -441,7 +416,7 @@ for (const backend of testBackends()) {
       expect(await state(fenced.id)).toEqual([[true, null]]);
       const written = fs.readFileSync(file, 'utf8');
 
-      const next = await runExtractFacts(engine, { sourceId: 'default', brainDir });
+      const next = await runExtractFacts(engine, { sourceId: 'default' });
       expect(next.warnings.filter(w => w.startsWith('FACTS_FENCE_FAILED'))).toEqual([]);
       expect(next).toMatchObject({ legacyRowsPending: 0, guardTriggered: false });
       expect(fs.readFileSync(file, 'utf8')).toBe(written);
@@ -467,7 +442,7 @@ async function unmanagedFilePage(databaseUrl: string | undefined, body: string,
         const file = path.join(brainDir, `${SLUG}.md`);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, serializePageToMarkdown(snapshot.page, snapshot.tags));
-        await runExtractFacts(engine, { sourceId: 'default', brainDir });
+        await runExtractFacts(engine, { sourceId: 'default' });
         await run({ engine, brainDir, file, home });
       } finally { await close(); }
     });

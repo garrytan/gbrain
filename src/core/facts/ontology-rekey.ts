@@ -4,7 +4,7 @@ import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 /**
  * B-10 (#6948 sweep): `idx_facts_ontology_stint_dedup` (v188) is UNIQUE on (source, entity_slug, dimension, value_hash,
  * source_markdown_slug, valid_from) for every ontology row, expired or not. Before a writer re-keys rows onto another
- * entity or source slug (a rename, the phantom redirect), this drops the observations the move would duplicate, so the
+ * entity or source slug (a rename, `migrateFactsToCanonical`), this drops the observations the move would duplicate, so the
  * UPDATE cannot raise 23505 and roll the whole write back. Of each set of rows that would share a key, the active one
  * survives, then the row already at the target, then the oldest; supersession links to a dropped row are repointed at
  * the survivor. A conversation fact (GBRA-574 B2) always loses to an ontology observation, and a losing one keeps its row and gives up its slot. Runs in the caller's transaction, immediately before its UPDATE.
@@ -43,7 +43,7 @@ export async function dropRekeyDuplicates(
   return ids.length;
 }
 
-/** The phantom redirect's fact migration (`migrateFactsToCanonical`): the phantom page's active rows move onto the canonical slug. */
+/** `migrateFactsToCanonical`: the phantom page's active rows move onto the canonical slug. */
 export function dropPhantomMigrationDuplicates(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, canonicalSlug: string, phantomSlug: string): Promise<number> {
   return dropRekeyDuplicates(tx, sourceId, { where: 'f.source_markdown_slug = $3 AND f.expired_at IS NULL', entity: '$2::text', sms: '$2::text',
     params: [canonicalSlug, phantomSlug] });

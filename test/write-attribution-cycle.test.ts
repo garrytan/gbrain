@@ -24,7 +24,6 @@ import { stampDreamProvenance } from '../src/core/cycle/dream-provenance.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { runPhaseDrift } from '../src/core/cycle/drift.ts';
 import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
-import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { __testing as synthesizeTesting } from '../src/core/cycle/synthesize.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -133,32 +132,6 @@ describe('cycle and synthesis writers on an unmanaged brain', () => {
         judge: async () => ({ verdict: 'incorrect', confidence: 0.99, reasoning: 'contradicted' }), evidenceRetriever: async () => 'example evidence' });
       expect((result.details as Record<string, unknown>).auto_applied).toBeGreaterThanOrEqual(1);
       expect(actors(await rowActors(engine, 'takes', 'page_id=$1', [page.id]))).toEqual([{ created: CREATOR_ACTOR, last: brain.maintenance }]);
-    }
-  }, 120_000);
-
-  test('phantom redirect moves the phantom facts, refreshes the canonical body and retires the phantom under the maintenance principal', async () => {
-    for (const engine of engines) {
-      const brain = await unmanagedBrain(engine);
-      const brainDir = join(scratch, `${brain.sourceId}-phantom`);
-      mkdirSync(join(brainDir, 'people'), { recursive: true });
-      const fence = renderFactsTable([{ rowNum: 1, claim: 'Founded the example studio', kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true }] as never);
-      const phantomBody = `# gina\n\n${fence}\n`;
-      await creatorPage(brain, 'people/gina-example', { type: 'person', compiled_truth: '# gina-example\n' });
-      const phantom = await creatorPage(brain, 'gina', { type: 'person', compiled_truth: phantomBody });
-      writeFileSync(join(brainDir, 'gina.md'), phantomBody);
-      writeFileSync(join(brainDir, 'people/gina-example.md'), '# gina-example\n');
-      await asCreator(engine, tx => tx.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)
-        VALUES ($1, 'gina', 'Founded the example studio', 'fact', 'world', 'test', 1, 'gina')`, [brain.sourceId]));
-
-      const stored = (await engine.getPage('gina', { sourceId: brain.sourceId }))!;
-      const result = await withEnv({ GBRAIN_AUDIT_DIR: join(brainDir, '.audit') }, () => tryRedirectPhantom(engine, stored, brain.sourceId, brainDir, false));
-
-      expect(result.outcome).toBe('redirected');
-      expect(actors(await rowActors(engine, 'facts', 'source_id=$1', [brain.sourceId]))).toEqual([{ created: CREATOR_ACTOR, last: brain.maintenance }]);
-      expect(await revisionActor(engine, brain.sourceId, 'people/gina-example')).toEqual(brain.maintenance);
-      const [retired] = await engine.executeRaw<{ request: string | null; kind: string | null; id: string | null }>(`SELECT revision_write_request_id::text AS request,
-        revision_principal_kind AS kind, revision_principal_id AS id FROM pages WHERE id=$1 AND deleted_at IS NOT NULL`, [phantom.id]);
-      expect(retired).toEqual(brain.maintenance);
     }
   }, 120_000);
 

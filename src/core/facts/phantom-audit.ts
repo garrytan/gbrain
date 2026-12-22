@@ -26,7 +26,9 @@
 
 import { createAuditWriter, computeIsoWeekFilename } from '../audit/audit-writer.ts';
 
+/** `likely_duplicate` is the only outcome written now; the others are in logs from before the merge was removed (#13156). */
 export type PhantomOutcome =
+  | 'likely_duplicate'
   | 'redirected'
   | 'ambiguous'
   | 'drift'

@@ -490,24 +490,11 @@ export interface CycleReport {
     /** v0.31: number of new takes created by the consolidate phase. */
     consolidate_takes_written: number;
     /**
-     * v0.35.5: number of phantom unprefixed entity pages (e.g. `alice.md`)
-     * redirected to their canonical prefixed slugs (`people/alice-example`)
-     * by the phantom-redirect pre-pass inside `extract_facts`. Capped per
-     * cycle by `GBRAIN_PHANTOM_REDIRECT_LIMIT` (default 50).
+     * Always 0 since #13156: duplicate pages are listed (`likely_duplicates` in
+     * the extract_facts details), never merged. Kept for readers of the report.
      */
     phantoms_redirected: number;
-    /**
-     * v0.35.5: number of phantom pages skipped because their canonical
-     * resolved to multiple candidates. Operator must triage manually via
-     * the `~/.gbrain/audit/phantoms-YYYY-Www.jsonl` audit log.
-     */
     phantoms_ambiguous: number;
-    /**
-     * v0.35.5: number of phantom pages skipped because the disk fence and
-     * DB body disagreed on the parsed fact row set, OR because the redirect
-     * commit phase failed mid-way and surfaces as drift on retry. Audit log
-     * records the specific reason.
-     */
     phantoms_skipped_drift: number;
   };
   /** #6696 (A4): `write_capacity_low` / `write_capacity_backpressure` when a cumulative write cap needs attention (every cycle, unthrottled). */
@@ -1537,7 +1524,6 @@ async function runPhaseExtract(
 
 async function runPhaseExtractFacts(
   engine: BrainEngine,
-  brainDir: string | null,
   sourceId: string,
   dryRun: boolean,
   changedSlugs?: string[],
@@ -1546,26 +1532,16 @@ async function runPhaseExtractFacts(
 ): Promise<PhaseResult> {
   try {
     const { runExtractFacts } = await import('./cycle/extract-facts.ts');
+    const { duplicateSummary } = await import('./cycle/duplicate-pages.ts');
     const result = await runExtractFacts(engine, {
       slugs: changedSlugs,
       drain: {},
       dryRun,
       sourceId,
-      brainDir: brainDir ?? undefined,
       signal,
       ...(deferEmbedding ? { deferEmbedding } : {}),
     });
 
-    // v0.35.5: phantom-redirect counters bubble up alongside the existing
-    // fact-reconcile counts. We summarize the phantom counters in the
-    // human-readable summary line when any non-zero phantom work happened
-    // so the daily cycle report makes the cleanup visible.
-    const phantomSummary = (result.phantomsRedirected
-      || result.phantomsAmbiguous
-      || result.phantomsSkippedDrift
-      || result.phantomsHeldLegacyRows)
-      ? `, ${result.phantomsRedirected} phantom(s) redirected (${result.phantomsAmbiguous} ambiguous, ${result.phantomsSkippedDrift} drift-skipped${result.phantomsHeldLegacyRows ? `, ${result.phantomsHeldLegacyRows} held for unfenced fact rows` : ''})`
-      : '';
     // #1928: a reconcile that deletes far more facts than it reinserts is the
     // signature of the conversation-facts wipe (factsDeleted 1829, inserted 0
     // read as a no-op "ok" before this guard). Surface net deletion above a
@@ -1594,7 +1570,7 @@ async function runPhaseExtractFacts(
       phase: 'extract_facts',
       status: result.warnings.length > 0 ? 'warn' : 'ok',
       duration_ms: 0,
-      summary: `${result.factsInserted} fact(s) reconciled across ${result.pagesScanned} page(s)${phantomSummary}` + guardSummary +
+      summary: `${result.factsInserted} fact(s) reconciled across ${result.pagesScanned} page(s)` + guardSummary + duplicateSummary(result.likelyDuplicates) +
         (result.warnings.length > 0 ? ` (${result.warnings.length} warning(s))` : ''),
       details: {
         pagesScanned: result.pagesScanned,
@@ -1606,16 +1582,8 @@ async function runPhaseExtractFacts(
         legacyPages: result.legacyPages,
         pagesFailed: result.pagesFailed,
         warnings: result.guardTriggered ? result.warnings : result.warnings.slice(0, 5),
-        // v0.35.5: phantom counters surfaced so extractTotals() can lift
-        // them to CycleReport.totals and the daily report makes the
-        // cleanup visible.
-        phantoms_scanned: result.phantomsScanned,
-        phantoms_redirected: result.phantomsRedirected,
-        phantoms_ambiguous: result.phantomsAmbiguous,
-        phantoms_skipped_drift: result.phantomsSkippedDrift,
-        phantoms_held_legacy_rows: result.phantomsHeldLegacyRows,
-        phantoms_lock_busy: result.phantomsLockBusy,
-        phantoms_more_pending: result.phantomsMorePending,
+        likely_duplicates: result.likelyDuplicates,
+        top_level_pages_pending: result.topLevelPagesPending,
         ...(decideConflict ? { decide_conflict: decideConflict } : {}),
       },
     };
@@ -2426,12 +2394,9 @@ async function runCycleUnscoped(
         });
       } else {
         progress.start('cycle.extract_facts');
-        // v0.35.5 (codex #10): thread sourceId so multi-source brains route
-        // the phantom-redirect pass to the right source, and brainDir so
-        // the redirect handler can read/write disk fences. brainDir is the
-        // already-resolved cycle scope; sourceId defaults to 'default' when
-        // the sources table doesn't recognize this brainDir (pre-multi-
-        // source installs).
+        // Thread sourceId so multi-source brains reconcile the right source;
+        // it defaults to 'default' when the sources table doesn't recognize
+        // this brainDir (pre-multi-source installs).
         const xfSourceId = cycleSourceId ?? 'default';
         // #1928: extract_facts is DESTRUCTIVE (wipe-and-reinsert per page). It
         // must NOT inherit the "sync failed ⇒ undefined ⇒ full walk" fallback
@@ -2448,7 +2413,7 @@ async function runCycleUnscoped(
         const syncRanButFailed = syncAttempted && syncPagesAffected === undefined;
         const xfSlugs = syncRanButFailed ? [] : (sourceWindow?.slugs ?? syncPagesAffected);
         const { result, duration_ms } = await timePhase(() =>
-          runPhaseExtractFacts(engine, brainDir, xfSourceId, dryRun, xfSlugs, cycleSignal, opts.deferFactEmbedding), 'extract_facts');
+          runPhaseExtractFacts(engine, xfSourceId, dryRun, xfSlugs, cycleSignal, opts.deferFactEmbedding), 'extract_facts');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();
@@ -3310,13 +3275,6 @@ function extractTotals(phases: PhaseResult[]): CycleReport['totals'] {
     } else if (p.phase === 'consolidate' && p.details) {
       t.facts_consolidated = Number(p.details.facts_consolidated ?? 0);
       t.consolidate_takes_written = Number(p.details.takes_written ?? 0);
-    } else if (p.phase === 'extract_facts' && p.details) {
-      // v0.35.5: phantom-redirect counters live inside the extract_facts
-      // phase's details block (the pre-pass runs before the main reconcile
-      // loop and stamps its counts in the same phase result).
-      t.phantoms_redirected = Number(p.details.phantoms_redirected ?? 0);
-      t.phantoms_ambiguous = Number(p.details.phantoms_ambiguous ?? 0);
-      t.phantoms_skipped_drift = Number(p.details.phantoms_skipped_drift ?? 0);
     }
   }
   return t;

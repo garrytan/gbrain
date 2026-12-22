@@ -26,8 +26,8 @@ Unsupported direct writers fail closed after managed activation. SQL triggers
 cover pages, tags, slug aliases, free-text aliases, facts, takes, timeline entries
 and sources. Physical embeddings/index telemetry remain projections. Connector
 materialization, unmanaged import variants, engine migration, manual link edits,
-schema link rewrites, synthesis, patterns
-and phantom redirect refuse before their first canonical side effect. Legacy
+schema link rewrites, synthesis and
+patterns refuse before their first canonical side effect. Legacy
 maintenance that reaches a canonical engine mutation is rejected by the SQL
 trigger. Extracted links are derived projections; manually authored link API
 writes remain refused until a coordinator callback exists. Links authored in

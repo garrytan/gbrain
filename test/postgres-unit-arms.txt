@@ -929,8 +929,6 @@ test/pathological/d22-legacy-hash-body-history.test.ts
 test/pathological/d23-extract-atoms-db-only.test.ts
 test/pathological/d3-forget-overwrite.test.ts
 test/pathological/d4-proposal-overwrite.test.ts
-test/pathological/d5-phantom-canonical-overwrite.test.ts
-test/pathological/d6-phantom-file-unlink.test.ts
 test/pathological/d7-synthesize-reverse-write.test.ts
 test/pathological/d8-patterns-reverse-write.test.ts
 test/pathological/d9-dream-summary-overwrite.test.ts

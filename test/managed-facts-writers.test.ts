@@ -4,7 +4,7 @@
  * writer_coordinator_required.
  *
  * 1. Protects: extract_facts reconcile (and its soft-deleted-page expiry),
- *    phantom redirect, direct fence writes, Google loops extraction and bulk
+ *    direct fence writes, Google loops extraction and bulk
  *    conversation fact extraction (core, CLI, cycle phase) each land their
  *    intended rows/files on a managed brain.
  * 2. Fails when: any of these writers takes the legacy path (the managed
@@ -28,6 +28,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -155,63 +156,43 @@ test('managed extract_facts reconciles a drifted fence and expires a deleted pag
   });
 }, 120_000);
 
-test('managed phantom redirect merges the phantom fence into the canonical page and deletes the phantom through the coordinator', async () => {
+test('managed: the nightly run lists a likely duplicate, and a merge or delete queued by an older gbrain is refused; both pages and files stay (#13156)', async () => {
+  const seen = async (engine: BrainEngine, sourceId: string, root: string) => ({
+    files: ['alice.md', 'people/alice-example.md'].map(file => readFileSync(join(root, file), 'utf8')),
+    pages: await Promise.all(['alice', 'people/alice-example'].map(async slug => {
+      const snapshot = (await engine.readPageSnapshot(slug, { sourceId }))!;
+      // The search text catches up with the page in the background.
+      return { ...snapshot, page: { ...snapshot.page, text_projection_revision: null } };
+    })),
+    facts: [await facts(engine, sourceId, 'alice'), await facts(engine, sourceId, 'people/alice-example')],
+    alias: await engine.resolveSlugWithAlias('alice', sourceId),
+  });
   await managed(async ({ engine, sourceId, root, put }) => {
     await put('people/alice-example', PERSON('Alice Example'));
-    // A legacy stub phantom: written without put_page provenance stamps, which the residue gate treats as content.
     await engine.putPage('alice', { type: 'person', title: 'alice', compiled_truth: `# alice\n\n${FENCE('| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | chat |  |')}`.trim(),
       timeline: '', frontmatter: {} }, { sourceId });
-    const phantom = (await engine.readPageSnapshot('alice', { sourceId }))!;
-    writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(phantom.page, phantom.tags));
+    const stub = (await engine.readPageSnapshot('alice', { sourceId }))!;
+    writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(stub.page, stub.tags));
     await runExtractFacts(engine, { sourceId, slugs: ['alice'] });
   }, async ({ engine, sourceId, root }) => {
-    const [before] = await facts(engine, sourceId, 'alice');
-    expect(before?.fact).toBe('Founded Acme');
-    const result = await runExtractFacts(engine, { sourceId, brainDir: root });
-    expect(result.phantomsRedirected).toBe(1);
-    expect(result.warnings.filter(w => w.startsWith('phantom_redirect'))).toEqual([]);
-    const moved = await facts(engine, sourceId, 'people/alice-example');
-    expect(moved.map(f => [f.id, f.fact, f.expired_at])).toEqual([[before.id, 'Founded Acme', null]]);
-    expect(readFileSync(join(root, 'people/alice-example.md'), 'utf8')).toContain('Founded Acme');
-    expect(existsSync(join(root, 'alice.md'))).toBe(false);
-    expect((await engine.readPageSnapshot('alice', { sourceId, includeDeleted: true }))?.page.deleted_at).not.toBeNull();
-    expect(await engine.resolveSlugWithAlias('alice', sourceId)).toBe('people/alice-example');
-    expect((await committed(engine, sourceId, 'people/alice-example')).map(r => r.kind)).toContain('managed_maintenance_phantom_merge');
-    expect((await committed(engine, sourceId, 'alice')).map(r => r.kind)).toContain('managed_maintenance_phantom_delete');
-  });
-}, 120_000);
+    const before = await seen(engine, sourceId, root);
+    expect(before.facts[0]!.map(f => f.fact)).toEqual(['Founded Acme']);
+    const result = await runExtractFacts(engine, { sourceId });
+    expect(result.likelyDuplicates).toEqual([{ page: 'alice', duplicate_of: 'people/alice-example', reason: 'longer_name' }]);
+    expect(await seen(engine, sourceId, root)).toEqual(before);
 
-test('managed phantom redirect rechecks eligibility against the snapshot it merges', async () => {
-  await managed(async ({ engine, sourceId, root, put }) => {
-    await put('people/alice-example', PERSON('Alice Example'));
-    await engine.putPage('alice', { type: 'person', title: 'alice', compiled_truth: `# alice\n\n${FENCE('| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | chat |  |')}`.trim(),
-      timeline: '', frontmatter: {} }, { sourceId });
-    const phantom = (await engine.readPageSnapshot('alice', { sourceId }))!;
-    writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(phantom.page, phantom.tags));
-    await runExtractFacts(engine, { sourceId, slugs: ['alice'] });
-  }, async ({ engine, sourceId, root, put }) => {
-    // After the pass judged the phantom residue-free, an edit adds timeline
-    // text and metadata but leaves compiled_truth unchanged.
-    const read = engine.readPageSnapshot;
-    let edited = false;
-    engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
-      if (this === engine && slug === 'alice' && !edited && new Error().stack?.includes('redirectManagedPhantom')) {
-        edited = true;
-        const current = (await read.call(this, slug, opts))!;
-        await put('alice', serializePageToMarkdown({ ...current.page, frontmatter: { owner_note: 'keep me' },
-          timeline: '- **2026-01-01** | Met at the offsite' }, current.tags));
-      }
-      return read.call(this, slug, opts);
-    }) as BrainEngine['readPageSnapshot'];
-    let result: Awaited<ReturnType<typeof runExtractFacts>>;
-    try { result = await runExtractFacts(engine, { sourceId, brainDir: root }); }
-    finally { delete (engine as { readPageSnapshot?: unknown }).readPageSnapshot; }
-    expect(edited).toBe(true);
-    const alive = await engine.readPageSnapshot('alice', { sourceId, includeDeleted: true });
-    expect(alive?.page.deleted_at ?? null).toBeNull();
-    expect(alive?.page.timeline).toContain('Met at the offsite');
-    expect([result.phantomsRedirected, result.phantomsSkippedDrift]).toEqual([0, 1]);
-    expect((await committed(engine, sourceId, 'people/alice-example')).map(r => r.kind)).not.toContain('managed_maintenance_phantom_merge');
+    const [stub, kept] = [before.pages[0]!, before.pages[1]!];
+    const authority = (await maintenancePreflight(engine, sourceId))!;
+    for (const [slug, intent] of [
+      ['people/alice-example', { kind: 'managed_maintenance_phantom_merge', expected_revision: kept.revision, content: serializePageToMarkdown(kept.page, kept.tags),
+        phantom_slug: 'alice', phantom_page_id: stub.page.id, phantom_revision: stub.revision, row_map: [[1, 1]] }],
+      ['alice', { kind: 'managed_maintenance_phantom_delete', expected_revision: stub.revision, canonical_slug: 'people/alice-example' }],
+    ] as const) {
+      const requestId = randomUUID();
+      await expect(submitMaintenanceIntent(engine, authority, slug, intent, requestId)).rejects.toThrow('GBrain no longer merges duplicate pages by itself.');
+      expect((await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE source_id=$1 AND request_id=$2', [sourceId, requestId])).map(r => r.state)).toEqual(['failed']);
+    }
+    expect(await seen(engine, sourceId, root)).toEqual(before);
   });
 }, 120_000);
 
@@ -384,43 +365,6 @@ test('republishing a managed conversation page keeps its extracted facts active 
   });
 }, 120_000);
 
-test('managed phantom redirect defers the phantom delete when the phantom is edited after the merge', async () => {
-  await managed(async ({ engine, sourceId, root, put }) => {
-    await put('people/alice-example', PERSON('Alice Example'));
-    await engine.putPage('alice', { type: 'person', title: 'alice', compiled_truth: `# alice\n\n${FENCE('| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | chat |  |')}`.trim(),
-      timeline: '', frontmatter: {} }, { sourceId });
-    const phantom = (await engine.readPageSnapshot('alice', { sourceId }))!;
-    writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(phantom.page, phantom.tags));
-    await runExtractFacts(engine, { sourceId, slugs: ['alice'] });
-  }, async ({ engine, sourceId, root, put }) => {
-    // A coordinated edit to the phantom lands right after the merge commits,
-    // before the redirect rereads the phantom to delete it.
-    const read = engine.readPageSnapshot;
-    let edited = false;
-    engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
-      // Transactions inherit this method; only the redirect's own read on the engine triggers the edit.
-      if (this === engine && slug === 'alice' && !edited && new Error().stack?.includes('redirectManagedPhantom') && (await engine.executeRaw(
-        "SELECT 1 FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_maintenance_phantom_merge' AND state='committed'", [sourceId])).length) {
-        edited = true;
-        await put('alice', `---\ntitle: alice\ntype: person\n---\n# alice\n\n${FENCE([
-          '| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | chat |  |',
-          '| 2 | Moved to Lisbon | fact | 1.0 | world | high | 2020-01-01 |  | chat |  |'].join('\n'))}`);
-      }
-      return read.call(this, slug, opts);
-    }) as BrainEngine['readPageSnapshot'];
-    let result: Awaited<ReturnType<typeof runExtractFacts>>;
-    try { result = await runExtractFacts(engine, { sourceId, brainDir: root }); }
-    finally { delete (engine as { readPageSnapshot?: unknown }).readPageSnapshot; }
-    expect(edited).toBe(true);
-    const alive = await engine.readPageSnapshot('alice', { sourceId, includeDeleted: true });
-    expect(alive?.page.deleted_at ?? null).toBeNull();
-    expect([result.phantomsRedirected, result.phantomsSkippedDrift]).toEqual([0, 1]);
-    expect(alive?.page.compiled_truth).toContain('Moved to Lisbon');
-    expect(readFileSync(join(root, 'alice.md'), 'utf8')).toContain('Moved to Lisbon');
-    expect(await committed(engine, sourceId, 'alice').then(rows => rows.filter(r => r.kind === 'managed_maintenance_phantom_delete'))).toEqual([]);
-  });
-}, 120_000);
-
 const localCtx = (engine: BrainEngine, sourceId: string) => ({ engine, sourceId, remote: false as const,
   config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, logger: { info() {}, warn() {}, error() {} } });
 
@@ -470,37 +414,6 @@ test('a Facts fence published on an extracted conversation takes its row numbers
       ['Alice Example joined Acme Corp as a staff engineer.', 0, 'cli:extract-conversation-facts'],
       ['Acme hired a platform team', 1, 'chat']]);
     expect(rows.find(f => f.fact === 'EXTRACTION_COMPLETE')).toMatchObject({ row_num: null, source: 'cli:extract-conversation-facts:terminal:v2' });
-  });
-}, 120_000);
-
-test('managed phantom delete moves an edge added to the phantom after its merge', async () => {
-  await managed(async ({ engine, sourceId, root, put }) => {
-    await put('people/alice-example', PERSON('Alice Example'));
-    await put('meetings/offsite', '---\ntitle: Offsite\ntype: meeting\n---\nA planning meeting.');
-    await engine.putPage('alice', { type: 'person', title: 'alice', compiled_truth: `# alice\n\n${FENCE('| 1 | Founded Acme | fact | 1.0 | world | high | 2017-01-01 |  | chat |  |')}`.trim(),
-      timeline: '', frontmatter: {} }, { sourceId });
-    const phantom = (await engine.readPageSnapshot('alice', { sourceId }))!;
-    writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(phantom.page, phantom.tags));
-    await runExtractFacts(engine, { sourceId, slugs: ['alice'] });
-  }, async ({ engine, sourceId, root }) => {
-    const read = engine.readPageSnapshot;
-    let linked = false;
-    engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
-      if (this === engine && slug === 'alice' && !linked && new Error().stack?.includes('redirectManagedPhantom') && (await engine.executeRaw(
-        "SELECT 1 FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_maintenance_phantom_merge' AND state='committed'", [sourceId])).length) {
-        linked = true;
-        await engine.addLink('meetings/offsite', 'alice', 'met', 'mentions', 'manual', undefined, undefined, { fromSourceId: sourceId, toSourceId: sourceId });
-      }
-      return read.call(this, slug, opts);
-    }) as BrainEngine['readPageSnapshot'];
-    let result: Awaited<ReturnType<typeof runExtractFacts>>;
-    try { result = await runExtractFacts(engine, { sourceId, brainDir: root }); }
-    finally { delete (engine as { readPageSnapshot?: unknown }).readPageSnapshot; }
-    expect(linked).toBe(true);
-    expect(result.phantomsRedirected).toBe(1);
-    const edges = await engine.executeRaw<{ slug: string }>(`SELECT t.slug FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
-      WHERE f.source_id=$1 AND f.slug='meetings/offsite'`, [sourceId]);
-    expect(edges.map(e => e.slug)).toEqual(['people/alice-example']);
   });
 }, 120_000);
 

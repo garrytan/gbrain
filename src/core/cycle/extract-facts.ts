@@ -113,10 +113,9 @@ import {
   type FenceExtractedFact,
 } from '../facts/extract-from-fence.ts';
 import {
-  runPhantomRedirectPass,
-  emptyPhantomPassResult,
-  type PhantomPassResult,
-} from './phantom-redirect.ts';
+  listDuplicatePages,
+  type LikelyDuplicate,
+} from './duplicate-pages.ts';
 import { embed, getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { isAborted } from '../abort-check.ts';
@@ -881,17 +880,8 @@ export interface ExtractFactsOpts {
   /** Optional source_id override for multi-source brains. Default 'default'. */
   sourceId?: string;
   /**
-   * v0.35.5 (codex #10): brain directory for the phantom-redirect pre-pass.
-   * The phantom handler needs disk access to append migrated fence rows
-   * to canonical pages and to unlink phantom `.md` files. When omitted,
-   * the phantom-redirect pass is skipped (callers like `gbrain dream`
-   * that don't have a brainDir, e.g. headless eval runs, still get the
-   * standard fence-reconcile loop).
-   */
-  brainDir?: string;
-  /**
    * #1972: cooperative-abort signal. Checked at the top of the per-page loop,
-   * threaded into the phantom-redirect pass's lock-retry + phantom loop, and
+   * threaded into the duplicate check, and
    * forwarded to the per-page batch embed — so a long extract_facts bails well
    * under the worker's 30s force-evict instead of running to completion.
    */
@@ -932,15 +922,10 @@ export interface ExtractFactsResult {
   warnings: string[];
   /** #5575 B3: new fence rows the write gate flagged, held or rejected; present only when it did any. */
   writeGate?: GateTally;
-  /** v0.35.5: phantom-redirect pre-pass counts. */
-  phantomsScanned: number;
-  phantomsRedirected: number;
-  phantomsAmbiguous: number;
-  phantomsSkippedDrift: number;
-  /** #6650: phantoms held because they own legacy (unfenced) fact rows. */
-  phantomsHeldLegacyRows: number;
-  phantomsLockBusy: boolean;
-  phantomsMorePending: boolean;
+  /** Top-level pages that may duplicate another page, listed for a person; nothing is merged (#13156). */
+  likelyDuplicates: LikelyDuplicate[];
+  /** True when the duplicate check has more top-level pages to look at; the next run goes on from there. */
+  topLevelPagesPending: boolean;
 }
 
 /**
@@ -1006,13 +991,8 @@ function emptyExtractFactsResult(): ExtractFactsResult {
     pagesFailed: 0,
     guardTriggered: false,
     warnings: [],
-    phantomsScanned: 0,
-    phantomsRedirected: 0,
-    phantomsAmbiguous: 0,
-    phantomsSkippedDrift: 0,
-    phantomsHeldLegacyRows: 0,
-    phantomsLockBusy: false,
-    phantomsMorePending: false,
+    likelyDuplicates: [],
+    topLevelPagesPending: false,
   };
 }
 
@@ -1087,59 +1067,22 @@ export async function runExtractFacts(
         : 'could not be fenced this run, so those pages keep their fact index and skip reconciliation while the other pages reconcile. ' +
           'The FACTS_FENCE_FAILED warnings name each page and why; ' +
           'a page whose recorded canonical file does not exist on this host is fenced by the cycle on the host that holds the file; ' +
-          'a row the fence codec cannot render stays active and searchable (doctor fence_integrity lists it); the phantom-redirect pass holds only the phantoms that own such rows. ' +
+          'a row the fence codec cannot render stays active and searchable (doctor fence_integrity lists it). ' +
           'Individual rows can instead be drained via `forget_fact`.'),
     );
   }
 
-  // ── v0.35.5: phantom-redirect pre-pass ──────────────────────────
-  //
-  // Runs BEFORE the main reconcile loop so canonical pages are consistent
-  // (compiled_truth + DB facts + content_hash) by the time the loop visits
-  // them. Skipped when brainDir is undefined — the redirect handler needs
-  // disk access to write canonical fences and unlink phantom `.md` files.
-  // Idempotency-by-construction: phantom predicate filters out `deleted_at
-  // IS NOT NULL` so a half-redirected page (soft-deleted, .md still on
-  // disk) won't be re-redirected.
-  // #6278: the pass moves rows by their fence position and would strand a
-  // legacy row (no position) on a deleted phantom. #6650: only the phantoms
-  // that own legacy rows are held, so one unadoptable row no longer stops
-  // the pass for the whole source. A phantom that is the provenance page of
-  // an ontology observation is held too: the move would rewrite the
-  // observation's subject and expire it.
-  let phantomResult: PhantomPassResult = emptyPhantomPassResult();
-  if (opts.brainDir) {
-    const holdSlugs = new Set([...legacySlugs, ...(await engine.executeRaw<{ slug: string }>(
-      `SELECT DISTINCT source_markdown_slug AS slug FROM facts
-        WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
-      [sourceId])).map(row => row.slug)]);
-    try {
-      phantomResult = await runPhantomRedirectPass(
-        engine,
-        opts.brainDir,
-        sourceId,
-        opts.dryRun ?? false,
-        opts.signal,
-        holdSlugs,
-      );
-    } catch (e) {
-      // The pass owns its own per-phantom try/catch; reaching this catch
-      // means the lock acquisition or the over-arching SQL query failed.
-      // Surface as a warning, leave counters zero — main reconcile continues.
-      const msg = e instanceof Error ? e.message : String(e);
-      result.warnings.push(`phantom_redirect_pass_failed: ${msg.slice(0, 200)}`);
-    }
+  // ── Likely duplicate pages (#13156) ─────────────────────────────
+  // Lists them for a person; nothing is merged, moved or deleted.
+  try {
+    const listed = await listDuplicatePages(engine, sourceId, opts.dryRun ?? false, opts.signal);
+    result.likelyDuplicates = listed.duplicates;
+    result.topLevelPagesPending = listed.more_pending;
+    for (const f of listed.failures) result.warnings.push(`duplicate_check_failed: ${f.key} (${f.code}); retry: ${(f.fix.argv ?? []).join(' ')}`);
+    if (listed.stopped) result.warnings.push(`duplicate_check_stopped: ${listed.stopped.message.slice(0, 300)}`);
+  } catch (e) {
+    result.warnings.push(`duplicate_check_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
   }
-  result.phantomsScanned = phantomResult.scanned;
-  result.phantomsRedirected = phantomResult.redirected;
-  result.phantomsAmbiguous = phantomResult.ambiguous;
-  result.phantomsSkippedDrift = phantomResult.skipped_drift;
-  result.phantomsHeldLegacyRows = phantomResult.held_legacy_rows;
-  result.phantomsLockBusy = phantomResult.lock_busy;
-  result.phantomsMorePending = phantomResult.more_pending;
-  for (const held of phantomResult.held) result.warnings.push(`phantom_redirect_held: ${held}`);
-  for (const f of phantomResult.failures) result.warnings.push(`phantom_redirect_failed: ${f.key} (${f.code}); retry: ${(f.fix.argv ?? []).join(' ')}`);
-  if (phantomResult.stopped) result.warnings.push(`phantom_redirect_stopped: ${phantomResult.stopped.message.slice(0, 300)}`);
 
   // ── Facts of soft-deleted pages ────────────────────────────────
   // Deleting a page removes the fence that is the facts' system of record,
@@ -1180,14 +1123,7 @@ export async function runExtractFacts(
     const allSlugs = await engine.getAllSlugs({ sourceId });
     slugs = Array.from(allSlugs);
   }
-  // v0.35.5: union the canonicals touched by the phantom-redirect pass
-  // so their DB facts get reconciled from the just-merged disk fence.
-  // Without this, an incremental-mode cycle with phantom-but-not-canonical
-  // in opts.slugs would leave canonical's DB facts stale until next full
-  // walk (codex A1 — the round-14 risk specialized to scenario B).
-  if (phantomResult.touched_canonicals.length > 0 || fencedSlugs.length > 0) {
-    slugs = Array.from(new Set([...slugs, ...phantomResult.touched_canonicals, ...fencedSlugs]));
-  }
+  if (fencedSlugs.length > 0) slugs = Array.from(new Set([...slugs, ...fencedSlugs]));
   const watermark = !managed && !opts.dryRun;
   const explicit = new Set(slugs);
   if (watermark && opts.drain && opts.slugs !== undefined) {
