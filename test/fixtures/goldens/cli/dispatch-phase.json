@@ -1896,6 +1896,25 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "services": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'services'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "services"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "setup": {
         "hasSwitchCase": false,
         "phase": "pre-connect",

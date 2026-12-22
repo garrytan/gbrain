@@ -19,7 +19,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
 | `gbrain creds import <file> [--passphrase-env VAR] [--json]` | Import an encrypted transfer bundle with fresh grant generations |
 
-Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`).
+Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`, or `gbrain services login` for a [connected service](connected-services.md)).
 
 ## Storing credentials (`gbrain creds set`)
 
