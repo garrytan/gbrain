@@ -404,9 +404,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       'Run gbrain sources writer deactivate with no source; --dry-run first lists every source it converts and each blocker.',
       readFix('Previews the brain-wide deactivation and its blockers; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', '--dry-run', '--json'] }));
     keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id', 'retire_lost_owner', 'owner_host', 'copied_identity']);
-    const { deactivatePersistence } = await import('./deactivation.ts');
-    const { confirmOwnerStopped, retirementRequest } = await import('./owner-retirement.ts');
-    const { retireLostOwner, flags } = retirementRequest(params);
+    const { confirmOwnerStopped, deactivatePersistence, retirementRequest } = await import('./deactivation.ts'), { retireLostOwner, flags } = retirementRequest(params);
     if (params.dry_run === true) {
       // DX-O13: a clean preview prints the state-bound command that applies exactly what it reviewed, so the
       // state is read before the preview and the command is printed only when nothing moved while it ran.

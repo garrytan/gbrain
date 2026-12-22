@@ -50,6 +50,7 @@ import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { readSourcePaths } from '../engine-sql/owner-retirement.ts';
+export { confirmOwnerStopped, retirementRequest } from './owner-retirement.ts';
 import { describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, releaseLostOwner, retireLostOwners, type OwnerRetirement, type RetirementRequest } from './owner-retirement.ts';
 
 export const DEACTIVATE_DOCS = 'docs/architecture/topologies.md#deactivate-runbook';
