@@ -106,11 +106,10 @@ describe('capability-refusal rule', () => {
     for (const text of swallowed) expect({ text, n: flagged(text) }).toEqual({ text, n: 1 });
   });
 
-  test('ignores engine implementation files, which Rust never runs', () => {
+  test('ignores engine implementation files', () => {
     const text = `async function f(e) { try { await e.executeRaw('x'); } catch { return []; } }`;
     expect(flagged(text, 'src/core/pglite-engine.ts')).toBe(0);
     expect(flagged(text, 'src/core/engine-sql/pages.ts')).toBe(0);
-    expect(flagged(text, 'src/core/rust-engine/store-members/pages.ts')).toBe(0);
     expect(flagged(text, 'src/core/search/example.ts')).toBe(1);
   });
 

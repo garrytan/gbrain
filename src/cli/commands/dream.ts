@@ -23,6 +23,8 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   try {
     eng = await connectEngine();
   } catch (err) {
+    // A brain on a retired engine is not one that is down for now: no phase may work on its notes as if it were.
+    if ((err as { code?: unknown } | null)?.code === 'rust_engine_retired') throw err;
     let selectedNonHost = false;
     try { selectedNonHost = resolveBrainId(getCliOptions().brain) !== 'host'; } catch { selectedNonHost = true; }
     if (selectedNonHost) {

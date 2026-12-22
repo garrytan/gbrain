@@ -105,8 +105,7 @@ jobs:
                 ;;
             esac
           fi
-          # A subset check: later jobs may attach more assets (gbrain-eval-gates.pin.json,
-          # .github/workflows/eval-gates-pin.yml), and an extra asset must not read as incomplete.
+          # A subset check: a release may carry more assets, and an extra asset must not read as incomplete.
           expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
           complete=true
           IFS=, read -ra names <<< "$expected"

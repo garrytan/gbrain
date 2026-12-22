@@ -1,7 +1,7 @@
 /**
  * Error codes only the retired first Rust engine returned. No command of this release returns one; they stay listed because the
- * stable release documents them and docs/STABILITY.md keeps a documented exit code until its deprecation notice has run.
- * Delete this file, with its `deprecated` behavior-change row, once that notice period is over. Spread into `CODES`.
+ * stable release documents them and docs/STABILITY.md keeps a documented code until its deprecation notice has run. To delete this
+ * file, first add a deprecations.d record for the codes and wait for its `remove_after` date. Spread into `CODES`.
  */
 import type { CodeEntry } from './error-registry.ts';
 

@@ -101,10 +101,20 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
     // The version job only skips when the existing release carries ALL assets;
     // its sorted-join comparison string must stay in sync with the matrix.
     const all = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
-    // The check is a subset check (the eval-gates pin workflow attaches one more asset later), so the sorted-join string is
-    // the `expected` list; test/eval-gates-pin.test.ts runs the check against each missing name.
+    // The check is a subset check: older releases carry more assets. The next test runs it against each missing name.
     expect(WORKFLOW).toContain(`expected="${all.sort().join(',')}"`);
     expect(WORKFLOW).toContain('complete=true');
+  });
+
+  test('the completeness check passes with an extra asset and fails when any one name is missing', () => {
+    const start = WORKFLOW.indexOf('          expected="gbrain-darwin-arm64'), block = WORKFLOW.slice(start, WORKFLOW.indexOf('          done\n', start) + '          done\n'.length);
+    const complete = (assets: string[]): string => execFileSync('bash', ['-c', `assets="$1"\n${block}\necho "$complete"`, 'bash', assets.sort().join(',')], { encoding: 'utf8' }).trim();
+    const expected = /expected="([^"]+)"/.exec(block)![1]!.split(',');
+    expect(expected).toHaveLength(6);
+    expect(complete([...expected])).toBe('true');
+    expect(complete([...expected, 'gbrain-engine-rust-linux-x64-glibc.node'])).toBe('true');
+    for (const name of expected) expect(complete(expected.filter(n => n !== name))).toBe('false');
+    expect(complete([])).toBe('false');
   });
 
   test('release tag derives from the VERSION file, v-prefixed', () => {
