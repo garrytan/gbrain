@@ -5,9 +5,10 @@
 //! older one. A purge is finished once every known copy has followed. No program can check copies that nobody told the brain about, snapshots
 //! that a disk or a cloud provider keeps, or blocks a drive has set aside.
 
+use crate::access::{Called, Labels, Name};
 use crate::disk::{Backend, Io, open_private};
 use crate::keys::{Header, KeyFile, Slot, found_in, parent, part};
-use crate::rows::{Closed, Fact, KeyCopy, Link, Page};
+use crate::rows::{Fact, KeyCopy, Page};
 use crate::store::*;
 use redb::{Database, Durability, ReadableTable};
 use std::collections::{BTreeMap, BTreeSet};
@@ -542,33 +543,55 @@ impl Writer<'_, '_> {
             });
         }
 
-        let (mut names, mut links, mut facts, mut stale) =
-            (BTreeSet::new(), Vec::new(), Vec::new(), Vec::new());
-        let (mut made_from, mut made) = (BTreeMap::<u64, Vec<u64>>::new(), BTreeSet::new());
+        let (mut names, mut links, mut facts, mut stale) = (
+            BTreeMap::<u64, Vec<(Name, Called)>>::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let (mut origins, mut made) = (
+            BTreeMap::<u64, Vec<Name>>::new(),
+            BTreeMap::<u64, BTreeSet<u64>>::new(),
+        );
+        let mut taken = BTreeMap::<Name, Vec<u64>>::new();
         for item in self.r.lookup.iter()? {
             let (k, v) = item?;
             let (k, n) = (k.value(), |i: usize| number(&k.value()[i..i + 8]));
+            let name = || -> Name { k[1..17].try_into().unwrap() };
             let old = match k[0] {
                 SLUG if gone.contains(&v.value()) => {
-                    names.insert(k[1..17].to_vec());
+                    names
+                        .entry(v.value())
+                        .or_default()
+                        .insert(0, (name(), Called::Deleted));
                     true
                 }
                 OTHER_NAME if gone.contains(&n(17)) => {
-                    names.insert(k[1..17].to_vec());
+                    names
+                        .entry(n(17))
+                        .or_default()
+                        .push((name(), called(v.value())));
                     true
                 }
-                TAKEN | FACT_TEXT => gone.contains(&n(17)),
+                TAKEN => {
+                    if gone.contains(&n(17)) {
+                        origins.entry(n(17)).or_default().push(name());
+                    }
+                    taken.entry(name()).or_default().push(n(17));
+                    false
+                }
+                FACT_TEXT => gone.contains(&n(17)),
                 LINK_IN => {
                     if gone.contains(&n(1)) && !gone.contains(&n(9)) {
-                        links.push((n(9), n(17)));
+                        links.push((n(1), n(9), n(17)));
                     }
-                    gone.contains(&n(1)) || gone.contains(&n(9))
+                    gone.contains(&n(9))
                 }
                 INPUT => {
-                    if !gone.contains(&n(1)) {
-                        made_from.entry(n(9)).or_default().push(n(1));
+                    if gone.contains(&n(9)) {
+                        made.entry(n(9)).or_default().insert(n(1));
                     }
-                    gone.contains(&n(1)) || gone.contains(&n(9))
+                    gone.contains(&n(1))
                 }
                 FACT_OF_PAGE => {
                     if gone.contains(&n(1)) && !gone.contains(&n(9)) {
@@ -582,31 +605,14 @@ impl Writer<'_, '_> {
                 stale.push(k.to_vec());
             }
         }
-        for n in &names {
-            made.extend(
-                self.r
-                    .under(&key(TAKEN, &[n]))?
-                    .iter()
-                    .map(|k| number(&k[17..]))
-                    .filter(|p| !gone.contains(p)),
-            );
-        }
-        made.extend(gone.iter().filter_map(|g| made_from.get(g)).flatten());
-        made.extend(
-            made.clone()
-                .iter()
-                .filter_map(|m| made_from.get(m))
-                .flatten(),
-        );
-
         for k in &stale {
             self.r.lookup.remove(&k[..])?;
         }
         for o in &gone {
             self.drop_rows(*o)?;
         }
-        for (from, id) in links {
-            self.drop_row::<Link>(from, id)?;
+        for (to, from, id) in links {
+            self.unlink(to, from, id)?;
         }
         for id in facts {
             let Some(f) = self.r.get::<Fact>(id, 0)? else {
@@ -618,29 +624,35 @@ impl Writer<'_, '_> {
                 self.put(id, 0, &Fact { about: 0, ..f })?;
             }
         }
-        let mut closed = Vec::new();
-        for id in made {
-            let Some(old) = self.r.get::<Page>(id, 0)? else {
-                continue;
-            };
-            self.put_page(
+        let mut closed = BTreeSet::new();
+        for (id, names) in names {
+            let mut pages = made.remove(&id).unwrap_or_default();
+            pages.extend(names.iter().filter_map(|n| taken.get(&n.0)).flatten());
+            pages.remove(&id);
+            closed.extend(pages.iter().copied());
+            self.put_record(
                 id,
-                Some(&old),
-                &Page {
-                    closed: Some(Closed {
-                        private: true,
-                        readers: vec![Vec::new()],
-                        always: true,
-                    }),
-                    ..old.clone()
-                },
+                None,
+                Some(Labels::unknown(
+                    names,
+                    origins.remove(&id).unwrap_or_default(),
+                    pages,
+                )),
             )?;
-            closed.push((old.source, old.slug));
+        }
+        for id in &gone {
+            self.review(*id, 2)?;
+        }
+        let mut left = Vec::new();
+        for id in closed {
+            if let Some(p) = self.r.get::<Page>(id, 0)? {
+                left.push((p.source, p.slug));
+            }
         }
         Ok(Restored {
             rows: 0,
             purged: gone.len(),
-            closed,
+            closed: left,
             warning,
         })
     }

@@ -702,32 +702,6 @@ fn purging_a_page_changes_no_reader_of_what_was_made_from_it() {
         assert_eq!(ask(&changes, "again"), before, "{changes:?}");
     }
     assert!(read > 50, "control: {read} could be read");
-    // The owner says it is no longer closed.
-    let made = page(
-        "note",
-        "note",
-        serde_json::json!({ "derived_from": "m", "visibility": "world" }),
-        &[],
-    );
-    let mut changes = vec![
-        page(
-            "m",
-            "note",
-            serde_json::json!({ "visibility": "private" }),
-            &[],
-        ),
-        made,
-        Change::PurgePage { page: 1 },
-    ];
-    assert!(who_reads(&dir("opened-not"), &changes, "note").is_empty());
-    changes.push(Change::OpenPage {
-        source: "s".into(),
-        slug: "note".into(),
-    });
-    assert_eq!(
-        who_reads(&dir("opened"), &changes, "note"),
-        ["alice", "bob", "nobody"]
-    );
 }
 
 /// Saving a synthesized page again, unchanged, while what it was made from is deleted, renamed or replaced under the same name.
@@ -806,8 +780,30 @@ fn saving_a_page_again_forgets_nothing_it_was_made_from() {
         e.commit(&c, None).unwrap();
     }
     e.commit(&Change::PurgePage { page: 1 }, None).unwrap();
+    e.commit(&concept(), None).unwrap();
     assert!(
-        format!("{:?}", e.commit(&concept(), None)).contains("input_missing"),
-        "what can't be found is said, not dropped"
+        !e.store
+            .newest()
+            .readable(&Caller::member("bob"))
+            .unwrap()
+            .contains(2),
+        "it is still made from the purged page"
     );
+    // To a page that was not made from it, a purged page is no different from one that never was.
+    let other = |from: &str| {
+        format!(
+            "{:?}",
+            e.commit(
+                &page(
+                    "other",
+                    "concept",
+                    serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
+                    &[from]
+                ),
+                None
+            )
+            .unwrap_err()
+        )
+    };
+    assert_eq!(other("m"), other("never").replace("never", "m"));
 }

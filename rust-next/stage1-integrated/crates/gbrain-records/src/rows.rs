@@ -20,11 +20,11 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 }
 
 // Who may read a page is in its `frontmatter`: `visibility`, `readable_by`, what it was made from. `owner_only` marks a page made from a source
-// that only the owner reads, and `closed` keeps what a purged page allowed to those who read what was made from it. Saving the page again changes neither.
+// that only the owner reads, and saving the page again doesn't change it.
 // Owned by a page: the owner number is the page's number, and purging the page erases all of them.
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: serde_json::Value, content_hash: String, revision: String,
-             trust: String, owner_only: bool, closed: Option<Closed>, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64 }
+             trust: String, owner_only: bool, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64 }
     2 Body { truth: String, timeline: String }
     3 Chunk { text: String, source: String }
     4 Version { revision: String, title: String, kind: String, frontmatter: serde_json::Value, content_hash: String, at: String, reason: String, truth: String, timeline: String }
@@ -55,6 +55,8 @@ rows! {
     33 Settings { owner: String, owner_reads_restricted: bool, members_read_lineage: bool, private_pages_open: bool, ignore_aliases: bool }
     // Where a copy of the keys is kept, and how many purges it is known to have followed.
     34 KeyCopy { path: String, purges: u64 }
+    // Who could read a purged page, under its number, while a page made from it is there.
+    35 Left { labels: Option<crate::access::Labels> }
 }
 
 /// A name a page can also be found under: one it had before it was moved, or one given to it.
@@ -76,30 +78,14 @@ fn finite<T: Copy + Into<f64> + Serialize, S: serde::Serializer>(
     }
 }
 
-/// What purged pages asked of everyone who read what was made from them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Closed {
-    pub private: bool,
-    /// A reader has to be on every one of these lists.
-    pub readers: Vec<Vec<String>>,
-    /// Not opened by the owner's option to read what is kept for others, as with a member's own page.
-    pub always: bool,
-}
-impl Closed {
-    pub fn add(&mut self, more: Self) {
-        self.private |= more.private;
-        self.always |= more.always;
-        for r in more.readers {
-            if !self.readers.contains(&r) {
-                self.readers.push(r);
-            }
-        }
-    }
-}
-
 /// Every change the store accepts, logged as one WAL record and applied as one transaction.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
+    /// A change asked for by a caller. Without this it is the brain's own, or the owner's at the brain's machine.
+    By {
+        caller: crate::access::Caller,
+        change: Box<Change>,
+    },
     /// Creates the page, or replaces its text, links and entries. The replaced text becomes a version.
     PutPage {
         page: Page,
@@ -130,11 +116,6 @@ pub enum Change {
         source: String,
         slug: String,
         at: String,
-    },
-    /// The owner says that what was purged no longer closes this page. The host lets nobody else ask for it.
-    OpenPage {
-        source: String,
-        slug: String,
     },
     /// Undoes a delete, if no other page has taken the name since.
     RestorePage {

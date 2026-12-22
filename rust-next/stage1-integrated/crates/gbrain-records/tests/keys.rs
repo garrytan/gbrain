@@ -474,7 +474,7 @@ fn rows_older_than_a_purge_come_back_as_if_it_had_been_made_in_them() {
         &e,
         "atoms/x",
         "atom",
-        serde_json::json!({ "source_slug": "secret", "visibility": "world" }),
+        serde_json::json!({ "derived_from": "secret", "visibility": "world" }),
         &[],
     );
     let near = save(&e, "near", "near", none(), &["secret"]);
@@ -542,19 +542,10 @@ fn rows_older_than_a_purge_come_back_as_if_it_had_been_made_in_them() {
         None,
     )
     .unwrap();
-    assert!(
-        !back
-            .store
-            .newest()
-            .readable(&who)
-            .unwrap()
-            .contains(atom as u32)
-            && back
-                .store
-                .newest()
-                .readable(&who)
-                .unwrap()
-                .contains(near as u32)
+    let set = back.store.newest().readable(&who).unwrap();
+    assert_eq!(
+        (set.contains(atom as u32), set.contains(near as u32)),
+        (false, true)
     );
     let new = save(&back, "new", "new", none(), &["near"]);
     assert!(

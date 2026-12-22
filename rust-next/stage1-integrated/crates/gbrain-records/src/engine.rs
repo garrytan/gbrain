@@ -137,6 +137,11 @@ impl Engine {
 
     /// Reads what the save will need, on the caller's own thread, so disk reads happen side by side and not one by one behind the lock.
     fn warm(&self, change: &Change) -> Result<()> {
+        let change = if let Change::By { change, .. } = change {
+            change
+        } else {
+            change
+        };
         if let Change::PutPage { page, links, .. } = change {
             let v = self.store.snapshot()?;
             for (slug, _) in links {

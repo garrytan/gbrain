@@ -3,9 +3,10 @@
 //!
 //! Rules restrict. A page is read only if every rule over it, its own `readable_by`, its privacy and everything it was made from allow it.
 
-use crate::rows::{Closed, Member, Page, Rule, Settings, Source};
+use crate::rows::{Member, Page, Rule, Settings, Source};
 use crate::store::Result;
 use roaring::RoaringBitmap;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -72,7 +73,8 @@ pub fn covers(prefix: &str, slug: &str) -> bool {
 }
 
 /// Who is asking, as the host has authenticated it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Caller {
     /// The command line on the brain's own machine. Reads everything.
     pub local: bool,
@@ -112,6 +114,9 @@ pub struct Rights {
     local: bool,
     /// One set of names for each person spoken for. Nobody is an empty set.
     who: Vec<BTreeSet<String>>,
+    /// The member it reads as, if it reads as one.
+    me: Option<String>,
+    is_owner: bool,
     owner: bool,
     /// Set for one member reading for itself, when it may read what was made from pages it can read: its own member page.
     lineage: Option<String>,
@@ -136,13 +141,13 @@ impl Rights {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Visibility {
     Unset,
     Private,
     Other,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Made {
     ByHand,
     Atom,
@@ -151,7 +156,7 @@ enum Made {
 }
 
 /// What a page's own row says about who may read it, and what it was made from.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Labels {
     live: bool,
     source: Arc<str>,
@@ -162,8 +167,8 @@ pub struct Labels {
     alias: bool,
     pinned: bool,
     owner_only: bool,
-    /// Left by purged pages it was made from.
-    closed: Option<Closed>,
+    /// Set for what is left of a purged page.
+    record: Option<Record>,
     made: Made,
     /// `source_slug`, `event.depth` and `derived_from`.
     taken_from: Option<Name>,
@@ -171,6 +176,23 @@ pub struct Labels {
     declared: Option<Vec<Name>>,
     name: Name,
     other_names: Vec<(Name, Called)>,
+}
+
+/// A purged page leaves its labels, without its source, name and kind, so that who reads the pages made from it is decided as before. No caller ever
+/// reads it, and it goes with the last page that needs it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Record {
+    /// The pages made from it. For any other page it is as if the purged one had never been.
+    pages: BTreeSet<u64>,
+    /// The rules that were over it, and whether its folder was closed: they can't be looked up without its name.
+    rules: Vec<Rule>,
+    shut: bool,
+    /// Another member's own page, which no option opens to the owner.
+    apart: bool,
+    /// The page was purged from newer rows than these, so nothing says who could read it.
+    unknown: bool,
+    /// Pages saved since by a member who couldn't read the purged one, or may not have. The record closes them to everybody else, and its writer notices nothing.
+    writers: BTreeMap<u64, String>,
 }
 
 fn text(v: Option<&Value>) -> Option<String> {
@@ -214,7 +236,7 @@ impl Labels {
                 ),
             pinned: f.get("pinned_question").is_some(),
             owner_only: page.owner_only,
-            closed: page.closed.clone(),
+            record: None,
             made: match page.kind.as_str() {
                 "atom" => Made::Atom,
                 "question" => Made::FromInputs,
@@ -259,7 +281,6 @@ impl Labels {
     /// Private by its own fields. What was made by a program, with no visibility of its own, came from somewhere that may be private.
     fn private(&self, honor_aliases: bool) -> bool {
         self.pinned
-            || self.hidden()
             || match self.visibility {
                 Visibility::Private => true,
                 Visibility::Other => false,
@@ -269,13 +290,55 @@ impl Labels {
                 }
             }
     }
-    /// Makes private what is made from it.
-    fn hidden(&self) -> bool {
-        self.visibility == Visibility::Private || self.closed.as_ref().is_some_and(|c| c.private)
+    /// Of a page purged from newer rows than these.
+    pub fn unknown(names: Vec<(Name, Called)>, origins: Vec<Name>, pages: BTreeSet<u64>) -> Self {
+        Self {
+            live: false,
+            source: "".into(),
+            slug: "".into(),
+            kind: "".into(),
+            readers: Some(Vec::new()),
+            visibility: Visibility::Private,
+            alias: false,
+            pinned: false,
+            owner_only: false,
+            record: Some(Record {
+                pages,
+                shut: true,
+                unknown: true,
+                ..Record::default()
+            }),
+            made: Made::ByHand,
+            taken_from: None,
+            meeting: None,
+            declared: Some(origins),
+            name: names.first().map_or([0; 16], |n| n.0),
+            other_names: names.get(1..).unwrap_or_default().to_vec(),
+        }
     }
-    /// The lists of readers that purged pages left, and all of them have to be met.
-    fn kept_lists(&self) -> &[Vec<String>] {
-        self.closed.as_ref().map_or(&[], |c| &c.readers)
+    /// The pages this record is kept for. `None` for a page.
+    pub fn kept_for(&self) -> Option<&BTreeSet<u64>> {
+        self.record.as_ref().map(|r| &r.pages)
+    }
+    pub fn keep_for(&mut self, page: u64, unseen_by: Option<&str>) {
+        if let Some(r) = &mut self.record {
+            r.pages.insert(page);
+            if let Some(w) = unseen_by {
+                r.writers.insert(page, w.into());
+            }
+        }
+    }
+    pub fn release(&mut self, page: u64) {
+        if let Some(r) = &mut self.record {
+            r.pages.remove(&page);
+            r.writers.remove(&page);
+        }
+    }
+    fn is_writer(&self, r: &Rights, page: u64) -> bool {
+        self.record
+            .as_ref()
+            .and_then(|x| x.writers.get(&page))
+            .is_some_and(|w| r.me.as_ref() == Some(w))
     }
     /// Names of the pages this one was made from.
     pub fn origin_names(&self) -> impl Iterator<Item = Name> {
@@ -301,7 +364,7 @@ impl Labels {
 }
 
 /// How a page came by a name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Called {
     Now,
     Deleted,
@@ -316,12 +379,16 @@ pub trait Pages {
     /// The pages a synthesized page was made from.
     fn inputs(&self, page: u64) -> Result<Vec<u64>>;
 
-    fn named(&self, name: Option<Name>, how: &[Called]) -> Result<Vec<Arc<Labels>>> {
+    /// What has the name, as far as page `of` was made from it.
+    fn named(&self, of: u64, name: Option<Name>, how: &[Called]) -> Result<Vec<Arc<Labels>>> {
         let mut out = Vec::new();
         if let Some(n) = name {
             for (id, h) in self.called(&n)? {
                 if how.contains(&h) {
-                    out.extend(self.labels(id)?);
+                    out.extend(
+                        self.labels(id)?
+                            .filter(|l| l.kept_for().is_none_or(|p| p.contains(&of))),
+                    );
                 }
             }
         }
@@ -420,6 +487,8 @@ impl Access {
         Some(Rights {
             local: false,
             owner,
+            is_owner,
+            me: one.map(Into::into),
             lineage: lineage.map(|id| format!("{MEMBER_PAGES}{id}")),
             open: owner && lineage.is_some() && s.owner_reads_restricted,
             audience_pages: if owner && lineage.is_some() {
@@ -449,55 +518,60 @@ impl Access {
     }
 
     /// Every rule over a page: one for each folder above it, and any for the page itself.
-    fn rules_over<'a>(&'a self, source: &str, slug: &'a str) -> impl Iterator<Item = &'a Rule> {
-        self.by_prefix.get(source).into_iter().flat_map(move |by| {
-            slug.match_indices('/')
-                .map(|(i, _)| &slug[..=i])
-                .chain([slug])
-                .filter_map(|p| by.get(p))
-                .flatten()
-        })
+    fn rules_over<'a>(&'a self, p: &'a Labels) -> impl Iterator<Item = &'a Rule> {
+        let slug = &*p.slug;
+        p.record.iter().flat_map(|r| &r.rules).chain(
+            self.by_prefix
+                .get(&*p.source)
+                .into_iter()
+                .flat_map(move |by| {
+                    slug.match_indices('/')
+                        .map(|(i, _)| &slug[..=i])
+                        .chain([slug])
+                        .filter_map(|p| by.get(p))
+                        .flatten()
+                }),
+        )
     }
     /// Under a folder whose rules are being changed or can't be read. Nobody reads it until that is over.
     fn closed(&self, p: &Labels) -> bool {
-        self.sources
-            .get(&*p.source)
-            .is_some_and(|s| s.closed.iter().any(|c| covers(c, &p.slug)))
+        p.record.as_ref().is_some_and(|r| r.shut)
+            || self
+                .sources
+                .get(&*p.source)
+                .is_some_and(|s| s.closed.iter().any(|c| covers(c, &p.slug)))
     }
     fn is_owner_only(&self, p: &Labels) -> bool {
         p.owner_only || self.sources.get(&*p.source).is_some_and(|s| s.owner_only)
     }
     /// Open to some callers only, in a way that what was made from it inherits.
     fn restricted(&self, p: &Labels) -> bool {
-        p.readers.is_some()
-            || !p.kept_lists().is_empty()
-            || self.rules_over(&p.source, &p.slug).any(|r| !r.raw_only)
-            || self.closed(p)
+        p.readers.is_some() || self.rules_over(p).any(|r| !r.raw_only) || self.closed(p)
     }
 
     /// Everything a page was made from, one step back, and for a synthesized page what its inputs were taken from.
     fn origins(&self, id: u64, p: &Labels, pages: &impl Pages) -> Result<Vec<Arc<Labels>>> {
         let mut out = match p.made {
-            Made::Atom => pages.named(p.taken_from, ANY)?,
-            Made::Event => pages.named(p.meeting, ANY)?,
+            Made::Atom => pages.named(id, p.taken_from, ANY)?,
+            Made::Event => pages.named(id, p.meeting, ANY)?,
             Made::ByHand | Made::FromInputs => Vec::new(),
         };
         if p.made == Made::FromInputs {
-            for i in self.inputs(id, pages)? {
-                out.extend(pages.named(i.taken_from, ANY)?);
+            for (n, i) in self.inputs(id, pages)? {
+                out.extend(pages.named(n, i.taken_from, ANY)?);
                 out.push(i);
             }
         }
         for n in p.declared.iter().flatten() {
-            out.extend(pages.named(Some(*n), ANY)?);
+            out.extend(pages.named(id, Some(*n), ANY)?);
         }
         Ok(out)
     }
-    fn inputs(&self, id: u64, pages: &impl Pages) -> Result<Vec<Arc<Labels>>> {
+    fn inputs(&self, id: u64, pages: &impl Pages) -> Result<Vec<(u64, Arc<Labels>)>> {
         pages
             .inputs(id)?
             .into_iter()
-            .filter_map(|i| pages.labels(i).transpose())
+            .filter_map(|i| pages.labels(i).map(|l| l.map(|l| (i, l))).transpose())
             .collect()
     }
 
@@ -514,15 +588,11 @@ impl Access {
                     && self
                         .inputs(id, pages)?
                         .iter()
-                        .any(|i| self.sources.get(&*i.source).is_some_and(|s| s.owner_only)))
+                        .any(|(_, i)| self.is_owner_only(i)))
         {
             return Ok(false);
         }
-        // What a purged page left is asked as that page itself would be: only of readers whose lineage counts.
-        if self.closed(p)
-            || !self.allows(r, p, true)
-            || r.lineage.is_none() && !p.kept_lists().is_empty()
-        {
+        if self.closed(p) || !self.allows(r, p, true) {
             return Ok(false);
         }
         for o in self.origins(id, p, pages)? {
@@ -531,7 +601,7 @@ impl Access {
             } else {
                 self.restricted(&o)
             };
-            if shut {
+            if shut && !o.is_writer(r, id) {
                 return Ok(false);
             }
         }
@@ -543,7 +613,7 @@ impl Access {
         }
         Ok(!r.hide_private
             || r.private_sources.contains(&*p.source) && !p.pinned
-            || !self.private(id, p, pages)?)
+            || !self.private(r, id, p, pages)?)
     }
 
     /// An older version of a page is read by who may read the page, if the version itself allows it too.
@@ -582,12 +652,11 @@ impl Access {
     /// Its own readers and every rule over it name everyone the caller speaks for, or the owner reads what is kept for others. `own`: the page itself is
     /// read, so raw-only rules count.
     fn allows(&self, r: &Rights, p: &Labels, own: bool) -> bool {
-        r.open && !r.is_other_member_page(&p.slug) && !p.closed.as_ref().is_some_and(|c| c.always)
-            || p.kept_lists().iter().all(|l| r.meets(l))
-                && (p.readers.as_ref().is_none_or(|v| r.meets(v))
-                    || r.audience_pages.contains(&*p.slug))
+        r.open && !r.is_other_member_page(&p.slug) && !p.record.as_ref().is_some_and(|x| x.apart)
+            || (p.readers.as_ref().is_none_or(|v| r.meets(v))
+                || r.audience_pages.contains(&*p.slug))
                 && self
-                    .rules_over(&p.source, &p.slug)
+                    .rules_over(p)
                     .all(|x| !own && x.raw_only || r.meets(&x.readable_by))
     }
 
@@ -595,8 +664,7 @@ impl Access {
         r.who.iter().any(|w| readers.iter().any(|x| w.contains(x)))
     }
     fn rule_names_caller(&self, r: &Rights, p: &Labels) -> bool {
-        self.rules_over(&p.source, &p.slug)
-            .any(|x| r.meets(&x.readable_by))
+        self.rules_over(p).any(|x| r.meets(&x.readable_by))
     }
     fn names_caller(&self, r: &Rights, p: &Labels) -> bool {
         p.readers.as_ref().is_some_and(|v| self.names_one(r, v)) || self.rule_names_caller(r, p)
@@ -609,26 +677,28 @@ impl Access {
         p: &Labels,
         pages: &impl Pages,
     ) -> Result<bool> {
+        // What a purged page left can only close. That it named the caller opens nothing.
         let all = |found: Vec<Arc<Labels>>| {
-            !found.is_empty() && found.iter().all(|o| self.names_caller(r, o))
+            found.iter().any(|o| o.record.is_none())
+                && found.iter().all(|o| self.names_caller(r, o))
         };
         let made = match p.made {
             Made::ByHand => None,
-            Made::Atom => Some(all(pages.named(p.taken_from, ANY)?)),
-            Made::Event => Some(all(pages.named(p.meeting, ANY)?)),
+            Made::Atom => Some(all(pages.named(id, p.taken_from, ANY)?)),
+            Made::Event => Some(all(pages.named(id, p.meeting, ANY)?)),
             Made::FromInputs => {
                 let inputs = self.inputs(id, pages)?;
                 let mut ok = !inputs.is_empty();
-                for i in &inputs {
-                    ok &= self.names_caller(r, i)
-                        || i.made == Made::Atom && all(pages.named(i.taken_from, ANY)?);
+                for (n, i) in &inputs {
+                    ok &= i.record.is_none() && self.names_caller(r, i)
+                        || i.made == Made::Atom && all(pages.named(*n, i.taken_from, ANY)?);
                 }
                 Some(ok)
             }
         };
         let mut declared = p.declared.as_ref().map(|d| !d.is_empty());
         for n in p.declared.iter().flatten() {
-            if !all(pages.named(Some(*n), ANY)?) {
+            if !all(pages.named(id, Some(*n), ANY)?) {
                 declared = Some(false);
             }
         }
@@ -636,28 +706,32 @@ impl Access {
     }
 
     /// Private by its own fields or by what it was made from.
-    fn private(&self, id: u64, p: &Labels, pages: &impl Pages) -> Result<bool> {
+    fn private(&self, r: &Rights, id: u64, p: &Labels, pages: &impl Pages) -> Result<bool> {
         let honor = !self.settings.ignore_aliases;
-        let is_private = |found: Vec<Arc<Labels>>| found.iter().any(|o| o.hidden());
-        let declared = |p: &Labels| -> Result<bool> {
+        let is_private = |found: Vec<Arc<Labels>>| {
+            found
+                .iter()
+                .any(|o| o.visibility == Visibility::Private && !o.is_writer(r, id))
+        };
+        let declared = |id: u64, p: &Labels| -> Result<bool> {
             for n in p.declared.iter().flatten() {
-                if is_private(pages.named(Some(*n), ITS_OWN)?) {
+                if is_private(pages.named(id, Some(*n), ITS_OWN)?) {
                     return Ok(true);
                 }
             }
             Ok(false)
         };
-        if p.private(honor) || declared(p)? {
+        if p.private(honor) || declared(id, p)? {
             return Ok(true);
         }
         Ok(match p.made {
             Made::ByHand => false,
-            Made::Atom => is_private(pages.named(p.taken_from, ITS_OWN)?),
+            Made::Atom => is_private(pages.named(id, p.taken_from, ITS_OWN)?),
             Made::FromInputs => {
-                for i in self.inputs(id, pages)? {
-                    if i.hidden()
+                for (n, i) in self.inputs(id, pages)? {
+                    if i.visibility == Visibility::Private
                         || i.visibility == Visibility::Unset && i.made == Made::Atom
-                        || is_private(pages.named(i.taken_from, ITS_OWN)?)
+                        || is_private(pages.named(n, i.taken_from, ITS_OWN)?)
                     {
                         return Ok(true);
                     }
@@ -666,62 +740,83 @@ impl Access {
             }
             // An event whose meeting is missing may have come from a private one.
             Made::Event => {
-                let meeting = pages.named(p.meeting, CURRENT)?;
-                for m in &meeting {
-                    if m.private(honor) || declared(m)? {
+                let mut found = false;
+                for (m, how) in p.meeting.map_or(Ok(Vec::new()), |n| pages.called(&n))? {
+                    let Some(l) = pages.labels(m)?.filter(|l| {
+                        CURRENT.contains(&how) && l.kept_for().is_none_or(|p| p.contains(&id))
+                    }) else {
+                        continue;
+                    };
+                    if !l.is_writer(r, id) && l.private(honor) || declared(m, &l)? {
                         return Ok(true);
                     }
+                    found |= l.record.is_none();
                 }
-                meeting.is_empty()
+                !found
             }
         })
     }
 
-    /// What a page made from `origin` has to keep once `origin` is purged, so that nobody new reads it: `None` if nothing.
-    pub fn inherited(
-        &self,
-        id: u64,
-        origin: &Arc<Labels>,
-        pages: &impl Pages,
-    ) -> Result<Option<Inherited>> {
-        let mut out = Inherited {
-            closed: Closed {
-                private: self.private(id, origin, pages)?,
-                ..Closed::default()
-            },
-            owner_only: self.is_owner_only(origin),
+    /// What a page leaves when it is purged, for the pages made from it.
+    pub fn left_by(&self, p: &Labels, pages: BTreeSet<u64>) -> Labels {
+        let rules = self
+            .rules_over(p)
+            .map(|r| Rule {
+                readable_by: r.readable_by.clone(),
+                raw_only: r.raw_only,
+                ..Rule::default()
+            })
+            .collect();
+        let record = Record {
+            pages,
+            rules,
+            shut: self.closed(p),
+            apart: p.slug.starts_with(MEMBER_PAGES),
+            ..Record::default()
         };
-        for o in std::iter::once(origin.clone()).chain(self.origins(id, origin, pages)?) {
-            let mut readers: Vec<_> = o
-                .readers
-                .iter()
-                .chain(
-                    self.rules_over(&o.source, &o.slug)
-                        .filter(|r| !r.raw_only)
-                        .map(|r| &r.readable_by),
-                )
-                .chain(o.kept_lists())
-                .cloned()
-                .collect();
-            if self.closed(&o) {
-                readers.push(Vec::new());
-            }
-            let always = !readers.is_empty()
-                && (o.slug.starts_with(MEMBER_PAGES)
-                    || o.closed.as_ref().is_some_and(|c| c.always));
-            out.closed.add(Closed {
-                private: false,
-                readers,
-                always,
-            });
+        Labels {
+            live: false,
+            source: "".into(),
+            slug: "".into(),
+            kind: "".into(),
+            owner_only: self.is_owner_only(p),
+            record: Some(record),
+            ..p.clone()
         }
-        Ok((out.owner_only || out.closed != Closed::default()).then_some(out))
     }
-}
-
-pub struct Inherited {
-    pub closed: Closed,
-    pub owner_only: bool,
+    /// Whether a page saved by `by` that names a purged one is kept closed by its record. A writer who couldn't read the purged page must not find out
+    /// that there was one, so it counts only where a page made from it was before, or for the owner, who may save what others wrote. It never counts
+    /// against that writer.
+    pub fn counts_for(
+        &self,
+        record: u64,
+        p: &Labels,
+        by: Option<&Caller>,
+        was_made: bool,
+        pages: &impl Pages,
+    ) -> Result<Option<Option<String>>> {
+        let Some(by) = by.filter(|c| !c.local) else {
+            return Ok(Some(None));
+        };
+        let Some(r) = self.rights(by) else {
+            return Ok(was_made.then_some(None));
+        };
+        let unknown = p.record.as_ref().is_some_and(|x| x.unknown);
+        if !unknown
+            && self.may_read(
+                &r,
+                record,
+                &Labels {
+                    live: true,
+                    ..p.clone()
+                },
+                pages,
+            )?
+        {
+            return Ok(Some(None));
+        }
+        Ok((was_made || unknown || r.is_owner).then_some(r.me))
+    }
 }
 
 /// The newest committed state, held in memory and moved with each commit: what search ranks within, and what every read is checked against.
@@ -773,7 +868,7 @@ impl Pages for Newest {
     }
 }
 
-/// One page as a commit left it: `None` once purged. `inputs` if they changed.
+/// One page as a commit left it: `None` when there is nothing of it any more. `inputs` if they changed.
 pub struct Moved {
     pub page: u64,
     pub labels: Option<Labels>,
@@ -922,7 +1017,7 @@ impl Newest {
                 set.remove(id);
             }
         }
-        if m.inputs.is_some() || m.labels.is_none() {
+        if m.inputs.is_some() {
             for i in self.inputs.remove(&id).unwrap_or_default() {
                 forget(&mut self.outputs, &i, |p| *p == id);
             }
