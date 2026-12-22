@@ -19,6 +19,7 @@ import { deadPid } from './helpers/dead-pid.ts';
 import { launchTty, ptySupported } from './helpers/tty-harness.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 const test = (name: string, fn: () => Promise<void>) => testRaw(name, fn, 300_000);
 const PAGE = (name: string) => `---\ntitle: ${name}\ntype: person\n---\n${name} works on the synthetic project.\n`;
 const roots: string[] = [];
@@ -352,7 +353,7 @@ describe('#12353 the first run after an upgrade, when this home has no record of
     expect(init.exitCode, init.stderr).toBe(0);
     const { embedding_disabled: _, ...saved } = JSON.parse(readFileSync(config, 'utf8'));
     writeFileSync(config, JSON.stringify(saved));
-    const session = launchTty(['bun', 'run', join(import.meta.dir, '..', 'src', 'cli.ts'), 'init', '--search-mode', 'balanced'], {
+    const session = launchTty(['bun', 'run', CLI, 'init', '--search-mode', 'balanced'], {
       cwd: h, env: { HOME: h, GBRAIN_HOME: h }, dropEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], timeoutMs: 240_000,
     });
     try {
