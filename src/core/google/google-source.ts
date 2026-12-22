@@ -40,7 +40,7 @@ import { CommandAccessProvider, EnvAccessProvider, type GoogleAccessProvider } f
 import { credentialId, openVault, type CredentialEntry, type CredentialVault } from '../creds/vault.ts';
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
-import { removePageFile } from '../connectors/page-file-removal.ts';
+import { planPageFileRemoval } from '../connectors/page-file-removal.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -1032,10 +1032,12 @@ async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: strin
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
     return deleted;
   }
+  const removals: Array<() => void> = [];
   for (const p of pages) {
-    if (p.source_path) await removePageFile({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log }, p.source_path, [p.slug]);
+    if (p.source_path) removals.push(await planPageFileRemoval({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log }, p.source_path, [p.slug]));
   }
   await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
+  for (const removeFile of removals) removeFile();
   return pages.length;
 }
 

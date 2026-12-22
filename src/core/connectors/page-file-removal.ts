@@ -1,8 +1,10 @@
 /**
  * #13395: takes a page's file off the disk when the page leaves an unmanaged Google or GitHub source (its item was
- * deleted, moved or excluded). Call it before the page's row is deleted: the row and its versions are what tells the
- * text gbrain wrote from the user's own. A file that holds anything else stays, and the log names it.
+ * deleted, moved or excluded). Two steps around the deletion of the page's row. Before it, the row and its versions tell
+ * the text gbrain wrote from the user's own. After it, the file goes, or it stays and the log names it. A deletion the
+ * database refused leaves both, so the next sync finds the page and its file as they were and tries again.
  */
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -35,10 +37,12 @@ async function onlyStoredText(source: PageFileSource, slug: string, file: string
   return check.ok && check.expectedFileBytes === text;
 }
 
-/** `slugs`: the pages recorded at `relPath`. */
-export async function removePageFile(source: PageFileSource, relPath: string, slugs: readonly string[]): Promise<void> {
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+/** Call it before the rows of `slugs`, the pages recorded at `relPath`, are deleted, and what it returns once they are. */
+export async function planPageFileRemoval(source: PageFileSource, relPath: string, slugs: readonly string[]): Promise<() => void> {
   const file = join(source.dir, relPath);
-  const stays = (why: string) => source.log(`[${source.tag}] the page of ${relPath} left the brain. Its file ${file} stays: ${why}. Delete it yourself once you no longer need it.`);
+  const stays = (why: string) => () => source.log(`[${source.tag}] the page of ${relPath} left the brain. Its file ${file} stays: ${why}. Delete it yourself once you no longer need it.`);
   let bytes: Buffer;
   try {
     const at = lstatSync(file);
@@ -47,17 +51,20 @@ export async function removePageFile(source: PageFileSource, relPath: string, sl
     bytes = readFileSync(file);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : stays(`it could not be read (${code})`);
+    return code === 'ENOENT' || code === 'ENOTDIR' ? () => {} : stays(`it could not be read (${code})`);
   }
   let ours = false;
   for (const slug of slugs) ours ||= await onlyStoredText(source, slug, file, bytes);
   if (!ours) return stays('it holds text that did not come from the sync');
-  try {
-    if (!readFileSync(file).equals(bytes)) return stays('it changed during the sync');
-    rmSync(file);
-  } catch (error) {
-    stays(`it could not be deleted (${(error as NodeJS.ErrnoException).code})`);
-  }
+  const compared = digest(bytes);
+  return () => {
+    try {
+      if (digest(readFileSync(file)) !== compared) return stays('it changed during the sync')();
+      rmSync(file);
+    } catch (error) {
+      stays(`it could not be deleted (${(error as NodeJS.ErrnoException).code})`)();
+    }
+  };
 }
 
 /** An item came back, or is new, and a file of the user's is at its path: the sync leaves the file and says what to do. */

@@ -165,6 +165,17 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       expect(readFileSync(b.file, 'utf8')).toContain(FACT);
       await goes(b);
     });
+    on('the page and its file stay together when the database refuses the deletion, and the next sync takes both', kind, async b => {
+      const kept = bytes(b.file), deletePages = b.engine.deletePages;
+      b.engine.deletePages = async () => { throw new Error('the database is away'); };
+      b.item.gone();
+      const { printed } = await printedBy(() => b.item.sync().catch(() => {}));
+      b.engine.deletePages = deletePages;
+      expect(await b.livePages()).toBe(1);
+      expect(bytes(b.file)).toBe(kept);
+      expect(printed.join('\n')).not.toContain('left the brain');
+      await goes(b);
+    });
   }
 
   for (const kind of [CONTACT, ISSUE]) {
