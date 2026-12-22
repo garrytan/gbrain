@@ -187,6 +187,29 @@ for (const url of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABA
       expect(await b.records(id!)).toMatchObject({ files: 1, raw: 1, facts: 1 });
     }), 180_000);
 
+    for (const extra of [{}, { full: true }] as const) test(`a page two files could be stays under sync.max_deletes=0${'full' in extra ? ', --full' : ''}`, () => brain(async b => {
+      writeFileSync(b.at('people/former.md'), note('Former', 'Someone else.'));
+      b.commit();
+      await b.sync();
+      rmSync(join(b.root, 'people/former.md'));
+      b.commit();
+      await b.sync();
+      await b.attach('people/alice-example');
+      const { 'people/alice-example': id } = await b.pages();
+      const kept = await b.records(id!);
+      const { revision } = await b.call('get_page', { slug: 'people/alice-example' });
+      await b.call('put_page', { slug: 'people/alice-example', content: note('Alice Example', Array.from({ length: 30 }, (_, i) => `A rewritten line ${i}.`).join('\n')), expected_revision: revision, request_id: randomUUID() });
+      await settleManagedGitEffects(b.engine);
+      await b.engine.setConfig('sync.max_deletes', '0');
+      b.move('people/alice-example.md', 'people/alice-smith.md');
+      copyFileSync(join(b.root, 'people/alice-smith.md'), b.at('people/former.md'));
+      b.commit();
+      for (let i = 0; i < 3; i++) await b.sync(extra);
+      expect(Object.values(await b.pages())).toContain(id!);
+      await purgeDeletedPagesForCycle(b.engine, 0);
+      expect(await b.records(id!)).toMatchObject({ files: kept.files, raw: kept.raw });
+    }), 180_000);
+
     test('a page deleted under the new name does not cost the moved page its records', () => brain(async b => {
       writeFileSync(b.at('projects/idea.md'), note('Project idea', 'A project.'));
       b.commit();

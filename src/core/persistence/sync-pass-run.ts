@@ -376,8 +376,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     }
     entries.push({ ...base, pageId: null, revision: null });
   }
-  // #13358: a page that only counts as leaving because its last write moved stays, held by the next round, when nothing here took it.
-  for (const gone of deletes) if (gone.state.movedTo && (gone.state.hold || gone.state.originEvidence !== 'committed')) deleteEntries.delete(gone.path);
+  // #13358: a page whose last write moved passed the delete caps as a move, so when nothing here took it, it is not deleted. The next
+  // round reads it without that move: held, or a deletion the caps count.
+  for (const gone of deletes) if (gone.state.movedTo) deleteEntries.delete(gone.path);
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
   await step.pause();
