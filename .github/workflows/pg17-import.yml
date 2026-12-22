@@ -11,8 +11,10 @@ on:
     paths:
       - 'src/core/pg-import/**'
       - 'src/core/migrate.ts'
+      - 'src/core/schema-migrations/**'
       - 'src/schema.sql'
       - 'src/core/persistence/graduation-digest.ts'
+      - 'src/core/persistence/graduation-inventory.ts'
       - 'vendor/postgres/**'
       - 'test/pg17-*.test.ts'
       - 'test/canonical-diff.test.ts'
@@ -28,8 +30,10 @@ on:
     paths:
       - 'src/core/pg-import/**'
       - 'src/core/migrate.ts'
+      - 'src/core/schema-migrations/**'
       - 'src/schema.sql'
       - 'src/core/persistence/graduation-digest.ts'
+      - 'src/core/persistence/graduation-inventory.ts'
       - 'vendor/postgres/**'
       - 'test/pg17-*.test.ts'
       - 'test/canonical-diff.test.ts'

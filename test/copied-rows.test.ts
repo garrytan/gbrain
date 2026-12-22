@@ -8,7 +8,7 @@ import { ImportBundle } from '../src/core/pg-import/import-bundle.ts';
 import type { ImportRelation } from '../src/core/pg-import/import-destination.ts';
 
 const relation = (columns: [name: string, type: string, typeOid: number, generated?: true][]): ImportRelation => ({
-  relation: 't', key: columns.map(c => c[0]), columns: columns.map(([name, type, typeOid, generated]) => ({ name, type, typeOid, typmod: -1, ...(generated ? { generated } : {}) })),
+  relation: 't', key: columns.map(c => c[0]), columns: columns.map(([name, type, typeOid, generated]) => ({ name, type, typeOid, typmod: -1, version: '', ...(generated ? { generated } : {}) })),
 });
 const NUMBERS = relation([['id', 'bigint', 20]]);
 const NAMES = { ...relation([['name', 'text', 25]]), relation: 'names' };

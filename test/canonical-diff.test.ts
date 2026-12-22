@@ -3,6 +3,7 @@
  * in-memory data. test/pg17-source-reader.serial.test.ts runs the same comparison on a real PostgreSQL 17 import.
  */
 import { createHash } from 'node:crypto';
+import { Database } from 'bun:sqlite';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts
 type Row = (string | null)[];
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const relation = (name: string, columns: Record<string, string>): ImportRelation => ({
-  relation: name, key: ['id'], columns: Object.entries(columns).map(([column, type]) => ({ name: column, type, typeOid: 0, typmod: 0 })),
+  relation: name, key: ['id'], columns: Object.entries(columns).map(([column, type]) => ({ name: column, type, typeOid: 0, typmod: 0, version: '' })),
 });
 const PAGES = relation('pages', { deleted_at: 'timestamptz', frontmatter: 'jsonb', id: 'integer', page_readers: 'text[]' });
 const CHUNKS = relation('content_chunks', { embedding: 'vector(4)', id: 'integer' });
@@ -95,6 +96,38 @@ describe('canonical diff', () => {
       expect(new Map([...bundle.rows('access_groups')].map(r => [r.key[0]!, r.values[1]!]))).toEqual(new Map(live.map(r => [r.key, r.value])));
     } finally {
       bundle.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a complete bundle names no deleted key in its progress, and one killed before the rewrite is rewritten when opened', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
+    const path = join(dir, 'import.sqlite');
+    const relation = 'access_groups';
+    try {
+      let bundle = ImportBundle.open(path);
+      await bundle.begin({ source: { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 }, slot: 's', publication: 's', relations: [GROUPS] });
+      await bundle.opened('0/1');
+      await bundle.writeBase(relation, [{ key: ['gone-boundary'], values: ['gone-boundary', 'v'] }], { through: ['gone-boundary'], snapshot: '1:1:' });
+      await bundle.writeBase(relation, [], { through: null, snapshot: '2:2:' });
+      await bundle.apply([{ kind: 'reread', relation, key: ['gone-reread'], rows: [{ key: ['gone-reread'], values: ['gone-reread', 'v'] }], snapshot: '3:3:' }], '0/2');
+      await bundle.apply(['gone-boundary', 'gone-reread'].map(key => ({ kind: 'delete', relation, key: [key] })), '0/3');
+      await bundle.complete({ sequences: [], floors: {} });
+      expect(readFileSync(path, 'latin1')).not.toContain('gone-');
+      bundle.close();
+
+      const raw = new Database(path);
+      raw.run("CREATE TABLE left_over AS SELECT 'gone-by-kill' AS text");
+      raw.run('PRAGMA secure_delete = OFF');
+      raw.run('DROP TABLE left_over');
+      raw.run("DELETE FROM meta WHERE name = 'rewritten'");
+      raw.close();
+      expect(readFileSync(path, 'latin1')).toContain('gone-by-kill');
+      bundle = ImportBundle.open(path);
+      expect((await bundle.state())!.phase).toBe('complete');
+      bundle.close();
+      expect(readFileSync(path, 'latin1')).not.toContain('gone-');
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

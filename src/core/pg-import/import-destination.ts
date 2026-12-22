@@ -7,8 +7,11 @@
  */
 import { createHash } from 'node:crypto';
 
-/** A column of a copied table. `typeOid` and `typmod` pin the exact type, a vector's dimensions included. */
-export interface ImportColumn { name: string; type: string; typeOid: number; typmod: number; /** Computed by the source; present only as part of a key. */ generated?: true }
+/**
+ * A column of a copied table. `typeOid` and `typmod` pin the exact type, a vector's dimensions included. `version` changes
+ * when the source alters the column or creates it again, which can rewrite its values without a word in the change stream.
+ */
+export interface ImportColumn { name: string; type: string; typeOid: number; typmod: number; version: string; /** Computed by the source; present only as part of a key. */ generated?: true }
 export interface ImportRelation {
   relation: string;
   /** Columns sorted by name. Generated columns outside the key are left out, the target computes them. */

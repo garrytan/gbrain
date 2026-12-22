@@ -577,7 +577,7 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       expect(summary(await compare(later.url, later.bundle))).toEqual(SAME);
     });
 
-    test('a column added or resized during the import, with or without later writes', async () => {
+    test('a column added, resized or rewritten during the import, with or without later writes', async () => {
       const added = await copied();
       const running = await openReader(added.url, added.bundle);
       await added.engine.executeRaw("ALTER TABLE tags ADD COLUMN extra TEXT DEFAULT 'x'");
@@ -587,6 +587,12 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
       await expect(running.catchUp()).rejects.toMatchObject(refusal('schema_changed'));
       await expect(Pg17SourceReader.open(added.url, added.bundle)).rejects.toMatchObject(refusal('schema_changed'));
       expect((await added.bundle.state())!.phase).toBe('open');
+
+      for (const rewrite of ['ALTER COLUMN embedding TYPE vector(1024) USING NULL::vector(1024)', 'DROP COLUMN embedding, ADD COLUMN embedding vector(1024)']) {
+        const same = await copied();
+        await same.engine.executeRaw(`ALTER TABLE takes ${rewrite}`);
+        await expect(Pg17SourceReader.open(same.url, same.bundle)).rejects.toMatchObject(refusal('schema_changed'));
+      }
 
       const resized = await copied();
       await resized.engine.executeRaw('ALTER TABLE takes ALTER COLUMN embedding TYPE vector(3) USING NULL::vector(3)');

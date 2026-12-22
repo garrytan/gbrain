@@ -225,7 +225,7 @@ export class Pg17SourceReader {
         await this.waitForOpenTransactions();
         const late = await this.catchUp();
         if (late) throw new ImportError('source_not_quiet', `${late} changes arrived while the import was finishing; stop every writer and finish again`);
-        await transaction(this.sql, READ, tx => this.checkPublication(tx));
+        await transaction(this.sql, READ, tx => this.checkSchema(tx));
         await this.destination.complete(end);
         await this.emit({ kind: 'completed' });
       }
@@ -399,11 +399,7 @@ export class Pg17SourceReader {
         throw new ImportError('schema_changed', `the columns or key of ${relation.relation} changed since the import began`);
       }
     }
-    await this.checkPublication(tx);
-  }
-
-  /** A publication that was altered may have left changes out of the stream, even when it was put back since. */
-  private async checkPublication(tx: Tx): Promise<void> {
+    // An altered publication may have left changes out of the stream, even when it was put back since.
     const { definition, recorded } = await publicationDefinition(tx, this.plan.publication);
     if (!definition || definition !== recorded) throw new ImportError('slot_lost', `publication ${this.plan.publication} is gone or was altered, so changes may be missing; discard this import and start a new one`);
   }
@@ -580,7 +576,7 @@ async function readRelations(tx: Tx): Promise<ImportRelation[]> {
     SELECT c.relname AS name, c.relkind::text AS kind, c.relreplident::text AS identity, c.relpersistence::text AS persistence,
       (SELECT array_agg(a.attname::text ORDER BY k.n) FROM pg_index i, unnest(i.indkey) WITH ORDINALITY AS k(attnum, n), pg_attribute a
         WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid AND a.attnum = k.attnum) AS key,
-      (SELECT jsonb_agg(jsonb_build_object('name', a.attname, 'type', format_type(a.atttypid, a.atttypmod), 'typeOid', a.atttypid::bigint, 'typmod', a.atttypmod, 'generated', a.attgenerated <> '') ORDER BY a.attname COLLATE "C")
+      (SELECT jsonb_agg(jsonb_build_object('name', a.attname, 'type', format_type(a.atttypid, a.atttypmod), 'typeOid', a.atttypid::bigint, 'typmod', a.atttypmod, 'version', concat_ws('/', a.attnum, a.xmin), 'generated', a.attgenerated <> '') ORDER BY a.attname COLLATE "C")
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
           AND (a.attgenerated = '' OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)))) AS columns
     FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'f')`);
@@ -596,7 +592,7 @@ async function readRelations(tx: Tx): Promise<ImportRelation[]> {
       : t.columns!.find(c => AMBIGUOUS_TEXT_TYPES.includes(c.typeOid)) ? 'has a character, inet or cidr column'
       : t.key.slice(0, -1).some(k => t.columns!.find(c => c.name === k)!.generated) ? 'has a generated key column that is not the last' : null;
     if (problem) throw new ImportError('table_not_replicable', `${table} ${problem}`);
-    return { relation: table, key: t.key!, columns: t.columns!.map(({ name, type, typeOid, typmod, generated }) => ({ name, type, typeOid, typmod, ...(generated ? { generated } : {}) })) };
+    return { relation: table, key: t.key!, columns: t.columns!.map(({ name, type, typeOid, typmod, version, generated }) => ({ name, type, typeOid, typmod, version, ...(generated ? { generated } : {}) })) };
   });
 }
 

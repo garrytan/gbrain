@@ -4,8 +4,9 @@
  * `deleted` keeps a hash of each deleted key, so a comparison can tell a row that came back from one that was never copied.
  *
  * A complete bundle holds no text of a row that was deleted or changed. `secure_delete` overwrites most of it at once, but
- * SQLite can leave a copy in the unused part of a page when it moves rows between pages, so `complete` rewrites the file
- * from its live rows. That takes up to the bundle's size again in the temporary directory, and once more beside the bundle.
+ * SQLite can leave a copy in the unused part of a page when it moves rows between pages, and the progress of the copy names
+ * keys. So `complete` drops that progress and rewrites the file from its live rows. That takes up to the bundle's size again
+ * in the temporary directory, and once more beside the bundle.
  */
 import { Database } from 'bun:sqlite';
 import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
@@ -24,7 +25,10 @@ export class ImportBundle implements ImportDestination {
   private readonly ids = new Map<string, number>();
   private readonly relations = new Map<string, ImportRelation>();
 
-  private constructor(private readonly db: Database) { this.loadRelations(); }
+  private constructor(private readonly db: Database) {
+    this.loadRelations();
+    if (this.meta('phase') === 'complete' && !this.meta('rewritten')) this.rewrite();
+  }
 
   /** Opens the bundle file, creating an empty one. One process at a time: the file stays locked until `close`. */
   static open(path: string): ImportBundle {
@@ -117,8 +121,19 @@ export class ImportBundle implements ImportDestination {
   }
 
   async complete(end: ImportEnd): Promise<void> {
+    this.db.transaction(() => {
+      this.setMeta('end', JSON.stringify(end));
+      this.setMeta('phase', 'complete');
+      this.db.run('DELETE FROM ranges');
+      this.db.run('DELETE FROM rereads');
+    })();
+    this.rewrite();
+  }
+
+  /** A process killed in here does it again when it opens the bundle. */
+  private rewrite(): void {
     this.db.run('VACUUM');
-    this.db.transaction(() => { this.setMeta('end', JSON.stringify(end)); this.setMeta('phase', 'complete'); })();
+    this.setMeta('rewritten', '1');
   }
 
   /** What the reader recorded last: sequence positions and counters the target must start above. */
