@@ -214,6 +214,16 @@ for (const backend of testBackends()) {
       expect((await engine.getPage(OLD[0]!, { sourceId: S }))!.compiled_truth).toBe(CLAIMS[1]!);
     }), 180_000);
 
+    test('a synthesis page edited before the hold, to text the new page does not cover, stays live, is named and is not recorded as the producer\'s', () => unmanaged(databaseUrl, async engine => {
+      const recorded = () => engine.executeRaw(`SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.state='live' AND i.item_key=$1`, [OLD[0]]);
+      let before: unknown;
+      await heldSynthesis(engine, { beforeHold: async () => { before = await recorded(); await engine.setConfig('generations.shrink_floor', '1'); await putDream(engine, OLD[0]!, NOTE); } });
+      expect(before).toHaveLength(1);
+      expect((await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!)).outcome_items).toEqual(released({ retired: 3, kept_edited: [OLD[0]] }));
+      expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('live with the note'));
+      expect(await recorded()).toEqual(before as object[]);
+    }), 180_000);
+
     for (const change of ['edited', 'deleted'] as const) {
       test(`nothing is retired when the new page was ${change} since the hold`, () => unmanaged(databaseUrl, async engine => {
         await heldSynthesis(engine);
@@ -542,6 +552,16 @@ exec git "$@"
         expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
         expect(await pageState(brain.engine, 'atoms')).toEqual(atomsAfter({ [ATOMS[0]!]: 'live', [MERGED]: 'live' }));
         expect((await brain.engine.getPage(ATOMS[0]!, { sourceId: S }))!.frontmatter.visibility).toBe('private');
+      }), 240_000);
+
+      test(`${writer}: an atom the owner changed to exactly the held text counts as edited, in the next release too`, () => atomBrain(managed, databaseUrl, async brain => {
+        await heldAtoms(brain, [atomItem(ATOMS[0]!, NOTE), atomItem(MERGED, atomsMerged)]);
+        await editAtom(brain, ATOMS[0]!, { body: NOTE });
+        expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
+        await brain.engine.setConfig('generations.shrink_floor', '1');
+        expect((await brain.publish([atomItem(MERGED, atomsMerged)])).state).toBe('held');
+        expect((await release(brain.engine, 'atom', (await release(brain.engine, 'atom')).preview_hash!)).outcome_items).toEqual(released({ kept_edited: [ATOMS[0]] }));
+        expect(await pageState(brain.engine, 'atoms')).toEqual(atomsAfter({ [ATOMS[0]!]: 'live with the note', [MERGED]: 'live' }));
       }), 240_000);
 
       test(`${writer}: a held result is not released once its origin page was made private`, () => atomBrain(managed, databaseUrl, async brain => {
