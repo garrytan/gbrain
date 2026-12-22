@@ -572,8 +572,8 @@ export const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
                   ' window ' || COALESCE(s.input_truncated->'last_window'->>'ordinal', 'all') END AS detail
            FROM page_extraction_state s JOIN pages q ON q.id = s.page_id
           WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen', 'extraction_retry_pending')
-            AND (s.input_truncated->>'kind' IS DISTINCT FROM 'extraction_retry_paused' OR (
-              ($1::bigint[] IS NULL OR s.page_id = ANY($1))
+            AND (s.input_truncated->>'kind' IS DISTINCT FROM 'extraction_retry_paused' OR s.page_id = ANY($1::bigint[]) OR (
+              $1::bigint[] IS NULL
               AND (q.content_hash IS NULL OR COALESCE(s.input_truncated->>'version_token', '') NOT LIKE 'page-%'
                 OR s.input_truncated->>'version_token' = 'page-' || q.content_hash || '-' ||
                   COALESCE(TO_CHAR(q.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'))

@@ -1230,10 +1230,11 @@ function readyPublisher(m: ManagedConversationPublisher): Promise<ManagedPublish
   });
 }
 
-async function settledRequest(m: ManagedConversationPublisher, r: ManagedPublisherRun, id: string): Promise<WriteRequest> {
+async function settledRequest(m: ManagedConversationPublisher, r: ManagedPublisherRun, id: string): Promise<WriteRequest | null> {
   const cached = m.settled.get(id);
   if (cached) return cached;
-  const prior = (await getWriteRequestById(m.engine, id))!;
+  const prior = await getWriteRequestById(m.engine, id);
+  if (!prior) return null;
   await authorizeStoredRequest(m.engine, prior);
   const wait = r.authority.wait!;
   const row = wait.observe(await waitForWrite(m.engine, prior, m.config, wait.ms()));
@@ -1277,13 +1278,21 @@ export async function confirmManagedRetry(state: ManagedRunState, gate: RetryGat
   if (!id) return false;
   const r = await readyPublisher(m);
   const row = await settledRequest(m, r, id);
-  if (!isTerminal(row)) {
+  if (row && !isTerminal(row)) {
     state.result.pages_pending = (state.result.pages_pending ?? 0) + 1;
     log(`${gate.page.slug}: its batch request ${row.request_id} is still pending; rerun to confirm (no model call)`);
     return true;
   }
-  const entry = (row.intent as ConversationFactsIntent | null)?.pages?.find(p => p.page_id === gate.page.id && p.version_token === gate.version);
-  const result = (row.outcome?.pages as ConversationPageResult[] | undefined)?.find(p => p.generation === entry?.generation);
+  const entry = (row?.intent as ConversationFactsIntent | null)?.pages?.find(p => p.page_id === gate.page.id && p.version_token === gate.version);
+  if (!entry && isRetry(gate.observed) && gate.observed.pending_request_id === id) {
+    // The request finished without this page's outcome and was compacted, so nothing is left to confirm.
+    const settled: RetryReceipt = { ...gate.observed, pending_request_id: undefined, revision: gate.observed.revision + 1 };
+    if (!await setExtractionReceiptChecked(m.engine, gate.page.id, 'conversation_facts', settled, gate.observed)) throw new Error('Extraction receipt changed');
+    if (gate.prior) gate.prior = settled;
+    gate.observed = settled;
+    return false;
+  }
+  const result = (row?.outcome?.pages as ConversationPageResult[] | undefined)?.find(p => p.generation === entry?.generation);
   if (entry && isRetry(gate.observed)) await reconcileRetry(m.engine, entry, gate.observed, result?.status ?? 'failed');
   if (result) bookPage(state, result);
   else state.result.pages_failed++;
@@ -1302,7 +1311,7 @@ export async function startManagedPage(state: ManagedRunState, snapshot: PageSna
   });
   const history = r.index.get(generation.key) ?? { pending: null, failed: [] };
   if (history.pending) {
-    const row = await settledRequest(m, r, history.pending.id);
+    const row = (await settledRequest(m, r, history.pending.id))!;
     if (!isTerminal(row)) {
       state.result.pages_pending = (state.result.pages_pending ?? 0) + 1;
       log(`${page.slug}: its batch request ${row.request_id} is accepted and still pending; rerun to confirm (no model call)`);

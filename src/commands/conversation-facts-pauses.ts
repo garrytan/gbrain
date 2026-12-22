@@ -36,7 +36,7 @@ export async function activeConversationPauses(engine: BrainEngine): Promise<num
     if (!version || outcomes.has(page.slug)) continue;
     const raw = page.frontmatter?.raw_transcript;
     const gate = await retryGate(run, page, version, JSON.parse(row.receipt), typeof raw === 'string' && !!raw.trim());
-    if (gate.prior) active.push(page.id);
+    if (gate.prior || gate.corrupt) active.push(page.id);
   }
   return active;
 }

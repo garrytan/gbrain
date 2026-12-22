@@ -739,6 +739,12 @@ export function formatBudgetCutSummaryLines(
   return lines;
 }
 
+/** True when any run saved progress for this version of the page, whatever its settings or --since. */
+export async function hasWholePageProgress(engine: BrainEngine, ctx: WholePageProgressContext): Promise<boolean> {
+  const rows = await engine.readSegmentDerivations(ctx.pageId, { kind: WHOLE_PAGE_PROGRESS_KIND });
+  return rows.some((r) => r.occurrenceId === WHOLE_PAGE_OCCURRENCE_ID && sameBytes(r.segmentSha256, ctx.segmentSha256));
+}
+
 /** Return the uncompleted segments of a page for --dry-run estimation without mutating any state. */
 export async function filterDryRunRemainingSegments(
   engine: BrainEngine,

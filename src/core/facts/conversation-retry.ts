@@ -10,6 +10,7 @@ import { readExtractionReceiptsChecked, setExtractionReceiptChecked, type InputT
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { CONVERSATION_EXTRACTOR_VERSION } from './audit-sources.ts';
 import { conversationOwner, ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
+import { resolveDefaultVisibility } from './visibility.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { buildExtractorSystem, getExtractorVariant, getFactsExtractionMaxTokens, getFactsExtractionModel,
@@ -63,17 +64,17 @@ export async function conversationFallbackModel(engine: BrainEngine) {
 }
 
 export async function retrySettings(engine: BrainEngine, sourceId: string, mode: AgentNoiseScrubberMode, fallback: string | null, injected: boolean) {
-  const [model, maxTokens, appendix, variant, junkFilter, missingConfidence, identity] = await Promise.all([
+  const [model, maxTokens, appendix, variant, junkFilter, missingConfidence, identity, visibility] = await Promise.all([
     injected ? 'injected' : getFactsExtractionModel(engine), getFactsExtractionMaxTokens(engine),
     getFactsExtractionPromptAppendix(engine), getExtractorVariant(engine), isJunkFilterEnabled(engine),
-    getMissingConfidence(engine), sourceIdentity(engine, sourceId),
+    getMissingConfidence(engine), sourceIdentity(engine, sourceId), resolveDefaultVisibility(engine),
   ]);
   const summary = {
     policy_version: 1, extractor_version: CONVERSATION_EXTRACTOR_VERSION, model, max_tokens: maxTokens,
     prompt_template_sha: hash(`${buildExtractorSystem(true, variant)}\n${buildExtractorSystem(false, variant)}`).slice(0, 16),
     prompt_appendix_sha: appendix ? hash(appendix).slice(0, 16) : null,
     date_grounding: !!variant.dateGrounding, attribution: !!variant.attribution,
-    junk_filter_enabled: junkFilter, missing_confidence: missingConfidence,
+    junk_filter_enabled: junkFilter, missing_confidence: missingConfidence, default_visibility: visibility,
     scrubber_mode: mode, scrubber_version: mode === 'on' ? AGENT_NOISE_SCRUBBER_RULES_VERSION : null,
     source_owner_sha: digest(ownerOf(identity, sourceId)), llm_fallback_model: fallback,
   };
@@ -89,6 +90,7 @@ export interface RetryRun {
   dryRun: boolean;
   force?: boolean;
   retryPaused?: boolean;
+  includeCron?: boolean;
   full: boolean;
   result: RetryCounts;
   settings: () => ReturnType<typeof retrySettings>;
@@ -144,26 +146,28 @@ export async function retryReceipts(engine: BrainEngine, pages: readonly Pick<Pa
   }
 }
 
-export async function retryGate(run: RetryRun, page: Page, version: string, observed: InputTruncated | null, sidecar: boolean,
-  repair = false): Promise<RetryGate> {
+export async function retryGate(run: RetryRun, page: Page, version: string, observed: InputTruncated | null, sidecar: boolean): Promise<RetryGate> {
   const corrupt = observed !== null && (isRetry(observed) ? !valid(observed)
     : !['head', 'tail_window', 'skipped_too_large', 'no_messages', 'detection_ambiguous', 'grammar_chosen'].includes(observed.kind));
-  if (corrupt && (!repair || run.dryRun)) {
-    const message = `${run.sourceId}:${page.slug}: invalid extraction receipt; no model calls`;
-    const argv = ['gbrain', 'extract-conversation-facts', '--source-id', run.sourceId, '--slug', page.slug, '--retry-paused'];
-    if (repair) throw opError('extraction_retry_paused', message, 'Ask before retrying this page because it may incur model charges.', {
-      detail: 'extraction_receipt_corrupt',
-      fix: { argv, ask_user: true, actor: 'user', consent: ['paid'], requires_exclusive: false,
-        preview_argv: [...argv, '--dry-run', '--json'], why: 'A new extraction replaces the invalid receipt and may incur model charges.' },
-    });
-    throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_corrupt',
-      message: `${message}. Preview this page with gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${page.slug} --retry-paused --dry-run.` });
-  }
   const [context, owner] = await Promise.all([run.settings(), conversationOwner(run.engine, run.sourceId, page)]);
   const pageHash = digest({ input_kind: sidecar ? 'sidecar' : 'page', owner });
   const prior = !corrupt && isRetry(observed) && observed.version_token === version && observed.context_hash === context.hash
     && observed.page_context_hash === pageHash ? observed : null;
   return { page, version, pageHash, context, observed, prior, corrupt };
+}
+
+/** Refuses a page whose receipt cannot be read, except for a paid retry of that one page (`repair`), which replaces the receipt. */
+export function refuseCorruptReceipt(run: RetryRun, slug: string, repair: boolean) {
+  if (repair && !run.dryRun) return;
+  const message = `${run.sourceId}:${slug}: invalid extraction receipt; no model calls`;
+  const argv = ['gbrain', 'extract-conversation-facts', '--source-id', run.sourceId, '--slug', slug, '--retry-paused'];
+  if (repair) throw opError('extraction_retry_paused', message, 'Ask before retrying this page because it may incur model charges.', {
+    detail: 'extraction_receipt_corrupt',
+    fix: { argv, ask_user: true, actor: 'user', consent: ['paid'], requires_exclusive: false,
+      preview_argv: [...argv, '--dry-run', '--json'], why: 'A new extraction replaces the invalid receipt and may incur model charges.' },
+  });
+  throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_corrupt',
+    message: `${message}. Preview this page with gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused --dry-run.` });
 }
 
 export function notePaused(run: RetryRun, slug: string, receipt: RetryReceipt, skipped: boolean) {
@@ -175,7 +179,7 @@ export function notePaused(run: RetryRun, slug: string, receipt: RetryReceipt, s
     last_window, first_failed_at, last_failed_at, context_summary });
   if (!skipped) return;
   r.pages_skipped_retry_paused = (r.pages_skipped_retry_paused ?? 0) + 1;
-  if (r.pages_skipped_retry_paused <= 20) process.stderr.write(`[extract-conversation-facts] SKIP ${run.sourceId}:${slug}: extraction_retry_paused (attempts=${attempts}/${limit}, last_error=${last_error_code}, window=${last_window?.ordinal ?? 'all'}); prior facts kept, 0 model calls. Auto-reopens when page/sidecar or extractor settings change. Try again (may cost money; add --dry-run to preview): gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused (docs/operations/conversation-backfill-outcomes.md#retry-paused-pages)\n`);
+  if (r.pages_skipped_retry_paused <= 20) process.stderr.write(`[extract-conversation-facts] SKIP ${run.sourceId}:${slug}: extraction_retry_paused (attempts=${attempts}/${limit}, last_error=${last_error_code}, window=${last_window?.ordinal ?? 'all'}); prior facts kept, 0 model calls. Auto-reopens when page/sidecar or extractor settings change. Try again (may cost money; add --dry-run to preview): gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${slug} --retry-paused${run.includeCron ? ' --include-cron' : ''} (docs/operations/conversation-backfill-outcomes.md#retry-paused-pages)\n`);
 }
 
 export async function recordWindowFailure(run: RetryRun, gate: RetryGate, stillCurrent: () => Promise<boolean>,

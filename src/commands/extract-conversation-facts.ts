@@ -77,7 +77,7 @@ import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from 
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { confirmManagedRetry, countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedPendingId, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
-import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
+import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, hasWholePageProgress, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
 import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
 import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
@@ -246,7 +246,7 @@ import {
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
-import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, retryGate, retryReceipts, retrySettings, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
+import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
@@ -487,6 +487,8 @@ interface ExtractCoreState extends RetryRun {
   /** Managed brain (not a dry run): a page's rows are buffered and replace the prior batch in one receipted request. */
   managed: ManagedConversationPublisher | null;
   dryRun: boolean;
+  /** A dry run on a managed brain, where `managed` is null. */
+  managedPreview: boolean;
   force: boolean;
   sleepMs: number;
   segmentLimit: number;
@@ -691,7 +693,8 @@ async function isActivePause(state: ExtractCoreState, slug: string) {
   const observed = (await retryReceipts(state.engine, [page])).get(page.id);
   if (observed?.kind !== 'extraction_retry_paused') return false;
   const { versionToken } = await preparePageSnapshot(state.engine, page, { allowSidecar: !state.disableSidecarRead });
-  return !!(await retryGate(state, page, versionToken, observed, hasRawTranscriptSidecar(page))).prior;
+  const gate = await retryGate(state, page, versionToken, observed, hasRawTranscriptSidecar(page));
+  return gate.corrupt || !!gate.prior;
 }
 
 async function filterClaimable(state: ExtractCoreState, pages: Page[]) {
@@ -712,9 +715,9 @@ async function filterClaimable(state: ExtractCoreState, pages: Page[]) {
     }
     const observed = receipts.get(page.id);
     const version = tokens.get(page.slug);
-    if (observed?.kind === 'extraction_retry_paused' && version && (!isSegmentedPage(page) || state.managed || hasRawTranscriptSidecar(page))) {
+    if (observed?.kind === 'extraction_retry_paused' && version && (!isSegmentedPage(page) || state.managed || state.managedPreview || hasRawTranscriptSidecar(page))) {
       const gate = await retryGate(state, page, version, observed, hasRawTranscriptSidecar(page));
-      if (!gate.prior && state.retryPaused) continue;
+      if (!gate.prior && !gate.corrupt && state.retryPaused) continue;
       if (gate.prior && !state.retryPaused && (!state.managed || !await managedPendingId(state.managed, gate))) {
         state.result.pages_considered++;
         notePaused(state, page.slug, gate.prior, true);
@@ -746,9 +749,11 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
     if ((opts.lockPageGuard && (!currentSnap || !opts.lockPageGuard(currentPage, currentSnap.revision))) || (state.disableSidecarRead && hasRawTranscriptSidecar(currentPage))) { state.result.pages_skipped++; return { newEndIso: null }; }
 
     // Close the race between batch selection and lock acquisition.
-    const segmented = isSegmentedPage(currentPage) && !state.managed && !hasRawTranscriptSidecar(currentPage);
+    const splits = isSegmentedPage(currentPage) && !state.managed && !hasRawTranscriptSidecar(currentPage);
+    const receipt = splits && !state.managedPreview ? null : (await retryReceipts(engine, [currentPage])).get(currentPage.id) ?? null;
+    const segmented = splits && receipt?.kind !== 'extraction_retry_paused';
     if (segmented && state.retryPaused) return { newEndIso: null };
-    const observed = segmented ? null : (await retryReceipts(engine, [currentPage])).get(currentPage.id) ?? null;
+    const observed = segmented ? null : receipt;
     if (state.retryPaused && !observed) return { newEndIso: null };
     if (!opts.force && opts.grammar === undefined) {
       const tokens = new Map<string, string>();
@@ -773,8 +778,8 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
       return { newEndIso: newestEnd };
     }
     const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
-    const gate = await retryGate(state, currentPage, snapshot.versionToken, observed, hasRawTranscriptSidecar(currentPage),
-      !!(opts.retryPaused && opts.slug && opts.explicitRetrySource !== false));
+    const gate = await retryGate(state, currentPage, snapshot.versionToken, observed, hasRawTranscriptSidecar(currentPage));
+    if (gate.corrupt) refuseCorruptReceipt(state, currentPage.slug, !!(opts.retryPaused && opts.slug && opts.explicitRetrySource !== false));
     const paused = gate.prior?.kind === 'extraction_retry_paused';
     if (opts.retryPaused && !paused && !gate.corrupt) return { newEndIso: null };
     const local = { ...state, gate, lease };
@@ -782,15 +787,17 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
       state.result.pages_considered++;
       return { newEndIso: null };
     }
-    if (paused && (state.dryRun || (!opts.force && !opts.retryPaused))) {
+    const retrying = opts.force || opts.retryPaused;
+    if (paused && (state.dryRun || !retrying)) notePaused(state, currentPage.slug, gate.prior!, !retrying);
+    if (paused && !retrying) {
       state.result.pages_considered++;
-      notePaused(state, currentPage.slug, gate.prior!, true);
       return { newEndIso: null };
     }
-    if (state.full && observed && !gate.prior && (gate.corrupt || isRetry(observed))) {
-      const changed = !gate.corrupt && isRetry(observed) ? Object.keys(gate.context.summary).filter(k => observed.context_summary[k] !== gate.context.summary[k]) : ['receipt'];
+    const stale = gate.observed;
+    if (state.full && stale && !gate.prior && (gate.corrupt || isRetry(stale))) {
+      const changed = !gate.corrupt && isRetry(stale) ? Object.keys(gate.context.summary).filter(k => stale.context_summary[k] !== gate.context.summary[k]) : ['receipt'];
       process.stderr.write(`[extract-conversation-facts] reopened ${sourceId}:${page.slug}: ${changed.join(', ') || 'page input or speaker'} changed\n`);
-      if (!await setExtractionReceiptChecked(engine, currentPage.id, 'conversation_facts', null, observed)) throw new Error('Extraction receipt changed');
+      if (!await setExtractionReceiptChecked(engine, currentPage.id, 'conversation_facts', null, stale)) throw new Error('Extraction receipt changed');
       gate.observed = null;
     }
     return processPage(local, snapshot, opts.sinceIso, gate);
@@ -974,14 +981,18 @@ async function processPage(
   const relinkCarryAll = !sinceIso && inScope(segments) === inScope(allSegments);
   const hadPriorFacts = prior ? prior.had_prior_facts === true : (await countConversationFacts(state.engine, state.sourceId, page.slug)) > 0;
   const entityHints = await conversationEntityHints(state.engine, state.sourceId, page.slug, factVisibility); // #6731
-  const currentInput = () => snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead });
+  // A forced rerun of a page that is already complete is never retried automatically, so its failures don't count toward a pause.
+  const countsTowardPause = async () => await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead })
+    && !(state.force && (await findFreshExtractionOutcomes(state.engine, state.sourceId, [page], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.scrubberMode })).has(page.slug));
+  // A --since run cannot finish a page with failed runs behind it, so the sections a full run already saved must survive it.
+  const keepSavedProgress = narrowed && !prior && await hasWholePageProgress(state.engine, progressCtx);
   let failure: { seg: (typeof segments)[number]; ordinal: number } | null = null;
   const loop = await runWholePageSegmentLoop({
-    onSegmentFailure: (seg, ordinal) => { failure = { seg, ordinal }; },
+    onSegmentFailure: (seg, ordinal) => { failure = { seg, ordinal }; }, savePartial: !keepSavedProgress,
     state, snapshot, segments, progressCtx, prior, managedStart: managed?.start ?? null, relinkCarryAll, hadPriorFacts, entityHints,
     checkCurrent: (db) => snapshotIsCurrent(db, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }),
   }).catch(async (error: unknown) => {
-    if (failure && await recordWindowFailure(state, gate, currentInput, { ...failure, error })) return failure;
+    if (failure && await recordWindowFailure(state, gate, countsTowardPause, { ...failure, error })) return failure;
     throw error;
   });
   if ('seg' in loop) {
@@ -1003,7 +1014,7 @@ async function processPage(
       const clearOp = managed ? enqueueManagedPage(state, snapshot, managed.start, [], null, 'partial', { progress: { action: 'clear' } }) : writeDerivedFacts(state.engine, state.sourceId, page.slug, (db) => clearWholePageProgress(db, page.id));
       await clearOp.catch((clearErr) => { process.stderr.write(`[extract-conversation-facts] ${page.slug}: could not clear partial progress: ${clearErr instanceof Error ? clearErr.message : String(clearErr)}\n`); });
     }
-    const paused = await recordWindowFailure(state, gate, currentInput, null);
+    const paused = await recordWindowFailure(state, gate, countsTowardPause, null);
     const note = `the extraction model declined every window: ${declinedSpans || 'prior windows'}; the page stays unfinished` + (paused ? ' [paused: extraction_retry_paused]' : ' and retries next run');
     state.result.pages_failed++; recordFailedPage(state.result, page.slug, note);
     process.stderr.write(`[extract-conversation-facts] ${page.slug}: ${note}${paused ? '' : `; retry: ${retry}`}\n`);
@@ -1036,7 +1047,7 @@ async function processPage(
   const assembled = await assembleWholePagePublication({ engine: state.engine, sourceId: state.sourceId, slug: page.slug, factVisibility, segmentsLen: segments.length, loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
   if (assembled.stagedPurged) notePurgedSkips(state.result, page.slug, assembled.stagedPurged);
   if (managed) {
-    if (loop.newestEnd !== null) await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
+    if (loop.newestEnd !== null) await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut || keepSavedProgress ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
     return { newEndIso: null };
   }
   if (assembled.partialProgressOut && loop.staging) {
@@ -1045,7 +1056,7 @@ async function processPage(
   }
 
   const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {
-    segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed ? page.id : undefined,
+    segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed && !keepSavedProgress ? page.id : undefined,
     ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut, clearExistingStaged: assembled.clearExistingStaged } } : {}),
   });
   state.result.facts_inserted += published.facts_inserted;
@@ -1147,7 +1158,7 @@ export async function runExtractConversationFactsCore(
   let settings: ReturnType<typeof retrySettings> | undefined;
   const state: ExtractCoreState = {
     result, engine, sourceId, managed, dryRun, force: opts.force ?? false, sleepMs, segmentLimit, types, factVisibility, signal,
-    retryPaused: opts.retryPaused, full: !dryRun && opts.grammar === undefined && segmentLimit === 0 && opts.sinceIso === undefined,
+    retryPaused: opts.retryPaused, includeCron: !!opts.includeCron, managedPreview: dryRun && await managedPersistenceEnabled(engine), full: !dryRun && opts.grammar === undefined && segmentLimit === 0 && opts.sinceIso === undefined,
     settings: () => settings ??= retrySettings(engine, sourceId, noisePolicy.scrubberMode, llmFallbackModel, !!opts.extractor),
     extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
     cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
@@ -1753,7 +1764,7 @@ export async function runExtractConversationFacts(
   // JSON object on stdout; progress and diagnostics stay on stderr.
   const runStatus = extractRunStatus(aggregate);
   const paused = aggregate.retry_paused_pages?.map(page => {
-    const argv = ['gbrain', 'extract-conversation-facts', '--source-id', page.source_id, '--slug', page.slug, '--retry-paused'];
+    const argv = ['gbrain', 'extract-conversation-facts', '--source-id', page.source_id, '--slug', page.slug, '--retry-paused', ...(parsed.includeCron ? ['--include-cron'] : [])];
     const preview = [...argv, '--dry-run', '--json'];
     return { ...page, fix: parsed.dryRun
       ? { argv: preview, consent: [], requires_exclusive: false }
@@ -1820,7 +1831,7 @@ export async function runExtractConversationFacts(
     if (paused?.length) {
       console.log(`  ${aggregate.pages_retry_paused ?? 0} page(s) newly paused, ${aggregate.pages_skipped_retry_paused ?? 0} paused page(s) skipped. They are unfinished and are not retried automatically:`);
       for (const page of paused.slice(0, 10)) {
-        console.log(`    ${page.source_id}:${page.slug}: section ${page.last_window?.ordinal ?? 'all'} failed ${page.attempts} times (${page.last_error_code}). Try again (may cost money): gbrain extract-conversation-facts --source-id ${page.source_id} --slug ${page.slug} --retry-paused`);
+        console.log(`    ${page.source_id}:${page.slug}: section ${page.last_window?.ordinal ?? 'all'} failed ${page.attempts} times (${page.last_error_code}). Try again (may cost money): gbrain extract-conversation-facts --source-id ${page.source_id} --slug ${page.slug} --retry-paused${parsed.includeCron ? ' --include-cron' : ''}`);
       }
       if (paused.length > 10) console.log(`    and ${paused.length - 10} more: gbrain doctor --only extraction_input_truncated`);
       console.log('    Add --dry-run to preview a retry without model calls.');
@@ -1887,7 +1898,7 @@ export async function runExtractConversationFacts(
 
 // The log names only the closed extraction reason, never provider or error text.
 function recordPageFailure(result: ExtractConversationFactsResult, sourceId: string, slug: string, error: unknown): void {
-  if (error instanceof StructuredAgentError && error.envelope.class === 'ExtractionReceiptError') throw error;
+  if (error instanceof StructuredAgentError && error.envelope.code === 'extraction_receipt_unreadable') throw error;
   result.pages_failed++;
   recordFailedPage(result, slug, error instanceof Error ? error.message : String(error));
   const reason = (error as { extractionReason?: ExtractFailureReason } | null)?.extractionReason ?? 'page_error';

@@ -702,9 +702,9 @@ export async function computeConversationFactsBacklogCheck(
        )
        SELECT
          COALESCE(SUM(CASE WHEN completed = 0 AND non_extractable = 0 AND NOT paused THEN 1 ELSE 0 END), 0) AS backlog,
-         COUNT(*) FILTER (WHERE paused AND completed = 0 AND non_extractable = 0) AS paused,
-         COALESCE(SUM(completed), 0) AS completed,
-         COALESCE(SUM(CASE WHEN completed = 0 THEN non_extractable ELSE 0 END), 0) AS non_extractable
+         COUNT(*) FILTER (WHERE paused) AS paused,
+         COALESCE(SUM(completed) FILTER (WHERE NOT paused), 0) AS completed,
+         COALESCE(SUM(CASE WHEN completed = 0 AND NOT paused THEN non_extractable ELSE 0 END), 0) AS non_extractable
        FROM outcomes`,
       [concreteTypes, excludeCron, allowCronJobs, [...pauses]],
     );
