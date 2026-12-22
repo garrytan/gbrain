@@ -37,7 +37,7 @@ import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
-import { observeSkippedRange, sessionSideFileReader } from './library-side-reads.ts';
+import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 

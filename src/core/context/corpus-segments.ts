@@ -39,7 +39,7 @@ import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
 import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
-import { observeSkippedRange } from '../transcripts/library-side-reads.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Length of the hex content-hash slice in segment filenames. */
 /**

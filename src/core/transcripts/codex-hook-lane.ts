@@ -40,7 +40,7 @@ import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAU
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
-import { observeSkippedRange } from './library-side-reads.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Head window kept on over-budget reads: session_meta is byte 0 of a rollout
  * and carries the identity a pure tail read would lose (codex.ts rationale). */

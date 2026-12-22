@@ -35,7 +35,7 @@ import type {
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
-import { observeSkippedRange } from './library-side-reads.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /**
  * Head window kept when a rollout exceeds the parse budget. Only needs to

@@ -4,7 +4,7 @@
  */
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
-import type { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import type { LibraryMarkTracker } from '../core/libraries/session-mark.ts';
 
 const SIDE_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
@@ -21,8 +21,10 @@ export function sessionSideFileReader(transcriptPath: string): (path: string) =>
       if (!real.startsWith(root + sep)) return null;
       const st = statSync(real);
       return st.isFile() && st.size <= SIDE_FILE_MAX_BYTES ? readFileSync(real, 'utf8') : null;
-    } catch {
-      return null; // silent-read-ok: a missing side file leaves the inline text as the only signal
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null; // the harness removed it: the inline text is the only signal left
+      throw err;
     }
   };
 }
