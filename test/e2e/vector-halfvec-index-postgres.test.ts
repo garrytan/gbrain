@@ -55,6 +55,7 @@ import {
 } from '../../src/core/postgres-engine/vector-halfvec-upgrade.ts';
 import { INDEX_WALK_SETTINGS, buildVectorSearchStatement } from '../../src/core/search/vector-statement.ts';
 import { MIGRATION_STATE_KEY, runSchemaTransition } from '../../src/core/embedding-migration.ts';
+import { embeddingMismatchMessage } from '../../src/core/embedding-dim-check.ts';
 import { INIT_SCHEMA_LOCK_KEY } from '../../src/core/postgres-engine/init-schema-lock.ts';
 import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from '../../src/core/published-config.ts';
 import { loadConfigWithEngine, type GBrainConfig } from '../../src/core/config.ts';
@@ -1317,6 +1318,92 @@ function toPgVec(v: Float32Array): string {
       await suEng.disconnect().catch(() => {});
       await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbRls} WITH (FORCE)`).catch(() => {});
       await admin!.unsafe(`DROP ROLE IF EXISTS ${roleName}`).catch(() => {});
+    }
+  }, 120_000);
+
+  test('10. embeddingMismatchMessage SQL recipe drops idx_chunks_embedding_halfvec and clears state so 3072 -> 1536 upsertChunks and searchVector succeed', async () => {
+    const dbDim = `gbrain_test_hv_dim_recipe_${randomUUID().slice(0, 8)}`;
+    await admin!.unsafe(`CREATE DATABASE ${dbDim}`);
+    const eng = new PostgresEngine();
+    const rawSql = postgres(dbUrlFor(dbDim), { max: 1, prepare: false });
+    try {
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 3072, env: {} });
+      await eng.connect({ engine: 'postgres', database_url: dbUrlFor(dbDim), poolSize: 2 });
+      await eng.initSchema();
+
+      expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBe(true);
+      expect(await annIndexValidity(eng, 'idx_chunks_embedding')).toBeNull();
+      expect(await eng.getConfig(VECTOR_HALFVEC_STATE_KEY)).toBe('ready');
+
+      await eng.putPage('hv/dim-recipe-target', {
+        type: 'note',
+        title: 'Dimension Change Recipe Target',
+        compiled_truth: 'Manual Postgres dimension change regression proof.',
+      }, { sourceId: 'default' });
+      await eng.sealChunks('hv/dim-recipe-target', [{
+        chunk_index: 0,
+        chunk_text: 'Manual Postgres dimension change regression proof.',
+        chunk_source: 'compiled_truth',
+        model: 'openai:text-embedding-3-large',
+        embedding: unitVec({ 0: 0.9, 1: 0.4 }, 3072),
+      }], { sourceId: 'default' });
+
+      const msg = embeddingMismatchMessage({
+        currentDims: 3072,
+        requestedDims: 1536,
+        requestedModel: 'openai:text-embedding-3-large',
+        source: 'init',
+        engineKind: 'postgres',
+      });
+      const recipeMatch = msg.match(/\n(  BEGIN;[\s\S]*?  COMMIT;)\n/);
+      expect(recipeMatch).not.toBeNull();
+      const recipeSql = recipeMatch![1]!.replace(/^  /gm, '');
+
+      await rawSql.unsafe(recipeSql);
+      invalidateHalfvecCatalogCache(eng);
+
+      expect(await annIndexValidity(eng, HALFVEC_CHUNK_INDEX_NAME)).toBeNull();
+      expect(await annIndexValidity(eng, 'idx_chunks_embedding')).toBe(true);
+      expect(await eng.getConfig(VECTOR_HALFVEC_STATE_KEY)).toBeNull();
+
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
+      const vec1536 = unitVec({ 0: 0.9, 1: 0.4 }, 1536);
+      await eng.upsertChunks('hv/dim-recipe-target', [{
+        chunk_index: 0,
+        chunk_text: 'Manual Postgres dimension change regression proof.',
+        chunk_source: 'compiled_truth',
+        model: 'openai:text-embedding-3-large',
+        embedding: vec1536,
+      }], { sourceId: 'default' });
+      await eng.sealChunks('hv/dim-recipe-target', [{
+        chunk_index: 0,
+        chunk_text: 'Manual Postgres dimension change regression proof.',
+        chunk_source: 'compiled_truth',
+        model: 'openai:text-embedding-3-large',
+        embedding: vec1536,
+      }], { sourceId: 'default' });
+
+      const hits = await eng.searchVector(vec1536, {
+        limit: 5,
+        sourceId: 'default',
+        embeddingColumn: {
+          name: 'embedding',
+          type: 'vector',
+          dimensions: 1536,
+          embeddingModel: 'openai:text-embedding-3-large',
+        },
+      });
+      expect(hits.map(h => h.slug)).toContain('hv/dim-recipe-target');
+
+      // Explicit opted_out state stays preserved when re-running the recipe
+      await eng.setConfig(VECTOR_HALFVEC_STATE_KEY, 'opted_out');
+      await rawSql.unsafe(recipeSql);
+      expect(await eng.getConfig(VECTOR_HALFVEC_STATE_KEY)).toBe('opted_out');
+    } finally {
+      configureGateway({ embedding_model: MODEL, embedding_dimensions: DIM, env: {} });
+      await rawSql.end().catch(() => {});
+      await eng.disconnect().catch(() => {});
+      await admin!.unsafe(`DROP DATABASE IF EXISTS ${dbDim} WITH (FORCE)`).catch(() => {});
     }
   }, 120_000);
 });
