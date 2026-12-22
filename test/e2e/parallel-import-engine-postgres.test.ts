@@ -37,6 +37,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     const url = new URL(DATABASE_URL!);
     url.pathname = `/${name}`;
     const engine = await open(url.toString());
+    expect((await engine.executeRaw<{ name: string }>('SELECT current_database() AS name'))[0]!.name).toBe(name);
     await engine.initSchema();
     return { url: url.toString(), engine };
   };
@@ -185,8 +186,8 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
       commit(repo);
       const importNotes = () => runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2']);
       await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, async () => {
-        await expect(importNotes()).rejects.toThrow('reached a different database');
-        await expect(performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 })).rejects.toThrow('reached a different database');
+        await expect(importNotes()).rejects.toThrow('could not confirm that it reached the same database');
+        await expect(performSync(team, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 })).rejects.toThrow('could not confirm that it reached the same database');
       });
       expect(await slugs(own)).toEqual([]);
       expect(await slugs(team)).toEqual([]);

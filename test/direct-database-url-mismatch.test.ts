@@ -264,6 +264,23 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
       verifyPoolsReachSameDatabase(badMain, goodDirect, { mainTarget: 'a/gbrain', directTarget: 'b/gbrain' }),
     ).rejects.toBeInstanceOf(MainPoolCrossCheckError);
   });
+
+  test('requireServerProof refuses two databases that only share a name', async () => {
+    const privilegeDenied = Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
+    const pool = (sysid: string | null) => {
+      const query = (async (strings: TemplateStringsArray) => {
+        if (!strings.join(' ').includes('pg_control_system')) return [{ db: 'gbrain' }];
+        if (sysid === null) throw privilegeDenied;
+        return [{ sysid }];
+      }) as unknown as ReturnType<typeof postgres>;
+      return Object.assign(query, { begin: async () => { throw privilegeDenied; } }) as unknown as ReturnType<typeof postgres>;
+    };
+    const labels = { mainTarget: 'a/gbrain', directTarget: 'b/gbrain', requireServerProof: true };
+    for (const [main, worker] of [[null, null], ['111', null], [null, '111']] as const) {
+      await expect(verifyPoolsReachSameDatabase(pool(main), pool(worker), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+    }
+    await expect(verifyPoolsReachSameDatabase(pool('111'), pool('111'), labels)).resolves.toBeUndefined();
+  });
 });
 
 const HAVE_PG = Boolean(process.env.DATABASE_URL);

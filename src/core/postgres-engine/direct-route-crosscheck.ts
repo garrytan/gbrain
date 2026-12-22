@@ -80,7 +80,7 @@ async function runReadPoolBounded<T>(promise: Promise<T>, timeoutMs: number): Pr
 export async function verifyPoolsReachSameDatabase(
   readPool: Sql,
   directPool: Sql,
-  labels: { mainTarget: string; directTarget: string; readTimeoutMs?: number },
+  labels: { mainTarget: string; directTarget: string; readTimeoutMs?: number; requireServerProof?: boolean },
 ): Promise<void> {
   const readTimeoutMs = labels.readTimeoutMs ?? DEFAULT_READ_CHECK_TIMEOUT_MS;
   const k1 = randomInt(1, 2 ** 31 - 1);
@@ -144,6 +144,9 @@ export async function verifyPoolsReachSameDatabase(
     }
     if (m.sysid && d.sysid && m.sysid !== d.sysid) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
+    }
+    if (labels.requireServerProof && (!m.db || !d.db || !m.sysid || !d.sysid)) {
+      throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'the database role may not read what tells the two servers apart');
     }
     if (!m.sysid || !d.sysid) {
       console.error(
