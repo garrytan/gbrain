@@ -12,16 +12,18 @@ import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
 let engine: PGLiteEngine;
 let wrapped: PGLiteEngine;
 let outside: PGLiteEngine;
+let late: PGLiteEngine;
 beforeAll(async () => {
   engine = new PGLiteEngine();
   wrapped = new PGLiteEngine();
   outside = new PGLiteEngine();
-  for (const e of [engine, wrapped, outside]) await e.connect({ engine: 'pglite' } as never);
+  late = new PGLiteEngine();
+  for (const e of [engine, wrapped, outside, late]) await e.connect({ engine: 'pglite' } as never);
   await engine.executeRaw('CREATE TABLE seen (who text, n serial)');
   shareEventLoop(engine);
   shareEventLoop(createReadOnlyEngine(wrapped, 'test'));
 });
-afterAll(async () => { for (const e of [engine, wrapped, outside]) await e.disconnect(); });
+afterAll(async () => { for (const e of [engine, wrapped, outside, late]) await e.disconnect(); });
 beforeEach(async () => { await engine.executeRaw('TRUNCATE seen'); });
 
 const LONG = 12;
@@ -101,18 +103,14 @@ test('a bare BEGIN on a shared engine is refused, so no client\'s write can land
 });
 
 test('no turn inside a transaction that was open before the engine was shared', async () => {
-  const late = new PGLiteEngine();
-  await late.connect({ engine: 'pglite' } as never);
-  try {
-    await late.executeRaw('CREATE TABLE seen (who text)');
-    await late.executeRaw('BEGIN');
-    shareEventLoop(late);
-    const visitor = new Promise<void>((resolve, reject) => {
-      setTimeout(() => { late.executeRaw(`INSERT INTO seen (who) VALUES ('visitor')`).then(() => resolve(), reject); }, 1);
-    });
-    for (let i = 0; i < 4; i++) await late.executeRaw(`INSERT INTO seen (who) SELECT 'mine' FROM pg_sleep(0.02)`);
-    await late.executeRaw('ROLLBACK');
-    await visitor;
-    expect(await late.executeRaw<{ who: string }>('SELECT who FROM seen')).toEqual([{ who: 'visitor' }]);
-  } finally { await late.disconnect(); }
+  await late.executeRaw('CREATE TABLE seen (who text)');
+  await late.executeRaw('BEGIN');
+  shareEventLoop(late);
+  const visitor = new Promise<void>((resolve, reject) => {
+    setTimeout(() => { late.executeRaw(`INSERT INTO seen (who) VALUES ('visitor')`).then(() => resolve(), reject); }, 1);
+  });
+  for (let i = 0; i < 4; i++) await late.executeRaw(`INSERT INTO seen (who) SELECT 'mine' FROM pg_sleep(0.02)`);
+  await late.executeRaw('ROLLBACK');
+  await visitor;
+  expect(await late.executeRaw<{ who: string }>('SELECT who FROM seen')).toEqual([{ who: 'visitor' }]);
 });

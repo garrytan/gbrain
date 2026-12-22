@@ -56,7 +56,8 @@ import {
   explicitCaptureType,
   mergeCaptureFrontmatter,
 } from '../core/capture-content.ts';
-import { newWriteRequestId, parseMutationPrecondition } from '../core/persistence/preconditions.ts';
+import { randomUUID } from 'node:crypto';
+import { parseMutationPrecondition } from '../core/persistence/preconditions.ts';
 import { isWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
@@ -466,7 +467,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   let requestId: string | undefined;
   try {
     const precondition = parseMutationPrecondition(parsed as unknown as Record<string, unknown>);
-    requestId = precondition.request_id ?? newWriteRequestId();
+    requestId = precondition.request_id ?? randomUUID();
     const params = captureParams(parsed, rawBody, { ...precondition, request_id: requestId }, isThinClient(cfg));
     let result: Record<string, unknown>;
     let meta: Record<string, unknown> | undefined;
@@ -480,7 +481,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     } else {
       const cli = getCliOptions();
       const delegated = await maybeDelegateLocalOperation('capture', params, cfg, {
-        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: precondition.request_id === undefined,
       });
       if (delegated.handled) { result = delegated.result as Record<string, unknown>; meta = delegated.meta; }
       else {

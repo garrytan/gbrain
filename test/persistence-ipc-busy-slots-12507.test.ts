@@ -275,7 +275,7 @@ test('a refused retry never says the write was not admitted: its first attempt m
           return { id };
         },
       }))!);
-      const put = (params: Record<string, unknown>) => maybeDelegateLocalOperation('put_page', params, config, { brain: 'host', cwd: dir, timeoutMs: 600, writeWaitMs: 0 })
+      const put = (params: Record<string, unknown>, newRequestId?: boolean) => maybeDelegateLocalOperation('put_page', params, config, { brain: 'host', cwd: dir, timeoutMs: 600, writeWaitMs: 0, newRequestId })
         .then(r => (r as { result: unknown }).result, e => e);
       const first: Record<string, unknown> = { slug: 'example', content: 'Example' };
       expect(await put(first)).toMatchObject({ sent: true });
@@ -293,7 +293,10 @@ test('a refused retry never says the write was not admitted: its first attempt m
         expect(`${refused.message} ${refused.suggestion}`).not.toContain('wrote nothing');
       }
       // A write never sent before is still known not to be saved.
-      expect(provesNotAdmitted(await put({ slug: 'other', content: 'Other' }))).toBe(true);
+      for (const refused of [await put({ slug: 'other', content: 'Other' }), await put({ slug: 'other', content: 'Other', request_id: uuid(99) }, true)]) {
+        expect(provesNotAdmitted(refused)).toBe(true);
+        expect(refused.requestId).toBeString();
+      }
 
       release.splice(0).forEach(done => done());
       await Promise.all(holders);

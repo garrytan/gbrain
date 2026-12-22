@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { OperationError } from '../ops/contract.ts';
 import { isWriteRequestId, type MutationPrecondition } from './types.ts';
 
@@ -39,17 +39,6 @@ export function parseWriteRequestId(value: unknown): string | undefined {
   }
   return clientRequestUuid(value);
 }
-
-const unsentWriteRequestIds = new Set<string>();
-/** A request_id this process made up and has not sent yet: the only kind whose refusal proves the write itself was never admitted (#12507). */
-export function newWriteRequestId(): string {
-  const id = randomUUID();
-  unsentWriteRequestIds.add(id);
-  return id;
-}
-export function isUnsentWriteRequestId(id: unknown): boolean { return typeof id === 'string' && unsentWriteRequestIds.has(id); }
-/** An owner may have taken this id: from now on a refusal says nothing about earlier attempts. */
-export function writeRequestIdSent(id: unknown): void { if (typeof id === 'string') unsentWriteRequestIds.delete(id); }
 
 /** The id the client sent when it is not already a UUID; receipts echo it as `client_request_id`. */
 export function clientRequestIdOf(value: unknown): string | undefined {

@@ -1,4 +1,5 @@
 /** Engine-free CLI routing to the process that already owns a PGLite brain (and, for administration, a Rust brain). */
+import { randomUUID } from 'node:crypto';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import { inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { resolveSourceIdEngineFree } from '../source-resolver.ts';
 import { opError, opOwnsSource, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
-import { isUnsentWriteRequestId, newWriteRequestId, parseWriteRequestId, writeRequestIdSent } from './preconditions.ts';
+import { parseWriteRequestId } from './preconditions.ts';
 import { isWriteRequestId } from './types.ts';
 import {
   isPersistenceIpcMutation, isPersistenceIpcOperation, isPersistenceIpcRegistration,
@@ -193,7 +194,9 @@ function pgliteDatabasePath(config: GBrainConfig | null): string | null {
 
 interface LocalOperationOptions { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
     /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
-    refuseEnvMismatch?: boolean }
+    refuseEnvMismatch?: boolean;
+    /** The caller has just made up `params.request_id`: nothing was sent under it yet, so a refusal proves the write was never admitted. */
+    newRequestId?: boolean }
 
 export async function maybeDelegateLocalOperation(
   operation: string,
@@ -203,11 +206,12 @@ export async function maybeDelegateLocalOperation(
 ): Promise<LocalDelegationResult> {
   if (!isPersistenceIpcOperation(operation)) return { handled: false };
   if (!isPersistenceIpcMutation(operation)) return delegateOperation(operation, params, hostConfig, options);
-  const requestId = params.request_id = parseWriteRequestId(params.request_id) ?? newWriteRequestId();
+  const neverSent = params.request_id === undefined || options.newRequestId === true;
+  const requestId = params.request_id = parseWriteRequestId(params.request_id) ?? randomUUID();
   try { return await delegateOperation(operation, params, hostConfig, options); }
   catch (error) {
     if (!refusedUnadmitted(error)) throw error;
-    if (!isUnsentWriteRequestId(requestId)) throw retryRefused(requestId);
+    if (!neverSent) throw retryRefused(requestId);
     error.requestId ??= requestId; // refused while asking what the owner supports, before the request was built
     throw error;
   }
@@ -322,9 +326,7 @@ async function delegateOperation(operation: PersistenceIpcRequest['operation'], 
   const result = await replayWhilePending(() => {
     const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), options.timeoutMs);
     return requestPersistenceOperation(socketPath,
-      capability.write_wait ? { ...request, write_wait_ms: budget.waitMs } : request, budget.timeoutMs)
-      .catch(error => { if (!refusedUnadmitted(error)) writeRequestIdSent(params.request_id); throw error; });
+      capability.write_wait ? { ...request, write_wait_ms: budget.waitMs } : request, budget.timeoutMs);
   }, waitMs);
-  writeRequestIdSent(params.request_id);
   return delegatedResult(result, roomSent, metaSent);
 }
