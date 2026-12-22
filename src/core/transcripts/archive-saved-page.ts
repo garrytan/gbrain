@@ -5,6 +5,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ArchiveLedgerEntry, ArchiveScanEntry } from './archive.ts';
 import { partsOf } from './archive-deleted.ts';
+import type { BodyStorage } from '../page-body/types.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { bodyBlocks } from '../page-body/segment-blocks.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
@@ -20,7 +21,7 @@ export const hasEveryMessage = (days: ArchiveLedgerEntry[], ids: Set<string>, da
   days.every(day => (day.ids ? day.ids.every(id => ids.has(id)) : (dayIds?.[day.day]?.length ?? 0) >= (day.messages ?? 0)));
 
 async function savedText(engine: BrainEngine, saved: ArchiveLedgerEntry): Promise<string> {
-  const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string; body_storage: string; compiled_truth: string; timeline: string | null }>(
+  const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string; body_storage: BodyStorage; compiled_truth: string; timeline: string | null }>(
     'SELECT id, slug, source_id, body_storage, compiled_truth, timeline FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [saved.source_id, partsOf(saved)]);
   const texts: string[] = [];
   for (const page of pages) {
