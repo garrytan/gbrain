@@ -26,7 +26,7 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
-import { otherBrainAbove, updateCrontab, withCronLine, withoutCronLines } from '../core/crontab.ts';
+import { otherBrainAbove, selectedCronBrain, updateCrontab, withCronLine, withoutCronLines } from '../core/crontab.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
@@ -80,7 +80,6 @@ import {
   BOOTSTRAP_MARKER,
   brainCommand,
   autopilotCronLine,
-  autopilotCronBrain,
   autopilotCronLineOf,
   autopilotLinesLeftNotice,
   cronLineBelongsToBrain,
@@ -1310,7 +1309,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       const kept = withoutCronLines(table, stale);
       const lines = kept.split('\n');
       const own = lines.findLastIndex(runsThisBrain);
-      const otherBrain = otherBrainAbove(own < 0 ? lines : lines.slice(0, own), autopilotCronBrain(job));
+      const otherBrain = otherBrainAbove(own < 0 ? lines : lines.slice(0, own), selectedCronBrain(job.homeDir));
       if (otherBrain) throw new Error(otherBrain);
       const replaced = table.split('\n').filter(stale).length;
       if (replaced > 0) console.log(`Replacing ${replaced} crontab line(s) that ran this brain from an older install with its current line.`);

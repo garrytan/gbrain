@@ -9,11 +9,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
-import { cronScriptIsGone, linesLeftNotice, readUserCrontab, splitCronLine, type CronJobBrain } from '../../core/crontab.ts';
-import { HOST_BRAIN_ID } from '../../core/brain-registry.ts';
-import { resolveBrainId } from '../../core/brain-resolver.ts';
-import { getCliOptions } from '../../core/cli-options.ts';
-import { loadConfig } from '../../core/config.ts';
+import { cronScriptIsGone, linesLeftNotice, readUserCrontab, splitCronLine } from '../../core/crontab.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -100,12 +96,6 @@ export function autopilotCronLineOf(line: string, job: AutopilotJob): 'written' 
   if (!moved && autopilotWrapperOwner(wrapper, job.homeDir).owner !== 'own') return null;
   if (!autopilotCronCommands(job, dirname(wrapper)).includes(cron!.command)) return null;
   return line === `${AUTOPILOT_CRON_SCHEDULE} ${cron!.command}` ? 'written' : 'rescheduled';
-}
-
-/** The brain this install resolved, which its cron line must run on too. */
-export function autopilotCronBrain(job: AutopilotJob): CronJobBrain {
-  const brainId = resolveBrainId(getCliOptions().brain);
-  return { home: job.homeDir, setsHome: !!process.env.GBRAIN_HOME, brainId, ...(brainId === HOST_BRAIN_ID ? { databaseUrl: loadConfig()?.database_url ?? null } : {}) };
 }
 
 /** Does this crontab line run this brain's autopilot the way gbrain sets it up, on any schedule? */

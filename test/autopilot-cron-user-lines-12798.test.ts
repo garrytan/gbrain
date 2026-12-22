@@ -10,9 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, otherBrainAbove, splitCronLine } from '../src/core/crontab.ts';
-import { autopilotCronBrain } from '../src/commands/autopilot/jobs.ts';
-import { resolveAutopilotJob } from '../src/core/autopilot-paths.ts';
+import { cronScriptIsGone, crontabFromListing, decodeCrontab, encodeCrontab, otherBrainAbove, selectedCronBrain, splitCronLine } from '../src/core/crontab.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
@@ -129,7 +127,7 @@ test('the brain a cron line must run on comes from the config file too', async (
     mkdirSync(join(dir, '.gbrain'));
     writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: 'postgresql:///notes' }));
     await withEnv({ GBRAIN_HOME: dir, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => {
-      const brain = autopilotCronBrain(resolveAutopilotJob());
+      const brain = selectedCronBrain(join(dir, '.gbrain'));
       expect(brain).toMatchObject({ setsHome: true, brainId: 'host', databaseUrl: 'postgresql:///notes' });
       expect(otherBrainAbove(['GBRAIN_DATABASE_URL=postgresql:///notes'], brain)).toBeNull();
       expect(otherBrainAbove(['GBRAIN_DATABASE_URL=postgresql:///work'], brain)).not.toBeNull();

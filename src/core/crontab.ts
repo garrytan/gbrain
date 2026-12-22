@@ -6,8 +6,11 @@
 import { mkdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { canonicalDir } from './autopilot-paths.ts';
+import { HOST_BRAIN_ID } from './brain-registry.ts';
+import { resolveBrainId } from './brain-resolver.ts';
+import { getCliOptions } from './cli-options.ts';
 import { sameDatabase } from './cli-socket/identity.ts';
-import { gbrainPath } from './config.ts';
+import { gbrainPath, loadConfig } from './config.ts';
 import { acquireNativeLockSync } from './persistence/native-lock.ts';
 import { spawnSync } from './spawn.ts';
 
@@ -122,6 +125,12 @@ export interface CronJobBrain {
   brainId?: string;
   /** Null for a brain without a database URL (PGLite); undefined when one from the environment would not be used. */
   databaseUrl?: string | null;
+}
+
+/** The brain this command selected, whose home is `home`, for a job that names no brain itself. */
+export function selectedCronBrain(home: string): CronJobBrain {
+  const brainId = resolveBrainId(getCliOptions().brain);
+  return { home, setsHome: !!process.env.GBRAIN_HOME, brainId, ...(brainId === HOST_BRAIN_ID ? { databaseUrl: loadConfig()?.database_url ?? null } : {}) };
 }
 
 const BRAIN_VARIABLE = /^\s*(["']?)(GBRAIN_HOME|HOME|GBRAIN_BRAIN_ID|GBRAIN_DATABASE_URL|DATABASE_URL)\1\s*=\s*(.*?)\s*$/s;
