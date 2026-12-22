@@ -10,6 +10,174 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.882.0] - 2026-12-22
+
+**Harden the opt-in pure-safe `gbrain-contract` and `gbrain-wal` crates with orthogonal 2D link selectors, compile-time schema-registry enforcement, and crash/recovery durability guards.**
+
+**`gbrain skillpack harvest` no longer deletes files gbrain already had.**
+
+**Close four attachment ownership guard and fallback gaps across `gbrain files sync`, non-hardlink filesystems, S3 stores without `If-None-Match`, and orphan object re-uploads (#13149).** Contributed by @DaCal90.
+
+<!-- behavior-change: backup_restore_source_settings -->
+**A restored backup keeps each source's `owner_only` setting.**
+
+**Drop `idx_chunks_embedding_halfvec` and clear stale halfvec state in the manual PostgreSQL dimension-change SQL recipe.**
+
+**`gbrain files redirect` no longer removes the only copy of a file (#13467).**
+
+**Copy and verify the `files` attachment-metadata table during legacy engine migrations (#13091).**
+
+**Guard multi-host classic sync against stale-host full-sync fallbacks and reverse tree-to-tree soft-deletes (#13100).**
+
+**Keep facts about files like `CLAUDE.md` off people's pages, let a wrong Apple Contacts link be rejected again, and let an interrupted rule approval finish.**
+
+**`gbrain append` now accepts `--json=true` alongside `--json` while continuing to reject `--json=false` and other switch values.**
+
+**Inline meeting attendee headers now work in files with Windows CRLF line endings.**
+
+**The stable channel now moves forward at most once a day.**
+
+**Unwedge managed generation_held recovery and speed up stale-atoms preview behind Postgres transaction poolers.**
+
+**`gbrain post-upgrade` keeps the brain you pinned for Claude Code.**
+
+**Hardened memory, fact, timeline, and retrieval validation across 18 community-reported edge cases so invalid dates, empty filters, and clipped slices fail closed instead of silently misbehaving.**
+
+**Harden frontmatter parsing, entity and link resolution, markdown sections, timeline ordering, code chunking, doctor checks, and CLI flag handling across 18 community-reported edge cases.**
+
+**`gbrain whoknows` and `find_experts` keep naming the people search finds on a brain without a reranker.**
+
+**Enable resource-gated Postgres `halfvec` expression HNSW indexing by default.**
+<!-- behavior-change: vector_halfvec_default_on_12957 -->
+
+<!-- public-surface: no-behavior-change: removes the env.gbrain_direct_database_url field of engine status --json, which was never in a published version -->
+**`GBRAIN_DIRECT_DATABASE_URL` works as in v0.60.881.0.**
+
+### Added
+
+- Add orthogonal 2D link identity and delete selectors (`LinkTypeFilter`, `LinkSourceFilter`, `LinkDeleteSelector`, `LinkIdentity`) and compile-time exhaustive page-dependent schema registry macros (`define_page_dependent_table!`, `define_system_table!`, `DependentFamily`) in `gbrain-contract` (kept strictly opt-in under `rust-next/stage1-integrated/`).
+- Add `UpdatePolicy`, `WithdrawFact`, and `PurgeFact` WAL operation variants plus fail-closed `acl_ref` policy override clamping across checkpoint reclamation and recovery.
+
+- Enable Postgres expression HNSW index `idx_chunks_embedding_halfvec` over `((embedding)::halfvec(D)) halfvec_cosine_ops` by default on resource-eligible Postgres brains running pgvector `0.7.0+` (measured `fp32` HNSW size above `50%` of Postgres `shared_buffers`, or `2,001..4,000` dimensions where `halfvec` is the only ANN index), keeping `content_chunks.embedding` stored in canonical `fp32` (`vector(D)`) and serving Stage-1 `halfvec` cosine scores (`~1e-3` vs exact `fp32`). The `50%` of `shared_buffers` threshold is a build-eligibility heuristic rather than total OS page cache or a continuously adapting controller, and selection stays sticky once built to avoid build/drop oscillation while small warm brains stay `fp32`-only.
+- Add migration `v359` and resumable non-blocking `CREATE INDEX CONCURRENTLY` upgrade builder serialized under `pg_try_advisory_lock(289839)` with bounded 3-attempt retry, fail-closed free disk headroom and `/dev/shm` DSM guards (`vector_halfvec_insufficient_disk`, `vector_halfvec_insufficient_shm`), non-blocking `DROP INDEX CONCURRENTLY` zombie sweeps, and zero auto-deletion of existing `idx_chunks_embedding`.
+- Add local operator commands `gbrain embeddings halfvec status|build|drop` (with `--dry-run`, `--drop-fp32-index`, `--restore-fp32-index`, `--available-disk-mb`, `--disk-limit-mb`, and `--shm-mb`), explicit opt-out persisted before drop on rollback (`search.vector_halfvec_index = false` / `GBRAIN_VECTOR_HALFVEC_INDEX=0`), schema-replay preservation of compact-only brains even when transiently `INVALID`, and typed `chunks_embedding_halfvec` deferred-ANN recipes across `gbrain migrate embeddings`, `gbrain reindex --vectors`, and `gbrain doctor --only vector_plan`. For `<= 2,000` dimensions, opt-out or `--restore-fp32-index` returns immediately to canonical `fp32` HNSW acceleration; for `2,001..4,000` dimensions, pgvector caps `fp32` HNSW at `2,000` dimensions so switching back to canonical `fp32` does not restore `fp32` HNSW acceleration and uses sequential/exact `fp32` scan instead (`--restore-fp32-index` refuses cleanly above `2,000` dimensions).
+
+### Fixed
+
+- Harden `gbrain-wal` recovery and durability for preallocated segment truncation, interrupted brand-new segment-1 initialization, zero-copy tail snapshots, bounded idempotency receipt retention, delete/purge delta cleanup, bounded LRU file-descriptor caching, and shared single/grouped transaction replay equivalence.
+
+- Harvest now checks the host files in a private temp folder and copies them only after the privacy lint passes, so a hit leaves gbrain unchanged. Before, `--overwrite-local` over a skill gbrain already had could delete the whole existing skill folder, and a new skill's hit could delete an existing file named in its `sources:`. Contributed by @DaCal90 (#12694).
+- The privacy lint skips files `scaffold` already hands out, so gbrain's own unchanged copy of a bundled skill can no longer fail a harvest. An existing file `scaffold` does not hand out yet is still scanned.
+- `filesCopied` and the `files:` line list only written files. The command prints `files: 0 copied` when it wrote nothing.
+- A malformed private-patterns file or a target that is a dangling link now stops the harvest before anything is copied. If a write fails part-way, the files copied so far have passed the lint, and a rerun with `--overwrite-local` copies the rest.
+- A file someone saves in gbrain while harvest is scanning is kept. Harvest then stops without adding the skill, and a rerun with `--overwrite-local` scans that file.
+
+- Guarded `gbrain files sync` with the shared attachment ownership check, exclusive create-only upload, conditional `ON CONFLICT` upsert, source-aware page resolution, and non-zero exit status on conflicts so syncing a directory no longer overwrites a renamed or soft-deleted page's attachment, except in a run that uses the source `default` (#13316).
+- Added an `O_CREAT | O_EXCL | O_NOFOLLOW` create-only fallback in `LocalStorage.uploadFile(exclusive)` and `atomicCopyFileSync(exclusive)` when `link(2)` hard links are unsupported (`EPERM`, `ENOTSUP`, `ENOSYS`, `EOPNOTSUPP`), preserving overwrite protection and leaving no staging files behind.
+- Added a safe fallback in `S3Storage` single-part and multipart exclusive uploads when a store rejects `If-None-Match` with `501 NotImplemented`, retrying without the header only after `HeadObject` confirms 404 absence and verifying read-back while failing closed on `403 Forbidden`.
+- Allowed `file_upload`, `gbrain files upload`, `gbrain files upload-raw` (cloud and git-storage lanes), and `gbrain files sync` to adopt an untracked orphan object whose bytes match the uploaded file's exact size and SHA-256 hash without overwriting or deleting it on database errors, while continuing to refuse mismatched bytes.
+
+- `gbrain backup restore` keeps `owner_only` on every source it detaches, iMessage and Apple Contacts sources included, and keeps an `extract_atoms` opt-out. Releases up to v0.60.881.0 dropped both. Before this fix, anyone else with access to the restored brain could read those pages. The detached connector still stays off, on PGLite and on the Rust engine.
+- `gbrain sources add` with an id that is already taken no longer suggests removing the source first, which deletes its pages.
+
+- **PostgreSQL manual dimension-change recipe** — `embeddingMismatchMessage` now drops `idx_chunks_embedding_halfvec` before `ALTER TABLE content_chunks ALTER COLUMN embedding TYPE vector(N)` and clears non-`opted_out` `search.vector_halfvec_state` rows so re-embedding after a manual dimension change no longer fails with `SQLSTATE 22000` against a stale expression index. For target widths of 2,001–4,000 dimensions, the recipe now points operators to `gbrain embeddings halfvec build` instead of claiming exact-scan fallback.
+
+- `gbrain files redirect` keeps a file when your local storage folder holds that same file instead of a second copy, also through a link. It used to compare the file with itself and then remove it. It names each file it keeps and exits 1.
+- `gbrain files redirect` no longer overwrites a file that already has the name of its pointer. A pointer to the same stored file stays as it is.
+
+- Copied `files` table rows across PGLite and Postgres in `runMigrateEngine` (`gbrain migrate --to pglite`, Windows `--to postgres`, and `--to postgres` with `migrate.graduation = false`), remapping `page_id` to target live pages by `(source_id, slug)`, coalescing SQL `NULL` metadata to `'{}'::jsonb`, preserving 64-bit `size_bytes` and timestamps, and advancing `files_id_seq` (#13091, contributed by @DaCal90).
+- Skipped and counted attachments of soft-deleted pages, and refused the engine switch when attachment read restrictions cannot be proven on the target. For a brain that holds attachments, this includes any enabled `access_members` row (even on an owner-only brain), a multi-member read policy, and page-linked files on a schema older than v285 (#13091).
+- Reported refused `files` rows under a dedicated error heading, gated the `config.json` engine switch and projection drain on zero `files` copy failures, guarded files-only targets against accidental overwrite without `--force`, added `files` to the per-table migration summary, and added `files` row-count parity verification in `verifyTarget()` (#13091).
+- Refused `gbrain migrate` through the legacy copier, before anything is copied, when the source or target database role is subject to Postgres row-level security. Connect as the role that owns every table or one with `BYPASSRLS`, then run it again (#13091).
+
+- Added a pre-policy stale-host bookmark guard in `src/commands/sync/preflight.ts` that stops classic incremental sync before `syncAccessPolicyAt`, full-sync fallback, or tree-to-tree diffing whenever another host recorded a bookmark for the source's current incarnation that `HEAD` does not contain.
+- Added an incarnation-aware syncer lookup (`readNotifierSyncerHost` / `readRecordedSyncerHost`) and switched host identity reads in preflight to `existingHostIdFor(engine)` so `--dry-run` and refused runs never mint `host.json` and stale-host runs never overwrite `sources.upstream_commit`.
+- Added the dedicated `behind_other_host` partial reason across `SyncResult`, `buildPartialResult`, `isFailedPartial`, `printSyncResult`, `syncOutcome`, delegated sync exit handling, and the dream cycle so behind-host stops exit non-zero and warn truthfully without misreporting `git pull failed`, while preserving single-host `git reset --hard`, fast-forward-plus-commit progression, and explicit `gbrain sync --full` overrides.
+- Deepened fresh shallow checkouts with SSRF-hardened `git fetch --unshallow` during live pull-enabled sync before refusing `behind_other_host`, and gated `settleRunMarkers` on `syncOutcome === 'synced'` in both the `sync` minion handler and legacy serve-sync runner so refused behind-host runs preserve pending wanted markers without spawning retry loops.
+
+- `recall`, `remember` and fact extraction read a Markdown file name without a folder (`CLAUDE.md`, `AGENTS.md`, `README.md`) as a page only when the brain has a page with that name. Otherwise the name keeps the key its facts are saved under, so it no longer answers with, or saves on, a person, company or project that shares the word, or a person whose name ends in MD. When such a page looks similar, `remember` saves nothing and lists it, as in the last release. `people/alice-example.md` and `alice-example.md` still name the page (#12452), names with accents or in other scripts included; of two pages that differ only by an accent, the one spelled the same is meant. For a remote caller, a page it cannot read no longer changes what `recall` returns for such a file name.
+- `gbrain dedupe --preview` lists pairs that Apple Contacts linked by itself again, as it does for Google Contacts, so `gbrain dedupe reject <id>` can undo a wrong link. On a brain whose default source has a Git repository, `reject` still refuses a pair with an Apple contact, as in the last release, because its decision file would show the private contact page to everyone who reads the repository. Pairs linked by hand stay out of the preview.
+- Running `gbrain rules approve <id>@<revision>` again after it stopped part-way finishes the rule. It was refused with `target_superseded` because the correction's own fact change was taken for somebody else's. A fact that somebody else replaced is still refused, and a rule whose new fact was replaced, withdrawn or purged before the rule became active stays proposed. If the fact is replaced or withdrawn at the very moment the rule is being activated, the rule can still become active, as in the last release.
+
+- **`gbrain append --json=true`** — `append` parses its own `--flag=value` tokens and previously matched only bare `--json`, causing `gbrain append <slug> --json=true` to exit 2 before writing. It now treats `--json=true` identically to `--json`, matching the rest of the CLI contract, and rejects `--json=false` or any other `--json=<value>` with an explicit switch-value usage error without echoing the value. (#12078; contributed by @Masashi-Ono0611 and @DaCal90)
+
+- Allow an optional carriage return at the end of inline `Attendees`, `Participants`, `Present`, and `Speakers` headers (both plain and bold forms) in `src/core/attendance-extraction.ts` so Windows CRLF meeting notes extract linked and plain-text attendees instead of silently dropping them (#12977). Contributed by @Masashi-Ono0611.
+
+- Doctor `generation_held` now evaluates the same releasability rules as `gbrain repair generations --mode release-held` (retained proposal, managed key support, `generations.max_items`, live origin page, and chronicle privacy non-widening) and never prescribes `--mode release-held` when zero holds are releasable (#13086).
+- Page purge now deletes all page-origin held generation rows (`atom`, `chronicle_event`, `extracted_facts`, `dream_summary`, `think_synthesis`, `drift_report`, `fact_fence`, `take_fence`) and their attempt rows instead of leaving wedged `proposal = NULL` holds; already-wedged upgraded brains recover via preview-bound `gbrain repair generations --kind <kind> --mode cleanup --held` (#13086).
+- Managed and unmanaged `gbrain repair generations --kind chronicle_event --mode release-held` now publish held chronicle proposals safely with depth-liveness, privacy non-widening, and operator-edit guards while syncing `chronicle_page_state` event slugs and hashes (#13086).
+- `gbrain repair stale-atoms` and `doctor` `atom_provenance_drift` now run a set-based O(N) hash-join scan for full previews (and an index-usable `pages_atom_source_hash_idx` lookup for single-atom apply rechecks) wrapped in transaction-local `SET LOCAL statement_timeout` honoring `GBRAIN_STATEMENT_TIMEOUT` and `withStatementDeadline` behind transaction-mode poolers, returning structured `repair_preview_timeout` if a limit fires (#13086, #13092).
+
+- After `gbrain setup claude-code` pinned a brain, such as a team or household brain, the next `gbrain post-upgrade` removed the pin without saying so. Sessions then used whichever brain their directory picks, usually the personal one. The pin now stays, both when the entry is already current and when an older entry moves onto the hook launcher. An entry without a pin does not gain one. Contributed by @DaCal90 (#13289).
+- A pinned project-scope setup no longer gets a message at every upgrade asking you to run setup again.
+
+- Refuse `remember` facts whose `ttl` expires on or before `valid_from`, refuse `ontology_propose` ranges where `valid_to <= valid_from`, and refuse future cadence-restarting `on` dates in `household_mark` beyond a one-day brain-timezone slack.
+- Add `expect_no_match` support to `eval whoknows` and validate operator fixtures in `doctor`.
+- Reject empty string window dates in `get_timeline`, loose non-ISO `as_of` strings in household due/risk scans, separator-only slot scopes in `normalizeSlotScope`, reserved `link_source` values during `add_link` dry runs, and explicit empty CLI `--types` filters in `gbrain find`.
+- End `correct` receipts as `conflicted` with retire guidance and refuse `rules approve` when a replace target was already superseded, surface high-notability capture-lane facts in `learning_derive`, filter settled identity groups out of `dedupe` scans with recomputed counts, and report full `countStaleTakes()` totals in `embedStaleTakes`.
+- Share the link-preparation basename index across engine views via `engineKey(engine)`, retry exact `resolveSlugs` lookups with NFC/normalized slash paths, restrict `readBlobHistory` first-add walks to paths present in `HEAD`, clip `deliveredBlockLineRange` against `trailingTrimmed`, preserve `truncated=true` on UTF-16 surrogate boundaries in `readGrep`, honor explicit `{ isSplice: false }` in `compiledCoreRevision`, recognize Unicode and inner-space YAML keys during frontmatter recovery, and parse single-anchor email pages with a title line above the heading.
+
+- Restrict bare `source` frontmatter values to exact lookups while keeping the `historical` cache flag distinct in `makeResolver` (#11576).
+- Widen `gbrain recall --today` west of UTC to include UTC-midnight day-only facts dated today while filtering out prior-evening timed facts (#11792).
+- Support `HOME=/` in `home_dir_in_worktree` and evaluate `~/.gbrain/.gitignore` rules in order so later negated rules invalidate earlier wildcards (#11779, #11972).
+- Preserve YAML frontmatter integers outside `Number.MAX_SAFE_INTEGER` as exact digit strings across round-trips and replace lone UTF-16 surrogates with U+FFFD (#11920, #11929).
+- Allow explicit single-word entity basenames in `remember` and strip `.md` and `.mdx` suffixes during entity reference resolution (#12451, #12452).
+- Preserve literal leading hashes in parsed Markdown section headings while keeping stripped-ATX selector fallback, and refuse `create_if_missing` section appends inside unclosed code fences (#12887, #12902).
+- Reject empty or whitespace-only `source_id` values in `sync_brain`, `get_skill`, and v2 `list_skills`, and reject schema version 2 selectors on legacy skill lookups (#12904, #12905).
+- Parse loose calendar-only dates directly into UTC calendar days so host timezones and DST spring-forward midnights do not shift dates (#11601).
+- Default single-bullet and same-date timelines to newest-first order and insert same-day bullets above existing entries on descending timelines (#11787).
+- Keep class-owned text outside nested definitions in code-chunker parent chunks via `textOutside` (#12309).
+- Quote the durability pull wrapper path with `shq`, escape crontab percent signs, and single-quote the wrapper log path (#12581).
+- Widen `slug_path_mismatch` candidate selection to catch renamed plain-slug pages while skipping matching `.mdx` and code paths (#12901).
+- Validate `--max-turns` and `--timeout-ms` in `gbrain agent run` as positive safe integers (#12979).
+- Normalize unversioned `.supabase` mirror prefixes for current-directory and relative paths while blocking traversal and v2 dot prefixes (#12984).
+
+- Take out an unreleased filter that made `gbrain whoknows` and `find_experts` answer with nobody when results had no reranker score, although search had found the right person. Results are ranked as they were in v0.60.881.0. A weak match can still name an unrelated person, which #9543 tracks. Contributed by @DaCal90 (#13246).
+
+### Known issues
+- **Known issue (#13418, as in v0.60.881.0):** If your main brain and a second brain are both on Postgres, GBrain can write the second brain's pages into your main brain and still report success. This happens with the first `gbrain --brain <name> sync`, with a sync of more than 100 files, and with `import --workers 2` or more. A page with the same name there is replaced; its earlier text stays in `gbrain history <page>`. This release does not fix it. Until then, run `GBRAIN_DISABLE_DIRECT_POOL=1 gbrain --brain <name> sync --workers 1` and `GBRAIN_DISABLE_DIRECT_POOL=1 gbrain --brain <name> import <folder> --workers 1`. Without both settings, your main brain can also skip pages and say it is up to date; running `gbrain sync --source <name> --full` on it once brings them back. If the second brain is missing pages, run its sync once with both settings and `--full`; a normal sync doesn't bring them back. The copies in your main brain stay there. Don't run `serve`, `dream`, `autopilot`, `jobs work`, `jobs supervisor` or `gbrain call sync_brain` on a second brain.
+- **Known issue (also in v0.60.875.0 and v0.60.881.0): a second brain on this computer can learn from your private coding sessions.** This affects brains added with `gbrain mounts add` that never got their own session folder. gbrain saves facts from this computer's Claude Code and Codex sessions in the second brain, sends the session text to its AI provider, and can write facts into its page files and push them to Git. Your main brain then doesn't learn from those sessions.
+  - **Until it's fixed,** give each added brain its own empty folder: run `mkdir -p ~/second-brain-sessions`, then `gbrain --brain <id> config set dream.synthesize.session_corpus_dir ~/second-brain-sessions`. `gbrain mounts list` shows each `<id>`.
+  - **The empty folder doesn't cover two cases.** Don't serve an added brain on this computer until a release fixes this: it can store names from your sessions. And if this computer's gbrain `config.json` names a folder for session or meeting transcripts, an added brain can still save content from it, so don't run `dream`, `autopilot`, `jobs work`, `jobs submit --follow` or `doctor --remediate` on that brain.
+  - **To check,** run `gbrain --brain <id> recall --since 90d --limit 500 --json` and look for facts with `"source": "sweep:corpus"`. If that brain never had a session folder of its own, they came from this computer.
+  - **If you find some** and other people can use that brain or its Git repository, treat it as a possible disclosure, even though the facts are marked private. Remove facts one at a time: preview with `gbrain --brain <id> forget <fact-id> --purge --dry-run`, then run it without `--dry-run` and type the code it shows. Git history, other people's clones, backups and text already sent to an AI provider can't be called back.
+- **Known issue (also in v0.60.881.0):** If a brain's Postgres address leaves out the user name, host, port or database, GBrain takes that part from `PGUSER`, `PGUSERNAME`, `PGHOST`, `PGPORT` or `PGDATABASE` each time it connects. If one of them changes while GBrain is running, GBrain can reconnect to a different database and write there. The same can happen in a program that uses GBrain as a library, when it closes its main connection and opens it again after such a change. To avoid it, write the address in full: `postgresql://user:password@host:port/database`. Don't list servers in `PGHOST` that aren't copies of the same database.
+- **Known issue (#13280):** After updating, `gbrain files sync` can report CONFLICT and exit 1 for files an earlier version uploaded, and edits to those files don't upload. The stored copies stay as they are. Don't use `--source default` to get around it on a folder that contains page folders: that can overwrite another page's attachment.
+- **Known issue (#13031, as in v0.60.881.0):** GBrain can delete a line or column you added yourself inside a page's facts or takes table when it rewrites that table, also in the nightly run. The old text stays in the page history, unless you purge a fact or take from that page: a purge removes your line from the saved versions too. Until this is fixed, keep your own notes outside the `gbrain:facts` and `gbrain:takes` markers, for example right below the table, and write numbers in a takes table without a comma (`1200`, because `1,200` becomes `1`). `gbrain repair duplicate-facts --apply` (facts) and `gbrain repair agent-session-facts --apply` (takes) can also delete a table row that GBrain can't read. Don't run them until this is fixed.
+- **Known issue (#13450):** Gmail sync can delete a saved email page even though the email is still in Gmail. This affects v0.60.857.0 and later. This release does not fix it. If you sync Gmail into GBrain, turn that sync off for now. #13450 has the steps, and shows how to get deleted pages back.
+- **Known issue (#13452):** On brains without managed persistence, text saved with `gbrain sync --no-extract` can still be sent to the paid model if an earlier extraction job for the same page is still waiting (also in v0.60.879.0), or was lost or failed (since v0.60.880.0). This release does not fix it.
+- **Known issue (#13468, also in earlier versions):** `gbrain files clean <dir> --yes` deletes every file whose name ends in `.redirect` or `.redirect.yaml`, including your own notes. Don't run `gbrain files clean --yes` until this is fixed. #13468 has a check for files you would lose.
+- **Known issue (#13495, also in earlier versions):** When two pages record the same file and have the same text, `gbrain sync` merges them by itself and can lose facts, takes, hand-made links and other records that only the deleted page holds, 72 hours later. Until the fix is out, turn it off with `gbrain config set sync.origin_twins.auto_resolve false`, and bring back a page merged in the last 72 hours with `gbrain restore <page> --source-id <source> --force`.
+
+- **Known issue (#13130, as in v0.60.881.0):** If you move a Postgres brain to a new server, remove or update the old `GBRAIN_DIRECT_DATABASE_URL`; otherwise new saves wait in the queue while `gbrain doctor` reports the brain as healthy.
+- **Known issue (#13148, as in v0.60.881.0):** Don't set up GBrain in a database where another application already has a table called `tasks`: setup can stop with an error, or change that table so the other application no longer sees its rows.
+- **Known issue (#13131, since v0.60.817.0):** GBrain doesn't save facts from what you type after a Claude Code slash command, such as `/note Alice moved to Acme`. Until this is fixed, write the fact in a message without a slash command, or save it with `gbrain remember`.
+
+### Do this if you restored a backup with an earlier release
+- Check which sources should be owner-only and close them again before anyone else gets access. Pages made from those sources in the meantime may still be open to others; a command to find and close them will follow. This release doesn't change a brain that was already restored.
+- To see which sources were owner-only, run `gbrain config get restore.<restore_id>.detached_execution`; the id is in `.gbrain/restore-detached.json`, and iMessage sources always count. On a brain restored more than once, that shows only the latest restore.
+- To close a folder of such a source, run `gbrain access rule add --prefix <folder>/ --readers <owner> --source <id> --yes`, where `<owner>` is your own member id. It may not close every page made from that source, and it doesn't work on the Rust engine.
+
+### Do this if you imported meeting notes with Windows line endings
+
+Notes imported before this release are still missing their attendees. Run `gbrain repair backfill-attended` to preview the links it would add, then `gbrain repair backfill-attended --apply` to add them. It checks every meeting note, also adds other missing attendee links, and calls no model.
+
+### Changed
+- A stable promotion is refused until 23 hours after the last one and never lands on the same UTC day as it, whether the scheduled check or a maintainer starts it. No fix is exempt. Before this, the 05:17 and 13:17 UTC checks could both move stable on the same day.
+- A release that qualifies too soon is held, and the first check after the limit chooses again from the releases that qualify by then. The check names the held release and the time the limit opens, and it still starts a missing soak on the newest release.
+- Two promotions that start together cannot both move stable. Each one re-reads the promotion records just before it moves the tag, and its push is refused when stable changed since it started.
+- A forward promotion is refused when the `stable-record` branch that holds the promotion history is missing or cannot be fetched. The message says how to restore it.
+- A rollback to an older release, or back to one that was stable before, still works at any time.
+
+- `gbrain doctor`, `gbrain serve` and `gbrain engine status` treat `GBRAIN_DIRECT_DATABASE_URL` as they do in v0.60.881.0.
+
+### To pin a brain again
+- An earlier upgrade may already have removed your pin. Check the `gbrain` entry in `~/.claude.json` (or under `CLAUDE_CONFIG_DIR`). Without `GBRAIN_BRAIN_ID` it is not pinned.
+- Run `gbrain --brain <name> setup claude-code` with the flags you first used, such as `--serves several --members <id,...>`. The setup receipt no longer names the brain, so gbrain cannot restore it for you. `gbrain mounts list` shows the mounted brains, and `host` is this computer's own brain.
+- Notes saved while the pin was missing stay in the brain that session opened.
+
+<!-- behavior-change: post_upgrade_keeps_brain_pin_13289 -->
+
 ## [0.60.881.0] - 2026-12-22
 
 **Enforce configured `mcp.inline_body_bytes` (capped at the 256 KB safety floor) in large-page write guards and align existing-page `capture` replacements with `put_page` data-loss guards.**
