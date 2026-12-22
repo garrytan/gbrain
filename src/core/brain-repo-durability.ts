@@ -1048,8 +1048,7 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
  * just read (#13202), and one lock keeps two gbrain processes from dropping each other's line. The environment is passed
  * explicitly: Bun otherwise finds `crontab` on the PATH the process started with.
  */
-export function updateCrontab(change: (table: string) => string): void {
-  const env = process.env;
+export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string): void {
   const lock = acquireNativeLockSync(join(ensureGbrainHome(), 'crontab.lock'), { timeoutMs: 30_000 });
   if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
   try {
@@ -1081,8 +1080,8 @@ export function installDurabilityCron(
     };
   }
   if (platform !== 'darwin' && /[\r\n]/.test(cronWrapperPath(sourceId))) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
+  const runtimeEnv = process.env;
   if (platform === 'darwin') {
-    const runtimeEnv = process.env;
     const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
     const plistPath = launchdPlistPath(sourceId);
     if (dryRun) return { status: 'fixed', detail: `would install launchd ${cronLabel(sourceId)} every ${intervalSec}s (dry-run)` };
@@ -1098,7 +1097,7 @@ export function installDurabilityCron(
   const cronLine = `*/${minutes} * * * * ${shq(cronWrapperPath(sourceId)).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
   try {
-    updateCrontab((table) => {
+    updateCrontab(runtimeEnv, (table) => {
       writeCronWrapper(sourceId, repoPath, branch);
       return [...table.split('\n').filter(l => l && !hasCronMarker(l, marker)), cronLine, ''].join('\n');
     });
@@ -1202,7 +1201,7 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
       return !removed ? table : kept.length > 0 ? kept.join('\n') + '\n' : '';
     };
     if (binaryOnPath('crontab')) {
-      try { if (dryRun) without(readCrontab(runtimeEnv)); else updateCrontab(without); }
+      try { if (dryRun) without(readCrontab(runtimeEnv)); else updateCrontab(runtimeEnv, without); }
       catch (err) {
         if (removed) defangWrapper();
         // Without the script, a line that could not be read runs nothing.
