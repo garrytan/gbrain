@@ -173,6 +173,7 @@ test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-once-per-content-version.serial.test.ts
+test/embed-skip-never-sent-13533.test.ts
 test/embed-spend-hardening-12058.test.ts
 test/embed-stale-images-managed-6529.test.ts
 test/embedding-bare-model-label-8533.test.ts

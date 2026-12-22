@@ -43,6 +43,7 @@ import { createHash } from 'crypto';
 import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
+import { EMBED_SKIP_KEY } from './embed-skip.ts';
 import { resolveContextualRetrievalMode } from './contextual-retrieval-resolver.ts';
 import {
   buildContextualPrefix,
@@ -239,7 +240,7 @@ export type ReembedPageResult =
     }
   | {
       kind: 'skipped';
-      reason: 'mode_none' | 'no_chunks' | 'page_missing' | 'soft_deleted' | 'budget_limited' | 'purge_sweep_pending' | 'page_body_segmented' | 'embedding_disabled';
+      reason: 'mode_none' | 'no_chunks' | 'page_missing' | 'soft_deleted' | 'budget_limited' | 'purge_sweep_pending' | 'page_body_segmented' | 'embedding_disabled' | 'embed_skip';
     }
   | {
       kind: 'page_fallback';
@@ -419,6 +420,8 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
     if (failure) return failure;
     return { kind: 'skipped', reason: 'no_chunks' };
   }
+  // #13533: a job queued before the page was marked sends neither its chunks nor its synopsis documents.
+  if (Object.hasOwn(page.frontmatter ?? {}, EMBED_SKIP_KEY)) return { kind: 'skipped', reason: 'embed_skip' };
   if (page.text_projection_revision !== prepared.snapshot.revision) return superseded;
 
   // ── PHASE 1: in-memory build (no DB writes) ────────────────────────
@@ -554,6 +557,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
     killSwitchDisabled: args.killSwitchDisabled ?? false,
   });
   if (resolution.mode !== 'per_chunk_synopsis') return { kind: 'skipped', reason: 'page_body_segmented' };
+  if (Object.hasOwn(initial.frontmatter ?? {}, EMBED_SKIP_KEY)) return { kind: 'skipped', reason: 'embed_skip' };
   if ((await engine.executeRaw(`SELECT 1 FROM page_embedding_budget WHERE page_id = $1 AND state <> 'open'`, [page.id])).length) {
     return { kind: 'skipped', reason: 'budget_limited' };
   }
