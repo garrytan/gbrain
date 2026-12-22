@@ -1,5 +1,5 @@
 import * as zlib from 'node:zlib';
-import { currentConversionBudget } from '../budget.ts';
+import { currentConversionBudget, runWithIsolatedBudget } from '../budget.ts';
 import {
   DEFAULT_CONVERSION_LIMITS,
   DocumentConversionError,
@@ -490,19 +490,14 @@ function assertNonOverlappingExtents(entries: readonly SafeZipEntry[]): void {
   }
 }
 
-interface ReadTotals {
-  decompressed: number;
-  compressed: number;
-}
-
 export class SafeZipReader {
   private readonly buf: Buffer;
   private readonly limits: ConversionBudgetLimits;
   private readonly entriesList: SafeZipEntry[];
   private readonly entriesByName: Map<string, SafeZipEntry>;
   private readonly entriesByLower: Map<string, SafeZipEntry>;
-  private readonly contentReads: ReadTotals = { decompressed: 0, compressed: 0 };
-  private readonly optionalReads: ReadTotals = { decompressed: 0, compressed: 0 };
+  private totalDecompressedRead = 0;
+  private totalCompressedRead = 0;
 
   private constructor(buf: Buffer, limits: ConversionBudgetLimits, entries: SafeZipEntry[]) {
     this.buf = buf;
@@ -777,10 +772,6 @@ export class SafeZipReader {
    * against `maxTotalDecompressedBytes` so repeated reads cannot bypass budgets.
    */
   readEntry(name: string): Buffer {
-    return this.readCounted(name, this.contentReads);
-  }
-
-  private readCounted(name: string, totals: ReadTotals): Buffer {
     const budget = currentConversionBudget();
     budget?.check();
 
@@ -802,7 +793,7 @@ export class SafeZipReader {
       );
     }
 
-    const remainingLocal = this.limits.maxTotalDecompressedBytes - totals.decompressed;
+    const remainingLocal = this.limits.maxTotalDecompressedBytes - this.totalDecompressedRead;
     const remainingBudget = budget
       ? budget.limits.maxTotalDecompressedBytes - budget.totalDecompressedBytes
       : remainingLocal;
@@ -816,6 +807,39 @@ export class SafeZipReader {
       );
     }
 
+    const output = this.inflateVerified(entry, remaining);
+
+    // Charge cumulative counters locally AND on the active AsyncLocalStorage budget.
+    this.totalDecompressedRead += output.byteLength;
+    this.totalCompressedRead += entry.compressedSize;
+    if (this.totalDecompressedRead > this.limits.maxTotalDecompressedBytes) {
+      fail(
+        'document_limit_exceeded',
+        `Archive cumulative decompressed size (${this.totalDecompressedRead} bytes) exceeded the ${this.limits.maxTotalDecompressedBytes}-byte budget.`,
+        'Split the archive into smaller files before importing.',
+        'zip_total_decompressed_limit',
+      );
+    }
+    if (this.totalDecompressedRead > this.limits.ratioGraceBytes) {
+      const aggRatio =
+        this.totalCompressedRead === 0
+          ? Number.POSITIVE_INFINITY
+          : this.totalDecompressedRead / this.totalCompressedRead;
+      if (aggRatio > this.limits.maxCompressionRatio) {
+        fail(
+          'document_limit_exceeded',
+          `Archive aggregate compression ratio (${Number.isFinite(aggRatio) ? aggRatio.toFixed(1) : 'infinite'}x) exceeded the ${this.limits.maxCompressionRatio}x limit.`,
+          'Verify the archive is not a zip bomb; for a known-safe repetitive workbook, raise ingestion.zip_max_ratio via gbrain config set.',
+          'zip_aggregate_ratio_limit',
+        );
+      }
+    }
+    budget?.chargeDecompressed(output.byteLength, entry.compressedSize);
+
+    return output;
+  }
+
+  private inflateVerified(entry: SafeZipEntry, remaining: number): Buffer {
     const compressedSlice = this.buf.subarray(entry.payloadOffset, entry.payloadOffset + entry.compressedSize);
     let output: Buffer;
 
@@ -841,9 +865,7 @@ export class SafeZipReader {
               this.limits.ratioGraceBytes,
               Math.floor(entry.compressedSize * this.limits.maxCompressionRatio),
             );
-      // A failed optional read is not terminal, so it may not cost more than the size it was admitted with.
-      const declaredCap = totals === this.optionalReads ? entry.uncompressedSize + 1 : Number.POSITIVE_INFINITY;
-      const effectiveCap = Math.min(this.limits.maxMemberBytes, remaining, ratioCap, declaredCap);
+      const effectiveCap = Math.min(this.limits.maxMemberBytes, remaining, ratioCap);
 
       try {
         const inflated = zlib.inflateRawSync(compressedSlice, {
@@ -902,33 +924,6 @@ export class SafeZipReader {
       );
     }
 
-    // Charge cumulative counters locally AND on the active AsyncLocalStorage budget.
-    totals.decompressed += output.byteLength;
-    totals.compressed += entry.compressedSize;
-    if (totals.decompressed > this.limits.maxTotalDecompressedBytes) {
-      fail(
-        'document_limit_exceeded',
-        `Archive cumulative decompressed size (${totals.decompressed} bytes) exceeded the ${this.limits.maxTotalDecompressedBytes}-byte budget.`,
-        'Split the archive into smaller files before importing.',
-        'zip_total_decompressed_limit',
-      );
-    }
-    if (totals.decompressed > this.limits.ratioGraceBytes) {
-      const aggRatio =
-        totals.compressed === 0
-          ? Number.POSITIVE_INFINITY
-          : totals.decompressed / totals.compressed;
-      if (aggRatio > this.limits.maxCompressionRatio) {
-        fail(
-          'document_limit_exceeded',
-          `Archive aggregate compression ratio (${Number.isFinite(aggRatio) ? aggRatio.toFixed(1) : 'infinite'}x) exceeded the ${this.limits.maxCompressionRatio}x limit.`,
-          'Verify the archive is not a zip bomb; for a known-safe repetitive workbook, raise ingestion.zip_max_ratio via gbrain config set.',
-          'zip_aggregate_ratio_limit',
-        );
-      }
-    }
-    budget?.chargeDecompressed(output.byteLength, entry.compressedSize);
-
     return output;
   }
 
@@ -937,8 +932,28 @@ export class SafeZipReader {
     return this.readEntry(name);
   }
 
-  /** Reads a part the content can do without, on totals that only such parts share. */
-  readOptionalEntry(name: string): Buffer {
-    return this.readCounted(name, this.optionalReads);
+  /**
+   * Reads a part the content can do without. Its declared size is charged before it is inflated, and nothing
+   * past that size is; `null` means the archive totals have no room for it. Read such parts after the
+   * content: they share its totals, and neither a full total nor a damaged part trips the budget.
+   */
+  readOptionalEntry(name: string): Buffer | null {
+    const budget = currentConversionBudget();
+    budget?.check();
+    const entry = this.getEntry(name);
+    if (!entry || entry.isDirectory) return null;
+    const { maxTotalDecompressedBytes, maxCompressionRatio, ratioGraceBytes } = this.limits;
+    const hasRoom = (decompressedBefore: number, compressedBefore: number): boolean => {
+      const decompressed = decompressedBefore + entry.uncompressedSize;
+      return decompressed <= maxTotalDecompressedBytes
+        && (decompressed <= ratioGraceBytes || decompressed <= (compressedBefore + entry.compressedSize) * maxCompressionRatio);
+    };
+    if (!hasRoom(this.totalDecompressedRead, this.totalCompressedRead)) return null;
+    if (budget && !hasRoom(budget.totalDecompressedBytes, budget.totalCompressedBytes)) return null;
+    this.totalDecompressedRead += entry.uncompressedSize;
+    this.totalCompressedRead += entry.compressedSize;
+    budget?.chargeDecompressed(entry.uncompressedSize, entry.compressedSize);
+    // One byte more than declared is enough to tell a part that lies about its size.
+    return runWithIsolatedBudget(this.limits, () => this.inflateVerified(entry, entry.uncompressedSize + 1));
   }
 }

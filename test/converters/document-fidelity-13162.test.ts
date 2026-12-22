@@ -12,8 +12,9 @@ import * as path from 'node:path';
 import { runCapture } from '../../src/commands/capture.ts';
 import { runImport } from '../../src/commands/import.ts';
 import { defaultDocumentConverterRegistry } from '../../src/core/converters/index.ts';
+import { runWithConversionBudget } from '../../src/core/converters/budget.ts';
 import { SafeZipReader } from '../../src/core/converters/guards/zip-guard.ts';
-import { type ConversionBudgetLimits, resolveConversionLimits } from '../../src/core/converters/types.ts';
+import { type ConversionBudgetLimits, DocumentConversionError, resolveConversionLimits } from '../../src/core/converters/types.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -136,25 +137,18 @@ describe('XLSX dates, times, durations and percentages', () => {
     ])).toEqual(['25%', '17.5%', '29%', '7%', '-12.5%', '-50%', '150%', '0%']);
   });
 
-  test('a condition picks the section that applies to the value', async () => {
-    const format = '[<1]0%;[>=40000]yyyy\\-mm\\-dd;General';
-    expect(await cellsOf([[format, 0.5], [format, 46098], [format, 12]])).toEqual(['50%', '2026-03-17', '12']);
-  });
-
-  test('a value that fails the condition and gets a text-only section stays as stored', async () => {
-    const date = '[>=40000]yyyy\\-mm\\-dd;"N/A"';
-    const rate = '[<=1]0%;"N/A"';
-    expect(await cellsOf([[date, 1], [date, 46098], [rate, 999], [rate, 0.5], ['[=0]"-";0%', 0]]))
-      .toEqual(['1', '2026-03-17', '999', '50%', '0']);
-  });
-
-  test('a condition can be written any way a number can, and one that cannot be read leaves the value alone', async () => {
-    const halves = ['.5', '0.5', '+.5', '5E-1', '5e-1', '0.50'];
-    expect(await cellsOf(halves.flatMap((n) => [[`[<=${n}]0%;General`, 0.25], [`[<=${n}]0%;General`, 999]] as const)))
-      .toEqual(halves.flatMap(() => ['25%', '999']));
-    const day = ['4E4', '4e+4', '40000.', '40000'].map((n) => `[>=${n}]yyyy\\-mm\\-dd;General`);
-    expect(await cellsOf(day.flatMap((f) => [[f, 46098], [f, 1]] as const))).toEqual(day.flatMap(() => ['2026-03-17', '1']));
-    expect(await cellsOf([['[<1,5]0%;General', 999], ['[>abc]yyyy\\-mm\\-dd', 12], ['[>=]0%', 3]])).toEqual(['999', '12', '3']);
+  test('a number stays as stored under a format whose reading is not certain', async () => {
+    const cases: Array<readonly [string, number]> = [
+      // A condition decides which numbers a section is for.
+      ['[<=.5]0%;General', 999], ['[>=4E4]yyyy\\-mm\\-dd;General', 1], ['[>=40000]yyyy\\-mm\\-dd;"N/A"', 1], ['[<=1]0%;"N/A"', 999],
+      ['[<1]0%;[>=40000]yyyy\\-mm\\-dd;General', 12], ['[>100]0.00;0%;General', 50], ['[=0]"-";0%;General', 0.5],
+      ['[>0][<1]0%;General', -5], ['0%;[=100]"Max"', 100], ['yyyy\\-mm\\-dd;[=99999]"TBD"', 99999],
+      // A comma after the digits divides by a thousand; exponents and fractions are not percentages.
+      ['0.0,%', 50], ['0,,%', 50000], ['0.00E+00%', 0.5], ['# ?/?%', 0.5], ['0%%', 0.5],
+      // A text section before the last one moves what the later sections are for.
+      ['General;@;0%', -5],
+    ];
+    expect(await cellsOf(cases)).toEqual(cases.map(([, value]) => String(value)));
   });
 
   test('control: plain numbers stay as stored', async () => {
@@ -334,6 +328,27 @@ describe('PPTX SmartArt', () => {
       slides: [{ id: 1, slideXml: slideXml('Change', smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', '- 25%') + point('2', '25%') + bulleted) }] }],
     }), 'change.pptx');
     expect(bodyLines(markdown).slice(1)).toEqual(['- - 25%', '- 25%', '- Bulleted']);
+  });
+
+  test('a large diagram shown many times costs its text once', async () => {
+    const text = Array.from({ length: 60_000 }, (_, i) => ((i * 2_654_435_761) % 4_294_967_296).toString(36)).join(' ');
+    const deck = (frames: number): Promise<{ markdown: string; truncatedReason?: string }> => convert(buildSyntheticPptx({
+      slides: [{ id: 1, slideXml: slideXml('Plan', smartArtFrame('rIdD1').repeat(frames)), diagrams: [{ relId: 'rIdD1', dataXml: dataModel(point('1', text)) }] }],
+    }), 'fanout.pptx');
+    expect(bodyLines((await deck(3)).markdown)).toEqual(['## Slide 1: Plan', `- ${text}`, `- ${text}`, `- ${text}`]);
+    const byteLength = Buffer.byteLength;
+    let counted = 0;
+    Buffer.byteLength = ((value: string, encoding?: BufferEncoding) => {
+      counted += value.length;
+      return byteLength(value, encoding);
+    }) as typeof Buffer.byteLength;
+    try {
+      const { markdown, truncatedReason } = await deck(1_000);
+      expect([markdown, truncatedReason]).toEqual(['## Slide 1: Plan', 'output_byte_limit (SmartArt)']);
+    } finally {
+      Buffer.byteLength = byteLength;
+    }
+    expect(counted).toBeLessThan(100_000_000);
   });
 
   test('damaged diagrams use up the XML budget like readable ones', async () => {
@@ -606,24 +621,25 @@ describe('a part that only adds meaning never costs the content', () => {
     const spaced = styled('berschrift1', `Revenue${' '.repeat(20)}2026`).repeat(40);
     const rest: Record<string, string> = { 'over a limit': '<a/>'.repeat(2_000), damaged: '<a>' };
     for (const [label, bad] of Object.entries(rest)) {
-      const files: Array<[string, string, (styles?: string) => Buffer, string]> = [
-        ['data.xlsx', 'number formats', (part) => buildSyntheticXlsx({
+      const files: Array<[string, (styles?: string) => Buffer, string, string]> = [
+        ['data.xlsx', (part) => buildSyntheticXlsx({
           sheets: [{ name: 'Data', rowsXml: times }, { name: 'Later', rowsXml: `<row>${bad}</row>` }],
           stylesXml: part,
-        }), stylesXml([0, 20])],
-        ['plan.docx', 'heading styles', (part) => buildSyntheticDocx({
+        }), stylesXml([0, 20]), '| 14:30 |'],
+        ['plan.docx', (part) => buildSyntheticDocx({
           bodyXml: spaced,
           footnotesXml: `<w:footnotes xmlns:w="${W_NS}"><w:footnote w:id="1">${paragraphs(1)}${bad}</w:footnote></w:footnotes>`,
           extraEntries: part === undefined ? [] : [{ name: 'word/styles.xml', data: part }],
-        }), `${HEAD}<w:styles xmlns:w="${W_NS}">${style('berschrift1', '<w:name w:val="heading 1"/>')}</w:styles>`],
+        }), `${HEAD}<w:styles xmlns:w="${W_NS}">${style('berschrift1', '<w:name w:val="heading 1"/>')}</w:styles>`, '# Revenue 2026'],
       ];
-      for (const [file, name, build, styles] of files) {
+      for (const [file, build, styles, shows] of files) {
         const limits = { maxOutputBytes: 1_250, maxXmlNodes: 1_000 };
         const plain = await convert(build(), file, limits);
         expect([label, file, plain.truncatedReason]).toEqual([label, file, 'output_byte_limit']);
         const result = await convert(build(styles), file, limits);
-        expect([label, file, result.markdown, result.truncatedReason])
-          .toEqual([label, file, plain.markdown, `output_byte_limit (${name})`]);
+        expect([label, file, result.truncatedReason]).toEqual([label, file, 'output_byte_limit']);
+        expect(bodyLines(result.markdown).length).toBe(bodyLines(plain.markdown).length);
+        expect(result.markdown).toContain(shows);
       }
     }
   });
@@ -633,16 +649,43 @@ describe('a part that only adds meaning never costs the content', () => {
     await expect(convert(bytes, 'data.xlsx', { maxXmlNodes: 1_000 })).rejects.toMatchObject({ code: 'document_limit_exceeded' });
   });
 
-  test('optional parts share one decompression allowance, and none can cost more than the size it declares', () => {
-    const limits = resolveConversionLimits({ maxTotalDecompressedBytes: 3_000 });
-    const zip = SafeZipReader.open(buildSyntheticZip([
-      { name: 'part.xml', data: 'x'.repeat(2_000) },
-      { name: 'liar.xml', data: 'x'.repeat(50_000), uncompSizeOverride: 10 },
-    ]), limits);
-    expect(() => zip.readOptionalEntry('liar.xml')).toThrow('exceeded the 11-byte safety cap');
-    expect(zip.readOptionalEntry('part.xml').byteLength).toBe(2_000);
-    expect(() => zip.readOptionalEntry('part.xml')).toThrow('decompression budget');
-    expect(zip.readEntry('part.xml').byteLength).toBe(2_000);
+  test('an optional part is charged to the archive totals before it is inflated, and never trips them', async () => {
+    const limits = resolveConversionLimits({ maxTotalDecompressedBytes: 5_000 });
+    const liar = 'x'.repeat(50_000);
+    await runWithConversionBudget(limits, (budget) => {
+      const zip = SafeZipReader.open(buildSyntheticZip([
+        { name: 'content.xml', data: 'x'.repeat(1_000) },
+        { name: 'part.xml', data: 'x'.repeat(1_500) },
+        { name: 'liar.xml', data: liar, uncompSizeOverride: 1_200 },
+      ]), limits);
+      zip.readEntry('content.xml');
+      expect(() => zip.readOptionalEntry('liar.xml')).toThrow('exceeded the 1201-byte safety cap');
+      expect(() => zip.readOptionalEntry('LIAR.xml')).toThrow('exceeded the 1201-byte safety cap');
+      expect(budget.totalDecompressedBytes).toBe(3_400);
+      expect(zip.readOptionalEntry('part.xml')!.byteLength).toBe(1_500);
+      expect(zip.readOptionalEntry('part.xml')).toBeNull();
+      expect(zip.readOptionalEntry('missing.xml')).toBeNull();
+      expect(budget.totalDecompressedBytes).toBe(4_900);
+      expect(budget.failure).toBeNull();
+    });
+  });
+
+  test('a stop from the caller of the converter ends the conversion', async () => {
+    const stop = new DocumentConversionError('document_limit_exceeded', 'stop', 'stop', 'caller_stop');
+    for (const host of hosts) {
+      for (const stopAt of [1, 5, 20]) {
+        let checks = 0;
+        await expect(runWithConversionBudget(resolveConversionLimits(), async (budget) => {
+          const check = budget.check.bind(budget);
+          budget.check = () => {
+            if (++checks === stopAt) budget.trip(stop);
+            check();
+          };
+          const converter = defaultDocumentConverterRegistry.listConverters().find((c) => host.file.endsWith(`.${c.id}`))!;
+          return converter.convert(host.build(host.good), { filename: host.file }, resolveConversionLimits());
+        })).rejects.toBe(stop);
+      }
+    }
   });
 
   test('a DOCTYPE in the content itself is still refused', async () => {

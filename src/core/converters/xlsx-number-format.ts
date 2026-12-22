@@ -5,26 +5,24 @@ import {
   type XmlElement,
 } from './guards/xml-safe.ts';
 
-type SectionKind = 'number' | 'literal' | 'percent' | 'duration' | 'moment';
-
 interface FormatSection {
-  readonly kind: SectionKind;
-  readonly condition?: { readonly op: string; readonly operand: number };
+  readonly kind: 'number' | 'literal' | 'percent' | 'duration' | 'moment';
   /** The section shows a calendar part (year, month or day). */
-  readonly calendar: boolean;
+  readonly calendar?: boolean;
   /** The section shows a time of day. */
-  readonly clock: boolean;
+  readonly clock?: boolean;
   /** The section shows hours, so `14:30` cannot be read as minutes and seconds. */
-  readonly hours: boolean;
+  readonly hours?: boolean;
   /** The section shows fractions of a second. */
-  readonly fraction: boolean;
+  readonly fraction?: boolean;
 }
 
 /** The sections of one cell number format that apply to numbers: positive, negative, zero. */
 export type XlsxNumberFormat = readonly FormatSection[];
 
 const MS_PER_DAY = 86_400_000;
-const MAX_FORMAT_CODE_LENGTH = 1_024;
+/** Excel allows 255 characters. */
+const MAX_FORMAT_CODE_LENGTH = 255;
 
 /**
  * Built-in format ids that carry no `<numFmt>` element (ECMA-376 18.8.30), including the
@@ -61,81 +59,63 @@ const BUILT_IN_FORMAT_CODES: ReadonlyMap<number, string> = new Map([
 ]);
 
 const FORMAT_TOKEN_RE = /"[^"]*"?|\\[\s\S]?|[_*][\s\S]?|\[[^\]]*\]?|;|[^"\\_*[;]+/g;
+const DIGITS = '[#?0]+(?:,[#?0]+)*(?:\\.[#?0]*)?';
+const PERCENT_RE = new RegExp(`^[-+()\\s]*(?:${DIGITS}\\s*%|%\\s*${DIGITS})[-+()\\s]*$`);
 
-function classifySection(
-  bare: string,
-  elapsed: boolean,
-  condition: FormatSection['condition'],
-): FormatSection {
-  const section = (kind: SectionKind, parts: Partial<FormatSection> = {}): FormatSection => ({
-    kind,
-    calendar: false,
-    clock: false,
-    hours: false,
-    fraction: false,
-    ...(condition ? { condition } : {}),
-    ...parts,
-  });
-
+/** What a section without quoted text, escapes and brackets shows; undefined when it is no shape known here. */
+function classifySection(bare: string, elapsed: boolean): FormatSection | undefined {
   const code = bare.replace(/AM\/PM|A\/P/gi, '').toLowerCase();
-  // `0.0 h` or an unknown word is not a date format: digits belong to one only as a fraction of a second.
-  const isDateCode =
-    /[ymdhs]/.test(code) &&
-    !/[^ymdhsegbatz\W\d_]/.test(code) &&
-    !/[#?]|(?<!s[.,]0*)0/.test(code);
-  if (isDateCode) {
-    const tokens = code.match(/y+|m+|d+|h+|s+|e+|g+|b+/g) ?? [];
+  // Digits belong to a date code only as a fraction of a second.
+  const letters = code.replace(/s[.,]0+/g, 's');
+  if (/[ymdhs]/.test(letters) && !/[^ymdhsegbatz\W\d_]|[#?0%]/.test(letters)) {
+    const tokens = letters.match(/y+|m+|d+|h+|s+|e+|g+|b+/g) ?? [];
     const isMinutes = (i: number): boolean =>
       tokens[i - 1]?.startsWith('h') === true || tokens[i + 1]?.startsWith('s') === true;
     const hours = tokens.some((t) => t.startsWith('h'));
-    const fraction = /s[.,]0/.test(code);
-    if (elapsed) return section('duration', { hours, fraction });
-    return section('moment', {
+    const fraction = letters !== code;
+    if (elapsed) return { kind: 'duration', hours, fraction };
+    return {
+      kind: 'moment',
       calendar: tokens.some((t, i) => /^[ydegb]/.test(t) || (t.startsWith('m') && !isMinutes(i))),
       clock: tokens.some((t) => /^[hs]/.test(t)),
       hours,
       fraction,
-    });
+    };
   }
-  if (code.includes('%')) return section('percent');
-  return section(/[0#?]|general/.test(code) ? 'number' : 'literal');
+  if (elapsed) return undefined;
+  if (PERCENT_RE.test(code)) return { kind: 'percent' };
+  if (code.includes('%')) return undefined;
+  return { kind: /[0#?]|general/.test(code) ? 'number' : 'literal' };
 }
 
-/** Parses a number format code, ignoring quoted text, escapes, padding, colours and locales. */
-export function parseXlsxFormatCode(formatCode: string): XlsxNumberFormat {
-  if (formatCode.length > MAX_FORMAT_CODE_LENGTH) return [];
-  const sections: FormatSection[] = [];
-  let bare = '';
-  let elapsed = false;
-  let condition: FormatSection['condition'];
-  const flush = (): void => {
-    // `yyyy-mm-dd;@`: the section with `@` is for text, wherever it stands.
-    if (!bare.includes('@')) sections.push(classifySection(bare, elapsed, condition));
-    bare = '';
-    elapsed = false;
-    condition = undefined;
-  };
+/**
+ * Parses a number format code, ignoring quoted text, escapes, padding, colours and locales. Returns
+ * undefined, which leaves every number as stored, unless each section is a shape known here: a wrong
+ * reading would change the number. A format with a condition (`[>100]`) is never read.
+ */
+export function parseXlsxFormatCode(formatCode: string): XlsxNumberFormat | undefined {
+  if (formatCode.length > MAX_FORMAT_CODE_LENGTH) return undefined;
+  const sections: Array<{ bare: string; elapsed: boolean }> = [{ bare: '', elapsed: false }];
   for (const token of formatCode.match(FORMAT_TOKEN_RE) ?? []) {
+    const section = sections[sections.length - 1]!;
     if (token === ';') {
-      flush();
+      sections.push({ bare: '', elapsed: false });
     } else if (token.startsWith('[')) {
       const inner = token.slice(1).replace(/\]$/, '').trim();
-      const compare = /^(<=|>=|<>|<|>|=)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)$/i.exec(inner);
+      if (/^[<>=]/.test(inner)) return undefined;
       if (/^(?:h+|m+|s+)$/i.test(inner)) {
-        elapsed = true;
-        bare += inner;
-      } else if (compare) {
-        condition = { op: compare[1]!, operand: Number(compare[2]) };
-      } else if (/^[<>=]/.test(inner)) {
-        // Which values the sections are for is unknown, so no value can be read by them.
-        return [];
+        section.elapsed = true;
+        section.bare += inner;
       }
     } else if (!/^["\\_*]/.test(token)) {
-      bare += token;
+      section.bare += token;
     }
   }
-  flush();
-  return sections;
+  // `yyyy-mm-dd;@`: the last section can be for text. An `@` anywhere else moves what the others mean.
+  if (sections.length > 1 && sections[sections.length - 1]!.bare.includes('@')) sections.pop();
+  if (sections.length > 4 || sections.some((s) => s.bare.includes('@'))) return undefined;
+  const parsed = sections.map((s) => classifySection(s.bare, s.elapsed));
+  return parsed.every((s) => s !== undefined) ? parsed : undefined;
 }
 
 /**
@@ -157,30 +137,17 @@ export function readXlsxCellFormats(stylesRoot: XmlElement): Array<XlsxNumberFor
     const id = Number(getAttr(xf, 'numFmtId') ?? 0);
     if (!parsed.has(id)) {
       const code = codes.get(id);
-      const format = code === undefined ? [] : parseXlsxFormatCode(code);
-      parsed.set(id, format.some((s) => s.kind !== 'number' && s.kind !== 'literal') ? format : undefined);
+      const format = code === undefined ? undefined : parseXlsxFormatCode(code);
+      parsed.set(id, format?.some((s) => s.kind !== 'number' && s.kind !== 'literal') ? format : undefined);
     }
     return parsed.get(id);
   });
 }
 
-function conditionHolds(value: number, condition: NonNullable<FormatSection['condition']>): boolean {
-  const { op, operand } = condition;
-  if (op === '<') return value < operand;
-  if (op === '<=') return value <= operand;
-  if (op === '>') return value > operand;
-  if (op === '>=') return value >= operand;
-  return op === '=' ? value === operand : value !== operand;
-}
-
-function sectionForValue(format: XlsxNumberFormat, value: number): FormatSection | undefined {
-  const picked = format.some((s) => s.condition)
-    ? (format.find((s) => s.condition && conditionHolds(value, s.condition)) ??
-      format.find((s) => !s.condition))
-    : format[value < 0 && format.length > 1 ? 1 : value === 0 && format.length > 2 ? 2 : 0];
-  // `0%;"n/a"` hides a negative rather than changing its unit, so read it like the first section. A section
-  // with a condition does not apply to the values its condition leaves out.
-  return picked?.kind === 'literal' && !format[0]!.condition ? format[0] : picked;
+function sectionForValue(format: XlsxNumberFormat, value: number): FormatSection {
+  const picked = format[value < 0 && format.length > 1 ? 1 : value === 0 && format.length > 2 ? 2 : 0]!;
+  // `0%;"n/a"` hides a negative rather than changing its unit, so read it like the first section.
+  return picked.kind === 'literal' ? format[0]! : picked;
 }
 
 function renderClock(totalMs: number, showSeconds: boolean): string {
@@ -215,7 +182,6 @@ export function renderXlsxNumber(
   const value = Number(stored);
   if (!Number.isFinite(value)) return stored;
   const section = sectionForValue(format, value);
-  if (!section) return stored;
 
   if (section.kind === 'percent') {
     const percent = Number((value * 100).toPrecision(15));
@@ -239,11 +205,11 @@ export function renderXlsxNumber(
   const day = section.calendar || value >= 1 ? roundedDay : 0;
   // Day 0 of the 1900 system is no calendar day, and a time-only format has none in either system.
   if (day === 0 && !(date1904 && section.calendar)) {
-    return section.clock || clockMs > 0 ? renderClock(clockMs, section.clock && !section.hours) : stored;
+    return section.clock || clockMs > 0 ? renderClock(clockMs, !!section.clock && !section.hours) : stored;
   }
   const date = renderCalendarDate(day, date1904);
   if (date === undefined) return stored;
   return section.clock || clockMs > 0
-    ? `${date} ${renderClock(clockMs, section.clock && !section.hours)}`
+    ? `${date} ${renderClock(clockMs, !!section.clock && !section.hours)}`
     : date;
 }

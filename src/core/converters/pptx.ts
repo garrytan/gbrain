@@ -1,5 +1,5 @@
 import { currentConversionBudget } from './budget.ts';
-import { BoundedMarkdownWriter } from './guards/bounded-writer.ts';
+import { BoundedMarkdownWriter, type TextEdit } from './guards/bounded-writer.ts';
 import { SafeZipReader } from './guards/zip-guard.ts';
 import {
   findChild,
@@ -12,11 +12,9 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
-  preferContentOverOptionalPart,
   readOoxmlCoreTitle,
   readOptionalPart,
   resolveOoxmlInternalTarget,
-  type OoxmlRelationship,
 } from './ooxml-common.ts';
 import { renderSmartArtLines } from './pptx-smartart.ts';
 import {
@@ -36,17 +34,17 @@ interface SlideBlock {
   readonly x: number;
   readonly y: number;
   readonly order: number;
-  lines?: readonly string[];
+  readonly lines?: readonly string[];
   readonly rows?: readonly string[][];
-  /** Relationship id of a SmartArt data part, whose text is read after the slides. */
+  /** Relationship id of a SmartArt data part. */
   readonly diagramRelId?: string;
 }
 
-interface SlideContent {
-  readonly dir: string;
-  readonly rels: ReadonlyMap<string, OoxmlRelationship>;
-  readonly blocks: readonly SlideBlock[];
-  readonly notes: readonly string[];
+/** Where the text of a SmartArt diagram goes. `path` is unknown when the slide's relationships do not name it. */
+interface DiagramSlot {
+  readonly at: number;
+  readonly relId: string;
+  path?: string;
 }
 
 function readOffset(xfrm: XmlElement | undefined): { x: number; y: number } {
@@ -182,11 +180,20 @@ function collectShapeTreeBlocks(
 
 function readNotesText(
   zip: SafeZipReader,
-  dir: string,
-  rels: ReadonlyMap<string, OoxmlRelationship>,
+  slidePath: string,
   limits: ConversionBudgetLimits,
+  diagrams: readonly DiagramSlot[],
 ): string[] {
   try {
+    const slash = slidePath.lastIndexOf('/');
+    const dir = slash === -1 ? '' : slidePath.slice(0, slash);
+    const file = slash === -1 ? slidePath : slidePath.slice(slash + 1);
+    const relsPath = dir ? `${dir}/_rels/${file}.rels` : `_rels/${file}.rels`;
+    const rels = parseOoxmlRelationships(zip, relsPath, limits);
+    for (const diagram of diagrams) {
+      const rel = rels.get(diagram.relId);
+      if (rel && !rel.external) diagram.path = resolveOoxmlInternalTarget(dir, rel.target) ?? undefined;
+    }
     const notesRel = [...rels.values()].find(
       (r) => !r.external && r.type.toLowerCase().endsWith('/notesslide'),
     );
@@ -218,93 +225,42 @@ function readNotesText(
   }
 }
 
-/**
- * Fills in the text of every SmartArt block. Runs after the slides are read, so diagrams only use the
- * XML budget the slides left. Returns why some diagram text is missing, if any is.
- */
-function resolveDiagrams(
+/** Reads the text of the diagrams with the XML budget the slides left, and says why some is missing, if any is. */
+function diagramEdits(
   zip: SafeZipReader,
-  slides: readonly SlideContent[],
+  slots: readonly DiagramSlot[],
   limits: ConversionBudgetLimits,
-): string | undefined {
-  const read = new Map<string, readonly string[] | string>();
+): { edits: TextEdit[]; unread?: string } {
+  const edits: TextEdit[] = [];
+  const read = new Map<string, { readonly text: string } | { readonly missing: string }>();
   const budget = currentConversionBudget();
-  let maxXmlNodes = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
-  let maxXmlTextBytes = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
-  let incomplete: string | undefined;
-  for (const { dir, rels, blocks } of slides) {
-    for (const block of blocks) {
-      if (block.diagramRelId === undefined) continue;
-      const rel = rels.get(block.diagramRelId);
-      const path = (rel && !rel.external ? resolveOoxmlInternalTarget(dir, rel.target) : null) ?? '';
-      let result = read.get(path);
-      if (result === undefined) {
-        const part = readOptionalPart(zip, path, { ...limits, maxXmlNodes, maxXmlTextBytes });
-        maxXmlNodes = Math.max(0, maxXmlNodes - part.xmlNodes);
-        maxXmlTextBytes = Math.max(0, maxXmlTextBytes - part.xmlTextBytes);
-        if (part.status === 'ok') {
-          result = renderSmartArtLines(part.root, (textBody) => extractTxBodyLines(textBody, false)) ?? 'missing_part (SmartArt)';
-        } else {
-          result = `${part.status === 'absent' ? 'missing_part' : part.status} (SmartArt)`;
-        }
-        read.set(path, result);
-      }
-      if (typeof result === 'string') incomplete ??= result;
-      else block.lines = result;
+  let unread: string | undefined;
+  for (const { at, path } of slots) {
+    const name = (path === undefined ? undefined : zip.getEntry(path))?.name ?? '';
+    let result = read.get(name);
+    if (result === undefined) {
+      const maxXmlNodes = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
+      const maxXmlTextBytes = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
+      const part = readOptionalPart(zip, name, { ...limits, maxXmlNodes, maxXmlTextBytes }, {
+        onCost: (xmlNodes, xmlTextBytes) => {
+          budget?.chargeXmlNodes(Math.min(xmlNodes, maxXmlNodes));
+          budget?.chargeXmlTextBytes(Math.min(xmlTextBytes, maxXmlTextBytes));
+        },
+      });
+      const lines = part.root && renderSmartArtLines(part.root, (textBody) => extractTxBodyLines(textBody, false));
+      // Every slot that shows this diagram shares the one string.
+      result = lines
+        ? { text: lines.length > 0 ? `${lines.join('\n')}\n\n` : '' }
+        : { missing: (part.root ? undefined : part.reason) ?? 'missing_part' };
+      read.set(name, result);
+    }
+    if ('missing' in result) unread ??= result.missing;
+    else if (result.text) {
+      const { text } = result;
+      edits.push({ from: at, to: at, text: () => text });
     }
   }
-  return incomplete;
-}
-
-function renderSlideBlocks(
-  writer: BoundedMarkdownWriter,
-  blocks: readonly SlideBlock[],
-  slideNumber: number,
-): void {
-  const titleIdx = blocks.findIndex((b) => b.kind === 'title');
-  const titleText =
-    titleIdx !== -1
-      ? (blocks[titleIdx]!.lines ?? []).join(' ').replace(/^- /, '').trim()
-      : '';
-
-  const heading = titleText ? `## Slide ${slideNumber}: ${titleText}` : `## Slide ${slideNumber}`;
-  if (!writer.appendLine(heading)) return;
-  if (!writer.appendLine()) return;
-
-  for (let i = 0; i < blocks.length; i++) {
-    if (writer.truncated) return;
-    if (i === titleIdx) continue;
-    const block = blocks[i]!;
-    if (block.kind === 'table' && block.rows && block.rows.length > 0) {
-      const maxCols = Math.max(...block.rows.map((r) => r.length));
-      const pad = (r: string[]) => {
-        const o = r.slice(0, maxCols);
-        while (o.length < maxCols) o.push('');
-        return o;
-      };
-      if (!writer.appendTableRow(pad(block.rows[0]!))) return;
-      if (!writer.appendLine(`| ${Array.from({ length: maxCols }, () => '---').join(' | ')} |`)) return;
-      for (let r = 1; r < block.rows.length; r++) {
-        if (!writer.appendTableRow(pad(block.rows[r]!))) break;
-      }
-      writer.appendLine();
-    } else if (block.lines && block.lines.length > 0) {
-      for (const line of block.lines) {
-        if (!writer.appendLine(line)) break;
-      }
-      writer.appendLine();
-    }
-  }
-}
-
-function renderSlideNotes(writer: BoundedMarkdownWriter, notes: readonly string[]): void {
-  if (writer.truncated || notes.length === 0) return;
-  if (writer.appendLine('### Speaker Notes') && writer.appendLine()) {
-    for (const line of notes) {
-      if (!writer.appendLine(line)) break;
-    }
-    writer.appendLine();
-  }
+  return { edits, ...(unread ? { unread } : {}) };
 }
 
 export class PptxConverter implements DocumentConverter {
@@ -323,11 +279,6 @@ export class PptxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
-    return preferContentOverOptionalPart('SmartArt', (withDiagrams) =>
-      this.render(bytes, limits, withDiagrams));
-  }
-
-  private render(bytes: Buffer, limits: ConversionBudgetLimits, withDiagrams: boolean): DocumentConverterResult {
     const zip = SafeZipReader.open(bytes, limits);
     const presRaw = zip.readEntry('ppt/presentation.xml');
     const presRoot = parseXmlSafe(presRaw, limits);
@@ -343,12 +294,11 @@ export class PptxConverter implements DocumentConverter {
 
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'ppt/_rels/presentation.xml.rels', limits);
-    const newWriter = () =>
-      new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
-    let writer = newWriter();
+    const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
 
     const slideNodes = findChildren(sldIdLst, 'sldId');
-    const slides: SlideContent[] = [];
+    let slideCount = 0;
+    const diagrams: DiagramSlot[] = [];
 
     for (const sldId of slideNodes) {
       currentConversionBudget()?.check();
@@ -361,6 +311,7 @@ export class PptxConverter implements DocumentConverter {
       const slidePath = resolveOoxmlInternalTarget('ppt', rel.target);
       if (!slidePath || !zip.hasEntry(slidePath)) continue;
 
+      slideCount++;
       const slideRaw = zip.readEntry(slidePath);
       const slideRoot = parseXmlSafe(slideRaw, limits);
       const cSld = findChild(slideRoot, 'cSld');
@@ -374,33 +325,61 @@ export class PptxConverter implements DocumentConverter {
       // Spatial sort: top-to-bottom (y), then left-to-right (x), preserving source order on ties.
       blocks.sort((a, b) => a.y - b.y || a.x - b.x || a.order - b.order);
 
-      const slash = slidePath.lastIndexOf('/');
-      const dir = slash === -1 ? '' : slidePath.slice(0, slash);
-      const relsPath = `${dir ? `${dir}/` : ''}_rels/${slidePath.slice(slash + 1)}.rels`;
-      renderSlideBlocks(writer, blocks, slides.length + 1);
-      const slideRels = writer.truncated ? new Map() : parseOoxmlRelationships(zip, relsPath, limits);
-      const notes = writer.truncated ? [] : readNotesText(zip, dir, slideRels, limits);
-      slides.push({ dir, rels: slideRels, blocks, notes });
-      renderSlideNotes(writer, notes);
-    }
+      const titleIdx = blocks.findIndex((b) => b.kind === 'title');
+      const titleText =
+        titleIdx !== -1
+          ? (blocks[titleIdx]!.lines ?? []).join(' ').replace(/^- /, '').trim()
+          : '';
 
-    // Diagram text comes from what the slides left of the budget, then takes its place on the slides.
-    let incompleteReason: string | undefined;
-    if (withDiagrams && slides.some(({ blocks }) => blocks.some((b) => b.diagramRelId !== undefined))) {
-      incompleteReason = resolveDiagrams(zip, slides, limits);
-      const slidesTruncatedReason = writer.truncatedReason;
-      writer = newWriter();
-      for (let i = 0; i < slides.length && !writer.truncated; i++) {
-        renderSlideBlocks(writer, slides[i]!.blocks, i + 1);
-        renderSlideNotes(writer, slides[i]!.notes);
+      const heading = titleText ? `## Slide ${slideCount}: ${titleText}` : `## Slide ${slideCount}`;
+      if (!writer.appendLine(heading)) break;
+      if (!writer.appendLine()) break;
+
+      const slideDiagrams: DiagramSlot[] = [];
+      for (let i = 0; i < blocks.length; i++) {
+        if (writer.truncated) break;
+        if (i === titleIdx) continue;
+        const block = blocks[i]!;
+        if (block.diagramRelId !== undefined) slideDiagrams.push({ at: writer.position, relId: block.diagramRelId });
+        if (block.kind === 'table' && block.rows && block.rows.length > 0) {
+          const maxCols = Math.max(...block.rows.map((r) => r.length));
+          const pad = (r: string[]) => {
+            const o = r.slice(0, maxCols);
+            while (o.length < maxCols) o.push('');
+            return o;
+          };
+          if (!writer.appendTableRow(pad(block.rows[0]!))) break;
+          if (!writer.appendLine(`| ${Array.from({ length: maxCols }, () => '---').join(' | ')} |`)) break;
+          for (let r = 1; r < block.rows.length; r++) {
+            if (!writer.appendTableRow(pad(block.rows[r]!))) break;
+          }
+          writer.appendLine();
+        } else if (block.lines && block.lines.length > 0) {
+          for (const line of block.lines) {
+            if (!writer.appendLine(line)) break;
+          }
+          writer.appendLine();
+        }
       }
-      if (slidesTruncatedReason) writer.markTruncated(slidesTruncatedReason);
-    }
-    if (incompleteReason) writer.markTruncated(incompleteReason);
 
-    const finished = writer.finish();
+      diagrams.push(...slideDiagrams);
+      if (!writer.truncated) {
+        const notes = readNotesText(zip, slidePath, limits, slideDiagrams);
+        if (notes.length > 0) {
+          if (writer.appendLine('### Speaker Notes') && writer.appendLine()) {
+            for (const line of notes) {
+              if (!writer.appendLine(line)) break;
+            }
+            writer.appendLine();
+          }
+        }
+      }
+    }
+
+    const { edits, unread } = diagramEdits(zip, diagrams, limits);
+    const finished = writer.finishWithEdits(edits, 'SmartArt', unread);
     return {
-      markdown: slides.length > 0 && finished.markdown ? finished.markdown : '*(Empty presentation.)*',
+      markdown: slideCount > 0 && finished.markdown ? finished.markdown : '*(Empty presentation.)*',
       ...(title ? { title } : {}),
       converterId: this.id,
       convertedFrom: MIME_PPTX,

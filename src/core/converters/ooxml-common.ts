@@ -9,11 +9,7 @@ import {
   type SafeXmlStopAfterChild,
   type XmlElement,
 } from './guards/xml-safe.ts';
-import {
-  DocumentConversionError,
-  type ConversionBudgetLimits,
-  type DocumentConverterResult,
-} from './types.ts';
+import { DocumentConversionError, type ConversionBudgetLimits } from './types.ts';
 
 export interface OoxmlRelationship {
   readonly id: string;
@@ -96,11 +92,10 @@ export function parseOoxmlRelationships(
   return out;
 }
 
-/** `xmlNodes` and `xmlTextBytes` are what reading the part cost, whether or not it could be read. */
-export type OptionalPart = { readonly xmlNodes: number; readonly xmlTextBytes: number } & (
-  | { readonly status: 'ok'; readonly root: XmlElement }
-  | { readonly status: 'absent' | 'xml_budget' | 'unreadable_part' }
-);
+/** `reason` says why the part gives nothing; an absent part gives nothing without a reason. */
+export type OptionalPart =
+  | { readonly root: XmlElement }
+  | { readonly root?: undefined; readonly reason?: 'zip_budget' | 'xml_budget' | 'unreadable_part' };
 
 const DTD_RE = /<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)/i;
 
@@ -115,31 +110,39 @@ function countXmlElements(raw: Buffer): number {
 }
 
 /**
- * Reads a part that only gives meaning to the content (styles, a diagram). It has the XML allowance in
- * `limits` to itself, so whatever is wrong with it, the content reads as it would without the part. The
- * caller must surface `xml_budget` and `unreadable_part` as truncation. A part with a DTD is not parsed.
+ * Reads a part that only gives meaning to the content (styles, a diagram), after the content is converted.
+ * It gets the XML allowance in `limits` and cannot trip the budget of the conversion, so whatever is wrong
+ * with it, the content stands. `onCost` receives what parsing used, also when it failed. A part with a DTD
+ * is not parsed.
  */
 export function readOptionalPart(
   zip: SafeZipReader,
   path: string,
   limits: ConversionBudgetLimits,
-  stopAfterChild?: SafeXmlStopAfterChild,
+  opts: {
+    readonly stopAfterChild?: SafeXmlStopAfterChild;
+    readonly onCost?: (xmlNodes: number, xmlTextBytes: number) => void;
+  } = {},
 ): OptionalPart {
-  if (!zip.hasEntry(path)) return { status: 'absent', xmlNodes: 0, xmlTextBytes: 0 };
-  return runWithIsolatedBudget(limits, (budget): OptionalPart => {
-    const cost = () => ({ xmlNodes: budget.xmlNodes, xmlTextBytes: budget.xmlTextBytes });
-    try {
-      const raw = zip.readOptionalEntry(path);
-      if (DTD_RE.test(raw.toString('latin1'))) return { status: 'unreadable_part', ...cost() };
-      if (!stopAfterChild && countXmlElements(raw) > limits.maxXmlNodes) return { status: 'xml_budget', ...cost() };
-      const root = parseXmlSafe(raw, limits, stopAfterChild ? { stopAfterChild } : {});
-      return { status: 'ok', root, ...cost() };
-    } catch (err) {
-      if (!(err instanceof DocumentConversionError)) throw err;
-      const overBudget = err.reason === 'xml_node_limit' || err.reason === 'xml_text_bytes_limit';
-      return { status: overBudget ? 'xml_budget' : 'unreadable_part', ...cost() };
-    }
-  });
+  if (!zip.hasEntry(path)) return {};
+  try {
+    const raw = zip.readOptionalEntry(path);
+    if (!raw) return { reason: 'zip_budget' };
+    if (DTD_RE.test(raw.toString('latin1'))) return { reason: 'unreadable_part' };
+    if (!opts.stopAfterChild && countXmlElements(raw) > limits.maxXmlNodes) return { reason: 'xml_budget' };
+    return runWithIsolatedBudget(limits, (budget) => {
+      try {
+        return { root: parseXmlSafe(raw, limits, opts.stopAfterChild ? { stopAfterChild: opts.stopAfterChild } : {}) };
+      } finally {
+        opts.onCost?.(budget.xmlNodes, budget.xmlTextBytes);
+      }
+    });
+  } catch (err) {
+    currentConversionBudget()?.check();
+    if (!(err instanceof DocumentConversionError)) throw err;
+    const overBudget = err.reason === 'xml_node_limit' || err.reason === 'xml_text_bytes_limit';
+    return { reason: overBudget ? 'xml_budget' : 'unreadable_part' };
+  }
 }
 
 /** The XML allowance of a styles part: a quarter of the limits, beside what the content may use. */
@@ -149,38 +152,6 @@ export function stylesPartLimits(limits: ConversionBudgetLimits): ConversionBudg
     maxXmlNodes: Math.floor(limits.maxXmlNodes / 4),
     maxXmlTextBytes: Math.floor(limits.maxXmlTextBytes / 4),
   };
-}
-
-/**
- * Converts with the optional part, and without it when that costs content. The part can make the text
- * longer, which pushes content past the output limit, or shorter, which reads on into a later part that is
- * over a limit or damaged. Both attempts start from the same point of the budget.
- */
-export function preferContentOverOptionalPart(
-  optionalPart: string,
-  render: (withOptionalPart: boolean) => DocumentConverterResult,
-): DocumentConverterResult {
-  const rewindBudget = currentConversionBudget()?.mark();
-  let full: DocumentConverterResult | undefined;
-  try {
-    full = render(true);
-    if (full.truncatedReason !== 'output_byte_limit') return full;
-  } catch (err) {
-    if (!(err instanceof DocumentConversionError)) throw err;
-  }
-  rewindBudget?.();
-  try {
-    const plain = render(false);
-    if (plain.markdown === full?.markdown) return full;
-    const cutBy = plain.truncatedReason === 'output_byte_limit' ? undefined : plain.truncatedReason;
-    const reason = `output_byte_limit (${optionalPart})`;
-    return { ...plain, truncated: true, truncatedReason: cutBy ? `${cutBy}; ${reason}` : reason };
-  } catch (err) {
-    // Reading on past the output limit can meet another limit; the text already converted still stands.
-    if (!full || !(err instanceof DocumentConversionError)) throw err;
-    rewindBudget?.();
-    return full;
-  }
 }
 
 /** The archive path of the part a main document names through a relationship type, or its usual path. */

@@ -1,5 +1,5 @@
 import { currentConversionBudget } from './budget.ts';
-import { BoundedMarkdownWriter } from './guards/bounded-writer.ts';
+import { BoundedMarkdownWriter, mapTableRow, type TextEdit } from './guards/bounded-writer.ts';
 import { SafeZipReader } from './guards/zip-guard.ts';
 import {
   collectElementText,
@@ -13,14 +13,13 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
-  preferContentOverOptionalPart,
   readOoxmlCoreTitle,
   readOptionalPart,
   resolveOoxmlInternalTarget,
   resolvePartByType,
   stylesPartLimits,
 } from './ooxml-common.ts';
-import { readXlsxCellFormats, renderXlsxNumber, type XlsxNumberFormat } from './xlsx-number-format.ts';
+import { readXlsxCellFormats, renderXlsxNumber } from './xlsx-number-format.ts';
 import {
   DocumentConversionError,
   MIME_XLSX,
@@ -82,8 +81,6 @@ function readSharedStrings(
 function resolveCellValue(
   cell: XmlElement,
   sharedStrings: readonly string[],
-  cellFormats: ReadonlyArray<XlsxNumberFormat | undefined>,
-  date1904: boolean,
 ): string {
   const type = getAttr(cell, 't') ?? '';
   if (type === 's') {
@@ -110,11 +107,7 @@ function resolveCellValue(
   }
   const v = findChild(cell, 'v');
   const cached = v ? collectElementText(v) : '';
-  if (cached.length > 0) {
-    // A cell without `s` uses style 0; only a number is formatted, never text, an error or an ISO date.
-    const format = type === '' || type === 'n' ? cellFormats[Number(getAttr(cell, 's') ?? 0)] : undefined;
-    return renderXlsxNumber(cached, format, date1904);
-  }
+  if (cached.length > 0) return cached;
   const f = findChild(cell, 'f');
   if (f) {
     const formula = collectElementText(f).trim();
@@ -125,19 +118,35 @@ function resolveCellValue(
   return '';
 }
 
-interface CellFormats {
-  readonly formats: ReadonlyArray<XlsxNumberFormat | undefined>;
-  readonly unreadReason?: 'xml_budget' | 'unreadable_part';
+/** A written row with numbers in it. `styles` holds the style index of each number, and -1 for other cells. */
+interface NumberRow {
+  readonly at: number;
+  readonly styles: Int32Array;
 }
 
-function readCellFormats(zip: SafeZipReader, path: string, limits: ConversionBudgetLimits): CellFormats {
-  const styles = readOptionalPart(zip, path, stylesPartLimits(limits), {
-    parentLocalName: 'styleSheet',
-    childLocalName: 'cellStyles',
-    maxChildren: 0,
+function formatNumberRows(
+  zip: SafeZipReader,
+  path: string,
+  limits: ConversionBudgetLimits,
+  writer: BoundedMarkdownWriter,
+  rows: readonly NumberRow[],
+  date1904: boolean,
+): { edits: TextEdit[]; unread?: string } {
+  if (rows.length === 0) return { edits: [] };
+  const part = readOptionalPart(zip, path, stylesPartLimits(limits), {
+    stopAfterChild: { parentLocalName: 'styleSheet', childLocalName: 'cellStyles', maxChildren: 0 },
   });
-  if (styles.status === 'ok') return { formats: readXlsxCellFormats(styles.root) };
-  return { formats: [], ...(styles.status === 'absent' ? {} : { unreadReason: styles.status }) };
+  if (!part.root) return { edits: [], ...(part.reason ? { unread: part.reason } : {}) };
+  const formats = readXlsxCellFormats(part.root);
+  const edits: TextEdit[] = [];
+  for (const { at, styles } of rows) {
+    currentConversionBudget()?.check();
+    if (!styles.some((style) => formats[style])) continue;
+    const text = (): string =>
+      mapTableRow(writer.pieceAt(at), (cell, i) => renderXlsxNumber(cell, formats[styles[i]!], date1904));
+    edits.push({ from: at, to: at + 1, text });
+  }
+  return { edits };
 }
 
 export class XlsxConverter implements DocumentConverter {
@@ -156,11 +165,6 @@ export class XlsxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
-    return preferContentOverOptionalPart('number formats', (withFormats) =>
-      this.render(bytes, limits, withFormats));
-  }
-
-  private render(bytes: Buffer, limits: ConversionBudgetLimits, withFormats: boolean): DocumentConverterResult {
     const zip = SafeZipReader.open(bytes, limits);
     const wbRaw = zip.readEntry('xl/workbook.xml');
     const wbRoot = parseXmlSafe(wbRaw, limits);
@@ -177,12 +181,7 @@ export class XlsxConverter implements DocumentConverter {
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'xl/_rels/workbook.xml.rels', limits);
     const sharedStrings = readSharedStrings(zip, limits);
-    const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
-    const { formats: cellFormats, unreadReason }: CellFormats = withFormats
-      ? readCellFormats(zip, stylesPath, limits)
-      : { formats: [] };
-    const workbookPr = findChild(wbRoot, 'workbookPr');
-    const date1904 = /^(?:1|true)$/i.test((workbookPr ? getAttr(workbookPr, 'date1904') : '')?.trim() ?? '');
+    const numberRows: NumberRow[] = [];
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
 
     const sheetNodes = findChildren(sheetsEl, 'sheet');
@@ -271,6 +270,7 @@ export class XlsxConverter implements DocumentConverter {
 
         const cells = findChildren(rowNodes[r]!, 'c');
         const rowValues = new Array<string>(activeCols).fill('');
+        const rowStyles = new Int32Array(activeCols).fill(-1);
         let hasAnyValue = false;
         let nextImplicitCol = 0;
         for (const c of cells) {
@@ -282,9 +282,12 @@ export class XlsxConverter implements DocumentConverter {
             continue;
           }
           if (colIdx < activeCols) {
-            const val = resolveCellValue(c, sharedStrings, cellFormats, date1904);
+            const val = resolveCellValue(c, sharedStrings);
             if (val.length > 0) hasAnyValue = true;
             rowValues[colIdx] = val;
+            // A cell without `s` uses style 0; text, errors and ISO dates are not numbers.
+            const type = getAttr(c, 't') ?? 'n';
+            rowStyles[colIdx] = (type === 'n' || type === '') && Number.isFinite(Number(val)) ? Number(getAttr(c, 's') ?? 0) : -1;
           }
         }
         if (!hasAnyValue) continue;
@@ -292,6 +295,9 @@ export class XlsxConverter implements DocumentConverter {
         // Pre-append UTF-8 byte budget enforced BEFORE escaping/joining row cells!
         // Defeats XLSX shared-string quadratic expansion bombs deterministically.
         if (!writer.appendTableRow(rowValues)) break;
+        if (rowStyles.some((style) => style >= 0)) {
+          numberRows.push({ at: writer.position - 1, styles: rowStyles });
+        }
         if (!wroteHeader) {
           wroteHeader = true;
           if (!writer.appendLine(`| ${Array.from({ length: activeCols }, () => '---').join(' | ')} |`)) break;
@@ -313,9 +319,11 @@ export class XlsxConverter implements DocumentConverter {
       }
     }
 
-    if (unreadReason) writer.markTruncated(`${unreadReason} (number formats)`);
-
-    const finished = writer.finish();
+    const workbookPr = findChild(wbRoot, 'workbookPr');
+    const date1904 = /^(?:1|true)$/i.test((workbookPr ? getAttr(workbookPr, 'date1904') : '')?.trim() ?? '');
+    const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
+    const { edits, unread } = formatNumberRows(zip, stylesPath, limits, writer, numberRows, date1904);
+    const finished = writer.finishWithEdits(edits, 'number formats', unread);
     return {
       markdown: renderedSheets > 0 && finished.markdown ? finished.markdown : '*(Empty spreadsheet.)*',
       ...(title ? { title } : {}),

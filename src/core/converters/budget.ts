@@ -23,19 +23,6 @@ export class ConversionBudget {
     this.limits = limits;
   }
 
-  /** Returns a function that puts the budget back to where it is now, for a second attempt at the same work. */
-  mark(): () => void {
-    const { _failure, _totalDecompressedBytes, _totalCompressedBytes, _xmlNodes, _xmlTextBytes, _outputBytes } = this;
-    return () => {
-      this._failure = _failure;
-      this._totalDecompressedBytes = _totalDecompressedBytes;
-      this._totalCompressedBytes = _totalCompressedBytes;
-      this._xmlNodes = _xmlNodes;
-      this._xmlTextBytes = _xmlTextBytes;
-      this._outputBytes = _outputBytes;
-    };
-  }
-
   get failure(): Error | null {
     return this._failure;
   }
