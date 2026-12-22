@@ -14,7 +14,6 @@ import {
   carryLegacyFailCounts, classifyConnectorError, emptyItemHolds, heldItems, HOLD_BACKOFF_MS, HOLD_CAP, HOLD_DAILY_MS, HOLD_TRANSIENT_WINDOW_MS,
   ItemHoldsRun, type ItemHoldsState,
 } from '../src/core/connectors/item-holds.ts';
-import { abortsManagedRun } from '../src/core/connectors/connector-hold-session.ts';
 
 const HOUR = 3_600_000;
 const clock = () => { let now = Date.parse('2026-09-01T00:00:00Z'); return { now: () => now, advance: (ms: number) => { now += ms; } }; };
@@ -240,97 +239,28 @@ describe('ItemHoldsRun counting', () => {
     expect(state.items['gmail:t2']).toMatchObject({ state: 'failing', attempts: 1, legacy: true });
     expect(state.items['gmail:t3']).toMatchObject({ state: 'held', attempts: 3 });
   });
-});
 
-describe('managed pre-submission owner-file refusals (#13154)', () => {
-  const ownerDrift = () => Object.assign(new OperationError('source_changed', 'The canonical file contains an uncoordinated local edit.'), { detail: 'file_database_drift' });
-  const ownerMissing = () => Object.assign(new OperationError('source_changed', 'The canonical file was removed outside coordinated publication.'), { detail: 'canonical_file_missing' });
-  const fakeReceipt = { request_id: 'req-post-submit-1', state: 'conflict' } as never;
-
-  test('pre-submission file_database_drift and canonical_file_missing classify as item-scoped content and do not abort managed runs', () => {
-    expect(classifyConnectorError(ownerDrift())).toMatchObject({ code: 'file_database_drift', scope: 'item', class: 'content' });
-    expect(classifyConnectorError(ownerMissing())).toMatchObject({ code: 'canonical_file_missing', scope: 'item', class: 'content' });
-    expect(abortsManagedRun(ownerDrift())).toBe(false);
-    expect(abortsManagedRun(ownerMissing())).toBe(false);
-  });
-
-  test('post-submission source_changed (with writeRequest) and source-level source_changed stay source-scoped and abort managed runs', () => {
-    const postSubmitDrift = Object.assign(ownerDrift(), { writeRequest: fakeReceipt });
-    const postSubmitMissing = Object.assign(ownerMissing(), { writeRequest: fakeReceipt });
-    const sourceReplaced = new OperationError('source_changed', 'The connector source does not match its canonical binding.');
-    const pathOccupied = new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.');
-    for (const err of [postSubmitDrift, postSubmitMissing, sourceReplaced, pathOccupied]) {
-      expect(classifyConnectorError(err)).toMatchObject({ code: 'source_changed', scope: 'source' });
-      expect(abortsManagedRun(err)).toBe(true);
-    }
-  });
-
-  test('mass canonical_file_missing trips the outage breaker and holds nothing', () => {
-    const c = clock();
-    const items = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
-    let state = emptyItemHolds();
-    for (let i = 0; i < 3; i++) {
-      const r = run(state, c.now, items, new Set(['p1', 'p2', 'p3', 'p4', 'p5']), ownerMissing);
-      expect(r.outage).toBe(true);
-      state = r.state;
-    }
-    expect(heldItems(state)).toEqual([]);
-  });
-});
-
-describe('local uncommitted working-tree edit refusals (#13207)', () => {
-  const localEdit = () => Object.assign(
-    new OperationError('revision_conflict', 'Working-tree file meetings/m.md has uncommitted local edits.'),
-    { detail: 'local_uncommitted_edit' },
-  );
-
-  test('5+ local_uncommitted_edit refusals do not trip the outage breaker and hold after 3 runs', () => {
-    const c = clock();
-    const items = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'];
-    let state = emptyItemHolds();
-    for (let i = 1; i <= 3; i++) {
-      const r = run(state, c.now, items, new Set(['m1', 'm2', 'm3', 'm4', 'm5']), localEdit);
-      expect(r.outage).toBe(false);
-      expect(r.newlyHeld).toEqual(i === 3 ? ['m1', 'm2', 'm3', 'm4', 'm5'] : []);
-      state = r.state;
-      c.advance(HOUR);
-    }
-    expect(heldItems(state).map(h => h.key)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
-  });
-
-  test('5+ pre-submission file_database_drift refusals (managed + unmanaged) do not trip the outage breaker while canonical_file_missing and mixed outages still do', () => {
-    const managedDrift = () =>
-      Object.assign(new OperationError('source_changed', 'The canonical file contains an uncoordinated local edit.'), { detail: 'file_database_drift' });
-    const unmanagedDrift = () =>
-      new OperationError('file_database_drift', 'The checkout file has an edit not retained in the database.');
-    const missingFile = () =>
-      Object.assign(new OperationError('source_changed', 'The canonical file was removed outside coordinated publication.'), { detail: 'canonical_file_missing' });
-
-    for (const makeErr of [managedDrift, unmanagedDrift]) {
-      let state = emptyItemHolds();
-      let held: string[] = [];
-      const t0 = Date.parse('2026-09-01T00:00:00Z');
-      for (let i = 0; i < 3; i++) {
-        const run = new ItemHoldsRun(state, { now: () => t0 + i * HOUR });
-        for (let n = 1; n <= 5; n++) run.fail(`item-${n}`, makeErr());
-        const done = run.finish();
-        expect(done.outage).toBe(false);
-        state = done.state;
-        held = done.newlyHeld;
-      }
-      expect(held).toHaveLength(5);
-    }
-
+  test('pre-submission file_database_drift refusals do not trip the outage breaker while mixed outages and post-submission drift still do', () => {
     const t0 = Date.parse('2026-09-01T00:00:00Z');
-    // Control: 5 missing files still trip the outage breaker
-    const missingRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
-    for (let n = 1; n <= 5; n++) missingRun.fail(`miss-${n}`, missingFile());
-    expect(missingRun.finish().outage).toBe(true);
+    const preSubDrift = () =>
+      new OperationError('file_database_drift', 'The checkout file has an edit not retained in the database.');
+
+    let state = emptyItemHolds();
+    let held: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = new ItemHoldsRun(state, { now: () => t0 + i * HOUR });
+      for (let n = 1; n <= 5; n++) r.fail(`item-${n}`, preSubDrift());
+      const done = r.finish();
+      expect(done.outage).toBe(false);
+      state = done.state;
+      held = done.newlyHeld;
+    }
+    expect(held).toHaveLength(5);
 
     // Control: 5 file_database_drift never mask 5 real HTTP 502 failures
     const mixed = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
-    for (let n = 1; n <= 5; n++) mixed.fail(`drift-${n}`, managedDrift());
-    for (let n = 1; n <= 5; n++) mixed.fail(`err-${n}`, new Error('API HTTP 502'));
+    for (let n = 1; n <= 5; n++) mixed.fail(`drift-${n}`, preSubDrift());
+    for (let n = 1; n <= 5; n++) mixed.fail(`err-${n}`, transientError());
     expect(mixed.finish().outage).toBe(true);
 
     // Control: post-submission file_database_drift (with writeRequest) stays non-exempt
@@ -340,26 +270,5 @@ describe('local uncommitted working-tree edit refusals (#13207)', () => {
     const postRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
     for (let n = 1; n <= 5; n++) postRun.fail(`post-${n}`, postSub);
     expect(postRun.finish().outage).toBe(true);
-  });
-
-  test('local edits never mask a real outage, and untagged or post-submission revision_conflict still trips the breaker', () => {
-    const c = clock();
-    // Mixed: 5 local edits + 5 HTTP 502s -> real outage still trips breaker!
-    const holds = new ItemHoldsRun(emptyItemHolds(), { now: c.now });
-    for (let i = 1; i <= 5; i++) holds.fail(`local-${i}`, localEdit());
-    for (let i = 1; i <= 5; i++) holds.fail(`err-${i}`, transientError());
-    const mixed = holds.finish();
-    expect(mixed.outage).toBe(true);
-    expect(mixed.newlyHeld).toEqual([]);
-
-    // Untagged revision_conflict (e.g. live concurrent commit race) and post-submission receipt still trip the breaker.
-    const untagged = () => new OperationError('revision_conflict', 'Working-tree file changed before sync could commit.');
-    const withReceipt = () => Object.assign(localEdit(), { writeRequest: { request_id: 'req-1', state: 'conflict' } as never });
-    for (const errFn of [untagged, withReceipt]) {
-      const items = ['a', 'b', 'c', 'd', 'e'];
-      const r = run(emptyItemHolds(), c.now, items, new Set(items), errFn);
-      expect(r.outage).toBe(true);
-      expect(heldItems(r.state)).toEqual([]);
-    }
   });
 });

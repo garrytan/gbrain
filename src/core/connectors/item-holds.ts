@@ -53,7 +53,7 @@ export interface ClassifiedConnectorError {
   scope: HoldErrorScope;
   class: HoldClass;
   message: string;
-  /** Local per-file working-tree edit refusals must never trip the source outage breaker. */
+  /** Per-file local-edit refusals must never trip the source outage breaker. */
   outageExempt?: boolean;
 }
 
@@ -105,42 +105,13 @@ const SOURCE_CODES = new Set([
 ]);
 const CONTENT_CODES = new Set([
   'invalid_params', 'invalid_connector_text', 'request_too_large', 'page_identity_changed', 'take_row_collision',
-  'connector_fence_below_timeline', 'malformed', 'http_4xx', 'file_database_drift', 'canonical_file_missing',
-  'page_body_segmented', 'connector_shape_drift', 'connector_item_too_large', 'connector_response_too_large',
-  'contact_page_owned',
+  'connector_fence_below_timeline', 'malformed', 'http_4xx', 'file_database_drift', 'page_body_segmented',
+  'connector_shape_drift', 'connector_item_too_large', 'connector_response_too_large', 'contact_page_owned',
 ]);
 const POSTGRES_SOURCE_CODES: Record<string, string> = {
   '57014': 'statement_timeout', '55P03': 'lock_timeout', '40001': 'database_contention', '40P01': 'database_contention',
   '53300': 'database_contention', '57P01': 'database_contention', '08006': 'database_contention', '08003': 'database_contention',
 };
-const OWNER_FILE_REFUSAL_DETAILS: ReadonlySet<string> = new Set(['file_database_drift', 'canonical_file_missing']);
-
-/**
- * True when a managed connector write was refused before submission because the
- * owner edited, committed, moved, or deleted that single page's canonical file.
- * Post-submission conflicts (which carry a `writeRequest`) and source-level
- * `source_changed` refusals return false and remain source-scoped.
- */
-export function isOwnerFileRefusal(error: unknown): boolean {
-  return error instanceof OperationError
-    && error.code === 'source_changed'
-    && !error.writeRequest
-    && typeof error.detail === 'string'
-    && OWNER_FILE_REFUSAL_DETAILS.has(error.detail);
-}
-
-/**
- * True when an unmanaged Git-backed connector refused to overwrite an uncommitted
- * or unindexed local working-tree file (#13138/#13207). These per-file refusals
- * are local user edits rather than an upstream/storage outage and must not trip
- * the outage circuit breaker.
- */
-export function isLocalUncommittedEdit(error: unknown): boolean {
-  return error instanceof OperationError
-    && error.code === 'revision_conflict'
-    && !error.writeRequest
-    && error.detail === 'local_uncommitted_edit';
-}
 
 /**
  * The one classification table: normalizes an error raised while processing a
@@ -162,16 +133,6 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return { code: Number.isFinite(status) ? 'http_5xx' : 'network', scope: 'item', class: 'transient', message };
   }
   if (error instanceof OperationError) {
-    if (isOwnerFileRefusal(error)) {
-      return {
-        code: error.detail!,
-        scope: 'item',
-        class: 'content',
-        ...(error.detail === 'file_database_drift' ? { outageExempt: true } : {}),
-        message,
-      };
-    }
-    if (isLocalUncommittedEdit(error)) return { code: 'revision_conflict', scope: 'item', class: 'transient', outageExempt: true, message };
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
@@ -346,7 +307,8 @@ export class ItemHoldsRun {
     const byCode = new Map<string, number>();
     for (const [, failure] of breakerFailures) byCode.set(failure.classified.code, (byCode.get(failure.classified.code) ?? 0) + 1);
     const sameCode = Math.max(0, ...byCode.values());
-    const outage = breakerAttempted >= HOLD_BREAKER_MIN_ITEMS && (transient * 2 >= breakerAttempted || sameCode >= HOLD_BREAKER_MIN_ITEMS && sameCode * 2 >= breakerAttempted);
+    const outage = breakerAttempted >= HOLD_BREAKER_MIN_ITEMS
+      && (transient * 2 >= breakerAttempted || sameCode >= HOLD_BREAKER_MIN_ITEMS && sameCode * 2 >= breakerAttempted);
     if (outage) return { state, outage, newlyHeld: [], exhausted: false };
     const newlyHeld: string[] = [];
     let heldCount = Object.values(state.items).filter(record => record.state === 'held').length;
