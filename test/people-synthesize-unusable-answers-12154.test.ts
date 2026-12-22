@@ -98,6 +98,56 @@ for (const kind of testBackends()) {
       expect(calls).toBe(3);
     });
 
+    for (const [name, change, undo, details] of [
+      ['the check is switched off', "UPDATE config SET value = 'false' WHERE key = 'cycle.synthesize_people.enabled'", "UPDATE config SET value = 'true' WHERE key = 'cycle.synthesize_people.enabled'", { stopped: 'consent_changed' }],
+      ['the source is archived', "UPDATE sources SET archived = true WHERE id = 'default'", "UPDATE sources SET archived = false WHERE id = 'default'", { labelled: 0 }],
+      ['a note is withdrawn', "UPDATE facts SET expired_at = now() WHERE fact = 'alice-example note 4'", "UPDATE facts SET expired_at = NULL WHERE fact = 'alice-example note 4'", { discarded: 1 }],
+    ] as const) {
+      test(`nothing is sent or counted when ${name} while the count is being saved`, async () => {
+        reply = { text: PROSE, stopReason: 'end' };
+        const executeRawDirect = engine.executeRawDirect;
+        let changed = false;
+        engine.executeRawDirect = (async (sql: string, params?: unknown[]) => {
+          const rows = await executeRawDirect.call(engine, sql, params);
+          if (!changed && sql.includes('INSERT INTO op_checkpoints')) { changed = true; await engine.executeRaw(change); }
+          return rows;
+        }) as BrainEngine['executeRawDirect'];
+        try { expect((await cycles(1)).details).toMatchObject(details); } finally { engine.executeRawDirect = executeRawDirect; await engine.executeRaw(undo); }
+        expect([changed, calls]).toEqual([true, 0]);
+        await cycles(4);
+        expect(calls).toBe(3);
+      });
+    }
+
+    test('a held candidate stays held when a new note is withdrawn before it is asked about again', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(3);
+      await addFact(9, 1);
+      const executeRawDirect = engine.executeRawDirect;
+      engine.executeRawDirect = (async (sql: string, params?: unknown[]) => {
+        const rows = await executeRawDirect.call(engine, sql, params);
+        if (sql.includes('INSERT INTO op_checkpoints')) await engine.executeRaw("UPDATE facts SET expired_at = now() WHERE fact = 'alice-example note 9'");
+        return rows;
+      }) as BrainEngine['executeRawDirect'];
+      try { expect((await cycles(1)).details).toMatchObject({ discarded: 1 }); } finally { engine.executeRawDirect = executeRawDirect; }
+      expect((await cycles(1)).details).toMatchObject({ held: 1, candidates: 0 });
+      expect(calls).toBe(3);
+    });
+
+    test('a count that cannot be taken back fails the phase', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0');
+      const executeRawDirect = engine.executeRawDirect;
+      let saves = 0;
+      engine.executeRawDirect = ((sql: string, params?: unknown[]) => sql.includes('INSERT INTO op_checkpoints') && ++saves > 1
+        ? Promise.reject(new Error('disk full')) : executeRawDirect.call(engine, sql, params)) as BrainEngine['executeRawDirect'];
+      try { expect(await cycles(1)).toMatchObject({ status: 'fail', details: { stopped: 'unreadable_count_not_saved' } }); } finally {
+        engine.executeRawDirect = executeRawDirect;
+        await engine.unsetConfig('cycle.synthesize_people.max_daily_cost_usd');
+      }
+      expect(calls).toBe(0);
+    });
+
     test('a call that was not made or that failed is not counted', async () => {
       await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0');
       expect((await cycles(4)).details).toMatchObject({ stopped: 'budget_exhausted', held: 0 });

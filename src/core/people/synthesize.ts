@@ -124,26 +124,25 @@ export function parseLabelAnswer(text: string): { label: typeof PEOPLE_LABELS[nu
 
 /**
  * The unreadable answers bought so far for one source: one `<consent time>|<candidate>:<evidence hash>:<n>` key per
- * answer, in a checkpoint the 7-day purge keeps while the source exists. A key is dropped when the consent or the
- * candidate's evidence changed, not when a bounded listing leaves the candidate out. A failed read throws, so the
- * phase fails before it pays for a held candidate.
+ * answer, in a checkpoint the 7-day purge keeps while the source exists. A key is dropped when the consent changed,
+ * not when a bounded listing leaves the candidate or one of its notes out. A failed read throws, so the phase fails
+ * before it pays for a held candidate.
  */
 async function unreadableAnswers(engine: BrainEngine, sourceId: string, consent: PeopleLabelConsent) {
   const checkpoint = { op: 'people-labels-unreadable', fingerprint: sourceId };
-  const prefix = (c: PeopleCandidate) => `${consent.at}|${c.candidate_id}:`;
+  const prefix = (c: PeopleCandidate) => `${consent.at}|${c.candidate_id}:${c.evidence_hash}:`;
   let keys = (await loadOpCheckpoint(engine, checkpoint, { failClosed: true })).filter(k => k.startsWith(`${consent.at}|`));
-  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).length;
+  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(prefix(c))).length;
   return {
     held: (c: PeopleCandidate) => count(c) >= UNREADABLE_LIMIT,
     /** Counts the answer before it is bought. Returns false when the count was not saved, so the run stops instead of paying for it. */
     reserve: (c: PeopleCandidate) => {
-      const next = `${prefix(c)}${c.evidence_hash}:${count(c) + 1}`;
-      keys = keys.filter(k => !k.startsWith(prefix(c)) || k.startsWith(`${prefix(c)}${c.evidence_hash}:`)).concat(next);
+      keys = keys.concat(`${prefix(c)}${count(c) + 1}`);
       return recordCompleted(engine, checkpoint, keys);
     },
-    /** Takes the count back when no answer was bought or the answer was readable. */
+    /** Takes the count back when no answer was bought or the answer was readable. Returns false when that was not saved, so the phase fails visibly. */
     release: (c: PeopleCandidate) => {
-      const last = `${prefix(c)}${c.evidence_hash}:${count(c)}`;
+      const last = `${prefix(c)}${count(c)}`;
       keys = keys.filter(k => k !== last);
       return recordCompleted(engine, checkpoint, keys);
     },
@@ -179,33 +178,40 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     counts.candidates += todo.length;
     if (dryRun) { counts.would_label += todo.length; continue; }
     for (const c of todo) {
-      if (!(await stillConsented(engine, consent, model))) { stop = 'consent_changed'; break; }
-      if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
-      const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
-      if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
+      if (stop) break;
+      // This write can wait on retries, so the consent, source and note checks come after it, right before the notes are sent.
       if (!(await unreadable.reserve(c))) { stop = 'unreadable_count_not_saved'; break; }
-      const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides).catch(async (err: unknown) => { await unreadable.release(c); throw err; });
-      if (outcome.kind === 'stop') { await unreadable.release(c); stop = outcome.reason; break; }
-      counts.spent_usd += outcome.spent;
-      if (outcome.kind === 'label') await unreadable.release(c);
-      if (outcome.kind === 'unparsed') {
-        counts.unparsed++;
-        if (unreadable.held(c)) counts.held++;
-        continue;
+      let unread = false;
+      try {
+        if (!(await stillConsented(engine, consent, model))) { stop = 'consent_changed'; break; }
+        if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
+        const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
+        if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
+        const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides);
+        if (outcome.kind === 'stop') { stop = outcome.reason; break; }
+        counts.spent_usd += outcome.spent;
+        if (outcome.kind === 'unparsed') {
+          unread = true;
+          counts.unparsed++;
+          if (unreadable.held(c)) counts.held++;
+          continue;
+        }
+        if (!(await eligibleSources(engine, consent)).includes(sourceId)
+          || evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) { counts.discarded++; continue; }
+        await engine.executeRaw(`INSERT INTO people_candidate_labels (source_id, candidate_id, evidence_hash, label, model, suggested_aliases, fact_ids)
+          VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::bigint[])
+          ON CONFLICT (source_id, candidate_id) DO UPDATE SET evidence_hash = EXCLUDED.evidence_hash, label = EXCLUDED.label, model = EXCLUDED.model,
+            suggested_aliases = EXCLUDED.suggested_aliases, fact_ids = EXCLUDED.fact_ids, created_at = now()`,
+          [sourceId, c.candidate_id, c.evidence_hash, outcome.label, model, JSON.stringify(outcome.aliases), c.facts.map(f => f.id)]);
+        if (evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) {
+          await engine.executeRaw('DELETE FROM people_candidate_labels WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3', [sourceId, c.candidate_id, c.evidence_hash]);
+          counts.discarded++;
+          continue;
+        }
+        counts.labelled++;
+      } finally {
+        if (!unread && !(await unreadable.release(c))) stop = 'unreadable_count_not_saved';
       }
-      if (!(await eligibleSources(engine, consent)).includes(sourceId)
-        || evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) { counts.discarded++; continue; }
-      await engine.executeRaw(`INSERT INTO people_candidate_labels (source_id, candidate_id, evidence_hash, label, model, suggested_aliases, fact_ids)
-        VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::bigint[])
-        ON CONFLICT (source_id, candidate_id) DO UPDATE SET evidence_hash = EXCLUDED.evidence_hash, label = EXCLUDED.label, model = EXCLUDED.model,
-          suggested_aliases = EXCLUDED.suggested_aliases, fact_ids = EXCLUDED.fact_ids, created_at = now()`,
-        [sourceId, c.candidate_id, c.evidence_hash, outcome.label, model, JSON.stringify(outcome.aliases), c.facts.map(f => f.id)]);
-      if (evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) {
-        await engine.executeRaw('DELETE FROM people_candidate_labels WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3', [sourceId, c.candidate_id, c.evidence_hash]);
-        counts.discarded++;
-        continue;
-      }
-      counts.labelled++;
     }
     if (stop) break;
   }

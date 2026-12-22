@@ -632,7 +632,7 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
       page_id: take.page_id, active: true, resolved: false, eligibility: {}, excludeFacts: true, sortBy: 'since_date', oldestFirst: true,
       limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
     });
-    if (live.some((t) => t.id === take.id && t.claim === take.claim)) return true;
+    if (live.some((t) => t.id === take.id && takeClaimSig(t) === takeClaimSig(take))) return true;
     const before = seen.size;
     for (const t of live) seen.add(t.id);
     if (live.length < TAKE_RECHECK_PAGE || seen.size === before) return false;
@@ -650,7 +650,7 @@ async function judgedTakePage(engine: BrainEngine, take: Take): Promise<{ slug: 
 
 /**
  * Writes the verdict, and on an unmanaged brain the resolution, only while the take still holds the claim the judge
- * read (same id and claim, not a fact, active, unresolved, page servable). Page edits publish under the same page lock, so an edit
+ * read (same id, claim, holder and date, not a fact, active, unresolved, page servable). Page edits publish under the same page lock, so an edit
  * commits either before it, and nothing is written, or after it, and clears what was written. The insert locks the take
  * row against writers that take no page lock. Returns false when the take changed.
  */
@@ -686,9 +686,10 @@ async function applyManagedVerdict(engine: BrainEngine, take: Take, resolution: 
   if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
   // The resolution publishes against this exact revision, so the judged
-  // claim must be the row this revision's fence holds, and still not a fact.
+  // claim must be the row this revision's fence holds, and still not a fact. Its holder and date are checked on the row,
+  // which the revision projects: the fence can write the same date another way.
   const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
-  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.kind === 'fact') {
+  if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim || fenced.kind === 'fact' || !(await takeStillEligible(engine, take))) {
     throw new Error('the judged page changed during grading; it is graded again next run');
   }
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
@@ -1125,7 +1126,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         }
         // Marked applied only once the page is written. After a failure the verdict is dropped, so the next run grades the take again.
         await engine.executeRaw(`${appliedNow ? 'UPDATE take_grade_cache SET applied=true' : 'DELETE FROM take_grade_cache'}
-          WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, [...verdictKey]);
+          WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4 AND NOT applied`, [...verdictKey]);
       }
       if (appliedNow) {
         result.auto_applied += 1;

@@ -278,11 +278,11 @@ export function splitTranscriptByBudget(
     // Jitter window is the next 10% of budget after the 50% midpoint.
     const jitterRange = Math.max(1, Math.floor(limit * 0.1));
     const searchStart = Math.floor(limit * 0.5) + (hashInt % jitterRange);
-    const split = findBoundary(remaining, limit, searchStart);
+    const split = findBoundary(remaining, limit, searchStart) || (remaining.codePointAt(0)! > 0xffff ? 2 : 1);
     out.push(remaining.slice(0, split));
     remaining = remaining.slice(split);
   }
-  if (remaining.length > 0) out.push(remaining);
+  if (remaining.length > 0 || !out.length) out.push(remaining);
   return out;
 }
 

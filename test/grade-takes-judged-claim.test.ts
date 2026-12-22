@@ -14,6 +14,7 @@ import type { BrainEngine, Take, TakeBatchInput } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { defaultJudge, runPhaseGradeTakes, type GradeTakesOpts, type JudgeFn, type JudgeVerdict } from '../src/core/cycle/grade-takes.ts';
+import { guardTakeRows } from '../src/core/trust/fence-guard.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -88,6 +89,15 @@ for (const kind of testBackends()) {
       expect((await takes())[0]!.q).toBe('incorrect');
     });
 
+    test.each([['date', { since_date: '2020-02-01' }], ['holder', { holder: 'bob-example' }]] as const)('#12738: a take whose %s is corrected during the judge call is judged again', async (_field, over) => {
+      await engine.addTakesBatch([row()]);
+      const first = await grade(() => engine.addTakesBatch([row(over)]));
+      expect(first.details.auto_applied).toBe(0);
+      expect((await takes())[0]!.q).toBeNull();
+      expect(await cached()).toEqual([]);
+      expect((await grade()).details.auto_applied).toBe(1);
+    });
+
     test('#12738: a take superseded during the judge call is not resolved', async () => {
       await engine.addTakesBatch([row()]);
       const run = await grade(() => engine.supersedeTake(pageId, 1, { claim: EDITED, kind: 'bet', holder: 'alice-example', weight: 0.4 }));
@@ -154,6 +164,62 @@ for (const kind of testBackends()) {
       await edit;
       expect(await takes()).toEqual([{ row_num: 1, claim: EDITED, active: true, q: null, by: null }]);
       expect(await cached()).toEqual([]);
+    }, 60_000);
+
+    test.if(kind === 'postgres')('a batch that rewrites a claim and adds a take on the same page does not deadlock with a grade being saved', async () => {
+      await engine.addTakesBatch([row()]);
+      const transaction = engine.transaction;
+      let edit: Promise<unknown> | undefined;
+      engine.transaction = (fn => transaction.call(engine, async (tx: BrainEngine) => {
+        const lockPageKeys = tx.lockPageKeys.bind(tx);
+        tx.lockPageKeys = (async (...args: Parameters<BrainEngine['lockPageKeys']>) => {
+          const locked = await lockPageKeys(...args);
+          // An earlier test's page effects also run through this engine and lock their own page.
+          if (edit || !args[0].some(key => key.slug === `notes/judged-claim-${n}`)) return locked;
+          engine.transaction = transaction;
+          edit = engine.addTakesBatch([row({ claim: EDITED }), row({ row_num: 2, claim: 'A new take' })]).then(() => null, (err: unknown) => err);
+          for (let i = 0; i < 200; i++) {
+            const [waiting] = await watcher!<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            if (waiting!.n) break;
+            await Bun.sleep(50);
+          }
+          return locked;
+        }) as BrainEngine['lockPageKeys'];
+        return fn(tx);
+      })) as BrainEngine['transaction'];
+      let run: Awaited<ReturnType<typeof grade>>;
+      try { run = await grade(); } finally { engine.transaction = transaction; }
+      expect(await edit).toBeNull();
+      expect(run.details).toMatchObject({ auto_applied: 1, warnings: [] });
+      expect((await takes()).map(t => [t.claim, t.q])).toEqual([[EDITED, null], ['A new take', null]]);
+      expect(await cached()).toEqual([]);
+    }, 60_000);
+
+    test.if(kind === 'postgres').each(['addTakesBatch', 'guardTakeRows'] as const)('%s locks its pages in source and slug order, and before any take, as page edits do', async writer => {
+      const put = (slug: string) => engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Seed page.', timeline: '' });
+      const later = (await put(`notes/lock-order-${++n}-z`)).id;
+      const first = (await put(`notes/lock-order-${n}-a`)).id;
+      const rows = (claim: string) => [row({ page_id: later, claim }), row({ page_id: first, claim })];
+      await engine.addTakesBatch(rows(CLAIM));
+      const run = () => writer === 'addTakesBatch' ? engine.addTakesBatch(rows(EDITED))
+        : engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.write_trust_tier', 'external_untrusted', true)");
+          return (await guardTakeRows(tx, rows(EDITED).map(r => ({ ...r, active: true })), [])).length;
+        });
+      let write: Promise<unknown> | undefined;
+      await engine.transaction(async tx => {
+        const [holder] = await tx.executeRaw<{ pid: number }>('SELECT pg_backend_pid() AS pid FROM pages WHERE id = $1 FOR UPDATE', [first]);
+        write = run();
+        let waiting = 0;
+        for (let i = 0; !waiting && i < 40; i++) {
+          await Bun.sleep(50);
+          waiting = (await watcher!<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${holder!.pid} = ANY(pg_blocking_pids(pid))`)[0]!.n;
+        }
+        expect(waiting).toBe(1);
+        expect(await tx.executeRaw('SELECT id FROM pages WHERE id = $1 FOR UPDATE NOWAIT', [later])).toHaveLength(1);
+        expect(await tx.executeRaw('SELECT id FROM takes FOR UPDATE NOWAIT')).toHaveLength(2);
+      });
+      expect(await write).toBe(2);
     }, 60_000);
 
     test('#12739: a claim rewritten after it was graded is graded again and drops the old verdict', async () => {
