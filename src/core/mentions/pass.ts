@@ -719,24 +719,28 @@ async function saveAllEntries(
   return unsaved;
 }
 
-async function readGenerations(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[], lock: boolean): Promise<Map<string, string>> {
-  const rows = await engine.executeRaw<{ source_id: string; generation: string }>(
-    `SELECT source_id, generation::text AS generation FROM mention_index_status WHERE source_id = ANY($1::text[])${lock ? ' FOR SHARE' : ''}`,
+interface SourceGeneration { generation: string; policyHash: string | null }
+
+async function readGenerations(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[], lock: boolean): Promise<Map<string, SourceGeneration>> {
+  const rows = await engine.executeRaw<{ source_id: string; generation: string; policy_fingerprint: string | null }>(
+    `SELECT source_id, generation::text AS generation, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])${lock ? ' FOR SHARE' : ''}`,
     [sourceIds]);
-  return new Map(rows.map(r => [r.source_id, r.generation]));
+  return new Map(rows.map(r => [r.source_id, { generation: r.generation, policyHash: splitStoredFingerprint(r.policy_fingerprint).hash }]));
 }
 
-function sameGenerations(a: Map<string, string>, b: Map<string, string>): boolean {
+function sameGenerations(a: Map<string, SourceGeneration>, b: Map<string, SourceGeneration>): boolean {
   if (a.size !== b.size) return false;
-  for (const [k, v] of a) if (b.get(k) !== v) return false;
+  for (const [k, v] of a) if (b.get(k)?.generation !== v.generation) return false;
   return true;
 }
 
 /** Reconcile due pages of one source; returns counts and whether a gazetteer change stopped it. */
-async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, active: string[], allowCrossSource: boolean,
+async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, active: string[], fingerprint: string, allowCrossSource: boolean,
   opts: MentionPassOpts, deadline: number, result: MentionPassResult): Promise<void> {
   const genSources = allowCrossSource ? active : [sourceId];
   const generations = await readGenerations(engine, genSources, false);
+  // Another pass has stored a newer policy or archived set: the names read here are not the ones its generation stands for. A later change fails the check at publish.
+  if (generations.get(sourceId)?.policyHash !== fingerprint) return;
   let after = 0;
   for (;;) {
     rethrowIfAborted(opts.signal, 'mention pass aborted');
@@ -815,7 +819,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
          SELECT id, $1, rev::uuid, $4, $5::bigint, now() FROM unnest($2::int[], $3::text[]) AS x(id, rev)
          ON CONFLICT (page_id) DO UPDATE SET mention_revision = EXCLUDED.mention_revision, mention_version = EXCLUDED.mention_version,
            mention_generation = EXCLUDED.mention_generation, mentions_scanned_at = EXCLUDED.mentions_scanned_at`,
-        [sourceId, fresh.map(p => p.id), fresh.map(p => p.revision), MENTION_EXTRACTOR_VERSION, generations.get(sourceId) ?? '0']);
+        [sourceId, fresh.map(p => p.id), fresh.map(p => p.revision), MENTION_EXTRACTOR_VERSION, generations.get(sourceId)?.generation ?? '0']);
       return { fresh: fresh.length, created, removed: drop.length };
     });
     await beliefs?.commit(engine);
@@ -911,7 +915,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     step = 'reconcile';
     for (const sourceId of sources) {
       current = sourceId;
-      await reconcileSource(engine, sourceId, gazetteer, active, allowCrossSource, opts, deadline, result);
+      await reconcileSource(engine, sourceId, gazetteer, active, fingerprints.get(sourceId)!, allowCrossSource, opts, deadline, result);
       const pending = await countIndexDuePages(engine, sourceId, types.get(sourceId)!);
       result.remaining += pending;
       // A source whose name list is still unsaved stays pending and keeps its last completed pass time.

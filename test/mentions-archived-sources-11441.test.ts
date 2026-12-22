@@ -258,6 +258,32 @@ for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.en
       expect(await links(engine)).toContain('default:notes/live-note -> old:people/alice-example met/typed_ner');
     }, 180_000);
 
+    test('a pass that read its names before an archive writes nothing once another pass has recorded the archive', async () => {
+      await seedTwins(engine);
+      await engine.setConfig('link_resolution.cross_source', 'true');
+      await sweep(engine);
+      await page(engine, 'notes/live-note', 'note', 'Live note', 'Alice Example called.');
+      const executeRaw = engine.executeRaw;
+      let archived = false;
+      // The other pass records the archive and, with no time left, reconciles nothing, just before this one reads its generation.
+      engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+        if (!archived && sql.includes('generation::text AS generation')) {
+          archived = true;
+          await softDeleteSource(engine, 'old');
+          await runMentionPass(engine, { sourceId: 'default', deadline: 0 });
+        }
+        return executeRaw.call(this, sql, params);
+      } as BrainEngine['executeRaw'];
+      try {
+        expect(await runMentionPass(engine, { sourceId: 'default' })).toMatchObject({ created: 0, state: 'pending' });
+      } finally {
+        engine.executeRaw = executeRaw;
+      }
+      expect(archived).toBe(true);
+      await sweep(engine);
+      expect(await links(engine)).toEqual(['default:notes/live-note -> team:people/alice-example mentions/plain']);
+    }, 120_000);
+
     test('one-source passes: archiving a source no pass ever covered still moves its mentions to the active page', async () => {
       await seedTwins(engine);
       await page(engine, 'notes/live-note', 'note', 'Live note', 'Alice Example called.');

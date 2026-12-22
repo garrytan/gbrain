@@ -253,7 +253,8 @@ the last pass time.
 
 An archived source supplies no names: with `link_resolution.cross_source` on, a
 mention links to the active page that has the name. Its own links, and existing
-links into it, are kept unchanged until it is restored or purged. The next pass
+links into it, are kept until it is restored or purged (turning mention links off
+still removes the active pages' own). The next pass
 after a restore links its names again.
 
 ## Upgrading an existing brain
