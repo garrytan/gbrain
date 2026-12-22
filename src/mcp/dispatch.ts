@@ -1199,8 +1199,7 @@ async function markForRoom(engine: BrainEngine, opts: DispatchOpts, name: string
  * GBRA-498: room marks never cost a read. Over the cap, the unmarked answer goes out with the room_hints_unavailable
  * notice (reason response_cap) and a one-key _meta.room note, then with the notice alone, then bare.
  */
-async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Notice[]) => ToolResult, cap: (built: ToolResult) => Promise<unknown>, unmarked: Record<string, unknown>): Promise<ToolResult | null> {
-  const responseMeta = 'retrieval' in unmarked ? { ...unmarked, retrieval: withUnjudgedLibraries(unmarked.retrieval, 'response_cap') } : unmarked;
+async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Notice[]) => ToolResult, cap: (built: ToolResult) => Promise<unknown>, responseMeta: Record<string, unknown>): Promise<ToolResult | null> {
   const note = [roomResponseCapNotice()];
   const tries: Array<[Record<string, unknown>, Notice[]]> = [[{ ...responseMeta, room: { complete: false, unavailable: 'response_cap' } }, note], [responseMeta, note], [responseMeta, []]];
   for (const [meta, extra] of tries) {
@@ -1500,7 +1499,7 @@ async function dispatchResolvedCall(
       : assemble(budgeted, admitted, notices, responseMeta, hookOut?.meta);
     // Large pages: the egress backstop measures the final frame; a read over the connection's cap is refused whole, never cut.
     const over = await cap(out);
-    const fallback = over && room ? await roomCapFallback((meta, extra) => assemble(budgeted, [...admitted.filter(n => !n.code.startsWith('room_')), ...extra], [...notices, ...extra], meta, hookOut?.meta), cap, responseMeta) : null;
+    const fallback = over && room ? await roomCapFallback((meta, extra) => assemble(budgeted, [...admitted.filter(n => !n.code.startsWith('room_')), ...extra], [...notices, ...extra], meta, hookOut?.meta), cap, withUnjudgedLibraries(responseMeta, 'response_cap')) : null;
     if (fallback) return fallback;
     if (over) return fitRefusalNotices(admitted, over.cap, carried => errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true, notices: carried }));
     return out;
