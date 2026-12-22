@@ -98,7 +98,8 @@ For Codex, write `codex` in place of `claude-code`. Then start a new session. Fo
 
 The line `visibility: private` keeps a page from every agent that is not yours, unless this brain is set to show private pages to all
 of them. A new brain is not. Before you connect anyone else, check that `gbrain config get search.remote_private_pages` has no value
-and that `GBRAIN_REMOTE_PRIVATE_PAGES` is not set where the server runs.
+and that `GBRAIN_REMOTE_PRIVATE_PAGES` is not set where the server runs. A connection made with `--private-pages granted-sources` can
+read private pages too, so do not give that to anyone else.
 
 Do this only for pages you have looked at. The line `visibility: private` is on every page, also on those that were private in the old
 brain, and the script does not tell them apart. `records/pages.jsonl` has each page's own frontmatter as it was, and `sources.jsonl`
@@ -126,14 +127,18 @@ A page can hold a table of facts or takes, between lines such as `<!--- gbrain:f
 script leaves these tables out of the Markdown. A row in one can have been withdrawn, replaced or purged without a mark in the table,
 and an import would make it current again. So no fact or take comes into the new brain by itself.
 
-The first line of each such page says so in the new brain. `manifest.json` lists the pages under `tables_left_out`, each with how many
+Each such page says so at the top of its text. `manifest.json` lists the pages under `tables_left_out`, each with how many
 rows it lost, and counts them under `tables_left_out_total`. `pages-with-tables.jsonl` has their full text as it was stored. More
-than the table can be missing from the Markdown. When a table has no end line, everything after its first line is left out. The same
-goes for a page that only mentions such a line in its text. Look at the listed pages, and copy back what you want to keep.
+than the table can be missing from the Markdown. When the first and last lines of the tables do not pair up, all text between them is
+left out, or all text to the start or end of the page. The same goes for a page that only mentions such a line. Look at the listed
+pages, and copy back what you want to keep.
 
 Every fact and take is also a line in `records/facts.jsonl` or `records/takes.jsonl`. Have your agent go through them with you, and
 save one again only after you confirm that it is still true. It must not save them in bulk: that would bring back what you had withdrawn.
-When you are done with a page, delete its first line. The `status` on each line helps:
+When you are done with a page, you can delete the line that starts with `> The facts and takes in the tables of this page`. Delete only
+that one: the lines above it, between the two `---`, keep the page private.
+
+The `status` on each line helps:
 
 - `withdrawn_or_expired`: the fact was withdrawn, replaced, or is past its end date. `status_reason` says which.
 - `inactive`: the take had been replaced or closed.
@@ -165,7 +170,8 @@ no second page was saved. Change or remove the `id:` line if you want both.
 An import carries over a page's text, title, type, tags, timeline and frontmatter. A number in the frontmatter that gbrain would
 round, such as an account number of 16 digits or more, is written as text so that it keeps every digit. If a page's text has a line that
 gbrain reads as the start of the timeline, such as `<!-- timeline -->`, the import puts what follows it in the timeline. Nothing is lost,
-and `manifest.json` lists such pages under `text_read_as_timeline`.
+and `manifest.json` lists such pages under `text_read_as_timeline`. Blank space at the start and end of a page's text is dropped, and a
+page without a title gets one from its first heading or its name. `records/pages.jsonl` has both as they were.
 
 These come out only as JSON, because gbrain has no import for them: facts, takes, link context, open loops and the reasons they were
 closed, raw data, the ingest log, jobs, settings, page versions and access rules. Give the files to your agent, or read them yourself,

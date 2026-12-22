@@ -18,8 +18,6 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
 import { normalizeSlug } from '../src/core/utils.ts';
-import { stripFactsFence } from '../src/core/facts-fence.ts';
-import { stripTakesFence } from '../src/core/takes-fence.ts';
 import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../src/core/access/principals.ts';
 import { isBackupArchiveFile, readBackupArchive, readBackupManifest } from '../src/core/backup/archive.ts';
 import { protectNewBackupPath } from '../src/core/backup/private-path.ts';
@@ -297,24 +295,22 @@ function labelsOf(kind: string, key: Buffer, record: Record<string, any>, ctx: C
   return labels;
 }
 
-/** Any spelling of a line that opens or closes a table of facts or takes. */
-const TABLE_MARKER = /gbrain:(?:facts|takes):(end)?/g;
+/** Any spelling of a line that opens or closes a table of facts or takes, and such a line with nothing else on it. */
+const TABLE_MARK = /gbrain:(?:facts|takes):/, LONE_MARK = /^\s*<!-+\s*gbrain:(facts|takes):(begin|end)\s*-+>\s*$/;
 /**
- * A page's text without its tables of facts and takes, as gbrain hides them from others. What that leaves of a table (another
- * spelling, which an import repairs, or a line the cut put together) goes as well: from the first such line to the last, or to
- * the end of the text when that one closes nothing.
+ * A page's text, or its timeline, without its tables of facts and takes, and how many rows that left out. A table goes from its first
+ * line to its end line. When those lines do not pair up, so that a row could be left behind, everything goes from the first one to the
+ * last, from the start when the table opened before this text (`open`), and to the end when nothing closes it.
  */
-function withoutTables(text: string): string {
-  let left = stripTakesFence(stripFactsFence(text));
-  for (let found = [...left.matchAll(TABLE_MARKER)]; found.length > 0; found = [...left.matchAll(TABLE_MARKER)]) {
-    const last = found.at(-1)!, lineEnd = last[1] ? left.indexOf('\n', last.index) : -1;
-    left = left.slice(0, left.lastIndexOf('\n', found[0]!.index) + 1) + (lineEnd === -1 ? '' : left.slice(lineEnd + 1));
-  }
-  return left;
+function withoutTables(text: string, open = false): { left: string; rows: number; open: boolean } {
+  const lines = text.split('\n'), marks = lines.flatMap((line, at) => TABLE_MARK.test(line) ? [at] : []), lone = marks.map(at => LONE_MARK.exec(lines[at]!));
+  const isRow = (line = ''): boolean => line.trim().startsWith('|'), isRule = (line = ''): boolean => /^\|[\s:|-]*-[\s:|-]*$/.test(line.trim());
+  const paired = !open && lone.length % 2 === 0 && lone.every((mark, i) => i % 2 ? mark?.[2] === 'end' && mark[1] === lone[i - 1]?.[1] : mark?.[2] === 'begin'), closed = lone.at(-1)?.[2] === 'end';
+  const first = lines[marks[0] ?? 0]!, from = open || (first.includes(':end') && !first.includes(':begin')) ? 0 : marks[0] ?? 0;
+  const to = marks.length === 0 ? (open ? lines.findLastIndex(isRow) : -1) : closed ? marks.at(-1)! : lines.length - 1;
+  const goes = (at: number): boolean => paired ? marks.some((begin, i) => i % 2 === 0 && at >= begin && at <= marks[i + 1]!) : at >= from && at <= to;
+  return { left: lines.filter((_, at) => !goes(at)).join('\n'), rows: lines.filter((line, at) => goes(at) && isRow(line) && !isRule(line) && !isRule(lines[at + 1])).length, open: marks.length > 0 && !closed };
 }
-
-/** How many rows of tables `text` has: its lines that open with a pipe, without the two that head each table. */
-const rowsIn = (text: string): number => (text.match(/^[ \t]*\|/gm)?.length ?? 0) - 2 * (text.match(/^[ \t]*\|[ \t:|-]*-[ \t:|-]*$/gm)?.length ?? 0);
 
 /** A number as its digits and the place of the last one, so that `2.50` is `2.5` and `1e3` is `1000`. */
 function decimal(number: string): string {
@@ -431,10 +427,10 @@ function writeRecords(table: RedbTable, out: Output, summary: RecoverSummary): v
 function exportPage(table: RedbTable, ctx: Context, out: Output, summary: RecoverSummary, [key, value]: [Buffer, Buffer], record: Record<string, any>): void {
   const deleted = record.deleted_at_us != null;
   try {
-    const body = bodyOf(table, ctx, record), { id, source_id, slug } = record;
-    const page = { ...record, frontmatter: exactFrontmatter(value), compiled_truth: withoutTables(body.truth), timeline: withoutTables(body.timeline) } as unknown as Page;
+    const body = bodyOf(table, ctx, record), { id, source_id, slug } = record, truth = withoutTables(body.truth), timeline = withoutTables(body.timeline, truth.open);
+    const page = { ...record, frontmatter: exactFrontmatter(value), compiled_truth: truth.left, timeline: timeline.left } as unknown as Page;
     if (page.compiled_truth !== body.truth || page.timeline !== body.timeline) {
-      const rows = rowsIn(`${body.truth}\n${body.timeline}`) - rowsIn(`${page.compiled_truth}\n${page.timeline}`);
+      const rows = truth.rows + timeline.rows;
       summary.tables_left_out.push({ id, source_id, slug, rows });
       summary.tables_left_out_total.pages++;
       summary.tables_left_out_total.rows += rows;
@@ -457,7 +453,7 @@ pages/<source>/             live pages as Markdown. Import them into a new, empt
                             After the import your agent finds none of them, and the brain looks empty to it, until you name yourself as its owner:
                             ${AGENT}
 pages-with-tables.jsonl     the text, as it was stored, of each page that had a table of facts or takes${s.tables_left_out.length ? ` (${s.tables_left_out_total.pages} pages with ${s.tables_left_out_total.rows} rows here)` : ' (none here)'}. The tables are not in the Markdown, because an import would make every row current again.
-                            Each of those pages says so in its first line. Save a fact or take again only after the owner has confirmed that one. Never save them all at once.
+                            Each of those pages says so at the top of its text. Save a fact or take again only after the owner has confirmed that one. Never save them all at once.
 deleted-pages/<source>/     pages that were deleted. Do not import them unless you want them back.
 .../_by-id/<source>/        pages gbrain import cannot take under their own name${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>
 records/<type>.jsonl        every record as JSON, one per line, pages included, with every field and id the engine stored. gbrain cannot import these files.

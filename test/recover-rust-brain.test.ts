@@ -311,7 +311,7 @@ describe('what it cannot read', () => {
     const row = (claim: string, context = ''): string => `Ambermarble ${claim} | fact | 1.0 | world | medium |  |  |  | ${context} |`;
     const takes = `${marker('takes', 'begin')}\n| # | claim | kind | who | weight | since | source |\n|${'---|'.repeat(7)}\n| 1 | Ambermarble take | take | brain | 0.6 | 2026-01 | x |\n${marker('takes', 'end')}`;
     const pages: Record<string, { compiled_truth: string; timeline?: string }> = {
-      'people/a': { compiled_truth: `Intro a\n\n## Facts\n\n${facts(row('one'), row('two'))}\n\nMiddle a\n\n## Takes\n\n${takes}\n\nEnd a` },
+      'people/a': { compiled_truth: `Intro a\n\n## Facts\n\n${facts(row('one'), row('two'))}\n\nMiddle a\n\n## Takes\n\n${takes}\n\nEnd a\n\n| Plain | table |\n|---|---|\n| stays | here |` },
       // An end line quoted in a cell, which one reader of the table takes for the end and another does not.
       'people/b': { compiled_truth: `Intro b\n\n${facts(row('three', `\`${marker('facts', 'end')}\``), row('four'))}\n\nEnd b` },
       'people/c': { compiled_truth: 'Intro c', timeline: `- 2026-01-01 | met\n\n${facts(row('five'))}` },
@@ -320,21 +320,31 @@ describe('what it cannot read', () => {
       'people/f': { compiled_truth: `Intro f\n\n${takes.replaceAll('<!---', '<!--')}\n\nEnd f` },
       'people/g': { compiled_truth: `Intro g\n\n${facts(row('seven')).replace(':begin', `:be${marker('takes', 'begin')}${marker('takes', 'end')}gin`)}\n\nEnd g` },
       'people/h': { compiled_truth: `Intro h\n\n${takes.replaceAll('<!---', '<!--').split('\n').slice(0, -1).join('\n')}\n\nAfter a table with no end line` },
-      'people/i': { compiled_truth: 'Intro i, which has no table' },
+      // An end line inside a row, in a table that has a row after it, in one that never ends, and in one that runs on into the timeline.
+      'people/i': { compiled_truth: `Intro i\n\n${facts(row('eight', marker('facts', 'end')), row('nine')).replace('| 2 |', '\u00a0| 2 |')}\n\nEnd i` },
+      'people/j': { compiled_truth: `Intro j\n\n${facts(row('ten', marker('facts', 'end')), row('eleven')).split('\n').slice(0, -1).join('\n')}` },
+      'people/k': { compiled_truth: `Intro k\n\n${marker('facts', 'begin')}`, timeline: `${facts(row('twelve')).split('\n').slice(1).join('\n')}\n\n- 2026-01-02 | called` },
+      'people/l': { compiled_truth: `Intro l\n\n${marker('facts', 'begin')}`, timeline: `${facts(row('thirteen')).split('\n').slice(1, -1).join('\n')}\n\n- 2026-01-03 | wrote` },
+      // Two tables whose lines cross.
+      'people/m': { compiled_truth: `Intro m\n\n${marker('takes', 'begin')}\n${facts(row('fourteen')).replace(marker('facts', 'end'), marker('takes', 'end'))}\n${row('fifteen')}\n${marker('facts', 'end')}\n\nEnd m` },
+      'people/n': { compiled_truth: `Intro n\n\n${marker('facts', 'begin')}\n| 1 | ${row('sixteen')}\n${marker('takes', 'end')}\n| 2 | ${row('seventeen')}\n${marker('takes', 'begin')}\n${marker('facts', 'end')}\n\nEnd n` },
+      'people/o': { compiled_truth: `| 1 | ${row('eighteen')}\n${marker('facts', 'end')}\n| 2 | ${row('nineteen')}\n${marker('facts', 'end')}\n\nEnd o` },
+      'people/p': { compiled_truth: `Intro p\n\n${marker('facts', 'begin')}`, timeline: `| 1 | ${row('twenty')}\n${facts(row('twenty-one'))}\n\n- 2026-01-05 | wired` },
+      'people/q': { compiled_truth: `Intro q, which has no table`, timeline: '- 2026-01-04 | paid' },
     };
     const { root, summary } = exported('tables', [OPEN, ...Object.entries(pages).flatMap(([slug, page], i) => pageRows(i + 1, 'default', slug, page))]);
-    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 7);
-    expect(summary.tables_left_out.map(page => [page.slug, page.rows])).toEqual([3, 2, 1, 1, 1, 1, 1].map((rows, i) => [withTables[i]!, rows]));
-    expect(summary.tables_left_out_total).toEqual({ pages: 7, rows: 10 });
+    const stored = readFileSync(join(root, 'pages-with-tables.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), withTables = Object.keys(pages).slice(0, 15);
+    expect(summary.tables_left_out.map(page => [page.slug, page.rows])).toEqual([3, 2, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2, 2].map((rows, i) => [withTables[i]!, rows]));
+    expect(summary.tables_left_out_total).toEqual({ pages: 15, rows: 23 });
     expect(stored).toEqual(withTables.map((slug, i) => ({ id: i + 1, source_id: 'default', slug, timeline: '', ...pages[slug] })));
     const texts = Object.keys(pages).map(slug => readFileSync(join(root, 'pages', 'default', `${slug}.md`), 'utf8'));
     expect(texts.join('')).not.toMatch(/Ambermarble|gbrain:/);
-    expect(texts.map(text => /^> The facts and takes in the tables of this page \((\d) rows\) were not imported .* on the line with "id":(\d)\. /m.exec(text)?.slice(1))).toEqual([['3', '1'], ['2', '2'], ['1', '3'], ['1', '4'], ['1', '5'], ['1', '6'], ['1', '7'], undefined]);
-    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro f', 'End f', 'Intro g', 'End g', 'Intro h', 'Intro i, which has no table']) expect(texts.join('')).toContain(kept);
+    expect(texts.map(text => /^> The facts and takes in the tables of this page \((\d) rows\) were not imported .* on the line with "id":(\d+)\. /m.exec(text)?.slice(1))).toEqual([['3', '1'], ['2', '2'], ['1', '3'], ['1', '4'], ['1', '5'], ['1', '6'], ['1', '7'], ['2', '8'], ['2', '9'], ['1', '10'], ['1', '11'], ['1', '12'], ['2', '13'], ['2', '14'], ['2', '15'], undefined]);
+    for (const kept of ['Intro a', 'Middle a', 'End a', 'Intro b', 'End b', 'Intro c', 'met', 'Intro d', 'Intro f', 'End f', 'Intro g', 'End g', 'Intro h', 'Intro i', 'End i', 'Intro j', 'Intro k', 'called', 'Intro l', 'wrote', 'Intro m', 'End m', 'Intro n', 'End n', 'End o', 'Intro p', 'wired', 'Intro q, which has no table', 'paid', '| stays | here |']) expect(texts.join('')).toContain(kept);
     mkdirSync(home);
     const gbrain = async (...args: string[]): Promise<string> => { const run = await runCli(args, { home, cwd: home, timeoutMs: 110_000 }); expect(run.exitCode, run.stderr).toBe(0); return run.stdout; };
     await gbrain('init', '--pglite', '--no-embedding');
-    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 8, skipped: 0, errors: 0 });
+    expect(JSON.parse(await gbrain('import', join(root, 'pages', 'default'), '--source', 'default', '--no-embed', '--json'))).toMatchObject({ imported: 16, skipped: 0, errors: 0 });
     expect((await gbrain('recall', '--grep', 'Ambermarble', '--json')) + (await gbrain('takes', 'list', '--json')) + (await gbrain('search', 'Ambermarble', '--json'))).not.toContain('Ambermarble ');
     expect(await gbrain('get', 'people/a')).toContain('(3 rows) were not imported from the old brain');
     // Nobody but the owner sees the pages until the owner opens them.
