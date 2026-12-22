@@ -12,11 +12,12 @@
  * gbrain, can mark a session. Text that merely mentions the excerpt format, such as
  * a source file the agent read, never does.
  */
-import { extractLibrarySlugsFromText, hasLibraryQuoteFence } from './envelope-markers.ts';
+import { extractLibrarySlugsFromText, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
 const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
+const LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
 const SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
 const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
 /** One shell word, quoted or not. Each alternative starts differently, so matching never backtracks far. */
@@ -145,6 +146,8 @@ export class LibraryMarkTracker {
   /** Session ids and output files of gbrain commands whose text comes back through a later call. */
   private readonly pending = new Set<string>();
   private readonly slugSet = new Set<string>();
+  private readonly namedSet = new Set<string>();
+  private readonly listCallIds = new Set<string>();
   private isMarked = false;
 
   /** `readSpilled` returns the text of a tool result the harness moved to a side file, or null when it can't be read. */
@@ -152,6 +155,8 @@ export class LibraryMarkTracker {
 
   get marked(): boolean { return this.isMarked; }
   get slugs(): string[] { return [...this.slugSet].sort(); }
+  /** Libraries that gbrain calls and results named, with or without an excerpt. Naming one marks nothing. */
+  get named(): string[] { return [...this.namedSet].sort(); }
 
   /** Start marked, for a session that continues a marked one. */
   inherit(): void { this.isMarked = true; }
@@ -162,10 +167,18 @@ export class LibraryMarkTracker {
     const results: ToolPart[] = [];
     collectParts(entry, calls, results);
     for (const c of calls) {
-      if (c.id) (servesLibraryText(c.name, c.payload) || this.collectsPending(c.payload) ? this.servingCallIds : this.otherCallIds).add(c.id);
+      const serves = servesLibraryText(c.name, c.payload);
+      if (serves) for (const s of librarySlugsInArguments(payloadText(c.payload))) this.namedSet.add(s);
+      if (!c.id) continue;
+      if (c.name && LIBRARY_LIST_TOOL_RE.test(c.name)) this.listCallIds.add(c.id);
+      (serves || this.collectsPending(c.payload) ? this.servingCallIds : this.otherCallIds).add(c.id);
     }
     for (const r of results) {
-      if (this.isServing(r)) this.markFrom(r.payload);
+      const serves = this.isServing(r);
+      if (serves) this.markFrom(r.payload);
+      if (serves || (r.id !== null && this.listCallIds.has(r.id)) || (r.name !== null && LIBRARY_LIST_TOOL_RE.test(r.name))) {
+        for (const text of strings(r.payload)) for (const s of librarySlugsInResult(text)) this.namedSet.add(s);
+      }
     }
   }
 

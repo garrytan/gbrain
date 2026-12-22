@@ -11,7 +11,7 @@ import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
-import { isSummaryRole, librarySlugsInMessages, removeRevokedLibraryText, type ScrubMessage, writtenAt } from '../core/libraries/prompt-scrub.ts';
+import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
 const LOOKUP_TIMEOUT_MS = 600;
 /** Sorts before every real time: an excerpt that carried no time could be anywhere. */
@@ -101,7 +101,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   /** A session without an id keeps no record: its visible excerpts are still checked on every call. */
   return async function removeLostLibraryText<T extends ScrubMessage>(sessionId: string | null, lists: T[][]): Promise<T[][]> {
     const messages = lists[0] ?? [];
-    const seen = librarySlugsInMessages(messages);
+    const { excerpts: seen, named } = libraryUseInMessages(messages);
     const recorded = sessionId ? load(sessionId) : new Map<string, UsedLibrary>();
     const used = new Map(recorded);
     for (const [slug, i] of seen) {
@@ -113,7 +113,8 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       used.set(slug, first);
       if (sessionId) save(sessionId, slug, 'first', at);
     }
-    if (used.size === 0) return lists;
+    const onlyNamed = named.filter((slug) => !used.has(slug));
+    if (used.size === 0 && onlyNamed.length === 0) return lists;
     const readable = await readSlugs();
     const cuts: Array<{ slug: string; from: number; lostAt: number }> = [];
     for (const [slug, { firstAt, lostAt }] of used) {
@@ -127,7 +128,9 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       const from = Math.min(seen.get(slug) ?? Number.POSITIVE_INFINITY, recorded.has(slug) ? firstPossibleReply(messages, firstAt) : Number.POSITIVE_INFINITY);
       cuts.push({ slug, from, lostAt: since });
     }
-    return lists.map((list) => cuts.reduce<T[]>((acc, cut) => removeRevokedLibraryText(acc, cut), list));
+    for (const slug of onlyNamed) if (!readable?.has(slug)) cuts.push({ slug, from: Number.POSITIVE_INFINITY, lostAt: now() });
+    const excerptsIn = lists.flat();
+    return lists.map((list) => cuts.reduce<T[]>((acc, cut) => removeRevokedLibraryText(acc, { ...cut, excerptsIn }), list));
   };
 }
 

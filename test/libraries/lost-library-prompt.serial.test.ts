@@ -300,6 +300,34 @@ describe('the library prompt gate', () => {
     expect((await gate('s', [history]))[0]).toEqual(history);
   });
 
+  test('a library that was only listed or reported on leaves the prompt with its access, and its record stays empty', async () => {
+    let answer = new Set(['camp-news']);
+    const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir });
+    const listed: Msg[] = [
+      ...BEFORE,
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__library_list', content: [{ type: 'text', text: '{"libraries":[{"library_slug":"camp-news","title":"Camp News"}]}' }], timestamp: T0 },
+      { role: 'assistant', content: 'You can search one paper.', timestamp: T0 + 1 },
+    ];
+    expect((await gate('s', [listed]))[0]).toEqual(listed);
+    answer = new Set();
+    const [out] = await gate('s', [listed]);
+    expect(JSON.stringify(out)).not.toMatch(/camp-news|Camp News/);
+    expect([...out!.slice(0, 2), out![3]]).toEqual([...BEFORE, listed[3]!]);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test('copies of an excerpt go for each of two libraries lost together', async () => {
+    const gate = createLibraryPromptGate({ readSlugs: async () => new Set(), dir: () => dir });
+    const wool = 'nine hundred wool blankets reached the synthetic park on Thursday';
+    const silk = 'the synthetic theatre sold silk programmes for ten cents on Friday';
+    const both: Msg[] = [
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__query', content: [{ type: 'text', text: `${excerpt('one', wool)}\n${excerpt('two', silk)}` }], timestamp: T0 },
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: `copy: ${wool}` }], timestamp: T0 + 1 },
+      { role: 'toolResult', toolCallId: 'c3', toolName: 'read', content: [{ type: 'text', text: `copy: ${silk}` }], timestamp: T0 + 2 },
+    ];
+    expect(JSON.stringify(await gate('s', [both]))).not.toMatch(/blankets|programmes/);
+  });
+
   test('a conversation without a session id keeps no record and never affects another one', async () => {
     const gate = createLibraryPromptGate({ readSlugs: async () => new Set(), dir: () => dir });
     expect(JSON.stringify(await gate(null, [consulted('camp-news', 'canvas')]))).not.toContain('canvas-tents');

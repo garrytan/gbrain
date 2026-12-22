@@ -111,8 +111,10 @@ error such as `library_range_not_supported`.
   contains the excerpt format changes nothing, and nothing already saved is deleted.
 - **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
-  removes the excerpts, the replies written while it was readable plus the first one after, and compaction
-  summaries. Your messages, other libraries and later replies stay, and granting access again brings the text back. If the check can't
+  removes the excerpts and results that repeat a passage from them, coverage notices, library lists and
+  citation ids, the replies written while it was readable plus the first one after, and compaction
+  summaries. Your messages, other libraries and later replies stay, and granting access again brings the text back.
+  Notes the assistant wrote in its own words to a file or to another tool stay there. If the check can't
   be answered (the brain is remote, or no `gbrain serve` is running and the brain is on PGLite or has
   members), the library text is left out of that call. Conversations that never used a library are not checked.
   Claude Code, Codex and other clients own their open chat window: gbrain can't remove text already in it.

@@ -53,3 +53,37 @@ export function extractLibrarySlugsFromText(text: string): string[] {
   return [...found].sort();
 }
 export const extractLibraryFenceSlugs = extractLibrarySlugsFromText;
+
+const SLUG = '[a-z0-9][a-z0-9_-]{0,63}';
+const LIBRARY_SLUG_ARGUMENT_RE = new RegExp(String.raw`\blibrary_slug\\*["']?\s*:\s*\\*["'](${SLUG})`, 'g');
+const LIBRARIES_ARGUMENT_RE = /\blibraries\\*["']?\s*:\s*(?:\[([\s\\"',a-z0-9_-]*)\]|\\*["']([a-z0-9_,\s-]+)\\*["'])/g;
+const LIBRARIES_FLAG_RE = /--libraries(?:=|\s+)\\*["']?([a-z0-9][a-z0-9_,-]*)/g;
+
+/** Libraries the arguments of a gbrain call name: `libraries`, `library_pins` or a citation id. */
+export function librarySlugsInArguments(text: string): string[] {
+  const found = new Set(extractLibrarySlugsFromText(text));
+  for (const m of text.matchAll(LIBRARY_SLUG_ARGUMENT_RE)) found.add(m[1]!);
+  for (const re of [LIBRARIES_ARGUMENT_RE, LIBRARIES_FLAG_RE]) {
+    for (const m of text.matchAll(re)) for (const slug of (m[1] ?? m[2] ?? '').match(/[a-z0-9][a-z0-9_-]{0,63}/g) ?? []) found.add(slug);
+  }
+  return [...found];
+}
+
+/** Matches a JSON field, never the same words inside a quoted page: there the quotes are escaped. */
+const LIBRARY_SLUG_FIELD_RE = new RegExp(String.raw`"library_slug"\s*:\s*"(${SLUG})"`, 'g');
+/** Rows of `gbrain library list`, and the first line of `gbrain library status`. */
+const LIBRARY_ROW_RE = new RegExp(String.raw`^(${SLUG})\t[a-z0-9_-]+\t[^\t\n]+\t[a-z_]+\t`, 'gm');
+const LIBRARY_STATUS_RE = new RegExp(String.raw`^Library "(${SLUG})" \(`, 'g');
+
+/**
+ * Libraries one text of a gbrain result reports on, excerpt or not: its evidence block,
+ * `library_evidence`, or a library list. A page that merely quotes these formats is not counted.
+ */
+export function librarySlugsInResult(text: string): string[] {
+  const found = new Set<string>();
+  const block = text.startsWith(LIBRARY_EVIDENCE_BLOCK_HEADER) ? 0 : text.indexOf(`\n${LIBRARY_EVIDENCE_BLOCK_HEADER}\n`);
+  if (block >= 0) for (const slug of librarySlugsInArguments(text.slice(block))) found.add(slug);
+  const fields = /^\s*\{/.test(text) ? [LIBRARY_SLUG_FIELD_RE] : [LIBRARY_ROW_RE, LIBRARY_STATUS_RE];
+  for (const re of fields) for (const m of text.matchAll(re)) found.add(m[1]!);
+  return [...found];
+}

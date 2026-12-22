@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
-import { LIBRARY_TEXT_REMOVED, librarySlugsInMessages, removeRevokedLibraryText, type ScrubMessage } from '../../src/core/libraries/prompt-scrub.ts';
+import { LIBRARY_TEXT_REMOVED, librarySlugsInMessages, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage } from '../../src/core/libraries/prompt-scrub.ts';
 
 const excerpt = (slug: string) => fenceLibraryExcerpt({
   librarySlug: slug,
@@ -70,5 +70,73 @@ describe('removeRevokedLibraryText', () => {
 
   test('finds nothing in a conversation without a library excerpt', () => {
     expect(librarySlugsInMessages([{ role: 'user', content: 'hi' }, { role: 'toolResult', toolName: 'read', content: excerpt('sf-call-1906') }]).size).toBe(0);
+  });
+
+  const cut = (msgs: ScrubMessage[], from = librarySlugsInMessages(msgs).get('sf-call-1906') ?? Number.POSITIVE_INFINITY) =>
+    removeRevokedLibraryText(msgs, { slug: 'sf-call-1906', from, lostAt: at(50) });
+  const cit = 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef';
+
+  test('takes the library and its citation ids out of the calls that opened it, in every call format, and keeps the question', () => {
+    const args = { query: 'camps', libraries: ['sf-call-1906', 'other-paper'], citation_id: cit };
+    const json = JSON.stringify(args);
+    const msgs: ScrubMessage[] = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'gbrain__query', arguments: args }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'c2', name: 'mcp__gbrain__library_cite', input: args }] },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c3', type: 'function', function: { name: 'gbrain__query', arguments: json } }] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c4', name: 'gbrain__query', args }] },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__query', content: [{ type: 'text', text: excerpt('sf-call-1906') }] },
+    ];
+    const out = cut(msgs);
+    expect(JSON.stringify(out)).not.toMatch(/sf-call-1906|sn00000001/);
+    expect(out[0]!.content).toEqual([{ type: 'toolCall', id: 'c1', name: 'gbrain__query', arguments: { query: 'camps', libraries: ['[omitted]', 'other-paper'], citation_id: '[omitted]' } }]);
+    expect(JSON.parse(((out[2]!.tool_calls as Array<{ function: { arguments: string } }>)[0]!).function.arguments)).toMatchObject({ query: 'camps', libraries: ['[omitted]', 'other-paper'] });
+  });
+
+  test('keeps only what pairs a removed result with its call, whatever field held the text', () => {
+    const extra = { details: excerpt('sf-call-1906'), result: 'tents', output: 'tents', text: 'tents', excerpt: 'tents' };
+    const out = cut([
+      { role: 'tool', tool_call_id: 'c1', name: 'gbrain__query', content: excerpt('sf-call-1906'), ...extra },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: excerpt('sf-call-1906'), ...extra }, { type: 'text', text: 'My own words.' }] },
+    ], 0);
+    expect(out).toEqual([
+      { role: 'tool', tool_call_id: 'c1', name: 'gbrain__query', content: LIBRARY_TEXT_REMOVED },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: LIBRARY_TEXT_REMOVED }, { type: 'text', text: 'My own words.' }] },
+    ]);
+  });
+
+  test('removes coverage notices and library lists without an excerpt, and leaves the replies around them', () => {
+    const notice = '[gbrain reference_library_evidence]\n[coverage library=sf-call-1906 state=missing_issue] No scan for 1906-04-20.';
+    const list = JSON.stringify({ libraries: [{ library_slug: 'sf-call-1906', title: 'Synthetic Call' }] });
+    const msgs: ScrubMessage[] = [
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__query', content: [{ type: 'text', text: '{"results":[]}' }, { type: 'text', text: notice }] },
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'gbrain__library_list', content: [{ type: 'text', text: list }] },
+      { role: 'assistant', content: 'Your seat is by the window.' },
+    ];
+    expect(libraryUseInMessages(msgs)).toEqual({ excerpts: new Map(), named: ['sf-call-1906'] });
+    const out = cut(msgs);
+    expect(JSON.stringify(out)).not.toMatch(/sf-call-1906|1906-04-20|Synthetic Call/);
+    expect(out[2]).toEqual(msgs[2]!);
+  });
+
+  test('removes a copy of an excerpt from any other result, in both result formats, and keeps unrelated ones', () => {
+    const passage = 'The relief camp in the synthetic park held nine hundred tents by Thursday evening';
+    const quote = fenceLibraryExcerpt({ librarySlug: 'sf-call-1906', citationId: cit, text: `${passage}.\nBread was "free".` });
+    const msgs: ScrubMessage[] = [
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__recall', content: [{ type: 'text', text: JSON.stringify({ facts: [], library_evidence: { items: [{ library_slug: 'sf-call-1906', quote }] } }) }] },
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: `notes.md\n> ${passage.toUpperCase()}!` }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c3', content: `copied: ${passage}` }] },
+      { role: 'toolResult', toolCallId: 'c4', toolName: 'read', content: [{ type: 'text', text: 'The relief camp has its own page in the user guide.' }] },
+    ];
+    const out = cut(msgs);
+    expect(JSON.stringify(out).toLowerCase()).not.toContain('nine hundred');
+    expect(out[3]).toEqual(msgs[3]!);
+  });
+
+  test('a personal page that quotes these formats names no library', () => {
+    const page = 'Notes: libraries: ["react"], "library_slug": "react", Library "react" (v19)';
+    expect(libraryUseInMessages([
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'gbrain__query', arguments: { query: 'react library' } }] },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__query', content: [{ type: 'text', text: JSON.stringify({ results: [{ chunk_text: page }] }) }] },
+    ]).named).toEqual([]);
   });
 });

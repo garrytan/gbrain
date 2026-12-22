@@ -8,7 +8,7 @@ bump: patch
 
 ### Added
 - Saved conversations, compaction and session-end capture, dream input, session names and Memorable receipts keep the user's messages and everything before a library excerpt, and replace later assistant replies and tool arguments with a short note, across Claude Code, Codex, OpenClaw, Grok, Gemini CLI and Hermes.
-- The OpenClaw context engine removes excerpts, replies based on them and compaction summaries of a revoked or disconnected library before each model call, and restores them if access returns.
+- The OpenClaw context engine removes excerpts and copies of them, citation ids, library notices, replies based on them and compaction summaries of a revoked or disconnected library before each model call, and restores them if access returns.
 - Library searches honour `-word` and `-"a phrase"` exclusions.
 
 ### Fixed

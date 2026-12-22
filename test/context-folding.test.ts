@@ -1840,4 +1840,30 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
     expect(existsSync(lockA)).toBe(true);
     rmSync(lockA, { recursive: true, force: true });
   });
+
+  it('never stores a tool output that carries a reference-library notice or citation, and still folds the others', async () => {
+    await inIsolatedHome(async () => {
+      const engine = createGBrainContextEngine({ workspaceDir });
+      const notice = `${bigOutput('notice', 120)}[gbrain reference_library_evidence]\n[coverage library=camp-news state=missing_issue] No scan for that day.\n`;
+      const citation = `${bigOutput('citation', 120)}cit:v1:camp-news:0123456789abcdef:newspaper-ocr:sn00000001#raw_bytes=0-120\n`;
+      const messages = [
+        { role: 'user', content: 'Look at these files.' },
+        ...makeToolTurn('tc_1', 'read', notice),
+        ...makeToolTurn('tc_2', 'read', citation),
+        ...makeToolTurn('tc_3', 'read', bigOutput('plain', 240)),
+        ...makeToolTurn('tc_4', 'grep', bigOutput('recent', 120)),
+        ...makeToolTurn('tc_5', 'bash', bigOutput('newest', 120)),
+      ];
+      const tokens = Math.ceil(JSON.stringify(messages).length / 4);
+      const assembled = await foldViaCompact(engine, { sessionId: 'sess-library', messages, tokenBudget: Math.floor(tokens * 0.8) });
+      const texts = assembled.messages.filter((m) => m.role === 'toolResult').map((m) => (m.content as Array<{ text: string }>)[0]!.text);
+      expect(texts[0]).toBe(notice);
+      expect(texts[1]).toBe(citation);
+      expect(texts[2]).toContain('[folded f1: output of read');
+      const files = readdirSync(tmpHome, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+      const stored = files.map((f) => readFileSync(join(f.parentPath, f.name), 'utf8')).join('\n');
+      expect(stored).toContain('START plain header line');
+      expect(stored).not.toContain('camp-news');
+    });
+  });
 });
