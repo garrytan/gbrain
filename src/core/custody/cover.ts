@@ -4,14 +4,18 @@
  *
  * Only the functions here make a cover, and `applyChange` and `discard` refuse to end a copy without one.
  */
-import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { receiptHolds, type OpenedEntry, type StoreTarget } from './bundle.ts';
+import { ChangeConflictError, dropSealed, reachedStep } from './change.ts';
 import { openVersion } from './entries.ts';
 import { openEnvelope, sealedDigest } from './envelope.ts';
 import { custodyError, isCustodyError } from './errors.ts';
+import { shellPath } from './shown.ts';
 import { provenAt, storedFiles, type Session } from './state.ts';
 import type { CustodyState, VersionRecord } from './types.ts';
+import { moveNew } from './unnamed.ts';
 
 export interface Cover { readonly digests: ReadonlySet<string>; readonly everything: boolean }
 const made = new WeakSet<Cover>();
@@ -61,9 +65,25 @@ export const contentsOf = (folders: readonly string[]): string[][] => folders.ma
   return `${relative(folder, path)}\0${item.isFile() ? sealedDigest(readFileSync(path)) : item.isSymbolicLink() ? `link ${readlinkSync(path)}` : item.isDirectory() ? 'folder' : 'other'}`;
 }).sort());
 
-/** Deletes a backup file, or a whole store that was moved aside. A folder can hold anything, so it needs the owner's yes. */
-export function discard(path: string, given: Cover | null): void {
-  const folder = lstatSync(path).isDirectory();
-  if (folder ? !(given && made.has(given) && given.everything) : !isCovered(given, sealedDigest(readFileSync(path)))) throw custodyError('custody_unprotected_loss', 'Nothing was deleted, because no other copy was read back first.');
-  if (folder) rmSync(path, { recursive: true }); else unlinkSync(path);
+/**
+ * Deletes a backup file, or a whole store that was moved aside. A folder can hold anything, so it needs the owner's yes. `seen` is what was looked
+ * at before: the digest of the file, or the contents of the folder. A folder gets a new name first and is compared there, so a file that
+ * arrives late is either seen or finds no folder. A kill leaves it under a name that also counts as a store that was moved aside.
+ */
+export function discard(path: string, given: Cover | null, seen: string | string[] | null = null): void {
+  if (!lstatSync(path).isDirectory()) {
+    const digest = typeof seen === 'string' ? seen : sealedDigest(readFileSync(path));
+    if (!isCovered(given, digest)) throw notCovered();
+    try { dropSealed(path, digest); } catch (error) { if (error instanceof ChangeConflictError) throw changedMeanwhile(error.path); throw error; }
+    return;
+  }
+  if (!(given && made.has(given) && given.everything)) throw notCovered();
+  const contents = Array.isArray(seen) ? seen : contentsOf([path])[0]!, leaving = `${path}-leaving-${randomBytes(8).toString('hex')}`;
+  reachedStep(`discard ${path}`);
+  renameSync(path, leaving);
+  reachedStep(`moved ${path}`);
+  if (contentsOf([leaving])[0]!.join('\n') !== contents.join('\n')) throw changedMeanwhile(moveNew(leaving, path) === 'moved' ? path : leaving);
+  rmSync(leaving, { recursive: true });
 }
+const notCovered = (): Error => custodyError('custody_unprotected_loss', 'Nothing was deleted, because no other copy was read back first.');
+const changedMeanwhile = (path: string): Error => custodyError('custody_preview_changed', `Another program changed ${shellPath(path)} at that moment, so it was not deleted.`, { changed: 'unknown', next: 'Look at it. Then preview again.' });

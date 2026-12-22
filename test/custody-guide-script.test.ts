@@ -308,6 +308,21 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     expect([full.stderr, existsSync(small), existsSync(`${small}.unfinished`)]).toEqual([expect.stringContaining('could not be filled'), false, false]);
   }, 120_000);
 
+  test('another program\'s file that arrives after the last look before a delete stays, keeps or gets back its name, and is named after a kill', async () => {
+    const m = machine(); const { key } = await m.init();
+    const file = saveAs(m, (await bundleOf(key, Array.from({ length: 12 }, (_, index) => ({ id: `file-${index}`, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key));
+    const env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home }, THEIRS = 'another program wrote this';
+    // The hook runs right before the system call. The first one that takes a file's name away finds another program's file there.
+    const hooked = (work: string, then: string): string => `import os,runpy,signal,sys\nwork=${JSON.stringify(work)}\nmade=[0]\nname=[None]\ndef put(at,text):\n  with open(work+'/.new','w') as new: new.write(text)\n  os.replace(work+'/.new',work+'/'+at)\ndef hook(event,args):\n  if event=='open' and str(args[0]).startswith('file-'):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\n  if event in ('os.remove','os.rename') and str(args[0]).startswith('file-') and name[0] is None:\n    name[0]=args[0]\n    put(args[0],${JSON.stringify(THEIRS)})\n  elif name[0] and ((event=='os.link') if ${JSON.stringify(then)}!='kill at once' else (event=='os.stat')):\n    ${then.startsWith('kill') ? 'os.kill(os.getpid(),signal.SIGKILL)' : then === 'taken' ? "put(name[0],'a third one')" : 'pass'}\nsys.addaudithook(hook)\n${then === 'kill at once' ? "real=os.stat\ndef stat(*a,**k):\n  if name[0] and str(a[0]).startswith('.checking-'): os.kill(os.getpid(),signal.SIGKILL)\n  return real(*a,**k)\nos.stat=stat\n" : ''}sys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    for (const then of ['back', 'taken', 'kill', 'kill at once']) {
+      const folder = join(m.root, then.replaceAll(' ', '-')), work = `${folder}.unfinished`, done = spawnSync('python3', ['-I', '-c', hooked(work, then), SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
+      const theirs = readdirSync(work).filter(name => readFileSync(join(work, name), 'utf8') === THEIRS);
+      expect([then, theirs.length, done.signal, existsSync(folder)]).toEqual([then, 1, then.startsWith('kill') ? 'SIGKILL' : null, false]);
+      expect([then, theirs[0]]).toEqual([then, then === 'back' ? expect.stringMatching(/^file-\d+$/) : expect.stringMatching(/^\.checking-[0-9a-f]{32}-file-\d+$/)]);
+      if (then === 'taken') expect(readFileSync(join(work, theirs[0]!.slice(43)), 'utf8')).toBe('a third one');
+      if (!then.startsWith('kill')) expect([then, done.status, done.stderr]).toEqual([then, 1, expect.stringContaining(`${work} is still there and can hold readable secrets`)]);
+    }
+  }, 60_000);
 
   test('stops before it writes when the key, the hash, the folder or a program is not right', async () => {
     const { m, key, bundle, hash } = await filled();
@@ -319,7 +334,7 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     refused(script(m, bundle, ''), 'does not hold one recovery key');
     refused(script(m, bundle, key, { sha: `${hash.slice(0, -1)}${hash.endsWith('0') ? '1' : '0'}` }), 'does not have the SHA-256 that you saved');
     refused(script(m, bundle, key, { sha: '' }), 'does not have the SHA-256 that you saved');
-    refused(script(m, join(m.root, 'nowhere'), key), 'could not be read');
+    refused(script(m, join(m.root, 'nowhere'), key), 'the backup could not be read');
     expect(script(m, bundle, key, { sha: `${hash.toUpperCase()}\n` }).ok).toBe(true);
 
     const taken = join(m.root, 'taken'); mkdirSync(taken); writeFileSync(join(taken, 'crlf'), 'mine');

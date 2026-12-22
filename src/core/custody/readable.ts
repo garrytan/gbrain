@@ -9,13 +9,13 @@ import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { writeState, type CustodyDirs } from './change.ts';
 import type { Notice } from './entries.ts';
 import { custodyError } from './errors.ts';
-import { ENDS, isThere, type Leftover } from './output.ts';
+import { ENDS, isThere, movedIn, type Leftover, type Moved } from './output.ts';
 import { shellPath } from './shown.ts';
 import { awayFrom, recordAt, type Away } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 type Pending = NonNullable<CustodyState['readable_pending']>;
-const present = ({ folder, files }: Pending): string[] => files.map(file => join(folder, 'files', file.id)).filter(isThere);
+const present = ({ folder, files }: Pending): string[] => [...files.map(file => join(folder, 'files', file.id)).filter(isThere), ...movedIn(folder).map(item => item.path)];
 
 /** Drops the record when its folder is gone. */
 export function settleReadable(dirs: CustodyDirs, state: CustodyState): CustodyState {
@@ -31,6 +31,8 @@ export function requireNoReadable({ readable_pending: pending }: CustodyState): 
   if (left.length > 0) throw custodyError('custody_destination_exists', `An earlier restore with --write-files left readable files: ${left.map(shellPath).join(' ')}. A new one would forget them.`, { reason: 'readable_files_left', next: 'Look at those files, and move or delete them yourself. Then run the same command again. Without --write-files, the restore works now.', detail: { files: left } });
 }
 
+/** One of these can be another program's file that arrived at the last moment, so its owner has to be able to find it. */
+export const movedText = (moved: readonly Moved[]): string => moved.length === 0 ? '' : ` gbrain had moved this aside to check it, and it can be another program's file, so look at it first: ${moved.map(item => `${shellPath(item.path)}, which was called ${shellPath(item.was)}`).join('; ')}.`;
 export interface ReadableLeft { folder: string; files: string[]; /** Why they may not be this home's. */ away: Away }
 /** What is still there, for a command that only reads. Null while the restore itself is running. */
 export function readableLeft(dirs: CustodyDirs): ReadableLeft | null {
@@ -50,6 +52,7 @@ const WHAT: Record<Leftover['kind'], string> = {
   record: 'A note about a command that was stopped',
   restore: 'A restore was stopped before it finished',
   encrypted_files: 'A command was stopped while it stored credentials. Its encrypted files are still here, and no backup holds them. If this gbrain folder is a copy, they may be the only ones',
+  readable_files: 'A restore with --write-files was finished, and the process ended before it could say so. Any program that runs as you can read the files in this folder',
   temporary_file: 'A command was stopped before it put a file in place. This private folder holds what it was writing, and any program that runs as you can read that',
   trial_restore: 'A trial restore was stopped. Its folder holds encrypted copies and the key that opens them',
   machine_key: 'A command ended before it used the new machine key that it had made. Nothing here needs that key',
@@ -66,13 +69,14 @@ const KEPT = {
   cut_off: ['A command was stopped while it wrote this new key. The file is not whole, so it opens nothing, and gbrain cannot tell whose it is', 'gbrain never deletes it. Look at it, and delete it yourself.'],
 } as const;
 export const leftoverFix = ({ kind, path, keep }: Leftover): string => keep ? KEPT[keep][1] : kind === 'encrypted_files' ? `If you still have what the command was storing, run it again, and check with gbrain custody get that the value is stored. Then delete the old files with: rm -r -- ${shellPath(path)}. If you do not have it any more, copy your whole gbrain folder to another private folder, and restore that copy with gbrain custody restore <copy> and your recovery key. gbrain then deletes the old files itself.` : kind.endsWith('_key') ? `gbrain never deletes a key file. Delete it yourself with: rm -- ${shellPath(path)}` : `gbrain does not delete it, because it cannot show any more that nothing else was put there. Look at it. If no gbrain command is running, delete it with: rm -r -- ${shellPath(path)}`;
-export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${left.keep ? KEPT[left.keep][0] : WHAT[left.kind]}: ${left.source?.startsWith('cb_') ? `backup ${left.source} into ` : ''}${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: ENDS.has(left.keep ?? '') ? END : null } });
+export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${left.keep ? KEPT[left.keep][0] : WHAT[left.kind]}: ${left.source?.startsWith('cb_') ? `backup ${left.source} into ` : ''}${shellPath(left.path)}.${left.output ? ` It was for ${shellPath(left.output)}, and a file that was there before can be in this folder now.${isThere(left.output) ? ' Check that the file there is whole before you rely on it.' : ''}` : ''}${movedText(left.moved ?? [])} ${leftoverFix(left)}`, detail: { ...left, fix: ENDS.has(left.keep ?? '') ? END : null } });
 
 export function readableNotice(left: ReadableLeft): Notice {
+  const moved = movedText(movedIn(left.folder));
   const names = left.files.map(shellPath).join(' '), folders = `rmdir -- ${shellPath(join(left.folder, 'files'))} ${shellPath(left.folder)}`;
-  const message = left.away ? `This gbrain folder is a copy, or its disk cannot show that it is not. Another one may have written these readable files: ${names || shellPath(left.folder)}. If there is no other, look at them and delete them yourself. To stop naming them, run ${END}. That deletes nothing.`
+  const message = left.away ? `This gbrain folder is a copy, or its disk cannot show that it is not. Another one may have written these readable files: ${names || shellPath(left.folder)}.${moved} If there is no other, look at them and delete them yourself. To stop naming them, run ${END}. That deletes nothing.`
     : left.files.length === 0 ? `A restore with --write-files stopped before it finished. No readable file of it is left, only its folder ${shellPath(left.folder)}. To delete that: ${folders}`
-    : `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. gbrain does not delete them, because it cannot show any more that they are the ones that it wrote. Look at them. To delete them: rm -- ${names} && ${folders}. The encrypted copies stay.`;
+    : `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. gbrain does not delete them, because it cannot show any more that they are the ones that it wrote.${moved} Look at them. To delete them: rm -- ${names} && ${folders}. The encrypted copies stay.`;
   return { code: 'custody_restore_partial', message, detail: { folder: left.folder, files: left.files, fix: left.away ? END : null } };
 }
 

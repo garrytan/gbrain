@@ -27,7 +27,7 @@ import { examineStore, listCredentials, statusOf, storeSummary } from '../core/c
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
 import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
-import { leftovers, settleOutputs, writeOutput } from '../core/custody/output.ts';
+import { leftovers, sayAnswered, settleOutputs, writeOutput } from '../core/custody/output.ts';
 import { requireOwnerOnly } from '../core/custody/owner-only.ts';
 import { forgetElsewhere, leftoverNotice, readableLeft, readableNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
@@ -409,7 +409,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
     const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;
     recordUse('get', [id]);
-    await writeOutput(dirs, target.path, read.value, { replace: parsed.has('replace'), mode });
+    await writeOutput(dirs, target.path, read.value, { ...(parsed.has('replace') ? { replace: target.existing } : {}), mode });
     const notices: Notice[] = read.unverified ? [{ code: 'custody_unverified', message: 'This copy was restored and is not accepted yet. Check it before you use it.', ids: [id] }] : [];
     return { result: { ok: true, id, version_id: read.record.version_id, out: target.path, bytes: read.value.length, mode: modeText(mode), ...(read.unverified ? { origin: 'unverified' } : {}), notices }, text: [`Wrote ${read.value.length} bytes to ${target.path} (mode ${modeText(mode)}).`, ...say(notices)] };
   },
@@ -432,7 +432,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (expect === null) return { result: { ok: true, preview: true, hash, protected: false }, text: [`This would delete the kept backup ${pending}, which may be the only copy.`, ...(acceptLoss ? applyHint(`remove --pending ${pending} --accept-loss`, hash) : LOSS_HINT)] };
       if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This kept backup may be the only copy.', { detail: { bundle_id: pending } });
       if (hash !== expect) throw custodyError('custody_preview_changed', 'The kept backup is not what the preview showed.');
-      discard(kept.path, ownerAcceptsLoss());
+      discard(kept.path, ownerAcceptsLoss(), digest);
       return { result: { ok: true, removed: [pending] }, text: [`Removed the kept backup ${pending}.`] };
     }
     if (oldSet !== null) {
@@ -442,9 +442,9 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (expect === null) return { result: { ok: true, preview: true, hash, protected: false, ...set }, text: [`This would delete ${set.folders.map(shellPath).join(' and ')} for good.`, set.credentials ? `It holds: ${set.credentials.join(', ') || 'no credentials'}.` : 'Its record cannot be read, so gbrain cannot say what it holds.', ...(set.not_here?.length ? [`${set.not_here.length} of its stored versions are not in the store in use, and may exist nowhere else.`] : []), ...(acceptLoss ? applyHint(`remove --old-set ${set.name} --accept-loss`, hash) : LOSS_HINT)] };
       if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This older store may hold the only copy of something.', { detail: { name: set.name } });
       await withStoreLock(dirs, async () => {
-        const now = find();
-        if (previewHash({ oldSet: now, acceptLoss, contents: contentsOf(now.folders) }) !== expect) throw custodyError('custody_preview_changed', 'The older store is not what the preview showed.');
-        for (const folder of now.folders) discard(folder, ownerAcceptsLoss());
+        const now = find(), contents = contentsOf(now.folders);
+        if (previewHash({ oldSet: now, acceptLoss, contents }) !== expect) throw custodyError('custody_preview_changed', 'The older store is not what the preview showed.');
+        for (const [index, folder] of now.folders.entries()) discard(folder, ownerAcceptsLoss(), contents[index]);
       });
       return { result: { ok: true, removed: [set.name] }, text: [`Removed ${set.name}.`] };
     }
@@ -694,6 +694,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
       if (json) out(`${JSON.stringify({ ...failure.json, ...(left.length > 0 ? { notices: [...(failure.json.notices as Notice[] | undefined ?? []), ...left] } : {}) }, null, 2)}\n`); else err(`${shown([failure.text, ...say(left)].join('\n'))}\n`);
     }
   }
+  await sayAnswered(async () => { if (!deps.stdout) await new Promise<void>(resume => { process.stdout.write('', () => resume()); }); });
   exit = stopped() ?? exit;
   setCliExitVerdict(exit);
   return exit;

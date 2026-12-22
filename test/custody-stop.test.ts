@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { cleanMachines, findLeaks, folderStorage, machine, memoryStorage, owner, piped, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { machineKeyIdOf, newIdentity, recipientOf } from '../src/core/custody/envelope.ts';
@@ -68,7 +68,9 @@ const followLine = async (m: Machine, path: string): Promise<void> => {
 /** `status`, `doctor` and `list` name each thing that is left, and change nothing at all. */
 const named = async (m: Machine, left: Array<{ kind: string; path: string; keep?: string }>): Promise<void> => {
   const before = tree(m.root), all = (await m.run(['status'])).json;
-  expect(all.leftovers.filter((item: any) => item.kind !== 'restore').toSorted((a: any, b: any) => a.path < b.path ? -1 : 1)).toEqual(left.map(item => ({ keep: null, ...item })).toSorted((a, b) => a.path < b.path ? -1 : 1));
+  // `output` and `moved` say more about where the things came from. They are checked here and don't belong to the row.
+  for (const { path, output, moved } of all.leftovers) { expect([typeof output, output?.startsWith('/') ?? true]).toEqual([output === undefined ? 'undefined' : 'string', true]); for (const item of moved ?? []) expect([existsSync(item.path), item.path.startsWith(`${path}/`), item.path.endsWith(`-${basename(item.was)}`)]).toEqual([true, true, true]); }
+  expect(all.leftovers.filter((item: any) => item.kind !== 'restore').map(({ output, moved, ...item }: any) => item).toSorted((a: any, b: any) => a.path < b.path ? -1 : 1)).toEqual(left.map(item => ({ keep: null, ...item })).toSorted((a, b) => a.path < b.path ? -1 : 1));
   for (const command of ['status', 'list', 'doctor']) { const said = await m.text([command]); for (const { path } of left) expect([command, (said.out + said.err).includes(path)]).toEqual([command, true]); }
   expect(tree(m.root)).toBe(before);
 };
@@ -247,8 +249,8 @@ describe('a forced kill at every step', () => {
       expect(kill(m, String(at), apply, key).signal).toBe('SIGKILL');
       const left = found(m), files = join(folder, 'files');
       expect([steps[at - 1], left]).toEqual([steps[at - 1], at <= names[0]! ? [] : at === names[1] ? [join(files, 'one')] : [join(files, 'one'), join(files, 'two')]]);
-      // The restore was saved as done, so these are the owner's files now.
-      if (steps[at - 1] === 'settled') { expect(JSON.stringify((await m.run(['status'])).json)).not.toContain(folder); rmSync(folder, { recursive: true }); }
+      // The restore was saved as done, but nobody was told where its files are. So they are named until they are gone.
+      if (steps[at - 1] === 'settled') { await named(m, [{ kind: 'readable_files', path: folder }]); await followLine(m, folder); }
       else if (left.length > 0) {
         const { notices } = (await m.run(['list'])).json;
         expect(notices.find((item: any) => item.code === 'custody_restore_partial').detail).toEqual({ folder, files: left, fix: null });
@@ -652,7 +654,7 @@ describe('a restore that was cut short', () => {
         await m.run(['auto-backup', 'off']); expect([existsSync(join(m.root, 'opened')), await cutShort(m)]).toEqual([true, []]); cleanMachines(); continue;
       }
       // Saved as done: it is not unfinished any more, and both files are whole.
-      if (write && left.json.leftovers.length === 0) { settled++; expect([readdirSync(files).map(name => readFileSync(join(files, name), 'utf8')).sort(), m.state().unverified.length]).toEqual([['readable text of one', 'readable text of two'], 2]); cleanMachines(); continue; }
+      if (write && left.json.leftovers.every((item: any) => item.kind === 'readable_files')) { settled++; expect(left.json.leftovers.map((item: any) => item.path)).toEqual([join(m.root, 'opened')]); expect([readdirSync(files).map(name => readFileSync(join(files, name), 'utf8')).sort(), m.state().unverified.length]).toEqual([['readable text of one', 'readable text of two'], 2]); cleanMachines(); continue; }
       expect([existing, write, at, await cutShort(m), (await m.text(['doctor'])).out.includes(source)]).toEqual([existing, write, at, [row], true]);
       const strict = await m.run(['status', '--require-protected'], { target: memoryStorage().target }); expect([at, strict.exit, strict.json.code, strict.json.leftovers.some((item: any) => item.kind === 'restore')]).toEqual([at, 1, 'custody_not_protected', true]);
       await m.run(['auto-backup', 'off']); rmSync(join(m.root, 'opened'), { recursive: true, force: true });

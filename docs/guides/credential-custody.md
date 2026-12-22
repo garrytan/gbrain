@@ -264,9 +264,9 @@ brain is needed.
    ```
 
    The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file with a
-   private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. When there is more
-   than one older version, choose with
-   `--version <version_id>`. `gbrain custody status <name>` lists the ids.
+   private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. `--replace` needs a disk
+   that can swap two files in one step. Elsewhere, write to a new path and replace the file yourself. When there is more
+   than one older version, choose with `--version <version_id>`. `gbrain custody status <name>` lists the ids.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
@@ -288,7 +288,8 @@ brain is needed.
   refuse such a disk before they write anything. Choose a folder on the computer's own disk, or under `/dev/shm/` on Linux.
   **Inside a container,** use a mounted volume. `/dev/shm/` works too, but often holds only 64 MB there, so restore in parts
   with `--only` when that isn't enough. A restore without `--write-files` doesn't need this, and an encrypted backup can go
-  to any disk, a USB drive too.
+  to any disk, a USB drive too. **On some USB drives and network folders a backup is written under its own name at once.** If
+  that is cut off, the file isn't whole. A restore refuses it. Delete it and make the backup again.
 - **Some disks can't keep a file to your account,** whatever its permissions say. No key and no readable secret is written
   there. See [a copy on a USB drive](#a-copy-on-a-usb-drive).
 - **Very many credentials at once:** when the system doesn't let gbrain have that many files open, it refuses before it
@@ -297,8 +298,8 @@ brain is needed.
 
 **A restore that was killed shows as unfinished** in `gbrain custody status` and `doctor`, and `status --require-protected`
 exits 1. Run the same restore again: it adds only what is missing, and then the notice is gone. With `--write-files`, first
-delete the readable files of the earlier one, and name another new folder. **After a killed `restore --write-files`, always look
-into the folder that you named.** When the kill came at the very end, the restore is complete, and nothing lists the files there.
+delete the readable files of the earlier one, and name another new folder. **When the kill came at the very end, the restore
+is complete,** and `status` names the folder with its files until it is gone.
 
 **`gbrain custody status` names everything that a killed command left, and changes nothing.** Only your own account can read
 any of it. It can be the new folder of `--write-files`, the folder of a trial restore, a private folder `.gbrain-custody-…`
@@ -321,8 +322,14 @@ read, the key file isn't whole, or this `.gbrain` is a copy and the first one ma
 **When you have decided to keep something,** for example because this `.gbrain` is a copy, `gbrain custody remove
 --leftover-notices` ends the notice. It deletes nothing.
 
-**gbrain can't see whether another program runs as you, and can't protect these files from one.** Such a program can read
-every file that you can read. It could also swap a file in the instant between gbrain's last look and the delete.
+**A file of another program is never deleted or replaced by accident.** Before gbrain deletes a file, it moves it to a new
+random name and looks at it there. If another program had put its own file there at the last moment, that file gets its name
+back. When the name is taken again by then, the file stays beside it under a name like `.gbrain-checking-…-deploy-key`, whose
+end is what it was called. A kill at that moment can leave one too. `status` names it either way, with what it was called.
+
+**gbrain can't see whether another program runs as you, and can't protect these files from one that means harm.** Such a
+program can read every file that you can read, and could use the random name on purpose. So name a new folder that only you
+can open.
 
 ## Put restored credentials to use
 
@@ -442,7 +449,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`3f88a5e97a6120a1bda324d09fe9518c36f7e785c8f39cc087af4f5462ec91aa`. **Save the script and this page with
+`08223474cf905afce02c949d84f04ecbbe4e82e758719786e3deac850c79069b`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
@@ -464,8 +471,9 @@ why. It never replaces an existing file. If the backup was made without somethin
 
 **While it writes, the folder is called `opened.unfinished`.** It gets its real name when every file is complete. If you stop
 the script or it fails, it deletes only what it wrote itself, and nothing at all when something in that folder looks
-different. Then it says so. **If the script says that `opened.unfinished` is still there, delete that folder yourself:** it can
-hold readable secrets.
+different. Then it says so. **If the script says that `opened.unfinished` is still there, look into it and delete it yourself:**
+it can hold readable secrets. A file in it whose name starts with `.checking-` can belong to another program. The end of that
+name is what the file was called.
 
 **After a crash, a kill or a power cut, look for both folders, `opened` and `opened.unfinished`,** beside each other where you
 told the script to write. Look also when the script printed nothing. When the stop came at the very end, `opened` is there with

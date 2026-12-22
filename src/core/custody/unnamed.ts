@@ -6,11 +6,11 @@
  * Where the disk or the system can do neither, a new key is written under its own name, and a readable secret is refused.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, openSync, readSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, linkSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { reachedStep, WRITE_BYTES } from './change.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
-import { systemCall } from './libc.ts';
+import { moveToFree, systemCall, type Moved } from './libc.ts';
 import { dropEmpty } from './made.ts';
 import { assertOwnerOnly } from './owner-only.ts';
 import { shellPath } from './shown.ts';
@@ -30,8 +30,9 @@ export interface UnnamedFile {
 }
 
 let naming: Name | null | undefined;
-let off = false;
-export function __setUnnamedForTest(enabled: boolean): void { off = !enabled; }
+let off = false, bare = false;
+/** `links: false` is a disk that can't give a file a second name either, such as a USB drive on macOS. */
+export function __setUnnamedForTest(enabled: boolean, links = true): void { off = !enabled; bare = !links; }
 
 function loadNaming(): Name | null {
   const verdict = ({ result, errno }: { result: number; errno: number }) => result === 0 ? 'named' as const : errno === EEXIST ? 'exists' as const : 'refused' as const;
@@ -44,10 +45,21 @@ function loadNaming(): Name | null {
 }
 
 /** Moves a file to a name that must be free, in one step. `refused` when the disk or the system can't. */
-export function moveNew(from: string, to: string): 'moved' | 'exists' | 'refused' {
-  const done = off ? null : process.platform === 'darwin' ? systemCall('renamex_np', ['ptr', 'ptr', 'i32'])?.(from, to, 4)
-    : systemCall('syscall', ['i64', 'i32', 'ptr', 'i32', 'ptr', 'i32'], 'i64')?.(process.arch === 'x64' ? 316 : 276, HERE.linux, from, HERE.linux, to, 1);
-  return !done ? 'refused' : done.result === 0 ? 'moved' : done.errno === EEXIST ? 'exists' : 'refused';
+export const moveNew = (from: string, to: string): Moved => off ? 'refused' : moveToFree(from, to);
+/** Gives a file a second name, which must be free. */
+export function linkNew(from: string, to: string): Moved {
+  if (bare) return 'refused';
+  try { linkSync(from, to); return 'moved'; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'exists' : 'refused'; } // silent-read-ok: the caller has another way
+}
+/** How this disk puts a finished file at a name that must be free. Tried with an empty file in a private folder of gbrain, before anything is written. */
+export function waysToPlace(folder: string): 'move' | 'link' | 'write' {
+  const one = join(folder, 'try'), two = join(folder, 'try-2'), fd = openSync(one, 'wx+', 0o600);
+  try {
+    const way = moveNew(one, two) === 'moved' ? 'move' : linkNew(one, two) === 'moved' ? 'link' : 'write';
+    if (way !== 'write') dropEmpty(two, fd);
+    if (way !== 'move') dropEmpty(one, fd);
+    return way;
+  } finally { closeSync(fd); }
 }
 
 const openNameless = (folder: string): number => openSync(folder, LINUX_TMPFILE | constants.O_DIRECTORY | constants.O_RDWR, 0o600);

@@ -7,9 +7,11 @@ recovery key, opens everything in memory, and only then writes the credentials. 
 which gets its real name when every file is complete.
 
 When it is stopped or fails, it deletes only files that it wrote itself and still holds open, and nothing at all after the
-first thing that looks different. After a kill, <new folder>.unfinished stays and can hold readable secrets: delete it.
-It can't see another program that runs as you. Such a program can read these files, and could swap one in the instant
-between the script's last look at it and the delete.
+first thing that looks different. Before each delete it moves the file to a new random name and looks at it there. So a
+file that another program put in its place at the last moment is recognized, and gets its name back. After a kill,
+<new folder>.unfinished stays and can hold readable secrets: look at it, then delete it. A file in there whose name starts
+with .checking- was moved for that look. The end of its name is what it was called.
+Any program that runs as you can read these files. The script can't see or stop such a program.
 
 Exit 0: everything in the backup was opened. Exit 1: nothing was written, or the output says what is missing.
 """
@@ -59,8 +61,11 @@ def check_tools():
 
 def read_key(path):
     """The recovery key, and whether other accounts can read its file."""
-    with open(path, encoding="utf-8") as file:
-        text, mode = file.read(65537), os.fstat(file.fileno()).st_mode
+    try:
+        with open(path, encoding="utf-8") as file:
+            text, mode = file.read(65537), os.fstat(file.fileno()).st_mode
+    except OSError as error:
+        stop(f"the key file could not be read ({error.strerror}).")
     need(len(text) <= 65536, "the key file is too large.")
     lines = [line.strip() for line in text.splitlines()]
     keys = [line.upper() for line in lines if line and not line.startswith("#")]
@@ -196,11 +201,27 @@ def private(place):
     return stat.S_ISDIR(now.st_mode) and stat.S_IMODE(now.st_mode) == 0o700 and now.st_uid == os.geteuid()
 
 
-def is_mine(name, place, made, files):
+def is_mine(name, place, made, files, at=None):
     """Whether the file at a name is the one that is open here, with nothing else in it. While it is open, no other file can have its number."""
     now = os.pread(made[name], len(files[name]) + 1, 0)
-    mine, there = os.fstat(made[name]), os.stat(name, dir_fd=place, follow_symlinks=False)
+    mine, there = os.fstat(made[name]), os.stat(at or name, dir_fd=place, follow_symlinks=False)
     return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and files[name].startswith(now)
+
+
+def delete(name, place, made, files):
+    """Deletes one file, but only under a new random name and after a look at it there. What isn't ours gets its name back, never over another file."""
+    aside = f".checking-{os.urandom(16).hex()}-{name}"
+    os.rename(name, aside, src_dir_fd=place, dst_dir_fd=place)
+    mine = False
+    try:
+        mine = is_mine(name, place, made, files, aside)
+    finally:
+        if mine:
+            os.unlink(aside, dir_fd=place)
+        else:
+            os.link(aside, name, src_dir_fd=place, dst_dir_fd=place, follow_symlinks=False)
+            os.unlink(aside, dir_fd=place)
+    return mine
 
 
 def clean(parent, work, place, made, files):
@@ -210,10 +231,9 @@ def clean(parent, work, place, made, files):
 
     left = here() and sorted(os.listdir(place)) == sorted(made) and all(is_mine(name, place, made, files) for name in made)
     for name in made if left else ():
-        left = here() and private(place) and is_mine(name, place, made, files)
+        left = here() and private(place) and is_mine(name, place, made, files) and delete(name, place, made, files)
         if not left:
             break
-        os.unlink(name, dir_fd=place)
     if not left or not here():
         raise OSError
     os.rmdir(work, dir_fd=parent)
@@ -249,7 +269,7 @@ def write(folder, files):
         try:
             clean(parent, work, place, made, files)
         except OSError:
-            sys.exit(f"Stopped: {shown(path)} is still there and can hold readable secrets. Something in it is not what this script wrote, or could not be checked or deleted. Look at it, then delete it.")
+            sys.exit(f"Stopped: {shown(path)} is still there and can hold readable secrets. Something in it is not what this script wrote, or could not be checked or deleted. Look at it, then delete it. A name that starts with .checking- ends in what that file was called.")
         raise
 
 
@@ -274,7 +294,7 @@ def main():
             lacks.append(f"kept+{name}.age: a backup that was kept unopened inside this archive. It was copied as it is, still encrypted. Open it by itself with this script, its own recovery key and its own SHA-256.")
         lines += missing + lacks
     except OSError as error:
-        stop(f"a file could not be read ({error.strerror}).")
+        stop(f"the backup could not be read ({error.strerror}).")
     except Exception:
         stop("its content is damaged, or not what gbrain writes.")
     if files:

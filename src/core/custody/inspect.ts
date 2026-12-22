@@ -1,7 +1,7 @@
 /** Reading the store for `list`, `status` and the doctor. Takes no lock, needs no recovery key and changes nothing. `storage` is the one that the settings name now: only a backup there counts. */
 import { lstatSync } from 'node:fs';
 import { keptBundles, notProtected } from './bundle.ts';
-import { fileInTheWay, type CustodyDirs } from './change.ts';
+import { fileInTheWay, leftAside, type CustodyDirs } from './change.ts';
 import { keyFileNotices, keyFileStatus, openVersion, summaryOf, type Notice } from './entries.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
@@ -100,13 +100,15 @@ export async function storeSummary(dirs: CustodyDirs, storage: string | null, st
       ...(left ? [readableNotice(left)] : []),
       ...notices,
       ...(full ? [{ code: 'custody_store_nearly_full', message: `The store has used ${full.percent}% of its ${full.limit} limit. Preview gbrain custody remove for a credential the owner no longer needs.`, detail: full }] : []),
-      ...(fileInTheWay(state) ? [{ code: 'custody_entry_damaged', message: 'A file that this store did not write is in the way of an unfinished change, so nothing can be stored or backed up. Run gbrain custody doctor.', detail: { path: fileInTheWay(state) } }] : []),
+      ...(fileInTheWay(state) ? [{ code: 'custody_entry_damaged', message: `A file that this store did not write is in the way of an unfinished change, so nothing can be stored or backed up: ${shellPath(fileInTheWay(state)!)}. Run gbrain custody doctor.`, detail: { path: fileInTheWay(state) } }] : []),
+      ...leftAside(dirs, state).map(({ path, was }) => ({ code: 'custody_entry_damaged', message: asideText(path, was), detail: { path, was } })),
       ...(oldStores(dirs).length ? [{ code: 'custody_old_store', message: 'A store that was moved aside is still here, and no backup holds it. Run gbrain custody doctor.', detail: { names: oldStores(dirs).map(item => item.name) } }] : []),
       ...(pending.length ? [{ code: 'custody_pending_bundle', message: 'A restored backup could not be opened here and is kept unopened.', ids: pending }] : []),
     ],
   };
 }
 
+const asideText = (path: string, was: string): string => `An unfinished change moved a file aside that this store did not write: ${shellPath(path)}. It was called ${shellPath(was)}. The next command that writes gives it that name back, if the name is free. Then move it to another private folder, and keep it until you know what it is.`;
 export interface Finding { code: string; id: string | null; path: string | null; line: number | null; fix: string; snippet: string | null }
 
 /** Everything an owner should fix, each with one safe step. */
@@ -130,6 +132,7 @@ export async function examineStore(dirs: CustodyDirs, storage: string | null, so
   }
   const left = readableLeft(dirs);
   if (left) found.push(finding('custody_restore_partial', readableNotice(left).message, { path: left.folder }));
+  for (const { path, was } of leftAside(dirs, state)) found.push(finding('custody_entry_damaged', asideText(path, was), { path }));
   const blocked = fileInTheWay(state);
   if (blocked) found.push(finding('custody_entry_damaged', `A file that this store did not write is in the way of an unfinished change. Move ${shellPath(blocked)} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes.`, { path: blocked }));
   for (const row of await listCredentials(dirs, storage, sources)) {

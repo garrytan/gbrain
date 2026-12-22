@@ -9,17 +9,22 @@
  * A crash before 2 leaves the old set untouched. After it, the next writing command repeats 3: every move is checked by
  * digest, so repeating one is harmless. A file that matches neither digest stops it before anything moves: the owner has to
  * look at it, and the new bytes stay staged and readable until then.
+ *
+ * No step replaces or deletes a file that it hasn't just seen. An old file first moves to a new random name in the staging
+ * folder and is compared there, and a new one only takes a free name. So another program's file that arrives after the last
+ * look is given back its name, or stays under the random one, which ends in the old one, and is named.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { isCovered, type Cover } from './cover.ts';
 import { sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
-import { isHolding, newFile } from './made.ts';
+import { asideName, calledBefore, isHolding, newFile } from './made.ts';
 import type { ChangeFile, CustodyState, PendingChange } from './types.ts';
+import { linkNew, moveNew } from './unnamed.ts';
 
 export interface CustodyDirs { home: string; custody: string; creds: string }
 
@@ -40,7 +45,8 @@ export function __setChangeStepForTest(step: ChangeStep | null): void { onStep =
 export const reachedStep: ChangeStep = step => onStep(step);
 
 export class ChangeConflictError extends Error {
-  constructor(readonly path: string) { super('An encrypted file is not the one this store recorded.'); this.name = 'ChangeConflictError'; }
+  /** `was` is what the file at `path` was called, when a change had moved it and its name is taken. */
+  constructor(readonly path: string, readonly was: string | null = null) { super('An encrypted file is not the one this store recorded.'); this.name = 'ChangeConflictError'; }
 }
 
 export const statePath = (dirs: Pick<CustodyDirs, 'custody'>): string => join(dirs.custody, 'state.json');
@@ -86,11 +92,58 @@ export function writeState(dirs: CustodyDirs, state: CustodyState): void {
 const stagingFolder = (dirs: CustodyDirs, target: string, op: string): string =>
   dirname(target) === dirs.creds ? join(dirs.creds, `.staged-${op}`) : join(dirs.custody, 'staged', op);
 
-function removeStaging(dirs: CustodyDirs, op: string): void {
-  rmSync(join(dirs.creds, `.staged-${op}`), { recursive: true, force: true });
-  rmSync(join(dirs.custody, 'staged', op), { recursive: true, force: true });
-  try { rmdirSync(join(dirs.custody, 'staged')); } catch { /* absent, or another change is staged there */ }
+const stagingFolders = (dirs: CustodyDirs, op: string): string[] => [join(dirs.creds, `.staged-${op}`), join(dirs.custody, 'staged', op)];
+/** Deletes what this change staged or moved there. Anything else stays, with its folder. */
+function removeStaging(dirs: CustodyDirs, op: string, isOurs: (path: string) => boolean): void {
+  for (const folder of stagingFolders(dirs, op)) {
+    for (const name of namesIn(folder)) if (isOurs(join(folder, name))) unlinkSync(join(folder, name));
+    removeEmpty(folder);
+  }
+  removeEmpty(join(dirs.custody, 'staged'));
 }
+const namesIn = (folder: string): string[] => existsSync(folder) ? readdirSync(folder) : [];
+export function removeEmpty(folder: string): void { try { rmdirSync(folder); } catch { /* silent-read-ok: absent, or something is still in it */ } }
+
+/** Puts a file at a name that must be free. A disk that can neither move to a free name nor give a second one gets a new file there, unless it has to be this one. */
+export function placeNew(from: string, to: string, itself = false): boolean {
+  const moved = moveNew(from, to);
+  if (moved !== 'refused') return moved === 'moved';
+  // One folder takes the place of another only when that is empty.
+  if (lstatSync(from).isDirectory()) { if (existsSync(to)) return false; renameSync(from, to); return true; }
+  const linked = linkNew(from, to);
+  if (linked === 'exists' || linked === 'refused' && itself) return false;
+  if (linked === 'refused') try { writeNewPrivateFile(to, readFileSync(from)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
+  unlinkSync(from);
+  return true;
+}
+const isSealedAs = (path: string, digest: string | null): boolean => { try { return digest !== null && digestAt(path) === digest; } catch (error) { if (error instanceof ChangeConflictError) return false; throw error; } };
+/** Gives a file its old name back, and says where it is now. */
+const giveBack = (aside: string, was: string): ChangeConflictError => {
+  onStep(`back ${was}`);
+  let back = false;
+  try { back = placeNew(aside, was, true); } catch { /* silent-read-ok: then it stays where it is, and is named there */ }
+  return back ? new ChangeConflictError(was) : new ChangeConflictError(aside, was);
+};
+/** Moves a file to a new random name in `folder`. If it is not the expected one there, it gets its name back. Null when nothing was there. */
+function takeAside(path: string, folder: string, isExpected: (path: string) => boolean): string | null {
+  const aside = join(folder, asideName(basename(path)));
+  try { renameSync(path, aside); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  onStep(`moved ${path}`);
+  if (!isExpected(aside)) throw giveBack(aside, path);
+  return aside;
+}
+/** Deletes one encrypted file, if it still is the one that was looked at. Throws when it isn't, and then the file is there. */
+export function dropSealed(path: string, digest: string): void {
+  const aside = takeAside(path, dirname(path), at => isSealedAs(at, digest));
+  if (aside !== null) unlinkSync(aside);
+}
+
+/** Files that an unfinished change moved out of the way and that are not the old ones that it knows. */
+export function leftAside(dirs: CustodyDirs, state: CustodyState): Array<{ path: string; was: string }> {
+  const pending = state.applying;
+  return pending ? pending.files.flatMap(file => movedAside(dirs, file.target, pending.op).filter(path => !isSealedAs(path, file.old_sha256)).map(path => ({ path, was: file.target }))) : [];
+}
+const movedAside = (dirs: CustodyDirs, target: string, op: string): string[] => { const folder = stagingFolder(dirs, target, op); return namesIn(folder).filter(name => calledBefore(name) === basename(target)).map(name => join(folder, name)); };
 
 /** The first file standing where an unfinished change has to write, when it is neither the old nor the new one. */
 export function fileInTheWay(state: CustodyState): string | null {
@@ -106,6 +159,7 @@ export function fileInTheWay(state: CustodyState): string | null {
 export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodyState {
   const pending = state.applying;
   if (!pending) return state;
+  for (const { path, was } of leftAside(dirs, state)) throw giveBack(path, was);
   const blocked = fileInTheWay(state);
   if (blocked) throw new ChangeConflictError(blocked);
   const touched = new Set<string>();
@@ -113,22 +167,30 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
     const now = digestAt(file.target);
     if (now !== file.new_sha256) {
       onStep(`place ${file.target}`);
-      if (file.staged === null) unlinkSync(file.target);
-      else {
-        if (digestAt(file.staged) !== file.new_sha256) throw new ChangeConflictError(file.staged);
+      if (file.staged !== null && digestAt(file.staged) !== file.new_sha256) throw new ChangeConflictError(file.staged);
+      if (now !== null) {
+        const folder = stagingFolder(dirs, file.target, pending.op);
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        takeAside(file.target, folder, at => isSealedAs(at, file.old_sha256));
+      }
+      if (file.staged !== null) {
         mkdirSync(dirname(file.target), { recursive: true, mode: 0o700 });
-        renameSync(file.staged, file.target);
+        onStep(`put ${file.target}`);
+        if (!placeNew(file.staged, file.target)) throw new ChangeConflictError(file.target);
       }
     }
     touched.add(dirname(file.target));
   }
   onStep('sync placed');
   for (const folder of touched) flushDirectory(folder);
+  // The old files that were moved out of the way go while the record still knows them.
+  for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) if (isSealedAs(path, file.old_sha256)) { onStep(`drop ${path}`); unlinkSync(path); }
   const done: CustodyState = { ...state, applying: null };
   onStep('clear');
   writeState(dirs, done);
   onStep('sweep');
-  removeStaging(dirs, pending.op);
+  const known = new Set(pending.files.flatMap(file => [file.old_sha256, file.new_sha256]));
+  removeStaging(dirs, pending.op, path => [...known].some(digest => isSealedAs(path, digest)));
   return done;
 }
 
@@ -143,7 +205,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   }
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
-  const folders = new Set<string>();
+  const folders = new Set<string>(), written = new Set<string>();
   // The name says which version it is, so that after a kill it goes only when that version is stored here.
   const versions = new Map([...next.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...next.unverified].map(record => [record.sealed_sha256, record.version_id]));
   const stage = (target: string, bytes: Buffer): string => {
@@ -151,6 +213,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
     if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
     const version = versions.get(sealedDigest(bytes)), staged = join(folder, `${files.length}${version ? `-${version}` : ''}.age`);
     onStep(`stage ${target}`);
+    written.add(staged);
     writeNewPrivateFile(staged, bytes);
     folders.add(folder);
     return staged;
@@ -172,7 +235,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
     onStep('sync staged');
     for (const folder of folders) flushDirectory(folder);
   } catch (error) {
-    removeStaging(dirs, op);
+    removeStaging(dirs, op, path => written.has(path));
     throw error;
   }
   const applying: PendingChange | null = files.length ? { op, kind, files } : null;

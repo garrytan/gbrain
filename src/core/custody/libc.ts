@@ -24,3 +24,22 @@ export function systemCall(name: string, args: readonly Kind[], returns: 'i32' |
   loaded.set(name, call);
   return call;
 }
+
+export type Moved = 'moved' | 'exists' | 'refused';
+const HERE = process.platform === 'darwin' ? -2 : -100;
+const EEXIST = 17;
+const NEW = process.platform === 'darwin' ? 4 : 1;
+const SWAP = 2;
+const renames = (): Call | null => process.platform === 'darwin' ? systemCall('renameatx_np', ['i32', 'ptr', 'i32', 'ptr', 'i32']) : systemCall('syscall', ['i64', 'i32', 'ptr', 'i32', 'ptr', 'i32'], 'i64');
+let plain = false;
+/** A disk or system whose renames always replace, as on NFS. */
+export function __setPlainRenamesForTest(on: boolean): void { plain = on; }
+function rename(how: number, folder: number, from: string, to: string): Moved {
+  if (plain) return 'refused';
+  const call = renames(), done = process.platform === 'darwin' ? call?.(folder, from, folder, to, how) : call?.(process.arch === 'x64' ? 316 : 276, folder, from, folder, to, how);
+  return !done ? 'refused' : done.result === 0 ? 'moved' : done.errno === EEXIST ? 'exists' : 'refused';
+}
+/** Moves something to a name that must be free, in one step. `refused` when the disk or the system can't. The names are in an open folder, or paths. */
+export const moveToFree = (from: string, to: string, folder = HERE): Moved => rename(NEW, folder, from, to);
+/** Two names change places in one step, so nothing is ever without a name and nothing is lost. */
+export const swapNames = (one: string, other: string): boolean => rename(SWAP, HERE, one, other) === 'moved';

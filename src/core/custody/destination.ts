@@ -67,7 +67,8 @@ export function describedPath(path: string): string {
   return full !== base && isInside(full, base) ? `~/${relative(base, full)}` : full;
 }
 
-const KEY_TEXT = 'AGE-SECRET-KEY-', KEY_FILE_BYTES = 64 * 1024 * 1024;
+const KEY_TEXT = 'AGE-SECRET-KEY-';
+export const KEY_FILE_BYTES = 64 * 1024 * 1024;
 /** Whether a file has the start of a private `age` key anywhere in it, whoever it belongs to. It can be the last copy, so nothing may replace it. */
 function holdsKey(path: string): boolean {
   let fd: number;
