@@ -153,7 +153,7 @@ src/core/cycle/extract-facts.ts	canonicalCacheState	field	INLINE	inline arm; a s
 src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
 src/core/cycle/extract-facts.ts	planFenceReconcile	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/cycle/extract-facts.ts	sameBody	field	INLINE	inline arm; segmented pages compare content_hash and body_bytes
-src/core/cycle/grade-takes.ts	GradeTakesPhase.process	field	STREAM	
+src/core/cycle/grade-takes.ts	gradeJudgedTake	field	STREAM	
 src/core/cycle/link-manifest.ts	buildLinkManifest	field	STREAM	
 src/core/cycle/pattern-claim-sources.ts	dedupePatternClaimSources	call:serializePageToMarkdown	SEGW	
 src/core/cycle/patterns.ts	gatherReflections	field	LEAD	bounded prefix row
@@ -837,5 +837,6 @@ src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
+src/core/takes-write.ts	publishNewTakes	field	NONE	not a stored page body: the sections of the Markdown file text this writer just wrote (parseMarkdown)
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256

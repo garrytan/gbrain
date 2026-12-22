@@ -1294,6 +1294,7 @@ test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
 test/take-vector-resize-resume-12857.test.ts
 test/takes-append-past-stored-rows-12365.test.ts
+test/takes-not-stored-13283.test.ts
 test/takes-rebuild-keeps-promoted.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts

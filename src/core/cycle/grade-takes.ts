@@ -54,6 +54,8 @@ import type { BrainEngine, Take, TakeResolution } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { parseTakesFence } from '../takes-fence.ts';
+import { takeRowIdentity } from '../generations/fence.ts';
+import { fenceTakeIdentity } from '../generations/fence-evidence.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
@@ -622,6 +624,39 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
 const MOVED_DURING_GRADING = 'the judged take moved or changed during grading; it is graded again next run';
 
 /**
+ * Writes the verdict to the take that was judged, and throws when another take has its number by now or its claim, kind or
+ * holder changed while it was judged (#13283): a grade is final.
+ */
+async function gradeJudgedTake(engine: BrainEngine, managed: boolean, take: Take, resolution: TakeResolution, evidenceSig: string): Promise<void> {
+  const judged = [take.id, take.page_id, take.row_num, take.claim, take.kind, take.holder];
+  if (!managed) {
+    await maintenanceTransaction(engine, async tx => {
+      // Under the lock every numbering writer holds.
+      await tx.executeRaw('SELECT 1 FROM pages WHERE id=$1 FOR NO KEY UPDATE', [take.page_id]);
+      if ((await tx.executeRaw('SELECT 1 FROM takes WHERE page_id=$2 AND row_num=$3 AND NOT (id=$1 AND claim=$4 AND kind=$5 AND holder=$6 AND active) FOR UPDATE', judged)).length) throw new Error(MOVED_DURING_GRADING);
+      await tx.resolveTake(take.page_id, take.row_num, resolution);
+    });
+    return;
+  }
+  // Resolve the judged take by page identity, not the cached slug: a
+  // rename during judging must not redirect the resolution to another page.
+  const [page] = await engine.executeRaw<{ slug: string; source_id: string }>('SELECT slug, source_id FROM pages WHERE id=$1 AND deleted_at IS NULL', [take.page_id]);
+  const snapshot = page ? await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }) : null;
+  // Read after the snapshot: the resolution publishes against this exact revision, so a take that changes later is refused there.
+  if (!page || !(await engine.executeRaw('SELECT 1 FROM takes WHERE id=$1 AND page_id=$2 AND row_num=$3 AND claim=$4 AND kind=$5 AND holder=$6 AND active', judged)).length) throw new Error(MOVED_DURING_GRADING);
+  // The judged take must also be the row this revision's fence holds.
+  const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
+  if (!snapshot || snapshot.page.id !== take.page_id || !fenced || fenceTakeIdentity(fenced) !== takeRowIdentity(take)) {
+    throw new Error('the judged page changed during grading; it is graded again next run');
+  }
+  await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
+    dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
+    slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
+    evidence: resolution.source, resolved_by: resolution.resolvedBy,
+    request_id: createHash('sha256').update(`grade_takes:${take.id}:${evidenceSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
+}
+
+/**
  * Revalidate immediately before retrieval and before each judge dispatch so a page deleted, quarantined, or marked
  * needs_rederive mid-run never leaks (#10923). Reads the page's eligible takes oldest-first, as the window does, and
  * pages through all of them, so a take is found however many newer takes share its page.
@@ -1049,34 +1084,7 @@ class GradeTakesPhase extends BaseCyclePhase {
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
         try {
-          if (managed) {
-            // Resolve the judged take by page identity, not the cached slug: a
-            // rename during judging must not redirect the resolution to another page.
-            const [page] = await engine.executeRaw<{ slug: string; source_id: string }>(
-              `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
-                WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]);
-            if (!page) throw new Error(MOVED_DURING_GRADING);
-            const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-            // The resolution publishes against this exact revision, so the judged
-            // claim must be the row this revision's fence holds.
-            const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
-            if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
-              throw new Error('the judged page changed during grading; it is graded again next run');
-            }
-            await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
-              dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
-              slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
-              evidence: resolution.source, resolved_by: resolution.resolvedBy,
-              request_id: createHash('sha256').update(`grade_takes:${take.id}:${recordedSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
-          } else {
-            await maintenanceTransaction(engine, async tx => {
-              // #13283: the judged take itself, under the lock every numbering writer holds: its number can belong to another take by now.
-              await tx.executeRaw('SELECT 1 FROM pages WHERE id=$1 FOR NO KEY UPDATE', [take.page_id]);
-              if ((await tx.executeRaw(`SELECT 1 FROM takes WHERE page_id=$2 AND row_num=$3 AND NOT (id=$1 AND claim=$4 AND kind=$5 AND holder=$6 AND active) FOR UPDATE`,
-                [take.id, take.page_id, take.row_num, take.claim, take.kind, take.holder])).length) throw new Error(MOVED_DURING_GRADING);
-              await tx.resolveTake(take.page_id, take.row_num, resolution);
-            });
-          }
+          await gradeJudgedTake(engine, managed, take, resolution, recordedSig);
           result.auto_applied += 1;
 
           if (opts.writeGstackLearnings === true) {

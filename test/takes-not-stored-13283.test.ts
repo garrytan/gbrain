@@ -24,7 +24,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { renderTakesFence, type ParsedTake } from '../src/core/takes-fence.ts';
-import { resolveTakeOnPage, supersedeTakeOnPage, updateTakeOnPage } from '../src/core/takes-write.ts';
+import { addTakeToPage, resolveTakeOnPage, supersedeTakeOnPage, updateTakeOnPage } from '../src/core/takes-write.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { withManagedFixtureWrite } from './helpers/managed-e2e-fixture-write.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -271,6 +271,38 @@ for (const backend of testBackends()) {
       await grade(engine);
       expect(await grades()).toEqual([{ claim: OWN, resolved_quality: 'correct' }, { claim: LEAVES, resolved_quality: 'correct' }]);
     }), 180_000);
+
+    test('on a managed brain a take whose holder or kind changes while it is judged gets no grade until it is judged again', () => managedBrain(async ({ engine }) => {
+      const since = { sinceDate: '2020-01-01' }, edited = { ...since, holder: 'brain', kind: 'hunch' } as const;
+      await put(engine, body([[1, SHIPS, since]]));
+      const judged: string[] = [];
+      const judge: JudgeFn = async ({ take }) => {
+        judged.push(take.holder);
+        if (judged.length === 1) await put(engine, body([[1, SHIPS, edited]]));
+        return { verdict: 'correct', confidence: 1, reasoning: 'held' };
+      };
+      const grade = () => runPhaseGradeTakes(context(engine), { judge, evidenceRetriever: async () => 'evidence', autoResolve: true, autoResolveThreshold: 0.9, minAgeMonths: 6 });
+      const grades = () => engine.executeRaw('SELECT claim, kind, holder, resolved_quality FROM takes');
+      await grade();
+      expect(await grades()).toEqual([{ claim: SHIPS, kind: 'hunch', holder: 'brain', resolved_quality: null }]);
+      await grade();
+      expect(judged).toEqual(['world', 'brain']);
+      expect(await grades()).toEqual([{ claim: SHIPS, kind: 'hunch', holder: 'brain', resolved_quality: 'correct' }]);
+    }, { databaseUrl }), 180_000);
+
+    test('a take added while the file-based extraction runs is kept', unmanagedBrain(engine => withTempDir('gbrain-takes-added-', async root => {
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: body([[1, SHIPS]]), timeline: '' });
+      mkdirSync(join(root, 'people')); writeFileSync(join(root, `${SLUG}.md`), page(body([[1, SHIPS]])));
+      const extract = (on: BrainEngine) => extractTakes(on, { source: 'fs', repoPath: root, rebuild: true });
+      await extract(engine);
+      let added: unknown;
+      // Right after the extraction has read the file, before it locks the page.
+      await extract(interrupted(engine, 'transaction', async () => {
+        added = await addTakeToPage({ engine, slug: SLUG, sourceId: 'default', brainDir: root }, { claim: LEAVES, kind: 'bet', holder: 'world', weight: 0.6 });
+      }));
+      expect(added).toMatchObject({ rowNum: 2, mirror: { written: true } });
+      expect(await takes(engine)).toEqual([[1, SHIPS], [2, LEAVES]]);
+    })), 180_000);
 
     test('engine.supersedeTake locks the page before it picks a number', unmanagedBrain(async engine => {
       await store(engine, 1);
