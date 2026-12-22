@@ -49,9 +49,7 @@ export function readResolverConfig(home: string): ResolverConfigRead {
   try {
     if (!lstatSync(path, { throwIfNoEntry: false })) return { state: 'absent', path };
     if (statSync(path).size > CONFIG_CAP_BYTES) return { state: 'unreadable', path, why: 'it is over 1 MB' };
-    const raw = readFileSync(path, 'utf8');
-    if (!raw.trim()) return { state: 'absent', path };
-    const v = JSON.parse(raw) as unknown;
+    const v = JSON.parse(readFileSync(path, 'utf8')) as unknown;
     if (!v || typeof v !== 'object' || Array.isArray(v)) return { state: 'unreadable', path, why: 'it is not a JSON object' };
     return { state: 'ok', path, doc: v as Record<string, unknown> };
   } catch (e) {

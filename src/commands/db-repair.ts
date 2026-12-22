@@ -42,7 +42,7 @@ import {
   getDbUrlSource,
   isThinClient,
   loadConfig,
-  loadConfigFileOnly,
+  loadConfigFileForSave,
   saveConfig,
   toEngineConfig,
   type GBrainConfig,
@@ -527,7 +527,7 @@ async function runUndo(opts: DbRepairOpts, brainId: string, deps: DbRepairDeps):
     return refuse(opts.json, 1, 'The undo record does not hold a postgres:// URL — refusing to restore it. Remove it: rm ~/.gbrain/db-repair-undo.json',
       'config_error', 'Remove ~/.gbrain/db-repair-undo.json; it cannot be restored.');
   }
-  const fileCfg = loadConfigFileOnly();
+  const fileCfg = loadConfigFileForSave();
   const rewrittenUrl = fileCfg?.database_url; // the URL undo is about to replace
   saveConfig({ ...(fileCfg ?? {}), engine: 'postgres', database_url: rec.prior_url, database_path: undefined } as GBrainConfig);
   // Undo is itself reversible: the outgoing (rewritten) URL becomes the new
@@ -719,7 +719,7 @@ async function applyLadder(
     }
     human.push(`rewriting database_url -> ${redactPgUrl(newUrl)} (undo: gbrain db-repair --yes --undo-last-rewrite)`);
     if (url) writeUndoRecord({ prior_url: url, ts: deps.now(), reason: d.reason });
-    const fileCfg = loadConfigFileOnly();
+    const fileCfg = loadConfigFileForSave();
     saveConfig({ ...(fileCfg ?? {}), engine: 'postgres', database_url: newUrl, database_path: undefined } as GBrainConfig);
     applied(action);
     // Re-probe against the NEW config.

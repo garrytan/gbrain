@@ -11,7 +11,7 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import * as fs from 'node:fs';
 import {
   mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync,
-  symlinkSync, rmSync, utimesSync,
+  symlinkSync, rmSync, utimesSync, chmodSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -605,6 +605,18 @@ describe('attemptWalRepairAndRetry on a disk that takes no writes (#12138)', () 
     })));
     expect(attempt).toMatchObject({ status: 'failed', restored: false });
     expect(existsSync(join(readRepairSidecar(dir).episodeBackupPath!, 'pg_wal'))).toBe(true);
+  });
+
+  test.skipIf(process.getuid?.() === 0)('pg_control cannot be written after the new segment was: the segment goes away and the brain is put back', async () => {
+    const dir = makeLayout();
+    const before = tree(dir);
+    chmodSync(join(dir, 'global'), 0o500);
+    let error: unknown;
+    try { await repairPgliteWal(dir); } catch (e) { error = e; } finally { chmodSync(join(dir, 'global'), 0o755); }
+    expect(error).toBeInstanceOf(WalRepairError);
+    expect((error as WalRepairError).restore.restored).toBe(true);
+    const after = tree(dir);
+    for (const [path, hash] of Object.entries(before)) expect(after[path]).toBe(hash);
   });
 
   test('a real file-size limit that stops the new WAL segment: put back byte-identical, nothing recorded', async () => {

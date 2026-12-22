@@ -47,24 +47,27 @@ export async function recheckBlockedBrain(dataDir: string): Promise<RecheckResul
   const marker = readRepairFailedMarker(dataDir);
   const refusal = marker && recheckRefusal(dataDir, marker);
   if (refusal) return { ok: false, code: 'refused_wal_in_backup', message: refusal };
-  const bytes = treeBytes(dataDir);
-  if (bytes === null) return { ok: false, code: 'refused_symlink', message: `${dataDir} contains a symbolic link, so a copy would not be separate from the brain. Nothing was changed.` };
-  const free = freeBytesFor(dataDir);
-  if (free.ok && free.bytes < bytes + HEADROOM_BYTES) {
-    const mb = (n: number) => Math.ceil(n / (1024 * 1024));
-    return { ok: false, code: 'refused_no_space', message: `The check opens a copy of the brain and needs ${mb(bytes + HEADROOM_BYTES)} MB free beside ${dataDir}; ${mb(free.bytes)} MB is free. Free some space, then run it again. Nothing was changed.` };
-  }
   let scratch: string | null = null;
+  let copied = false;
   try {
+    const bytes = treeBytes(dataDir);
+    if (bytes === null) return { ok: false, code: 'refused_symlink', message: `${dataDir} contains a symbolic link, so a copy would not be separate from the brain. Nothing was changed.` };
+    const free = freeBytesFor(dataDir);
+    if (free.ok && free.bytes < bytes + HEADROOM_BYTES) {
+      const mb = (n: number) => Math.ceil(n / (1024 * 1024));
+      return { ok: false, code: 'refused_no_space', message: `The check opens a copy of the brain and needs ${mb(bytes + HEADROOM_BYTES)} MB free beside ${dataDir}; ${mb(free.bytes)} MB is free. Free some space, then run it again. Nothing was changed.` };
+    }
     scratch = mkdtempSync(`${dataDir}.recheck-`);
     const copy = join(scratch, 'brain.pglite');
     await cp(dataDir, copy, { recursive: true, mode: constants.COPYFILE_FICLONE, filter: source => source !== join(dataDir, LOCK_DIR) });
+    copied = true;
     const counts = await openCopy(copy);
     clearRepairFailedMarker(dataDir);
     if (readRepairFailedMarker(dataDir)) return { ok: false, code: 'recheck_failed', message: `A copy of the brain opened, but the block file ${dataDir}.repair-failed.json could not be removed. Check the folder's permissions, then run this again.` };
     return { ok: true, ...counts };
   } catch (error) {
-    return { ok: false, code: 'recheck_failed', message: `A copy of the brain did not open either (${error instanceof Error ? error.message : String(error)}), so the brain stays blocked. Nothing in it was changed.` };
+    const why = error instanceof Error ? error.message : String(error);
+    return { ok: false, code: 'recheck_failed', message: `${copied ? `A copy of the brain did not open either (${why})` : `The brain could not be copied (${why})`}, so the brain stays blocked. Nothing in it was changed.` };
   } finally {
     if (scratch && existsSync(scratch)) rmSync(scratch, { recursive: true, force: true });
   }

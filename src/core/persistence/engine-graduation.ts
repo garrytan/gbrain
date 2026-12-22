@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineConfig } from '../types.ts';
-import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
+import { configDir, loadConfigFileForSave, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
 import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -986,7 +986,7 @@ async function stepAuthority(run: Run): Promise<void> {
 /** Step 8: routing flip, registry/mount rewrite, manifest `graduated`, then the caller releases lock and pause marker. */
 async function stepFlip(run: Run): Promise<void> {
   phase(run, 'flip');
-  const file = loadConfigFileOnly() ?? run.opts.config ?? ({ engine: 'pglite' } as GBrainConfig);
+  const file = loadConfigFileForSave() ?? run.opts.config ?? ({ engine: 'pglite' } as GBrainConfig);
   const next = { ...file, engine: 'postgres' as const, database_url: run.m.targetUrls!.main };
   delete (next as { database_path?: string }).database_path;
   saveConfig(next as GBrainConfig);

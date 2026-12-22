@@ -9,7 +9,7 @@
 import { buildConsentRefusal, computePlanHash, type ConsentRefusal, type PlanSelection } from './consent.ts';
 import { gbrainPath, loadConfig } from './config.ts';
 import { shellQuote } from './agent-output.ts';
-import { HANDS_OFF_BRAIN_FILES, inspectPgliteDataDir, recheckRefusal, type RepairFailedMarker } from './pglite-repair.ts';
+import { HANDS_OFF_BRAIN_FILES, inspectPgliteDataDir, readRepairFailedMarker, recheckRefusal, type RepairFailedMarker } from './pglite-repair.ts';
 
 export const WAL_REPAIR_BACKUP_SUFFIX = '.wal-repair-backup-';
 
@@ -21,10 +21,11 @@ export { HANDS_OFF_BRAIN_FILES } from './pglite-repair.ts';
 
 /** The diagnosed state an approval binds: the data dir, its WAL segments and the stale postmaster.pid. */
 export function walRepairPlan(dataDir: string, d: { verdict: string; walSegments: string[]; postmasterPid: unknown }): { selection: PlanSelection; plan_hash: string } {
+  const blocked = readRepairFailedMarker(dataDir); // an approval given while blocked does not outlive the block (--recheck)
   const selection: PlanSelection = {
     brain: dataDir, source: null, operation: 'pglite-repair',
     records: [...d.walSegments.map(id => ({ id: `pg_wal/${id}` })), ...(d.postmasterPid ? [{ id: 'postmaster.pid' }] : [])],
-    parameters: { verdict: d.verdict }, effects: ['destructive'],
+    parameters: { verdict: d.verdict, ...(blocked ? { blocked_since: blocked.ts } : {}) }, effects: ['destructive'],
   };
   return { selection, plan_hash: computePlanHash(selection) };
 }

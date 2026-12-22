@@ -11,7 +11,7 @@
  * flag-registry scan granting consent flags to `config`.
  */
 import { shellQuote } from './agent-output.ts';
-import { isConfigTruthy, loadConfigFileOnly, saveConfig } from './config.ts';
+import { isConfigTruthy, loadConfigFileForSave, loadConfigFileOnly, saveConfig } from './config.ts';
 import { opError } from './ops/contract.ts';
 
 export const CONSENT_KEY_PREFIX = 'consent.';
@@ -60,7 +60,7 @@ export function setConsentPreapproval(key: string, value: string, ctx: { remote:
     throw opError('invalid_params', `Unknown consent key "${key}"; nothing was written.`,
       `Supported keys: ${PREAPPROVAL_KEYS.join(', ')}.`);
   }
-  const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
+  const cfg = (loadConfigFileForSave() ?? { engine: 'pglite' }) as Parameters<typeof saveConfig>[0];
   const consent = (cfg.consent ?? {}) as { preapprove?: ConsentPreapprovals };
   const pre: ConsentPreapprovals = { ...(consent.preapprove ?? {}) };
   if (key === PREAPPROVE_PAID_MAX_USD_PER_RUN) {

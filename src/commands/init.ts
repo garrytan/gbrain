@@ -6,7 +6,7 @@ import { homedir } from 'os';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-import { saveConfig, loadConfig, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
+import { saveConfig, loadConfig, loadConfigFileForSave, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { discoverOAuth, mintClientCredentialsToken, smokeTestMcp } from '../core/remote-mcp-probe.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
@@ -1229,7 +1229,7 @@ export async function initPGLite(opts: {
 
     await writeNewInstallRerankerDefault(engine, resolvedModel);
 
-    const existingFile = loadConfigFileOnly() ?? ({} as GBrainConfig);
+    const existingFile = loadConfigFileForSave() ?? ({} as GBrainConfig);
     const config: GBrainConfig = {
       ...existingFile,
       engine: 'pglite',
@@ -1545,7 +1545,7 @@ export async function initPostgresCore(opts: {
     // v0.37.10.0 T7 (D9) + v0.37.11.0 Lane B.4 (Postgres mirror): atomic
     // embedding-config persistence on top of the existing file-plane config.
     // Same precedence + same merge contract as the PGLite path above.
-    const existingFile = loadConfigFileOnly() ?? ({} as GBrainConfig);
+    const existingFile = loadConfigFileForSave() ?? ({} as GBrainConfig);
     const config: GBrainConfig = {
       ...existingFile,
       engine: 'postgres',

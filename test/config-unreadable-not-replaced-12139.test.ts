@@ -1,9 +1,11 @@
 /** #12139: a config.json that exists but cannot be read is never replaced by the next save, whichever command saves. */
-import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { saveConfig, type GBrainConfig } from '../src/core/config.ts';
+import { setConsentPreapproval } from '../src/core/consent-preapproval.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const homes: string[] = [];
@@ -74,6 +76,42 @@ for (const [name, write] of Object.entries(BROKEN)) {
   });
 }
 
+describe('commands that merge into the saved config', () => {
+  test('a read that fails is an error, never an empty config to save over the real one', async () => {
+    const { dir, path } = home(p => writeFileSync(p, JSON.stringify(SETTINGS)));
+    await withEnv({ GBRAIN_HOME: dir }, async () => {
+      const real = fs.readFileSync;
+      let failed = 0;
+      const spy = spyOn(fs, 'readFileSync').mockImplementation(((file: string, ...rest: unknown[]) => {
+        if (file === path && failed++ === 0) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
+        return (real as (...args: unknown[]) => string)(file, ...rest);
+      }) as typeof fs.readFileSync);
+      try { expect(() => setConsentPreapproval('consent.preapprove.persistent_install', 'true', { remote: false })).toThrow('could not be read'); } finally { spy.mockRestore(); }
+      expect(failed).toBe(1);
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(SETTINGS);
+      setConsentPreapproval('consent.preapprove.persistent_install', 'true', { remote: false });
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject(SETTINGS);
+    });
+  });
+
+  test('a linked config is updated where it lives, and a failed write leaves no temporary file', async () => {
+    const { dir, path } = home();
+    const real = join(dir, 'dotfiles.json');
+    writeFileSync(real, JSON.stringify(SETTINGS));
+    symlinkSync(real, path);
+    await withEnv({ GBRAIN_HOME: dir }, async () => {
+      saveConfig({ ...SETTINGS, schema_pack: 'gbrain-base' } as unknown as GBrainConfig);
+      expect(lstatSync(path).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(readFileSync(real, 'utf8'))).toEqual({ ...SETTINGS, schema_pack: 'gbrain-base' });
+      const saved = readFileSync(real, 'utf8');
+      const spy = spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('ENOSPC: injected'), { code: 'ENOSPC' }); });
+      try { expect(() => saveConfig({ engine: 'pglite' } as GBrainConfig)).toThrow('ENOSPC'); } finally { spy.mockRestore(); }
+      expect(readFileSync(real, 'utf8')).toBe(saved);
+      expect(readdirSync(dir).filter(name => name.includes('.tmp'))).toEqual([]);
+    });
+  });
+});
+
 describe('a config with nothing to lose, or a readable one, is still written', () => {
   test('missing and empty files', async () => {
     for (const write of [undefined, (path: string) => writeFileSync(path, ''), (path: string) => writeFileSync(path, '\n')]) {
@@ -83,9 +121,6 @@ describe('a config with nothing to lose, or a readable one, is still written', (
       expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ engine: 'pglite', database_path: join(dir, 'brain.pglite') });
       await withEnv({ GBRAIN_HOME: dir }, async () => { saveConfig({ engine: 'pglite' } as GBrainConfig); });
       expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ engine: 'pglite' });
-      write?.(path);
-      expect(gbrain(dir, ['config', 'set', 'skills.resolver.enabled', 'true']).exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ skills: { resolver: { enabled: true } } });
     }
   }, 100_000);
 

@@ -171,12 +171,17 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
   await unlinkIfExists(tmpPath);
   const file = await open(tmpPath, 'wx');
   try {
-    await file.writeFile(data);
-    await file.sync();
-  } finally {
-    await file.close();
+    try {
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(tmpPath, join(dir, name));
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
   }
-  await rename(tmpPath, join(dir, name));
   try {
     const dirHandle = await open(dir, 'r');
     try {
@@ -348,7 +353,13 @@ export async function resetWal(rootDir: string): Promise<WalResetResult> {
   const resetSegment = xlogFileName(tli, newSegNo, walSegSize);
   // Segment FIRST, control LAST (upstream order — see header comment).
   await writeFileAtomicSynced(walDir, resetSegment, wal);
-  await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
+  try {
+    await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
+  } catch (error) {
+    // Nothing points at the new segment yet; left behind, the restore would take it for a live writer's.
+    await unlink(join(walDir, resetSegment)).catch(() => {});
+    throw error;
+  }
 
   return { resetSegment, timelineId: tli, walSegSize };
 }

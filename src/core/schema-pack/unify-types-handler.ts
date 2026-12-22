@@ -110,8 +110,8 @@ async function flipActivePack(ctx: OperationContext, targetPack: string, warning
   // wouldn't see the flip and pack_upgrade_available would keep firing.
   await ctx.engine.setConfig('schema_pack', targetPack);
   try {
-    const { loadConfigFileOnly, saveConfig } = await import('../config.ts');
-    const existing = loadConfigFileOnly() ?? ({} as Record<string, unknown>);
+    const { loadConfigFileForSave, saveConfig } = await import('../config.ts');
+    const existing = loadConfigFileForSave() ?? ({} as Record<string, unknown>);
     saveConfig({ ...existing, schema_pack: targetPack } as never);
   } catch (e) {
     warnings.push(

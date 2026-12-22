@@ -6,15 +6,16 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
 import { statusReasonForError } from '../src/commands/serve-status.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { asDiskUnwritable } from '../src/core/pglite-disk.ts';
+import { NativeLockUnavailableError } from '../src/core/persistence/native-lock.ts';
 import { repairFailedRefusal } from '../src/core/pglite-repair-consent.ts';
-import { readRepairFailedMarker, readRepairSidecar, recheckRefusal, recordRepairAttempt, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
+import { readRepairFailedMarker, readRepairSidecar, recheckRefusal, recordRepairAttempt, repairPgliteWal, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 
 const TIMEOUT = 120_000;
@@ -95,6 +96,34 @@ describe('a PGLite brain on a disk that takes no writes', () => {
     expect(asDiskUnwritable(other, '/brains/example')).toBe(other);
   });
 
+  test('the lock addon failing to load is not the disk', () => {
+    const addon = new NativeLockUnavailableError('Cannot load the native writer lock addon', Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+    expect(asDiskUnwritable(addon, '/brains/example')).toBe(addon);
+    const open = new NativeLockUnavailableError('Cannot open the stable writer lock file', Object.assign(new Error('EACCES'), { code: 'EACCES' }), 'open');
+    expect(asDiskUnwritable(open, '/brains/example')).toMatchObject({ code: 'disk_unwritable', reason: 'EACCES' });
+  });
+
+  test('a disk that fills while the lock is taken leaves no lock behind', async () => {
+    const dir = brain('lock-full');
+    const real = fs.writeFileSync;
+    const spy = spyOn(fs, 'writeFileSync').mockImplementation(((path: string, ...rest: unknown[]) => {
+      if (String(path).includes('.gbrain-lock')) throw Object.assign(new Error('ENOSPC: injected'), { code: 'ENOSPC' });
+      return (real as (...args: unknown[]) => void)(path, ...rest);
+    }) as typeof fs.writeFileSync);
+    try { await expect(readAlice(dir)).rejects.toMatchObject({ code: 'disk_unwritable' }); } finally { spy.mockRestore(); }
+    expect(await readAlice(dir)).toEqual({ text: 'only in the WAL', repaired: false });
+  }, TIMEOUT);
+
+  test.skipIf(process.getuid?.() === 0)('write-ahead log files this user cannot write are named, not reset', async () => {
+    const dir = brain('wal-readonly');
+    const segments = readdirSync(join(dir, 'pg_wal')).filter(f => /^[0-9A-F]{24}$/.test(f)).map(f => join(dir, 'pg_wal', f));
+    for (const segment of segments) chmodSync(segment, 0o400);
+    await expect(readAlice(dir)).rejects.toMatchObject({ code: 'disk_unwritable', reason: 'EACCES' });
+    expect(siblings(dir)).toEqual([]);
+    for (const segment of segments) chmodSync(segment, 0o600);
+    expect(await readAlice(dir)).toEqual({ text: 'only in the WAL', repaired: false });
+  }, TIMEOUT);
+
   test('a brain that really is damaged is still repaired automatically', async () => {
     const dir = brain('damaged');
     damageWal(dir);
@@ -150,6 +179,37 @@ describe('gbrain pglite-repair --recheck: the way back for a brain already block
     expect(recheckRefusal(`${dir}/`, { ts: 1, repair: 'skipped-cooldown' })).toContain('.wal-repair-backup-1');
     expect(readRepairFailedMarker(dir)).not.toBeNull();
     expect(repairFailedRefusal(dir, readRepairFailedMarker(dir)!).consent.user_message).not.toContain('--recheck');
+  }, TIMEOUT);
+
+  test('refuses after a later repair stopped before it was recorded; a completed one does not count', async () => {
+    const dir = brain('blocked-interrupted');
+    block(dir);
+    const receipt = await repairPgliteWal(dir);
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining(receipt.backupPath) } });
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+    recordRepairAttempt(dir, 'repaired', receipt.backupPath, { closeEpisode: false });
+    expect(recheckRefusal(dir, readRepairFailedMarker(dir)!)).toBeNull();
+  }, TIMEOUT);
+
+  test('a repair approved while the brain was blocked is not run after the recheck cleared it', async () => {
+    const dir = brain('blocked-approved');
+    block(dir);
+    const { plan_hash } = (await repairCommand('--dry-run', '--path', dir)).doc;
+    expect(repairFailedRefusal(dir, readRepairFailedMarker(dir)!).consent.plan_hash).toBe(String(plan_hash));
+    expect((await repairCommand('--recheck', '--path', dir)).exit).toBe(0);
+    const before = files(dir);
+    await expect(repairCommand('--yes', '--expect', String(plan_hash), '--path', dir)).rejects.toThrow('plan changed since it was approved');
+    expect(files(dir)).toEqual(before);
+  }, TIMEOUT);
+
+  test.skipIf(process.getuid?.() === 0)('a file the check cannot read keeps the block and says so', async () => {
+    const dir = brain('blocked-unreadable');
+    block(dir);
+    chmodSync(join(dir, 'base'), 0o000);
+    try { expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { status: 'error' } }); }
+    finally { chmodSync(join(dir, 'base'), 0o700); }
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+    expect(siblings(dir).filter(name => name.includes('recheck'))).toEqual([]);
   }, TIMEOUT);
 
   test('on a full disk neither the recheck nor the repair touches the brain, and both name the disk', async () => {

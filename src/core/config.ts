@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, realpathSync, renameSync, rmSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
@@ -668,6 +668,12 @@ export function loadConfigFileOnly(): GBrainConfig | null {
   } catch {
     return null;
   }
+}
+
+/** loadConfigFileOnly() for a caller that saves the result: a file that exists but cannot be read throws (#12139) instead of reading as no settings. */
+export function loadConfigFileForSave(): GBrainConfig | null {
+  const parsed = readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
+  return parsed && migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig;
 }
 
 /**
@@ -1936,9 +1942,13 @@ export function saveConfig(config: GBrainConfig): void {
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
   // here could be read torn, making a keyed install classify as keyless and
   // calmly consume work it should retry.
-  const tmp = `${getConfigPath()}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmp, getConfigPath());
+  // A linked config.json (a dotfiles repository) is updated where it lives.
+  const target = existsSync(getConfigPath()) ? realpathSync(getConfigPath()) : getConfigPath();
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, target);
+  } catch (error) { rmSync(tmp, { force: true }); throw error; }
   try {
     chmodSync(getConfigPath(), 0o600);
   } catch {

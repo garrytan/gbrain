@@ -3,13 +3,13 @@
  * WAL, so an open that fails asks here first: a full disk must not be read as a damaged brain.
  */
 import { randomBytes, randomFillSync } from 'node:crypto';
-import { closeSync, constants, fsyncSync, openSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { accessSync, closeSync, constants, fsyncSync, openSync, readdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { opError, type OperationError } from './ops/contract.ts';
-import { nativeLockOsError } from './persistence/native-lock.ts';
+import { NativeLockUnavailableError, nativeLockOsError } from './persistence/native-lock.ts';
 
 const FREE_SPACE = 'Free some space (at least 100 MB)';
-const MAKE_WRITABLE = 'Make the folder writable again';
+const MAKE_WRITABLE = 'Make the folder and every file in it writable again';
 const WRITE_REFUSED = {
   ENOSPC: ['the disk is full', FREE_SPACE],
   EDQUOT: ['the disk quota is used up', FREE_SPACE],
@@ -26,8 +26,19 @@ const PROBE_BYTES = 16 * 1024 * 1024;
 
 /** The errno in `error` (or behind a failed lock open) that means the disk refused a write, else null. */
 export function writeRefusedCode(error: unknown): WriteRefusedCode | null {
+  if (error instanceof NativeLockUnavailableError && error.stage !== 'open') return null; // the lock addon, not the disk
   const code = nativeLockOsError(error) ?? (error as { osError?: string } | null)?.osError;
   return code !== undefined && Object.hasOwn(WRITE_REFUSED, code) ? code as WriteRefusedCode : null;
+}
+
+/** The errno for the first file or folder of the brain this user cannot write (left by a `sudo` run), or null. */
+function unwritableEntry(dataDir: string): WriteRefusedCode | null {
+  try {
+    for (const entry of readdirSync(dataDir, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile() || entry.isDirectory()) accessSync(join(entry.parentPath, entry.name), constants.W_OK);
+    }
+    return null;
+  } catch (error) { return writeRefusedCode(error); }
 }
 
 /** Write one WAL segment's worth of random bytes in `dataDir` and drop it again: the errno that refused it, or null. */
@@ -45,7 +56,7 @@ export function probeDataDirWrite(dataDir: string): WriteRefusedCode | null {
       }
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    return null;
+    return unwritableEntry(dataDir);
   } catch (error) {
     return writeRefusedCode(error);
   } finally {

@@ -1316,7 +1316,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       }
     }
     if (failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0 && projectionsFailed === 0) {
-      const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
+      const existingFile = (await import('../core/config.ts')).loadConfigFileForSave() ?? ({} as GBrainConfig);
       const newConfig: GBrainConfig = {
         ...existingFile,
         engine: opts.targetEngine,
