@@ -1171,7 +1171,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
     }
   }), 120_000);
 
-  test('trashing owner reply on noise+SENT thread removes stale page via settleExcluded', async () => withEnv(env, async () => {
+  test('trashing owner reply on noise+SENT thread removes the reply from its page', async () => withEnv(env, async () => {
     for (const engine of engines) {
       const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
       const f = await source(engine, config);
@@ -1217,8 +1217,10 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       historyId = '2010';
       const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
       expect(res2.status).not.toBe('partial');
-      expect(res2.deleted).toBeGreaterThanOrEqual(1);
-      expect(await engine.getPage(beforePages[0]!.slug, { sourceId: f.id })).toBeNull();
+      expect(res2.deleted).toBe(0);
+      const rewritten = await engine.getPage(beforePages[0]!.slug, { sourceId: f.id });
+      expect(rewritten!.compiled_truth).toContain('Automated status update.');
+      expect(rewritten!.compiled_truth).not.toContain('Can you look into this?');
 
       // 2. Stale replay without excluded messages keeps reply_detected close (idempotent), omitted threads never reopen,
       //    and explicit allowReplyReopen (when processThread detects vanished message_ids / pre-fix excluded labels) reopens.
@@ -1376,7 +1378,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
     }
   }), 120_000);
 
-  test('discarding owner reply on promo thread (excludedMessageCount=0, tier=none) removes stale page', async () => withEnv(env, async () => {
+  test('discarding owner reply on promo thread (excludedMessageCount=0, tier=none) removes the reply from its page', async () => withEnv(env, async () => {
     for (const engine of engines) {
       const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30, g_ingest_tiers: true };
       const f = await source(engine, config);
@@ -1422,8 +1424,10 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       historyId = '2110';
       const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
       expect(res2.status).not.toBe('partial');
-      expect(res2.deleted).toBeGreaterThanOrEqual(1);
-      expect(await engine.getPage(beforePages[0]!.slug, { sourceId: f.id })).toBeNull();
+      expect(res2.deleted).toBe(0);
+      const rewritten = await engine.getPage(beforePages[0]!.slug, { sourceId: f.id });
+      expect(rewritten!.compiled_truth).toContain('Big sale this week.');
+      expect(rewritten!.compiled_truth).not.toContain('Can I get a coupon?');
 
       // Permanently deleted closing reply (messagesDeleted -> excludedMessageCount=0) reopens reply_detected loop via runGoogleSync.
       const T_PERM = '17ff900000000020';
