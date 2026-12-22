@@ -372,7 +372,7 @@ export interface CallerAccess {
   /** GST-3058: set only by dispatch, for a direct remote call from an owner-bound credential with no room declared: the owner's widenings apply (ownerWidened). */
   ownerReads?: boolean;
   /** Scoped capability grants (GST-6802): force private exclusion even under host-level privacy relaxation hatches. */
-  strictScopedPrivacy?: boolean;
+  strictScopedPrivacy?: boolean; honorAliases?: boolean;
   /**
    * GST-2490 / GBRA-108 design 3: a lineage read, one member speaking for itself in a non-mutating operation: the owner
    * always, any other member only under access.members_read_lineage. Derived pages and facts pass when that member reads
@@ -400,8 +400,7 @@ export interface CallerAccess {
    * where every origin is labelled for the caller (gbrain_access_origin_labelled_for). Never on the owner.
    */
   labelledOnly: boolean;
-  applyRemoteReadPolicy: boolean;
-  restricted: boolean;
+  applyRemoteReadPolicy: boolean; restricted: boolean;
   /** The fresh remote policy (readRemotePolicyNow) a remote request read when it started; null outside one. */
   remotePolicy: RemotePolicy | null;
 }
@@ -447,8 +446,8 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     applyRemoteReadPolicy: access.applyRemoteReadPolicy ?? base.applyRemoteReadPolicy,
     restricted: access.restricted ?? base.restricted,
     remotePolicy: access.remotePolicy ?? base.remotePolicy,
-    ownerReads: access.ownerReads ?? (fresh ? false : base.ownerReads === true),
-    strictScopedPrivacy: access.strictScopedPrivacy ?? (fresh ? false : base.strictScopedPrivacy === true),
+    ownerReads: access.ownerReads ?? (fresh ? false : base.ownerReads === true), strictScopedPrivacy: access.strictScopedPrivacy ?? (fresh ? false : base.strictScopedPrivacy === true),
+    ...(access.honorAliases !== undefined ? { honorAliases: access.honorAliases } : fresh ? {} : base.honorAliases !== undefined ? { honorAliases: base.honorAliases } : {}),
   }), fn);
 }
 
@@ -951,8 +950,9 @@ const embeddedPolicyOf = (key: object) => {
   if (!policy) embeddedPolicy.set(key, policy = {});
   return policy;
 };
-const ALIAS_OPT_OUT_VALUES = ['false', '0', 'off', 'no'];
+export const ALIAS_OPT_OUT_VALUES = ['false', '0', 'off', 'no'];
 function honorAliases(): boolean {
+  const override = callerAccessStore.getStore()?.honorAliases; if (override !== undefined) return override;
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.honorAliases ?? true;
   if (unscopedWithOpenEmbeddedEngines()) return true;
