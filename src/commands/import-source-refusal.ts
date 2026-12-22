@@ -12,6 +12,7 @@ import { EXPORT_COMPLETE_STATUS, EXPORT_MARKER } from '../core/export-stage.ts';
 import { readGuestSource } from '../core/guests/sources.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { assertNotOwnedRoot } from '../core/owned-folder/paths.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 import { rethrowHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
 import { errnoCodeOf, isConfirmedMissingError } from './sync/uncheckable.ts';
 
@@ -51,9 +52,14 @@ export function incompleteExportRefusal(dir: string): OperationError | null {
     ? opError('invalid_params', `${EXPORT_MARKER} in ${dir} could not be read (${problem.unreadable}), so the import cannot tell whether that folder is an incomplete gbrain export. Nothing was imported.`,
       'Restore read access to the folder and that file, then run the same command again.')
     : opError('invalid_params', `${dir} is an incomplete gbrain export: its status file has no final COMPLETE line. It may hold only part of the snapshot, so nothing was imported.`,
-      `Run gbrain export again into a fresh, empty directory and import that one. If this is your own folder of notes, and an export or restore into it stopped half way, delete ${problem.marker} and run the same command again. See docs/storage-tiering.md#safe-export.`);
+      `Run gbrain export again into a fresh, empty directory and import that one. If this is your own folder of notes, and an export or restore into it stopped half way, remove its status file with ${removeMarkerCommand(problem.marker)} (your notes stay) and run the same command again. See docs/storage-tiering.md#safe-export.`);
   console.error(`Error [${refusal.code}]: ${refusal.message}\nFix: ${refusal.suggestion}`);
   return refusal;
+}
+
+/** The command that deletes the status file and nothing else. */
+export function removeMarkerCommand(marker: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? `Remove-Item -Force -LiteralPath '${marker.replaceAll("'", "''")}'` : `rm -f -- ${shellQuote(marker)}`;
 }
 
 /** Why `dir` is not known to be whole: its status file is not a completed export's, or could not be read (the errno). Null when it is whole. */

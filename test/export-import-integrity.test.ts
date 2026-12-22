@@ -147,6 +147,7 @@ for (const backend of testBackends()) {
           expect({ status, refused: refusal instanceof ImportAbortError, exitCode: refusal?.exitCode }).toEqual({ status, refused: true, exitCode: 1 });
           expect(err.join('\n')).toContain('incomplete gbrain export');
           expect(err.join('\n')).toContain('Fix:');
+          expect(err.join('\n')).toContain(`rm -f -- ${join(dir, '.gbrain-export-status')}`);
           expect(await slugs(target)).toEqual([]);
         }
       }, 60_000);
@@ -163,7 +164,7 @@ for (const backend of testBackends()) {
       }, 60_000);
 
       test('a source that synced before takes its new notes past a stopped restore, and is not reported synced until it is dealt with', async () => {
-        const dir = tempDir('notes');
+        const dir = join(tempDir('notes'), 'my notes');
         write(dir, 'ideas/first.md', note('First'));
         await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('notes','notes',$1,'{}')", [dir]);
         const sync = (dryRun = false) => isolated(() => performSync(target, { sourceId: 'notes', noEmbed: true, noPull: true, dryRun }));
@@ -175,12 +176,12 @@ for (const backend of testBackends()) {
         for (const dryRun of [true, false]) {
           err = [];
           expect(await sync(dryRun)).toMatchObject({ status: 'blocked_by_failures', failedFiles: 1 });
-          expect(err.join('\n')).toContain(`delete ${join(dir, '.gbrain-export-status')}`);
+          expect(err.join('\n')).toContain(`rm -f -- '${join(dir, '.gbrain-export-status')}'`);
           expect(err.join('\n')).not.toContain('restore read access');
         }
         expect(await slugs(target)).toEqual(['ideas/first', 'ideas/second']);
         expect(await stamp()).toBe(synced);
-        rmSync(join(dir, '.gbrain-export-status'));
+        execFileSync('sh', ['-c', err.join('\n').split('\n').find(line => line.includes('rm -f --'))!]);
         expect((await sync()).status).toBe('synced');
         expect(await stamp()).not.toBe(synced);
       }, 60_000);

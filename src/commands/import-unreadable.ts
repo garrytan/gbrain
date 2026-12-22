@@ -8,7 +8,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { EXPORT_MARKER } from '../core/export-stage.ts';
 import { sanitizePathForDisplay } from '../core/sync.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
-import { incompleteExportProblem } from './import-source-refusal.ts';
+import { incompleteExportProblem, removeMarkerCommand } from './import-source-refusal.ts';
 import { isIgnoredUnreadablePath, type UncheckablePath } from './sync/uncheckable.ts';
 
 /** Folders the system keeps at the root of a volume and lets no other account open (`.Trashes` and the like are pruned as dot folders). */
@@ -86,7 +86,7 @@ export function collectUnreadablePaths(opts: {
       for (const path of systemFolders) console.error(systemFolderNote(path));
       for (const { path, error } of failures.slice(0, 20)) console.error(`  Warning: skipped ${sanitizePathForDisplay(path)}: ${error}`);
       if (failures.length > 20) console.error(`  Warning: skipped ${failures.length - 20} more path(s) that cannot be read`);
-      if (unfinished && !unfinished.unreadable) console.error(`  Fix: if this folder should hold a whole export, run gbrain export again into a fresh, empty directory and sync that one. If it is your own folder of notes, delete ${unfinished.marker} and sync again.`);
+      if (unfinished && !unfinished.unreadable) console.error(`  Fix: if this folder should hold a whole export, run gbrain export again into a fresh, empty directory and sync that one. If it is your own folder of notes, remove the status file the stopped export or restore left behind (your notes stay), then sync again:\n    ${removeMarkerCommand(unfinished.marker)}`);
       if (failures.length > (unfinished && !unfinished.unreadable ? 1 : 0)) console.error('  Fix: restore read access to the path(s) above, then run the same command again.');
       return failures.length;
     },
