@@ -75,7 +75,7 @@ import {
 } from '../core/facts/extract.ts';
 import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from '../core/ai/gateway.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
-import { confirmManagedRetry, countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedPendingId, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
+import { confirmManagedRetry, ConversationPageGoneError, countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedPendingId, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
 import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, hasWholePageProgress, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
 import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop, writeHeldPage } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
@@ -455,10 +455,10 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  * `publishConversationFacts`). Returns the rows removed from the page's
  * active batch and the facts inserted.
  */
-function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
+function publishPageFacts(state: ExtractCoreState, page: Pick<Page, 'id' | 'slug'>, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
   scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput; clearExistingStaged?: boolean } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean; progress_persisted?: boolean }> {
-  return writeHeldPage(state, slug, async db => {
-    const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
+  return writeHeldPage(state, page, async db => {
+    const published = await publishConversationFacts(db, state.sourceId, page.slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
     const gate = state.gate;
     if (gate && isRetry(gate.observed) && rows.some(r => r.source === TERMINAL_AUDIT_SOURCE || r.source === NON_EXTRACTABLE_AUDIT_SOURCE)) {
       await setExtractionReceiptChecked(db, gate.page.id, 'conversation_facts', gate.tail ?? null, gate.observed);
@@ -814,6 +814,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
       logLockBusyRateLimited(sourceId, page.slug);
       return;
     }
+    if (err instanceof ConversationPageGoneError) { state.result.pages_skipped_disappeared++; return; }
     throw err;
   }
 }
@@ -948,7 +949,7 @@ async function processPage(
           return { newEndIso: null };
         } else {
           // #7013: the durable not-extractable outcome stops repeated scans; the page's prior facts stay.
-          state.result.orphan_facts_cleaned += (await publishPageFacts(state, page.slug, [nonExtractableAuditFact(page.slug, 0, snapshot.versionToken, reason)], 'full', { clearProgressPageId: page.id })).deleted;
+          state.result.orphan_facts_cleaned += (await publishPageFacts(state, page, [nonExtractableAuditFact(page.slug, 0, snapshot.versionToken, reason)], 'full', { clearProgressPageId: page.id })).deleted;
         }
         state.result.pages_marked_non_extractable++;
       }
@@ -1014,7 +1015,7 @@ async function processPage(
   const retry = `gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}`;
   if (loop.totalDeclinedCount > 0 && !loop.anyRead) {
     if (loop.windowedMode || loop.staging) {
-      const clearOp = managed ? enqueueManagedPage(state, snapshot, managed.start, [], null, 'partial', { progress: { action: 'clear' } }) : writeHeldPage(state, page.slug, (db) => clearWholePageProgress(db, page.id));
+      const clearOp = managed ? enqueueManagedPage(state, snapshot, managed.start, [], null, 'partial', { progress: { action: 'clear' } }) : writeHeldPage(state, page, (db) => clearWholePageProgress(db, page.id));
       await clearOp.catch((clearErr) => { process.stderr.write(`[extract-conversation-facts] ${page.slug}: could not clear partial progress: ${clearErr instanceof Error ? clearErr.message : String(clearErr)}\n`); });
     }
     const paused = await recordWindowFailure(state, gate, countsTowardPause, null);
@@ -1042,7 +1043,7 @@ async function processPage(
     loop.pendingWindows.push(null);
   } else if (current === false) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug} changed during extraction; leaving it unfinished for replay\n`);
-    if (!state.managed && !loop.windowedMode && !loop.staging) state.result.orphan_facts_cleaned += (await publishPageFacts(state, page.slug, loop.pendingRows, 'partial')).deleted;
+    if (!state.managed && !loop.windowedMode && !loop.staging) state.result.orphan_facts_cleaned += (await publishPageFacts(state, page, loop.pendingRows, 'partial')).deleted;
     state.result.pages_failed++; recordFailedPage(state.result, page.slug, 'the page changed during extraction; left unfinished for replay');
     return { newEndIso: null };
   }
@@ -1058,7 +1059,7 @@ async function processPage(
     return { newEndIso: null };
   }
 
-  const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {
+  const published = await publishPageFacts(state, page, assembled.rows, scope, {
     segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed ? page.id : undefined,
     ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut, clearExistingStaged: assembled.clearExistingStaged } } : {}),
   });

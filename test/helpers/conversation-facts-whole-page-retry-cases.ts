@@ -54,6 +54,7 @@ import { listExtractionInputReceipts } from '../../src/core/engine-sql/doctor-de
 import { _resetLlmCacheForTests } from '../../src/core/conversation-parser/llm-base.ts';
 import { BudgetExhausted } from '../../src/core/budget/budget-tracker.ts';
 import { managedBrain } from './managed-brain.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { withEnv } from './with-env.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
@@ -1458,6 +1459,29 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       Reflect.deleteProperty(engine, 'isFolderRestricted');
       await engine.executeRaw("DELETE FROM config WHERE key IN ('sync.repo_path', 'facts.default_visibility')");
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  for (const outcome of ['fails', 'completes'] as const) for (const purge of [true, false]) test(`a run that ${outcome} ends cleanly when its page was removed meanwhile (purge: ${purge})`, async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}gone-${outcome}-${purge}`;
+    await seedConversationPage(engine, slug, 'Example', 3);
+    try {
+      await engine.setConfig('facts.default_visibility', 'world');
+      installFakeExtractorTransport((_, n) => n === 3 && outcome === 'fails' ? 'malformed' : 'ok');
+      duringModelCall = async n => {
+        if (n !== 2) return;
+        duringModelCall = null;
+        const deleted = await dispatchToolCall(engine, 'delete_page', { slug, force: true, ...(purge ? { purge: true } : {}) }, { remote: false });
+        expect(deleted.isError).toBeFalsy();
+      };
+      const run = await runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true });
+      expect(await engine.getPage(slug, { sourceId: 'default' })).toBeNull();
+      expect(await engine.executeRaw(`SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1`, [slug])).toEqual([{ n: 0 }]);
+      expect({ failed: run.pages_failed, disappeared: run.pages_skipped_disappeared }).toEqual(outcome === 'fails' ? { failed: 1, disappeared: 0 } : { failed: 0, disappeared: 1 });
+    } finally {
+      duringModelCall = null;
+      await engine.executeRaw("DELETE FROM config WHERE key = 'facts.default_visibility'");
     }
   });
 

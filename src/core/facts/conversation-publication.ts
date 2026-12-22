@@ -740,6 +740,15 @@ export async function narrowStagedPrivateFacts(
   if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
 }
 
+/** The page a run was reading is no longer there. */
+export class ConversationPageGoneError extends Error {}
+
+/** Hold a page for the rest of the transaction and confirm it is still the one the run read (#11579). */
+export async function holdConversationPage(tx: BrainEngine, sourceId: string, page: { id: number; slug: string }): Promise<void> {
+  await tx.lockPageKeys([{ sourceId, slug: page.slug }]);
+  if ((await tx.getPage(page.slug, { sourceId }))?.id !== page.id) throw new ConversationPageGoneError(`${page.slug} was deleted while its conversation was being read; nothing was stored`);
+}
+
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
   opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,

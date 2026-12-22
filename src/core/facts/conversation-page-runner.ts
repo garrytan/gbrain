@@ -22,6 +22,7 @@ import {
   enqueueManagedPage,
   filterPurgedStagedSegments,
   narrowStagedPrivateFacts,
+  holdConversationPage,
   notePurgedSkips,
   publishConversationFacts,
   type ConversationFactRow,
@@ -276,9 +277,9 @@ async function enqueueManagedPartialOnCut(opts: {
  * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit or
  * access rule can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
  */
-export function writeHeldPage<T>(state: Pick<WholePageRunState, 'engine' | 'sourceId' | 'lock'>, slug: string, fn: (db: BrainEngine) => Promise<T>): Promise<T> {
-  return writeDerivedFacts(state.engine, state.sourceId, slug, async (db) => {
-    await db.lockPageKeys([{ sourceId: state.sourceId, slug }]);
+export function writeHeldPage<T>(state: Pick<WholePageRunState, 'engine' | 'sourceId' | 'lock'>, page: Pick<Page, 'id' | 'slug'>, fn: (db: BrainEngine) => Promise<T>): Promise<T> {
+  return writeDerivedFacts(state.engine, state.sourceId, page.slug, async (db) => {
+    await holdConversationPage(db, state.sourceId, page);
     if (state.lock && !(await fenceLockRow(db, state.lock.id, state.lock.acquisitionToken)).length) throw new LockStolenError(state.lock.id);
     return fn(db);
   });
@@ -339,7 +340,7 @@ export async function runWholePageSegmentLoop(opts: {
   const flushPartialUnmanaged = async (): Promise<{ saved: boolean; changed: boolean; stagedWiped?: boolean }> => {
     const flushedCount = pendingSegmentsCount;
     if (flushedCount === 0) return { saved: false, changed: false };
-    const txResult = await writeHeldPage(state, page.slug, async (db) => {
+    const txResult = await writeHeldPage(state, page, async (db) => {
       if (!(await checkCurrent(db))) return { saved: false as const, changed: true as const };
       if (staging) {
         const res = await flushStagedPartialUnmanaged({
@@ -696,7 +697,7 @@ export async function persistUnmanagedStagedPartial(opts: {
   assembled: AssembledWholePagePublication;
 }): Promise<boolean> {
   const { state, page, progressCtx, segmentsLen, loop, assembled } = opts;
-  return writeHeldPage(state, page.slug, async (db) => {
+  return writeHeldPage(state, page, async (db) => {
     const res = await flushStagedPartialUnmanaged({
       db, sourceId: state.sourceId, page, progressCtx, segmentsLen,
       completedByOrdinal: loop.completedByOrdinal,
