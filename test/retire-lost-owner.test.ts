@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -109,6 +109,9 @@ describe('#12976 the work a lost owner left', () => {
       expect(preview.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
       expect(preview.retirement!.effects.map(entry => entry.kind).length).toBeGreaterThan(0);
 
+      const markers = () => readdirSync(half.root).filter(name => name.startsWith('.gbrain-owner')).map(name => [name, readFileSync(join(half.root, name), 'utf8')]);
+      const owned = markers();
+      expect(owned).not.toEqual([]);
       const transaction = engine.transaction;
       engine.transaction = function (this: BrainEngine, fn: any, ...rest: any[]) { return transaction.call(this, async (tx: any) => {
         const result = await fn(tx);
@@ -118,6 +121,7 @@ describe('#12976 the work a lost owner left', () => {
       try { await expect(retire()).rejects.toThrow('crash'); } finally { engine.transaction = transaction; }
       expect(await count("persistence_requests WHERE state IN ('queued','deferred','recovering')")).toBe(35);
       expect(await count("persistence_brain WHERE retired_hosts<>'{}'")).toBe(0);
+      expect(markers()).toEqual(owned);
 
       const done = await retire();
       expect(done.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
