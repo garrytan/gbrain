@@ -120,7 +120,8 @@ import {
 import { embed, getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { isAborted } from '../abort-check.ts';
-import { parseMarkdown, trimBody } from '../markdown.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { trimBody } from '../trim-body.ts';
 import { keepStoredFlushStart } from '../persistence/align-stored.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';

@@ -1,4 +1,5 @@
 import { dataFrontmatter as matter, FRONTMATTER_CLOSE_RE, FrontmatterLanguageError, loadBoundedYaml as yamlLoad, YamlAliasBoundError } from './data-frontmatter.ts';
+import { trimBody } from './trim-body.ts';
 import type { Page, PageType } from './types.ts';
 import { resolveSlugForPath, slugifyPath } from './sync.ts';
 import {
@@ -8,6 +9,7 @@ import {
 import { findLineOutsideFencedCode } from './fence-scan.ts';
 import { tagLengthHold } from './tag-limit.ts';
 
+export { trimBody } from './trim-body.ts';
 export {
   recoverFrontmatter, RECOVERY_VERSION, PROTECTED_FRONTMATTER_KEYS, IDENTITY_FRONTMATTER_KEYS,
   type FrontmatterRecovery, type FrontmatterRecoveryStatus, type FrontmatterRecoveryStep, type RecoveryKind,
@@ -313,22 +315,6 @@ export function embeddedTitleLineValue(line: string): string | null {
     value = value.slice(1, -1);
   }
   return value.trim();
-}
-
-/** Where a body's text starts: past its leading blank lines, at the indentation (spaces and tabs) of its first line. */
-function bodyTextStart(text: string): number {
-  let start = text.length - text.trimStart().length;
-  while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start--;
-  return start;
-}
-
-/**
- * A body region as pages store it (#11933): without leading blank lines and trailing whitespace. The first line keeps
- * its indentation, which is structure in markdown (a code block, a list's level).
- */
-export function trimBody(text: string): string {
-  const trimmed = text.trimEnd();
-  return trimmed.slice(bodyTextStart(trimmed));
 }
 
 export function parseMarkdown(
