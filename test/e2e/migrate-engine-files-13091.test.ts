@@ -22,6 +22,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cl
 import { __aliasPolicyEngineCountForTests, __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { hasDatabase } from './helpers.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 
@@ -257,6 +258,7 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
 
   beforeAll(async () => {
     configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+    assertSafeE2eDatabaseUrl(DB_URL);
     pgTemplate = await persistencePostgresTemplate(DB_URL);
   }, 150_000);
 
