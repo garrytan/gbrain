@@ -15,7 +15,7 @@ import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, preparationKind, start
 import { isTerminal, type WriteRequest } from './model.ts';
 import { acquireWorktree, getWorktreeBinding } from './ownership.ts';
 import { ownerExceptionLogText } from './publication-failure.ts';
-import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
+import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { PROJECTION_RETRY_READY_SQL, rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { advanceProjectionCursor, residentProjectionCursor, residentWindowCtes } from '../page-state/projection-window.ts';
 import { rebuildPendingSegmentedProjections } from '../page-body/projection.ts';
@@ -668,7 +668,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         if (!this.effectsPaused && !this.maintenanceWorker && Date.now() >= this.nextMaintenance && await this.upkeepAllowed()) {
           this.nextMaintenance = Date.now() + 300_000;
           await this.phase('refresh_roots', signal => refreshManagedFilesystemRoots(this.engine,
-            this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
+            this.engine.kind === 'pglite' ? (managedFilesystemDatastorePath(this.engine) ?? this.config.database_path) : undefined, signal));
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
           if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
@@ -694,7 +694,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     if (scan) {
       this.lastScan = Date.now();
       await this.phase('refresh_roots', signal => refreshManagedFilesystemRoots(this.engine,
-        this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
+        this.engine.kind === 'pglite' ? (managedFilesystemDatastorePath(this.engine) ?? this.config.database_path) : undefined, signal));
     }
     if (this.stopping) return;
     if (scan && !this.topologyWorker) this.topologyWorker = import('./topology-recovery.ts')

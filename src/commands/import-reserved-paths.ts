@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { execFileSync } from '../core/spawn.ts';
@@ -107,24 +107,55 @@ export function reportMalformedExcluded(excluded: readonly string[]): void {
   );
 }
 
-/** Whether an enclosing git work tree ignores `dir` itself (false at a repo root or when only `dir/.gitignore` matches inside `dir`). */
+/**
+ * Whether an enclosing git work tree ignores `dir` itself, or `dir` is a
+ * non-root subdirectory whose own `.gitignore` ignores everything without any
+ * `!` negation allowlist (false at a repo root or on allowlist subdirs like
+ * `*` + `!allowed/`).
+ */
 export function gitIgnoresDir(dir: string): boolean {
   const env = gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C' });
+  let toplevel: string;
+  let prefix: string;
   try {
     const out = execFileSync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', dir, 'rev-parse', '--show-toplevel', '--show-prefix'], {
       env,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const [toplevel, rawPrefix = ''] = out.split(/\r?\n/);
-    const prefix = rawPrefix.replace(/\/+$/, '');
-    if (!toplevel || !prefix) return false;
+    const [top = '', rawPrefix = ''] = out.split(/\r?\n/);
+    toplevel = top;
+    prefix = rawPrefix.replace(/\/+$/, '');
+  } catch { // silent-read-ok: non-git directory or git unavailable means not git-ignored
+    return false;
+  }
+  if (!toplevel || !prefix) return false;
+  try {
     execFileSync('git', [...HARDENED_GIT_ARGS, '-C', toplevel, 'check-ignore', '-q', '--', prefix], {
       env,
       stdio: 'ignore',
     });
     return true;
-  } catch {
+  } catch { // silent-read-ok: git check-ignore exits 1 when prefix is not ignored by parent repo
+    // Not ignored by the enclosing repo; check if dir/.gitignore itself ignores
+    // '.' without any '!' allowlist negation rules (e.g. personal brain/.gitignore = '*').
+  }
+  try {
+    const verbose = execFileSync('git', [...HARDENED_GIT_ARGS, '-C', dir, 'check-ignore', '-v', '-z', '--stdin'], {
+      env,
+      input: '.\0',
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const [source = '', , pattern = ''] = verbose.split('\0');
+    if (source !== `${prefix}/.gitignore` || !pattern || pattern.startsWith('!')) return false;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- constant '.gitignore' filename inside the already-verified git subdirectory dir; lstatSync ensures regular file (never symlink)
+    const localIgnore = join(dir, '.gitignore');
+    const st = lstatSync(localIgnore);
+    if (!st.isFile() || st.isSymbolicLink()) return false;
+    const raw = readFileSync(localIgnore, 'utf8').replace(/^\uFEFF/, '');
+    return !/^!/m.test(raw);
+  } catch { // silent-read-ok: git check-ignore exits 1 when dir/.gitignore does not ignore '.'
     return false;
   }
 }

@@ -29,7 +29,11 @@ import {
   DEFAULT_BYTES_WARN,
 } from '../core/content-sanity.ts';
 import { loadOperatorLiterals } from '../core/content-sanity-literals.ts';
-import { loadConfig, loadConfigWithEngine, gbrainPath, isThinClient } from '../core/config.ts';
+import { loadConfigWithEngine, gbrainPath, type GBrainConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
+import type { EngineConfig } from '../core/types.ts';
+import { checkStandaloneTargetGuards, formatLintWarningReason, openStandaloneLintEngine, resolveClassicLintOwnerOrThrow, resolveLintBrainTarget, resolveStandaloneOwner, selectStandaloneLintBrain } from './lint-brain.ts';
+import { parseSourceConfig } from '../core/sources-load.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../core/brain-repo-durability.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadActivePack } from '../core/schema-pack/load-active.ts';
@@ -37,7 +41,7 @@ import { loadActivePackForLocalEngine } from '../core/schema-pack/best-effort.ts
 import { safeCliToken, sanitizeTypeForDisplay, storedTypeMissesPack, type TypeUsagePack } from '../core/schema-pack/type-usage.ts';
 import { parseLineGrammar } from '../core/line-grammar.ts';
 import { stripCodeBlocks } from '../core/markdown-code.ts';
-import { isSyncable, isSyncStrategy, matchesAnyGlob, pathToSlug, readMetafilePagesMode } from '../core/sync.ts';
+import { isSyncable, isSyncStrategy, matchesAnyGlob, parseMetafilePagesMode, pathToSlug, readMetafilePagesMode, SYNC_METAFILE_PAGES_KEY } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
@@ -48,6 +52,8 @@ import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts
 import { syncExcludePatterns } from '../core/persistence/sync-discovery.ts';
 import { isManagedBrain } from '../core/cycle/phase-table.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
+import { suppressConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
+import { disposePersistenceConsumer } from '../core/persistence/service.ts';
 import { fileMatchesSnapshot, prepareFileTarget } from '../core/persistence/page-prepare.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../core/write-through.ts';
 import { heldFileDiagnostic, writeFailureDiagnostic } from '../core/persistence/verb-errors.ts';
@@ -57,7 +63,7 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { ERROR_CATALOGUE } from '../core/error-catalogue.ts';
 import { cliRenderContext, docsUrl, renderAction, toAgentError, type RenderedAction } from '../core/agent-output.ts';
 import type { ParseOpts } from '../core/markdown.ts';
-import { LEADING_FRONTMATTER, findWrappingMarkdownFence, collapseBlankLinesOutsideFences } from './lint-fences.ts';
+import { matchLeadingFrontmatter, findWrappingMarkdownFence, collapseBlankLinesOutsideFences, commonMarkCodeBlocksMatch, stripTrailingBlankLines } from './lint-fences.ts';
 
 export interface LintIssue {
   file: string;
@@ -115,13 +121,13 @@ function findLeadingPreamble(content: string): { start: number; end: number } | 
   const wrapper = findWrappingMarkdownFence(content);
   const rawAnchors: number[] = [0];
   const topStart = skipBlankLines(0);
-  const topFm = LEADING_FRONTMATTER.exec(content.slice(topStart));
-  if (topFm) rawAnchors.push(topStart + topFm[0].length);
+  const topFm = matchLeadingFrontmatter(content.slice(topStart));
+  if (topFm) rawAnchors.push(topStart + topFm.length);
   if (wrapper) {
     rawAnchors.push(wrapper.innerStart);
     const afterWrap = skipBlankLines(wrapper.innerStart);
-    const innerFm = LEADING_FRONTMATTER.exec(content.slice(afterWrap));
-    if (innerFm) rawAnchors.push(afterWrap + innerFm[0].length);
+    const innerFm = matchLeadingFrontmatter(content.slice(afterWrap));
+    if (innerFm) rawAnchors.push(afterWrap + innerFm.length);
   }
   const anchors = [...new Set(rawAnchors.map(skipBlankLines))];
   for (const start of anchors) {
@@ -444,6 +450,7 @@ interface AppliedContentFixes {
 }
 
 function applyContentFixes(content: string): AppliedContentFixes {
+  let baseline = content;
   let fixed = content;
   let strippedPreamble = false;
   let unwrappedFence = false;
@@ -451,6 +458,7 @@ function applyContentFixes(content: string): AppliedContentFixes {
   const leadingWrapper = findWrappingMarkdownFence(fixed);
   if (leadingWrapper) {
     fixed = fixed.slice(leadingWrapper.innerStart, leadingWrapper.innerEnd);
+    baseline = fixed;
     unwrappedFence = true;
   }
 
@@ -465,6 +473,7 @@ function applyContentFixes(content: string): AppliedContentFixes {
     const trailingWrapper = findWrappingMarkdownFence(fixed);
     if (trailingWrapper) {
       fixed = fixed.slice(trailingWrapper.innerStart, trailingWrapper.innerEnd);
+      baseline = fixed;
       unwrappedFence = true;
       const innerPreamble = findLeadingPreamble(fixed);
       if (innerPreamble) {
@@ -482,19 +491,10 @@ function applyContentFixes(content: string): AppliedContentFixes {
   const collapsed = collapseBlankLinesOutsideFences(fixed);
   fixed = collapsed.text;
   if (!collapsed.endsInFence) {
-    const eol = content.includes('\r\n') ? '\r\n' : '\n';
-    let end = fixed.length;
-    while (end > 0) {
-      let i = end;
-      while (i > 0 && (fixed[i - 1] === ' ' || fixed[i - 1] === '\t')) i--;
-      if (i > 0 && fixed[i - 1] === '\n') {
-        end = i > 1 && fixed[i - 2] === '\r' ? i - 2 : i - 1;
-        continue;
-      }
-      break;
-    }
-    fixed = fixed.slice(0, end);
-    if (fixed.length > 0 && !fixed.endsWith('\n')) fixed += eol;
+    fixed = stripTrailingBlankLines(fixed, content.includes('\r\n') ? '\r\n' : '\n');
+  }
+  if (!commonMarkCodeBlocksMatch(baseline, fixed)) {
+    return { content, strippedPreamble: false, unwrappedFence: false };
   }
 
   return { content: fixed, strippedPreamble, unwrappedFence };
@@ -520,8 +520,9 @@ export function fixContent(content: string): string {
  */
 async function resolveLintContentSanity(
   sharedEngine?: BrainEngine,
+  opts?: { skipDbProbe?: boolean; baseCfg?: GBrainConfig | null; targetPath?: string; targetIsFile?: boolean },
 ): Promise<{ contentSanity: LintContentOpts['contentSanity']; typePack: LintTypePack | null }> {
-  const base = loadConfig();
+  const base = opts?.baseCfg !== undefined ? opts.baseCfg : tryLoadConfig();
   let cs = base?.content_sanity;
   // #5626: the active pack resolves from the same engine (DB-plane
   // schema_pack, tier 4) when one is reachable, else from file/env config.
@@ -546,29 +547,30 @@ async function resolveLintContentSanity(
       // best-effort; fall through to file/env values.
     }
     await packFromEngine(sharedEngine);
-  } else if (!isThinClient(base) && (base?.database_url || base?.database_path)) {
-    // Standalone path (CLI `gbrain lint`, which is CLI_ONLY and shares no
-    // engine): only attempt when the file/env config suggests a local host
-    // engine is configured and present (missingBrainRefusal + guardMissingBrainAtLock
-    // ensure a missing/unmounted PGLite directory is never initialized as an empty cluster).
+  } else if (!opts?.skipDbProbe) {
+    // Standalone library call without a shared engine: probe read-only using the
+    // same thin-client, mount, and missing-brain guards as CLI `gbrain lint`.
     try {
-      const { missingBrainRefusal, guardMissingBrainAtLock } = await import('./doctor/missing-brain.ts');
-      if (!missingBrainRefusal('host')) {
-        const { createEngine } = await import('../core/engine-factory.ts');
-        const engine = await createEngine({
-          engine: base!.engine,
-          database_url: base!.database_url,
-          database_path: base!.database_path,
-        });
-        const releaseGuard = guardMissingBrainAtLock('host');
-        try {
-          await engine.connect({});
-          const lifted = await loadConfigWithEngine(engine, base);
-          cs = lifted?.content_sanity ?? cs;
-          await packFromEngine(engine);
-        } finally {
-          releaseGuard();
-          await engine.disconnect().catch(() => { /* best-effort cleanup */ });
+      const selected = await resolveLintBrainTarget(opts?.targetPath, opts?.targetIsFile === true);
+      if (selected.engineCfg) {
+        const { missingBrainRefusal, guardMissingBrainAtLock } = await import('./doctor/missing-brain.ts');
+        if (!missingBrainRefusal(selected.brainId)) {
+          const { createEngine } = await import('../core/engine-factory.ts');
+          const connectCfg = selected.engineCfg.database_url
+            ? { ...selected.engineCfg, poolSize: 1 } as EngineConfig & { poolSize: number }
+            : selected.engineCfg;
+          const engine = await createEngine(connectCfg);
+          suppressConnectRootRefresh(engine);
+          const releaseGuard = guardMissingBrainAtLock(selected.brainId);
+          try {
+            await engine.connect(connectCfg);
+            const lifted = await loadConfigWithEngine(engine, selected.baseCfg);
+            cs = lifted?.content_sanity ?? cs;
+            await packFromEngine(engine);
+          } finally {
+            releaseGuard();
+            await engine.disconnect().catch(() => { /* best-effort cleanup */ });
+          }
         }
       }
     } catch {
@@ -692,6 +694,7 @@ function collectPages(dir: string, extraExcludes: string[] = [], opts: { allowIg
   function walk(d: string) {
     for (const entry of readdirSync(d)) {
       if (entry.startsWith('.') || entry.startsWith('_')) continue;
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- entry is a single directory entry from readdirSync(d) under the caller-provided lint target root, verified non-symlink via lstatIfPresent below
       const full = join(d, entry);
       const st = lstatIfPresent(full);
       if (!st || st.isSymbolicLink()) continue;
@@ -732,6 +735,8 @@ export interface LintOpts {
    * the managed filesystem guard refuses. Defaults to 'default'.
    */
   sourceId?: string;
+  /** Selected brain config when running against a mounted/scoped engine so coordinator startup never falls back to host config. */
+  config?: GBrainConfig;
   /**
    * #1972: cooperative-abort signal. lint's per-page work is synchronous, so
    * without a periodic yield the event loop can't deliver an abort and a
@@ -907,23 +912,45 @@ function resolveManagedPathInsideRoot(
   if (!anchor) return null;
   const relPath = relative(anchor, absTarget);
   if (relativeEscapesRoot(relPath)) return null;
-  if (relPath !== '' && lstatIfPresent(absTarget)?.isSymbolicLink()) return null;
-  const relDir = dirname(relPath);
-  if (relDir !== '.' && relDir !== '' && createSymlinkAncestorGuard(anchor)(relDir)) return null;
-  // Also verify raw targetPath resolves identically via OS realpath so lexical `symlink/..`
-  // collapse in resolve(targetPath) cannot silently alias another directory or file.
-  try {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath/relDir were already confined with relativeEscapesRoot and symlink-checked above; comparing against realpathSync.native(targetPath) rejects symlink/.. divergence
-    const expectedReal = relPath ? join(realRoot, relPath) : realRoot;
-    if (lstatIfPresent(targetPath)) {
-      if (realpathSync.native(targetPath) !== expectedReal) return null;
-    } else {
-      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relDir was already confined with relativeEscapesRoot; comparing parent realpath for ENOENT-during-scan leaf
-      const expectedParent = relDir === '.' || relDir === '' ? realRoot : join(realRoot, relDir);
-      if (realpathSync.native(dirname(targetPath)) !== expectedParent) return null;
+
+  // Walk every segment below anchor to verify no symlink or unreadable ancestor exists,
+  // while stopping cleanly on ENOENT if a leaf or parent directory vanished concurrently
+  // during the scan (so publishLintFix reports canonical_file_missing / file_removed_during_scan
+  // rather than misclassifying it as outside_source).
+  let existingAbs = anchor;
+  let missingSegments = 0;
+  if (relPath !== '') {
+    const segments = relPath.split(sep).filter(Boolean);
+    let current = anchor;
+    for (let i = 0; i < segments.length; i++) {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- segments come from relative(anchor, absTarget) already validated by relativeEscapesRoot
+      current = join(current, segments[i]!);
+      try {
+        const st = lstatSync(current);
+        if (st.isSymbolicLink()) return null;
+        existingAbs = current;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          missingSegments = segments.length - i;
+          break;
+        }
+        // silent-read-ok: unreadable or ENOTDIR ancestor fails closed on symlink verification
+        return null;
+      }
     }
+  }
+
+  // Compare OS realpath of raw targetPath (or its corresponding existing ancestor) against
+  // OS realpath of existingAbs: handles case-insensitive APFS/NTFS spellings while rejecting
+  // lexical `symlink/..` divergence.
+  try {
+    let rawExisting = targetPath;
+    for (let i = 0; i < missingSegments; i++) {
+      rawExisting = dirname(rawExisting);
+    }
+    if (realpathSync.native(rawExisting) !== realpathSync.native(existingAbs)) return null;
   } catch {
-    // silent-read-ok: unreachable targetPath or parent fails closed on realpath confinement check
+    // silent-read-ok: unreachable targetPath or ancestor fails closed on realpath confinement check
     return null;
   }
   return { effectiveRoot: anchor, alignedPath: absTarget, relPath };
@@ -985,12 +1012,7 @@ interface RegisteredSourceRoot {
   strategy: unknown;
 }
 
-function parseSourceConfigRecord(raw: unknown): Record<string, unknown> {
-  if (typeof raw === 'string') {
-    try { return JSON.parse(raw) as Record<string, unknown>; } catch { return {}; }
-  }
-  return raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-}
+
 
 /**
  * #10442 / #13005: the registered source whose root on this host holds `target`
@@ -1000,30 +1022,19 @@ function parseSourceConfigRecord(raw: unknown): Record<string, unknown> {
  * and classic brains (`sources.local_path`, else legacy `sync.repo_path` for
  * `default`).
  */
-async function findRegisteredSourceRoot(
+async function listRegisteredSourceRoots(
   engine: BrainEngine,
-  target: string,
-  sourceId: string | undefined,
   managed: boolean,
-): Promise<RegisteredSourceRoot | null> {
-  if (typeof engine.listAllSources !== 'function') return null;
-  let real: string;
-  // silent-read-ok: target existence is checked by caller; fall back cleanly if realpath fails
-  try { real = realpathSync.native(target); } catch { return null; }
-
+): Promise<Array<{ id: string; root: string; strategy: unknown; explicit: boolean }>> {
+  if (typeof engine.listAllSources !== 'function') return [];
   const sources = await engine.listAllSources();
-  const rawLegacyRepoPath = typeof engine.getConfig === 'function'
-    ? await engine.getConfig('sync.repo_path')
-    : null;
-  const legacyRepoPath = typeof rawLegacyRepoPath === 'string' && isAbsolute(rawLegacyRepoPath)
-    ? rawLegacyRepoPath
-    : null;
+  const rawLegacyRepoPath = typeof engine.getConfig === 'function' ? await engine.getConfig('sync.repo_path') : null;
+  const legacyRepoPath = typeof rawLegacyRepoPath === 'string' && isAbsolute(rawLegacyRepoPath) ? rawLegacyRepoPath : null;
   const candidates: Array<{ id: string; path: string; strategy: unknown; explicit: boolean }> = [];
   let hasDefaultSource = false;
-
   for (const source of sources) {
     if (source.id === 'default') hasDefaultSource = true;
-    const sourceConfig = parseSourceConfigRecord(source.config);
+    const sourceConfig = parseSourceConfig(source.config);
     let path: string | null = null;
     let explicit = false;
     if (managed) {
@@ -1034,41 +1045,38 @@ async function findRegisteredSourceRoot(
         explicit = true;
       }
     }
-    if (!path && isConnectorSourceKind(sourceConfig.kind)) {
-      continue;
-    }
-    if (!path && typeof source.local_path === 'string' && isAbsolute(source.local_path)) {
-      path = source.local_path;
-      explicit = true;
-    }
-    if (!path && source.id === 'default' && legacyRepoPath) {
-      path = legacyRepoPath;
-    }
-    if (!path) continue;
-    candidates.push({ id: source.id, path, strategy: sourceConfig.strategy, explicit });
+    if (!path && isConnectorSourceKind(sourceConfig.kind)) continue;
+    if (!path && typeof source.local_path === 'string' && isAbsolute(source.local_path)) { path = source.local_path; explicit = true; }
+    if (!path && source.id === 'default' && legacyRepoPath) path = legacyRepoPath;
+    if (path) candidates.push({ id: source.id, path, strategy: sourceConfig.strategy, explicit });
   }
-
   if (!hasDefaultSource && legacyRepoPath) {
     candidates.push({ id: 'default', path: legacyRepoPath, strategy: undefined, explicit: false });
   }
-
-  const held: Array<RegisteredSourceRoot & { explicit: boolean }> = [];
-  for (const candidate of candidates) {
-    let root: string;
+  const resolved: Array<{ id: string; root: string; strategy: unknown; explicit: boolean }> = [];
+  for (const c of candidates) {
     // silent-read-ok: a root missing on this disk holds no file this walk read
-    try { root = realpathSync.native(candidate.path); } catch { continue; }
-    const prefix = relative(root, real);
+    try { resolved.push({ id: c.id, root: realpathSync.native(c.path), strategy: c.strategy, explicit: c.explicit }); } catch { continue; }
+  }
+  return resolved;
+}
+
+async function findRegisteredSourceRoot(
+  engine: BrainEngine,
+  target: string,
+  sourceId: string | undefined,
+  managed: boolean,
+): Promise<RegisteredSourceRoot | null> {
+  let real: string;
+  // silent-read-ok: target existence is checked by caller; fall back cleanly if realpath fails
+  try { real = realpathSync.native(target); } catch { return null; }
+  const held: Array<RegisteredSourceRoot & { explicit: boolean }> = [];
+  for (const candidate of await listRegisteredSourceRoots(engine, managed)) {
+    const prefix = relative(candidate.root, real);
     if (!relativeEscapesRoot(prefix)) {
-      held.push({
-        id: candidate.id,
-        root,
-        prefix: prefix.split(sep).join('/'),
-        strategy: candidate.strategy,
-        explicit: candidate.explicit,
-      });
+      held.push({ ...candidate, prefix: prefix.split(sep).join('/') });
     }
   }
-
   return held.find(source => source.id === sourceId)
     ?? held.sort((a, b) => (b.root.length - a.root.length) || (Number(b.explicit) - Number(a.explicit)))[0]
     ?? null;
@@ -1099,7 +1107,9 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
 
   const isSingleFile = statSync(opts.target).isFile();
   const owner = opts.engine
-    ? await findRegisteredSourceRoot(opts.engine, isSingleFile ? dirname(opts.target) : opts.target, opts.sourceId, managed)
+    ? (!managed && opts.fix && !opts.dryRun
+      ? await resolveClassicLintOwnerOrThrow(opts.target, isSingleFile, (dir) => findRegisteredSourceRoot(opts.engine!, dir, opts.sourceId, false))
+      : await findRegisteredSourceRoot(opts.engine, isSingleFile ? dirname(opts.target) : opts.target, opts.sourceId, managed))
     : null;
   let pages: string[];
   if (isSingleFile) {
@@ -1118,7 +1128,10 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
         allowIgnoredDirFallback: owner.prefix === '' || (!isNestedGitBoundary(owner.root) && gitIgnoresDir(owner.root)),
       });
       const exclude = await syncExcludePatterns(opts.engine!);
-      const metafilePage = metafilePagePredicate(await readMetafilePagesMode(opts.engine!), diskMetafileHeads(owner.root));
+      const metafileMode = opts.fix && !opts.dryRun
+        ? parseMetafilePagesMode(await opts.engine!.getConfig(SYNC_METAFILE_PAGES_KEY))
+        : await readMetafilePagesMode(opts.engine!);
+      const metafilePage = metafilePagePredicate(metafileMode, diskMetafileHeads(owner.root));
       pages = collected.filter(file => {
         const path = [owner.prefix, relative(opts.target, file).split(sep).join('/')].filter(Boolean).join('/');
         return !isReservedSkillBundlePath(path) && !matchesAnyGlob(path, exclude) && isSyncable(path, { strategy, metafilePage });
@@ -1134,7 +1147,11 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // (opts.contentSanity + opts.typePack) to bypass the engine probe.
   const runtime = opts.contentSanity !== undefined && opts.typePack !== undefined
     ? null
-    : await resolveLintContentSanity(opts.engine);
+    : await resolveLintContentSanity(opts.engine, {
+        ...(opts.config !== undefined ? { baseCfg: opts.config } : {}),
+        targetPath: opts.target,
+        targetIsFile: isSingleFile,
+      });
   const lintOpts: LintContentOpts = {
     contentSanity: opts.contentSanity ?? runtime?.contentSanity,
     typePack: opts.typePack !== undefined ? opts.typePack : runtime?.typePack ?? null,
@@ -1170,7 +1187,10 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   }
   const matchingOwner = owner && owner.id === effectiveSourceId ? owner : null;
   const maintenance: MaintenanceAuthority | null = applyFixes && managed
-    ? await maintenancePreflight(opts.engine!, effectiveSourceId, isSingleFile ? undefined : (matchingOwner?.root ?? opts.target), { requireOwner: true })
+    ? await maintenancePreflight(opts.engine!, effectiveSourceId, isSingleFile ? undefined : (matchingOwner?.root ?? opts.target), {
+        requireOwner: true,
+        ...(opts.config ? { config: opts.config } : {}),
+      })
     : null;
   if (applyFixes && managed && !matchingOwner) {
     throw opError(
@@ -1301,15 +1321,26 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
 }
 
 export async function runLint(args: string[]) {
-  // #2649: --exclude=a,b or --exclude a,b — extra basenames to skip.
+  // #2649: --exclude=a,b or --exclude a,b — extra basenames to skip;
+  // also parse direct --brain <id> / --brain=<id> for callers outside parseGlobalFlags.
   const extraExcludes: string[] = [];
   const skipIdx = new Set<number>();
+  let explicitBrain: string | null = null;
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
+    const a = args[i]!;
     if (a.startsWith('--exclude=')) {
       extraExcludes.push(...a.slice('--exclude='.length).split(',').map(s => s.trim()).filter(Boolean));
     } else if (a === '--exclude' && i + 1 < args.length) {
-      extraExcludes.push(...args[i + 1].split(',').map(s => s.trim()).filter(Boolean));
+      extraExcludes.push(...args[i + 1]!.split(',').map(s => s.trim()).filter(Boolean));
+      skipIdx.add(i + 1);
+    } else if (a.startsWith('--brain=')) {
+      const val = a.slice('--brain='.length).trim();
+      if (!val) throw opError('invalid_params', '--brain requires a brain id.', 'Pass a configured brain id after --brain, such as --brain host.');
+      explicitBrain = val;
+    } else if (a === '--brain') {
+      const val = args[i + 1];
+      if (!val || val.startsWith('--')) throw opError('invalid_params', '--brain requires a brain id.', 'Pass a configured brain id after --brain, such as --brain host.');
+      explicitBrain = val;
       skipIdx.add(i + 1);
     }
   }
@@ -1343,28 +1374,109 @@ export async function runLint(args: string[]) {
   // walk on every directory lint).
   const { createProgress } = await import('../core/progress.ts');
   const { getCliOptions, cliOptsToProgressOptions } = await import('../core/cli-options.ts');
-  const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
+  const cliOpts = getCliOptions();
+  const progress = createProgress(cliOptsToProgressOptions(cliOpts));
 
-  const result = await runLintCore({
-    target,
-    fix: doFix,
-    dryRun,
-    exclude: extraExcludes,
-    onPagesCollected: (count) => progress.start('lint.pages', count),
-    onPageScanned: () => progress.tick(1),
-    onPageIssues: (relPath, issues, fixedCount) => {
-      console.log(`\n${relPath}:`);
-      for (const issue of issues) {
-        const fixLabel = issue.fixable ? ' [fixable]' : '';
-        console.log(`  L${issue.line} ${issue.rule}: ${issue.message}${fixLabel}`);
-        if (issue.fix?.command) console.log(`    Fix: ${issue.fix.command}`);
-        if (issue.docs) console.log(`    Docs: ${issue.docs}`);
+  // #13005: connect once when a local brain is configured so standalone `gbrain lint`
+  // enforces the same classic/managed sync scope (sync.exclude, source strategy,
+  // metafiles, skills/) and coordinator routing as cycle/minion runs without opening
+  // a second connection in resolveLintContentSanity. On `--fix` (non-dry-run), fail
+  // closed if the configured brain cannot be opened or inspected so lint never mutates
+  // out-of-scope or managed-worktree files unscoped.
+  const applyFixes = doFix && !dryRun;
+  const targetIsFile = statSync(target).isFile();
+  const targetProbeDir = targetIsFile ? dirname(target) : target;
+  const selectedBrain = await selectStandaloneLintBrain(target, targetIsFile, explicitBrain ?? cliOpts.brain, applyFixes);
+
+  const standaloneEngine = await openStandaloneLintEngine(selectedBrain, applyFixes);
+  let scopedEngine: BrainEngine | undefined;
+  let scopedSourceId: string | undefined;
+  let liftedSanity: LintContentOpts['contentSanity'] | undefined;
+  let liftedPack: LintTypePack | null | undefined;
+
+  if (!standaloneEngine) {
+    try {
+      await checkStandaloneTargetGuards({
+        target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, isManaged: false, owner: null,
+        listSourceRoots: listRegisteredSourceRoots,
+        findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
+        prefixCrossesGitBoundary,
+      });
+    } catch (err) {
+      if (applyFixes) throw err;
+      console.error(`[lint] warning: could not inspect configured brain mounts (${formatLintWarningReason(err)}); running report-only without DB-backed sync scope.`);
+    }
+    const fallback = await resolveLintContentSanity(undefined, { skipDbProbe: true, baseCfg: selectedBrain.baseCfg });
+    liftedSanity = fallback.contentSanity;
+    liftedPack = fallback.typePack;
+  }
+
+  let result: LintResult;
+  try {
+    if (standaloneEngine) {
+      try {
+        const isManaged = await isManagedBrain(standaloneEngine);
+        const { owner, escapedSource } = await resolveStandaloneOwner(
+          target, targetIsFile, targetProbeDir,
+          (dir) => findRegisteredSourceRoot(standaloneEngine, dir, undefined, isManaged),
+        );
+        if (escapedSource) {
+          if (applyFixes) throw opError('source_changed', `Target "${target}" traverses a symbolic link outside source "${escapedSource.id}".`, 'Lint the canonical path inside its owning source root.');
+          console.error(`[lint] warning: target traverses a symbolic link outside source "${escapedSource.id}"; running report-only.`);
+        }
+        await checkStandaloneTargetGuards({
+          target, targetIsFile, targetProbeDir, applyFixes, selectedBrain, standaloneEngine, isManaged, owner,
+          listSourceRoots: listRegisteredSourceRoots,
+          findOwner: (eng, dir, mgd) => findRegisteredSourceRoot(eng, dir, undefined, mgd),
+          prefixCrossesGitBoundary,
+        });
+        if (owner) {
+          scopedEngine = standaloneEngine;
+          scopedSourceId = owner.id;
+        } else {
+          const lifted = await resolveLintContentSanity(standaloneEngine, { baseCfg: selectedBrain.baseCfg });
+          liftedSanity = lifted.contentSanity;
+          liftedPack = lifted.typePack;
+        }
+      } catch (err) {
+        if (applyFixes) throw err;
+        console.error(`[lint] warning: could not inspect configured brain database (${formatLintWarningReason(err)}); running report-only without DB-backed sync scope.`);
+        const fallback = await resolveLintContentSanity(undefined, { skipDbProbe: true, baseCfg: selectedBrain.baseCfg });
+        liftedSanity = fallback.contentSanity;
+        liftedPack = fallback.typePack;
       }
-      if (fixedCount > 0) {
-        console.log(`  ${dryRun ? '(dry run) ' : ''}Fixed ${fixedCount} issue(s)`);
-      }
-    },
-  });
+    }
+
+    result = await runLintCore({
+      target,
+      fix: doFix,
+      dryRun,
+      exclude: extraExcludes,
+      ...(scopedEngine ? { engine: scopedEngine, sourceId: scopedSourceId } : {}),
+      ...(selectedBrain.baseCfg ? { config: selectedBrain.baseCfg } : {}),
+      ...(liftedSanity !== undefined ? { contentSanity: liftedSanity } : {}),
+      ...(liftedPack !== undefined ? { typePack: liftedPack } : {}),
+      onPagesCollected: (count) => progress.start('lint.pages', count),
+      onPageScanned: () => progress.tick(1),
+      onPageIssues: (relPath, issues, fixedCount) => {
+        console.log(`\n${relPath}:`);
+        for (const issue of issues) {
+          const fixLabel = issue.fixable ? ' [fixable]' : '';
+          console.log(`  L${issue.line} ${issue.rule}: ${issue.message}${fixLabel}`);
+          if (issue.fix?.command) console.log(`    Fix: ${issue.fix.command}`);
+          if (issue.docs) console.log(`    Docs: ${issue.docs}`);
+        }
+        if (fixedCount > 0) {
+          console.log(`  ${dryRun ? '(dry run) ' : ''}Fixed ${fixedCount} issue(s)`);
+        }
+      },
+    });
+  } finally {
+    if (standaloneEngine) {
+      await disposePersistenceConsumer(standaloneEngine).catch(() => { /* best-effort cleanup */ });
+      await standaloneEngine.disconnect().catch(() => { /* best-effort cleanup */ });
+    }
+  }
 
   progress.finish();
   console.log(`\n${result.pages_scanned} pages scanned. ${result.total_issues} issue(s) in ${result.pages_with_issues} page(s).`);

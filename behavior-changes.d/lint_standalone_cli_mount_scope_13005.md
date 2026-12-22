@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Standalone gbrain lint now connects to the resolved local or mounted brain (supporting --brain, target-first .gbrain-mount resolution before process.cwd(), and thin-client guards) so standalone CLI runs enforce the same classic and managed DB-backed sync scope (sync.exclude, source strategy, sync.metafile_pages, skills/) and managed coordinator routing as cycle and Minion runs. Standalone gbrain lint --fix fails closed without creating a missing PGLite datastore or mutating files unscoped when the configured brain is missing, locked, or unreachable, while read-only and --dry-run runs warn on stderr and continue report-only. PersistenceConsumer and prepared maintenance now derive the PGLite datastore path from the connected engine and selected brain config instead of host config.json, preventing mounted managed PGLite maintenance from stamping or registering the host datastore.

@@ -31,7 +31,8 @@ import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
-import { assertPersistenceAccepting, waitForWrite, writeResponse } from './service.ts';
+import { managedFilesystemDatastorePath } from './filesystem-guard.ts';
+import { assertPersistenceAccepting, persistenceConsumerConfig, waitForWrite, writeResponse } from './service.ts';
 import { preparePageMutation, prepareFileTarget } from './page-prepare.ts';
 import { prepareTakesMutation } from './takes-prepare.ts';
 import { digest, sha256 } from './digest.ts';
@@ -60,6 +61,8 @@ export interface MaintenanceAuthority {
   binding: WorktreeBinding | null;
   /** #5854: the job's publish wait (one wait per job, bounded by its deadline); a fresh 30 s budget when absent. */
   wait?: MaintenanceWriteWait;
+  /** Brain-specific config for consumer startup/wait so mounted brains never read host config. */
+  config?: GBrainConfig;
 }
 
 function ownerStatusFix(sourceId: string): Action {
@@ -99,7 +102,7 @@ export async function maintenanceCallerPreflight(engine: BrainEngine, sourceId: 
 }
 
 export async function maintenancePreflight(engine: BrainEngine, sourceId: string, root?: string,
-  opts: { deadlineAtMs?: number | null; requireOwner?: boolean } = {}): Promise<MaintenanceAuthority | null> {
+  opts: { deadlineAtMs?: number | null; requireOwner?: boolean; config?: GBrainConfig } = {}): Promise<MaintenanceAuthority | null> {
   if (!await managedPersistenceEnabled(engine)) return null;
   assertPersistenceAccepting(engine);
   const job = currentSubmissionAuthority();
@@ -124,7 +127,7 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
   // (its local_path is the connector's state directory, not a canonical checkout).
   if (!binding && isConnectorSourceKind(source.kind) && !(writeThrough && opts.requireOwner)) {
     writer.databaseOnlyReason = 'connector_database';
-    return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
+    return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs), ...(opts.config ? { config: opts.config } : {}) };
   }
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
   if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
@@ -149,7 +152,7 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
   }
   if (!writeThrough) writer.databaseOnlyReason = 'disabled_by_config';
   else if (!binding) writer.databaseOnlyReason = 'no_repo_configured';
-  return { writer, binding: writeThrough ? binding : null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
+  return { writer, binding: writeThrough ? binding : null, wait: new MaintenanceWriteWait(opts.deadlineAtMs), ...(opts.config ? { config: opts.config } : {}) };
 }
 
 async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, slug: string): Promise<void> {
@@ -183,9 +186,27 @@ async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuth
   return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission), signal);
 }
 
+function maintenanceConsumerConfig(engine: BrainEngine, authority: MaintenanceAuthority): GBrainConfig {
+  if (authority.config) return authority.config;
+  const running = persistenceConsumerConfig(engine);
+  if (running) return running;
+  const datastorePath = managedFilesystemDatastorePath(engine);
+  let hostCfg: GBrainConfig | null = null;
+  try {
+    hostCfg = loadConfig();
+  } catch (err) { // silent-read-ok: mounted engine already identifies its filesystem datastore; non-filesystem engines rethrow
+    if (!datastorePath) throw err;
+  }
+  if (datastorePath) {
+    const { database_url: _du, database_path: _dp, remote_mcp: _rm, ...callerSettings } = hostCfg ?? {};
+    return { ...callerSettings, engine: engine.kind, database_path: datastorePath };
+  }
+  return hostCfg ?? { engine: engine.kind };
+}
+
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const wait = authority.wait ??= new MaintenanceWriteWait();
-  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => {
+  return waitForWrite(engine, row, maintenanceConsumerConfig(engine, authority), wait.ms(), signal).then(done => {
     // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
     const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
     return writeResponse(observed);
