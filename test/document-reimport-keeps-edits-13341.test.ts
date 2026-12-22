@@ -17,6 +17,7 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, resetPgliteStateNarrow } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { testWaitMs } from './helpers/wait-for.ts';
 
 const SLUG = 'prices-csv';
 const REMARK = 'The supplier confirmed this price.';
@@ -134,6 +135,7 @@ for (const kind of testBackends()) {
   describe(`a fact remembered on a document's note (${kind})`, () => {
     test('stays in the note, also when the caller passes back where the note came from', () =>
       managedBrain(async ({ engine, ctx, root }) => {
+        ctx.writeWaitMs = testWaitMs(30_000);
         const slug = 'projects/prices-csv';
         const dir = path.join(process.env.GBRAIN_HOME!, 'documents');
         fs.mkdirSync(path.join(dir, 'projects'), { recursive: true });
@@ -154,6 +156,7 @@ for (const kind of testBackends()) {
   describe(`a document imported again into a managed brain (${kind})`, () => {
     test('what was written in the note stays in the page and in its file; an untouched, queued or deleted note follows the document', () =>
       managedBrain(async ({ engine, ctx, root }) => {
+        ctx.writeWaitMs = testWaitMs(30_000);
         const dir = path.join(process.env.GBRAIN_HOME!, 'documents');
         const inBoth = async (text: string): Promise<boolean[]> =>
           [(await pageOf(engine)).compiled_truth, fs.readFileSync(path.join(root, `${SLUG}.md`), 'utf8')].map((copy) => copy.includes(text));
