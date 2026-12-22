@@ -117,10 +117,13 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
     originMayBeGone ||= dropping.has(restoreId) && OWNER_ONLY_FLAG in had;
   }
   for (const [id, had] of replaced) {
-    if (sources.some(s => s.source_id === id)) continue;
     const config = current.get(id);
     const now = config ? settingsKeptOnRestore(config) : had;
-    sources.push({ source_id: id, status: 'replaced', had, missing: {}, not_in_force: Object.keys(had).filter(key => !(key in now)) });
+    const notInForce = Object.keys(had).filter(key => !(key in now));
+    // A source can carry both: what its own restores dropped, and what an earlier source of its id had besides.
+    const own = sources.find(s => s.source_id === id);
+    if (own && notInForce.every(key => key in own.had)) continue;
+    sources.push({ source_id: id, status: 'replaced', had, missing: {}, not_in_force: notInForce });
   }
   sources.sort((a, b) => a.source_id < b.source_id ? -1 : 1);
   return { restores, unreadable_records: unreadable.sort(), no_record: noRecord.sort(), sources, origin_may_be_gone: originMayBeGone || noRecord.length > 0 };
@@ -145,7 +148,7 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
   if (engine.kind === 'rust') return;
   const tables = await rowSecurityLimitedTables(engine);
   if (!tables.length) return;
-  const run = `Run it as the owner of ${tables.join(', ')} (with FORCE ROW LEVEL SECURITY off) or as a role with BYPASSRLS.`;
+  const run = `Run it as the owner of ${tables.join(', ')} (with FORCE ROW LEVEL SECURITY off).`;
   throw opError('writer_coordinator_required', `Restored sources were not checked: row-level security applies to ${tables.join(', ')} for this database role, so rows may be hidden from it; nothing was written.`, run, {
     docs: 'docs/guides/repair.md#restored-source-settings',
     fix: { consent: [], actor: 'user', why: 'Row-level security can hide rows from the running role, so the result could wrongly say that nothing needs a repair.', user_message: run, requires_exclusive: false },

@@ -204,6 +204,8 @@ for (const kind of testBackends()) {
       expect(text).toContain('src-imessage: lost owner_only: true (1 pages, 0 facts)');
       expect(text).toContain('Give nobody more access to this brain');
       for (const word of ['canary', 'Planning', 'notes/', 'token.json', 'example.invalid']) expect(text + JSON.stringify(report)).not.toContain(word);
+      expect((await cli(home, ['sources', 'check-restored', 'src-imessage'])).code).toBe(2);
+      expect((await cli(home, ['sources', 'repair-restored', '--dry-run'])).code).toBe(2);
       expect((await run('repair-restored')).applied).toBe(false);
       expect(await withBrain(digest)).toEqual(before);
 
@@ -266,11 +268,14 @@ for (const kind of testBackends()) {
       await withBrain(async engine => {
         await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`);
         await engine.executeRaw(`UPDATE sources SET local_path = '/srv/example-again', config = '{"federated":true}'::jsonb WHERE id = 'src-imessage'`);
+        await engine.executeRaw(`UPDATE sources SET local_path = '/srv/example-url', config = '{"federated":true,"extract_atoms":false}'::jsonb WHERE id = 'src-url'`);
         await restoreAs(engine, 'restore-2');
       });
       const report = await run('check-restored');
       expect(report.untraced_rows).toBe(1);
-      expect(report.sources.find((s: { source_id: string }) => s.source_id === 'src-imessage')).toMatchObject({ status: 'replaced', not_in_force: ['owner_only'], missing: {} });
+      const of = (id: string) => report.sources.filter((s: { source_id: string }) => s.source_id === id);
+      expect(of('src-imessage')).toEqual([expect.objectContaining({ status: 'replaced', not_in_force: ['owner_only'], missing: {} })]);
+      expect(of('src-url')).toEqual([expect.objectContaining({ status: 'ok', had: { extract_atoms: false } }), expect.objectContaining({ status: 'replaced', not_in_force: ['owner_only'], missing: {} })]);
       const applied = await run('repair-restored', '--include-untraced', '--apply');
       expect(applied.marked_rows).toBe(1);
       expect(applied.repaired.map((r: { source_id: string }) => r.source_id)).not.toContain('src-imessage');
