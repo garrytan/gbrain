@@ -205,6 +205,44 @@ type DeferredReservedTwin =
   | { kind: 'direct_tombstone'; entry: ShadowPath; base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>; sourcePath: string; slug: string; tombstoneId: number; revision: string | null; promoted: boolean; built?: PassEntry; origin: ShadowPath; reserved: string }
   | { kind: 'claimless_tombstone'; entry: ShadowPath; base: Omit<PassEntry, 'pageId' | 'revision'>; slug: string; holder: BatchSlugHolder; holderPath: string | null; promoted: boolean; origin: ShadowPath };
 
+async function drainReadyDeferredDirect(
+  deferredReserved: DeferredReservedTwin[],
+  remainingClaims: ReadonlyMap<string, ShadowPath[]>,
+  slugOf: ReadonlyMap<string, string>,
+  directSlugOwner: Map<string, string>,
+  ctx: {
+    deleteEntries: Map<string, PassEntry>;
+    renamed: Set<string>;
+    entries: PassEntry[];
+    unmatchedPromoted: ShadowPath[];
+    commitTombstoneRename: (entry: ShadowPath, base: Omit<PassEntry, 'slug' | 'pageId' | 'revision'>, slug: string, tombstoneId: number, revision: string | null, gone: ShadowPath) => Promise<void>;
+  },
+): Promise<boolean> {
+  let anyProgressed = false;
+  for (let progressed = true; progressed;) {
+    progressed = false;
+    for (let i = deferredReserved.length - 1; i >= 0; i--) {
+      const item = deferredReserved[i]!;
+      if (item.kind !== 'direct_tombstone') continue;
+      const reservedSlug = slugOf.get(item.reserved);
+      const blockedByDirect = !!reservedSlug && directSlugOwner.has(reservedSlug);
+      const reservedDone = !reservedSlug || !remainingClaims.has(reservedSlug);
+      if (!blockedByDirect && !reservedDone) continue;
+      deferredReserved.splice(i, 1);
+      if (!ctx.deleteEntries.has(item.origin.path) || ctx.renamed.has(item.origin.path)) {
+        if (item.promoted) ctx.unmatchedPromoted.push(item.entry);
+        progressed = true; anyProgressed = true;
+        continue;
+      }
+      if (item.built) { const idx = ctx.entries.indexOf(item.built); if (idx >= 0) ctx.entries.splice(idx, 1); }
+      await ctx.commitTombstoneRename(item.entry, item.base, item.slug, item.tombstoneId, item.revision, item.origin);
+      directSlugOwner.set(item.slug, item.sourcePath);
+      progressed = true; anyProgressed = true;
+    }
+  }
+  return anyProgressed;
+}
+
 async function resolveDeferredReservedTwins(
   level: ShadowLevel,
   deferredReserved: DeferredReservedTwin[],
@@ -444,26 +482,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
-  // #13015: resolve any deferred direct tombstone whose reserving claimless destination was already knocked out by a direct owner.
-  for (let progressed = true; progressed;) {
-    progressed = false;
-    for (let i = deferredReserved.length - 1; i >= 0; i--) {
-      const item = deferredReserved[i]!;
-      if (item.kind !== 'direct_tombstone') continue;
-      const reservedSlug = slugOf.get(item.reserved);
-      if (!reservedSlug || !directSlugOwner.has(reservedSlug)) continue;
-      deferredReserved.splice(i, 1);
-      if (!deleteEntries.has(item.origin.path) || renamed.has(item.origin.path)) {
-        if (item.promoted) unmatchedPromoted.push(item.entry);
-        continue;
-      }
-      if (item.built) { const idx = entries.indexOf(item.built); if (idx >= 0) entries.splice(idx, 1); }
-      await commitTombstoneRename(item.entry, item.base, item.slug, item.tombstoneId, item.revision, item.origin);
-      directSlugOwner.set(item.slug, item.sourcePath);
-      progressed = true;
-    }
-  }
-  for (const [slug, claimants] of claims) {
+  const processClaimSlug = async (slug: string, claimants: ShadowPath[]) => {
     if (step.due()) await step.pause();
     const holder = holders.get(slug);
     const holderPath = holder?.source_path ? gitPathOfOrigin(holder.source_path) : null;
@@ -474,21 +493,21 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const losers = claimants.filter(entry => entry !== winner);
     for (const loser of losers) if (promotedTombstones.has(loser.path)) unmatchedPromoted.push(loser);
     if (losers.length) collisions.push({ slug, kept: kept ?? entryPaths(level, winner!.path).sourcePath, skipped: losers.map(entry => entryPaths(level, entry.path).sourcePath) });
-    if (!winner) continue;
+    if (!winner) return;
     const paths = entryPaths(level, winner.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
     if (holder?.deleted && isMarkdownTombstoneRenamePath(paths.sourcePath)) {
       const res = await matchTombstoneRename(winner, base, slug, Number(holder.id), holder.revision);
-      if (res.status === 'matched') continue;
+      if (res.status === 'matched') return;
       if (res.status === 'deferred') {
         deferredReserved.push({ kind: 'claimless_tombstone', entry: winner, base, slug, holder, holderPath, promoted: promotedTombstones.has(winner.path), origin: res.origin });
-        continue;
+        return;
       }
     }
     if (promotedTombstones.has(winner.path)) {
       if (holder?.deleted && !holder.sync_deleted) identity.push({ entry: winner, origin: null, slug, reason: 'tombstone_edited', pageId: Number(holder.id), revision: holder.revision });
       else unmatchedPromoted.push(winner);
-      continue;
+      return;
     }
     if (holder) {
       // #6729: a file whose frontmatter id differs from the page's is another document; it inherits nothing. GBRA-130 B-4: it is
@@ -497,7 +516,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       if (explicitIdVeto(incoming, holder.fm_id)) {
         identity.push({ entry: winner, origin: deletes.find(entry => entry.path === holderPath) ?? null, slug, ids: { page: holder.fm_id!, file: incoming! } });
         if (holderPath !== null) deleteEntries.delete(holderPath);
-        continue;
+        return;
       }
       // A live page at the slug with no recorded origin (written straight to the database, or by an older gbrain) attests
       // neither side: the import is guarded as drift of unknown side, so the freeze imports it only as a proven no-op and
@@ -507,10 +526,10 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
         ...(holder.source_path !== null ? { renameFrom: { sourcePath: holder.source_path, slug, pageId: Number(holder.id), revision: holder.revision } } : {}),
         ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
-      continue;
+      return;
     }
     const held = await matchHeldRename(winner);
-    if (held) { entries.push({ ...base, pageId: null, revision: null, ...held }); continue; }
+    if (held) { entries.push({ ...base, pageId: null, revision: null, ...held }); return; }
     const matched = await matchLiveRename(winner);
     if (matched?.gone) {
       const { gone, identityHead } = matched;
@@ -518,11 +537,33 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
         renameFrom: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
         ...(identityHead && base.working ? { identityHead } : {}) });
       deleteEntries.delete(gone.path); renamed.add(gone.path);
-      continue;
+      return;
     }
     const built: PassEntry = { ...base, pageId: null, revision: null };
     entries.push(built);
     if (matched?.deferred) deferredReserved.push({ kind: 'fresh', built, origin: matched.deferred });
+  };
+  // #13015: process independent claim slugs before slugs contended by a deferred direct tombstone so the direct
+  // tombstone resolves and claims directSlugOwner before competing claimless rivals at its slug run.
+  const remainingClaims = new Map(claims);
+  const directCtx = { deleteEntries, renamed, entries, unmatchedPromoted, commitTombstoneRename };
+  await drainReadyDeferredDirect(deferredReserved, remainingClaims, slugOf, directSlugOwner, directCtx);
+  while (remainingClaims.size) {
+    const deferredDirectSlugs = new Set(deferredReserved.filter(item => item.kind === 'direct_tombstone').map(item => item.slug));
+    let processed = 0;
+    for (const [slug, claimants] of [...remainingClaims]) {
+      if (deferredDirectSlugs.has(slug)) continue;
+      remainingClaims.delete(slug);
+      await processClaimSlug(slug, claimants);
+      processed++;
+    }
+    const drained = await drainReadyDeferredDirect(deferredReserved, remainingClaims, slugOf, directSlugOwner, directCtx);
+    if (processed === 0 && !drained) {
+      for (const [slug, claimants] of [...remainingClaims]) {
+        remainingClaims.delete(slug);
+        await processClaimSlug(slug, claimants);
+      }
+    }
   }
   if (deferredReserved.length) {
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });

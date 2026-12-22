@@ -2239,6 +2239,92 @@ for (const backend of testBackends()) {
       }
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 6 (outside-voice#1): deferred promoted direct tombstone keeps its slug over claimless rival when reserving destination loses to a fresh file', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      const { selectPurgeCandidates } = await import('../src/core/persistence/purge-deleted.ts');
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const sdBody = note('P6 SyncDel Direct Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSync-deleted direct tombstone body.');
+      const udBody = note('P6 UserDel Direct Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nUser-deleted direct tombstone body.');
+      writeFileSync(join(root, 'notes/p6-src-sd.md'), sdBody);
+      writeFileSync(join(root, 'notes/p6-foo-sd.mdx'), note('Old SD MDX', 'Will be sync-deleted.'));
+      writeFileSync(join(root, 'notes/p6-src-ud.md'), udBody);
+      writeFileSync(join(root, 'notes/p6-foo-ud.mdx'), note('Old UD MDX', 'Will be user-deleted.'));
+      await commitAll(root, 'seed r5 pass 6 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 4 });
+
+      const srcSd = (await pageRow(engine, 'notes/p6-src-sd'))!;
+      const srcUd = (await pageRow(engine, 'notes/p6-src-ud'))!;
+      await uploadAttachment(storageCtx, root, 'notes/p6-src-sd', 'p6-sd.txt', 'p6 sd att');
+      await uploadAttachment(storageCtx, root, 'notes/p6-src-ud', 'p6-ud.txt', 'p6 ud att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/p6-foo-sd.mdx');
+      await commitAll(root, 'sync-delete p6-foo-sd.mdx');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      await engine.setConfig('sync.write_through', 'false');
+      try {
+        const snap = await engine.readPageSnapshot('notes/p6-foo-ud', { sourceId: SOURCE, includeDeleted: true });
+        await operationsByName.delete_page!.handler(ctx, { slug: 'notes/p6-foo-ud', expected_revision: snap!.revision, request_id: randomUUID() });
+      } finally {
+        await engine.unsetConfig('sync.write_through');
+      }
+
+      // Case 1 (outside-voice#1 at max_deletes=0): re-add sync_deleted p6-foo-sd.mdx with p6-src-sd exact bytes,
+      // add unrelated p6-foo-sd.md (competing claimless rival!) and fresh p6-wt-win-sd.md, then stage edited move p6-src-sd -> 'p6 wt win sd.md'.
+      writeFileSync(join(root, 'notes/p6-foo-sd.mdx'), sdBody);
+      writeFileSync(join(root, 'notes/p6-foo-sd.md'), note('Rival Claimless SD', 'Must lose notes/p6-foo-sd to promoted p6-foo-sd.mdx.'));
+      writeFileSync(join(root, 'notes/p6-wt-win-sd.md'), note('Fresh WT Win SD', 'Canonical fresh winner for notes/p6-wt-win-sd.'));
+      await commitAll(root, 'commit p6 sync-deleted direct twin, rival, and fresh winner');
+      await gitAsync(root, 'mv', 'notes/p6-src-sd.md', 'notes/p6 wt win sd.md');
+      writeFileSync(join(root, 'notes/p6 wt win sd.md'), note('P6 SyncDel Direct Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nSync-deleted direct tombstone body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p6 wt win sd.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const resSd = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(resSd.deleted).toBe(0);
+        expect(resSd.renamed).toBe(1);
+        expect((await pageRow(engine, 'notes/p6-foo-sd'))?.id).toBe(srcSd.id);
+        expect((await pageRow(engine, 'notes/p6-foo-sd'))?.source_path).toBe('notes/p6-foo-sd.mdx');
+        expect((await pageRow(engine, 'notes/p6-foo-sd'))?.deleted_at).toBeNull();
+        expect(await pageRow(engine, 'notes/p6-src-sd')).toBeNull();
+        const fSd = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p6-sd.txt']);
+        expect(fSd.map(r => r.page_slug)).toEqual(['notes/p6-foo-sd']);
+        expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/p6-src-sd');
+        expect(resSd.slugCollisions).toEqual(expect.arrayContaining([
+          { slug: 'notes/p6-foo-sd', kept: 'notes/p6-foo-sd.mdx', skipped: ['notes/p6-foo-sd.md'] },
+          { slug: 'notes/p6-wt-win-sd', kept: 'notes/p6-wt-win-sd.md', skipped: ['notes/p6 wt win sd.md'] },
+        ]));
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/p6-foo-sd.md', 'notes/p6 wt win sd.md');
+      await commitAll(root, 'clean up p6 sd losers');
+
+      // Case 2 (red-team#1 variant at default cap): user-deleted p6-foo-ud.mdx overwritten with p6-src-ud exact bytes + rival p6-foo-ud.md + fresh p6-wt-win-ud.md + staged edited move p6-src-ud -> 'p6 wt win ud.md'.
+      writeFileSync(join(root, 'notes/p6-foo-ud.mdx'), udBody);
+      writeFileSync(join(root, 'notes/p6-foo-ud.md'), note('Rival Claimless UD', 'Must lose notes/p6-foo-ud to promoted p6-foo-ud.mdx.'));
+      writeFileSync(join(root, 'notes/p6-wt-win-ud.md'), note('Fresh WT Win UD', 'Canonical fresh winner for notes/p6-wt-win-ud.'));
+      await commitAll(root, 'commit p6 user-deleted direct twin, rival, and fresh winner');
+      await gitAsync(root, 'mv', 'notes/p6-src-ud.md', 'notes/p6 wt win ud.md');
+      writeFileSync(join(root, 'notes/p6 wt win ud.md'), note('P6 UserDel Direct Mover', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nUser-deleted direct tombstone body.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p6 wt win ud.md');
+      const resUd = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+      expect(resUd.deleted).toBe(0);
+      expect(resUd.renamed).toBe(1);
+      expect((await pageRow(engine, 'notes/p6-foo-ud'))?.id).toBe(srcUd.id);
+      expect((await pageRow(engine, 'notes/p6-foo-ud'))?.source_path).toBe('notes/p6-foo-ud.mdx');
+      expect((await pageRow(engine, 'notes/p6-foo-ud'))?.deleted_at).toBeNull();
+      expect(await pageRow(engine, 'notes/p6-src-ud')).toBeNull();
+      const fUd = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p6-ud.txt']);
+      expect(fUd.map(r => r.page_slug)).toEqual(['notes/p6-foo-ud']);
+      expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/p6-src-ud');
+      expect(resUd.slugCollisions).toEqual(expect.arrayContaining([
+        { slug: 'notes/p6-foo-ud', kept: 'notes/p6-foo-ud.mdx', skipped: ['notes/p6-foo-ud.md'] },
+        { slug: 'notes/p6-wt-win-ud', kept: 'notes/p6-wt-win-ud.md', skipped: ['notes/p6 wt win ud.md'] },
+      ]));
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));
