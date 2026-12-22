@@ -478,6 +478,57 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseAtomsOutcome(malformedL1Atom).ok).toBe(false);
     const malformedL1Event = '<think> tags are the topic.\n[{"when":"2026-12-10","what":"ends with </think>\ntag","who":[],"kind":"decision"}]';
     expect(parseJudgeJson(malformedL1Event)).toBeNull();
+
+    // Red Team 1 + T3 combined: a quoted </think> inside a draft never hides the real </think> boundary
+    const draftWithCloseEvent = {
+      when: '2026-12-10',
+      who: [],
+      what: `Draft: ${TICKS}ts\nconst x = 1;\n${TICKS} ends with </think> tag`,
+      kind: 'decision' as const,
+    };
+    const finalKeepTagEvent = {
+      when: '2026-12-10',
+      who: [],
+      what: 'Confirmed </think> release',
+      kind: 'decision' as const,
+    };
+    const draftWithCloseAtom = {
+      ...ATOM_ORDINARY_CODE,
+      title: 'Draft atom',
+      source_quote: `${ATOM_ORDINARY_CODE.source_quote} ends with </think> tag`,
+    };
+    const finalKeepTagAtom = {
+      ...ATOM_ORDINARY_CODE,
+      title: 'Confirmed final atom',
+      source_quote: 'Plain </think> quote',
+    };
+    const draftWithCloseMsg = [{
+      speaker: 'Draft',
+      timestamp: '2026-12-10T00:00:00Z',
+      text: `${TICKS}ts\nconst x = 1;\n${TICKS} ends with </think> tag`,
+    }];
+    const finalKeepTagMsg = [{
+      speaker: 'Alice Example',
+      timestamp: '2026-12-10T00:00:00Z',
+      text: 'Confirmed </think> message',
+    }];
+    for (const prefix of ['', '[Source: notes/example]\n']) {
+      expect(
+        parseJudgeJson(`${prefix}<think>draft ${JSON.stringify([draftWithCloseEvent])}</think>\n${JSON.stringify([finalKeepTagEvent])}`),
+      ).toEqual([finalKeepTagEvent]);
+
+      const aRes = parseAtomsOutcome(`${prefix}<think>draft ${JSON.stringify([draftWithCloseAtom])}</think>\n${JSON.stringify([finalKeepTagAtom])}`);
+      expect(aRes.ok).toBe(true);
+      if (aRes.ok) {
+        expect(aRes.atoms.map((a) => ({ title: a.title, source_quote: a.source_quote }))).toEqual([
+          { title: 'Confirmed final atom', source_quote: 'Plain </think> quote' },
+        ]);
+      }
+
+      expect(
+        parseLlmJson<unknown[]>(`${prefix}<think>draft ${JSON.stringify(draftWithCloseMsg)}</think>\n${JSON.stringify(finalKeepTagMsg)}`, { array: true }),
+      ).toEqual(finalKeepTagMsg);
+    }
   });
 
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {

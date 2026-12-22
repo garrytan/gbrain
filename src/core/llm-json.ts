@@ -286,8 +286,25 @@ export function jsonReplyText(raw: string, depth = 0): string {
   return trimmed;
 }
 
-const LEADING_CLOSED_THINK_RE = /^<(think|thinking)>[\s\S]*?<\/\1>\s*/i;
+const LEADING_OPEN_THINK_RE = /^<(think|thinking)>/i;
 const LEADING_UNCLOSED_THINK_RE = /^<(think|thinking)>[\s\S]*$/i;
+
+function findClosingThinkTag(
+  text: string,
+  from: number,
+  tagName: string,
+): { closeStart: number; closeEnd: number; sawAny: boolean } {
+  const closeRe = new RegExp(`</${tagName}>`, 'gi');
+  closeRe.lastIndex = from;
+  let sawAny = false;
+  for (let m = closeRe.exec(text); m !== null; m = closeRe.exec(text)) {
+    sawAny = true;
+    if (!hasJsonValueSpanning(text, from, m.index)) {
+      return { closeStart: m.index, closeEnd: m.index + m[0].length, sawAny };
+    }
+  }
+  return { closeStart: -1, closeEnd: -1, sawAny };
+}
 
 function isStructuredJsonValue(val: unknown): boolean {
   if (val === null || typeof val !== 'object') return false;
@@ -343,12 +360,17 @@ export function stripLeadingReasoning(raw: string): { text: string; matched: boo
   let cur = raw.trimStart();
   let matched = false;
   while (true) {
-    const m = cur.match(LEADING_CLOSED_THINK_RE);
-    if (m) {
-      if (hasJsonValueSpanning(cur, 0, m[0].trimEnd().length - 1)) break;
-      cur = cur.slice(m[0].length);
-      matched = true;
-      continue;
+    const leadOpen = cur.match(LEADING_OPEN_THINK_RE);
+    if (leadOpen) {
+      const found = findClosingThinkTag(cur, leadOpen[0].length, leadOpen[1]!);
+      if (found.closeStart !== -1) {
+        cur = cur.slice(found.closeEnd).trimStart();
+        matched = true;
+        continue;
+      }
+      // If a matching close tag appeared only inside a valid JSON answer (T3),
+      // stop stripping without eating the answer as an unclosed reasoning block.
+      if (found.sawAny) break;
     }
     const open = cur.match(/<(think|thinking)>/i);
     if (open && open.index !== undefined) {
@@ -357,16 +379,14 @@ export function stripLeadingReasoning(raw: string): { text: string; matched: boo
       const fenceBefore = firstF !== null && firstF.fenceStart < tagStart;
       if (!fenceBefore && unclosedJsonBefore(cur, tagStart) === -1 && !hasValidJsonValueBefore(cur, tagStart)) {
         const afterOpenStart = tagStart + open[0].length;
-        const closeMatch = cur.slice(afterOpenStart).match(new RegExp(`</${open[1]}>`, 'i'));
-        if (closeMatch && closeMatch.index !== undefined) {
-          const closeAbs = afterOpenStart + closeMatch.index;
-          const inner = cur.slice(afterOpenStart, closeAbs);
+        const found = findClosingThinkTag(cur, afterOpenStart, open[1]!);
+        if (found.closeStart !== -1) {
+          const inner = cur.slice(afterOpenStart, found.closeStart);
           if (
             !/<(?:think|thinking)>/i.test(inner)
-            && !hasJsonValueSpanning(cur, afterOpenStart, closeAbs)
-            && unclosedJsonBefore(cur, closeAbs, afterOpenStart) === -1
+            && unclosedJsonBefore(cur, found.closeStart, afterOpenStart) === -1
           ) {
-            const afterClose = cur.slice(closeAbs + closeMatch[0].length).trimStart();
+            const afterClose = cur.slice(found.closeEnd).trimStart();
             if (afterClose || !/^\[[\d\s,.-]+\]/.test(cur)) {
               cur = afterClose;
               matched = true;
