@@ -103,7 +103,8 @@ task. Hermes appends that context to each user message, so the rule
 reaches the model next to the turn instead of only in the system prompt. Text
 outside the markers is never touched, and a re-run after an upgrade rewrites the
 command and moves its approval. When config.yaml already has a `hooks:` section,
-setup prints the entry to add yourself instead; approve it when Hermes asks (or
+setup prints the entry to add yourself instead (in place of the one that starts with
+`/usr/bin/env bun`, if an earlier gbrain printed that); approve it when Hermes asks (or
 set `HERMES_ACCEPT_HOOKS=1`). Setup and `gbrain doctor` run the command once with
 that service's PATH, and setup also runs `hermes hooks doctor` when `hermes` is on
 PATH; setup exits non-zero with `turn_hook_not_loaded` when the hook is not healthy

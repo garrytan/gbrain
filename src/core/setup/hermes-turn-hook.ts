@@ -199,10 +199,10 @@ export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirs
   return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(opts.access), dryRun: opts.dryRun });
 }
 
-/** A `pre_llm_call` entry with exactly this command in config.yaml outside gbrain's block (pasted by hand from a printed snippet). */
-function pastedIn(doc: Record<string, unknown> | null | undefined, command: string): boolean {
+/** The `pre_llm_call` commands in config.yaml outside gbrain's block (pasted by hand from a printed snippet, or the user's own). */
+function pastedCommands(doc: Record<string, unknown> | null | undefined): string[] {
   const entries = (doc?.hooks as Record<string, unknown> | undefined)?.[EVENT];
-  return Array.isArray(entries) && entries.some((e) => (e as { command?: unknown } | null)?.command === command);
+  return Array.isArray(entries) ? entries.map((e) => (e as { command?: unknown } | null)?.command).filter((c): c is string => typeof c === 'string') : [];
 }
 
 /**
@@ -215,7 +215,7 @@ export function syncHermesHook(opts: { hermesHome: string; lane: HermesHookLane;
   const path = join(opts.hermesHome, 'config.yaml');
   const { command, lane } = opts;
   const what = LANES[lane].what;
-  const print = (why: string): HermesTurnHookOutcome => ({ action: 'print', path, detail: `${why}; add this to ${path} and approve it when Hermes asks (non-interactive runs: HERMES_ACCEPT_HOOKS=1)`, snippet: hooksYaml({ [lane]: command }) });
+  const print = (why: string, act = 'add this to'): HermesTurnHookOutcome => ({ action: 'print', path, detail: `${why}; ${act} ${path} and approve it when Hermes asks (non-interactive runs: HERMES_ACCEPT_HOOKS=1)`, snippet: hooksYaml({ [lane]: command }) });
   if (!existsSync(opts.hermesHome)) return print(`${opts.hermesHome} does not exist yet`);
   try {
     const missing = !existsSync(path);
@@ -225,12 +225,15 @@ export function syncHermesHook(opts: { hermesHome: string; lane: HermesHookLane;
     if (probe.state === 'absent') {
       const doc = loadBoundedYaml(text) as Record<string, unknown> | null | undefined;
       if (doc !== null && doc !== undefined && typeof doc !== 'object') return print('config.yaml is not a YAML mapping');
-      if (doc && lane === 'skill-resolver' && pastedIn(doc as Record<string, unknown>, command)) {
+      if (doc && lane === 'skill-resolver' && pastedCommands(doc as Record<string, unknown>).includes(command)) {
         readAllowlist(join(opts.hermesHome, ALLOWLIST));
         if (!opts.dryRun) approve(opts.hermesHome, command);
         return { action: 'keep', path, detail: `${what} (${EVENT}) in ${path}, added by hand` };
       }
-      if (doc && 'hooks' in doc) return print('config.yaml already has a hooks: section, which gbrain does not edit');
+      if (doc && 'hooks' in doc) {
+        const earlier = lane === 'turn-rule' && pastedCommands(doc as Record<string, unknown>).some((c) => legacyHookRule(c) !== null);
+        return print('config.yaml already has a hooks: section, which gbrain does not edit', earlier ? 'replace the entry an earlier gbrain wrote (it starts with /usr/bin/env bun) with this in' : undefined);
+      }
     }
     readAllowlist(join(opts.hermesHome, ALLOWLIST));
     const entries = entriesIn(probe.interior);
@@ -330,12 +333,10 @@ export function inspectHermesTurnHook(hermesHome: string, access?: BrainFirstAcc
     const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const probe = probeBlock(MARKERS, text);
     const printed = access && probe.state === 'absent' ? hermesTurnHookCommand(access) : null;
-    const expectedRule = access && probe.state === 'absent' ? renderBrainFirstTurnRule(access, 'hermes') : undefined;
-    const pasted = probe.state === 'absent' ? (loadBoundedYaml(text) as { hooks?: Record<string, unknown> } | null)?.hooks?.[EVENT] : undefined;
-    // With no recorded access, a hand-added entry counts when it is exactly a command gbrain writes.
-    const ours = (c: unknown): c is string => typeof c === 'string' && (printed ? (c === printed || legacyHookRule(c) === expectedRule) : isTurnRuleCommand(c));
+    const pasted = probe.state === 'absent' ? pastedCommands(loadBoundedYaml(text) as Record<string, unknown> | null) : [];
+    // An earlier gbrain's entry comes first: Hermes still runs it beside a new one. With no recorded access, a hand-added entry counts when it is exactly a command gbrain writes.
     const command = probe.state === 'present' ? commandIn(probe.interior)
-      : Array.isArray(pasted) ? pasted.map((e) => (e as { command?: unknown } | null)?.command).find(ours) ?? null : null;
+      : pasted.find((c) => legacyHookRule(c) !== null) ?? pasted.find((c) => (printed ? c === printed : isTurnRuleCommand(c))) ?? null;
     if (!command) return { state: 'absent', path };
     return { state: readAllowlist(join(hermesHome, ALLOWLIST)).approvals.some((e) => approves(e, command)) ? 'approved' : 'unapproved', path, command };
   } catch {

@@ -56,7 +56,7 @@ type Box = ReturnType<typeof box>;
 
 async function setup(b: Box, env: Record<string, string | undefined> = {}) {
   const r = await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--json'], { cwd: b.root, env: { ...b.env, ...env } });
-  return JSON.parse(r.stdout).turn_hook as { action: string };
+  return JSON.parse(r.stdout).turn_hook as { action: string; detail: string; snippet?: string };
 }
 async function doctor(b: Box) {
   const r = await runCli(['doctor', '--only', 'harness_wiring', '--json'], { cwd: b.root, env: b.env });
@@ -151,6 +151,33 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
       expect(context).not.toContain(TASK);
     }
     expect((await doctor(b)).details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
+  });
+
+  posix('an earlier hook pasted by hand under the user\'s own hooks: is named for replacement, and seen beside the new one', async () => {
+    const b = box();
+    await setup(b);
+    const now = command(b);
+    const old = installEnvBunHook(b);
+    const config = join(b.hermes, 'config.yaml');
+    const own = (...commands: string[]) => {
+      const text = `hooks:\n  pre_llm_call:\n${commands.map((c) => `    - command: ${JSON.stringify(c)}\n      timeout: 10\n`).join('')}`;
+      writeFileSync(config, text);
+      writeFileSync(join(b.hermes, 'shell-hooks-allowlist.json'), JSON.stringify({ approvals: commands.map((c) => ({ event: 'pre_llm_call', command: c })) }));
+      return text;
+    };
+    const pasted = own('/usr/local/bin/own-writeback', old);
+    const printed = await setup(b);
+    expect(printed).toMatchObject({ action: 'print', detail: expect.stringContaining('replace the entry an earlier gbrain wrote') });
+    expect((load(printed.snippet!) as any).hooks.pre_llm_call[0].command).toBe(now);
+    expect(readFileSync(config, 'utf8')).toBe(pasted);
+    // The new entry added first, with the old one left behind: Hermes would still run both.
+    for (const commands of [[old], [now, old]]) {
+      own(...commands);
+      expect((await doctor(b)).details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'hook_failed' })]);
+    }
+    own('/usr/local/bin/own-writeback', now);
+    expect((await doctor(b)).details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
+    expect((await setup(b)).detail).not.toContain('earlier gbrain');
   });
 
   posix('an approved command that differs from what gbrain wrote is never run', async () => {

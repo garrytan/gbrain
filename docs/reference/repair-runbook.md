@@ -5599,7 +5599,8 @@ the install check found:
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
   by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
   `~/.bun/bin`. Upgrading gbrain does not change an installed hook; run `fix.argv`
-  once.
+  once. If you had pasted that hook under your own `hooks:` section, setup prints
+  the new entry instead; put it in place of the old one.
 - `outdated` (Hermes): one of those hooks that still runs, because `bun` is on that
   PATH too. The current hook needs no `bun`; run `fix.argv` once.
 - `no_rule`: the hook ran but added no rule, usually because the

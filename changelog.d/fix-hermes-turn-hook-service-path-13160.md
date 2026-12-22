@@ -4,7 +4,7 @@ important: regression
 <!-- behavior-change: hermes_turn_hook_service_path_13160 -->
 **The per-turn hook `gbrain setup hermes` writes works again when Hermes runs without `bun` on its PATH, as its gateway service does, and `gbrain doctor` runs the hook before calling it wired (#13160).**
 
-**To repair an existing install, run `gbrain setup hermes --instructions-only` once after upgrading. Upgrading alone does not change a Hermes hook that is already installed.**
+**To repair an existing install, run `gbrain setup hermes --instructions-only` once after upgrading. Upgrading alone does not change a Hermes hook that is already installed.** If you gave `--name` or `--surface` at setup, add them; `gbrain doctor` prints the exact command. If you pasted the hook into your own `hooks:` section, setup prints a new entry; put it in place of the old one.
 
 ### Fixed
 - Since v0.60.877.0, `gbrain setup hermes` wrote a hook that looks for `bun` on Hermes's PATH. The service `hermes gateway install` creates has no `~/.bun/bin` there, so every turn failed with exit 127 and the model did not get the brain-first rule. The hook is a plain `/bin/echo` of the rule again, so it works whatever is on that PATH. (#13160, reported with a reproduction by @DaCal90)
