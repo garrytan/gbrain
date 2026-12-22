@@ -186,6 +186,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[slack] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
@@ -309,14 +310,16 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       if (!opts.full && ch.days[day]?.fp === fp && !retryDays.has(day) && !dueHeld.has(day)) continue;
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
+    const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
-      if (byDay.has(day) || start < from || start >= to) continue;
+      if (byDay.has(day) || start < deleteFloor || start >= to) continue;
+      const key = `${channelId}/${day}`;
+      if (!holds.shouldAttempt(key)) continue;
       attemptedDays.add(day);
-      track(day, await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
+      track(day, await handle(key, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path)));
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
-    const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
     for (const day of [...new Set([...dueHeld, ...retryDays])].sort()) {
       if (attemptedDays.has(day)) continue;
       const key = `${channelId}/${day}`;
@@ -335,6 +338,12 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     if (summary.failedFiles > 0) summary.status = 'partial';
     state.item_holds = holds.finish();
+    for (const [cid, ch] of Object.entries(state.channels)) {
+      if (!ch.retry_days?.length) continue;
+      const next = ch.retry_days.filter(day => !holds.isHeld(`${cid}/${day}`));
+      if (next.length) ch.retry_days = next;
+      else delete ch.retry_days;
+    }
     await save(true);
     await holds.complete();
     if (!managed) {

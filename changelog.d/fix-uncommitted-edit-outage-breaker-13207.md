@@ -1,0 +1,6 @@
+**Stop 5+ uncommitted local edits from tripping the connector outage breaker, and preserve restored Slack day pages after a long sync pause (#13207, #13208).**
+
+### Fixed
+- Tagged persistent uncommitted/unindexed local working-tree edit refusals in `src/core/connectors/api-source.ts` (`detail: 'local_uncommitted_edit'`) and exempted them from the source outage circuit breaker in `src/core/connectors/item-holds.ts` while keeping real upstream outages and untagged or post-submission `revision_conflict` failures tripping the breaker (including when mixed with local edits).
+- Finalized connector holds before checking unfinished meetings in `src/core/meetings/meetings-source.ts`, pruned newly held days from Slack `retry_days`, and emitted per-item failure warnings to stderr in both `meetings-source.ts` and `slack-source.ts` so 5+ locally edited files progress cleanly to held items, close the meetings coverage window so new meetings keep arriving, never overwrite local edits, and tell the user which files are blocked.
+- Applied `deleteFloor` and `holds.shouldAttempt` to the missing-day deletion loop in `src/core/slack/slack-source.ts` so a restored held Slack day page whose messages aged out during a pause longer than `lookbackDays` is never deleted by a wide incremental or `--full` sync.

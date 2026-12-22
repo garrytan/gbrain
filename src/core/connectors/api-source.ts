@@ -198,13 +198,16 @@ async function assertReplaceableWorkingFile(
       if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return;
     }
   }
-  throw new OperationError(
-    'revision_conflict',
+  throw localUncommittedEditError(
     indexed ? `Working-tree file ${relPath} has unindexed local edits.` : `Unindexed file ${relPath} already exists in the working tree.`,
     indexed
       ? `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`
       : `Move or remove ${relPath} (commit it first to keep its bytes in history) before re-running gbrain sync --source ${ctx.sourceId}.`,
   );
+}
+
+function localUncommittedEditError(message: string, suggestion: string): OperationError {
+  return Object.assign(new OperationError('revision_conflict', message, suggestion), { detail: 'local_uncommitted_edit' });
 }
 
 /**
@@ -226,8 +229,7 @@ async function assertNoUncommittedLocalEdit(
       const { git } = await import('../git/git-run.ts');
       if (isCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath))) return;
     }
-    throw new OperationError(
-      'revision_conflict',
+    throw localUncommittedEditError(
       `Working-tree file ${relPath} has uncommitted local edits.`,
       `Commit or discard local edits to ${relPath}, then re-run gbrain sync --source ${ctx.sourceId} (or gbrain sources retry-held ${ctx.sourceId} if the item is held).`,
     );

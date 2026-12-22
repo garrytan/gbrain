@@ -277,3 +277,45 @@ describe('managed pre-submission owner-file refusals (#13154)', () => {
     expect(heldItems(state)).toEqual([]);
   });
 });
+
+describe('local uncommitted working-tree edit refusals (#13207)', () => {
+  const localEdit = () => Object.assign(
+    new OperationError('revision_conflict', 'Working-tree file meetings/m.md has uncommitted local edits.'),
+    { detail: 'local_uncommitted_edit' },
+  );
+
+  test('5+ local_uncommitted_edit refusals do not trip the outage breaker and hold after 3 runs', () => {
+    const c = clock();
+    const items = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'];
+    let state = emptyItemHolds();
+    for (let i = 1; i <= 3; i++) {
+      const r = run(state, c.now, items, new Set(['m1', 'm2', 'm3', 'm4', 'm5']), localEdit);
+      expect(r.outage).toBe(false);
+      expect(r.newlyHeld).toEqual(i === 3 ? ['m1', 'm2', 'm3', 'm4', 'm5'] : []);
+      state = r.state;
+      c.advance(HOUR);
+    }
+    expect(heldItems(state).map(h => h.key)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+  });
+
+  test('local edits never mask a real outage, and untagged or post-submission revision_conflict still trips the breaker', () => {
+    const c = clock();
+    // Mixed: 5 local edits + 5 HTTP 502s -> real outage still trips breaker!
+    const holds = new ItemHoldsRun(emptyItemHolds(), { now: c.now });
+    for (let i = 1; i <= 5; i++) holds.fail(`local-${i}`, localEdit());
+    for (let i = 1; i <= 5; i++) holds.fail(`err-${i}`, transientError());
+    const mixed = holds.finish();
+    expect(mixed.outage).toBe(true);
+    expect(mixed.newlyHeld).toEqual([]);
+
+    // Untagged revision_conflict (e.g. live concurrent commit race) and post-submission receipt still trip the breaker.
+    const untagged = () => new OperationError('revision_conflict', 'Working-tree file changed before sync could commit.');
+    const withReceipt = () => Object.assign(localEdit(), { writeRequest: { request_id: 'req-1', state: 'conflict' } as never });
+    for (const errFn of [untagged, withReceipt]) {
+      const items = ['a', 'b', 'c', 'd', 'e'];
+      const r = run(emptyItemHolds(), c.now, items, new Set(items), errFn);
+      expect(r.outage).toBe(true);
+      expect(heldItems(r.state)).toEqual([]);
+    }
+  });
+});

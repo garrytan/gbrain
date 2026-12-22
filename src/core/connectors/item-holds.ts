@@ -53,6 +53,8 @@ export interface ClassifiedConnectorError {
   scope: HoldErrorScope;
   class: HoldClass;
   message: string;
+  /** Local per-file working-tree edit refusals must never trip the source outage breaker. */
+  outageExempt?: boolean;
 }
 
 export interface ItemHoldMeta {
@@ -128,6 +130,19 @@ export function isOwnerFileRefusal(error: unknown): boolean {
 }
 
 /**
+ * True when an unmanaged Git-backed connector refused to overwrite an uncommitted
+ * or unindexed local working-tree file (#13138/#13207). These per-file refusals
+ * are local user edits rather than an upstream/storage outage and must not trip
+ * the outage circuit breaker.
+ */
+export function isLocalUncommittedEdit(error: unknown): boolean {
+  return error instanceof OperationError
+    && error.code === 'revision_conflict'
+    && !error.writeRequest
+    && error.detail === 'local_uncommitted_edit';
+}
+
+/**
  * The one classification table: normalizes an error raised while processing a
  * single connector item into a code, a scope and a class. Callers classify
  * only inside item processing; an error raised before an item is selected is
@@ -148,6 +163,7 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
   }
   if (error instanceof OperationError) {
     if (isOwnerFileRefusal(error)) return { code: error.detail!, scope: 'item', class: 'content', message };
+    if (isLocalUncommittedEdit(error)) return { code: 'revision_conflict', scope: 'item', class: 'transient', outageExempt: true, message };
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
@@ -175,6 +191,11 @@ function normalizeHolds(value: unknown): ItemHoldsState {
   const stored = value as Partial<ItemHoldsState> | null | undefined;
   if (!stored || stored.version !== 1 || typeof stored.items !== 'object' || stored.items === null) return emptyItemHolds();
   return { version: 1, items: structuredClone(stored.items) };
+}
+
+/** True when `key` is held in `state`. */
+export function isHeldInState(state: ItemHoldsState, key: string): boolean {
+  return state.items[clean(key)]?.state === 'held';
 }
 
 /** Held records only (not items still counting toward the threshold). */
@@ -304,13 +325,14 @@ export class ItemHoldsRun {
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
     for (const key of this.succeeded) delete state.items[key];
-    const attempted = this.attempted.size;
     const failures = [...this.failures.entries()];
-    const transient = failures.filter(([, failure]) => failure.classified.class === 'transient').length;
+    const breakerFailures = failures.filter(([, failure]) => !failure.classified.outageExempt);
+    const breakerAttempted = this.attempted.size - (failures.length - breakerFailures.length);
+    const transient = breakerFailures.filter(([, failure]) => failure.classified.class === 'transient').length;
     const byCode = new Map<string, number>();
-    for (const [, failure] of failures) byCode.set(failure.classified.code, (byCode.get(failure.classified.code) ?? 0) + 1);
+    for (const [, failure] of breakerFailures) byCode.set(failure.classified.code, (byCode.get(failure.classified.code) ?? 0) + 1);
     const sameCode = Math.max(0, ...byCode.values());
-    const outage = attempted >= HOLD_BREAKER_MIN_ITEMS && (transient * 2 >= attempted || sameCode >= HOLD_BREAKER_MIN_ITEMS && sameCode * 2 >= attempted);
+    const outage = breakerAttempted >= HOLD_BREAKER_MIN_ITEMS && (transient * 2 >= breakerAttempted || sameCode >= HOLD_BREAKER_MIN_ITEMS && sameCode * 2 >= breakerAttempted);
     if (outage) return { state, outage, newlyHeld: [], exhausted: false };
     const newlyHeld: string[] = [];
     let heldCount = Object.values(state.items).filter(record => record.state === 'held').length;

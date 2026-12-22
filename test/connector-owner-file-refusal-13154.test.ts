@@ -11,7 +11,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readAllSourceHolds, requestHoldRetry } from '../src/core/connectors/item-holds-store.ts';
@@ -749,6 +749,54 @@ describe('managed connector per-page owner-file refusal holds and advances (#131
         expect(res.deleted).toBe(0);
         expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${HELD_BODY}%'`, [id])).toHaveLength(1);
         expect(readFileSync(fullPath, 'utf8')).toContain(HELD_BODY);
+      }
+    }
+  }), 180_000);
+
+  test('Slack managed missing-file held day paused >lookbackDays is preserved after restore on wide and --full sync (#13208)', async () => withEnv(env, async () => {
+    for (const mode of ['wide', 'full'] as const) {
+      for (const engine of engines) {
+      const msg = (at: number, text: string, seq = 1) => ({ ts: slackTs(at, seq), user: 'UALICE0001', text });
+      const HELD_BODY = 'UNIQUE_MANAGED_SLACK_RESTORED_AFTER_PAUSE_13208';
+      const channel = { id: 'CGENERAL01', name: 'general', messages: [msg(DAY_NOON - 1 * DAY, HELD_BODY, 1)] };
+      const fake: FakeSlack = { teamId: 'TACME00001', channels: [channel], users: { UALICE0001: { name: 'Alice Example' } }, calls: [] };
+      const cfgFn = (dir: string) => ({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'git', s_dir: dir, s_history_days: 30, s_lookback_days: 3, federated: false });
+      const { id, dir, cfg } = await initGitBoundSource(engine, cfgFn);
+      const parsed = parseSlackSourceConfig(cfg, '');
+      const syncAt = (nowMs: number, extra: { full?: boolean } = {}) => {
+        const now = () => nowMs;
+        return runSlackSync(engine, id, parsed, { ...options, ...extra }, {
+          now,
+          api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, now }),
+        });
+      };
+
+      await syncAt(DAY_NOON);
+      await settleConnectorWrites(engine, id);
+      const [pageRow] = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [id]);
+      const fullPath = join(dir, pageRow!.source_path);
+      const original = readFileSync(fullPath, 'utf8');
+
+      // Owner deletes the file outside publication; 3 same-day runs hold it as canonical_file_missing while ch.days still tracks the day.
+      rmSync(fullPath);
+      channel.messages.push(msg(DAY_NOON - 1 * DAY + 2000, 'Upstream reply while file missing.', 2));
+      for (let i = 1; i <= 3; i++) {
+        await syncAt(DAY_NOON + i * 60_000);
+        await settleConnectorWrites(engine, id);
+      }
+      const held = (await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? [];
+      expect(held).toHaveLength(1);
+      expect(held[0]!.code).toBe('canonical_file_missing');
+
+      // Syncing pauses for 10 days (> lookbackDays=3), Slack retention drops the messages, and owner restores the file before wide or --full sync.
+      channel.messages = [];
+      writeFileSync(fullPath, original, 'utf8');
+      const res = await syncAt(DAY_NOON + 10 * DAY, mode === 'full' ? { full: true } : {});
+      await settleConnectorWrites(engine, id);
+      expect(res.deleted).toBe(0);
+      expect(existsSync(fullPath)).toBe(true);
+      expect(readFileSync(fullPath, 'utf8')).toContain(HELD_BODY);
+        expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${HELD_BODY}%'`, [id])).toHaveLength(1);
       }
     }
   }), 180_000);
