@@ -4784,6 +4784,17 @@
           {
             "category": "brain",
             "details": {
+              "kept": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No page deleted at its source is kept for something you added.",
+            "name": "kept_deleted_pages",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "missing": 0,
               "path": "<home>/.gbrain/purge-events.jsonl",
               "recent": 0
@@ -10956,6 +10967,17 @@
             "elapsed_ms": "<volatile>",
             "message": "No soft-deleted page is kept from the purge to keep a page derived from it private.",
             "name": "derived_origin_parked",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "kept": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No page deleted at its source is kept for something you added.",
+            "name": "kept_deleted_pages",
             "priority": "hygiene",
             "status": "ok"
           },
