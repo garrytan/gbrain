@@ -2,18 +2,17 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { finishDocument, newDocumentText } from '../src/core/custody/document.ts';
 import { authKeyOf, newIdentity, recipientOf, recoveryIdOf, sealEnvelope } from '../src/core/custody/envelope.ts';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { matchOf, openMatchKeys } from '../src/core/custody/recognition.ts';
-import { cleanMachines, hasSshKeygen, machine, memoryStorage, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { bundleOf, cleanMachines, hasSshKeygen, machine, memoryStorage, owner, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 
 afterEach(() => { __setChangeStepForTest(null); cleanMachines(); });
 
 const put = (m: Machine, id: string, value: string | Uint8Array, more: string[] = []): Promise<Answer> => m.run(['put', id, '--type', 'secret_file', '--stdin', ...more], piped(value));
 const replace = (m: Machine, id: string, value: string): Promise<Answer> => put(m, id, value, ['--replace', '--accept-loss']);
 async function apply(m: Machine, args: string[], key?: string): Promise<Answer> {
-  const deps = key ? piped(key) : {};
+  const deps = key ? piped(key) : args[0] === 'accept' ? owner : {};
   const plan = await m.run(args, deps);
   if (plan.exit !== 0 || plan.json.conflicts?.length) return plan;
   return m.run([...args, '--apply', '--expect', plan.json.hash], deps);
@@ -40,7 +39,6 @@ async function skewed(m: Machine, record: 'older' | 'newer', change: () => Promi
   cpSync(join(record === 'older' ? before : m.gbrain, 'custody', 'state.json'), join(copy, 'custody', 'state.json'));
   return copy;
 }
-const owner = { person: true, ask: async () => 'yes' };
 
 describe('restoring from a folder', () => {
   for (const record of ['older', 'newer'] as const) {
@@ -187,23 +185,6 @@ describe('restoring from a folder', () => {
   });
 });
 
-/** A genuine bundle with chosen contents, made with the keys that a machine would use. */
-async function bundleOf(key: string, items: Array<{ id: string; value: string | Uint8Array; version: string; role?: string; type?: string; path?: string; backup?: false }>): Promise<{ bytes: Buffer; sealed: Buffer[] }> {
-  const authKey = authKeyOf(key), recipient = await recipientOf(key), second = await recipientOf(await newIdentity());
-  const at = '2026-12-01T00:00:00.000Z';
-  const sealed: Buffer[] = [];
-  for (const item of items) {
-    const value = Buffer.from(item.value as Uint8Array);
-    const document = finishDocument(`${newDocumentText({ id: item.id, type: (item.type ?? 'secret_file') as 'secret_file', remote: null, path: item.path ?? null })}${item.backup === false ? 'backup: false\n' : ''}`, { value }, { version_id: item.version, filename: null, size: value.length, created_at: at, updated_at: at });
-    sealed.push(await sealEnvelope('credential', Buffer.from(document.text), authKey, [second, recipient]));
-  }
-  const origin = { status: 'local', bundle_id: null, bundle_sha256: null, source_origin_id: null, bundle_created_at: null, at };
-  const body = {
-    version: 1, bundle_id: 'cb_00000000000000bb', recovery_id: recoveryIdOf(recipient), created_at: at, origin_id: 'om_00000000000000cc', partial: false, reconnect: { creds_sign_ins: 0 },
-    entries: items.map((item, index) => ({ id: item.id, version_id: item.version, role: item.role ?? 'current', from: origin, sealed_b64: sealed[index]!.toString('base64') })),
-  };
-  return { bytes: await sealEnvelope('bundle', Buffer.from(JSON.stringify(body)), authKey, [recipient]), sealed };
-}
 const three = (path?: string) => [
   { id: 'one', value: 'newest', version: 'cu_0000000000000003', path }, { id: 'one', value: 'middle', version: 'cu_0000000000000002', role: 'previous', path }, { id: 'one', value: 'oldest', version: 'cu_0000000000000001', role: 'previous', path },
 ];
@@ -315,14 +296,14 @@ describe('where an accepted version goes', () => {
     await m.init();
     const folder = join(m.root, 'made'); mkdirSync(folder);
     const field = (bytes: Buffer, at: number) => { const size = bytes.readUInt32BE(at); return { bytes: bytes.subarray(at + 4, at + 4 + size), next: at + 4 + size }; };
-    for (const args of [['-t', 'ed25519'], ['-t', 'rsa', '-b', '2048']]) {
+    for (const args of [['-t', 'ed25519'], ['-t', 'ecdsa'], ['-t', 'rsa', '-b', '2048']]) {
       const [victim, own] = [sshKey(folder, args), sshKey(folder, args)].map(text => Buffer.from(text.toString('latin1').split('\n').slice(1, -2).join(''), 'base64'));
-      const parts = (body: Buffer) => { let at = 15; for (let i = 0; i < 3; i++) at = field(body, at).next; const pub = field(body, at + 4); const secret = field(body, pub.next); const all = [Buffer.alloc(0)]; let next = 8; for (let i = 0; i < (args[1] === 'rsa' ? 7 : 3); i++) { const item = field(secret.bytes, next); all.push(item.bytes); next = item.next; } return { head: body.subarray(0, pub.next), secret: secret.bytes, fields: all.slice(1) }; };
+      const parts = (body: Buffer) => { let at = 15; for (let i = 0; i < 3; i++) at = field(body, at).next; const pub = field(body, at + 4); const secret = field(body, pub.next); const all = [Buffer.alloc(0)]; let next = 8; for (let i = 0; i < (args[1] === 'rsa' ? 7 : args[1] === 'ecdsa' ? 4 : 3); i++) { const item = field(secret.bytes, next); all.push(item.bytes); next = item.next; } return { head: body.subarray(0, pub.next), secret: secret.bytes, fields: all.slice(1) }; };
       const [real, false_] = [parts(victim!), parts(own!)];
       const packed = (items: Buffer[]) => Buffer.concat(items.flatMap(item => { const size = Buffer.alloc(4); size.writeUInt32BE(item.length); return [size, item]; }));
       const mixes = args[1] === 'rsa'
         ? [[0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 4]].map(taken => real.fields.map((item, i) => taken.includes(i) ? item : false_.fields[i]!)).concat([real.fields.map((item, i) => i === 5 ? Buffer.from([1]) : i === 6 ? real.fields[1]! : i === 3 ? false_.fields[3]! : item)])
-        : [[real.fields[0]!, real.fields[1]!, Buffer.concat([false_.fields[2]!.subarray(0, 32), real.fields[1]!])]];
+        : args[1] === 'ecdsa' ? [[real.fields[0]!, real.fields[1]!, real.fields[2]!, false_.fields[3]!]] : [[real.fields[0]!, real.fields[1]!, Buffer.concat([false_.fields[2]!.subarray(0, 32), real.fields[1]!])]];
       for (const mix of mixes) {
         const body = Buffer.concat([real.secret.subarray(0, 8), packed([...mix, Buffer.alloc(0)])]);
         const padded = Buffer.concat([body, Buffer.from(Array.from({ length: (8 - body.length % 8) % 8 }, (_, i) => i + 1))]);

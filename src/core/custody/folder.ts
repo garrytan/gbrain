@@ -3,7 +3,7 @@
  * from one moment and the encrypted files from another. Each file proves itself with the recovery key, but nothing proves
  * whose set it is, so everything found here is unverified. The record only tells what should have been here.
  */
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { OpenedBundle, OpenedEntry } from './bundle.ts';
 import { DocumentError, readDocument } from './document.ts';
@@ -15,7 +15,7 @@ import type { CustodyState } from './types.ts';
 
 /** Well above the largest credential file gbrain writes, so nothing unrelated is read into memory. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const MAX_FILES = 10_000;
+const MAX_NAMED = 100;
 export const isFolder = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const names = (folder: string): string[] => isFolder(folder) ? readdirSync(folder).sort() : [];
 
@@ -37,6 +37,15 @@ function filesIn(folder: string): Array<{ path: string; id: string | null; versi
   ];
 }
 
+/** Reads through one descriptor, so a link put in its place meanwhile is never followed. */
+function readRegular(path: string): Buffer | 'not_a_regular_file' | 'too_large' {
+  let fd: number;
+  try { if (!lstatSync(path).isFile()) return 'not_a_regular_file'; fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch (error) { if (['ELOOP', 'ENOENT', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return 'not_a_regular_file'; throw error; }
+  try { const stat = fstatSync(fd); return !stat.isFile() ? 'not_a_regular_file' : stat.size > MAX_FILE_BYTES ? 'too_large' : readFileSync(fd); }
+  finally { closeSync(fd); }
+}
+
 function recordIn(folder: string): CustodyState | null {
   const path = join(custodyIn(folder), 'state.json');
   try {
@@ -52,13 +61,10 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
   const found = new Map<string, OpenedEntry & { inUse: boolean }>();
   const files = filesIn(folder);
   if (files.length === 0) throw invalid('That folder holds no encrypted credentials.', { next: 'Name the copied .gbrain folder itself, the one that holds creds and custody.', detail: { field: 'file' } });
-  if (files.length > MAX_FILES) throw invalid(`That folder holds more than ${MAX_FILES} files where a store keeps its credentials, so it is not one that gbrain made.`, { detail: { field: 'file' } });
   for (const { path, id, version } of files) {
     const read = async (): Promise<Unreadable['reason'] | null> => {
-      const stat = lstatSync(path);
-      if (!stat.isFile()) return 'not_a_regular_file';
-      if (stat.size > MAX_FILE_BYTES) return 'too_large';
-      const sealed = readFileSync(path);
+      const sealed = readRegular(path);
+      if (!Buffer.isBuffer(sealed)) return sealed;
       const document = readDocument((await openEnvelope('credential', sealed, authKey, key.identity)).toString('utf8'), id);
       const { meta } = document;
       if (!meta || meta.size !== (document.value?.length ?? 0) || (version ?? meta.version_id) !== meta.version_id) return 'damaged';
@@ -90,7 +96,8 @@ export async function openFolder(folder: string, key: OpenKey): Promise<OpenedBu
   const newestFirst = (item: OpenedEntry & { inUse: boolean }): string => `${item.inUse ? 1 : 0}${item.document.meta!.updated_at}`;
   const entries = [...found.values()].sort((a, b) => a.entry.id === b.entry.id ? (newestFirst(a) < newestFirst(b) ? 1 : -1) : a.entry.id < b.entry.id ? -1 : 1);
   return {
-    body: { version: 1, bundle_id: null, recovery_id: key.id, created_at: null, origin_id: null, partial: unreadable.length + missing.length > 0, entries: entries.map(item => item.entry), reconnect: { creds_sign_ins: 0 } },
-    sha256: sealedDigest(Buffer.from(JSON.stringify(entries.map(item => item.digests)))), entries, folder: { unreadable, missing, record_read: record !== null },
+    body: { version: 1, bundle_id: null, recovery_id: key.id, created_at: null, origin_id: null, partial: unreadable.length + missing.length > 0, omitted: [], excluded: [], entries: entries.map(item => item.entry), reconnect: { creds_sign_ins: 0 } },
+    sha256: sealedDigest(Buffer.from(JSON.stringify(entries.map(item => item.digests)))), entries,
+    folder: { unreadable: unreadable.slice(0, MAX_NAMED), unreadable_total: unreadable.length, missing, record_read: record !== null, excluded: record ? [...record.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...record.unverified].filter(item => item.excluded).map(item => item.id) : [] },
   };
 }

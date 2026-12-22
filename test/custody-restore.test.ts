@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { __setBundleLimitForTest } from '../src/core/custody/bundle.ts';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
 import { authKeyOf, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
-import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, printed, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, owner, piped, printed, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 
 afterEach(() => { __setChangeStepForTest(null); __setBundleLimitForTest(null); cleanMachines(); printed.length = 0; });
 
@@ -141,9 +141,9 @@ describe('custody restore', () => {
     const input = ['accept', 'one', '--owner-checked'];
     const plan = await b.run(input);
     expect(plan.json.left_unverified.length).toBe(1);
-    expect((await b.run([...input, '--apply', '--expect', plan.json.hash])).exit).toBe(0);
+    expect((await b.run([...input, '--apply', '--expect', plan.json.hash], owner)).exit).toBe(0);
     const older = await b.run([...input, '--previous']);
-    expect((await b.run([...input, '--previous', '--apply', '--expect', older.json.hash])).exit).toBe(0);
+    expect((await b.run([...input, '--previous', '--apply', '--expect', older.json.hash], owner)).exit).toBe(0);
     expect(b.state().unverified).toEqual([]);
     expect(await read(b, 'one', key, ['--previous'])).toBe('first');
     expect((await b.run(['recovery', 'rotate', '--recovery-out', join(b.root, 'n.key')], { person: true, ask: async () => 'yes' })).json.entries).toBe(2);
@@ -199,13 +199,13 @@ describe('custody accept', () => {
     const plan = await b.run(['accept', 'one', 'two']);
     expect(plan.json.credentials.map((row: any) => [row.id, row.origin_id?.startsWith('om_'), row.backup])).toEqual([['one', true, true], ['two', true, true]]);
     expect(plan.out).not.toContain(hash);
-    expect((await b.run(['accept', 'one', '--apply', '--expect', plan.json.hash])).json.code).toBe('custody_input_invalid');
+    expect((await b.run(['accept', 'one', '--apply', '--expect', plan.json.hash], owner)).json.code).toBe('custody_input_invalid');
     expect((await b.run(['accept', 'one', '--bundle-sha256', 'b'.repeat(64)])).json).toMatchObject({ code: 'custody_input_invalid', reason: 'origin_mismatch' });
     const proven = await b.run(['accept', 'one', '--bundle-sha256', hash]);
-    expect((await b.run(['accept', 'one', '--owner-checked', '--apply', '--expect', proven.json.hash])).json.code).toBe('custody_preview_changed');
-    expect((await b.run(['accept', 'one', '--bundle-sha256', hash, '--apply', '--expect', proven.json.hash])).json.accepted).toMatchObject([{ id: 'one', proof: 'bundle_hash' }]);
+    expect((await b.run(['accept', 'one', '--owner-checked', '--apply', '--expect', proven.json.hash], owner)).json.code).toBe('custody_preview_changed');
+    expect((await b.run(['accept', 'one', '--bundle-sha256', hash, '--apply', '--expect', proven.json.hash], owner)).json.accepted).toMatchObject([{ id: 'one', proof: 'bundle_hash' }]);
     const checked = await b.run(['accept', 'two', '--owner-checked']);
-    const done = await b.run(['accept', 'two', '--owner-checked', '--apply', '--expect', checked.json.hash]);
+    const done = await b.run(['accept', 'two', '--owner-checked', '--apply', '--expect', checked.json.hash], owner);
     expect(done.json.notices.map((item: any) => item.code)).toContain('custody_owner_checked');
     expect(b.state().unverified).toEqual([]);
     expect(await read(b, 'two', key)).toBe('two');
@@ -226,7 +226,7 @@ describe('custody accept', () => {
     expect(readFileSync(join(b.custody, 'state.json'), 'utf8')).not.toContain(print);
     expect((await b.run(['accept', 'k', '--fingerprint', other])).json.reason).toBe('origin_mismatch');
     const plan = await b.run(['accept', 'k', '--fingerprint', print]);
-    expect((await b.run(['accept', 'k', '--fingerprint', print, '--apply', '--expect', plan.json.hash])).json.accepted[0].proof).toBe('fingerprint');
+    expect((await b.run(['accept', 'k', '--fingerprint', print, '--apply', '--expect', plan.json.hash], owner)).json.accepted[0].proof).toBe('fingerprint');
   });
 
   test('a copy that was unverified when it was packed is never proved by its new package', async () => {
@@ -250,14 +250,15 @@ describe('custody accept', () => {
     let steps = 0;
     const count = machine(); await restored(count, bundle, key);
     __setChangeStepForTest(() => { steps++; });
-    const plan0 = await count.run(accept); await count.run([...accept, '--apply', '--expect', plan0.json.hash]);
+    const plan0 = await count.run(accept); expect((await count.run([...accept, '--apply', '--expect', plan0.json.hash], owner)).exit).toBe(0);
+    expect(steps).toBeGreaterThan(5);
     for (let stop = 1; stop <= steps; stop++) {
       __setChangeStepForTest(null);
       const b = machine(); await restored(b, bundle, key);
       const plan = await b.run(accept);
       let seen = 0;
       __setChangeStepForTest(() => { if (++seen === stop) throw new Error('killed'); });
-      await b.run([...accept, '--apply', '--expect', plan.json.hash]);
+      await b.run([...accept, '--apply', '--expect', plan.json.hash], owner);
       __setChangeStepForTest(null);
       expect((await b.run(['auto-backup', 'off'])).exit).toBe(0);
       expect([stop, b.state().credentials.map((entry: any) => entry.id), b.state().unverified]).toEqual([stop, ['one', 'three', 'two'], []]);

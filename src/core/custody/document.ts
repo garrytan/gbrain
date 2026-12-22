@@ -9,6 +9,7 @@ import { CORE_SCHEMA, dump } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { scanText } from '../secret-scan.ts';
 import { maxBytesOf } from './content.ts';
+import { hasHidden } from './shown.ts';
 import { CREDENTIAL_ID, CREDENTIAL_TYPES, FILE_TYPES, VERSION_ID, type CredentialType } from './types.ts';
 
 export type InvalidReason =
@@ -69,12 +70,12 @@ function sectionsOf(text: string): Section[] {
 const FORBIDDEN_NODE = /^[ \t]*(?:(?:[^\s:#'"]+|"[^"\n]*"|'[^'\n]*'):[ \t]+|-[ \t]+)*(?:[&*!]|<<[ \t]*:)|[{,[][ \t]*(?:[^\s:,{}[\]]+:[ \t]*)?(?:[&*!]|<<[ \t]*:)/m;
 
 const field = (value: unknown, name: string, line: number | null): string => {
-  if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f]/.test(value)) throw new DocumentError('bad_yaml', line, name);
+  if (typeof value !== 'string' || !value || hasHidden(value)) throw new DocumentError('bad_yaml', line, name);
   return value;
 };
 
 export function isSafeFilename(name: string): boolean {
-  return name.length > 0 && Buffer.byteLength(name) <= 255 && name !== '.' && name !== '..' && !/[/\u0000-\u001f\u007f]/.test(name);
+  return name.length > 0 && Buffer.byteLength(name) <= 255 && name !== '.' && name !== '..' && !name.includes('/') && !hasHidden(name);
 }
 
 function readMeta(raw: unknown, line: number | null): CredentialMeta {

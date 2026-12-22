@@ -10,7 +10,7 @@ import { hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { StorageBackend } from '../storage.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
-import { applyChange, digestAt, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
+import { applyChange, digestAt, reachedStep, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
 import { checkContent } from './content.ts';
 import { checkDestination, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { DocumentError, readDocument, type CredentialDocument } from './document.ts';
@@ -25,7 +25,7 @@ import { writeOutput } from './output.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
-  withStore, withStoreLock, type Session, type UnprotectedReason,
+  dropReadable, oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, VERSION_ID, type CustodyState, type IndexEntry, type Origin, type Receipt, type VersionRecord } from './types.ts';
 
@@ -33,6 +33,8 @@ export type EntryRole = 'live' | 'current' | 'previous' | 'contested';
 export interface BundleEntry { id: string; version_id: string; role: EntryRole; from: Origin; sealed_b64: string }
 export interface BundleBody {
   version: 1; bundle_id: string; recovery_id: string; created_at: string; origin_id: string; partial: boolean;
+  /** What this backup does not hold, and why: by a fault, and on purpose. */
+  omitted: Array<{ id: string; version_id: string | null; reason: string }>; excluded: Array<{ id: string; version_id: string | null; reason: string }>;
   entries: BundleEntry[]; reconnect: { creds_sign_ins: number };
 }
 
@@ -46,7 +48,7 @@ export const isUnverified = (origin: Origin): boolean => origin.status === 'unve
 
 export interface BuiltBundle {
   body: BundleBody; bytes: Buffer; sha256: string; versions: Record<string, string>;
-  omitted: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; unverified: string[];
+  omitted: BundleBody['omitted']; excluded: BundleBody['excluded']; unverified: string[];
 }
 
 /** Packs every stored version that is intact and not deliberately left out. Needs no recovery key. */
@@ -57,21 +59,21 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   const omitted: BuiltBundle['omitted'] = [];
   const excluded: BuiltBundle['excluded'] = [];
   for (const { record, path, place } of storedFiles(dirs, state)) {
-    if (record.excluded) { if (place !== 'previous') excluded.push({ id: record.id, reason: 'backup_false' }); continue; }
+    if (record.excluded) { if (place !== 'previous') excluded.push({ id: record.id, version_id: record.version_id, reason: 'backup_false' }); continue; }
     try {
       const { sealed } = await openVersion(session, session.machine.identity, record, path);
-      if (record.type === 'vault_ref' || record.type === 'harness_grant') excluded.push({ id: record.id, reason: record.type });
+      if (record.type === 'vault_ref' || record.type === 'harness_grant') excluded.push({ id: record.id, version_id: record.version_id, reason: record.type });
       entries.push({ id: record.id, version_id: record.version_id, role: record.contested && record.role === 'previous' ? 'contested' : record.role, from: record.origin, sealed_b64: sealed.toString('base64') });
       versions[record.version_id] = record.sealed_sha256;
     } catch (error) {
       if (!isCustodyError(error, 'custody_entry_damaged')) throw error;
-      omitted.push({ id: record.id, reason: 'damaged' });
+      omitted.push({ id: record.id, version_id: record.version_id, reason: 'damaged' });
     }
   }
   entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
   const body: BundleBody = {
     version: 1, bundle_id: newId('cb'), recovery_id: state.recovery.recovery_id, created_at: now(), origin_id: state.origin_id,
-    partial: omitted.length > 0, entries, reconnect: { creds_sign_ins: signIns },
+    partial: omitted.length > 0, omitted, excluded, entries, reconnect: { creds_sign_ins: signIns },
   };
   const bytes = await sealEnvelope('bundle', Buffer.from(JSON.stringify(body), 'utf8'), session.authKey, [state.recovery.recipient]);
   if (bytes.length > bundleLimit) {
@@ -109,14 +111,17 @@ const objectName = (body: BundleBody): string => `${PREFIX}/${body.recovery_id}/
 const OBJECT = /^gbrain-custody\/(rk_[0-9a-f]{16})\/(om_[0-9a-f]{16})\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)-(cb_[0-9a-f]{16})\.age$/;
 
 export interface StoredBundle { object: string; recovery_id: string; origin_id: string; created_at: string; size: number | null }
-export async function listStoredBundles(target: StoreTarget): Promise<StoredBundle[]> {
+export const listStoredBundles = async (target: StoreTarget): Promise<StoredBundle[]> => (await listStorage(target)).bundles;
+/** Only exact names count. Anything else there was not put there by gbrain, so its name is never shown. */
+export async function listStorage(target: StoreTarget): Promise<{ bundles: StoredBundle[]; ignored: number }> {
   let names: Array<{ key: string; size?: number }>;
   try { names = target.storage.listWithMeta ? await target.storage.listWithMeta(PREFIX) : (await target.storage.list(PREFIX)).map(key => ({ key })); }
   catch { throw custodyError('custody_storage_error', 'The storage could not be listed.', { detail: { step: 'list', destination: target.destination } }); }
-  return names.flatMap(({ key, size }) => {
+  const bundles = names.flatMap(({ key, size }) => {
     const match = OBJECT.exec(key);
     return match ? [{ object: key, recovery_id: match[1]!, origin_id: match[2]!, created_at: match[3]!.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z/, 'T$1:$2:$3.$4Z'), size: size ?? null }] : [];
   }).sort((a, b) => a.created_at < b.created_at ? 1 : -1);
+  return { bundles, ignored: names.length - bundles.length };
 }
 
 async function download(target: StoreTarget, object: string): Promise<Buffer> {
@@ -149,7 +154,7 @@ export async function stillStored(target: StoreTarget | null, state: CustodyStat
 
 export interface BackupResult {
   bundle_id: string; bundle_sha256: string; recovery_id: string; entries: number; destination: string; state: 'exported' | 'uploaded'; object: string | null;
-  verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; blocked: string[]; pending_bundles: string[];
+  verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; blocked: string[]; pending_bundles: string[]; old_stores: OldStore[];
   all_protected: boolean; not_protected: Array<{ id: string; reason: string }>; discoverable: boolean;
 }
 
@@ -210,11 +215,11 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       throw error;
     }
     if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
-    const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, reason: 'changed_during_backup' })))];
+    const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, version_id: null, reason: 'changed_during_backup' })))];
     const open = notProtected(recorded.state);
     return {
       bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
-      verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id),
+      verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
       all_protected: open.length === 0, not_protected: discoverable || !('target' in to) || !to.target.remote ? open : open.map(row => row.reason === 'custody_backup_location_unknown' ? { id: row.id, reason: 'custody_backup_not_discoverable' } : row), discoverable,
     };
   }
@@ -234,7 +239,7 @@ export interface OpenedEntry { entry: BundleEntry; document: CredentialDocument;
 /** What is being restored. A folder has no id, date or origin of its own, and no hash that could prove it. */
 export interface OpenedBundle {
   body: Omit<BundleBody, 'bundle_id' | 'created_at' | 'origin_id'> & { bundle_id: string | null; created_at: string | null; origin_id: string | null };
-  sha256: string; entries: OpenedEntry[]; folder?: { unreadable: Unreadable[]; missing: Missing[]; record_read: boolean };
+  sha256: string; entries: OpenedEntry[]; folder?: { unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean; excluded: string[] };
 }
 
 const isOrigin = (value: unknown): value is Origin => {
@@ -246,8 +251,10 @@ function parseBody(text: string): BundleBody | null {
   let body: BundleBody;
   try { body = JSON.parse(text) as BundleBody; } catch { return null; }
   if (typeof body !== 'object' || body === null || body.version !== 1 || !BUNDLE_ID.test(body.bundle_id) || !/^rk_[0-9a-f]{16}$/.test(body.recovery_id) || !/^om_[0-9a-f]{16}$/.test(body.origin_id)) return null;
-  if (typeof body.partial !== 'boolean' || typeof body.created_at !== 'string' || Number.isNaN(Date.parse(body.created_at)) || !Array.isArray(body.entries) || !Number.isSafeInteger(body.reconnect?.creds_sign_ins)) return null;
+  if (typeof body.partial !== 'boolean' || typeof body.created_at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(body.created_at) || !Array.isArray(body.entries) || !Number.isSafeInteger(body.reconnect?.creds_sign_ins)) return null;
   const versions = new Set<string>();
+  const isReason = (value: unknown): boolean => { const row = value as BundleBody['omitted'][number]; return typeof row === 'object' && row !== null && CREDENTIAL_ID.test(row.id) && (row.version_id === null || VERSION_ID.test(row.version_id)) && /^[a-z_]{1,40}$/.test(row.reason); };
+  if (![body.omitted, body.excluded].every(list => Array.isArray(list) && list.every(isReason)) || body.partial !== body.omitted.length > 0) return null;
   for (const entry of body.entries) {
     if (typeof entry !== 'object' || entry === null || !CREDENTIAL_ID.test(entry.id) || !VERSION_ID.test(entry.version_id) || versions.has(entry.version_id) || !(entry.role in ROLE_ORDER) || !isOrigin(entry.from) || typeof entry.sealed_b64 !== 'string') return null;
     versions.add(entry.version_id);
@@ -272,6 +279,7 @@ export async function openBundle(bytes: Buffer, key: OpenKey, expectedRecoveryId
   for (const entry of body.entries) {
     try {
       const sealed = Buffer.from(entry.sealed_b64, 'base64');
+      if (sealed.toString('base64') !== entry.sealed_b64) return broken();
       const document = readDocument((await openEnvelope('credential', sealed, authKey, key.identity)).toString('utf8'), entry.id);
       if (document.meta?.version_id !== entry.version_id || document.meta.size !== (document.value?.length ?? 0)) return broken();
       entries.push({ entry, document, digests: [sealedDigest(sealed)] });
@@ -295,11 +303,11 @@ export async function readStoredBundle(target: StoreTarget, object: string): Pro
 }
 
 export interface RestoreInput {
-  bundle: OpenedBundle; given: GivenKey; only: readonly string[] | null; replace: boolean; acceptLoss: boolean; bundleSha256: string | null;
+  bundle: OpenedBundle; /** The name it had in storage, when it came from there. */ object?: string | null; given: GivenKey; only: readonly string[] | null; replace: boolean; acceptLoss: boolean; bundleSha256: string | null;
   writeFiles: string | null; machineKeyPath: string | null; rules: DestinationRules;
 }
 export interface RestorePlan {
-  hash: string; source: 'bundle' | 'folder'; bundle_id: string | null; origin_id: string | null; created_at: string | null; partial: boolean; entry_count: number; recovery_id: string; unreadable: Unreadable[]; missing: Missing[]; record_read: boolean | null;
+  hash: string; source: 'bundle' | 'folder'; bundle_id: string | null; origin_id: string | null; created_at: string | null; partial: boolean; omitted: BundleBody['omitted']; excluded: BundleBody['excluded']; entry_count: number; recovery_id: string; unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean | null;
   new: string[]; existing: string[]; conflicts: Array<{ id: string; reason: string }>; replaced: string[]; active: string[]; unverified: string[];
   files: Array<{ id: string; described_path: string | null }>; granted: string[]; notices: Notice[];
 }
@@ -314,7 +322,7 @@ export function describedPathTaken(document: CredentialDocument): boolean {
   try { return !lstatSync(full).isFile() || !readFileSync(full).equals(document.value); } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
 }
 
-export function provenBy(input: Pick<RestoreInput, 'bundle' | 'bundleSha256'>, state: CustodyState | null): 'own_receipt' | 'bundle_hash' | null {
+export function provenBy(input: Pick<RestoreInput, 'bundle' | 'bundleSha256' | 'object'>, state: CustodyState | null): 'own_receipt' | 'bundle_hash' | null {
   if (input.bundle.folder) {
     if (input.bundleSha256 !== null) throw invalid('A folder has no backup hash that could prove it.', { next: 'Leave out --bundle-sha256, and prove each credential with gbrain custody accept.', detail: { field: 'bundle-sha256' } });
     return null;
@@ -324,7 +332,7 @@ export function provenBy(input: Pick<RestoreInput, 'bundle' | 'bundleSha256'>, s
     if (input.bundleSha256 !== input.bundle.sha256) throw invalid('That is not the hash of this backup, so nothing was imported.', { next: 'Use the hash that was saved when this backup was made, or leave the option out to import the credentials as unverified.', reason: 'origin_mismatch', detail: { field: 'bundle-sha256' } });
     return 'bundle_hash';
   }
-  return state?.receipts.some(receipt => receipt.bundle_sha256 === input.bundle.sha256 && receipt.bundle_id === input.bundle.body.bundle_id) ? 'own_receipt' : null;
+  return state?.receipts.some(receipt => receipt.bundle_sha256 === input.bundle.sha256 && receipt.bundle_id === input.bundle.body.bundle_id && (!input.object || receipt.object === input.object)) ? 'own_receipt' : null;
 }
 
 async function planGroups(input: RestoreInput, session: Session | null): Promise<{ groups: Group[]; proof: 'own_receipt' | 'bundle_hash' | null }> {
@@ -396,8 +404,8 @@ function planOf(input: RestoreInput, groups: Group[], proof: string | null, stat
   const rclone = arriving.filter(group => group.items[0]!.document.descriptor.type === 'rclone_config').map(group => group.id);
   const { body } = input.bundle;
   return {
-    hash: planHash(input, groups, proof, state), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
-    entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
+    hash: planHash(input, groups, proof, state), source: input.bundle.folder ? 'folder' : 'bundle', unreadable: input.bundle.folder?.unreadable ?? [], unreadable_total: input.bundle.folder?.unreadable_total ?? 0, missing: input.bundle.folder?.missing ?? [], record_read: input.bundle.folder?.record_read ?? null, bundle_id: body.bundle_id, origin_id: body.origin_id, created_at: body.created_at, partial: body.partial,
+    omitted: body.omitted, excluded: body.excluded, entry_count: body.entries.length, recovery_id: body.recovery_id, new: by('new').map(group => group.id), existing: by('existing').map(group => group.id),
     conflicts: by('conflict').map(group => ({ id: group.id, reason: group.reason! })), replaced: by('replace').map(group => group.id),
     active: arriving.filter(group => group.active.length > 0).map(group => group.id), unverified: arriving.filter(group => group.waiting.length > 0).map(group => group.id),
     files: arriving.map(group => ({ id: group.id, described_path: group.items[0]!.document.descriptor.path })), granted: [],
@@ -406,7 +414,8 @@ function planOf(input: RestoreInput, groups: Group[], proof: string | null, stat
       ...(input.bundle.folder && body.partial ? [{ code: 'custody_folder_partial', message: 'Something that belongs in this folder is missing or did not open. Keep every other backup until you have found it.' }] : []),
       ...(input.bundle.folder && !input.bundle.folder.record_read ? [{ code: 'custody_folder_no_record', message: 'This folder has no readable record, so gbrain cannot tell whether anything is missing from it. Compare the names with what you expect.' }] : []),
       ...(damaged.length ? [{ code: 'custody_damaged_here', message: wayBack(damaged), ids: damaged }] : []),
-      ...(body.partial && !input.bundle.folder ? [{ code: 'custody_bundle_partial', message: 'This backup was made with something left out by a fault.' }] : []),
+      ...(body.partial && !input.bundle.folder ? [{ code: 'custody_bundle_partial', message: `This backup was made with something left out by a fault: ${body.omitted.map(item => `${item.id} (${item.reason})`).join(', ')}. Look for it in another backup.` }] : []),
+      ...(input.object && !input.bundle.folder && input.object !== objectName(body as BundleBody) ? [{ code: 'custody_object_mismatch', message: `This backup is not the one that its name in storage says. The backup itself says ${body.created_at} from ${body.origin_id}. Someone may have put an older backup there.` }] : []),
       ...(body.entries.length === 0 ? [{ code: 'custody_bundle_empty', message: 'This backup holds no credentials.' }] : []),
       ...(rclone.length ? [{ code: 'custody_old_tokens', message: 'rclone renews its tokens, so the tokens in an older backup may no longer work. A grant for one of these covers every remote in the file.', ids: rclone }] : []),
       ...(input.given.source === 'file' ? [{ code: 'custody_key_on_machine', message: 'The recovery key file is on this machine. It will be recorded when this is applied, and nothing counts as protected until it is gone.' }] : []),
@@ -430,7 +439,7 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
 }
 
 export interface RestoreResult {
-  source: 'bundle' | 'folder'; unreadable: Unreadable[]; missing: Missing[]; record_read: boolean | null;
+  source: 'bundle' | 'folder'; unreadable: Unreadable[]; unreadable_total: number; missing: Missing[]; record_read: boolean | null; omitted: BundleBody['omitted']; excluded: BundleBody['excluded'];
   active: string[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[]; replaced: string[];
   written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean; own: boolean;
 }
@@ -467,9 +476,10 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     // A name that gathers versions from another source has no newest one that gbrain can vouch for, so the owner chooses.
     const gathering = new Set(groups.filter(group => group.verdict === 'new').map(group => group.id));
     const unverified: VersionRecord[] = base.unverified.map(record => gathering.has(record.id) ? { ...record, role: 'previous' as const } : record);
-    // Left out for one version of a name or path means left out for all of them: an older copy can lack the mark.
-    const left = [...new Set(input.bundle.entries.filter(item => !item.document.descriptor.backup && item.document.value !== null).flatMap(item => [item.entry.id, item.document.descriptor.path]))];
-    const isExcluded = (item: OpenedEntry): boolean => item.document.value !== null && (left.includes(item.entry.id) || item.document.descriptor.path !== null && left.includes(item.document.descriptor.path) || base.unverified.some(record => record.id === item.entry.id && record.excluded));
+    // `backup: false` stays with a credential through a restore: an older version can lack the mark. A copy that nobody
+    // proved never decides for one that is proven, or that is already accepted here.
+    const marked = (item: OpenedEntry): boolean => item.document.value !== null && (!item.document.descriptor.backup || (input.bundle.folder?.excluded.includes(item.entry.id) ?? false));
+    const isExcluded = (group: Group, item: OpenedEntry): boolean => (group.active.includes(item) ? group.active : group.items).some(marked);
     const files: PlannedFile[] = [];
     const seen: Parameters<typeof neverReadable>[2][number][] = [];
     for (const group of groups.filter(item => item.verdict === 'new' || item.verdict === 'replace')) {
@@ -481,7 +491,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         return { bytes: sealed.bytes, record: {
           id: group.id, version_id: item.entry.version_id, type: document.descriptor.type, size: document.meta!.size, created_at: document.meta!.created_at, updated_at: document.meta!.updated_at,
           public_fingerprint: origin.status === 'unverified' ? null : facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest, source_stat: null, source_path: null,
-          described_path: document.descriptor.path, role, contested: item.entry.role === 'contested', excluded: isExcluded(item), origin,
+          described_path: document.descriptor.path, role, contested: item.entry.role === 'contested', excluded: isExcluded(group, item), origin,
         } };
       };
       const from = { bundle_id: input.bundle.body.bundle_id, bundle_sha256: input.bundle.folder ? null : input.bundle.sha256, source_origin_id: input.bundle.body.origin_id, bundle_created_at: input.bundle.body.created_at, at };
@@ -513,20 +523,34 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       next = { ...next, managed_inventory: input.bundle.folder ? 'unknown' : next.managed_inventory, recovery: { ...next.recovery, confirmed_at: confirmed ? at : null } };
     }
     requireRoom(next);
-    if (folder) mkdirPrivate(join(folder.path, 'files'), folder.path);
-    if (session) applyChange(dirs, 'restore', next, files.filter(file => file.bytes !== null || file.old !== null));
+    const readable = folder ? groups.flatMap(group => { const item = group.verdict === 'conflict' ? undefined : group.items[0]; return item?.document.value ? [{ id: group.id, document: item.document, value: item.document.value }] : []; }) : [];
+    if (folder) {
+      mkdirPrivate(join(folder.path, 'files'), folder.path);
+      const stat = lstatSync(folder.path, { bigint: true });
+      next = { ...next, readable_pending: { folder: folder.path, dev: String(stat.dev), ino: String(stat.ino), files: readable.map(item => item.id) } };
+    }
+    if (session) next = applyChange(dirs, 'restore', next, files.filter(file => file.bytes !== null || file.old !== null));
     else {
-      writeKeyFile(fresh!.keyPath, machine.identity);
       const prefix = join(dirs.custody, 'versions');
-      publishNewStore(dirs, next, {
+      next = publishNewStore(dirs, next, machine.identity, {
         versions: files.filter(file => dirname(file.target) === prefix).map(file => ({ versionId: basename(file.target, '.age'), bytes: file.bytes! })),
         current: files.filter(file => dirname(file.target) === dirs.creds).map(file => ({ id: basename(file.target, '.yaml.age'), bytes: file.bytes!, digest: sealedDigest(file.bytes!) })),
       });
     }
+    const written: RestoreResult['written'] = [];
+    try {
+      for (const { id, document, value } of readable) {
+        reachedStep('readable');
+        const path = join(folder!.path, 'files', id);
+        writeOutput(dirs, path, value);
+        written.push({ id, path, described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
+      }
+      if (folder) writeState(dirs, { ...next, readable_pending: null });
+    } catch { written.length = 0; dropReadable(dirs, next); }
     return {
-      source: plan.source, unreadable: plan.unreadable, missing: plan.missing, record_read: plan.record_read,
+      source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
       active: plan.active, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: [...plan.new, ...plan.replaced], existing: plan.existing, replaced: plan.replaced,
-      written: [], outstanding: [], unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
+      written, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed, own: proof === 'own_receipt',
     };
   };
   let result: RestoreResult;
@@ -534,18 +558,6 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
   catch (error) {
     if (folder) for (const path of [join(folder.path, 'files'), folder.path]) try { rmdirSync(path); } catch { /* never created, or not empty */ }
     throw error;
-  }
-  if (folder) {
-    const wanted = new Set([...result.restored, ...result.existing]);
-    for (const id of wanted) {
-      const item = input.bundle.entries.find(entry => entry.entry.id === id);
-      if (!item?.document.value) continue;
-      const path = join(folder.path, 'files', id);
-      try {
-        writeOutput(dirs, path, item.document.value);
-        result.written.push({ id, path, described_path: item.document.descriptor.path, mode: `0${(item.document.descriptor.mode ?? 0o600).toString(8)}` });
-      } catch { result.outstanding.push(id); }
-    }
   }
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
   if (input.only === null && !input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) unlinkSync(kept);

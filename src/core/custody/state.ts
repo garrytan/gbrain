@@ -5,7 +5,7 @@
  * then runs, so a command always starts from a whole set.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -13,7 +13,8 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { ChangeConflictError, digestAt, finishChange, locateSealed, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
-import { openMachineKey, type OpenKey } from './keys.ts';
+import { openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
+import { shellPath } from './shown.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, VERSION_ID, type CustodyState, type VersionRecord } from './types.ts';
 
 export const MAX_STORED_BYTES = 64 * 1024 * 1024;
@@ -42,6 +43,35 @@ export function* storedFiles(dirs: CustodyDirs, state: CustodyState): Generator<
 const listFolder = (path: string): string[] => {
   try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 };
+const recordAt = (path: string): CustodyState | null => {
+  try { const value: unknown = JSON.parse(readFileSync(path, 'utf8')); return isState(value) ? value : null; } catch { return null; }
+};
+export const versionIdsOf = (state: CustodyState): string[] => [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => record.version_id);
+
+/** `not_here` lists versions that are not stored in this store; null when the old record can't be read. */
+export interface OldStore { name: string; folders: string[]; credentials: string[] | null; not_here: string[] | null }
+/** Every set that `init --start-over` moved aside. */
+export function allOldStores(dirs: CustodyDirs): OldStore[] {
+  const stamps = [...listFolder(dirs.home).filter(name => /^custody\.old-[\w-]+$/.test(name)).map(name => name.slice(12)), ...listFolder(dirs.creds).filter(name => /^\.old-[\w-]+$/.test(name)).map(name => name.slice(5))];
+  const here = new Set(versionIdsOf(readState(dirs)));
+  return [...new Set(stamps)].sort().map(stamp => {
+    const name = `custody.old-${stamp}`;
+    const record = recordAt(join(dirs.home, name, 'state.json'));
+    return {
+      name, folders: [join(dirs.home, name), join(dirs.creds, `.old-${stamp}`)].filter(path => existsSync(path)),
+      credentials: record && [...new Set([...record.credentials, ...record.unverified].map(item => item.id))].sort(), not_here: record && versionIdsOf(record).filter(id => !here.has(id)),
+    };
+  });
+}
+/** The ones that may still hold the only copy of something. A set counts as restored when all it holds is stored here too. */
+export const oldStores = (dirs: CustodyDirs): OldStore[] => allOldStores(dirs).filter(({ name, folders, not_here }) => {
+  const record = recordAt(join(dirs.home, name, 'state.json'));
+  if (!record || not_here!.length > 0 || record.drafts.length > 0) return true;
+  const versions = new Set(versionIdsOf(record));
+  const ids = new Set(record.credentials.map(entry => entry.id));
+  return folders.some(folder => [folder, join(folder, 'creds')].some(at => listFolder(at).some(file => file.endsWith('.yaml.age') && !ids.has(file.slice(0, -'.yaml.age'.length)))))
+    || listFolder(join(dirs.home, name, 'versions')).some(file => !versions.has(file.replace(/\.age$/, '')));
+});
 /** Folders of a change that has not finished. They belong to the store that made them. */
 export const stagedFoldersIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => /^\.staged-[0-9a-f]{16}$/.test(name));
 export const sealedFilesIn = (dirs: CustodyDirs): string[] => listFolder(dirs.creds).filter(name => name.endsWith('.yaml.age'));
@@ -90,7 +120,7 @@ function requirePrivate(path: string, wanted: 0o600 | 0o700): void {
   if (wanted === 0o700 ? !stat.isDirectory() : !stat.isFile()) unusable('malformed', `The store's ${basename(path)} is not a regular ${wanted === 0o700 ? 'folder' : 'file'}.`);
   if (process.getuid && stat.uid !== process.getuid()) unusable('unsafe_permissions', `Another user owns the store's ${basename(path)}.`, 'Have the owner of this gbrain home check who changed the file.');
   if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
-    unusable('unsafe_permissions', `Other users can read the store's ${basename(path)}.`, `Run chmod ${wanted.toString(8)} ${path} (its mode is ${octal(stat.mode)}, and it has to be ${octal(wanted)}).`);
+    unusable('unsafe_permissions', `Other users can read the store's ${basename(path)}.`, `Run chmod ${wanted.toString(8)} ${shellPath(path)} (its mode is ${octal(stat.mode)}, and it has to be ${octal(wanted)}).`);
   }
 }
 
@@ -107,6 +137,7 @@ export function isState(value: unknown): value is CustodyState {
   const state = value as CustodyState;
   if (typeof state !== 'object' || state === null || state.version !== 1) return false;
   const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.recovery?.restore_proofs, state.recovery?.known_key_files];
+  if (state.creds_dir !== null && typeof state.creds_dir !== 'string' || typeof state.readable_pending !== 'object') return false;
   if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
   if (!state.credentials.every(entry => CREDENTIAL_ID.test(entry.id) && entry.current?.id === entry.id && Array.isArray(entry.previous) && [entry.current, ...entry.previous].every(isVersionRecord))) return false;
   if (!state.unverified.every(isVersionRecord) || !state.pending_bundles.every(bundle => BUNDLE_ID.test(bundle.bundle_id))) return false;
@@ -125,6 +156,7 @@ export function readState(dirs: CustodyDirs): CustodyState {
   let parsed: unknown;
   try { parsed = JSON.parse(readFileSync(statePath(dirs), 'utf8')); } catch { return unusable('malformed', 'The store\'s record cannot be read.'); }
   if (!isState(parsed)) return unusable('malformed', 'The store\'s record does not have the expected shape.');
+  if (parsed.creds_dir !== null && parsed.creds_dir !== dirs.creds) return unusable('other_credentials_folder', 'This store keeps its encrypted files in another folder than the one gbrain would use now.', `Its record names ${shellPath(parsed.creds_dir)}. Point gbrain at that folder again.`);
   if (!isRecipient(parsed.recovery.recipient) || recoveryIdOf(parsed.recovery.recipient) !== parsed.recovery.recovery_id
     || !isRecipient(parsed.machine_key.recipient) || machineKeyIdOf(parsed.machine_key.recipient) !== parsed.machine_key.id) {
     return unusable('check_failed', 'A key setting in the store\'s record does not match its own id.');
@@ -147,7 +179,32 @@ export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { finishSwitch(dirs); return await work(); } finally { await lock.release(); }
+  try { finishSwitch(dirs); await sweepUnpublished(dirs); return await work(); } finally { await lock.release(); }
+}
+
+/** Deletes a store that was being made when its command died, with the machine key it had made. That key opens nothing else. */
+export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
+  const inUse = recordAt(statePath(dirs))?.machine_key.id;
+  for (const name of listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item))) {
+    const made = recordAt(join(dirs.home, name, 'state.json'))?.machine_key;
+    if (made && made.id !== inUse) try { await openMachineKey(made); rmSync(made.path, { force: true }); } catch { /* not written yet, or not that key */ }
+    rmSync(join(dirs.home, name), { recursive: true, force: true });
+  }
+  if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
+}
+
+/** Deletes the readable files of a `--write-files` run that did not finish. Anything else in that folder stays. */
+export function dropReadable(dirs: CustodyDirs, state: CustodyState): CustodyState {
+  const pending = state.readable_pending;
+  if (!pending) return state;
+  const stat = lstatSync(pending.folder, { bigint: true, throwIfNoEntry: false });
+  if (stat?.isDirectory() && String(stat.dev) === pending.dev && String(stat.ino) === pending.ino) {
+    for (const file of pending.files) if (file === basename(file)) rmSync(join(pending.folder, 'files', file), { force: true });
+    for (const path of [join(pending.folder, 'files'), pending.folder]) try { rmdirSync(path); } catch { /* holds something gbrain did not write */ }
+  }
+  const next = { ...state, readable_pending: null };
+  writeState(dirs, next);
+  return next;
 }
 
 /** Finishes a committed change, or says which file the owner has to look at first. */
@@ -155,13 +212,13 @@ export function finishOrExplain(dirs: CustodyDirs, state: CustodyState): Custody
   try { return finishChange(dirs, state); }
   catch (error) {
     if (!(error instanceof ChangeConflictError)) throw error;
-    throw custodyError('custody_entry_damaged', 'A file that this store did not write is in the way of an unfinished change, so nothing was done.', { reason: 'file_in_the_way', next: `Move ${error.path} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path: error.path } });
+    throw custodyError('custody_entry_damaged', 'A file that this store did not write is in the way of an unfinished change, so nothing was done.', { reason: 'file_in_the_way', next: `Move ${shellPath(error.path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path: error.path } });
   }
 }
 
 /** Finishes file moves that a crash interrupted. Needs no key. Call only under the lock. */
 export function finishInterrupted(dirs: CustodyDirs): CustodyState {
-  const state = finishOrExplain(dirs, readState(dirs));
+  const state = dropReadable(dirs, finishOrExplain(dirs, readState(dirs)));
   sweepStaging(dirs, state);
   return state;
 }
@@ -178,19 +235,19 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
 
 /**
  * Publishes a new store in one rename. Files for `creds/` go out staged and listed in `applying`, so a crash after the
- * rename is finished by the next command and a crash before it leaves a home with no store.
+ * rename is finished by the next command and a crash before it leaves a home with no store. The record is written before
+ * the machine key it names, so that key can always be found again and deleted if this store is never published.
  */
-export function publishNewStore(dirs: CustodyDirs, state: CustodyState, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; bytes: Buffer; digest: string }> }): CustodyState {
-  for (const name of listFolder(dirs.home)) if (/^custody\.new-[0-9a-f]+$/.test(name)) rmSync(join(dirs.home, name), { recursive: true, force: true });
-  for (const name of listFolder(dirs.creds)) if (/^\.staged-[0-9a-f]{16}$/.test(name)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
+export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineIdentity: string, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; bytes: Buffer; digest: string }> }): CustodyState {
   const building = join(dirs.home, `custody.new-${randomBytes(8).toString('hex')}`);
   const op = randomBytes(8).toString('hex');
+  const staging = join(dirs.creds, `.staged-${op}`);
+  let keyMade = false;
   try {
     mkdirSync(join(building, 'versions'), { recursive: true, mode: 0o700 });
     for (const file of files.versions) writeNewPrivateFile(join(building, 'versions', `${file.versionId}.age`), file.bytes);
     flushDirectory(join(building, 'versions'));
     reachedStep('new_versions');
-    const staging = join(dirs.creds, `.staged-${op}`);
     if (files.current.length > 0) {
       const madeCreds = !existsSync(dirs.creds);
       mkdirSync(staging, { recursive: true, mode: 0o700 });
@@ -206,13 +263,19 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, files: {
       },
     };
     writeState({ ...dirs, custody: building }, next);
+    reachedStep('new_recorded');
+    writeKeyFile(state.machine_key.path, machineIdentity);
+    keyMade = true;
     reachedStep('new_ready');
     renameSync(building, dirs.custody);
     flushDirectory(dirs.home);
     reachedStep('new_published');
     return finishChange(dirs, next);
   } catch (error) {
-    rmSync(building, { recursive: true, force: true });
+    if (existsSync(building)) {
+      for (const path of [building, staging]) rmSync(path, { recursive: true, force: true });
+      if (keyMade) rmSync(state.machine_key.path, { force: true });
+    }
     throw error;
   }
 }

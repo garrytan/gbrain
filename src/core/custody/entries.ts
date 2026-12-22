@@ -1,6 +1,6 @@
 /** Storing, reading, listing and removing credentials, and the two key changes. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rmSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { applyChange, digestAt, type PlannedFile } from './change.ts';
 import { checkContent, maxBytesOf } from './content.ts';
@@ -140,7 +140,7 @@ export async function prepareStore(input: { recovery: OpenKey; machineKeyPath: s
       check: recoveryCheck(authKey, input.recovery.recipient), confirmed_at: null, written_to: null, restore_proofs: [], known_key_files: [],
     },
     machine_key: { id: machine.id, recipient: machine.recipient, path: keyPath.path },
-    origin_id: newId('om'), managed_inventory: 'known', never_readable: [], managed_ok: [],
+    origin_id: newId('om'), creds_dir: null, readable_pending: null, managed_inventory: 'known', never_readable: [], managed_ok: [],
     match_keys: await sealMatchKeys([matchKey], [machine.recipient, input.recovery.recipient]),
     auto_backup: input.autoBackup ?? true, credentials: [], unverified: [], drafts: [], accepting: [], pending_bundles: [], applying: null, live_pending: [], keys_still_needed: [], receipts: [],
   };
@@ -167,8 +167,7 @@ export async function initStore(dirs: CustodyDirs, input: { recoveryOut: string;
     const recovery = await newRecoveryKey();
     const made = await prepareStore({ recovery, machineKeyPath: input.machineKeyPath, rules: { ...input.rules, keyFiles: [...input.rules.keyFiles, out.path] } });
     writeKeyFile(out.path, recovery.identity);
-    writeKeyFile(made.keyPath, made.machine.identity);
-    publishNewStore(dirs, { ...made.state, recovery: { ...made.state.recovery, written_to: out.path, known_key_files: [{ path: out.path, recovery_id: recovery.id }] } }, { versions: [], current: [] });
+    publishNewStore(dirs, { ...made.state, recovery: { ...made.state.recovery, written_to: out.path, known_key_files: [{ path: out.path, recovery_id: recovery.id }] } }, made.machine.identity, { versions: [], current: [] });
     return { recovery_id: recovery.id, recovery_out: out.path, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed: false, known_key_files: [out.path] };
   });
 }
@@ -196,8 +195,7 @@ export async function initWithExistingKey(dirs: CustodyDirs, input: { given: Giv
     let state = recordKeyFile(made.state, input.given);
     const result = confirmation(state, input.given);
     state = { ...state, recovery: { ...state.recovery, confirmed_at: result.confirmed ? now() : null } };
-    writeKeyFile(made.keyPath, made.machine.identity);
-    publishNewStore(dirs, state, { versions: [], current: [] });
+    publishNewStore(dirs, state, made.machine.identity, { versions: [], current: [] });
     return { recovery_id: input.given.key.id, recovery_out: null, machine_key: { id: made.machine.id, path: made.keyPath }, ...result, known_key_files: state.recovery.known_key_files.map(file => file.path) };
   });
 }
@@ -382,15 +380,17 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
     const recipients: [string, string] = [machine.recipient, state.recovery.recipient];
     const resealed = await resealAll({ dirs, state, authKey }, input.given.key.identity, { authKey, recipients, prove: machine.identity });
     const list = await turnMatchKeys(state, input.given.key.identity, recipients, resealed.values);
-    writeKeyFile(out.path, machine.identity);
-    applyChange(dirs, 'machine-key', recordKeyFile({
+    const next = recordKeyFile({
       ...withDigests(state, resealed.digests),
       recovery: { ...state.recovery, auth_key_sealed_b64: (await sealRaw(authKey, [machine.recipient])).toString('base64') },
       ...list,
       machine_key: { id: machine.id, recipient: machine.recipient, path: out.path },
       keys_still_needed: resealed.damaged.length || state.drafts.length
         ? [...state.keys_still_needed, { key_id: state.machine_key.id, path: state.machine_key.path, for: [...resealed.damaged, ...state.drafts.map(draft => draft.draft_id)] }] : state.keys_still_needed,
-    }, input.given), resealed.files);
+    }, input.given);
+    writeKeyFile(out.path, machine.identity);
+    try { applyChange(dirs, 'machine-key', next, resealed.files); }
+    catch (error) { if (readState(dirs).machine_key.id !== machine.id) rmSync(out.path, { force: true }); throw error; }
     return { machine_key: { id: machine.id, path: out.path }, previous_id: state.machine_key.id, resealed: resealed.files.length, damaged: resealed.damaged };
   });
 }

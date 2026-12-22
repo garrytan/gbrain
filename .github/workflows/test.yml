@@ -783,7 +783,8 @@ jobs:
           bun run check:bash32
           bash scripts/run-with-receipt.sh verify-tests bash32 -- bun test --timeout 60000 test/scripts/check-bash32.test.ts
       # A pinned, checksummed release of the reference age program opens the files gbrain writes, and gbrain
-      # opens its files. The unit shards have no age and skip this file; here a missing one fails.
+      # opens its files. The guide's script and gbrain must agree on every good, damaged and forged backup. The unit
+      # shards have no age and skip these files; here a missing one fails.
       - name: Encrypted credential files open with stock age
         env:
           GBRAIN_TEST_AGE_REQUIRE: '1'
@@ -791,7 +792,7 @@ jobs:
         run: |
           GBRAIN_TEST_AGE_BIN="$(bash scripts/ci-install-age.sh "$RUNNER_TEMP/age")"
           export GBRAIN_TEST_AGE_BIN
-          bash scripts/run-with-receipt.sh verify-tests stock-age -- bun test --timeout 60000 test/custody-stock-age.test.ts
+          bash scripts/run-with-receipt.sh verify-tests stock-age -- bun test --timeout 120000 test/custody-stock-age.test.ts test/custody-guide-script.test.ts
       # recipes/agent-voice's vitest unit suite (109 tests) ran in no workflow;
       # pinned vitest + ws into a temp prefix, ~10s.
       - name: agent-voice recipe unit tests (vitest)

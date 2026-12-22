@@ -41,7 +41,8 @@ log or on the screen.
    copy, for example `/tmp/gbrain-recovery.key`, and remove it as soon as you've saved the key.
 
 2. **Save the line in that file in two places away from this machine:** a printed page, a USB drive, another computer or
-   a password manager. Write the recovery id (`rk_…`) next to it. Never save it inside a backup that also holds
+   a password manager. Write the recovery id (`rk_…`) next to it. Save a copy of [the script that opens a backup without
+   gbrain](open-custody-backup.py) there too. Never save it inside a backup that also holds
    `.gbrain`, and never on a machine that keeps your backup files.
 
 3. **Check each saved copy** by reading it back from where you saved it. From another computer:
@@ -122,16 +123,46 @@ brain is needed.
    ```
 
    The file is private (0600), and an existing file is never replaced unless you add `--replace`.
-   `restore --write-files <new folder>` writes them all into one new folder instead.
+   `restore --write-files <new folder>` writes them all into one new folder instead. On Linux, a folder under `/dev/shm/`
+   is in memory only. If one file can't be written, gbrain removes all of them and keeps the encrypted copies.
 
 4. **Remove the recovery key file from this machine**, and check a saved copy as in the set-up steps.
 
 **Without `--bundle-sha256`, the credentials are restored but stay inactive.** Someone who copied your machine's record and
 key could have made a false backup, and gbrain can't tell. `gbrain custody accept <name>` shows what it knows about each
-one. Accept with the saved hash, with an SSH key's fingerprint, or with `--owner-checked` when you checked it yourself.
+one. Prove it with the saved hash, with an SSH key's fingerprint from the server that uses it, or with `--owner-checked`
+when you checked it yourself. A key with a passphrase has no fingerprint that gbrain can check.
+
+**You have to accept it yourself:** at a terminal, where gbrain asks you, or with the recovery key. An agent can't. The first
+version you accept is the one in use. Another version of the same name joins the older ones.
+
+**When a backup lacks something, gbrain says what,** restores the rest and exits 1. Look for the missing ones in another
+backup.
 
 A name that is already used here with different content stops the whole restore, and nothing is written. Restore the others
 with `--only name,name`.
+
+### From a copy of the `.gbrain` folder
+
+A machine backup that copied `.gbrain` works too, with the recovery key:
+
+```bash
+gbrain custody restore /path/to/copied/.gbrain --recovery-key-file /path/to/gbrain-recovery.key
+```
+
+gbrain checks every file by itself, brings back each one that opens, and names what the copy is missing. Everything stays
+inactive until you accept it.
+
+If you already put the copy in place as `~/.gbrain`, run `gbrain custody init --start-over --use-existing` first, and not
+`machine-key new`. It moves the copied store aside, unchanged, and prints its folder. Restore from that folder.
+
+**Look at who has access before you start any program on a machine restored this way.** The copy brings back the rules of the
+day it was made, so access that you removed later works again.
+
+### The store that `--start-over` moved aside
+
+It can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1, until everything
+in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
 
 ## When something is lost or leaked
 
@@ -141,33 +172,66 @@ with `--only name,name`.
 | The recovery key is lost, the machine still works | `gbrain custody recovery rotate --recovery-out <file>` at a terminal, then back up. **Older backups still need the old key** |
 | Both are lost | Nothing opens. Make new credentials. `gbrain custody init --start-over` begins again and keeps the old files |
 | Someone else may have the recovery key | Rotate it, back up, delete older backups, and **replace the credentials themselves**. The old key still opens every old backup |
-| Someone else may have the machine key | `machine-key new`, then `recovery rotate`, and replace the credentials themselves |
-| A credential file is damaged | Keep this machine and every backup. Try `get --previous`, then an older backup |
+| Someone else may have the machine key | `machine-key new`, then `recovery rotate`, and replace the credentials themselves. **Rotate on every machine that uses the same recovery key,** because they share what marks a backup as yours |
+| A credential file is damaged | Keep this machine and every backup. Try `get --previous`. Then preview `gbrain custody restore` with a backup: it changes nothing here, and prints the four steps that bring back everything, also what is newer than the backup |
+| gbrain says a file is in the way | Move that file to another private folder, keep it until you know what it is, and run the same command again |
 
 After rotating, keep the old key until the new one is confirmed, a restore with it has succeeded, and you need no older
 backup.
 
 ## Open a backup without gbrain
 
-Backups and credential files are ordinary [age](https://github.com/FiloSottile/age/releases) files. Use age 1.3 or later.
-The version in Ubuntu 24.04 is too old. **The output is the secret,** so write it to a private folder and never to the
-screen. This skips gbrain's check of who made the backup.
+You need the backup, the recovery key and [one short script](open-custody-backup.py). gbrain doesn't have to be
+installed.
+
+**1. Get the two programs that it uses.**
+
+- **Python 3.9 or later.** Check with `python3 --version`. On a Mac, `xcode-select --install` installs it. On Debian or
+  Ubuntu, use `sudo apt install python3 curl`. For anything else, use [python.org](https://www.python.org/downloads/).
+- **[age](https://github.com/FiloSottile/age/releases) 1.3 or later.** The version in Ubuntu 24.04 is too old. On a Mac with
+  Homebrew, use `brew install age`. Otherwise download it, for example version 1.4.0:
+
+  ```bash
+  mkdir -p ~/open-backup && cd ~/open-backup
+  curl -fLO https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+  shasum -a 256 age-v1.4.0-*.tar.gz
+  tar xzf age-v1.4.0-*.tar.gz && export PATH="$HOME/open-backup/age:$PATH"
+  ```
+
+  | Computer | File | SHA-256 that `shasum` has to print |
+  |---|---|---|
+  | Linux, Intel or AMD | `age-v1.4.0-linux-amd64.tar.gz` | `63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd` |
+  | Linux, ARM | `age-v1.4.0-linux-arm64.tar.gz` | `2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436` |
+  | Mac, Apple silicon | `age-v1.4.0-darwin-arm64.tar.gz` | `4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876` |
+  | Mac, Intel | `age-v1.4.0-darwin-amd64.tar.gz` | `1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade` |
+
+  If `shasum` is missing, use `sha256sum`.
+
+**2. Get the script,** from where you saved it with your key, or from here:
 
 ```bash
-umask 077; mkdir -p /dev/shm/open && cd /dev/shm/open
-age -d -i /path/to/gbrain-recovery.key -o bundle.txt ~/gbrain-credentials.age
-tail -n +2 bundle.txt | jq -r '.entries[] | select(.id == "deploy-key" and .role == "current") | .sealed_b64' | base64 -d > one.age
-age -d -i /path/to/gbrain-recovery.key -o one.txt one.age
+curl -fLO https://raw.githubusercontent.com/garrytan/gbrain/master/docs/guides/open-custody-backup.py
 ```
 
-`one.txt` has one line for gbrain and then a short YAML file. If it has `value_base64`, this gives the exact bytes:
+**3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
+when you made the backup:
 
 ```bash
-sed -n 's/^value_base64: //p' one.txt | base64 -d > deploy_key
+python3 open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>
 ```
 
-If it has `value: |`, the text below it is the value, with two spaces before each line. `value: |-` means that the
-original had no newline at the end. Delete the folder when you're done.
+**The files in the new folder are your secrets, readable.** On Linux, name a folder under `/dev/shm/` to keep them in memory
+only. The script lists every credential with the place where its program looks for it. An older version has its version id
+in the file name. Copy what you need, then delete the folder, and the key file if it isn't one of your saved copies.
+
+**The script checks that the backup was made with your recovery key,** as gbrain does, and refuses any that was damaged,
+cut short or made by someone else. It opens everything in memory first. If anything is wrong, it writes nothing and says why.
+It never replaces an existing file.
+
+Without the SHA-256 it still works, but it can't tell your backup from one made by someone who took your machine's key and
+record.
+
+Don't run `age` on a backup by itself. It doesn't check who made the file, and it can leave part of a damaged one on your disk.
 
 ## What it does not protect against
 
@@ -176,8 +240,9 @@ original had no newline at the end. Delete the folder when you're done.
 - **The original file.** Until you remove it, it is as readable as before.
 - **Your names.** Credential names, sizes, dates and file paths can be read in `~/.gbrain/custody/state.json`. Don't put a
   secret in a name.
-- **A copy made during a change.** A backup program that copies `.gbrain` file by file while gbrain writes can catch the
-  older version and miss the newest one. Its next run has both.
+- **A copy made during a change.** A backup program that copies `.gbrain` file by file while gbrain writes can miss the
+  newest version. A restore from that copy names what is missing.
+- **A command that discards something.** `--accept-loss` is only a word in a command, so an agent that runs as you can add it.
 - **A deleted file.** Deleting a file doesn't wipe the disk.
 
 Agents connected over MCP can't use any of this. There is no MCP tool for it, and a member with restricted access is

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the reference `age` release that test/custody-stock-age.test.ts checks encrypted credential files against, and
+# Installs the reference `age` release that test/custody-stock-age.test.ts and test/custody-guide-script.test.ts use, and
 # prints the path of its binary. The version and the checksum of each archive are pinned here; a different byte fails.
 #
 # Usage: scripts/ci-install-age.sh <folder>

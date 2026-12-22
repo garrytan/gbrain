@@ -76,6 +76,10 @@ export interface CustodyState {
   };
   machine_key: { id: string; recipient: string; path: string };
   origin_id: string;
+  /** Null for the usual folder beside this record, so a moved home still works. */
+  creds_dir: string | null;
+  /** The folder of `--write-files` while it is being filled. What a crash leaves in it is deleted by the next command. */
+  readable_pending: { folder: string; dev: string; ino: string; files: string[] } | null;
   managed_inventory: 'known' | 'unknown';
   never_readable: NeverReadable[];
   /** Ordinary files whose exact bytes equal a tiny credential, freed one at a time by a person. */

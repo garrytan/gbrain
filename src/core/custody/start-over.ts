@@ -14,7 +14,7 @@ import { confirmation, prepareStore, recordKeyFile, type GivenKey } from './entr
 import { custodyError } from './errors.ts';
 import { newRecoveryKey, openMachineKey, writeKeyFile } from './keys.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { finishOrExplain, finishSwitch, readState, sealedFilesIn, stagedFoldersIn, storeStatus, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { finishOrExplain, finishSwitch, readState, sealedFilesIn, stagedFoldersIn, storeStatus, sweepUnpublished, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 export interface StartOverResult { recovery_id: string; recovery_out: string | null; machine_key: { id: string; path: string }; confirmed: boolean; previous_folder: string; auto_backup: boolean; managed_inventory: 'known' | 'unknown' }
@@ -42,11 +42,13 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
     mkdirSync(join(dirs.home, building, 'versions'), { recursive: true, mode: 0o700 });
     writeState({ ...dirs, custody: join(dirs.home, building) }, state);
-    if (out) writeKeyFile(out.path, recovery.identity);
-    writeKeyFile(made.keyPath, made.machine.identity);
     const sameDisk = !existsSync(dirs.creds) || statSync(dirs.creds).dev === statSync(dirs.home).dev;
     const record: SwitchRecord = { version: 1, building, previous: `custody.old-${stamp}`, credentials: [...sealedFilesIn(dirs), ...stagedFoldersIn(dirs)], credentials_to: sameDisk ? join(dirs.home, `custody.old-${stamp}`, 'creds') : join(dirs.creds, `.old-${stamp}`) };
-    atomicWriteFileSync(switchPath(dirs), `${JSON.stringify(record)}\n`, { mode: 0o600, durable: true });
+    try {
+      if (out) writeKeyFile(out.path, recovery.identity);
+      writeKeyFile(made.keyPath, made.machine.identity);
+      atomicWriteFileSync(switchPath(dirs), `${JSON.stringify(record)}\n`, { mode: 0o600, durable: true });
+    } catch (error) { if (!existsSync(switchPath(dirs))) await sweepUnpublished(dirs); throw error; }
     finishSwitch(dirs);
     return { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: join(dirs.home, record.previous), auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
   });

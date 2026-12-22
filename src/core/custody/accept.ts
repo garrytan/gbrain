@@ -21,7 +21,7 @@ export interface AcceptInput { ids: readonly string[]; version: string | null; p
 export type Place = 'current' | 'previous';
 export interface AcceptRow {
   id: string; version_id: string; type: string; size: number; described_path: string | null; remote: string | null; target: string | null; backup: boolean;
-  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; becomes: Place; newer_waiting: string | null; conflict: string | null; existing_grant: null;
+  description: string | null; created_at: string; origin_id: string | null; bundle_id: string | null; becomes: Place; newer_waiting: string | null; stops_backup: string[]; conflict: string | null; existing_grant: null;
 }
 export interface AcceptPlan { hash: string; credentials: AcceptRow[]; left_unverified: Array<{ id: string; version_id: string }> }
 
@@ -37,7 +37,11 @@ const statOf = (path: string | null): SourceStat | null => {
 };
 const sameStat = (a: SourceStat | null, b: SourceStat | null): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-interface Chosen { shown: VersionRecord; document: CredentialDocument; covered: VersionRecord[]; proof: Origin['status']; becomes: Place; newer: string | null; conflict: string | null }
+interface Chosen { shown: VersionRecord; document: CredentialDocument; covered: VersionRecord[]; proof: Origin['status']; becomes: Place; newer: string | null; stops: string[]; conflict: string | null }
+
+/** `backup: false` holds for a file and for a name, so accepting such a copy also stops the backup of what shares either. */
+const shares = (record: VersionRecord, id: string, path: string | null): boolean => record.id === id || path !== null && record.described_path === path;
+const stopsBackup = (state: CustodyState, id: string, path: string | null): string[] => state.credentials.filter(entry => !entry.current.excluded && shares(entry.current, id, path)).map(entry => entry.id);
 
 /** Restored versions can only wait beside an accepted one of the same credential. A different kind under that name is something else. */
 function idConflict(state: CustodyState, record: VersionRecord): string | null {
@@ -97,13 +101,13 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
     try { same = readFileSync(nativePath(document.descriptor.path!)).equals(document.value ?? Buffer.alloc(0)); } catch { same = false; }
     if (!same) conflict = 'described_path_in_use';
   }
-  return { shown, document, covered, proof, becomes, newer, conflict };
+  return { shown, document, covered, proof, becomes, newer, stops: shown.excluded ? stopsBackup(state, id, shown.described_path) : [], conflict };
 }
 
-const rowOf = ({ shown, document: { descriptor }, becomes, newer, conflict }: Chosen): AcceptRow => ({
+const rowOf = ({ shown, document: { descriptor }, becomes, newer, stops, conflict }: Chosen): AcceptRow => ({
   id: shown.id, version_id: shown.version_id, type: shown.type, size: shown.size, described_path: descriptor.path, remote: descriptor.remote,
-  target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: descriptor.backup, description: descriptor.description,
-  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, becomes, newer_waiting: newer, conflict, existing_grant: null,
+  target: descriptor.vault ?? (descriptor.harness ? `${descriptor.harness}:${descriptor.grant}` : null), backup: !shown.excluded, description: descriptor.description,
+  created_at: shown.created_at, origin_id: shown.origin.source_origin_id, bundle_id: shown.origin.bundle_id, becomes, newer_waiting: newer, stops_backup: stops, conflict, existing_grant: null,
 });
 
 async function plan(session: Session, input: AcceptInput, applying: boolean): Promise<{ chosen: Chosen[]; plan: AcceptPlan }> {
@@ -176,9 +180,10 @@ async function publishAccepted(session: Session): Promise<{ published: VersionRe
       if (current) files.push({ target: currentPath(dirs, id), bytes: sealed, old: null }, { target: versionPath(dirs, record.version_id), bytes: null, old: record.sealed_sha256 });
     }
     const gone = new Set(made.map(record => record.version_id));
+    const mark = (record: VersionRecord): VersionRecord => made.some(item => item.excluded && shares(record, id, item.described_path)) ? { ...record, excluded: true } : record;
     session.state = applyChange(dirs, 'accept', {
       ...state, accepting: rest, unverified: state.unverified.filter(record => !gone.has(record.version_id)),
-      credentials: [...state.credentials.filter(item => item.id !== id), entry ? { ...entry, previous: records[0]!.record.role === 'current' ? [...made, ...entry.previous] : [...entry.previous, ...made] } : { id, current: made[0]!, previous: made.slice(1) }].sort((a, b) => a.id < b.id ? -1 : 1),
+      credentials: [...state.credentials.filter(item => item.id !== id), entry ? { ...entry, previous: records[0]!.record.role === 'current' ? [...made, ...entry.previous] : [...entry.previous, ...made] } : { id, current: made[0]!, previous: made.slice(1) }].map(item => ({ ...item, current: mark(item.current), previous: item.previous.map(mark) })).sort((a, b) => a.id < b.id ? -1 : 1),
     }, files);
     published.push(...made);
   }
