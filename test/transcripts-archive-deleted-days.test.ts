@@ -9,9 +9,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
+import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -126,6 +128,20 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await allow(slug)).toEqual({ slug, harness: 'claude-code', day: '2026-11-10', source_id: 'conversations' });
     expect(await archive('2026-11-10T14', morning)).toMatchObject({ errors: [], written: 1 });
     expect((await pages()).map(p => p.body).join()).toContain(SECRET);
+  }, 120_000);
+
+  test.each([['deleted', false], ['purged', true]] as const)('a fact taken from a day goes with the day when it is %s', async (_, purge) => {
+    const slug = await save();
+    const claim = 'The widget code is marigold.';
+    const extractor = async () => [{ fact: claim, kind: 'fact', confidence: 0.9, entity_slug: 'projects/widget', source: 'test', notability: 'high' } as ExtractedFact];
+    const extracted = await local(() => runExtractConversationFactsCore(engine, { sourceId: 'conversations', slugs: [slug], sleepMs: 0, overrideDisabled: true, workers: 1, extractor }));
+    expect(extracted).toMatchObject({ pages_failed: 0, facts_inserted: 1 });
+    const facts = (live: boolean) => engine.executeRaw(`SELECT f.id FROM facts f WHERE f.fact = $1 ${live ? 'AND f.expired_at IS NULL AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL)' : ''}`, [claim]);
+    expect(await facts(true)).toHaveLength(1);
+    await remove(slug, purge);
+    await archive('2026-11-11T09', [...morning, noon]);
+    expect(await facts(true)).toEqual([]);
+    expect(await facts(false)).toHaveLength(purge ? 0 : 1);
   }, 120_000);
 
   test('a day the chat tool shortened keeps its page, and does not count as deleted', async () => {
