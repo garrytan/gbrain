@@ -44,9 +44,9 @@ import { isQuarantined } from '../quarantine.ts';
 import { assertPlainDirectoryFileInStep, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
-import { keptImportFile } from './kept-import-file.ts';
+import { keptImportFile, secretOnlyInRawText } from './kept-import-file.ts';
+import { committedBlob } from './pending-import.ts';
 import { belongsToGitCheckout } from './root-registry.ts';
-import { scanText } from '../secret-scan.ts';
 
 export type ImportPack = { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string> }> };
 /** A Markdown file over the single-string ceiling, journaled by reference: the preparer streams and verifies it (Wave B). */
@@ -251,14 +251,15 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   };
   if (bodyRef) return prepareStreamedManagedImport(engine, row, { ...p, body_ref: bodyRef }, path, checkPlacement, screen);
   const content = p.content!;
+  const targetChanged = () => opError('source_changed', 'The canonical file changed after import admission.',
+    `The canonical copy of ${p.sourcePath} in source ${row.source_id} changed after import request ${row.request_id} was accepted, so it was not overwritten. Review that file, then import again if the import should still replace it.`,
+    { fix: reimportFix(p.inputPath, row.source_id) });
   const checkPaths = async (tx: BrainEngine) => {
     await checkPlacement(tx);
     if (sha256(readImportBytes(p.inputPath)) !== p.inputHash) throw opError('source_changed', 'The input file changed after import admission.',
       `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
-    if ((existsSync(path) ? sha256(readImportBytes(path)) : null) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
-      `The canonical copy of ${p.sourcePath} in source ${row.source_id} changed after import request ${row.request_id} was accepted, so it was not overwritten. Review that file, then import again if the import should still replace it.`,
-      { fix: reimportFix(p.inputPath, row.source_id) });
+    if ((existsSync(path) ? sha256(readImportBytes(path)) : null) !== p.targetHash) throw targetChanged();
   };
   if (!screen) await checkPaths(engine);
   const normalized = screen ? { slug: row.slug, content } : managedImportContent(p.sourcePath, readImportBytes(p.inputPath), p.activePack);
@@ -303,11 +304,16 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ...(snapshot ? withoutBody(snapshot.page) : { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage,
   } as Page, tags));
   // #13398: a canonical file that already holds the imported bytes is not re-rendered; it keeps them, plus at most what only the page holds.
-  const kept = p.targetHash !== p.inputHash ? null : code || image || dbOnly ? readImportBytes(path)
-    : keptImportFile(readImportBytes(path), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, tags, snapshot, activePack: p.activePack });
+  const onDisk = p.targetHash === p.inputHash ? readImportBytes(path) : null;
+  if (onDisk && sha256(onDisk) !== p.targetHash) throw targetChanged();
+  const kept = !onDisk || code || image || dbOnly ? onDisk
+    : keptImportFile(onDisk, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, tags, snapshot, activePack: p.activePack });
   const published = kept ?? (dbOnly ? content : rendered);
-  // gbrain's own commit skips the pre-push secret scan (#8896), so a secret only the raw file holds (in a YAML comment) is left for its owner to commit.
-  const ownerCommits = kept !== null && !image && belongsToGitCheckout(root) && scanText(kept.toString()).length > scanText(String(dbOnly ? content : rendered)).length;
+  const ownerCommits = kept !== null && !image && belongsToGitCheckout(root) && secretOnlyInRawText(kept.toString(), String(dbOnly ? content : rendered))
+    && !await committedBlob(root, path);
+  if (ownerCommits && binding.canonical_git) throw opError('git_home_required', `${p.sourcePath} was not imported: its text holds what looks like a secret, so gbrain does not commit the file for you.`,
+    `Source ${row.source_id} is git-canonical, so a page needs its file in Git first. Remove the secret from ${p.sourcePath}, or commit the file yourself if it is not a secret, then import it again.`,
+    { fix: { ...reimportFix(p.inputPath, row.source_id), ask_user: true, actor: 'user', user_message: `${p.sourcePath} holds what looks like a secret and is not committed yet. Can you remove it, or commit the file yourself if it is not a secret? Then the import can run again.` } });
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
   const dbOnlyNoop = dbOnly && ready.noop;
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(published)),

@@ -1,6 +1,7 @@
 import { sanitizeText } from '../batch-rows.ts';
 import { comparableFrontmatter, parseMarkdown, resolveParsedSubtype, type ParseOpts } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
+import { scanText } from '../secret-scan.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
@@ -32,6 +33,12 @@ export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | strin
   console.warn(`[import] ${input.sourcePath} was left as it is: page ${input.slug} holds something the file does not say, and it could not be added without rewriting other lines. gbrain get ${input.slug} shows the page.`);
   return bytes;
 }
+
+/**
+ * Whether the raw text of a note shows a secret that gbrain's own rendering of it does not (one in a YAML comment). gbrain's
+ * own commit skips the pre-push secret scan (#8896), so such a file is left for its owner to commit.
+ */
+export const secretOnlyInRawText = (raw: string, rendered: string): boolean => scanText(raw).length > scanText(rendered).length;
 
 /** The page `text` imports as over the stored page, read as import-file.ts reads it. */
 function readImported(text: string, input: KeptImport): ImportedPage {
@@ -76,7 +83,10 @@ function addTags(text: string, tags: string[]): string | null {
   if (!line) return `${open}${block}tags: [${items.join(', ')}]${eol}${close}${rest}`;
   const flow = /^(tags[ \t]*:[ \t]*\[)([^\]#"']*|(?:[^\]#"']|"[^"\\]*"|'[^']*')*)(\][ \t]*(?:#.*)?\r?)$/.exec(line[0]);
   const put = (edited: string, length: number) => `${open}${block.slice(0, line.index)}${edited}${block.slice(line.index + length)}${close}${rest}`;
-  if (flow) return put(`${flow[1]}${[flow[2]!.trim() ? flow[2]!.trimEnd() : '', ...items].filter(Boolean).join(', ')}${flow[3]}`, line[0].length);
+  if (flow) {
+    const held = flow[2]!.trimEnd();
+    return put(`${flow[1]}${[held, ...items].filter(Boolean).join(', ')}${flow[2]!.slice(held.length)}${flow[3]}`, line[0].length);
+  }
   const list = /^tags[ \t]*:[ \t]*(?:#.*)?\r?\n(?:([ \t]*)-[ \t]+.*(?:\r?\n|$))+/.exec(block.slice(line.index));
   return list ? put(`${list[0]}${items.map(item => `${list[1]}- ${item}${eol}`).join('')}`, list[0].length) : null;
 }
