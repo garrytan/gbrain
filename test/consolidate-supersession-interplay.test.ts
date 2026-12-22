@@ -53,6 +53,7 @@ for (const backend of testBackends()) describe(`[${backend}] supersession and co
   }), 300_000);
 
   test('a fact consolidate ended keeps its end when a later replacement supersedes it, and a second consolidate changes nothing', () => brain(async (engine, sourceId) => {
+    await engine.setConfig('facts.dedup_veto', 'off'); // by default a claim in other words ends nothing (#13216)
     const remote = await add(engine, sourceId, REMOTE, '2025-03-01');
     const restated = await add(engine, sourceId, REMOTE, '2025-06-01');
     const office = await add(engine, sourceId, OFFICE, '2025-09-01');

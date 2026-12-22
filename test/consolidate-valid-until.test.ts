@@ -12,7 +12,7 @@
  *          consolidate would append duplicate takes via MAX(row_num)+1.
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -140,6 +140,10 @@ describe('#4057 — consolidation work-window eligibility', () => {
 });
 
 describe('R4a — chronological valid_until writeback', () => {
+  // By default an untyped claim in other words ends nothing (#13216); these pin the order of the chain, not which claims join it.
+  beforeEach(() => engine.setConfig('facts.dedup_veto', 'off'));
+  afterEach(() => engine.setConfig('facts.dedup_veto', 'on'));
+
   test('cluster of 3 chronologically-ordered facts: 2 older get valid_until set, newest stays NULL', async () => {
     await seedPage('cdx4-acme-mrr');
     const olderDay = new Date('2026-01-15T00:00:00Z');
