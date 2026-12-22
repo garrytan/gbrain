@@ -55,7 +55,7 @@ The journal is an **audit log only** — grep it to see which files were touched
 
 Releases up to 0.60.881.0 recorded a kept edit under the edit's own hash, so the next refresh replaced the edit. They also dropped a file you had deleted from the record. The first refresh with a newer gbrain repairs such a record from the journal before it copies anything: a kept edit gets an empty `sha256` and stays yours, and a deleted file stays deleted.
 
-If the journal is gone, a kept edit can't be told from an old copy. That one refresh first copies every file it updates to `<target-repo>/services/voice-agent/.gbrain-source.backup/` and says so. Compare the files there with yours, then delete the folder.
+If the journal is gone, a kept edit can't be told from an old copy. That one refresh first copies every file it updates to `<target-repo>/services/voice-agent/.gbrain-source.backup/` (or `.gbrain-source.backup-2/` and so on, so an earlier backup stays) and says so. Compare the files there with yours, then delete the folder.
 
 ## CLI surface
 

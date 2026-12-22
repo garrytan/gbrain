@@ -110,6 +110,21 @@ describe('an edit survives every refresh', () => {
     await refresh();
     expect(read(`${ROOT}/.gbrain-source.backup/${EDITED}`)).toBe(mine);
   });
+
+  test('a second backup, after the old record came back from Git, does not replace the first', async () => {
+    const mine = '// an edit nobody can tell from an old reference\n';
+    keptByOlderRelease(mine);
+    const olderRecord = read(RECORD);
+    rmSync(at(JOURNAL));
+    await refresh();
+    write(RECORD, olderRecord);
+    write(EDITED, OLD);
+    setSha(EDITED, sha(OLD));
+    rmSync(at(JOURNAL));
+    await refresh();
+    expect(read(`${ROOT}/.gbrain-source.backup/${EDITED}`)).toBe(mine);
+    expect(read(`${ROOT}/.gbrain-source.backup-2/${EDITED}`)).toBe(OLD);
+  });
 });
 
 describe('files a release adds', () => {

@@ -1315,11 +1315,12 @@ function trustworthyRecord(
   return { record: { ...recorded, record_format: INSTALL_RECORD_FORMAT, files }, journaled };
 }
 
-/** Copies every file this refresh would update to `.gbrain-source.backup/`: any of them may be an edit an older release kept. */
+/** Copies every file this refresh would update to a new `.gbrain-source.backup/`: any of them may be an edit an older release kept. */
 function backUpBeforeUpdate(classifications: RefreshClassification[], resolvedTarget: string, targetVoiceAgentDir: string): void {
   const stale = classifications.filter((c) => c.state === 'unchanged-stale');
   if (stale.length === 0) return;
-  const backupRoot = pathResolve(targetVoiceAgentDir, '.gbrain-source.backup');
+  let backupRoot = pathResolve(targetVoiceAgentDir, '.gbrain-source.backup');
+  for (let n = 2; existsSync(backupRoot); n++) backupRoot = pathResolve(targetVoiceAgentDir, `.gbrain-source.backup-${n}`);
   for (const c of stale) {
     const backup = pathResolve(backupRoot, c.target);
     mkdirSync(pathDirname(backup), { recursive: true });
