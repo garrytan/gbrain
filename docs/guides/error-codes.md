@@ -26,7 +26,7 @@ For all 1034 codes with full `why`, `next step`, `verify`, and override details,
 | Code | Class | Exit | Retryable | Meaning |
 |---|---|---|---|---|
 | [`no_brain`](../reference/error-codes-catalog.md#no_brain) | caller | 1 | no | No brain is configured on this machine. |
-| [`brain_missing`](../reference/error-codes-catalog.md#brain_missing) | unavailable | 1 | no | The configured PGLite datastore (the host brain's, or the selected mount's) is not at its path, or its folder is empty (an unmounted drive or a moved folder?), so doctor refused before connecting and created nothing in the folder. |
+| [`brain_missing`](../reference/error-codes-catalog.md#brain_missing) | unavailable | 1 | no | The configured PGLite datastore (the host brain's, or the selected mount's) is not at its path, or its folder is empty (an unmounted drive or a moved folder?), so the command refused before connecting and created nothing in the folder. |
 | [`database_error`](../reference/error-codes-catalog.md#database_error) | server | 1 | no | The brain database could not be reached or refused the operation. |
 | [`pglite_busy`](../reference/error-codes-catalog.md#pglite_busy) | retryable | 1 | yes | Another gbrain process holds this PGLite brain's single-writer lock. |
 | [`not_found`](../reference/error-codes-catalog.md#not_found) | caller | 1 | no | The requested resource does not exist or is not visible to this caller. |
@@ -112,7 +112,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="body_staging_expired"></a>[`body_staging_expired`](../reference/error-codes-catalog.md#body_staging_expired) | retryable | 1 | The staged body of a large-page write expired before it was published, so nothing was published. |
 | <a id="bootstrap_empty"></a>[`bootstrap_empty`](../reference/error-codes-catalog.md#bootstrap_empty) | caller | 1 | The benchmark bootstrap produced no tasks. |
 | <a id="bootstrap_pending_review"></a>[`bootstrap_pending_review`](../reference/error-codes-catalog.md#bootstrap_pending_review) | caller | 1 | The bootstrapped benchmark awaits human review. |
-| <a id="brain_missing"></a>[`brain_missing`](../reference/error-codes-catalog.md#brain_missing) | unavailable | 1 | The configured PGLite datastore (the host brain's, or the selected mount's) is not at its path, or its folder is empty (an unmounted drive or a moved folder?), so doctor refused before connecting and created nothing in the folder. |
+| <a id="brain_missing"></a>[`brain_missing`](../reference/error-codes-catalog.md#brain_missing) | unavailable | 1 | The configured PGLite datastore (the host brain's, or the selected mount's) is not at its path, or its folder is empty (an unmounted drive or a moved folder?), so the command refused before connecting and created nothing in the folder. |
 | <a id="bridge_ownership_conflict"></a>[`bridge_ownership_conflict`](../reference/error-codes-catalog.md#bridge_ownership_conflict) | caller | 1 | The private local CLI registration is invalid. |
 | <a id="bucket_not_found"></a>[`bucket_not_found`](../reference/error-codes-catalog.md#bucket_not_found) | unavailable | 1 | The configured storage bucket does not exist. |
 | <a id="budget_unsatisfiable"></a>[`budget_unsatisfiable`](../reference/error-codes-catalog.md#budget_unsatisfiable) | unavailable | 1 | Reserved by MEMORY_VERBS v1; never returned. |

@@ -188,7 +188,7 @@ import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
-import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
+import { assertSafePgliteDir, assertValidPgliteDatabasePath, holdsDatastore, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts'; import { runProcessPgliteCreateGuard, withoutBuilding } from './pglite-create-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
@@ -1097,9 +1097,13 @@ export class PGLiteEngine implements BrainEngine {
     // here so both the initial create and the WAL-repair retry below share the
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
+    // The drive may have gone since the lock was taken, or while a reconnect kept it (#12353): asked last, with nothing awaited between the answer and the open.
+    let mayBuild = true; const there = () => holdsDatastore(canonicalDir!);
+    if (dataDir) try { mayBuild = await runProcessPgliteCreateGuard(canonicalDir!, 'opening', dataDir) ?? !there(); }
+    catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
-      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
+      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create(mayBuild ? { dataDir: canonicalDir, loadDataDir, ...embedded } : withoutBuilding({ dataDir: canonicalDir, ...embedded }, canonicalDir!))));
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
@@ -1149,10 +1153,10 @@ export class PGLiteEngine implements BrainEngine {
       if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
-        } else {
+        } else if (mayBuild || there()) {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
-            () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
+            () => preservingProcessExitCode(() => PGlite.create(withoutBuilding({ dataDir: canonicalDir ?? dataDir, ...embedded }, canonicalDir ?? dataDir))),
             { reaped: this._lock?.reaped },
           );
           if (attempt.status === 'repaired') {
@@ -1181,7 +1185,10 @@ export class PGLiteEngine implements BrainEngine {
       }
       const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
-      const repairFailed = canonicalDir ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
+      // The datastore went while it was opened or repaired: say so, and leave no failed-repair marker where the drive was.
+      const gone = !mayBuild && !there();
+      const missing = gone ? await runProcessPgliteCreateGuard(canonicalDir!, 'opening', dataDir!).then(() => null, (refusal: unknown) => refusal) : null;
+      const repairFailed = canonicalDir && !gone ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
         catch (closeError) {
@@ -1193,6 +1200,7 @@ export class PGLiteEngine implements BrainEngine {
         if (this._lock !== this._adoptedLock) await releaseLock(this._lock);
         this._lock = null;
       }
+      if (missing) throw missing;
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
       throw wrapped;
     }

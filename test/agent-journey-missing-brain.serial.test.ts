@@ -6,7 +6,7 @@
  * Serial: real subprocesses and PGLite datastores in temp homes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { body, call, gb, journeyGolden, mcp } from './helpers/agent-journey.ts';
@@ -52,5 +52,26 @@ describe('H2 missing_brain: the configured brain is on a drive that is not mount
     } finally {
       await session.close();
     }
+  }, 180_000);
+
+  test('an opened brain whose drive leaves an empty mount point: serve is status-only, builds nothing, and recovers', async () => {
+    const h = join(home, 'second'), drive = join(h, 'drive'), store = join(drive, 'brain.pglite'), offline = join(h, 'offline');
+    mkdirSync(h);
+    expect((await gb(h, ['init', '--pglite', '--no-embedding', '--json', '--path', store])).exitCode).toBe(0);
+    renameSync(drive, offline);
+    mkdirSync(store, { recursive: true });
+    const session = await mcp(h, ['--surface', 'verbs']);
+    try {
+      expect(body(await call(session, 'gbrain_status'))).toMatchObject({ status: 'unavailable', reason: 'missing_brain', brain_path: store });
+      expect(readdirSync(store)).toEqual([]);
+      rmSync(drive, { recursive: true });
+      renameSync(offline, drive);
+      let recovered = false;
+      for (let i = 0; i < 40 && !recovered; i++) {
+        recovered = body(await call(session, 'gbrain_status')).status === 'recovered';
+        if (!recovered) await new Promise(r => setTimeout(r, 500));
+      }
+      expect(recovered).toBe(true);
+    } finally { await session.close(); }
   }, 180_000);
 });

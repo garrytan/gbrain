@@ -7,7 +7,7 @@ import { readProcessCommand, type ProcessCommandProbeDeps } from './autopilot-lo
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseGlobalFlags } from './cli-options.ts';
 import { acquireNativeLockSync, tryAcquireNativeLock, type NativeLockHandle } from './persistence/native-lock.ts';
-import { runPgliteCreateGuard } from './pglite-create-guard.ts';
+import { runPgliteCreateGuard, runProcessPgliteCreateGuard } from './pglite-create-guard.ts';
 import { getPgliteClosingWaitCapMs, registerPgliteClosingMarker } from './pglite-lifecycle.ts';
 import type { Action } from './agent-output.ts';
 import { inspectPgliteDatabasePath } from './pglite-path-inspect.ts';
@@ -134,7 +134,7 @@ export function getPgliteKernelLockPath(dataDir: string | undefined): string | u
 }
 /** Orchestration lock for `gbrain apply-migrations`; separate from the datastore lock above. */
 export function getPgliteMigrationLockPath(dataDir: string): string {
-  return `${canonicalPath(dataDir)}.gbrain-migrations.lock`;
+  return `${canonicalPath(dataDir.trim() || dataDir)}.gbrain-migrations.lock`;
 }
 function getLockDir(dataDir: string | undefined): string {
   if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return '';
@@ -402,6 +402,8 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const kernelPath = getPgliteKernelLockPath(canonical)!;
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
+  // The kernel lock below creates the parent folder, so a missing brain is refused before it too.
+  await runProcessPgliteCreateGuard(canonical, false, dataDir);
   const startedAt = performance.now();
   const deadline = startedAt + timeoutMs;
   const closingCap = getPgliteClosingWaitCapMs(opts);
@@ -416,6 +418,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         let migrated = false;
         try { migrated = JSON.parse(readFileSync(markerPath, 'utf8')).protocol === protocol; } catch { /* first upgrade */ }
         runPgliteCreateGuard(canonical);
+        await runProcessPgliteCreateGuard(canonical, true, dataDir);
         mkdirSync(canonical, { recursive: true });
         let reaped = false;
         try { mkdirSync(lockDir); }
@@ -429,6 +432,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
               throw error instanceof LiveServeLockError ? error : new LegacyOwnerUnverifiedError(canonical, typeof metadata?.pid === 'number' ? metadata.pid : null, LEGACY_UNVERIFIED_WHY[unverified]);
             }
             if (isProcessAlive(metadata!.pid!)) throw busy(lockDir);
+            await runProcessPgliteCreateGuard(canonical, 'taking-over', dataDir);
             reaped = true;
           }
         }
@@ -503,7 +507,7 @@ export async function acquireKernelLockOnly(dataDir: string, opts: { lockDir: st
 
 /** The metadata dir `acquireLock` uses for `dataDir`; a held handle for that datastore carries it as `lockDir`. */
 export function pgliteLockDirFor(dataDir: string): string {
-  return getLockDir(canonicalPath(dataDir));
+  return getLockDir(canonicalPath(dataDir.trim() || dataDir));
 }
 
 /** Metadata removal is optional; kernel release is mandatory and never unlinks. */

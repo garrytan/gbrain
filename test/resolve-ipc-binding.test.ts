@@ -127,7 +127,7 @@ describe('bindResolveIpcForServe (#4474)', () => {
 
   it('returns a null binding (not a throw) when the config has no keying material', async () => {
     mkdirSync(join(tmp, '.gbrain'), { recursive: true });
-    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres' }));
     await withEnv({ GBRAIN_HOME: tmp, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
       const binding = await bindResolveIpcForServe({} as unknown as BrainEngine, 'default');
       expect(binding.server).toBeNull();

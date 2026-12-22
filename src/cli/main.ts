@@ -336,7 +336,7 @@ async function main() {
   }
 
   // #6114: decided once, before startup side effects; help never runs the command (grammar: cli/subcommands.ts).
-  const helpRequested = cliHelpRequested(command, args.slice(1));
+  const helpRequested = cliHelpRequested(command, args.slice(1)); installBrainOpenGuard(() => command); // #12353, before any command chooses the brain it opens
 
   if (command === 'extract' && !args.some(arg => arg === '--help' || arg === '-h')
     && args.some(arg => ['--repair-attendance', '--apply-preview', '--backup-verified', '--confirm', '--checkpoint'].includes(arg.split('=')[0]))) {
@@ -2678,7 +2678,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
-import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
+import { installBrainOpenGuard } from './brain-open-guard.ts'; import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 

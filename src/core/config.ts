@@ -6,7 +6,7 @@ import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
-import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
+import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts'; import { namesDefaultPglitePath } from './pglite-default-path.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
@@ -751,9 +751,9 @@ export function loadConfig(): GBrainConfig | null {
   // Infer engine type. A DATABASE_URL-style env var is always a Postgres
   // connection target and must override a file-backed PGLite engine
   // selection; otherwise direct-script / operator paths can silently hit
-  // the local PGLite brain while claiming to use the env URL. The PGLite
-  // database_path is also cleared when dbUrl is set so toEngineConfig
-  // doesn't pass a stale path through alongside the URL.
+  // the local PGLite brain while claiming to use the env URL. dbUrl also clears
+  // the PGLite database_path (no stale path beside the URL), and a PGLite file
+  // with no path at all names the default brain, never an in-memory one (#12401).
   const inferredEngine: 'postgres' | 'pglite' | 'rust' = dbUrl
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
@@ -763,7 +763,7 @@ export function loadConfig(): GBrainConfig | null {
     ...fileConfig,
     engine: inferredEngine,
     ...(dbUrl ? { database_url: dbUrl } : {}),
-    ...(dbUrl ? { database_path: undefined } : {}),
+    ...(dbUrl ? { database_path: undefined } : namesDefaultPglitePath(fileConfig) ? { database_path: gbrainPath('brain.pglite') } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
     ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
     ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
@@ -2055,7 +2055,7 @@ export function getDbUrlSource(): DbUrlSource {
     const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
-    if (parsed.database_path) return 'config-file-path';
+    if (parsed.database_path || namesDefaultPglitePath(parsed)) return 'config-file-path';
     return null;
   } catch {
     // Config file exists but is unreadable/malformed — treat as null source.

@@ -60,6 +60,8 @@ export function preConnectStatusReason(): StatusReason | null {
 /** Map a connect failure to a status reason; null when status mode does not apply. */
 export function statusReasonForError(e: unknown): StatusReason | null {
   if ((e as { code?: unknown } | null)?.code === 'pglite_busy') return 'lock_held';
+  // The open refused to rebuild a brain that was there before (an empty mount point passes the file probe above).
+  if ((e as { code?: unknown } | null)?.code === 'brain_missing') return 'missing_brain';
   // The brain's sibling writer-lock file cannot be opened (missing parent, read-only drive, permissions).
   if (/Cannot open the stable writer lock file/.test(String((e as Error | null)?.message ?? ''))) return 'brain_unopenable';
   return null;

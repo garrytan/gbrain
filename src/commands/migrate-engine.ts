@@ -1029,6 +1029,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     }
   } else {
     targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite');
+    (await import('./doctor/missing-brain.ts')).consentUnlessConfigured(targetConfig.database_path!);
   }
   const targetId = migrationTargetId(targetConfig);
 

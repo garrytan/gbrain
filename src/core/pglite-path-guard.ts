@@ -9,7 +9,7 @@
  *   3. Reject empty/whitespace paths, normalize relative paths against cwd (#12597),
  *      and refuse non-empty non-brain directories before initdb writes Postgres files (#12589).
  */
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { opError } from './ops/contract.ts';
@@ -261,4 +261,9 @@ export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | '
     ? `Pass ${flag} pointing to a new, empty, or existing .pglite database directory (separate from the checkout folder ${dbPath}).`
     : `${flag} names the PGLite database folder, not a folder of notes. Pass a new or empty folder for the database, and index your notes separately with \`gbrain sources add <id> --path ${dbPath}\`.`;
   throw opError('invalid_params', message, suggestion, { reason: 'path_not_empty' });
+}
+
+/** Whether PGlite would find a datastore in `dir` rather than build one: its own test. */
+export function holdsDatastore(dir: string): boolean {
+  return existsSync(join(dir, 'PG_VERSION'));
 }

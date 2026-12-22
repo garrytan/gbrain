@@ -391,6 +391,7 @@ export async function runPreferPostgresLadder(o: PreferPostgresOpts): Promise<vo
       jsonOutput: false,
       apiKey: o.apiKey ?? undefined,
       customPath: o.customPath ?? undefined,
+      asked: !!o.customPath,
       aiOpts: o.aiOpts,
       schemaPack: o.schemaPack,
       skipEmbedCheck: o.skipEmbedCheck,
