@@ -1846,10 +1846,14 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       const engine = createGBrainContextEngine({ workspaceDir });
       const notice = `${bigOutput('notice', 120)}[gbrain reference_library_evidence]\n[coverage library=camp-news state=missing_issue] No scan for that day.\n`;
       const citation = `${bigOutput('citation', 120)}cit:v1:camp-news:0123456789abcdef:newspaper-ocr:sn00000001#raw_bytes=0-120\n`;
+      const list = JSON.stringify({ libraries: [{ library_slug: 'camp-news', title: 'Camp News', note: bigOutput('list', 120) }] });
+      const rows = `camp-news\tnewspaper-ocr-v1\tsnap_1\tprivate\tCamp News\n${bigOutput('rows', 120)}`;
       const messages = [
         { role: 'user', content: 'Look at these files.' },
         ...makeToolTurn('tc_1', 'read', notice),
         ...makeToolTurn('tc_2', 'read', citation),
+        ...makeToolTurn('tc_6', 'read', list),
+        ...makeToolTurn('tc_7', 'read', rows),
         ...makeToolTurn('tc_3', 'read', bigOutput('plain', 240)),
         ...makeToolTurn('tc_4', 'grep', bigOutput('recent', 120)),
         ...makeToolTurn('tc_5', 'bash', bigOutput('newest', 120)),
@@ -1859,7 +1863,8 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       const texts = assembled.messages.filter((m) => m.role === 'toolResult').map((m) => (m.content as Array<{ text: string }>)[0]!.text);
       expect(texts[0]).toBe(notice);
       expect(texts[1]).toBe(citation);
-      expect(texts[2]).toContain('[folded f1: output of read');
+      expect(texts.slice(2, 4)).toEqual([list, rows]);
+      expect(texts[4]).toContain('[folded f1: output of read');
       const files = readdirSync(tmpHome, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
       const stored = files.map((f) => readFileSync(join(f.parentPath, f.name), 'utf8')).join('\n');
       expect(stored).toContain('START plain header line');

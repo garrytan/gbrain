@@ -25,15 +25,17 @@ export function librarySlugsInMessages(messages: readonly ScrubMessage[]): Map<s
   return libraryUseInMessages(messages).excerpts;
 }
 
-/** The same, plus every library that gbrain calls and results name without carrying an excerpt. */
-export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excerpts: Map<string, number>; named: string[] } {
+/** The same, plus the libraries gbrain results report on without an excerpt, and every one that calls or results name. */
+export function libraryUseInMessages(messages: readonly ScrubMessage[]): { excerpts: Map<string, number>; reported: Map<string, number>; named: string[] } {
   const tracker = new LibraryMarkTracker();
   const excerpts = new Map<string, number>();
+  const reported = new Map<string, number>();
   messages.forEach((m, i) => {
     tracker.observe(m);
     for (const slug of tracker.slugs) if (!excerpts.has(slug)) excerpts.set(slug, i);
+    for (const slug of tracker.reported) if (!reported.has(slug)) reported.set(slug, i);
   });
-  return { excerpts, named: tracker.named };
+  return { excerpts, reported, named: tracker.named };
 }
 
 export function writtenAt(m: ScrubMessage): number | null {
@@ -98,19 +100,24 @@ function withoutLibraryName(v: unknown, slug: string): unknown {
   return v;
 }
 
-function withoutNamedArguments(m: ScrubMessage, slug: string): ScrubMessage {
-  const argumentsOf = (c: Rec) => ({ input: c.input, arguments: c.arguments, args: c.args, inner: isRec(c.function) ? c.function.arguments : undefined });
+/** Every lost library at once: taking out one name changes the list the next one is found in. */
+export function withoutNamedArguments<T extends ScrubMessage>(m: T, slugs: readonly string[]): T {
+  if (m.role !== 'assistant') return m;
+  const cleanArguments = (v: unknown) => {
+    const named = librarySlugsInArguments(v);
+    return slugs.filter((slug) => named.includes(slug)).reduce(withoutLibraryName, v);
+  };
   const clean = (c: unknown) => {
-    if (!isRec(c) || !librarySlugsInArguments(textOf(argumentsOf(c))).includes(slug)) return c;
+    if (!isRec(c)) return c;
     const next: Rec = { ...c };
-    for (const key of ['input', 'arguments', 'args']) if (key in c) next[key] = withoutLibraryName(c[key], slug);
-    if (isRec(c.function)) next.function = { ...c.function, arguments: withoutLibraryName(c.function.arguments, slug) };
+    for (const key of ['input', 'arguments', 'args']) if (key in c) next[key] = cleanArguments(c[key]);
+    if (isRec(c.function)) next.function = { ...c.function, arguments: cleanArguments(c.function.arguments) };
     return next;
   };
   const next: ScrubMessage = { ...m };
   if (Array.isArray(m.content)) next.content = m.content.map((b) => (isCallPart(b) ? clean(b) : b));
   for (const key of ['toolCalls', 'tool_calls']) if (Array.isArray(m[key])) next[key] = (m[key] as unknown[]).map(clean);
-  return next;
+  return next as T;
 }
 
 /** What a removed result keeps: enough to stay paired with its call. Any other field can hold the text again. */
@@ -180,7 +187,7 @@ export function removeRevokedLibraryText<T extends ScrubMessage>(messages: reado
   return messages.map((m, i) => {
     if (isSummaryRole(m.role) && opts.from !== Number.POSITIVE_INFINITY) return { ...m, ...('summary' in m ? { summary: LIBRARY_TEXT_REMOVED } : {}), ...('content' in m ? { content: LIBRARY_TEXT_REMOVED } : {}) } as T;
     if (m.role === 'assistant') {
-      if (i < opts.from) return withoutNamedArguments(m, opts.slug) as T;
+      if (i < opts.from) return withoutNamedArguments(m, [opts.slug]);
       return answersLaterMessage ? m : withoutAssistantText(m) as T;
     }
     const toolBearing = isToolRole(m.role) || (m.role === 'user' && Array.isArray(m.content) && m.content.some(isResultPart));

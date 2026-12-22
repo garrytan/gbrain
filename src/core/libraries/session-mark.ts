@@ -147,6 +147,7 @@ export class LibraryMarkTracker {
   private readonly pending = new Set<string>();
   private readonly slugSet = new Set<string>();
   private readonly namedSet = new Set<string>();
+  private readonly reportedSet = new Set<string>();
   private readonly listCallIds = new Set<string>();
   private isMarked = false;
 
@@ -157,6 +158,8 @@ export class LibraryMarkTracker {
   get slugs(): string[] { return [...this.slugSet].sort(); }
   /** Libraries that gbrain calls and results named, with or without an excerpt. Naming one marks nothing. */
   get named(): string[] { return [...this.namedSet].sort(); }
+  /** Libraries that gbrain results reported on: a list, a coverage notice, a citation. */
+  get reported(): string[] { return [...this.reportedSet].sort(); }
 
   /** Start marked, for a session that continues a marked one. */
   inherit(): void { this.isMarked = true; }
@@ -168,7 +171,7 @@ export class LibraryMarkTracker {
     collectParts(entry, calls, results);
     for (const c of calls) {
       const serves = servesLibraryText(c.name, c.payload);
-      if (serves) for (const s of librarySlugsInArguments(payloadText(c.payload))) this.namedSet.add(s);
+      if (serves) for (const s of librarySlugsInArguments(c.payload)) this.namedSet.add(s);
       if (!c.id) continue;
       if (c.name && LIBRARY_LIST_TOOL_RE.test(c.name)) this.listCallIds.add(c.id);
       (serves || this.collectsPending(c.payload) ? this.servingCallIds : this.otherCallIds).add(c.id);
@@ -177,7 +180,7 @@ export class LibraryMarkTracker {
       const serves = this.isServing(r);
       if (serves) this.markFrom(r.payload);
       if (serves || (r.id !== null && this.listCallIds.has(r.id)) || (r.name !== null && LIBRARY_LIST_TOOL_RE.test(r.name))) {
-        for (const text of strings(r.payload)) for (const s of librarySlugsInResult(text)) this.namedSet.add(s);
+        for (const text of strings(r.payload)) for (const s of librarySlugsInResult(text)) { this.namedSet.add(s); this.reportedSet.add(s); }
       }
     }
   }

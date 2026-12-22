@@ -300,20 +300,35 @@ describe('the library prompt gate', () => {
     expect((await gate('s', [history]))[0]).toEqual(history);
   });
 
-  test('a library that was only listed or reported on leaves the prompt with its access, and its record stays empty', async () => {
+  test('a library that was only listed leaves the prompt with its access, with the replies and summaries that can repeat its title', async () => {
     let answer = new Set(['camp-news']);
     const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir });
     const listed: Msg[] = [
       ...BEFORE,
       { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__library_list', content: [{ type: 'text', text: '{"libraries":[{"library_slug":"camp-news","title":"Camp News"}]}' }], timestamp: T0 },
-      { role: 'assistant', content: 'You can search one paper.', timestamp: T0 + 1 },
+      { role: 'assistant', content: 'You can search Camp News.', timestamp: T0 + 1 },
     ];
     expect((await gate('s', [listed]))[0]).toEqual(listed);
     answer = new Set();
     const [out] = await gate('s', [listed]);
     expect(JSON.stringify(out)).not.toMatch(/camp-news|Camp News/);
-    expect([...out!.slice(0, 2), out![3]]).toEqual([...BEFORE, listed[3]!]);
-    expect(existsSync(dir)).toBe(false);
+    expect(out!.slice(0, 2)).toEqual(BEFORE);
+    const summary: Msg = { role: 'compactionSummary', summary: 'The user can search Camp News.', timestamp: T0 + 2 };
+    expect(JSON.stringify(await gate('s', [[summary, { role: 'user', content: 'and now?', timestamp: T0 + 3 }]]))).not.toContain('Camp News');
+    answer = new Set(['camp-news']);
+    expect((await gate('s', [listed]))[0]).toEqual(listed);
+  });
+
+  test('every library lost together leaves the calls that named them', async () => {
+    const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['kept']), dir: () => dir });
+    const calls: Msg[] = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'gbrain__query', arguments: { query: 'tents', libraries: ['lib-a', 'lib-b', 'kept'] } },
+        { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'gbrain query tents --libraries lib-a,lib-b,kept' } }], timestamp: T0 },
+    ];
+    const [out] = await gate('s', [calls]);
+    expect(JSON.stringify(out)).not.toMatch(/lib-[ab]/);
+    expect((out![0]!.content as Array<{ arguments: unknown }>).map(c => c.arguments)).toEqual([
+      { query: 'tents', libraries: ['[omitted]', '[omitted]', 'kept'] }, { command: 'gbrain query tents --libraries [omitted],[omitted],kept' }]);
   });
 
   test('copies of an excerpt go for each of two libraries lost together', async () => {

@@ -112,7 +112,7 @@ describe('removeRevokedLibraryText', () => {
       { role: 'toolResult', toolCallId: 'c2', toolName: 'gbrain__library_list', content: [{ type: 'text', text: list }] },
       { role: 'assistant', content: 'Your seat is by the window.' },
     ];
-    expect(libraryUseInMessages(msgs)).toEqual({ excerpts: new Map(), named: ['sf-call-1906'] });
+    expect(libraryUseInMessages(msgs)).toEqual({ excerpts: new Map(), reported: new Map([['sf-call-1906', 0]]), named: ['sf-call-1906'] });
     const out = cut(msgs);
     expect(JSON.stringify(out)).not.toMatch(/sf-call-1906|1906-04-20|Synthetic Call/);
     expect(out[2]).toEqual(msgs[2]!);
@@ -138,5 +138,30 @@ describe('removeRevokedLibraryText', () => {
       { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'gbrain__query', arguments: { query: 'react library' } }] },
       { role: 'toolResult', toolCallId: 'c1', toolName: 'gbrain__query', content: [{ type: 'text', text: JSON.stringify({ results: [{ chunk_text: page }] }) }] },
     ]).named).toEqual([]);
+  });
+
+  test('a brain without libraries names none, whatever a question or a table looks like', () => {
+    const rows = 'alice\teng\t2026-01-01\tactive\tFrontend lead';
+    expect(libraryUseInMessages([
+      { role: 'assistant', content: [
+        { type: 'toolCall', id: 'c1', name: 'gbrain__query', arguments: { query: 'our config has libraries: ["react", "vue"]' } },
+        { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'gbrain search "libraries: [react]"' } },
+      ] },
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'bash', content: [{ type: 'text', text: rows }] },
+      { role: 'toolResult', toolCallId: 'trimmed', toolName: 'bash', content: [{ type: 'text', text: rows }] },
+    ])).toEqual({ excerpts: new Map(), reported: new Map(), named: [] });
+  });
+
+  test('takes a name out of a gbrain command however the command names it', () => {
+    for (const command of [
+      'gbrain library status sf-call-1906 --json', 'gbrain library cache evict --json "sf-call-1906"', "gbrain query 'camps' --libraries 'other-paper, sf-call-1906'",
+      `gbrain call query '{"query":"camps","libraries":["other-paper","sf-call-1906"]}'`, 'gbrain query camps --libraries=sf-call-1906 && ls',
+    ]) {
+      const out = cut([{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command } }] }, { role: 'user', content: 'ok' }], Number.POSITIVE_INFINITY);
+      expect(JSON.stringify(out)).not.toContain('sf-call-1906');
+      expect(JSON.stringify(out)).toContain('gbrain');
+    }
+    const other = [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'cat notes/sf-call-1906.md' } }] }];
+    expect(cut(other, Number.POSITIVE_INFINITY)).toEqual(other);
   });
 });
