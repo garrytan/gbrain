@@ -78,7 +78,7 @@ function resolveCallerContext(ctx: OperationContext, authorityMode: 'read_only' 
         : [`${role}:remote`];
 
   const authorizedSet = new Set<string>();
-  if (ctx.auth?.allowedSources) {
+  if (authorityMode === 'read_only' && ctx.auth?.allowedSources) {
     for (const s of ctx.auth.allowedSources) authorizedSet.add(s);
   }
   const boundSource = ctx.auth?.sourceId ?? ctx.sourceId;

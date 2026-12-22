@@ -8,7 +8,9 @@
 import type { BrainEngine } from '../engine.ts';
 import type { DerivedViewsCleared } from '../receipts/types.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import { normalizeSlug } from '../utils.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import type { WorkLeaseSqlExec } from './work-lease.ts';
 
 export interface SourceReceiptRow {
   id: string;
@@ -87,7 +89,7 @@ export interface GenerationClockRow {
 
 function normalizePathToSlugCandidates(rawPath: string): { normalizedPath: string; slugCandidate: string } {
   const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  const slugCandidate = normalizedPath.replace(/\.md$/i, '');
+  const slugCandidate = normalizeSlug(normalizedPath.replace(/\.md$/i, ''));
   return { normalizedPath, slugCandidate };
 }
 
@@ -107,6 +109,10 @@ export async function readGenerationClockSql(
   engine: BrainEngine,
   sourceId: string,
 ): Promise<GenerationClockRow> {
+  const [seqRow] = await engine.executeRaw<{ seq: string | number }>(
+    `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::bigint AS seq`,
+  );
+  const clockSeq = seqRow ? Number(seqRow.seq) : 0;
   const [dg] = await engine.executeRaw<{ id: string; generation: number; updated_at: string }>(
     `SELECT id::text AS id, generation, updated_at::text AS updated_at
      FROM derived_generations
@@ -115,20 +121,20 @@ export async function readGenerationClockSql(
      LIMIT 1`,
     [sourceId],
   );
+  const effectiveSeq = Math.max(
+    Number.isFinite(clockSeq) ? clockSeq : 0,
+    dg && Number.isFinite(Number(dg.generation)) ? Number(dg.generation) : 0,
+  );
   if (dg) {
     return {
       generation_id: `gen-${sourceId}-${dg.id}`,
-      generation_seq: Number(dg.generation),
+      generation_seq: effectiveSeq,
       activated_at_utc: new Date(dg.updated_at).toISOString(),
     };
   }
-  const [clock] = await engine.executeRaw<{ value: string | number }>(
-    `SELECT value FROM page_generation_clock LIMIT 1`,
-  );
-  const seq = clock ? Number(clock.value) : 0;
   return {
-    generation_id: `gen-${sourceId}-${seq}`,
-    generation_seq: Number.isFinite(seq) ? seq : 0,
+    generation_id: `gen-${sourceId}-${effectiveSeq}`,
+    generation_seq: effectiveSeq,
     activated_at_utc: new Date().toISOString(),
   };
 }
@@ -374,8 +380,18 @@ export async function readSourceHoldsSql(
     const rec = row.record ?? {};
     const path = typeof rec.path === 'string' ? rec.path : typeof rec.rel_path === 'string' ? rec.rel_path : '';
     if (!path) continue;
-    const reason = typeof rec.reason === 'string' && rec.reason ? rec.reason : 'sync_hold';
-    const isSkip = reason.includes('skip') || reason.includes('binary');
+    const meta = rec.meta && typeof rec.meta === 'object' ? (rec.meta as Record<string, unknown>) : null;
+    const code = typeof rec.code === 'string' && rec.code ? rec.code : null;
+    const metaReason = typeof meta?.reason === 'string' && meta.reason ? meta.reason : null;
+    const topReason = typeof rec.reason === 'string' && rec.reason ? rec.reason : null;
+    const reason = code ?? metaReason ?? topReason ?? 'sync_hold';
+    const lower = `${reason} ${metaReason ?? ''}`.toLowerCase();
+    const isSkip =
+      lower.includes('skip') ||
+      lower.includes('binary') ||
+      lower.includes('ignored') ||
+      lower.includes('over_size') ||
+      lower.includes('oversize');
     out.push({
       path,
       kind: isSkip ? 'skipped' : 'held',
@@ -416,7 +432,11 @@ export async function readWriteRequestAndEffectsSql(
   );
   if (!req) return { request: null, effects: [] };
   const effects = await engine.executeRaw<PersistenceEffectRow>(
-    `SELECT kind, state, revision::text AS revision, error_code, updated_at::text AS updated_at
+    `SELECT kind,
+            CASE WHEN state = 'failed' AND (data ? 'settled') THEN 'committed' ELSE state END AS state,
+            revision::text AS revision,
+            error_code,
+            updated_at::text AS updated_at
      FROM persistence_effects
      WHERE request_id = $1::uuid`,
     [req.id],
@@ -436,11 +456,46 @@ export async function readSourcePendingOrFailedEffectsSql(
      JOIN persistence_requests pr ON pr.id = pe.request_id
      WHERE pr.source_id = $1
        AND pr.source_incarnation = $2::uuid
-       AND pe.state NOT IN ('committed', 'settled', 'retired')
+       AND pe.state <> 'committed'
+       AND NOT (pe.data ? 'settled')
        AND ($3::text[] IS NULL OR pr.slug = ANY($3::text[]))
      ORDER BY pe.updated_at DESC`,
     [sourceId, sourceIncarnation, slugs && slugs.length > 0 ? slugs : null],
   );
+}
+
+/**
+ * Durably enqueue a projection rebuild for a live page by numeric page id without
+ * clobbering active segmented_projecting:* or chunk_replacement_continuing:* leases.
+ * Returns true when a live page exists and its projection job is queued or already
+ * actively projecting; returns false if the live page no longer exists.
+ */
+export async function queueReplayProjectionJobTxSql(
+  tx: WorkLeaseSqlExec,
+  sourceId: string,
+  pageId: number,
+  reason: string,
+): Promise<boolean> {
+  const [live] = await tx.executeRaw<{ incarnation: string; slug: string; knowledge_revision: string }>(
+    `SELECT s.incarnation::text AS incarnation, p.slug, p.knowledge_revision::text AS knowledge_revision
+     FROM pages p
+     JOIN sources s ON s.id = p.source_id
+     WHERE p.source_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
+    [sourceId, pageId],
+  );
+  if (!live) return false;
+  await tx.executeRaw(
+    `INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
+     VALUES ($1::uuid, $2, $3::uuid, $4)
+     ON CONFLICT (source_incarnation, slug) DO UPDATE
+       SET revision = EXCLUDED.revision,
+           reason = EXCLUDED.reason,
+           updated_at = now()
+       WHERE page_projection_jobs.reason NOT LIKE 'segmented_projecting:%'
+         AND page_projection_jobs.reason NOT LIKE 'chunk_replacement_continuing:%'`,
+    [live.incarnation, live.slug, live.knowledge_revision, reason],
+  );
+  return true;
 }
 
 export async function hasSourceOpenLoopsSql(engine: BrainEngine, sourceId: string): Promise<boolean> {

@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { normalizeSlug } from '../utils.ts';
 import {
   hasSourceOpenLoopsSql,
   probeDeletedDerivedViewsSql,
@@ -45,7 +46,7 @@ function normalizePath(p: string): string {
 }
 
 function pathToSlug(p: string): string {
-  return normalizePath(p).replace(/\.md$/i, '');
+  return normalizeSlug(normalizePath(p).replace(/\.md$/i, ''));
 }
 
 function readContentSha256(page: PageReceiptRow): string | null {
@@ -471,12 +472,23 @@ function buildReceiptEffects(args: {
       }
     : defaultEffect('complete', resolvedRevision, `wt-${resolvedRevision}`, nowIso);
 
-  const index = defaultEffect(
-    counters.anyIndexPending ? 'pending' : 'complete',
-    resolvedRevision,
-    counters.anyIndexPending ? null : `idx-${resolvedRevision}`,
-    nowIso,
-  );
+  const auxRow = pickWorstEffectRow(allEffects, ['withdrawal-mirror', 'links']);
+  const auxState = auxRow ? mapPersistenceEffectState(auxRow.state) : 'complete';
+  const index: EffectState =
+    auxRow && auxState !== 'complete'
+      ? {
+          state: auxState,
+          applied_version: null,
+          covered_revision: resolvedRevision,
+          updated_at: new Date(auxRow.updated_at).toISOString(),
+          error_code: auxRow.error_code ?? `effect_${auxRow.kind}_${auxState}`,
+        }
+      : defaultEffect(
+          counters.anyIndexPending ? 'pending' : 'complete',
+          resolvedRevision,
+          counters.anyIndexPending ? null : `idx-${resolvedRevision}`,
+          nowIso,
+        );
 
   const embedRow = pickWorstEffectRow(allEffects, ['embedding', 'embed']);
   const embed: EffectState =
@@ -562,6 +574,80 @@ function computeObservedIso(
   return new Date(maxMs).toISOString();
 }
 
+function buildHeldPathEntry(args: {
+  path: string;
+  hold: HoldOrSkipSummaryEntry;
+  live: PageReceiptRow | undefined;
+  headRevision: string;
+  embedEnabled: boolean;
+}): RevisionReceiptPathEntry {
+  const expectedSha = args.live ? readContentSha256(args.live) : null;
+  return {
+    path: args.path,
+    page_id: args.live ? `pg-${args.live.id}` : null,
+    bound_revision: args.headRevision,
+    revision_matched: false,
+    status: args.hold.kind,
+    content_sha256: expectedSha,
+    replay_eligible: args.hold.recoverable,
+    reason_code: args.hold.reason_code,
+    hold_or_skip: { kind: args.hold.kind, reason_code: args.hold.reason_code, recoverable: args.hold.recoverable },
+    applied_evidence:
+      args.hold.kind === 'held'
+        ? {
+            expected_content_sha256: expectedSha,
+            index: { state: 'pending', applied_version: null, applied_content_sha256: null, matched: false },
+            embed: {
+              state: args.embedEnabled ? 'pending' : 'not_applicable',
+              applied_version: null,
+              applied_content_sha256: null,
+              model_id: null,
+              matched: false,
+            },
+          }
+        : null,
+    deletion_proof: null,
+  };
+}
+
+function resolveBoundWriteRequestId(args: {
+  req: RevisionReceiptRequest;
+  reqRow: WriteRequestReceiptRow | null;
+  sourceIncarnation: string;
+  requestedPaths: string[];
+  canonicalSlugs: Set<string>;
+  liveByKey: Map<string, PageReceiptRow>;
+  deletedByKey: Map<string, PageReceiptRow>;
+  purgeMap: Map<string, PagePurgeRow>;
+  pageRows: PageReceiptRow[];
+}): string | null {
+  const { req, reqRow } = args;
+  if (reqRow) {
+    const incarnationOk = reqRow.source_incarnation === args.sourceIncarnation;
+    const slugInScope = args.requestedPaths.length === 0 || args.canonicalSlugs.has(reqRow.slug);
+    const liveMatch = args.liveByKey.get(reqRow.slug);
+    const deletedMatch = args.deletedByKey.get(reqRow.slug);
+    const purgeMatch = args.purgeMap.get(reqRow.slug);
+    const matchesRowBinding =
+      (liveMatch !== undefined &&
+        (liveMatch.revision_write_request_id === reqRow.id || liveMatch.revision_write_request_id === reqRow.request_id)) ||
+      (deletedMatch !== undefined &&
+        (deletedMatch.revision_write_request_id === reqRow.id || deletedMatch.revision_write_request_id === reqRow.request_id)) ||
+      (purgeMatch !== undefined &&
+        (purgeMatch.request_id === reqRow.id || purgeMatch.request_id === reqRow.request_id));
+    if (reqRow.state === 'committed' && incarnationOk && slugInScope && matchesRowBinding) {
+      const requestedId = req.write_request_id ?? req.expected_write_request_id;
+      return requestedId === reqRow.id ? reqRow.id : reqRow.request_id;
+    }
+    return null;
+  }
+  if (req.write_request_id && req.write_request_id.trim().length > 0) {
+    const bound = args.pageRows.find((r) => r.revision_write_request_id === req.write_request_id);
+    if (bound) return bound.revision_write_request_id;
+  }
+  return null;
+}
+
 export async function buildRevisionReceipt(
   engine: BrainEngine,
   req: RevisionReceiptRequest,
@@ -618,13 +704,11 @@ export async function buildRevisionReceipt(
   const revisionMatchesHead = headRevision === resolvedRevision;
   const { offset, invalid: invalidCursor } = parseCursorOffset(req.cursor);
 
-  const requestedSlugs = requestedPaths.length > 0 ? requestedPaths.map(pathToSlug) : null;
-  const [genClock, holdsRaw, hasLoops, wreqLookup, sourcePendingEffects, pagesQuery] = await Promise.all([
+  const [genClock, holdsRaw, hasLoops, wreqLookup, pagesQuery] = await Promise.all([
     readGenerationClockSql(engine, req.source_id),
     readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation),
     hasSourceOpenLoopsSql(engine, req.source_id),
     readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
-    readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, requestedSlugs),
     readSourcePagesForReceiptSql(engine, req.source_id, {
       paths: requestedPaths.length > 0 ? requestedPaths : undefined,
       includeDeleted: true,
@@ -648,11 +732,17 @@ export async function buildRevisionReceipt(
     ? requestedPaths
     : [...new Set(pageRows.map((r) => (r.source_path ? normalizePath(r.source_path) : `${r.slug}.md`)))];
 
+  const canonicalSlugs = new Set<string>();
+  for (const r of pageRows) canonicalSlugs.add(r.slug);
+  for (const p of targetPaths) canonicalSlugs.add(pathToSlug(p));
+  const effectSlugFilter = requestedPaths.length > 0 ? [...canonicalSlugs] : null;
+
   const livePageIds = [...new Set(pageRows.filter((r) => !r.deleted_at).map((r) => r.id))];
-  const [chunkEvidenceMap, needsRederiveSet, purgeMap] = await Promise.all([
+  const [chunkEvidenceMap, needsRederiveSet, purgeMap, sourcePendingEffects] = await Promise.all([
     readChunkEvidenceByPageIdsSql(engine, livePageIds),
     readNeedsRederivePageIdsSql(engine, livePageIds),
-    readPagePurgesBySlugsSql(engine, req.source_id, targetPaths.map(pathToSlug)),
+    readPagePurgesBySlugsSql(engine, req.source_id, [...canonicalSlugs]),
+    readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, effectSlugFilter),
   ]);
 
   const holdByPath = new Map<string, HoldOrSkipSummaryEntry>();
@@ -678,27 +768,7 @@ export async function buildRevisionReceipt(
 
     if (hold) {
       holdsAndSkips.push(hold);
-      const expectedSha = live ? readContentSha256(live) : null;
-      pathEntries.push({
-        path: p,
-        page_id: live ? `pg-${live.id}` : null,
-        bound_revision: headRevision,
-        revision_matched: false,
-        status: hold.kind,
-        content_sha256: expectedSha,
-        replay_eligible: hold.recoverable,
-        reason_code: hold.reason_code,
-        hold_or_skip: { kind: hold.kind, reason_code: hold.reason_code, recoverable: hold.recoverable },
-        applied_evidence:
-          hold.kind === 'held'
-            ? {
-                expected_content_sha256: expectedSha,
-                index: { state: 'pending', applied_version: null, applied_content_sha256: null, matched: false },
-                embed: { state: embedEnabled ? 'pending' : 'not_applicable', applied_version: null, applied_content_sha256: null, model_id: null, matched: false },
-              }
-            : null,
-        deletion_proof: null,
-      });
+      pathEntries.push(buildHeldPathEntry({ path: p, hold, live, headRevision, embedEnabled }));
       continue;
     }
 
@@ -719,12 +789,13 @@ export async function buildRevisionReceipt(
     }
 
     const deletedRow = deletedByKey.get(p) ?? deletedByKey.get(slug);
-    const purgeRow = purgeMap.get(slug);
+    const canonicalDeletedSlug = deletedRow?.slug ?? slug;
+    const purgeRow = purgeMap.get(canonicalDeletedSlug) ?? purgeMap.get(slug);
     if (deletedRow || purgeRow) {
       pathEntries.push(
         await evaluateDeletedPathEntry(engine, {
           path: p,
-          slug,
+          slug: canonicalDeletedSlug,
           sourceId: req.source_id,
           sourceIncarnation: sourceMeta.incarnation,
           resolvedRevision,
@@ -762,29 +833,18 @@ export async function buildRevisionReceipt(
     }
   }
 
-  let resolvedWriteRequestId: string | null = null;
   const reqRow = wreqLookup.request;
-  if (reqRow) {
-    const incarnationOk = reqRow.source_incarnation === sourceMeta.incarnation;
-    const slugInScope = requestedPaths.length === 0 || requestedPaths.some((p) => pathToSlug(p) === reqRow.slug);
-    const liveMatch = liveByKey.get(reqRow.slug);
-    const deletedMatch = deletedByKey.get(reqRow.slug);
-    const purgeMatch = purgeMap.get(reqRow.slug);
-    const matchesRowBinding =
-      (liveMatch !== undefined &&
-        (liveMatch.revision_write_request_id === reqRow.id || liveMatch.revision_write_request_id === reqRow.request_id)) ||
-      (deletedMatch !== undefined &&
-        (deletedMatch.revision_write_request_id === reqRow.id || deletedMatch.revision_write_request_id === reqRow.request_id)) ||
-      (purgeMatch !== undefined &&
-        (purgeMatch.request_id === reqRow.id || purgeMatch.request_id === reqRow.request_id));
-    if (reqRow.state === 'committed' && incarnationOk && slugInScope && matchesRowBinding) {
-      const requestedId = req.write_request_id ?? req.expected_write_request_id;
-      resolvedWriteRequestId = requestedId === reqRow.id ? reqRow.id : reqRow.request_id;
-    }
-  } else if (req.write_request_id && req.write_request_id.trim().length > 0) {
-    const bound = pageRows.find((r) => r.revision_write_request_id === req.write_request_id);
-    if (bound) resolvedWriteRequestId = bound.revision_write_request_id;
-  }
+  const resolvedWriteRequestId = resolveBoundWriteRequestId({
+    req,
+    reqRow,
+    sourceIncarnation: sourceMeta.incarnation,
+    requestedPaths,
+    canonicalSlugs,
+    liveByKey,
+    deletedByKey,
+    purgeMap,
+    pageRows,
+  });
 
   const effects = buildReceiptEffects({
     sourceMeta,

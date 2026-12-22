@@ -2,9 +2,10 @@
  * SQL primitives for monotonic work leases, crash-safe job effect checkpoints,
  * and deduplicated minion child_done inbox delivery.
  *
- * Reuses existing tables (gbrain_cycle_locks, op_checkpoints, op_checkpoint_paths,
- * minion_inbox, minion_jobs) with zero schema migrations. Every JSONB payload written
- * to op_checkpoints.completed_keys is a JSON array honoring the DB CHECK constraint.
+ * Self-contained on existing op_checkpoints / op_checkpoint_paths / minion_inbox /
+ * minion_jobs tables with zero schema migrations and zero pollution of
+ * gbrain_cycle_locks (avoiding any interference with legacy writer-lock checks,
+ * managed-persistence activation, or doctor stale_locks).
  */
 import type { ChildDoneMessage } from '../minions/types.ts';
 import {
@@ -23,10 +24,14 @@ export interface WorkLeaseSqlExec {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 }
 
-interface EpochEntry {
+interface EpochLeaseEntry {
   epoch?: string | number;
-  holder_id?: string;
-  acquisition_token?: string;
+  active?: boolean;
+  holder_id?: string | null;
+  holder_pid?: number | null;
+  acquisition_token?: string | null;
+  acquired_at?: string | null;
+  ttl_expires_at?: string | null;
 }
 
 interface CheckpointMetaEntry {
@@ -34,10 +39,14 @@ interface CheckpointMetaEntry {
   summary?: Record<string, unknown> | null;
 }
 
+function parseEntry(completedKeys: unknown): EpochLeaseEntry {
+  if (!Array.isArray(completedKeys) || completedKeys.length === 0) return {};
+  const first = completedKeys[0];
+  return first && typeof first === 'object' ? (first as EpochLeaseEntry) : {};
+}
+
 function parseEpoch(completedKeys: unknown): bigint {
-  if (!Array.isArray(completedKeys) || completedKeys.length === 0) return 0n;
-  const first = completedKeys[0] as EpochEntry | undefined;
-  const raw = first?.epoch;
+  const raw = parseEntry(completedKeys).epoch;
   if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return BigInt(raw);
   if (typeof raw === 'string' && /^\d+$/.test(raw)) return BigInt(raw);
   return 0n;
@@ -63,66 +72,64 @@ export async function acquireMonotonicLeaseTxSql(
   },
 ): Promise<LeaseAcquireResult> {
   const ttlMs = Math.max(100, Math.floor(args.ttlMs));
-  // Ensure the epoch row exists and serialize all contenders for this leaseKey on it.
   await tx.executeRaw(
     `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
-     VALUES ($1, $2, $3::text::jsonb, now())
+     VALUES ($1, $2, $3::text::jsonb, clock_timestamp())
      ON CONFLICT (op, fingerprint) DO NOTHING`,
-    [WORK_LEASE_EPOCH_OP, args.leaseKey, JSON.stringify([{ epoch: '0' }])],
+    [WORK_LEASE_EPOCH_OP, args.leaseKey, JSON.stringify([{ epoch: '0', active: false }])],
   );
-  const [epochRow] = await tx.executeRaw<{ completed_keys: unknown }>(
-    `SELECT completed_keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 FOR UPDATE`,
-    [WORK_LEASE_EPOCH_OP, args.leaseKey],
-  );
-  const prevEpoch = parseEpoch(epochRow?.completed_keys);
 
-  const [existing] = await tx.executeRaw<{
-    holder_host: string | null;
-    ttl_expires_at: string | null;
+  const [row] = await tx.executeRaw<{
+    completed_keys: unknown;
     is_active: boolean;
+    acquired_now: string;
+    expires_next: string;
   }>(
-    `SELECT holder_host, ttl_expires_at::text AS ttl_expires_at, (ttl_expires_at > clock_timestamp()) AS is_active
-     FROM gbrain_cycle_locks
-     WHERE id = $1
+    `SELECT completed_keys,
+            (
+              COALESCE((completed_keys->0->>'active')::boolean, false)
+              AND (completed_keys->0->>'ttl_expires_at') IS NOT NULL
+              AND (completed_keys->0->>'ttl_expires_at')::timestamptz > clock_timestamp()
+            ) AS is_active,
+            clock_timestamp()::text AS acquired_now,
+            (clock_timestamp() + ($3::double precision * interval '1 millisecond'))::text AS expires_next
+     FROM op_checkpoints
+     WHERE op = $1 AND fingerprint = $2
      FOR UPDATE`,
-    [args.leaseKey],
+    [WORK_LEASE_EPOCH_OP, args.leaseKey, ttlMs],
   );
-  if (existing && existing.is_active) {
+
+  const prevEntry = parseEntry(row?.completed_keys);
+  const prevEpoch = parseEpoch(row?.completed_keys);
+  if (row?.is_active) {
     return {
       acquired: false,
-      currentHolder: existing.holder_host ?? null,
+      currentHolder: prevEntry.holder_id ?? null,
       currentEpoch: prevEpoch,
-      ttlExpiresAt: existing.ttl_expires_at ?? null,
+      ttlExpiresAt: prevEntry.ttl_expires_at ?? null,
     };
   }
 
   await runFaultPoint(args.faults, 'before_claim_commit');
 
   const nextEpoch = prevEpoch + 1n;
-  const [lockRow] = await tx.executeRaw<{ acquired_at: string; ttl_expires_at: string }>(
-    `INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token)
-     VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + ($4::double precision * interval '1 millisecond'), clock_timestamp(), $5::uuid)
-     ON CONFLICT (id) DO UPDATE
-       SET id = EXCLUDED.id,
-           acquisition_token = $5::uuid,
-           holder_pid = EXCLUDED.holder_pid,
-           holder_host = EXCLUDED.holder_host,
-           acquired_at = EXCLUDED.acquired_at,
-           ttl_expires_at = EXCLUDED.ttl_expires_at,
-           last_refreshed_at = EXCLUDED.last_refreshed_at
-     RETURNING acquired_at::text AS acquired_at, ttl_expires_at::text AS ttl_expires_at`,
-    [args.leaseKey, args.holderPid, args.holderId, ttlMs, args.token],
-  );
+  const acquiredAt = row!.acquired_now;
+  const ttlExpiresAt = row!.expires_next;
+  const nextPayload: EpochLeaseEntry = {
+    epoch: nextEpoch.toString(),
+    active: true,
+    holder_id: args.holderId,
+    holder_pid: args.holderPid,
+    acquisition_token: args.token,
+    acquired_at: acquiredAt,
+    ttl_expires_at: ttlExpiresAt,
+  };
 
   await tx.executeRaw(
     `UPDATE op_checkpoints
-     SET completed_keys = $3::text::jsonb, updated_at = now()
+     SET completed_keys = $3::text::jsonb, updated_at = clock_timestamp()
      WHERE op = $1 AND fingerprint = $2`,
-    [
-      WORK_LEASE_EPOCH_OP,
-      args.leaseKey,
-      JSON.stringify([{ epoch: nextEpoch.toString(), holder_id: args.holderId, acquisition_token: args.token }]),
-    ],
+    [WORK_LEASE_EPOCH_OP, args.leaseKey, JSON.stringify([nextPayload])],
   );
 
   return {
@@ -133,8 +140,8 @@ export async function acquireMonotonicLeaseTxSql(
       holderPid: args.holderPid,
       acquisitionToken: args.token,
       epoch: nextEpoch,
-      acquiredAt: lockRow!.acquired_at,
-      ttlExpiresAt: lockRow!.ttl_expires_at,
+      acquiredAt,
+      ttlExpiresAt,
     },
   };
 }
@@ -145,48 +152,71 @@ export async function renewMonotonicLeaseTxSql(
   ttlMs: number,
 ): Promise<LeaseRenewResult> {
   const safeTtlMs = Math.max(100, Math.floor(ttlMs));
-  const [epochRow] = await tx.executeRaw<{ completed_keys: unknown }>(
-    `SELECT completed_keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 FOR UPDATE`,
-    [WORK_LEASE_EPOCH_OP, handle.leaseKey],
+  const [row] = await tx.executeRaw<{
+    completed_keys: unknown;
+    is_valid: boolean;
+    expires_next: string;
+  }>(
+    `SELECT completed_keys,
+            (
+              COALESCE((completed_keys->0->>'active')::boolean, false)
+              AND (completed_keys->0->>'acquisition_token') = $3
+              AND (completed_keys->0->>'ttl_expires_at') IS NOT NULL
+              AND (completed_keys->0->>'ttl_expires_at')::timestamptz > clock_timestamp()
+            ) AS is_valid,
+            (clock_timestamp() + ($4::double precision * interval '1 millisecond'))::text AS expires_next
+     FROM op_checkpoints
+     WHERE op = $1 AND fingerprint = $2
+     FOR UPDATE`,
+    [WORK_LEASE_EPOCH_OP, handle.leaseKey, handle.acquisitionToken, safeTtlMs],
   );
-  const currentEpoch = parseEpoch(epochRow?.completed_keys);
-  if (currentEpoch !== handle.epoch) {
+  const currentEpoch = parseEpoch(row?.completed_keys);
+  if (!row || currentEpoch !== handle.epoch || !row.is_valid) {
     return { renewed: false, fenced: true, currentEpoch };
   }
-  const rows = await tx.executeRaw<{ ttl_expires_at: string }>(
-    `UPDATE gbrain_cycle_locks
-     SET ttl_expires_at = clock_timestamp() + ($3::double precision * interval '1 millisecond'),
-         last_refreshed_at = clock_timestamp()
-     WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > clock_timestamp()
-     RETURNING ttl_expires_at::text AS ttl_expires_at`,
-    [handle.leaseKey, handle.acquisitionToken, safeTtlMs],
+
+  const prev = parseEntry(row.completed_keys);
+  const updated: EpochLeaseEntry = {
+    ...prev,
+    epoch: handle.epoch.toString(),
+    active: true,
+    ttl_expires_at: row.expires_next,
+  };
+  await tx.executeRaw(
+    `UPDATE op_checkpoints
+     SET completed_keys = $3::text::jsonb, updated_at = clock_timestamp()
+     WHERE op = $1 AND fingerprint = $2`,
+    [WORK_LEASE_EPOCH_OP, handle.leaseKey, JSON.stringify([updated])],
   );
-  if (rows.length === 0) {
-    return { renewed: false, fenced: true, currentEpoch };
-  }
-  return { renewed: true, ttlExpiresAt: rows[0]!.ttl_expires_at, epoch: handle.epoch };
+  return { renewed: true, ttlExpiresAt: row.expires_next, epoch: handle.epoch };
 }
 
 export async function assertLeaseFencedTxSql(
   tx: WorkLeaseSqlExec,
   handle: MonotonicLeaseHandle,
 ): Promise<void> {
-  const [epochRow] = await tx.executeRaw<{ completed_keys: unknown }>(
-    `SELECT completed_keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 FOR SHARE`,
-    [WORK_LEASE_EPOCH_OP, handle.leaseKey],
+  const [row] = await tx.executeRaw<{
+    completed_keys: unknown;
+    is_valid: boolean;
+  }>(
+    `SELECT completed_keys,
+            (
+              COALESCE((completed_keys->0->>'active')::boolean, false)
+              AND (completed_keys->0->>'acquisition_token') = $3
+              AND (completed_keys->0->>'ttl_expires_at') IS NOT NULL
+              AND (completed_keys->0->>'ttl_expires_at')::timestamptz > clock_timestamp()
+            ) AS is_valid
+     FROM op_checkpoints
+     WHERE op = $1 AND fingerprint = $2
+     FOR SHARE`,
+    [WORK_LEASE_EPOCH_OP, handle.leaseKey, handle.acquisitionToken],
   );
-  const currentEpoch = parseEpoch(epochRow?.completed_keys);
-  if (currentEpoch !== handle.epoch) {
+  const currentEpoch = parseEpoch(row?.completed_keys);
+  if (!row || currentEpoch !== handle.epoch) {
     throw new LeaseFencedError(handle.leaseKey, handle.epoch, `current epoch is ${currentEpoch.toString()}`);
   }
-  const lockRows = await tx.executeRaw<{ ok: number }>(
-    `SELECT 1 AS ok FROM gbrain_cycle_locks
-     WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > clock_timestamp()
-     FOR KEY SHARE`,
-    [handle.leaseKey, handle.acquisitionToken],
-  );
-  if (lockRows.length === 0) {
-    throw new LeaseFencedError(handle.leaseKey, handle.epoch, 'lock row expired, released, or token mismatched');
+  if (!row.is_valid) {
+    throw new LeaseFencedError(handle.leaseKey, handle.epoch, 'lease expired, released, or token mismatched');
   }
 }
 
@@ -194,17 +224,36 @@ export async function releaseMonotonicLeaseTxSql(
   tx: WorkLeaseSqlExec,
   handle: MonotonicLeaseHandle,
 ): Promise<boolean> {
-  const [epochRow] = await tx.executeRaw<{ completed_keys: unknown }>(
+  const [row] = await tx.executeRaw<{ completed_keys: unknown }>(
     `SELECT completed_keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 FOR UPDATE`,
     [WORK_LEASE_EPOCH_OP, handle.leaseKey],
   );
-  const currentEpoch = parseEpoch(epochRow?.completed_keys);
-  if (currentEpoch !== handle.epoch) return false;
-  const rows = await tx.executeRaw<{ id: string }>(
-    `DELETE FROM gbrain_cycle_locks WHERE id = $1 AND acquisition_token = $2::uuid RETURNING id`,
-    [handle.leaseKey, handle.acquisitionToken],
+  const entry = parseEntry(row?.completed_keys);
+  const currentEpoch = parseEpoch(row?.completed_keys);
+  if (
+    !row ||
+    currentEpoch !== handle.epoch ||
+    entry.active !== true ||
+    entry.acquisition_token !== handle.acquisitionToken
+  ) {
+    return false;
+  }
+  const releasedPayload: EpochLeaseEntry = {
+    epoch: currentEpoch.toString(),
+    active: false,
+    holder_id: null,
+    holder_pid: null,
+    acquisition_token: null,
+    acquired_at: null,
+    ttl_expires_at: null,
+  };
+  await tx.executeRaw(
+    `UPDATE op_checkpoints
+     SET completed_keys = $3::text::jsonb, updated_at = clock_timestamp()
+     WHERE op = $1 AND fingerprint = $2`,
+    [WORK_LEASE_EPOCH_OP, handle.leaseKey, JSON.stringify([releasedPayload])],
   );
-  return rows.length > 0;
+  return true;
 }
 
 export async function loadEffectCheckpointSql(
@@ -293,7 +342,8 @@ export async function markEffectCheckpointCompleteTxSql(
 
 /**
  * Deduplicated child_done inbox delivery keyed by (parent_job_id, child_id, child_claim_generation).
- * Skips silently if the parent is already terminal or an identical child_done for that generation exists.
+ * Filters strictly to sender = 'minions' and compares text directly so untrusted JSON messages
+ * written via send_job_message cannot trigger a 22P02 cast failure.
  */
 export const CHILD_DONE_DEDUP_SQL = `INSERT INTO minion_inbox (job_id, sender, payload)
      SELECT $1, 'minions', $2::text::jsonb
@@ -304,9 +354,10 @@ export const CHILD_DONE_DEDUP_SQL = `INSERT INTO minion_inbox (job_id, sender, p
      AND NOT EXISTS (
        SELECT 1 FROM minion_inbox existing
        WHERE existing.job_id = $1
+         AND existing.sender = 'minions'
          AND existing.payload->>'type' = 'child_done'
-         AND (existing.payload->>'child_id')::bigint = $3::bigint
-         AND COALESCE((existing.payload->>'child_claim_generation')::bigint, 0) = $4::bigint
+         AND existing.payload->>'child_id' = $3::text
+         AND COALESCE(existing.payload->>'child_claim_generation', '0') = $4::text
      )
      RETURNING id`;
 

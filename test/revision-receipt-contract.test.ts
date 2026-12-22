@@ -27,6 +27,9 @@ import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { enforceReadTrustFloor, OP_READ_TRUST } from '../src/core/eligibility/registry.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { MonotonicLease } from '../src/core/work-lease/monotonic-lease.ts';
 
 const HASH_1 = '1'.repeat(64);
 const HASH_2 = '2'.repeat(64);
@@ -924,5 +927,278 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     });
     expect(settledFactsReceipt.effects.facts_backstop.state).toBe('complete');
     expect(settledFactsReceipt.verdict).toBe('pass');
+
+    // 5. Operator-settled failed persistence_effects row (state='failed', data ? 'settled') must NOT trap receipt in incomplete
+    const settledFailReqId = randomUUID();
+    const settledFailRowId = randomUUID();
+    await engine.executeRaw(
+      `INSERT INTO persistence_requests (
+         id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+         slug, digest, authority, state, intent_bytes, terminal_reservation
+       ) VALUES ($1::uuid, 'local_cli', 'owner', $2::uuid, 'put_page', 'default', $3::uuid,
+                 'companies/acme-example', 'dig-settled', '{"version":1}'::jsonb, 'committed', 10, 0)`,
+      [settledFailRowId, settledFailReqId, sourceIncarnation],
+    );
+    await engine.executeRaw(
+      `INSERT INTO persistence_effects (request_id, kind, state, data, source_id, source_incarnation)
+       VALUES ($1::uuid, 'facts-backstop', 'failed', '{"settled":{"kind":"db_only"}}'::jsonb, 'default', $2::uuid)`,
+      [settledFailRowId, sourceIncarnation],
+    );
+    const afterOperatorSettled = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['companies/acme-example.md'],
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(afterOperatorSettled.effects.facts_backstop.state).toBe('complete');
+    expect(afterOperatorSettled.verdict).toBe('pass');
+  });
+
+  test('T-RC-7: remote=true handler auth/mutate scoping, OP_READ_TRUST labeled floor, canonical slug/lease preservation, DB-only re-edits, purges/holds/missing sources, and replay refusals', async () => {
+    const getOp = operationsByName.get_revision_receipt!;
+    const replayOp = operationsByName.replay_revision_effects!;
+
+    // 1. OP_READ_TRUST must classify get_revision_receipt as 'labeled' (refused on trust-floored connections)
+    expect(OP_READ_TRUST.get_revision_receipt).toBe('labeled');
+    expect(() => enforceReadTrustFloor({ minTrust: 'user_confirmed' }, { name: 'get_revision_receipt', scope: 'read' })).toThrow();
+
+    // 2. Seed a read-only federated source ('shared-ro') and verify remote=true handler scoping
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, last_commit, last_sync_at)
+       VALUES ('shared-ro', 'Shared RO', '/tmp/shared-ro', 'rev-shared-1', now())
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    await engine.executeRaw(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
+       VALUES ('shared-ro', 'notes/shared-awaiting', 'notes/shared-awaiting.md', 'note', 'Shared', 'Needs index', $1)`,
+      [createHash('sha256').update('Needs index').digest('hex')],
+    );
+
+    // 2a. Non-owner remote caller via public handler fails closed with zero-oracle scope_filtered=true
+    const nonOwnerCtx: OperationContext = {
+      engine,
+      config: { engine: 'pglite' } as GBrainConfig,
+      remote: true,
+      sourceId: 'default',
+      dryRun: false,
+      auth: { token: 'tok-member-cli', scopes: ['read'], clientId: 'member-cli', sourceId: 'default', allowedSources: ['default', 'shared-ro'], member: { id: 'm1', groups: [] } } as unknown as OperationContext['auth'],
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    const nonOwnerRes = await withCallerAccess({ identity: ['member:m1'], owner: false }, () =>
+      getOp.handler(nonOwnerCtx, { source_id: 'shared-ro', paths: ['notes/shared-awaiting.md'] }),
+    ) as RevisionReceipt;
+    expect(nonOwnerRes.verdict).toBe('fail_closed');
+    expect(nonOwnerRes.scope.scope_filtered).toBe(true);
+    expect(nonOwnerRes.paths[0]!.status).toBe('absent');
+
+    // 2b. Remote owner with write sourceId='default' and read-only federated allowedSources=['default','shared-ro']:
+    // read_only get_revision_receipt is permitted on 'shared-ro', while mutate replay_revision_effects(dry_run=false) MUST refuse!
+    const remoteOwnerCtx: OperationContext = {
+      engine,
+      config: { engine: 'pglite' } as GBrainConfig,
+      remote: true,
+      sourceId: 'default',
+      dryRun: false,
+      auth: { token: 'tok-owner-oauth', scopes: ['read', 'write'], clientId: 'owner-oauth', sourceId: 'default', allowedSources: ['default', 'shared-ro'] } as unknown as OperationContext['auth'],
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    const ownerReadShared = await withCallerAccess({ identity: ['owner:u1'], owner: true }, () =>
+      getOp.handler(remoteOwnerCtx, { source_id: 'shared-ro', revision: 'rev-shared-1', paths: ['notes/shared-awaiting.md'] }),
+    ) as RevisionReceipt;
+    expect(ownerReadShared.scope.scope_filtered).toBe(false);
+    expect(ownerReadShared.verdict).toBe('incomplete');
+
+    const ownerMutateShared = await withCallerAccess({ identity: ['owner:u1'], owner: true }, () =>
+      replayOp.handler(remoteOwnerCtx, { source_id: 'shared-ro', revision: 'rev-shared-1', paths: ['notes/shared-awaiting.md'], dry_run: false }),
+    ) as { refused: boolean; refusal_reason: string | null; executed_count: number };
+    expect(ownerMutateShared.refused).toBe(true);
+    expect(ownerMutateShared.refusal_reason).toBe('receipt_fail_closed');
+    expect(ownerMutateShared.executed_count).toBe(0);
+    const leakedSharedProj = await engine.executeRaw(
+      `SELECT slug, reason FROM page_projection_jobs WHERE slug = 'notes/shared-awaiting' AND reason = 'replay_revision_effects'`,
+    );
+    expect(leakedSharedProj).toEqual([]);
+
+    // 2c. invalid_params validation on bad source_id, unknown effect, negative limit
+    const localCtx: OperationContext = {
+      engine,
+      config: { engine: 'pglite' } as GBrainConfig,
+      remote: false,
+      sourceId: 'default',
+      dryRun: false,
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    await expect(getOp.handler(localCtx, { source_id: 'BAD SOURCE!!' })).rejects.toThrow(/Invalid source_id/);
+    await expect(getOp.handler(localCtx, { limit: -5 })).rejects.toThrow(/non-negative integer/);
+    await expect(replayOp.handler(localCtx, { effects: ['bogus'] })).rejects.toThrow(/Unknown effect/);
+
+    // 3. Uppercase/custom-slug source_path: replay enqueues canonical slug without clobbering active continuation lease,
+    // and deleted proof probes surviving facts under canonical slug!
+    const customSha = createHash('sha256').update('Custom slug body').digest('hex');
+    await engine.executeRaw(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
+       VALUES ('default', 'people/readme-custom', 'People/README.md', 'note', 'Readme', 'Custom slug body', $1)`,
+      [customSha],
+    );
+    const replayCustom = await replayRevisionEffects(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['People/README.md'],
+      embedding_enabled: false,
+      dry_run: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(replayCustom.refused).toBe(false);
+    expect(replayCustom.executed_count).toBe(1);
+    const customProj = await engine.executeRaw<{ slug: string; reason: string }>(
+      `SELECT slug, reason FROM page_projection_jobs WHERE slug = 'people/readme-custom'`,
+    );
+    expect(customProj).toHaveLength(1);
+    expect(customProj[0]!.reason).toBe('replay_revision_effects');
+
+    // Protect active segmented_projecting:* continuation lease from being clobbered on a newer content hash replay
+    await engine.executeRaw(
+      `UPDATE page_projection_jobs SET reason = 'segmented_projecting:run-active-1' WHERE slug = 'people/readme-custom'`,
+    );
+    await engine.executeRaw(
+      `UPDATE pages SET content_hash = $1 WHERE source_id = 'default' AND slug = 'people/readme-custom'`,
+      [createHash('sha256').update('Custom slug body v2').digest('hex')],
+    );
+    await replayRevisionEffects(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['People/README.md'],
+      embedding_enabled: false,
+      dry_run: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    const preservedLease = await engine.executeRaw<{ reason: string }>(
+      `SELECT reason FROM page_projection_jobs WHERE slug = 'people/readme-custom'`,
+    );
+    expect(preservedLease[0]!.reason).toBe('segmented_projecting:run-active-1');
+
+    // Deleted page with uppercase source_path & custom canonical slug: surviving fact on canonical slug blocks verified_absent!
+    await engine.executeRaw(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash, deleted_at)
+       VALUES ('default', 'people/old-custom', 'People/OldCustom.md', 'note', 'Old', 'Old body', $1, now())`,
+      [createHash('sha256').update('Old body').digest('hex')],
+    );
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, source)
+       VALUES ('default', 'people/old-custom', 'Surviving fact on canonical slug', 'preference', 'test')`,
+    );
+    const delCustomBlocked = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['People/OldCustom.md'],
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(delCustomBlocked.verdict).toBe('incomplete');
+    expect(delCustomBlocked.paths[0]!.deletion_proof!.derived_views_cleared.takes_and_facts).toBe(false);
+    expect(delCustomBlocked.paths[0]!.deletion_proof!.verified_absent).toBe(false);
+
+    // 4. DB-only source (last_commit = NULL): editing page produces a new content_sha256 -> replay is NOT locked out!
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, last_commit)
+       VALUES ('db-only-src', 'DB Only', '', NULL)
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    await engine.executeRaw(
+      `INSERT INTO pages (source_id, slug, source_path, type, title, compiled_truth, content_hash)
+       VALUES ('db-only-src', 'notes/db-edit', 'notes/db-edit.md', 'note', 'DB Edit', 'v1', $1)`,
+      [createHash('sha256').update('v1').digest('hex')],
+    );
+    const dbReplay1 = await replayRevisionEffects(engine, {
+      source_id: 'db-only-src',
+      paths: ['notes/db-edit.md'],
+      embedding_enabled: false,
+      dry_run: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(dbReplay1.executed_count).toBe(1);
+    await engine.executeRaw(
+      `UPDATE pages SET compiled_truth = 'v2', content_hash = $1 WHERE source_id = 'db-only-src' AND slug = 'notes/db-edit'`,
+      [createHash('sha256').update('v2').digest('hex')],
+    );
+    const dbReplay2 = await replayRevisionEffects(engine, {
+      source_id: 'db-only-src',
+      paths: ['notes/db-edit.md'],
+      embedding_enabled: false,
+      dry_run: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(dbReplay2.executed_count).toBe(1);
+    expect(dbReplay2.skipped_already_applied_count).toBe(0);
+
+    // 5. Live SQL paths: physical_purge (page_purges), sync-hold (GitHoldRecord code), write_gate_holds, missing source, replay_lease_busy, effects filter
+    const purgeReqId = randomUUID();
+    await engine.executeRaw(
+      `INSERT INTO page_purges (source_id, slug, content_hash, request_id)
+       VALUES ('default', 'notes/purged-only', $1, $2::uuid)`,
+      [createHash('sha256').update('purged').digest('hex'), purgeReqId],
+    );
+    const purgedReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['notes/purged-only.md'],
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(purgedReceipt.verdict).toBe('pass');
+    expect(purgedReceipt.paths[0]!.deletion_proof!.kind).toBe('physical_purge');
+    expect(purgedReceipt.paths[0]!.deletion_proof!.purge_receipt_id).toBe(purgeReqId);
+
+    await engine.executeRaw(
+      `INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
+       VALUES ('sync-hold', 'hold-oversize-1', $1::text::jsonb)`,
+      [JSON.stringify([{ source_id: 'default', incarnation: sourceIncarnation, path: 'assets/huge-file.md', code: 'over_size', meta: { reason: 'over_size' } }])],
+    );
+    await engine.executeRaw(
+      `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, payload, status)
+       VALUES ('fact', 'default', 'notes/gated-page', 'fp-gated-1', 1, 'hard', ARRAY['secret_scan'], '{}'::jsonb, 'held')`,
+    );
+    const holdsReceipt = await buildRevisionReceipt(engine, {
+      source_id: 'default',
+      revision: 'rev-live-100',
+      paths: ['assets/huge-file.md', 'notes/gated-page.md'],
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(holdsReceipt.verdict).toBe('incomplete');
+    expect(holdsReceipt.paths[0]!.status).toBe('skipped');
+    expect(holdsReceipt.paths[0]!.reason_code).toBe('over_size');
+    expect(holdsReceipt.paths[1]!.status).toBe('held');
+    expect(holdsReceipt.paths[1]!.reason_code).toBe('write_gate_secret_scan');
+
+    const missingSrc = await buildRevisionReceipt(engine, {
+      source_id: 'no-such-source-999',
+      embedding_enabled: false,
+      caller: { principals: ['owner:local'], role: 'owner', remote: false },
+    });
+    expect(missingSrc.verdict).toBe('fail_closed');
+    expect(missingSrc.degraded).toBe(true);
+
+    // replay_lease_busy + effects subset filtering
+    const leaseMgr = new MonotonicLease(engine);
+    const heldLease = await leaseMgr.acquire('replay-revision:default:rev-live-100', 'busy-holder', 30_000);
+    expect(heldLease.acquired).toBe(true);
+    try {
+      const busyReplay = await replayRevisionEffects(engine, {
+        source_id: 'default',
+        revision: 'rev-live-100',
+        paths: ['companies/beta-example.md'],
+        effects: ['index'],
+        embedding_enabled: true,
+        dry_run: false,
+        caller: { principals: ['owner:local'], role: 'owner', remote: false },
+      });
+      expect(busyReplay.refused).toBe(true);
+      expect(busyReplay.refusal_reason).toBe('replay_lease_busy');
+      expect(busyReplay.planned_actions.every((a) => a.effect === 'index')).toBe(true);
+    } finally {
+      if (heldLease.acquired) await leaseMgr.release(heldLease.handle);
+    }
   });
 });

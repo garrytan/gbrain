@@ -4,21 +4,16 @@
  *
  * Uses MonotonicLease + JobEffectCheckpoint to ensure duplicate replay calls
  * for the same (brain_id, source_id, source_incarnation, resolved_revision,
- * effect, path) commit at most once with zero duplicate side effects.
+ * generation_seq, content_sha256, effect, path) commit at most once with zero
+ * duplicate side effects.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { queuePageProjectionJob } from '../engine-sql/projection-rebuild.ts';
+import { queueReplayProjectionJobTxSql } from '../engine-sql/revision-receipt.ts';
+import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { JobEffectCheckpoint } from '../work-lease/effect-checkpoint.ts';
 import { MonotonicLease } from '../work-lease/monotonic-lease.ts';
-import type { WorkLeaseSqlExec } from '../engine-sql/work-lease.ts';
 import { buildRevisionReceipt } from './sql-adapter.ts';
-
-export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
-
-function pathToSlug(p: string): string {
-  return p.replace(/\\/g, '/').replace(/^\/+/, '').trim().replace(/\.md$/i, '');
-}
 import {
   REVISION_RECEIPT_CONTRACT_REVISION,
   REVISION_RECEIPT_SCHEMA_VERSION,
@@ -29,11 +24,23 @@ import {
   type RevisionReceipt,
 } from './types.ts';
 
+export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
+
+function parseNumericPageId(pageId: string | null): number | null {
+  if (!pageId) return null;
+  const m = /^pg-(\d+)$/.exec(pageId);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 function computeEffectKey(args: {
   brainId: string;
   sourceId: string;
   sourceIncarnation: string;
   resolvedRevision: string;
+  generationSeq: number;
+  contentSha256: string | null;
   effect: RevisionEffectName;
   path: string | null;
 }): string {
@@ -42,6 +49,8 @@ function computeEffectKey(args: {
     args.sourceId,
     args.sourceIncarnation,
     args.resolvedRevision,
+    String(args.generationSeq),
+    args.contentSha256 ?? '',
     args.effect,
     args.path ?? '*',
   ].join('\0');
@@ -57,13 +66,20 @@ export function planReplayActions(
   const actions: ReplayEffectAction[] = [];
   const seen = new Set<string>();
 
-  const pushAction = (effect: RevisionEffectName, path: string | null, reasonCode: string) => {
+  const pushAction = (
+    effect: RevisionEffectName,
+    path: string | null,
+    reasonCode: string,
+    contentSha256: string | null = null,
+  ) => {
     if (allowed && !allowed.has(effect)) return;
     const key = computeEffectKey({
       brainId: receipt.brain_id,
       sourceId: receipt.source_id,
       sourceIncarnation: receipt.source_incarnation,
       resolvedRevision: receipt.resolved_revision!,
+      generationSeq: receipt.generation.generation_seq,
+      contentSha256,
       effect,
       path,
     });
@@ -80,17 +96,18 @@ export function planReplayActions(
 
   for (const p of receipt.paths) {
     if (!p.replay_eligible) continue;
+    const pathSha = p.applied_evidence?.expected_content_sha256 ?? p.content_sha256 ?? null;
     if (p.applied_evidence) {
       if (p.applied_evidence.index.state === 'pending' || p.applied_evidence.index.state === 'stale' || p.applied_evidence.index.state === 'failed') {
-        pushAction('index', p.path, p.reason_code ?? `index_${p.applied_evidence.index.state}`);
+        pushAction('index', p.path, p.reason_code ?? `index_${p.applied_evidence.index.state}`, pathSha);
       }
       if (p.applied_evidence.embed.state === 'pending' || p.applied_evidence.embed.state === 'stale' || p.applied_evidence.embed.state === 'failed') {
-        pushAction('embed', p.path, p.reason_code ?? `embed_${p.applied_evidence.embed.state}`);
+        pushAction('embed', p.path, p.reason_code ?? `embed_${p.applied_evidence.embed.state}`, pathSha);
       }
     } else if (p.status === 'deleted' && p.deletion_proof && !p.deletion_proof.verified_absent) {
-      pushAction('index', p.path, p.reason_code ?? 'deletion_views_uncleared');
+      pushAction('index', p.path, p.reason_code ?? 'deletion_views_uncleared', p.deletion_proof.prior_content_sha256);
     } else if (p.status === 'held' && p.hold_or_skip?.recoverable) {
-      pushAction('index', p.path, p.hold_or_skip.reason_code);
+      pushAction('index', p.path, p.hold_or_skip.reason_code, pathSha);
     }
   }
 
@@ -101,7 +118,7 @@ export function planReplayActions(
     if (eff.state === 'pending' || eff.state === 'failed') {
       const hasPathAction = actions.some((a) => a.effect === name);
       if (!hasPathAction) {
-        pushAction(name, null, eff.error_code ?? `effect_${name}_${eff.state}`);
+        pushAction(name, null, eff.error_code ?? `effect_${name}_${eff.state}`, null);
       }
     }
   }
@@ -181,28 +198,32 @@ export async function replayRevisionEffects(
   let executedCount = 0;
   let skippedCount = 0;
   let refusedAny = false;
+  let refusalReason: string | null = null;
   const results: ReplayEffectAction[] = [];
 
   try {
     const pathEntryByPath = new Map(receipt.paths.map((p) => [p.path, p]));
     for (const action of planned) {
       const targetEntry = action.path ? pathEntryByPath.get(action.path) : undefined;
+      const targetPageId = parseNumericPageId(targetEntry?.page_id ?? null);
       const canQueueProjection =
         action.effect === 'index' &&
         action.path !== null &&
         action.path.length > 0 &&
         targetEntry !== undefined &&
-        targetEntry.page_id !== null &&
+        targetPageId !== null &&
         targetEntry.status !== 'deleted' &&
         targetEntry.status !== 'held' &&
         targetEntry.status !== 'skipped' &&
         targetEntry.status !== 'absent';
       if (!opts.executor && !canQueueProjection) {
         refusedAny = true;
+        refusalReason = refusalReason ?? 'live_replay_executor_required';
         results.push({ ...action, status: 'refused' });
         continue;
       }
 
+      let livePageMissing = false;
       const outcome = await ckpt.runIdempotentEffect({
         checkpointKey: ckptKey,
         effectKey: action.effect_key,
@@ -212,15 +233,26 @@ export async function replayRevisionEffects(
             await opts.executor(action, tx);
             return;
           }
-          await queuePageProjectionJob(
-            tx.executeRaw.bind(tx),
+          const queued = await queueReplayProjectionJobTxSql(
+            tx,
             receipt.source_id,
-            pathToSlug(action.path!),
+            targetPageId!,
             'replay_revision_effects',
           );
+          if (!queued) {
+            livePageMissing = true;
+            throw new Error('replay_target_page_missing');
+          }
         },
+      }).catch((err: unknown) => {
+        if (livePageMissing) return null;
+        throw err;
       });
-      if (outcome.alreadyCommitted) {
+      if (outcome === null) {
+        refusedAny = true;
+        refusalReason = refusalReason ?? 'replay_target_page_missing';
+        results.push({ ...action, status: 'refused' });
+      } else if (outcome.alreadyCommitted) {
         skippedCount += 1;
         results.push({ ...action, status: 'skipped_already_applied' });
       } else {
@@ -247,7 +279,7 @@ export async function replayRevisionEffects(
     resolved_revision: receipt.resolved_revision,
     dry_run: false,
     refused: refusedAny,
-    refusal_reason: refusedAny ? 'live_replay_executor_required' : null,
+    refusal_reason: refusedAny ? (refusalReason ?? 'live_replay_executor_required') : null,
     receipt_verdict: receipt.verdict,
     planned_actions: results,
     executed_count: executedCount,

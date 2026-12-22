@@ -1444,7 +1444,7 @@ export class MinionQueue {
         `UPDATE minion_jobs SET status = 'completed', result = $1::jsonb,
           finished_at = now(), lock_token = NULL, lock_until = NULL, updated_at = now()
          WHERE id = $2 AND status = 'active' AND lock_token = $3
-           AND ($4::int IS NULL OR claim_generation = $4)
+           AND ($4::bigint IS NULL OR claim_generation = $4)
          RETURNING *`,
         [result ?? null, id, lockToken, claimGeneration ?? null]
       );
@@ -1554,7 +1554,7 @@ export class MinionQueue {
           result = COALESCE($7::jsonb, result),
           lock_token = NULL, lock_until = NULL, updated_at = now()
          WHERE id = $5 AND status = 'active' AND lock_token = $6
-           AND ($8::int IS NULL OR claim_generation = $8)
+           AND ($8::bigint IS NULL OR claim_generation = $8)
          RETURNING *`,
         [newStatus, errorText, errorText, backoffMs ?? 0, id, lockToken, result ?? null, claimGeneration ?? null]
       );
@@ -1674,7 +1674,7 @@ export class MinionQueue {
         delay_until = now() + ($2::double precision * interval '1 millisecond'),
         started_at = NULL,
         lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $3 AND status = 'active' AND lock_token = $4 AND ($5::int IS NULL OR claim_generation = $5)
+       WHERE id = $3 AND status = 'active' AND lock_token = $4 AND ($5::bigint IS NULL OR claim_generation = $5)
        RETURNING *`,
       [errorText, backoffMs, id, lockToken, claimGeneration ?? null],
     );
@@ -1695,7 +1695,7 @@ export class MinionQueue {
         delay_until = now() + ($2::double precision * interval '1 millisecond'),
         started_at = NULL, timeout_at = NULL,
         lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $3 AND status = 'active' AND lock_token = $4 AND ($5::int IS NULL OR claim_generation = $5)
+       WHERE id = $3 AND status = 'active' AND lock_token = $4 AND ($5::bigint IS NULL OR claim_generation = $5)
        RETURNING *`,
       [note, Math.max(0, delayMs), id, lockToken, claimGeneration ?? null],
     );
@@ -1738,7 +1738,7 @@ export class MinionQueue {
   async updateProgress(id: number, lockToken: string, progress: unknown, claimGeneration?: number): Promise<boolean> {
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET progress = $1::jsonb, updated_at = now()
-       WHERE id = $2 AND status = 'active' AND lock_token = $3 AND ($4::int IS NULL OR claim_generation = $4)
+       WHERE id = $2 AND status = 'active' AND lock_token = $3 AND ($4::bigint IS NULL OR claim_generation = $4)
        RETURNING id`,
       [progress, id, lockToken, claimGeneration ?? null]
     );
@@ -1768,7 +1768,7 @@ export class MinionQueue {
     // CONNECTION_ENDED drops that look like lock-expiry and orphan the job.
     const rows = await this.engine.executeRawDirect<Record<string, unknown>>(
       `UPDATE minion_jobs SET lock_until = now() + ($1::double precision * interval '1 millisecond'), updated_at = now()
-       WHERE id = $2 AND lock_token = $3 AND status = 'active' AND ($4::int IS NULL OR claim_generation = $4)
+       WHERE id = $2 AND lock_token = $3 AND status = 'active' AND ($4::bigint IS NULL OR claim_generation = $4)
        RETURNING id`,
       [lockDurationMs, id, lockToken, opts?.claimGeneration ?? null],
       opts

@@ -135,8 +135,14 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     if (!winner.acquired) throw new Error('expected winner');
     expect(winner.handle.epoch).toBe(1n);
 
-    // Expire and take over -> epoch 2, stale winner fenced out of DB write!
-    await engine.executeRaw(`UPDATE gbrain_cycle_locks SET ttl_expires_at = now() - interval '5 seconds' WHERE id = $1`, [key]);
+    // Confirm zero gbrain_cycle_locks pollution, then expire and take over -> epoch 2!
+    expect(await engine.executeRaw(`SELECT id FROM gbrain_cycle_locks WHERE id = $1`, [key])).toEqual([]);
+    await engine.executeRaw(
+      `UPDATE op_checkpoints
+       SET completed_keys = jsonb_set(completed_keys, '{0,ttl_expires_at}', to_jsonb((now() - interval '5 seconds')::text))
+       WHERE op = 'work-lease-epoch' AND fingerprint = $1`,
+      [key],
+    );
     const successor = await leaseMgr.acquire(key, 'racer-successor', 30_000);
     expect(successor.acquired).toBe(true);
     if (!successor.acquired) throw new Error('expected successor');

@@ -44,10 +44,19 @@ describe('T-WL-1..5: MonotonicLease, JobEffectCheckpoint, and MinionQueue fencin
     expect(blocked.acquired).toBe(false);
     expect(await leaseMgr.readCurrentEpoch(key)).toBe(1n);
 
-    // Expire worker-a's TTL in DB (simulate process pause / network stall).
-    await engine.executeRaw(
-      `UPDATE gbrain_cycle_locks SET ttl_expires_at = now() - interval '5 seconds' WHERE id = $1`,
+    // Verify MonotonicLease never pollutes gbrain_cycle_locks (zero interference with legacy writer locks / doctor stale_locks).
+    const cycleRows = await engine.executeRaw<{ id: string }>(
+      `SELECT id FROM gbrain_cycle_locks WHERE id = $1`,
       [key],
+    );
+    expect(cycleRows).toEqual([]);
+
+    // Expire worker-a's TTL in op_checkpoints (simulate process pause / network stall).
+    await engine.executeRaw(
+      `UPDATE op_checkpoints
+       SET completed_keys = jsonb_set(completed_keys, '{0,ttl_expires_at}', to_jsonb((now() - interval '5 seconds')::text))
+       WHERE op = $1 AND fingerprint = $2`,
+      [WORK_LEASE_EPOCH_OP, key],
     );
 
     // Worker B takes over -> epoch advances strictly to 2n.
@@ -75,7 +84,10 @@ describe('T-WL-1..5: MonotonicLease, JobEffectCheckpoint, and MinionQueue fencin
     const leaked = await engine.executeRaw(`SELECT key FROM config WHERE key = 'stale_worker_a_write'`);
     expect(leaked).toEqual([]);
 
-    // Active worker B succeeds inside fenced transaction and then releases; next acquire advances epoch to 3n.
+    // Stale worker A's release MUST return false and preserve worker B's active lease.
+    expect(await leaseMgr.release(a.handle)).toBe(false);
+
+    // Active worker B still succeeds inside fenced transaction and then releases; next acquire advances epoch to 3n.
     await leaseMgr.withFencedTransaction(b.handle, async (tx) => {
       await tx.executeRaw(
         `INSERT INTO config (key, value) VALUES ('worker_b_write', '"ok"'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
@@ -93,14 +105,17 @@ describe('T-WL-1..5: MonotonicLease, JobEffectCheckpoint, and MinionQueue fencin
     const shortAcq = await leaseMgr.acquire('lease:mid-tx-expiry', 'holder-short', 120);
     expect(shortAcq.acquired).toBe(true);
     if (!shortAcq.acquired) throw new Error('expected short lease acquire');
+    let midTxBodyRan = false;
     await expect(
       leaseMgr.withFencedTransaction(shortAcq.handle, async (tx) => {
+        midTxBodyRan = true;
         await tx.executeRaw(
           `INSERT INTO config (key, value) VALUES ('mid_tx_expired_write', '"bad"'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
         );
         await tx.executeRaw(`SELECT pg_sleep(0.25)`);
       }),
     ).rejects.toBeInstanceOf(LeaseFencedError);
+    expect(midTxBodyRan).toBe(true);
     const leakedMidTx = await engine.executeRaw(`SELECT key FROM config WHERE key = 'mid_tx_expired_write'`);
     expect(leakedMidTx).toEqual([]);
   });
@@ -236,11 +251,28 @@ describe('T-WL-1..5: MonotonicLease, JobEffectCheckpoint, and MinionQueue fencin
     });
     expect(secondInsert).toBe(false);
 
-    const inboxRows = await engine.executeRaw<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM minion_inbox WHERE job_id = $1 AND payload->>'type' = 'child_done'`,
+    // A user/agent send_job_message carrying malformed type='child_done' (non-integer child_id)
+    // must NOT crash CHILD_DONE_DEDUP_SQL with 22P02 or block future legitimate child_done delivery.
+    await engine.executeRaw(
+      `INSERT INTO minion_inbox (job_id, sender, payload) VALUES ($1, 'user', '{"type":"child_done","child_id":"not-an-int","child_claim_generation":"bad"}'::jsonb)`,
       [parent.id],
     );
-    expect(inboxRows).toHaveLength(1);
+    const nextGenInsert = await insertChildDoneDedup(engine, parent.id, {
+      type: 'child_done',
+      child_id: child.id,
+      child_claim_generation: claimed!.claim_generation + 1,
+      job_name: child.name,
+      result: { answer: 43 },
+      outcome: 'complete',
+    });
+    expect(nextGenInsert).toBe(true);
+
+    const inboxRows = await engine.executeRaw<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM minion_inbox WHERE job_id = $1 AND sender = 'minions' AND payload->>'type' = 'child_done' ORDER BY id`,
+      [parent.id],
+    );
+    expect(inboxRows).toHaveLength(2);
     expect(inboxRows[0]!.payload.child_claim_generation).toBe(1);
+    expect(inboxRows[1]!.payload.child_claim_generation).toBe(2);
   });
 });
