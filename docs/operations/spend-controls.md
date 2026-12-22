@@ -114,7 +114,9 @@ exception: under a derived or default cap its calls are not limited. The totals
 say how many calls were not counted because their cost is unknown. The approval
 question says which of this applies, and `book-mirror`, `reindex --synopsis`
 and `jobs list --group` show what was approved and what was really spent, also
-when it went over.
+when it went over. A job queued by an earlier run keeps that run's approval, so
+`book-mirror` and `reindex --synopsis` then name both approvals and what each
+one spent.
 
 When settled spend reaches the cap the job dies with `derived_cap_exhausted` or
 `cost_cap_exceeded`, the group amounts and the rerun command. `--max-usd off`

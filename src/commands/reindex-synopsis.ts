@@ -19,6 +19,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import type { MinionJob } from '../core/minions/types.ts';
+import type { jobsSpend } from '../core/minions/spend-authorization.ts';
 import {
   SYNOPSIS_SWEEP_ARGV,
   SYNOPSIS_SWEEP_JOB,
@@ -34,7 +35,8 @@ const TERMINAL = new Set(['completed', 'failed', 'dead', 'cancelled']);
 export interface SynopsisSweepRun {
   group_id: string;
   cap_usd: number | null;
-  spent_usd?: number;
+  /** Per approval the jobs of this run carry: a job queued earlier keeps its own. */
+  spend: Awaited<ReturnType<typeof jobsSpend>>['groups'];
   job_ids: number[];
   /** Pages whose job at their current text revision already finished in an earlier run (not queued again). */
   already_attempted: number;
@@ -155,7 +157,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
 
   const { requireConsent } = await import('../core/consent.ts');
   const { engineConsentEnv } = await import('../core/consent-cli.ts');
-  const { groupSpendLine, jobGroupAmounts, jobSpendAuthorization, spendSubmitSummary } = await import('../core/minions/spend-authorization.ts');
+  const { jobSpendAuthorization, jobsSpend, spendSubmitSummary } = await import('../core/minions/spend-authorization.ts');
   const argv = ['gbrain', 'reindex', ...args.filter(a => a !== '--yes' && a !== '--json')];
   const previewArgv = argv.filter((a, i) => a !== '--max-usd' && argv[i - 1] !== '--max-usd' && !a.startsWith('--max-usd='));
   const auth = await requireConsent({
@@ -221,10 +223,9 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
 
   const finished = await engine.executeRaw<{ id: number | string; status: string; result: unknown; error_text: string | null }>(
     'SELECT id, status, result, error_text FROM minion_jobs WHERE id = ANY($1::int[])', [jobs.map(j => j.id)]);
-  const run: SynopsisSweepRun = { group_id: spend.group_id, cap_usd: spend.cap_usd, job_ids: jobs.map(j => j.id), already_attempted: alreadyAttempted,
+  const spent = await jobsSpend(engine, spend, pendingIds);
+  const run: SynopsisSweepRun = { group_id: spend.group_id, cap_usd: spend.cap_usd, job_ids: jobs.map(j => j.id), already_attempted: alreadyAttempted, spend: spent.groups,
     synopsis: 0, title: 0, skipped: 0, failed: 0 };
-  const amounts = await jobGroupAmounts(engine, spend);
-  if (amounts) run.spent_usd = amounts.spent_usd;
   for (const row of finished) {
     const result = (typeof row.result === 'string' ? JSON.parse(row.result) : row.result) as { mode_applied?: string } | null;
     if (row.status !== 'completed') { run.failed++; continue; }
@@ -234,7 +235,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   }
   const coverageAfter = await readSynopsisCoverage(engine, { config: plan.config, ...(sourceId ? { sourceIds: [sourceId] } : {}) });
   say(`  Done: ${run.synopsis} page(s) on the synopsis tier, ${run.title} on the title tier (synopsis refused), ${run.skipped} skipped, ${run.failed} failed.`);
-  if (amounts) say(`  ${groupSpendLine('reindex --synopsis', amounts)}`);
+  for (const line of spent.lines) say(`  ${line}`);
   if (run.failed) say(`  Failed jobs keep their reason: gbrain jobs list --status dead. Run the same command again to resume.`);
   say(`  ${formatSynopsisCoverageLine(coverageAfter)}`);
   if (run.failed) setCliExitVerdict(1);

@@ -228,6 +228,7 @@ test/git-writer-safety-7381.serial.test.ts	R1	R1: mutates process.env (GBRAIN_GI
 test/git-listing-memo.serial.test.ts	R1	R1: puts a git-counting shim on process.env.PATH for every spawn in the process (git child processes inherit it, so withEnv cannot scope it)
 test/git-remote-durable.serial.test.ts	R1	R1: mutates process.env (GBRAIN_GIT_ALLOW_FILE_TRANSPORT)
 test/git-remote-pull-file-transport.serial.test.ts	R1	R1: mutates process.env (GBRAIN_GIT_ALLOW_FILE_TRANSPORT)
+test/group-spend-13350.serial.test.ts	global-state	global-state: sets the process-wide spend group retry delay (__setGroupPressureRetryMsForTests); restored in afterAll
 test/google-connect-cmd.serial.test.ts	global-state	global-state: spyOn console.error; patches process stdout/stderr/console
 test/google-api-access-cmd-7073.serial.test.ts	global-state	global-state: replaces globalThis.fetch and patches process stdout/stderr for google status and setup
 test/google-personal-connect.serial.test.ts	global-state	global-state: patches process.stdout/stderr.write, process.exit, process.stdin.isTTY and globalThis.fetch, and runs CLI commands that set the process exit verdict

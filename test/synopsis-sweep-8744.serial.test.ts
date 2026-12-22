@@ -33,6 +33,9 @@ import { __setChatTransportForTests, __setEmbedTransportForTests, configureGatew
 import { checkSynopsisTierCoverage } from '../src/commands/doctor/checks/synopsis-coverage.ts';
 import { runReindexSynopsis } from '../src/commands/reindex-synopsis.ts';
 import { runModeSwitchUx } from '../src/core/search/mode-switch-ux.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { jobSpendAuthorization } from '../src/core/minions/spend-authorization.ts';
+import { SYNOPSIS_SWEEP_JOB } from '../src/core/synopsis-sweep.ts';
 import { estimateSynopsisCallUsd, SYNOPSIS_MAX_TOKENS } from '../src/core/page-summary.ts';
 import { reservationCostUsd } from '../src/core/budget/reservation-cost.ts';
 import { lookupEmbeddingPrice } from '../src/core/embedding-pricing.ts';
@@ -225,6 +228,17 @@ for (const kind of testBackends()) describe(`#8744 synopsis sweep (${kind})`, ()
     expect(rerun.mode).toBe('preview');
     expect(rerun.plan!.pages).toEqual([]);
     expect(chatCalls).toBe(0);
+  });
+
+  test('a job queued earlier keeps its approval: the run reports what was spent under that one (#13350)', async () => {
+    await importFromContent(engine, 'notes/epsilon-example', body('Epsilon example', 2), { sourceId: 'default' });
+    const [page] = (await quiet(() => runReindexSynopsis(engine, ['--synopsis']))).plan!.pages;
+    const earlier = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: 7, cap_source: 'user', via: 'max_usd' }, { command: 'reindex --synopsis', of: 1 });
+    await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: page!.slug, expected_source_id: page!.source_id },
+      { idempotency_key: `${SYNOPSIS_SWEEP_JOB}:${page!.source_id}:${page!.slug}:${page!.revision}` }, { allowProtectedSubmit: true, spendAuthorization: earlier });
+    const { run } = await quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', '--max-usd', '5'], { pollMs: 100 }));
+    expect(run).toMatchObject({ synopsis: 1, failed: 0, cap_usd: 5 });
+    expect(run!.spend).toMatchObject([{ group_id: earlier.group_id, cap_usd: 7 }]);
   });
 
   test('--yes --json: stdout is one JSON document, the in-process worker logs go to stderr', async () => {

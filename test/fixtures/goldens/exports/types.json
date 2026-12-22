@@ -4720,6 +4720,7 @@
           "model: string",
           "onAdmitted?: ((reservationIds: readonly string[]) => void) | undefined",
           "operation: string",
+          "rateMultiplier?: number | undefined",
           "route?: \"batch\" | undefined"
         ],
         "name": "AIInvocation"

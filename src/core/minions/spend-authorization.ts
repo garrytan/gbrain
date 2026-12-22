@@ -127,10 +127,10 @@ export function groupAmounts(record: SpendAuthorization, spend: GroupSpend) {
   };
 }
 
-/** What a finished command spent, next to what was approved. */
-export function groupSpendLine(command: string, g: ReturnType<typeof groupAmounts>): string {
+/** What a finished command spent, next to what was approved. `earlier` marks an approval given before this run. */
+export function groupSpendLine(command: string, g: ReturnType<typeof groupAmounts>, earlier = false): string {
   const over = g.cap_usd === null ? 0 : usd(cents(g.spent_usd) - cents(g.cap_usd));
-  return `[spend] ${command}: spent $${g.spent_usd.toFixed(2)}${g.cap_usd === null ? ' (uncapped)' : ` of the approved $${g.cap_usd.toFixed(2)}`}`
+  return `[spend] ${command}${earlier ? ` (earlier approval ${g.group_id}, in total)` : ''}: spent $${g.spent_usd.toFixed(2)}${g.cap_usd === null ? ' (uncapped)' : ` of the approved $${g.cap_usd.toFixed(2)}`}`
     + `${over > 0 ? `, $${over.toFixed(2)} over.` : '.'}`
     + `${g.reserved_usd > 0 ? ` Up to $${g.reserved_usd.toFixed(2)} more is held by calls that have not reported their cost.` : ''}`
     + `${g.uncounted_calls ? ` ${g.uncounted_calls} call${g.uncounted_calls === 1 ? '' : 's'} whose cost is unknown ${g.uncounted_calls === 1 ? 'is' : 'are'} not counted.` : ''}`;
@@ -140,6 +140,23 @@ export function groupSpendLine(command: string, g: ReturnType<typeof groupAmount
 export async function jobGroupAmounts(engine: BrainEngine, record: SpendAuthorization): Promise<ReturnType<typeof groupAmounts> | null> {
   try { return groupAmounts(record, await readGroupSpend(engine, `group:${record.group_id}`)); }
   catch { return null; }
+}
+
+/**
+ * What each approval that `jobIds` carry has spent, and a line for each. A resubmitted job can keep an earlier
+ * approval, so its spending is not under this run's `record`.
+ */
+export async function jobsSpend(engine: BrainEngine, record: SpendAuthorization, jobIds: readonly number[]) {
+  const { MinionQueue } = await import('./queue.ts');
+  const queue = new MinionQueue(engine);
+  const records = new Map<string, SpendAuthorization>();
+  for (const id of jobIds) {
+    const own = (await queue.getJob(id))?.spend_authorization;
+    if (own) records.set(own.group_id, own);
+  }
+  if (records.size === 0) records.set(record.group_id, record);
+  const groups = (await Promise.all([...records.values()].map(r => jobGroupAmounts(engine, r)))).filter(g => g !== null);
+  return { groups, lines: groups.map(g => groupSpendLine(record.command, g, g.group_id !== record.group_id)) };
 }
 
 const GROUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

@@ -48,7 +48,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
 import { waitForCompletion, TimeoutError } from '../core/minions/wait-for-completion.ts';
 import type { MinionJob, MinionJobInput, SubagentHandlerData } from '../core/minions/types.ts';
-import { groupSpendLine, jobGroupAmounts, jobSpendAuthorization, spendSubmitSummary } from '../core/minions/spend-authorization.ts';
+import { jobSpendAuthorization, jobsSpend, spendSubmitSummary } from '../core/minions/spend-authorization.ts';
 import { operations } from '../core/operations.ts';
 import { loadConfig } from '../core/config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -546,8 +546,8 @@ export async function runBookMirrorCmd(engine: BrainEngine, args: string[]): Pro
   process.stderr.write(
     `\nassembled: ${completed} chapters successful, ${failed} failed.\n`
   );
-  const amounts = await jobGroupAmounts(engine, spend);
-  if (amounts) process.stderr.write(`${groupSpendLine('book-mirror', amounts)}\n`);
+  const spent = await jobsSpend(engine, spend, childIds);
+  for (const line of spent.lines) process.stderr.write(`${line}\n`);
 
   if (completed === 0) {
     console.error(`gbrain book-mirror: every chapter failed. Not writing the brain page. Re-run after diagnosing.`);
@@ -571,7 +571,7 @@ export async function runBookMirrorCmd(engine: BrainEngine, args: string[]): Pro
     chapters_total: chapters.length,
     chapters_completed: completed,
     chapters_failed: failed,
-    ...(amounts ? { cap_usd: amounts.cap_usd, spent_usd: amounts.spent_usd, reserved_usd: amounts.reserved_usd } : {}),
+    spend: spent.groups,
   }) + '\n');
 
   if (failed > 0) {

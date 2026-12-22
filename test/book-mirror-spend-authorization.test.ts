@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { prepareBookMirrorPublication, runBookMirrorCmd } from '../src/commands/book-mirror.ts';
 import { operations } from '../src/core/operations.ts';
+import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
 import { parseSpendAuthorization } from '../src/core/minions/spend-authorization.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -33,11 +34,11 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(args: string[]): Promise<string> {
+async function run(args: string[], out: string[] = []): Promise<string> {
   const err: string[] = [];
   const spies = [
     spyOn(process.stderr, 'write').mockImplementation(((c: string) => { err.push(String(c)); return true; }) as never),
-    spyOn(process.stdout, 'write').mockImplementation((() => true) as never),
+    spyOn(process.stdout, 'write').mockImplementation(((c: string) => { out.push(String(c)); return true; }) as never),
   ];
   try {
     await withEnv({ GBRAIN_HOME: dir, GBRAIN_INTERACTIVE: undefined }, () => runBookMirrorCmd(engine, args));
@@ -68,6 +69,31 @@ describe('book-mirror spend authorization', () => {
     const groups = await engine.executeRaw<{ g: string }>(`SELECT DISTINCT spend_authorization->>'group_id' AS g FROM minion_jobs`);
     expect(groups).toEqual([{ g: group_id }]);
   });
+
+  test('a run that waits for chapters an earlier run queued reports what the chapters spent under the approval they carry', async () => {
+    const args = ['--chapters-dir', dir, '--slug', 'a-book', '--model', 'anthropic:claude-opus-4-7', '--max-usd', '20'];
+    const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+    try {
+      const [{ group_id, cap }] = await engine.executeRaw<{ group_id: string; cap: number }>(
+        `SELECT spend_authorization->>'group_id' AS group_id, (spend_authorization->>'cap_usd')::float8 AS cap FROM minion_jobs WHERE name = 'subagent' LIMIT 1`);
+      const paid = await reserveGroup(engine, { budgetKey: `group:${group_id}`, capCents: 100, estimatedCents: 30, model: 'claude-opus-4-7', provider: 'anthropic' });
+      await settle(engine, paid.reservationId, 30);
+      await engine.executeRaw(`UPDATE minion_jobs SET status = 'completed', result = '{"result":"A mirrored chapter."}'::jsonb WHERE name = 'subagent'`);
+      const out: string[] = [];
+      const stderr = await run(args, out);
+      expect(stderr).toContain(`[spend] book-mirror (earlier approval ${group_id}, in total): spent $0.30 of the approved $${cap.toFixed(2)}.`);
+      expect(stderr).not.toContain('spent $0.00');
+      expect(JSON.parse(out.join('')).spend).toMatchObject([{ group_id, spent_usd: 0.3 }]);
+
+      await engine.executeRaw(`DELETE FROM minion_jobs WHERE id = (SELECT max(id) FROM minion_jobs WHERE name = 'subagent')`);
+      const finish = setInterval(() => void engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'completed', result = '{"result":"Another chapter."}'::jsonb WHERE name = 'subagent' AND status = 'waiting'`), 100);
+      const mixed = await run(args).finally(() => clearInterval(finish));
+      expect(mixed).toContain(`(earlier approval ${group_id}, in total): spent $0.30`);
+      expect(mixed).toContain('[spend] book-mirror: spent $0.00 of the approved $20.00.');
+    } finally { if (tty) Object.defineProperty(process.stdout, 'isTTY', tty); else delete (process.stdout as { isTTY?: boolean }).isTTY; }
+  }, 30_000);
 });
 
 describe('book-mirror publication refusals name their next step', () => {
