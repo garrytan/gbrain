@@ -24,6 +24,7 @@ import {
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   offerCoversBody,
+  offerWithdrawn,
   probeCutCFactsReceiptsSql,
   readDerivedCoverageRowSql,
   readFactsCoverageHealthSql,
@@ -33,6 +34,7 @@ import {
   renewDerivedCoverageLeaseSql,
   resetHeldDerivedCoverageForRetrySql,
   SHUTDOWN_POST_DISPATCH,
+  SKIPPED_CUT_C,
   type DerivedCoverageOutcome,
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
@@ -799,7 +801,8 @@ export async function resetHeldDerivedCoverageForJobRetry(
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
   const expectedRevision = typeof data.revision === 'string' && data.revision.length > 0 ? data.revision : null;
   const jobId = priorJob.id != null ? String(priorJob.id) : null;
-  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, expectedRevision, mode, jobId }).catch((err) => {
+  const unmanaged = typeof data.persistence_request_id === 'string' ? undefined : { hashExtractable: computeExtractableContentHash };
+  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, expectedRevision, mode, jobId, unmanaged }).catch((err) => {
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return 0;
   });
@@ -900,7 +903,7 @@ async function handleTerminalSkipInReconcile(
       readRevision: row.knowledge_revision,
       outcome: 'uncertain_reconciling',
       policyHash: row.policy_hash,
-      errorCode: `skipped_cut_c_in_progress_${reason}`,
+      errorCode: `${SKIPPED_CUT_C}in_progress_${reason}`,
       retryDelayMs: 60_000,
       budgetDelta: 0,
       preserveDispatchedAt: true,
@@ -915,7 +918,7 @@ async function handleTerminalSkipInReconcile(
     readRevision: row.knowledge_revision,
     outcome: 'ambiguous_held',
     policyHash: row.policy_hash,
-    errorCode: `skipped_cut_c_${reason}`,
+    errorCode: `${SKIPPED_CUT_C}${reason}`,
     budgetDelta: 0,
     preserveDispatchedAt: true,
     clearAuthority: true,
@@ -998,6 +1001,11 @@ export async function reconcileDueFactsPages(
       const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
       const sessionKey = row.write_policy?.session_key ?? `put_page:${row.slug}`;
       const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
+      if (!managed && offerWithdrawn(row)) {
+        await handleTerminalSkipInReconcile(engine, row, 'text_not_offered');
+        res.skippedPolicy++;
+        continue;
+      }
       if (!managed && row.write_policy) {
         const segmented = isSegmentedPage(snap.page);
         const body = {
@@ -1052,7 +1060,7 @@ export async function reconcileDueFactsPages(
         readRevision: row.knowledge_revision,
         outcome: hasCutC ? 'uncertain_reconciling' : 'deferred',
         policyHash: row.policy_hash,
-        errorCode: row.last_error_code === SHUTDOWN_POST_DISPATCH ? SHUTDOWN_POST_DISPATCH : `reconcile_${errCode}`,
+        errorCode: row.last_error_code === SHUTDOWN_POST_DISPATCH || offerWithdrawn(row) ? row.last_error_code : `reconcile_${errCode}`,
         retryDelayMs: 60_000,
         budgetDelta: 0,
         preserveDispatchedAt: true,

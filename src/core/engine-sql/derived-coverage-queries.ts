@@ -3,9 +3,12 @@
  * coverage (page_extraction_state, v358).
  */
 import type { BrainEngine } from '../engine.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   isContentCoveredOutcome,
+  offerCoversBody,
+  SKIPPED_CUT_C,
   type DerivedCoverageOutcome,
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
@@ -576,6 +579,28 @@ export async function probeCutCFactsReceiptsSql(
   };
 }
 
+/**
+ * Whether an unmanaged page still has the text it was last offered with. Only then may a job from before a tag edit release
+ * it: the edit moved the revision, not the text, and the claim checks the job's visibility against the offer.
+ */
+async function textStillOffered(tx: BrainEngine, pageId: number, pipeline: DerivedPipeline, hashExtractable: (truth: string) => string): Promise<boolean> {
+  const [row] = await tx.executeRaw<{ rev: string; body_storage: string | null; body_generation: number | string | null; write_policy: unknown }>(
+    `SELECT p.knowledge_revision::text AS rev, p.body_storage, p.body_generation, s.write_policy
+       FROM pages p JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = $2::text
+      WHERE p.id = $1::integer AND s.authority_request_id IS NULL`,
+    [pageId, pipeline],
+  );
+  const policy = parseWritePolicy(row?.write_policy);
+  if (!row || !policy || policy.authority_revision) return false;
+  const segmented = row.body_storage === 'segmented';
+  if (segmented ? policy.authority_body_generation == null : policy.authority_extractable_hash == null) return false;
+  return offerCoversBody(policy, {
+    revision: row.rev,
+    extractableHash: segmented ? null : hashExtractable((await inlineRegions(tx, pageId)).truth),
+    bodyGeneration: segmented && row.body_generation != null ? Number(row.body_generation) : null,
+  });
+}
+
 export async function resetHeldDerivedCoverageForRetrySql(
   engine: BrainEngine,
   params: {
@@ -586,12 +611,14 @@ export async function resetHeldDerivedCoverageForRetrySql(
     pipeline?: DerivedPipeline;
     mode?: 'all' | 'transient_budget_only';
     jobId?: number | string | null;
+    /** Set for a job no write request authorizes: it runs only on the page's current offer. */
+    unmanaged?: { hashExtractable: (truth: string) => string };
   },
 ): Promise<number> {
   const pipeline = params.pipeline ?? 'facts_backstop';
   const mode = params.mode ?? 'all';
   const sameOwner = params.jobId != null ? `job:${params.jobId}` : null;
-  const expectedRev = params.expectedRevision ?? null;
+  let expectedRev = params.expectedRevision ?? null;
 
   return engine.transaction(async (tx) => {
     let targetPageId = params.pageId ?? null;
@@ -613,7 +640,10 @@ export async function resetHeldDerivedCoverageForRetrySql(
       liveRev = live.rev;
     }
     if (targetPageId == null) return 0;
-    if (expectedRev !== null && liveRev !== expectedRev) return 0;
+    if (expectedRev !== null && liveRev !== expectedRev) {
+      if (!params.unmanaged || !(await textStillOffered(tx, targetPageId, pipeline, params.unmanaged.hashExtractable))) return 0;
+      expectedRev = null;
+    }
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state
@@ -633,6 +663,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
+          AND NOT ($6::boolean AND write_policy IS NULL AND starts_with(COALESCE(last_error_code, ''), $7::text))
           AND ($5::text IS NULL OR COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
           AND NOT (
             in_flight_attempt_id IS NOT NULL
@@ -650,7 +681,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
             )
           )
         RETURNING page_id`,
-      [targetPageId, pipeline, mode, sameOwner, expectedRev],
+      [targetPageId, pipeline, mode, sameOwner, expectedRev, params.unmanaged !== undefined, SKIPPED_CUT_C],
     );
     return rows.length;
   });

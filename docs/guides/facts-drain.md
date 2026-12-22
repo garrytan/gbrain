@@ -66,7 +66,8 @@ automatic extraction retry per page version, under the usual provider retries an
 spend caps. If that repeat is also cut off, or the process was killed outright
 (`kill -9`, power loss) during a call, the page is held instead of paid for
 again, and `gbrain doctor --only facts_extraction_health` names it with the
-`gbrain jobs retry <id>` that releases it.
+`gbrain jobs retry <id>` that releases it. Editing the page's tags or timeline
+does not release it; saving new text does.
 
 ## Spend caps
 

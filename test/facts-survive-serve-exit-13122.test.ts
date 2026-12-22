@@ -35,6 +35,7 @@ import {
   computeFactsPolicyHash,
   markFactsPending,
   reconcileDueFactsPages,
+  resetHeldDerivedCoverageForJobRetry,
 } from '../src/core/facts/durable-coverage.ts';
 import { __resetShortLivedCliForTests } from '../src/core/facts/cli-process-mode.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
@@ -368,6 +369,42 @@ for (const backend of testBackends()) {
       expect(calls).toBe(1);
     });
 
+    for (const parked of ['ambiguous_held', 'uncertain_reconciling'] as const) {
+      test(`text nobody offered is not sent after reconciliation parked an interrupted page as ${parked}`, async () => {
+        const page = await insertPage('meetings/parked-example');
+        await underDefault('world', () => publish(page.slug));
+        await engine.executeRaw("UPDATE minion_jobs SET status = 'paused'");
+        await saveUnoffered(page.id);
+        await publish(page.slug);
+        await interruptedRun();
+        await engine.executeRaw("DELETE FROM minion_jobs WHERE status <> 'paused'");
+        const optOut = (value: string) => engine.executeRaw('UPDATE pages SET frontmatter = $2::text::jsonb WHERE id = $1', [page.id, value]);
+        const due = () => engine.executeRaw("UPDATE page_extraction_state SET next_retry_at = now() - interval '1 minute' WHERE page_id = $1", [page.id]);
+        const { last_attempted_revision: attempted } = await coverage(page.id);
+        await optOut('{"facts_backstop": false}');
+        await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, attempted]);
+        await due();
+        expect(await reconcileDueFactsPages(engine)).toMatchObject({ enqueued: 0, skippedPolicy: 1, errors: 0 });
+        expect(await coverage(page.id)).toMatchObject({ outcome: 'ambiguous_held', write_policy: null, last_error_code: 'skipped_cut_c_opted_out' });
+        expect(await resetHeldDerivedCoverageForJobRetry(engine, { id: 1, data: { page_id: page.id, sourceId: 'default', revision: attempted } })).toBe(0);
+        // The other parked state: a remote batch that was still running when the page was skipped.
+        if (parked === 'uncertain_reconciling') {
+          await engine.executeRaw("UPDATE page_extraction_state SET outcome = $2, last_error_code = 'skipped_cut_c_in_progress_opted_out' WHERE page_id = $1", [page.id, parked]);
+        }
+        await optOut('{}');
+        await saveUnoffered(page.id);
+        answering();
+        await engine.executeRaw("UPDATE minion_jobs SET status = 'waiting'");
+        expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+        await due();
+        expect((await reconcileDueFactsPages(engine)).enqueued).toBe(0);
+        expect([calls, await visibilities()]).toEqual([1, []]);
+        await publish(page.slug);
+        expect((await runNextJob()).error).toBeNull();
+        expect([calls, await visibilities()]).toEqual([2, [{ visibility: 'private' }]]);
+      });
+    }
+
     test('a private offer that lands after a world job checked its page, but before it claims it, wins', async () => {
       const page = await insertPage('meetings/claim-race-example');
       await underDefault('world', () => publish(page.slug));
@@ -561,17 +598,29 @@ for (const backend of testBackends()) {
       expect(calls).toBe(2);
     });
 
-    test('a tag edit does not give unchanged text another shutdown retry', async () => {
-      const page = await queuedPage('notes/shutdown-tag-edit');
+    const tagEdit = (pageId: number) => engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [pageId, randomUUID()]);
+
+    for (const [before, queue] of [
+      ['a page with a coverage row', queuedPage],
+      ['a job from before the upgrade, without a coverage row', async (slug: string) => {
+        const page = await queuedPage(slug);
+        await engine.executeRaw('DELETE FROM page_extraction_state');
+        return page;
+      }],
+    ] as const) test(`tag edits never buy unchanged text another paid call (${before})`, async () => {
+      const page = await queue('notes/shutdown-tag-edit');
       await interruptedRun();
+      await tagEdit(page.id);
       await interruptedRun();
-      expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
-      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
-      await interruptedRun();
+      expect(calls).toBe(2);
       expect((await coverage(page.id)).last_error_code).toBe('aborted_post_dispatch');
       answering();
-      expect(String((await runNextJob()).error?.message)).toContain('facts_coverage_ambiguous_held');
-      expect(calls).toBe(3);
+      for (let i = 0; i < 3; i++) {
+        await tagEdit(page.id);
+        expect(String((await runNextJob()).error?.message)).toContain('facts_coverage_ambiguous_held');
+      }
+      expect(calls).toBe(2);
+      expect((await coverage(page.id)).failure_budget_spent).toBe(3);
     });
 
     test('closing serve closes the database in time when an extraction ignores its cancellation', async () => {
@@ -783,7 +832,24 @@ for (const backend of testBackends()) {
           pageId: page.id, readRevision, attemptId: claim.attemptId, outcome: 'budget_exhausted', policyHash: POLICY, errorCode: 'provider_error', budgetDelta: 5,
         });
       };
-      const retry = (page: { id: number }, expectedRevision: string) => resetHeldDerivedCoverageForRetrySql(engine, { pageId: page.id, sourceId: 'default', expectedRevision, mode: 'all' });
+      const retry = (page: { id: number }, revision: string, mode: 'all' | 'transient_budget_only' = 'all') =>
+        resetHeldDerivedCoverageForJobRetry(engine, { id: 1, data: { page_id: page.id, sourceId: 'default', revision } }, mode);
+
+      for (const mode of ['all', 'transient_budget_only'] as const) test(`releases a held page after tag edits, each time it is asked (${mode})`, async () => {
+        const page = await queuedPage('notes/tag-edit-held');
+        await failClaim(page, page.revision);
+        for (let i = 0; i < 2; i++) {
+          const revision = randomUUID();
+          await engine.executeRaw('UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2', [revision, page.id]);
+          expect(await claimDerivedCoverageLeaseSql(engine, {
+            pageId: page.id, readRevision: revision, extractableHash: page.hash, policyHash: POLICY, owner: 'job:1', offer: { visibility: 'private', notabilityFilter: 'all', remoteWrite: false },
+          })).toMatchObject({ claimed: false, reason: 'held_budget_exhausted' });
+          expect(await retry(page, page.revision, mode)).toBe(1);
+          if (i === 0) await failClaim(page, revision);
+        }
+        expect((await runNextJob()).error).toBeNull();
+        expect(calls).toBe(1);
+      });
 
       test('a body edit still leaves the old job behind', async () => {
         const page = await queuedPage('notes/body-edit');
