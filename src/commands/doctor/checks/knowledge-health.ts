@@ -14,6 +14,7 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { inspectManagedFactsBatchRefusals, type ManagedFactsDestinationRefusal } from '../../../core/persistence/facts-maintenance.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
+import { untakenWaitingJobs } from '../../../core/minions/no-worker.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
@@ -309,6 +310,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       await staleDeferredWriterJobs(engine, sourceIds),
     );
     if (check && contention.length) applyPersistentWriterContention(check, contention);
+    if (check && sourceIds === null && extractionAvailable && engine.capabilities?.has('postgres_admin')) await applyNoFactsWorker(check, engine);
     if (check && (rows.length > 0 || dead.total > 0 || dead.truncated)) {
       if (dead.total > 0 || dead.truncated) check.status = 'warn';
       if (deadSentence) check.message = `${check.message} ${deadSentence}`;
@@ -787,6 +789,18 @@ function applyPersistentWriterContention(check: Check, contention: WriterContent
     `Read-only: names source ${contention[0]!.source_id}'s canonical owner, the write holding it and every write waiting behind it, so the contention can be traced to its holder.`,
     'facts_extraction_health',
   );
+}
+
+/** GST-6991: queued facts-absorb jobs on Postgres that no worker, on any host, has taken for over an hour. PGLite's are queue_health's. */
+async function applyNoFactsWorker(check: Check, engine: ReturnType<typeof connectedEngine>): Promise<void> {
+  const untaken = await untakenWaitingJobs(engine, 'facts-absorb');
+  if (!untaken) return;
+  const { fix, ...facts_no_worker } = untaken;
+  check.status = 'warn';
+  check.message = `${check.message} ${untaken.waiting} facts-absorb job(s) have waited up to ${Math.floor(untaken.oldest_age_seconds / 3600)} h on queue '${untaken.queue}' and no job worker ` +
+    `has run a job there in ${untaken.threshold_hours} h, so their facts are not being extracted. Start one: \`${fix.argv!.join(' ')}\`.`;
+  check.details = { ...(check.details ?? {}), facts_no_worker };
+  check.fix ??= { ...fix, verify: doctorVerify('facts_extraction_health') };
 }
 
 /**
