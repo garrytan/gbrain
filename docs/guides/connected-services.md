@@ -4,6 +4,8 @@ Connect a service such as an issue tracker once, then choose which of your agent
 
 **Say to your agent:** *"Connect our issue tracker at https://tracker.example/mcp and let Codex read issues"* (it runs the commands below and asks you before each one that gives access)
 
+> **Not switched on yet.** In this version `gbrain services login` always refuses, so you can't connect a service. This page describes how it works once a release switches it on.
+
 ## Connect a service
 
 The service needs an MCP address (Streamable HTTP).

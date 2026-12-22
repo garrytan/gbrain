@@ -7,6 +7,7 @@ export const SERVICE_CODES = {
   service_grants_invalid: { class: 'caller', actor: 'user', summary: "The service rules file (~/.gbrain/services.json) is malformed or not private, so no agent may use any service until it is corrected." },
   service_login_expired: { class: 'caller', actor: 'user', summary: "The service no longer accepts the saved login or key. The owner has to log in again or replace the key." },
   service_login_failed: { class: 'caller', actor: 'user', summary: "A login to a service did not complete, and nothing was saved." },
+  service_login_not_enabled: { class: 'caller', actor: 'user', summary: "This version of GBrain can't connect to services with a login or a key yet. Nothing was sent or saved." },
   service_login_other_address: { class: 'caller', actor: 'user', summary: "The saved login was made for a different address than the service has now, so it was not sent there." },
   service_not_connected: { class: 'caller', actor: 'user', summary: "No login or key is saved for the service and account the owner's rule names." },
   service_not_granted: { class: 'caller', actor: 'user', summary: "The owner has no rule that lets this agent use this tool of this service." },

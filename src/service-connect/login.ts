@@ -24,6 +24,16 @@ export interface LoginOptions {
 
 const loginRefused = (service: ServiceAccount, why: string, ask: string) => ownerRefusal('service_login_failed', `Could not log in to ${service.name}: ${why}. Nothing was saved.`, ask);
 
+/**
+ * Real logins wait for the owners of this project to switch them on. Until then
+ * only a made-up service on this computer can be used, and only by the tests:
+ * the variable alone opens nothing else.
+ */
+export function assertSwitchedOn(service: ServiceAccount): void {
+  if (process.env.GBRAIN_TEST_SERVICE_LOGINS === 'made-up-services-only' && new URL(service.url).protocol === 'http:') return;
+  throw ownerRefusal('service_login_not_enabled', "Connecting to a service with a login or a key isn't switched on in this version of GBrain yet. Nothing was sent or saved.", 'Wait for a GBrain release that says it is switched on.');
+}
+
 /** Says what went wrong without repeating a server's text, which could hold a code or a token. */
 function explained(e: unknown, service: ServiceAccount): Error {
   if (e instanceof OperationError) return e;
@@ -33,6 +43,7 @@ function explained(e: unknown, service: ServiceAccount): Error {
 }
 
 export async function login(vault: FileVaultBackend, service: ServiceAccount, opts: LoginOptions): Promise<CredentialEntry> {
+  assertSwitchedOn(service);
   assertAccount(service.account);
   try {
     return await signInAndSave(vault, service, opts);
@@ -53,6 +64,7 @@ async function slotFor(vault: FileVaultBackend, service: ServiceAccount): Promis
 
 /** Save a key the owner made at the service. Like a login, it goes only to the address it is saved for. */
 export async function saveKey(vault: FileVaultBackend, service: ServiceAccount, key: string): Promise<CredentialEntry> {
+  assertSwitchedOn(service);
   assertAccount(service.account);
   const { id, existing } = await slotFor(vault, service);
   return vault.commitGrant({ expectedGeneration: grantGeneration(existing), entry: { id, provider: service.name, kind: 'bearer', client_ref: 'byo', secret: { token: key },

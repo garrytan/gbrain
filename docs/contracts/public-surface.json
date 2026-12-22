@@ -3729,6 +3729,7 @@
     "service_grants_invalid": 1,
     "service_login_expired": 1,
     "service_login_failed": 1,
+    "service_login_not_enabled": 1,
     "service_login_other_address": 1,
     "service_not_connected": 1,
     "service_not_granted": 1,

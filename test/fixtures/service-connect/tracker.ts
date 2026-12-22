@@ -24,7 +24,7 @@ const TOOLS = [
     inputSchema: { type: 'object' as const, properties: { title: { type: 'string' } }, required: ['title'] } },
 ];
 
-export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list' | 'echo_in_list' | 'endless_list' | 'silent_after_hello' | 'compressed' | 'endless_answer';
+export type TrackerMode = 'ok' | 'drop_after_call' | 'hang_with_stream' | 'echo_authorization' | 'echo_in_error' | 'redirect' | 'slow_list' | 'slow_call' | 'hang' | 'echo_in_list' | 'endless_list' | 'silent_after_hello' | 'compressed' | 'endless_answer';
 
 export interface Tracker {
   url: string;
@@ -67,7 +67,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       if (req.method !== 'POST') return new Response(null, { status: 405 });
       const body = await req.json();
       requests.push(body.method);
-      if (mode === 'silent_after_hello' && body.method === 'notifications/initialized') return new Promise<Response>(() => {});
+      if (mode === 'hang' || (mode === 'silent_after_hello' && body.method === 'notifications/initialized')) return new Promise<Response>(() => {});
       if (mode === 'endless_list' && body.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: body.id, result: { tools: TOOLS, nextCursor: 'again' } });
       if (mode === 'compressed' && body.method === 'tools/list') {
         const bomb = Bun.gzipSync(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: TOOLS, _meta: { fill: 'x'.repeat(20_000_000) } } }));
@@ -77,7 +77,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
         const block = new TextEncoder().encode(' '.repeat(1 << 20));
         return new Response(new ReadableStream<Uint8Array>({ pull: c => { sent += block.length; c.enqueue(block); } }), { headers: { 'content-type': 'application/json' } });
       }
-      if (mode === 'slow_list' && body.method === 'tools/list') await Bun.sleep(700);
+      if ((mode === 'slow_list' && body.method === 'tools/list') || (mode === 'slow_call' && body.method === 'tools/call')) await Bun.sleep(700);
       if (mode === 'drop_after_call' && body.method === 'tools/call') {
         calls.push({ tool: body.params.name, args: body.params.arguments });
         return new Response('{"jsonrpc":"2.0","result":{"conte', { headers: { 'content-type': 'application/json' } });

@@ -24,7 +24,7 @@ describe('service connect logins', () => {
   let service: OAuthTracker;
   let open: Client[];
   let extraEnv: Record<string, string>;
-  const env = () => ({ PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_FORCE_PASTE: '1', ...extraEnv });
+  const env = () => ({ PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_FORCE_PASTE: '1', GBRAIN_TEST_SERVICE_LOGINS: process.env.GBRAIN_TEST_SERVICE_LOGINS!, ...extraEnv });
   const vault = () => new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
   const saved = async () => (await vault().get(LOGIN))!;
   const renewals = () => service.requests.filter(r => r === '/token refresh_token').length;
@@ -73,11 +73,59 @@ describe('service connect logins', () => {
     service = startOAuthTracker();
     open = [];
     extraEnv = {};
+    process.env.GBRAIN_TEST_SERVICE_LOGINS = 'made-up-services-only';
   });
   afterEach(async () => {
     await Promise.allSettled(open.map(c => c.close()));
     await service.stop();
     rmSync(home, { recursive: true, force: true });
+    delete process.env.GBRAIN_TEST_SERVICE_LOGINS;
+  });
+
+  test.each([
+    ['a service on this computer', '', () => service.url],
+    ['a real service, even with the variable of the tests', 'made-up-services-only', () => 'https://tracker.example/mcp'],
+  ])('a released GBrain refuses a login and a key for %s', async (_what, value, url) => {
+    extraEnv = { GBRAIN_TEST_SERVICE_LOGINS: value };
+    await must('add', 'tracker', '--url', url(), '--yes');
+    for (const [args, input] of [[['--yes'], undefined], [['--key-stdin', '--yes'], 'made-up-key']] as const) {
+      const r = await cli(['login', 'tracker', '--account', 'work', ...args, '--json'], input).done();
+      expect(r.code).not.toBe(0);
+      expect(JSON.parse(r.out).code).toBe('service_login_not_enabled');
+    }
+    expect(await vault().get(LOGIN)).toBeNull();
+    expect(service.requests).toEqual([]);
+  });
+
+  test('each agent uses only the account its rule names', async () => {
+    await connected();
+    await vault().put({ id: 'tracker:personal', provider: 'tracker', kind: 'bearer', client_ref: 'byo', secret: { token: 'made-up-personal-key' }, meta: { account: 'personal', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: service.url } } });
+    await must('allow', 'tracker', '--account', 'personal', '--client', 'codex', '--tools', 'list_issues', '--yes');
+    const [claude, codex] = await Promise.all([connect('claude-code'), connect('codex')]);
+    expect(await read(claude)).toBe('read');
+    expect(service.tracker.authorizations).not.toContain('Bearer made-up-personal-key');
+    const before = service.tracker.authorizations.length;
+    expect(await read(codex)).toMatchObject({ code: 'service_login_expired' });
+    expect(new Set(service.tracker.authorizations.slice(before))).toEqual(new Set(['Bearer made-up-personal-key']));
+    await vault().delete('tracker:personal');
+    expect(await read(codex)).toMatchObject({ code: 'service_not_connected' });
+    expect(service.tracker.calls).toHaveLength(1);
+  });
+
+  test('a login that is renewed while a call is running harms neither', async () => {
+    await connected();
+    const [claude, codex] = await Promise.all([connect('claude-code'), connect('codex')]);
+    service.tracker.setMode('slow_call');
+    const running = read(claude);
+    while (!service.tracker.requests.includes('tools/call')) await Bun.sleep(5);
+    const old = (await saved()).secret.access_token;
+    service.tracker.setMode('ok');
+    service.endAccess();
+    expect(await read(codex)).toBe('read');
+    expect((await saved()).secret.access_token).not.toBe(old);
+    expect(await running).toBe('read');
+    expect(renewals()).toBe(1);
+    expect(service.tracker.calls).toHaveLength(2);
   });
 
   test('one login serves two agents, and no token is ever printed', async () => {

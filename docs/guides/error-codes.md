@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1048 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1049 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -363,6 +363,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="service_grants_invalid"></a>[`service_grants_invalid`](../reference/error-codes-catalog.md#service_grants_invalid) | caller | 1 | The service rules file (~/.gbrain/services.json) is malformed or not private, so no agent may use any service until it is corrected. |
 | <a id="service_login_expired"></a>[`service_login_expired`](../reference/error-codes-catalog.md#service_login_expired) | caller | 1 | The service no longer accepts the saved login or key. The owner has to log in again or replace the key. |
 | <a id="service_login_failed"></a>[`service_login_failed`](../reference/error-codes-catalog.md#service_login_failed) | caller | 1 | A login to a service did not complete, and nothing was saved. |
+| <a id="service_login_not_enabled"></a>[`service_login_not_enabled`](../reference/error-codes-catalog.md#service_login_not_enabled) | caller | 1 | This version of GBrain can't connect to services with a login or a key yet. Nothing was sent or saved. |
 | <a id="service_login_other_address"></a>[`service_login_other_address`](../reference/error-codes-catalog.md#service_login_other_address) | caller | 1 | The saved login was made for a different address than the service has now, so it was not sent there. |
 | <a id="service_not_connected"></a>[`service_not_connected`](../reference/error-codes-catalog.md#service_not_connected) | caller | 1 | No login or key is saved for the service and account the owner's rule names. |
 | <a id="service_not_granted"></a>[`service_not_granted`](../reference/error-codes-catalog.md#service_not_granted) | caller | 1 | The owner has no rule that lets this agent use this tool of this service. |

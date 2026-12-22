@@ -16,7 +16,7 @@ import { promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
-import { login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
+import { assertSwitchedOn, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
@@ -34,6 +34,8 @@ const HELP = `gbrain services: connect a service once, then choose which agents 
   gbrain services remove <service>                          Remove the service and every rule for it
   gbrain services list                                      Show services, logins and rules
   gbrain services serve --client <agent>                    The MCP server an agent starts for itself
+
+Not switched on yet: this version refuses login, so no service can be used for now.
 
 For a service that uses a key instead of a login, pipe the key in:
   gbrain services login <service> --account <name> --key-stdin --yes
@@ -149,6 +151,7 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     }
     case 'login': {
       const url = urlOf(readRules(), name);
+      assertSwitchedOn({ name, url, account: v.account! });
       if (v['key-stdin']) {
         await confirmed(`Save a key for ${name}, account ${v.account}, that GBrain sends to ${url}?`, v);
         const saved = await saveKey(vault, { name, url, account: v.account! }, await pipedKey());
