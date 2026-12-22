@@ -2716,7 +2716,8 @@
           "2 content_hash text/text NOT NULL",
           "3 slug text/text NOT NULL",
           "4 request_id uuid/uuid NULL",
-          "5 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "5 purged_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "6 item_keys ARRAY/_text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

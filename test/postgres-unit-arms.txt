@@ -1047,6 +1047,7 @@ test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-unmanaged-redacts-managed-journal.test.ts
 test/purged-change-reason-8635.test.ts
 test/purged-change-reasons-repair-gst2886.test.ts
+test/purged-items.test.ts
 test/qm-attest-write-boundary.test.ts
 test/qm-memory-propose.test.ts
 test/qm-memory-tools.test.ts

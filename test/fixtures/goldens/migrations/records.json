@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 354,
+    "count": 355,
     "gaps": [
       17,
       18,
@@ -91,7 +91,7 @@
       "dropInvalidConcurrentIndex": "6864d844b7dfb2fbecdd0fb9c73e06248473376feb794b3fe58f036c70d2d44c",
       "enableRlsSql": "b7901b3d5231fcfacd3260ce0f59d4701d8c0bee902808ff48b1d8affbd444b6",
       "ensureFactsFtsIndex": "c176570b9baf907e70972ec2620b7a4731d8bd3293f7bd406ecd5ecb7e429621",
-      "failClosedLedgerGuards": "8a095ef92247a83e7d569c0a721facf0bb4c4213bd2ed5149a81947469bbd5e6",
+      "failClosedLedgerGuards": "0d4b1c10f67aa2543e6fe8aac004421f27f8e6456dba00b00b254fc6272ecdb2",
       "getFtsLanguage": "0d790b4c4af1f67a2a1bbd59470beb13f434917b381931baf8404a41c5d903db",
       "grantFromRow": "5e476f2df993a1de223727c72ddad3351462a1981c9a02285a2d847f7c29188d",
       "hardenFunctionSearchPaths": "ca7bce96a087bfb4644268e5c2ad0ace76532905ceffb4efdc69608e0ef11894",
@@ -129,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 359,
+    "latest": 360,
     "records": [
       {
         "handler": {
@@ -3525,8 +3525,8 @@
         "idempotent": true,
         "name": "memory_purge",
         "sql": {
-          "length": 10927,
-          "sha256": "a5a8deb021f333f1e2f8fdd9bf54d951bb06ea8b938b024620393c72e725d33a"
+          "length": 15128,
+          "sha256": "719c32501690f37f4ac8fc4a715b094a7697e026c744c99a3770c246b18927e5"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5971,6 +5971,25 @@
         "transaction": false,
         "verify": "absent",
         "version": 359
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "failClosedLedgerGuards"
+          ],
+          "sha256": "1c73d2ccabb283a2d60efaa3232244c6aaab0a49916b125742905979b3708fa1"
+        },
+        "idempotent": true,
+        "name": "page_purge_items",
+        "sql": {
+          "length": 4189,
+          "sha256": "e263f2d7cc97cc44e77d9d3bc7a8f9a1ba9db5f8893f92d8ba0154fd3a0d2240"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 360
       }
     ],
     "versions": [
@@ -6327,7 +6346,8 @@
       356,
       357,
       358,
-      359
+      359,
+      360
     ]
   },
   "normalizer": "migrations-record-v1"
